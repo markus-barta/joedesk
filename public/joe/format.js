@@ -118,6 +118,19 @@ export const dayFull = (instant, zone) => { const p = parts(instant, zone); retu
 export const dateTimeFull = (instant, zone) => { const p = parts(instant, zone); return `${p.d}${NB}${p.mon} ${p.y}, ${p.hms}`; };
 export const nyDayDM = instant => dayDM(instant, NY);
 
+// A row's last update, short enough for a table column and never a bare time
+// from another day. `today` is the New York session day the board already uses
+// for "opened today"; the clock and weekday stay Vienna's. Same day: 19:42.
+// One to six days before: Fri 21:59. Older, later or no known today: 13 Nov 21:59.
+const dayNumber = day => Date.parse(`${day}T00:00:00Z`) / 86400000;
+export function updatedShort(instant, today) {
+  const p = parts(instant);
+  const gap = today ? dayNumber(today) - dayNumber(parts(instant, NY).day) : null;
+  if (gap === 0) return p.hm;
+  if (gap >= 1 && gap <= 6) return `${p.dow}${NB}${p.hm}`;
+  return `${p.d}${NB}${p.mon}${NB}${p.hm}`;
+}
+
 // Ages read as plain words with joined units: 9 s, 4 min, 2 h 18 min, 3 days.
 export function age(seconds) {
   if (seconds == null || !Number.isFinite(seconds)) return 'unknown';

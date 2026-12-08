@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { changedAuditKeys } from '../server/fleet-audit.mjs';
 import { validateFleetActions } from '../server/fleet-normalization.mjs';
 
-test('JOED-202 duplicate morning mappings produce one schema-valid audit key', () => {
+test('JOED-202 audit mapping deduplication remains schema-valid', () => {
   const before = { amy: { routines: { morning: 'Old routine' } } };
   const after = { amy: { routines: { morning: 'New routine' } } };
   const duplicateMorningPaths = [

@@ -337,6 +337,39 @@ test('JOED-167 positions: shared timestamp labels preserve distinct values and r
   }
 });
 
+// JOED-201: the Updated column never shows a bare time from another day.
+test('JOED-201 positions: Updated names its day unless it is today’s New York session day', () => {
+  const NBS = '\u00a0';
+  // Today is the New York session day, as for "opened today"; clock and weekday stay Vienna's.
+  assert.equal(format.updatedShort('2026-10-13T17:42:00.000Z', '2026-10-13'), '19:42');
+  assert.equal(format.updatedShort('2026-10-13T17:42:00.000Z', '2026-10-14'), `Tue${NBS}19:42`);
+  assert.equal(format.updatedShort('2026-10-09T19:59:00.000Z', '2026-10-12'), `Fri${NBS}21:59`, 'a weekend in between');
+  assert.equal(format.updatedShort('2026-10-07T17:42:00.000Z', '2026-10-13'), `Wed${NBS}19:42`, 'six days back keeps the weekday');
+  assert.equal(format.updatedShort('2026-10-06T17:42:00.000Z', '2026-10-13'), `6${NBS}Oct${NBS}19:42`, 'a week back would repeat today’s weekday');
+  assert.equal(format.updatedShort('2026-10-14T17:42:00.000Z', '2026-10-13'), `14${NBS}Oct${NBS}19:42`, 'a later day is dated');
+  assert.equal(format.updatedShort('2026-10-13T17:42:00.000Z', null), `13${NBS}Oct${NBS}19:42`, 'no known today is dated');
+  // After the New York close but before Vienna midnight's New York midnight: still the same session day.
+  assert.equal(format.updatedShort('2026-10-13T23:30:00.000Z', '2026-10-13'), '01:30');
+
+  const base = valid.data.positions.rows.find(row => row.scope === 'stage0');
+  const rows = ['2026-10-16T19:59:00.000Z', '2026-10-19T13:35:00.000Z', '2026-09-30T19:59:00.000Z']
+    .map((updatedAt, i) => ({ ...base, desk: 'j', symbol: `U${i}`, updatedAt }));
+  const ctx = { feeds: {}, states: { positions: { state: 'fresh', value: rows } }, now: '2026-10-19T14:00:00.000Z' };
+  const cells = htmlDocument(positionsHtml(ctx).html).querySelectorAll('.prow:not(.hd) .c-opened');
+  assert.deepEqual(cells.map(cell => cell.textContent), [`Fri${NBS}21:59`, '15:35', `30${NBS}Sep${NBS}21:59`]);
+  const html = positionsHtml(ctx).html;
+  for (const [iso, full] of [['2026-10-16T19:59:00.000Z', '16 Oct 2026, 21:59:00'], ['2026-10-19T13:35:00.000Z', '19 Oct 2026, 15:35:00']]) {
+    const label = `Updated ${full.replace(' ', NBS)} Vienna`;
+    assert.ok(html.includes(`<time datetime="${iso}" role="img" title="${label}" aria-label="${label}">`), iso);
+  }
+  delete ctx.now;
+  assert.deepEqual(htmlDocument(positionsHtml(ctx).html).querySelectorAll('.prow:not(.hd) .c-opened').map(cell => cell.textContent)[1],
+    `19${NBS}Oct${NBS}15:35`, 'without the board clock every update is dated');
+  const missing = { ...rows[0], updatedAt: null };
+  ctx.states.positions.value = [missing];
+  assert.equal(htmlDocument(positionsHtml(ctx).html).querySelector('.prow:not(.hd) .c-opened').textContent, '—');
+});
+
 test('position rows: omitted optional P&L stays a plain dash without a reason or title', () => {
   for (const data of [valid.data, read('positions-null.json')]) {
     const ctx = { states: panelStates({ data: { value: data } }, data.receivedAt), feeds: { data: { value: data } }, now: data.receivedAt };
