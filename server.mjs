@@ -19,6 +19,7 @@ import { healthProjection } from "./server/health.mjs";
 import { withNextFleetRevision } from "./fleet-config.mjs";
 import { normalizeFleetConfig, appendFleetNormalizationAudit, validateFleetActions, FLEET_ACTION_LOG_MAX } from "./server/fleet-normalization.mjs";
 import { createBoardSettingsStore, validateBoardSettings } from "./server/board-settings.mjs";
+import { changedAuditKeys } from "./server/fleet-audit.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, "public", "joe");
@@ -210,10 +211,12 @@ function readFleetActionLog() {
 }
 
 function writeFleetActionLog(log) {
-  atomicWriteJson(FLEET_ACTION_LOG_FILE, {
+  const bounded = {
     schema: FLEET_ACTION_LOG_SCHEMA,
     entries: log.entries.slice(-FLEET_ACTION_LOG_MAX),
-  }, 0o600);
+  };
+  validateFleetActions(bounded);
+  atomicWriteJson(FLEET_ACTION_LOG_FILE, bounded, 0o600);
 }
 
 function fleetActor(req) {
@@ -247,18 +250,8 @@ const FLEET_AUDIT_PATHS = Object.freeze([
   ["secretSlots", "secretSlots.[redacted]"],
 ]);
 
-function fleetPathValue(source, dottedPath) {
-  return dottedPath.split(".").reduce(
-    (value, key) => (value !== null && typeof value === "object" ? value[key] : undefined),
-    source,
-  );
-}
-
 function fleetChangedKeys(before, after) {
-  if (!after || typeof after !== "object" || Array.isArray(after)) return [];
-  return FLEET_AUDIT_PATHS
-    .filter(([pathName]) => !isDeepStrictEqual(fleetPathValue(before, pathName), fleetPathValue(after, pathName)))
-    .map(([, auditName]) => auditName);
+  return changedAuditKeys(before, after, FLEET_AUDIT_PATHS);
 }
 
 function fleetAction({ actor, revBefore, revAfter, changedKeys, outcome, reason, id }) {

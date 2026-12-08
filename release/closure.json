@@ -359,8 +359,8 @@
     },
     {
       "path": "server.mjs",
-      "size": 32430,
-      "sha256": "55d9bcdc052c415dbc73bd47ad977852cb2baaeb4586e097277b6a6e25193093"
+      "size": 32155,
+      "sha256": "9e17f0ca89eafa88453513707e2764ea970b24ffeb9f2a54c77f3ecd1f5f86a8"
     },
     {
       "path": "server/account-history.mjs",
@@ -376,6 +376,11 @@
       "path": "server/board-settings.mjs",
       "size": 1161,
       "sha256": "bfea920974f58e6298388a21180203c3c5543313d19020e17670ff04d516b996"
+    },
+    {
+      "path": "server/fleet-audit.mjs",
+      "size": 561,
+      "sha256": "0a06295c2d0ed192905909fbb689095c31ffca290088d41d4bd1b69cb67a43b1"
     },
     {
       "path": "server/fleet-normalization.mjs",
