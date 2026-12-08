@@ -159,8 +159,8 @@
     },
     {
       "path": "public/joe/desk.js",
-      "size": 110161,
-      "sha256": "eb5151cdae70ab784b08b732bfea9675141ea6df049b1d620fc276f769612af7"
+      "size": 110375,
+      "sha256": "d92d62cf92a4e42664d1016aa7ada0536d211a77fcda9ea8f6c5f41ef957f07c"
     },
     {
       "path": "public/joe/events.js",
@@ -194,8 +194,8 @@
     },
     {
       "path": "public/joe/format.js",
-      "size": 7465,
-      "sha256": "ce1149422e705ac45655221af90ddcb7bd003a234893f82ee1de98c03d5d83f4"
+      "size": 8146,
+      "sha256": "c50a35854e488edcc60f979c705a74a1f78528831028494339b89ab583c51e23"
     },
     {
       "path": "public/joe/health.js",

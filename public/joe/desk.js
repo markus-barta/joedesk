@@ -2,7 +2,7 @@
 // kept holdings. Every number keeps its panel state; matching snapshot captions
 // are shared once, while different ages and reasons stay beside their values.
 import { $, icon, term, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
-import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
+import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
@@ -1296,7 +1296,10 @@ export function positionsHtml(ctx) {
     const width = !outageValue(cell) && value != null && max > 0n ? unitsDecimal(divRound((value < 0n ? -value : value) * 100000n, max) * (UNIT / 1000n)) : null;
     if (r.openedAt && !openedLabels.has(r.openedAt)) openedLabels.set(r.openedAt,
       ` · opened ${localDay(r.openedAt, NY) === today ? `today ${timeHM(r.openedAt)}` : dayDDM(r.openedAt)}`);
-    if (r.updatedAt && !updatedLabels.has(r.updatedAt)) updatedLabels.set(r.updatedAt, timeHM(r.updatedAt));
+    if (r.updatedAt && !updatedLabels.has(r.updatedAt)) {
+      const full = `Updated ${dateTimeFull(r.updatedAt)} Vienna`;
+      updatedLabels.set(r.updatedAt, `<time datetime="${esc(r.updatedAt)}" role="img" title="${esc(full)}" aria-label="${esc(full)}">${updatedShort(r.updatedAt, today)}</time>`);
+    }
     const opened = openedLabels.get(r.openedAt) ?? '';
     const legacy = r.scope === 'legacy' ? ` · older holding, outside the ${term('stage0', 'first stage')}` : '';
     const deskLabel = unmapped(r) ? `No desk · ${cellReason(r.reasons.desk)}` : null;
