@@ -1960,3 +1960,38 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 48 candidate (JOED-203)
+
+Reserve `261208140953.0.0` at `2026-12-08T14:09:53Z` as `inspr-calver-3`, stable sequence 48,
+for two improvements already merged to `main`: JOED-201 (PR #162, merge
+`bdaa6fc`), where the Positions Updated column names its day when an update is
+not from today, and JOED-202 (PR #163, merge `0f4f2f9`), which hardens the
+Fleet audit key invariant so every changed key is recorded once. JOED-202 is
+invariant hardening; no duplicate audit key was reproduced.
+
+Previous and last deployed release are sequence 47 (`261119221928.0.0`), main
+`dad48e07f331562164da192106d2d11645b3c074` (JOED-199), live on csb0 since
+`2026-11-20T08:34Z` as recorded on JOED-199 (the record names the minute, not
+the second). The previous release has disposition `deployed` and
+`deployed: true`. Its adoption record `adoption/261119221928.0.0.json` is not
+in this repository: JOED-199 records that it was written and validated, but its
+bytes were not available to this candidate, so it is not reconstructed here and
+follows in its own change, as sequences 36 and 37 did. The sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 48, 47, 46, 45, 44,
+43, 42, 41, 40, 39, 38, 37 through 26, then legacy; all previous entries retain
+their original content. Earlier preparation sections record their
+reservation-time state.
+
+- Release 48: the Positions Updated column names its day when an update is not from today, and Fleet audit keys stay unique as invariant hardening.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID. The contract set remains
+`c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`.
+Reseal the integrated runtime closure once; preserve historical artifacts and
+the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.

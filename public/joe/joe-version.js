@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261119221928.0.0",
+    APP_VERSION: "261208140953.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 47,
+    RELEASE_SEQUENCE: 48,
     VERSION_HISTORY: [
+      {
+        version: "261208140953.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-08",
+        title: "Positions updates name their day",
+        changes: [
+          "Release 48: the Positions Updated column names its day when an update is not from today, and Fleet audit keys stay unique as invariant hardening.",
+        ],
+      },
       {
         version: "261119221928.0.0",
         versionScheme: "inspr-calver-3",
