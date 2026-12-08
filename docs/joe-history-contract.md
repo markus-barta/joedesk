@@ -8,6 +8,12 @@ It serves the unchanged `inspr.joe.household.history.v2` contract from
 per-desk `accounting`/`historyBasis`, and `totals`. The UI continues to read only
 this desk contract; this ticket adds no chart or account presentation.
 
+Desk-envelope `generatedAt` and `receivedAt` are the same trusted server receipt
+time; point `t` preserves producer time. On restart, a missing or different
+receipt timestamp is invalid storage because its freshness age cannot be trusted.
+The server leaves those bytes untouched, reports `history_write_failed`, and
+continues accepting data and recording the independent account stores.
+
 Each desk's compatibility identity is composite:
 `[historyBasis ?? null, accounting.periodStart ?? null, accounting.method ?? null]`.
 An explicit basis adds to, and never replaces, the accounting identity. A change
