@@ -1307,14 +1307,24 @@ test('P2 durability: a post-rename sync failure cannot roll sequence back in mem
   assert.deepEqual(restart.feeds().history.value.points.map(p => p.t), [at(0), at(30000), at(31000)]);
 });
 
-test('P2 corrupt history: snapshots advance while malformed, invalid and oversized history stays untouched and broken', async t => {
-  for (const damage of ['json', 'contract', 'bytes', 'oversize']) {
+test('P2 corrupt history: snapshots advance while malformed, untrusted, invalid and oversized history stays untouched and broken', async t => {
+  for (const damage of ['json', 'contract', 'receipt-mismatch', 'bytes', 'oversize']) {
     const s = await setup(t); await s.push(snapshot());
     s.time.ms = 1000; await s.push(snapshot(102, 1000));
     const file = join(s.dataDir, 'history-state.json');
     const invalidBytes = JSON.parse(readFileSync(file)); invalidBytes.value.sizeBytes++;
-    const body = damage === 'json' ? '{' : damage === 'contract' ? JSON.stringify({ format: 'joedesk.history-store.v2', value: { schema: 'old' } }) :
-      damage === 'bytes' ? JSON.stringify(invalidBytes) : ' '.repeat(HISTORY_CAP + 1);
+    let body;
+    if (damage === 'json') body = '{';
+    else if (damage === 'contract') body = JSON.stringify({ format: 'joedesk.history-store.v2', value: { schema: 'old' } });
+    else if (damage === 'receipt-mismatch') {
+      const untrustedReceipt = JSON.parse(readFileSync(file));
+      untrustedReceipt.value.receivedAt = at(0);
+      measureHistory(untrustedReceipt.value);
+      assert.equal(validateContract('history', untrustedReceipt.value).ok, true,
+        'startup receipt integrity is stricter than the public structural schema');
+      body = JSON.stringify(untrustedReceipt);
+    } else if (damage === 'bytes') body = JSON.stringify(invalidBytes);
+    else body = ' '.repeat(HISTORY_CAP + 1);
     await writeFile(file, body);
     for (let attempt = 0; attempt < 2; attempt++) {
       const writes = [];

@@ -39,16 +39,15 @@ export const MIN_SPAN = Object.freeze({ short: 5 * MIN, daily: 3 * DAY });
 // times (t, ms), values for drawing (v, NaN where unavailable), exact amounts
 // (u, BigInt units of 10⁻⁸ EUR), why each unavailable value is missing (why,
 // an index into reasons, 0 for a value) and, for closes, the Vienna day.
-// The typed columns move from the worker to the page by transfer.
+// The fixed-width columns move from the worker by transfer. Exact amounts are
+// ordinary BigInt arrays so every value accepted by the contract stays exact.
 const DECIMAL = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/;
 const exactEur = m => Boolean(m) && typeof m === 'object' && m.currency === 'EUR' && typeof m.amount === 'string' && m.amount.length <= 32 && DECIMAL.test(m.amount);
 const reasonOf = r => (typeof r === 'string' && /^[a-z_]{1,64}$/.test(r) ? r : null);
 const lossOf = d => (d && typeof d === 'object' && validInstant(d.at) ? { at: d.at, reason: reasonOf(d.reason) } : null);
 const invalid = () => { throw new Error('contract_invalid'); };
-const I64 = 2n ** 63n;
-// Exact units that fit a 64-bit column (about ± € 92 billion), or refused.
-const unitsOf = amount => { const u = decimalUnits(amount); if (u >= I64 || u < -I64) invalid(); return u; };
-const columns = (source, n) => ({ source, t: new Float64Array(n), v: new Float64Array(n), u: new BigInt64Array(n), why: new Uint8Array(n),
+const unitsOf = decimalUnits;
+const columns = (source, n) => ({ source, t: new Float64Array(n), v: new Float64Array(n), u: new Array(n).fill(0n), why: new Uint8Array(n),
   reasons: [], day: source === 'daily' ? [] : null });
 // The endpoint's body as two series. Anything outside the documented shape
 // refuses the whole read (the last good one stays), like every feed.
@@ -86,8 +85,8 @@ export function acceptAccountHistory(body) {
     daily: { ...daily, reason: reasonOf(body.dailyCloses.reason), loss: lossOf(body.dailyCloses.discontinuity) },
   };
 }
-// The buffers a read worker hands over (each column has its own buffer).
-export const accountTransferables = value => [value.short, value.daily].flatMap(s => [s.t.buffer, s.v.buffer, s.u.buffer, s.why.buffer]);
+// The fixed-width buffers a read worker hands over. BigInt arrays are cloned.
+export const accountTransferables = value => [value.short, value.daily].flatMap(s => [s.t.buffer, s.v.buffer, s.why.buffer]);
 export const emptySeries = source => ({ ...columns(source, 0), reason: null, loss: null });
 // Why the value at i is missing, or null for a value.
 export const reasonAt = (series, i) => (series.why[i] ? series.reasons[series.why[i] - 1] ?? null : null);
@@ -113,7 +112,7 @@ export function withLive(series, live) {
   const n = series.t.length, add = (at, day, replace) => {
     const keep = replace ? n - 1 : n;
     const put = (column, x) => { const out = new column.constructor(keep + 1); out.set(column.subarray(0, keep)); out[keep] = x; return out; };
-    return { ...series, t: put(series.t, at), v: put(series.v, Number(live.amount)), u: put(series.u, unitsOf(live.amount)), why: put(series.why, 0),
+    return { ...series, t: put(series.t, at), v: put(series.v, Number(live.amount)), u: [...series.u.slice(0, keep), unitsOf(live.amount)], why: put(series.why, 0),
       day: series.day ? [...series.day.slice(0, keep), day] : null, live: at };
   };
   if (series.source === 'short') return n && series.t[n - 1] >= live.t ? series : add(live.t, null, false);

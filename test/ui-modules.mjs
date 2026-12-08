@@ -370,6 +370,36 @@ test('JOED-201 positions: Updated names its day unless it is today’s New York 
   assert.equal(htmlDocument(positionsHtml(ctx).html).querySelector('.prow:not(.hd) .c-opened').textContent, '—');
 });
 
+// JOED-204: where the Updated column is hidden (≤ 1180 px), a row from another
+// session day says so in its holding line; today's rows add nothing.
+test('JOED-204 positions: narrow widths name an update from another day in the holding line', () => {
+  const NBS = '\u00a0';
+  const base = valid.data.positions.rows.find(row => row.scope === 'stage0');
+  const rows = ['2026-10-16T19:59:00.000Z', '2026-10-19T13:35:00.000Z', '2026-09-30T19:59:00.000Z', null]
+    .map((updatedAt, i) => ({ ...base, desk: 'j', symbol: `U${i}`, updatedAt }));
+  const ctx = { feeds: {}, states: { positions: { state: 'fresh', value: rows } }, now: '2026-10-19T14:00:00.000Z' };
+  const notes = () => htmlDocument(positionsHtml(ctx).html).querySelectorAll('.prow:not(.hd)')
+    .map(row => row.querySelector('.name .position-updated')?.textContent ?? null);
+  assert.deepEqual(notes(), [` · updated Fri${NBS}21:59`, null, ` · updated 30${NBS}Sep${NBS}21:59`, null],
+    'earlier days are named; today and a missing timestamp add nothing');
+  const doc = htmlDocument(positionsHtml(ctx).html);
+  const first = doc.querySelector('.prow:not(.hd) .name .position-updated');
+  assert.match(doc.querySelector('.prow:not(.hd) .name span').textContent, /^ J · updated Fri/, 'the note joins the desk line');
+  const time = first.querySelector('time');
+  assert.equal(time.getAttribute('datetime'), '2026-10-16T19:59:00.000Z');
+  assert.equal(time.getAttribute('title'), doc.querySelector('.prow:not(.hd) .c-opened time').getAttribute('title'), 'same full Vienna time as the column');
+  delete ctx.now;
+  assert.deepEqual(notes()[1], ` · updated 19${NBS}Oct${NBS}15:35`, 'without the board clock every update is dated');
+
+  // The note shows exactly where the column hides, so no width shows both or neither.
+  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  assert.match(css, /^\.prow \.name \.position-updated \{ display: none; \}$/m, 'hidden by default (wide table)');
+  const middle = css.slice(css.indexOf('@media (max-width: 1180px)'));
+  const block = middle.slice(0, middle.indexOf('\n}\n'));
+  assert.match(block, /\.prow \.c-opened \{ display: none; \}/);
+  assert.match(block, /\.prow \.name \.position-updated \{ display: inline;/);
+});
+
 test('position rows: omitted optional P&L stays a plain dash without a reason or title', () => {
   for (const data of [valid.data, read('positions-null.json')]) {
     const ctx = { states: panelStates({ data: { value: data } }, data.receivedAt), feeds: { data: { value: data } }, now: data.receivedAt };
