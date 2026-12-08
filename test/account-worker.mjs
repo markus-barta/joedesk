@@ -1,5 +1,6 @@
 // JOED-156: the whole account's read worker. What it posts for a read (two
-// series of compact columns, by transfer), for a copy the page already holds,
+// series with fixed-width columns transferred and exact amounts cloned), for
+// a copy the page already holds,
 // for a failed read and for a body off the contract; and that every module
 // it imports is served under the release's own path, as Workers need.
 import assert from 'node:assert/strict';
@@ -29,8 +30,10 @@ const answer = (t, reply) => {
   return urls;
 };
 
-test('JOED-156 worker: a read posts the two series as compact columns, by transfer, with the key of what it read', async t => {
-  const send = worker(t), urls = answer(t, history());
+test('JOED-156 worker: a read transfers fixed-width columns and clones arbitrary-precision amounts', async t => {
+  const payload = history(), amount = '9007199254740993.12345678';
+  payload.points[0].account.equity.amount = amount;
+  const send = worker(t), urls = answer(t, payload);
   await send({ read: 'account', have: null });
   assert.deepEqual(urls, ['/joe/account-history.json'], 'the board’s own route, from the worker’s release path');
   assert.equal(posted.length, 1);
@@ -41,16 +44,17 @@ test('JOED-156 worker: a read posts the two series as compact columns, by transf
   for (const name of ['short', 'daily']) {
     const s = message.value[name];
     assert.equal(s.source, name);
-    assert.ok(s.t instanceof Float64Array && s.v instanceof Float64Array && s.u instanceof BigInt64Array && s.why instanceof Uint8Array, `${name}: typed columns`);
+    assert.ok(s.t instanceof Float64Array && s.v instanceof Float64Array && Array.isArray(s.u) && s.why instanceof Uint8Array, `${name}: compact columns`);
     assert.ok([s.v, s.u, s.why].every(column => column.length === s.t.length));
   }
   assert.ok(Array.isArray(message.value.daily.day) && message.value.short.day === null && Array.isArray(message.value.short.reasons));
-  assert.deepEqual(transfer, M.accountTransferables(message.value), 'every column’s buffer is handed over');
-  assert.equal(new Set(transfer).size, 8);
-  // What postMessage does with it: a structured clone that moves the buffers.
+  assert.deepEqual(transfer, M.accountTransferables(message.value), 'every fixed-width column’s buffer is handed over');
+  assert.equal(new Set(transfer).size, 6);
+  // What postMessage does with it: exact values are cloned while typed buffers move.
   const cloned = structuredClone(message, { transfer });
   assert.equal(message.value.short.t.length, 0, 'moved, not copied');
-  assert.equal(cloned.value.short.u[0], M.acceptAccountHistory(history()).short.u[0]);
+  assert.equal(message.value.short.u[0], M.acceptAccountHistory(payload).short.u[0], 'BigInt amounts remain in the worker copy');
+  assert.equal(cloned.value.short.u[0], M.acceptAccountHistory(payload).short.u[0]);
 });
 
 // A fresh worker module (its own global for the import): it has sent the page nothing yet.
