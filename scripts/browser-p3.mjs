@@ -148,7 +148,7 @@ async function deskChecks(page, viewport, theme, snapshot) {
       header, boardOkElsewhere: /Board OK/.test(rest), strip: t('#healthPop .health-facts'), freshCheckins: [...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim()),
       display: t('#heroL .display'), kpis: [...document.querySelectorAll('#heroL .kpi')].map(kpi),
       account: (() => { const cash = [...document.querySelectorAll('#acctHero [data-cash]')].find(__audit.visible);
-        return { title: t('#acctTitle'), keep: t('#acctHero .acct-chip.keep'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
+        return { title: t('#acctTitle'), keep: t('#acctHero .acct-chip.keep'), base: t('#acctHero .acct-chip.mono'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
           cash: cash ? { text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state, muted: Boolean(cash.querySelector('b.muted')) } : null }; })(),
       eyebrow: t('#desksEyebrow'), scope: t('#heroL .desk-scope'),
       say: { text: say.innerText, lines: Math.round(say.scrollHeight / parseFloat(getComputedStyle(say).lineHeight)) },
@@ -183,6 +183,8 @@ async function deskChecks(page, viewport, theme, snapshot) {
     d.primary.map(p => p.label).join() === 'Today · Wed 14 Oct · live,Since 10 Sep' && d.primary[0].phase === 'live' && d.primary[0].dot && !d.primary[1].dot &&
     d.kpis.map(k => k.dt).join() === 'Open result,Desks’ money' && d.kpis[0].cap === `${held} position${held === 1 ? '' : 's'} · changes until they close` && /^started with €\s15\.000 on 10\sSep$/.test(d.kpis[1].cap) &&
     d.account.title === (viewport.mobile ? 'Whole account' : 'IB paper account · whole account') && d.account.keep === 'incl. kept holdings' && Boolean(d.account.cash) &&
+    // JOED-206: one run of words; as a flex row the chip read "EUR ·accountbase currency".
+    d.account.base === (viewport.mobile ? 'EUR · base currency' : 'EUR · account base currency') &&
     sinceCaption === 'after fees, incl. open positions' && d.primary[1].basis === `of ${fmt.eur(STARTING_MONEY, false, 0)}` &&
     d.scope === 'Desk figures never include the kept holdings. The whole account, with them, is at the top.' && /^Desks J, Joe and Joel · their €\s15\.000 practice capital|^Desks · €\s15\.000 practice capital/.test(d.eyebrow), { primary: d.primary, kpis: d.kpis, account: d.account, sinceCaption, scope: d.scope, eyebrow: d.eyebrow });
   check('AC-19', `${tag}: unreported Cash is a muted dash with its reason beside it, in the whole account`, d.account.cash?.muted && d.account.cash.state === 'not reported' &&

@@ -9,7 +9,7 @@ import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { termLabel } from './terms.js';
 import { drawChart } from './chart.js';
 import { intraday } from './history-model.js';
-import { learningLine } from './events.js';
+import { learningLine, PUSHER_STATUS } from './events.js';
 import { panelState } from './contracts/panel-state.mjs';
 import { decimalUnits, divRound, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { STARTING_MONEY, sinceStarts, exactCell, todayPercent, todayBase, sincePercent, percentOf, rankDesks } from './performance.js';
@@ -119,8 +119,11 @@ export function disclosureProblem(candidates) {
     const first = list[0];
     return { tone: first.tone, icon: first.icon, text: first.label + (first.reason ? ` · ${first.reason}` : ''), detail };
   };
-  const sharedReason = sharedSectionReason(candidates.map(([, cell]) => cell)) ??
-    candidates.filter(([, cell]) => Array.isArray(cell?.value)).map(([, cell]) => positionSectionReason(cell)).find(Boolean) ?? null;
+  // A position section's header shares the reason its body states ("Prices
+  // unavailable · …"), so the open header never repeats the body's line and
+  // keeps every other warning; any other header, the reason its figures repeat.
+  const sharedReason = candidates.filter(([, cell]) => Array.isArray(cell?.value)).map(([, cell]) => positionSectionReason(cell)).find(Boolean) ??
+    sharedSectionReason(candidates.map(([, cell]) => cell)) ?? null;
   return { ...summarize(problems), sharedReason,
     expanded: sharedReason ? summarize(problems.filter(p => p.why !== sharedReason)) : null };
 }
@@ -131,18 +134,22 @@ function problemHtml(problem) {
 function disclosureButton(key, label, bodyId, problem = null) {
   return `<button type="button" class="desk-disclosure" data-desk-disclosure="${key}" aria-expanded="${expanded.has(key)}" aria-controls="${bodyId}"><span>${esc(label)}</span><span class="disclosure-warning">${problemHtml(problem)}</span>${icon('chev-d', 'i disclosure-chevron')}</button>`;
 }
+// A row's not-exact Today's result is no warning of the closed section: no
+// column shows that figure and the feed sends it as a not-exact null on every
+// row, so it would lead the section's one line for good, ahead of a panel
+// that went stale. The open row still says it, with its reason.
 export function rowProblems(cell) {
-  return (cell?.value ?? []).flatMap(row => Object.entries(row.reasons ?? {}).map(([field, reason]) =>
-    [`${row.symbol} ${POSITION_FIELDS[field] ?? field}`, { state: 'broken', value: null, reason }]));
+  return (cell?.value ?? []).flatMap(row => Object.entries(row.reasons ?? {})
+    .filter(([field, reason]) => !(field === 'dayPnl' && NOT_EXACT_REASONS.has(reason)))
+    .map(([field, reason]) => [`${row.symbol} ${POSITION_FIELDS[field] ?? field}`, { state: 'broken', value: null, reason }]));
 }
 
 // Only a feed that sends check-ins can show one as missing; the v2 feed sends
 // none, so its desks never warn about a check-in that does not exist.
 export const carriesCheckIns = data => Boolean(data?.desks?.some(desk => desk.heartbeatAt != null));
-// The paper pusher's own valuation sentences say nothing about what a desk is
-// doing; the card's header says that from the desk's state instead (M5).
-const PUSHER_STATUS = new Set(['Paper desk values are available.', 'Some paper desk values are unavailable.',
-  'Valuation is not exact yet.', 'Valuation unavailable pending exact source validation.']);
+// The paper pusher's own valuation sentences (PUSHER_STATUS, events.js) say
+// nothing about what a desk is doing; the card's header says that from the
+// desk's state instead (M5).
 
 // A phone row's warning: the desk's own figures, state and check-in (History
 // no longer feeds a card, so its state is not a desk's problem). Before the
@@ -1226,16 +1233,26 @@ const presentNull = (row, field) => Object.hasOwn(row, field) && row[field] === 
 const rowReason = (row, field, cell) => cellReason(row.reasons?.[field] ?? cell?.reason ?? 'feed_not_received');
 const missingPositionFields = row => Object.entries(POSITION_FIELDS).filter(([field]) =>
   presentNull(row, field) || (['mark', 'marketValue'].includes(field) && row[field] == null));
-function positionProblems(cell) {
-  return (cell?.value ?? []).flatMap(row => missingPositionFields(row).map(([field]) =>
+function positionProblems(cell, fields = null) {
+  return (cell?.value ?? []).flatMap(row => missingPositionFields(row).filter(([field]) => !fields || fields.includes(field)).map(([field]) =>
     ({ state: 'broken', value: null, reason: row.reasons?.[field] ?? cell?.reason ?? 'feed_not_received' })));
 }
+// The section's shared reason ("Prices unavailable · …") is the panel's own or
+// that of missing quantities, prices, worths and open results. Today's result
+// has no column, and the feed sends it as a not-exact null on every row: a
+// reason only those nulls share says nothing about the prices, so it stays in
+// each row ("Today’s result: not exact") and the section keeps its own state.
+const PRICE_FIELDS = ['quantity', 'mark', 'marketValue', 'openPnl'];
 export function positionSectionReason(cell) {
-  return sharedSectionReason([cell, ...positionProblems(cell)]);
+  return sharedSectionReason([cell, ...positionProblems(cell, PRICE_FIELDS)]);
 }
+// The feed sends the broker's signed position, so a short holding's quantity
+// is negative. Its side already says the direction: "Short 12", as Results
+// writes a short trade, never "Short −12". A sign the side does not explain stays.
+const heldQuantity = row => (row.side === 'short' ? String(row.quantity).replace(/^-/, '') : row.quantity);
 function positionValue(row, field, cell) {
   const value = row[field];
-  if (value != null) return field === 'quantity' ? quantity(value) : money(decimalUnits(value.amount), value.currency);
+  if (value != null) return field === 'quantity' ? quantity(heldQuantity(row)) : money(decimalUnits(value.amount), value.currency);
   const label = `${POSITION_FIELDS[field]}: ${dashWords(row.reasons?.[field] ?? cell?.reason ?? 'feed_not_received')}`;
   return `<span class="position-value" role="img" title="${esc(label)}" aria-label="${esc(label)}">—</span>`;
 }
