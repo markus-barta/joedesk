@@ -1995,3 +1995,45 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 49 candidate
+
+Reserve `261209003050.0.0` at `2026-12-09T00:30:50Z` as `inspr-calver-3`, stable sequence 49,
+for three improvements already merged to `main` by integration PR #168 (head
+`4403a33`, main merge `ed06177`): #165 rejects a persisted desk-History envelope
+when `generatedAt` and `receivedAt` do not identify the same trusted server
+receipt, leaves that invalid store byte-for-byte unchanged, reports
+`history_write_failed`, and lets independent data recording continue; #166
+preserves every contract-valid exact account value in the browser model,
+including 10^-8 EUR units beyond signed 64-bit, using arbitrary-precision
+arrays cloned across the worker boundary; and #167 (JOED-204) names another
+day's position update in the holding line at tablet and phone widths where the
+Positions Updated column is hidden.
+
+No release ticket is recorded for release 49. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing JOED-204, which belongs only
+to #167, or inventing a ticket.
+
+Previous and last deployed release are sequence 48 (`261208140953.0.0`), main
+`1097160cf8c5722c3859ba97eaab6492ebb24337` (JOED-203), currently live on csb0.
+No verified live-since timestamp or adoption record for sequence 48 is
+available in this repository, so neither is reconstructed. Sequence 47
+(`261119221928.0.0`, JOED-199) was live on csb0 since `2026-11-20T08:34Z`; its
+adoption record is also absent. The sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 49, 48, 47, 46, 45,
+44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy; all previous entries
+retain their original content. Earlier preparation sections record their
+reservation-time state.
+
+- Release 49: History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID. The contract set remains
+`c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`.
+Reseal the integrated runtime closure once; preserve historical artifacts and
+the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.

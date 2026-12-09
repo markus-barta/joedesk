@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261208140953.0.0",
+  "version": "261209003050.0.0",
   "release_channel": "stable",
-  "release_sequence": 48,
+  "release_sequence": 49,
   "status": "candidate",
-  "note": "Release 48: the Positions Updated column names its day when an update is not from today, and Fleet audit keys stay unique as invariant hardening."
+  "note": "Release 49: History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line."
 }

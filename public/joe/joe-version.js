@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261208140953.0.0",
+    APP_VERSION: "261209003050.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 48,
+    RELEASE_SEQUENCE: 49,
     VERSION_HISTORY: [
+      {
+        version: "261209003050.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-09",
+        title: "Safer History, exact large values, clearer dates",
+        changes: [
+          "Release 49: History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line.",
+        ],
+      },
       {
         version: "261208140953.0.0",
         versionScheme: "inspr-calver-3",
