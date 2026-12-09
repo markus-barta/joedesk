@@ -484,6 +484,11 @@ The rebuilt Results feed uses `inspr.joe.household.results.v2` and the shared
 server-owned and must be omitted at ingress. See README “Results ingress” for
 the complete acceptance and producer-pin contract.
 
+Each Vienna date may appear only once in `days[]`. A second summary for the
+same date is rejected at its `date` field with `uniqueDay`; otherwise two
+individually reconciled rows could claim different equity closes and make
+period performance depend on their array order.
+
 At each acceptance, `missingDays` lists sorted unique past dates that have
 closed trades but no `days[]` entry, using explicit `Europe/Vienna` dates for
 both `closedAt` and the server receipt. The accepted Results read includes the

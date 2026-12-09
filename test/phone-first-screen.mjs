@@ -426,3 +426,36 @@ test('Today’s chart renders only with a line: no clock, a day without a sessio
   assert.match(css, /\n\.sess-slot \{ display: none; \}/);
   assert.match(css, /#deskHero\[data-phase="live"\] \.sess-slot, #deskHero\[data-phase="closed"\] \.sess-slot \{ display: block; height: 46px;/);
 });
+
+// JOED-205: the phone market section's state is its own line, never glued to
+// the title ("New York marketOpen"), and its text keeps a separator.
+test('JOED-205: the phone market title puts its state on a separate, separated line', async () => {
+  const { marketBlock, marketTitle } = await import('../public/joe/desk.js');
+  for (const [now, expected] of [
+    ['2026-10-14T17:42:31.000Z', /^Open · closes 22:00 · 2\sh\s17\smin left$/],
+    ['2026-10-17T15:00:00.000Z', /^Closed for the weekend · next Mon\s19\sOct, 15:30$/],
+    [null, /^Time not known$/],
+  ]) {
+    const { summary } = marketBlock(now);
+    assert.match(summary, expected, `${now}: the market summary`);
+    const doc = htmlDocument(`<span id="chartTitle">${marketTitle(summary)}</span>`), title = doc.querySelector('#chartTitle');
+    assert.equal(title.textContent, `New York market · ${summary}`, `${now}: the text and accessible name keep a separator`);
+    assert.doesNotMatch(title.textContent, /market[A-Z]/);
+    const sub = doc.querySelector('#chartTitle > .dis-sub');
+    assert.equal(sub.querySelector('.vh').textContent, ' · ', 'the separator is visually hidden; the line break separates on screen');
+    assert.equal(sub.textContent, ` · ${summary}`);
+  }
+  assert.equal(htmlDocument(`<span id="t">${marketTitle('<b>x</b>')}</span>`).querySelector('#t b'), null, 'the summary is escaped');
+  const desk = readFileSync(new URL('../public/joe/desk.js', import.meta.url), 'utf8');
+  assert.match(desk, /patch\(\$\('#chartTitle'\), marketTitle\(market\.summary\)\);/, 'the Desk renders the title through marketTitle');
+  // The phone block (≤ 480 px, the only width with the disclosure) gives the state a quiet line of its own.
+  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  const phone = css.slice(css.indexOf('/* JOED-79: wrappers keep the existing grid/flex items above 480 px. */'));
+  const rule = phone.match(/\n  #chartTitle \.dis-sub \{ ([^}]*) \}/);
+  assert.ok(rule && phone.indexOf('@media (max-width: 480px) {') < rule.index, 'the rule sits in the phone block');
+  assert.match(rule[1], /display: block;/);
+  assert.match(rule[1], /font-weight: 400;/);
+  assert.match(rule[1], /color: var\(--ink-2\);/);
+  // Signed out, the last-known mark still follows the state.
+  assert.match(css, /#app\[data-last-known\] #chartTitle \.dis-sub::after,/);
+});

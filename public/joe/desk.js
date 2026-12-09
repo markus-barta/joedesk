@@ -461,6 +461,10 @@ export function marketBlock(now) {
   }
   return { summary, html: `${html}${dayBar(now)}<div class="mkt-ny">${nyLine(now)}</div>` };
 }
+// JOED-205: the phone section's title names the market and says its state in
+// a line below it. The hidden separator keeps text and accessible name apart
+// ("New York market · Open · …", never "marketOpen").
+export const marketTitle = summary => `New York market<span class="dis-sub"><span class="vh"> · </span>${esc(summary)}</span>`;
 // Without the calendar there is no session to place; New York's time still is.
 const dayBarless = now => `<div class="mkt-ny">${nyLine(now)}</div>`;
 
@@ -1436,8 +1440,7 @@ export function renderDesk(ctx) {
   restoreBarTip();
   const grid = $('.desk-grid');
   if (grid && grid.dataset.rows !== String(rows.size)) grid.dataset.rows = String(rows.size);
-  // The phone section's title names the market and says its state in a line.
-  patch($('#chartTitle'), `New York market<span class="dis-sub">${esc(market.summary)}</span>`);
+  patch($('#chartTitle'), marketTitle(market.summary));
   patch($('#chartSummary'), problemHtml(disclosureProblem([
     ['History', ctx.states.history], ...(!ctx.now ? [['Clock', { state: 'not reported', value: null }]]
       : sessionBounds(ctx.now).reason === 'calendar_unavailable' ? [['Market hours', { state: 'broken', value: null, reason: 'calendar_unavailable' }]] : []),
