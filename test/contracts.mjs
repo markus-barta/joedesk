@@ -465,6 +465,20 @@ test('results: trades without a days entry are skipped, while reported days stil
   assert.equal(validateContract('results', r).ok, true);
 });
 
+test('results: a Vienna date has one unambiguous daily summary', () => {
+  const accepted = acceptSnapshot('results', ingress(samples.results), null, at);
+  const duplicate = ingress(samples.results);
+  duplicate.seq++;
+  const second = copy(duplicate.days[0]);
+  second.desks.j.equityClose.amount = '7777';
+  duplicate.days.push(second);
+
+  rejects(validateContract('results', duplicate, { stage: 'ingress' }), 'uniqueDay', '$.days[1].date');
+  const rejected = acceptSnapshot('results', duplicate, accepted, later);
+  rejects(rejected, 'uniqueDay', '$.days[1].date');
+  assert.strictEqual(rejected.value, accepted.value, 'an ambiguous close cannot replace the last good record');
+});
+
 test('JOED-28 results: accept and warn only for missing closed Vienna dates, including the 25-hour DST day', () => {
   for (const [receivedAt, closedAt, coverage, expected] of [
     ['2026-10-16T12:00:00.000Z', '2026-10-15T15:00:00.000Z', null, ['2026-10-15']],

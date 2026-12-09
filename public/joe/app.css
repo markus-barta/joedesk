@@ -1479,6 +1479,8 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
   .desk-disclosure { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 0 8px; width: 100%; min-height: 76px; padding: 10px 12px; border: 0; border-radius: 14px; background: none; text-align: left; font-weight: 600; }
   .desk-disclosure > .disclosure-chevron { grid-column: 2; grid-row: 1; width: 14px; height: 14px; color: var(--ink-3); }
   .desk-disclosure[aria-expanded="true"] > .disclosure-chevron { transform: rotate(180deg); }
+  /* JOED-205: the market's state is its own quiet line under the title. */
+  #chartTitle .dis-sub { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--ink-2); }
   .disclosure-warning { display: flex; align-items: flex-start; gap: 4px; grid-column: 1 / -1; height: 28px; min-width: 0; font-size: 11px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
   .disclosure-warning .i { flex: none; width: 12px; height: 12px; margin-top: 1px; }
   /* Keep the warning reserve even when empty; reasons occupy one fixed line. */

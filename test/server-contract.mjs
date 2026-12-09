@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, mkdtempSync, lstatSync, realpathSync } from 
 import { tmpdir } from 'node:os';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
-import { createJoeServer } from '../server.mjs';
+import { createJoeServer, resolveInboxToken } from '../server.mjs';
 import { viennaDay } from '../time.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
@@ -117,6 +117,27 @@ test('P2 inbox auth: missing and wrong bearer return 401; unconfigured token ret
     assert.deepEqual(readdirSync(s.dataDir), []);
     assert.equal((await s.request('/joe/healthz')).body.feeds.data.reason, 'feed_not_received');
   }
+});
+
+test('#170 inbox token fallback is used only when the fixed secret file is absent', () => {
+  const fallback = 'joedesk-environment-token-fixture';
+  const reports = [];
+  const failure = code => {
+    const error = new Error(`synthetic ${code}`);
+    error.code = code;
+    return () => { throw error; };
+  };
+  const report = (...args) => reports.push(args);
+
+  assert.equal(resolveInboxToken({ readFile: failure('ENOENT'), fallback, report }), fallback);
+  assert.deepEqual(reports, []);
+
+  assert.equal(resolveInboxToken({ readFile: failure('EACCES'), fallback, report }), '');
+  assert.deepEqual(reports, [['token read failed', 'EACCES']]);
+
+  reports.length = 0;
+  assert.equal(resolveInboxToken({ readFile: failure('ENOENT'), fallback: ' 123456789012345 ', report }), '');
+  assert.deepEqual(reports, [['token read failed', 'ENOENT']]);
 });
 
 test('P2 clock ahead: five good observations survive a one-year jump and the next valid sequence', async t => {
@@ -832,24 +853,62 @@ test('JOED-36 results: exactly five minutes is exempt; excess skew, wrong days a
   assert.equal(logs.length, 1);
 });
 
-test('JOED-36 results: the full validation error list controls exemption beyond the 20-error response slice', async t => {
+test('JOED-36 results: bounded diagnostics persist bulk faults across unique dates', async t => {
   const logs = []; t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
-  for (const variant of ['all rollover', 'mixed after slice', 'older day after slice']) {
+  for (const variant of ['distinct older dates', 'hidden mixed error']) {
     const s = await setupRollover(t);
-    s.candidate.days = Array.from({ length: 21 }, () => structuredClone(s.candidate.days[0]));
-    if (variant === 'mixed after slice') s.candidate.days[20].unattributedCount = 1;
-    if (variant === 'older day after slice') s.candidate.days[20].date = '2026-10-16';
+    const firstDay = Date.parse(`${s.candidate.days[0].date}T00:00:00.000Z`);
+    s.candidate.days = Array.from({ length: 21 }, (_, i) => ({
+      ...structuredClone(s.candidate.days[0]),
+      date: new Date(firstDay - i * 86400000).toISOString().slice(0, 10),
+    }));
+    if (variant === 'hidden mixed error') s.candidate.days[20].unattributedCount = 1;
     const checked = validateContract('results', s.candidate, { stage: 'ingress', receivedAt: at(s.time.ms) });
-    assert.ok(checked.errors.length > 20);
+    assert.equal(checked.errors.filter(error => error.rule === 'partialReasonsRequired').length, 21);
+    assert.equal(checked.errors.length, variant === 'hidden mixed error' ? 22 : 21);
+    if (variant === 'hidden mixed error') assert.deepEqual(checked.errors.at(-1), {
+      path: '$.days[20].unattributedCount', rule: 'unattributedReasonRequired',
+    });
     const response = await s.pushResults(s.candidate);
     assert.equal(response.status, 422); assert.equal(response.body.reason, 'contract_invalid');
     assert.deepEqual(response.body.errors, checked.errors.slice(0, 20));
     assert.ok(response.body.errors.every(error => error.rule === 'partialReasonsRequired'));
-    const exempt = variant === 'all rollover';
-    assert.equal(s.model.feeds().results.reason, exempt ? null : 'contract_invalid', variant);
-    assert.deepEqual(s.writes, exempt ? [] : ['feed-rejections.json'], variant);
+    assert.equal(s.model.feeds().results.reason, 'contract_invalid', variant);
+    assert.deepEqual(s.writes, ['feed-rejections.json'], variant);
+    assert.deepEqual(JSON.parse(readFileSync(join(s.dataDir, 'feed-rejections.json'))),
+      { results: 'contract_invalid' }, variant);
+    assert.deepEqual((await s.request('/joe/results.json')).body, s.original, variant);
   }
-  assert.equal(logs.length, 1);
+  assert.equal(logs.length, 0);
+});
+
+test('JOED-36 results: duplicate rollover days are durable uniqueDay faults through restart', async t => {
+  const logs = []; t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
+  const s = await setupRollover(t);
+  const snapshotBefore = readFileSync(join(s.dataDir, 'results-state.json'));
+  s.candidate.days.push(structuredClone(s.candidate.days[0]));
+  const checked = validateContract('results', s.candidate, { stage: 'ingress', receivedAt: at(s.time.ms) });
+  assert.ok(checked.errors.some(error => error.path === '$.days[1].date' && error.rule === 'uniqueDay'));
+
+  const response = await s.pushResults(s.candidate);
+  assert.equal(response.status, 422); assert.equal(response.body.reason, 'contract_invalid');
+  assert.ok(response.body.errors.some(error => error.path === '$.days[1].date' && error.rule === 'uniqueDay'));
+  assert.deepEqual(s.writes, ['feed-rejections.json']);
+  assert.deepEqual(JSON.parse(readFileSync(join(s.dataDir, 'feed-rejections.json'))), { results: 'contract_invalid' });
+  assert.deepEqual(readFileSync(join(s.dataDir, 'results-state.json')), snapshotBefore);
+  const retained = await s.request('/joe/results.json');
+  assert.deepEqual(retained.body, s.original);
+  assert.equal(retained.headers.get('x-joe-feed-reason'), 'contract_invalid');
+
+  await s.close();
+  const restarted = await setup(t, { dataDir: s.dataDir }); restarted.time.ms = s.time.ms;
+  const after = await restarted.request('/joe/results.json');
+  assert.deepEqual(after.body, s.original);
+  assert.equal(after.headers.get('x-joe-feed-reason'), 'contract_invalid');
+  assert.deepEqual(restarted.model.feeds().results.value, s.original);
+  assert.equal(restarted.model.feeds().results.reason, 'contract_invalid');
+  assert.equal((await restarted.request('/joe/state.json')).body.panels.results.retained, true);
+  assert.equal(logs.length, 0);
 });
 
 test('JOED-27 results: same machine auth, missing/wrong bearer 401 and missing token 503 precede writes', async t => {
