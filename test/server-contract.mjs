@@ -5,7 +5,7 @@ import { readFileSync, readdirSync, mkdtempSync, lstatSync, realpathSync } from 
 import { tmpdir } from 'node:os';
 import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
-import { createJoeServer } from '../server.mjs';
+import { createJoeServer, resolveInboxToken } from '../server.mjs';
 import { viennaDay } from '../time.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
@@ -117,6 +117,27 @@ test('P2 inbox auth: missing and wrong bearer return 401; unconfigured token ret
     assert.deepEqual(readdirSync(s.dataDir), []);
     assert.equal((await s.request('/joe/healthz')).body.feeds.data.reason, 'feed_not_received');
   }
+});
+
+test('#170 inbox token fallback is used only when the fixed secret file is absent', () => {
+  const fallback = 'joedesk-environment-token-fixture';
+  const reports = [];
+  const failure = code => {
+    const error = new Error(`synthetic ${code}`);
+    error.code = code;
+    return () => { throw error; };
+  };
+  const report = (...args) => reports.push(args);
+
+  assert.equal(resolveInboxToken({ readFile: failure('ENOENT'), fallback, report }), fallback);
+  assert.deepEqual(reports, []);
+
+  assert.equal(resolveInboxToken({ readFile: failure('EACCES'), fallback, report }), '');
+  assert.deepEqual(reports, [['token read failed', 'EACCES']]);
+
+  reports.length = 0;
+  assert.equal(resolveInboxToken({ readFile: failure('ENOENT'), fallback: ' 123456789012345 ', report }), '');
+  assert.deepEqual(reports, [['token read failed', 'ENOENT']]);
 });
 
 test('P2 clock ahead: five good observations survive a one-year jump and the next valid sequence', async t => {

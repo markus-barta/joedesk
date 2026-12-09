@@ -23,6 +23,26 @@ import { changedAuditKeys } from "./server/fleet-audit.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, "public", "joe");
+const TOKEN_FILE = "/run/secrets/joe-board-push-token";
+const MIN_INBOX_TOKEN_LENGTH = 16;
+
+export function resolveInboxToken({
+  readFile = fs.readFileSync,
+  fallback = process.env.JOE_INBOX_TOKEN,
+  report = console.error,
+} = {}) {
+  try {
+    return readFile(TOKEN_FILE, "utf8").trim();
+  } catch (error) {
+    // A configured secret that exists but cannot be read must fail closed.
+    if (error?.code === "ENOENT") {
+      const token = typeof fallback === "string" ? fallback.trim() : "";
+      if (token.length >= MIN_INBOX_TOKEN_LENGTH) return token;
+    }
+    report("token read failed", error?.code ?? "unknown");
+    return "";
+  }
+}
 
 export function createJoeServer({ dataDir = "/var/lib/joe-board", clock = () => new Date().toISOString(), inboxToken = null, write } = {}) {
 // Fixed container paths (not taken from request or free-form env paths).
@@ -34,7 +54,6 @@ const FLEET_ACTION_LOG_FILE = path.join(DATA_DIR, "fleet-config-actions.json");
 const FLEET_CONFIG_EXAMPLE = path.join(PUBLIC, "fleet-config.example.json");
 const FLEET_ACTION_LOG_SCHEMA = "inspr.joe.fleet-config.actions.v1";
 const FLEET_ACTOR = /^[A-Za-z0-9][A-Za-z0-9@._+-]{0,159}$/;
-const TOKEN_FILE = "/run/secrets/joe-board-push-token";
 const MAX_BODY = 262144;
 
 const PROTECTED_READS = new Set(["/joe/data.json", "/joe/history.json", "/joe/account-history.json", "/joe/history-continuity.json", "/joe/results.json", "/joe/state.json", "/joe/fleet-config.json", "/joe/fleet-config/actions.json", "/joe/board-settings.json"]);
@@ -91,18 +110,6 @@ const MIME = {
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
 };
-
-function readToken() {
-  try {
-    return fs.readFileSync(TOKEN_FILE, "utf8").trim();
-  } catch (err) {
-    // Local/dev fallback only when secret file absent.
-    const fallback = process.env.JOE_INBOX_TOKEN;
-    if (typeof fallback === "string" && fallback.length >= 16) return fallback.trim();
-    console.error("token read failed", err && err.code ? err.code : err);
-    return "";
-  }
-}
 
 function safeEqualStr(a, b) {
   const aa = Buffer.from(String(a));
@@ -358,7 +365,7 @@ function bearerToken(req) {
 
 async function handleInbox(req, res, kind = 'data') {
   if (req.method !== "POST") return sendJson(res, 405, { ok: false, reason: "route_not_found" });
-  const expected = inboxToken ?? readToken();
+  const expected = inboxToken ?? resolveInboxToken();
   if (!expected) return sendJson(res, 503, { ok: false, reason: "auth_required" });
   if (!safeEqualStr(bearerToken(req), expected)) return sendJson(res, 401, { ok: false, reason: "auth_required" });
   let raw;
