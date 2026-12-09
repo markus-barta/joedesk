@@ -2,14 +2,18 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261209003050.0.0` (`inspr-calver-3`, stable sequence 49), reserved once at `2026-12-09T00:30:50Z` for History receipt-clock validation, exact account values beyond signed 64-bit, and dated holding lines on tablet and phone (#165/#166/#167; no release-49 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
+**Candidate version:** `261209142652.0.0` (`inspr-calver-3`, stable sequence 50), reserved once at `2026-12-09T14:26:52Z` for the phone market title layout, unique Results days, and inbox token fail-closed behavior (#171/#172/#173; no release-50 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
 
-**Last deployed release:** `inspr-calver-3` / `261208140953.0.0` / sequence 48,
-published on `main` at `1097160cf8c5722c3859ba97eaab6492ebb24337` under JOED-203 and
+**Last deployed release:** `inspr-calver-3` / `261209003050.0.0` / sequence 49,
+published on `main` at `8e38f6325e453109eacd1c0b1be5c47b292fca77` by PR #169 and
 live on csb0. No verified live-since timestamp or adoption record for sequence
-48 is available in this repository. Both `previous_release` and
-`last_deployed_release` record sequence 48, with disposition `deployed` and
+49 is available in this repository. Both `previous_release` and
+`last_deployed_release` record sequence 49, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 48 (`261208140953.0.0`, JOED-203) was published on `main` at
+`1097160cf8c5722c3859ba97eaab6492ebb24337` and previously live on csb0. No
+verified live-since timestamp or adoption record for sequence 48 is available
+in this repository.
 Sequence 47 (`261119221928.0.0`, JOED-199) was published on `main` at
 `dad48e07f331562164da192106d2d11645b3c074` and previously live on csb0 since
 `2026-11-20T08:34Z` (JOED-199). Its adoption record
@@ -64,14 +68,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-49 candidate has not been published. The candidate
+cutover**. The sequence-50 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -121,7 +125,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261209003050.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261209142652.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -3420,6 +3424,55 @@ reservation-time state.
 Contract revision 11 remains accepted beside revision 10 under the same schema
 ID. The contract set remains
 `c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b`.
+Reseal the integrated runtime closure once; preserve historical artifacts and
+the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
+
+## Release 50 candidate
+
+Reserve `261209142652.0.0` at `2026-12-09T14:26:52Z` as `inspr-calver-3`, stable sequence 50,
+for three improvements already merged to `main` by integration PR #175 (head
+`f74377f`, main merge `3034ac3`): #171 (JOED-205) puts the collapsed phone Desk
+market state on a quiet second line below “New York market” at widths up to
+480 px, keeps a separator in text and accessible names, and leaves tablet and
+desktop unchanged; #172 makes the Results contract reject two daily summaries
+for the same date under its `uniqueDay` rule with HTTP 422, records the
+rejection durably, and keeps the last-good Results through restart; and #173
+makes the server fail closed instead of accepting inbox posts when the inbox
+token secret cannot be read.
+
+No release ticket is recorded for release 50. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing JOED-205, which belongs only
+to #171, or inventing a ticket.
+
+Previous and last deployed release are sequence 49 (`261209003050.0.0`), main
+`8e38f6325e453109eacd1c0b1be5c47b292fca77` (PR #169), currently live on csb0.
+No verified live-since timestamp or adoption record for sequence 49 is
+available in this repository, so neither is reconstructed. Sequence 48
+(`261208140953.0.0`, JOED-203) was previously live on csb0; its adoption record
+is also absent. The sequence-47 adoption record remains absent, and the
+sequence-46 record `adoption/261111154448.0.0.json` is unchanged. About orders
+50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy;
+all previous entries retain their original content. Earlier preparation
+sections record their reservation-time state.
+
+- Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`; JOED-149 participants re-vendoring revision 11 target that digest.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, but the complete contract set changes from
+`c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` to
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` because
+`uniqueDay` tightens Results validation. The revision and schema IDs do not
+change, and the new rule only rejects more. Participants re-vendoring revision
+11 under JOED-149 target the new digest. This coordinate leaves the integrated
+contract bytes unchanged.
+
+Before deployment, verify that the live stored Results on csb0 contains no
+duplicate dates: after restart, a stored duplicate would be marked invalid.
 Reseal the integrated runtime closure once; preserve historical artifacts and
 the legacy anchor.
 

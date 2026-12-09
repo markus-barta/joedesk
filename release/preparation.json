@@ -4,10 +4,10 @@
   "status": "candidate",
   "reservation": {
     "version_scheme": "inspr-calver-3",
-    "version": "261209003050.0.0",
+    "version": "261209142652.0.0",
     "release_channel": "stable",
-    "release_sequence": 49,
-    "reserved_at": "2026-12-09T00:30:50Z"
+    "release_sequence": 50,
+    "reserved_at": "2026-12-09T14:26:52Z"
   },
   "anchor": {
     "legacy_scheme": "calendar",
@@ -134,13 +134,13 @@
   "previous_release": {
     "product": "JoeDesk",
     "version_scheme": "inspr-calver-3",
-    "version": "261208140953.0.0",
+    "version": "261209003050.0.0",
     "release_channel": "stable",
-    "release_sequence": 48,
+    "release_sequence": 49,
     "status": "published-candidate",
     "source_branch": "main",
-    "source_commit": "1097160cf8c5722c3859ba97eaab6492ebb24337",
-    "release_set_ticket": "JOED-203",
+    "source_commit": "8e38f6325e453109eacd1c0b1be5c47b292fca77",
+    "release_set_ticket": null,
     "disposition": "deployed",
     "deployed": true,
     "note": "live on csb0; no verified live-since timestamp or adoption record in this repository"
@@ -157,9 +157,9 @@
   "last_deployed_release": {
     "product": "JoeDesk",
     "version_scheme": "inspr-calver-3",
-    "version": "261208140953.0.0",
+    "version": "261209003050.0.0",
     "release_channel": "stable",
-    "release_sequence": 48,
+    "release_sequence": 49,
     "note": "live on csb0; no verified live-since timestamp or adoption record in this repository"
   }
 }
