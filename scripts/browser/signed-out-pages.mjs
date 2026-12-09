@@ -104,15 +104,27 @@ try {
       const values = [...app.querySelectorAll('.bn, .acct-value, .v, .chart, .num, .cash-amount')].filter(n => n.getClientRects().length);
       const button = document.querySelector('[data-sign-in-reload]');
       button.focus(); const r = button.getBoundingClientRect();
-      return { sections: sections.length, labels: sections.every(n => getComputedStyle(n, '::before').content.includes('Stale')),
+      // JOED-206: a label counts where it is drawn, on a line of its own. A
+      // phone desk row leaves it to its card: as one more cell of the row's
+      // grid it pushed Since out of its column. In every other grid it spans
+      // the row: as a cell it moved each tile and calendar day one place on.
+      // A Settings section head gives it the line above its icon and words.
+      const drawn = n => { const label = getComputedStyle(n, '::before'); return label.content.includes('Stale') && label.display !== 'none'; };
+      const marked = n => drawn(n) || (n.matches('.desk-row') && getComputedStyle(n, '::before').display === 'none' && drawn(n.closest('.dcard[data-frozen]')));
+      const contentWidth = n => { const s = getComputedStyle(n); return n.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); };
+      const sideBySide = row => { const box = row.getBoundingClientRect(), figures = [...row.querySelectorAll('.compact-figure')].map(n => n.getBoundingClientRect());
+        return figures.length === 2 && Math.abs(figures[0].top - figures[1].top) < 1 && figures.every(f => f.width >= 60 && f.left >= box.left - 1 && f.right <= box.right + 1 && f.bottom <= box.bottom + 1); };
+      return { sections: sections.length, labels: sections.every(marked),
+        labelRows: sections.filter(n => n.matches('.sec-head') || (getComputedStyle(n).display === 'grid' && !n.matches('.desk-disclosure'))).every(n => Math.abs(parseFloat(getComputedStyle(n, '::before').width) - contentWidth(n)) < 1),
+        deskRows: [...app.querySelectorAll('.desk-row')].filter(n => n.getClientRects().length).every(sideBySide),
         muted: values.every(n => Number(getComputedStyle(n).opacity) < 1 || Boolean(n.closest('.chart, .acct-value, .acct-change, .bars'))),
-        headers: [...app.querySelectorAll('.sec-h, .sec-head, .scr-h, .desk-disclosure')].filter(n => n.getClientRects().length).every(n => n.closest('[data-frozen]') && getComputedStyle(n, '::before').content.includes('Stale')),
-        collapsed: [...app.querySelectorAll('[data-desk-disclosure="positions"], [data-desk-disclosure="kept"]')].filter(n => n.getClientRects().length && n.getAttribute('aria-expanded') === 'false').every(n => n.hasAttribute('data-frozen') && getComputedStyle(n, '::before').content.includes('Stale')),
+        headers: [...app.querySelectorAll('.sec-h, .sec-head, .scr-h, .desk-disclosure')].filter(n => n.getClientRects().length).every(n => n.closest('[data-frozen]') && marked(n)),
+        collapsed: [...app.querySelectorAll('[data-desk-disclosure="positions"], [data-desk-disclosure="kept"]')].filter(n => n.getClientRects().length && n.getAttribute('aria-expanded') === 'false').every(n => n.hasAttribute('data-frozen') && drawn(n)),
         desaturated: getComputedStyle(app).filter.includes('grayscale(1)'),
         animations: [...app.querySelectorAll('*')].some(n => getComputedStyle(n).animationName !== 'none'),
         reload: document.activeElement === button && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) };
     })()`);
-    assert.ok(view.sections && view.labels && view.headers && view.collapsed && view.muted && view.desaturated && !view.animations && view.reload, `${tag}: frozen visual guard ${JSON.stringify(view)}`);
+    assert.ok(view.sections && view.labels && view.labelRows && view.deskRows && view.headers && view.collapsed && view.muted && view.desaturated && !view.animations && view.reload, `${tag}: frozen visual guard ${JSON.stringify(view)}`);
   };
   const interact = () => page.evaluate(`(() => {
     for (const node of document.querySelectorAll('#acctChart, #histChart, #heroChart, #curve')) {
