@@ -1712,10 +1712,21 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
    saved Settings values. Desaturation also removes every green live cue. */
 #app[data-last-known] { filter: grayscale(1); }
 #app[data-last-known] [data-frozen] { color: var(--ink-3); }
-#app[data-last-known] [data-frozen]::before { content: "Stale · not updating"; display: block; color: var(--ink-2); font-size: 12px; font-weight: 600; line-height: 20px; }
+/* JOED-206: the label is a line of its own. In a grid it spans the row; as
+   one more cell it moved every tile and calendar day one place on, and put
+   each week's total beside the next week. */
+#app[data-last-known] [data-frozen]::before { content: "Stale · not updating"; display: block; grid-column: 1 / -1; color: var(--ink-2); font-size: 12px; font-weight: 600; line-height: 20px; }
 #app[data-last-known] :is(.desk-disclosure, #calSum)::before { white-space: normal; }
-#app[data-last-known] .desk-disclosure[data-frozen] { flex-wrap: wrap; }
-#app[data-last-known] .desk-disclosure[data-frozen]::before { flex-basis: 100%; text-align: left; }
+/* A phone section header is a grid of its title and chevron: the label leads
+   the title's column, beside the chevron. */
+#app[data-last-known] .desk-disclosure[data-frozen]::before { grid-column: 1; text-align: left; }
+/* A phone desk row is a five-column grid in a card without padding. The
+   card's label speaks for the row, at the row's inset; the row's own label
+   was a sixth cell that pushed Since out of its column. */
+#app[data-last-known] .desk-row[data-frozen]::before { display: none; }
+@media (max-width: 480px) {
+  #app[data-last-known] #desks .dcard[data-frozen]::before { padding: 8px 10px 0; }
+}
 #app[data-last-known] :is(#positionsTitle, #keptTitle, #calSum) { opacity: .6; }
 #app[data-last-known] :is(.bn, .num, .acct-value, .acct-change, .cash-amount, .v, .pct, .tval, .chart, .bars, .position-summary, .position-mobile, .f-saved, input, select, textarea) { opacity: .6; }
 #app[data-last-known] *, #app[data-last-known] *::before, #app[data-last-known] *::after { animation: none !important; transition: none !important; }

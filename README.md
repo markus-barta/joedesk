@@ -2610,6 +2610,17 @@ explains **Results are unavailable: sign-in expired — reload.** once, as the
 board freezes. Dashes remain dashes; an existing Results record and its sentence
 are retained exactly.
 
+The **Stale · not updating** label takes a line of its own (JOED-206). It is a
+`::before` of each frozen section and header; where that element is a grid, a
+plain block label was one more cell: Results' tiles and calendar days moved one
+place on, each week's total stood beside the next week, the Results hero lost
+its two columns, and a phone desk row lost its Since figure. The label now
+spans the row of any grid. A phone section header keeps it in the title's
+column, beside the chevron. A phone desk row leaves it to its card, at the
+row's inset. The signed-out browser gate counts a label only where it is drawn
+and measures both layouts: a label as wide as its grid, and both figures of a
+phone desk row side by side inside the row.
+
 The entire board is `inert`, with the banner outside it. Expiry closes native
 modals, chart inspectors and popovers so Reload remains reachable. Pending
 chart touch/long-press timers, animation frames, tip dismissals and version-copy
