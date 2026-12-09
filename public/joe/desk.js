@@ -1288,7 +1288,7 @@ export function positionsHtml(ctx) {
   const today = ctx.now ? localDay(ctx.now, NY) : null;
   // A snapshot commonly stamps every row at the same instant. Convert each
   // timestamp once per render; the next render still observes midnight.
-  const openedLabels = new Map(), updatedLabels = new Map();
+  const openedLabels = new Map(), updatedLabels = new Map(), updatedNotes = new Map();
   const body = sorted.map(r => {
     const cur = r.mark?.currency ?? r.marketValue?.currency ?? 'USD';
     const value = r.marketValue ? decimalUnits(r.marketValue.amount) : null, max = maxByCurrency.get(r.marketValue?.currency) ?? 0n;
@@ -1298,7 +1298,12 @@ export function positionsHtml(ctx) {
       ` · opened ${localDay(r.openedAt, NY) === today ? `today ${timeHM(r.openedAt)}` : dayDDM(r.openedAt)}`);
     if (r.updatedAt && !updatedLabels.has(r.updatedAt)) {
       const full = `Updated ${dateTimeFull(r.updatedAt)} Vienna`;
-      updatedLabels.set(r.updatedAt, `<time datetime="${esc(r.updatedAt)}" role="img" title="${esc(full)}" aria-label="${esc(full)}">${updatedShort(r.updatedAt, today)}</time>`);
+      const short = updatedShort(r.updatedAt, today);
+      updatedLabels.set(r.updatedAt, `<time datetime="${esc(r.updatedAt)}" role="img" title="${esc(full)}" aria-label="${esc(full)}">${short}</time>`);
+      // Below 1181 px the Updated column is hidden. A row from another
+      // session day then says so in its holding line; today's rows stay quiet.
+      updatedNotes.set(r.updatedAt, today && localDay(r.updatedAt, NY) === today ? ''
+        : `<span class="position-updated"> · updated <time datetime="${esc(r.updatedAt)}" title="${esc(full)}">${short}</time></span>`);
     }
     const opened = openedLabels.get(r.openedAt) ?? '';
     const legacy = r.scope === 'legacy' ? ` · older holding, outside the ${term('stage0', 'first stage')}` : '';
@@ -1307,7 +1312,7 @@ export function positionsHtml(ctx) {
     const worth = value === null ? positionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
       ${symBadge(r.symbol, r.desk)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}</span><span class="position-mobile">${r.side === 'long' ? 'Long' : 'Short'} ${quantity} · last price ${mark} · worth ${worth}</span>${positionReasons(r, cell, shared)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${r.side === 'long' ? 'Long' : 'Short'} ${quantity} · last price ${mark} · worth ${worth}</span>${positionReasons(r, cell, shared)}</div>
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>

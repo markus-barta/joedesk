@@ -77,7 +77,7 @@ test('JOED-158 calendar memo: the 4097th distinct date evicts old successors; re
   assert.equal(nextDays.size, 2, 'the evicted successor was recomputed and cached');
 });
 
-test('JOED-156 model: the endpoint becomes two typed series; anything off the documented shape is refused', () => {
+test('JOED-156 model: the endpoint becomes two compact series; anything off the documented shape is refused', () => {
   const h = M.acceptAccountHistory(history());
   assert.equal(h.short.source, 'short');
   assert.equal(h.daily.source, 'daily');
@@ -85,12 +85,12 @@ test('JOED-156 model: the endpoint becomes two typed series; anything off the do
   const gap = h.short.v.findIndex(Number.isNaN);
   assert.ok(gap > 0 && h.short.u[gap] === 0n && M.reasonAt(h.short, gap) === 'gateway_down' && M.reasonAt(h.short, gap - 1) === null, 'an unavailable value is a gap with its reason, never a value');
   assert.equal(h.short.u[0], decimalUnits('27000.00'), 'exact amounts are kept, as units');
-  // Compact columns, each with its own buffer, ready to transfer from a worker.
-  assert.ok(h.short.t instanceof Float64Array && h.short.v instanceof Float64Array && h.short.u instanceof BigInt64Array && h.short.why instanceof Uint8Array);
+  // Fixed-width columns have transferable buffers; exact money has no width limit.
+  assert.ok(h.short.t instanceof Float64Array && h.short.v instanceof Float64Array && Array.isArray(h.short.u) && h.short.u.every(u => typeof u === 'bigint') && h.short.why instanceof Uint8Array);
   assert.ok(h.daily.t instanceof Float64Array && Array.isArray(h.daily.day) && h.short.day === null);
   const buffers = M.accountTransferables(h);
-  assert.equal(buffers.length, 8);
-  assert.equal(new Set(buffers).size, 8, 'no buffer twice');
+  assert.equal(buffers.length, 6);
+  assert.equal(new Set(buffers).size, 6, 'no buffer twice');
   assert.deepEqual(h.daily.day.slice(-2), ['2026-10-13', '2026-10-14']);
   assert.ok(!h.daily.day.includes('2026-10-01'), 'a missing day stays missing');
   // A day that recorded only cash has no account value.
@@ -105,7 +105,6 @@ test('JOED-156 model: the endpoint becomes two typed series; anything off the do
     b => { b.points[3].t = '2026-10-12 10:00'; },
     b => { b.dailyCloses.days.reverse(); },
     b => { b.dailyCloses.days[2].equityAt = b.dailyCloses.days[3].equityAt; },
-    b => { b.points[3].account.equity = { amount: '92233720369', currency: 'EUR' }; },
     b => { delete b.dailyCloses; },
   ];
   for (const change of bad) { const b = history(); change(b); assert.throws(() => M.acceptAccountHistory(b), /contract_invalid/); }
@@ -115,6 +114,21 @@ test('JOED-156 model: the endpoint becomes two typed series; anything off the do
   lost.reason = 'history_write_failed';
   const seen = M.acceptAccountHistory(lost);
   assert.deepEqual([seen.short.reason, seen.daily.reason, seen.daily.loss?.at], ['history_write_failed', 'contract_invalid', '2026-10-12T08:00:00.000Z']);
+});
+
+test('account model keeps contract-valid exact values beyond signed 64-bit units', () => {
+  const amount = '9007199254740993.12345678', later = '9007199254740994.12345678', b = history();
+  b.points[0].account.equity.amount = amount;
+  b.dailyCloses.days[0].equity.amount = `-${amount}`;
+  const h = M.acceptAccountHistory(b);
+  assert.equal(h.short.u[0], decimalUnits(amount), 'the short series keeps every decimal digit');
+  assert.equal(h.daily.u[0], decimalUnits(`-${amount}`), 'the daily series does too, including a negative value');
+  const live = M.withLive(h.short, { t: SNAP, observedAt: valid.data.brokerAccount.observedAt, amount: later });
+  assert.equal(live.u.at(-1), decimalUnits(later), 'the live edge has the same arbitrary precision');
+  assert.ok(Array.isArray(live.u));
+  const change = M.rangeChange(live, [live.t[0], SNAP]);
+  assert.equal(change.startUnits, decimalUnits(amount));
+  assert.equal(change.change, decimalUnits(later) - decimalUnits(amount), 'the account performance stays exact above 64-bit units');
 });
 
 
@@ -130,7 +144,7 @@ test('JOED-156 model: only a current, exact account value joins the chart, after
   const h = M.acceptAccountHistory(history());
   const short = M.withLive(h.short, live);
   assert.deepEqual([short.t.at(-1), short.u.at(-1), short.live, short.t.length], [SNAP, decimalUnits('28000'), SNAP, h.short.t.length + 1]);
-  assert.ok(short.u instanceof BigInt64Array && short.why.at(-1) === 0, 'still compact columns');
+  assert.ok(Array.isArray(short.u) && short.why.at(-1) === 0, 'still compact columns');
   assert.equal(M.withLive(short, live), short, 'the same snapshot never joins twice');
   assert.equal(M.withLive(h.short, { ...live, t: h.short.t.at(-1) }), h.short, 'nor one the server already recorded');
   const daily = M.withLive(h.daily, live);

@@ -1,7 +1,8 @@
 // The whole account's history (two stores, up to 2 MiB each) is fetched,
 // parsed and checked here, off the page's main thread, through the same
 // acceptance as on the page (acceptAccountHistory); the page receives the
-// compact columns by transfer, never a copy. The page starts this worker
+// fixed-width columns by transfer and exact BigInt amounts by clone. The page
+// starts this worker
 // under its release's own path (as history-worker.js), so the imports below
 // resolve to that same release.
 //

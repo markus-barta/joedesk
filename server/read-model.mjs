@@ -153,6 +153,9 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     const stored = readJson(historyFile, HISTORY_CAP);
     history = stored.value;
     if (stored.format !== 'joedesk.history-store.v2' || !validateContract('history', history).ok ||
+        // Both envelope clocks are the same trusted server receipt. Without
+        // that receipt, History cannot report a truthful age after restart.
+        history.generatedAt !== history.receivedAt ||
         measureHistory(structuredClone(history)) !== history.sizeBytes) throw new Error('contract_invalid');
   } catch (error) {
     history = null;
