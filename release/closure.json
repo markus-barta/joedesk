@@ -79,8 +79,8 @@
     },
     {
       "path": "contracts/semantics.mjs",
-      "size": 14735,
-      "sha256": "c6e79bf2d9cf904b17234e901b3dee9ab7cba87dde47c80338c34ecc9df19eaf"
+      "size": 14864,
+      "sha256": "607046a29dd7ce44fab287eb9b93d084039ec2459dce5da7b6dc27bd7693ebbc"
     },
     {
       "path": "contracts/vienna-date.mjs",
@@ -119,8 +119,8 @@
     },
     {
       "path": "public/joe/app.css",
-      "size": 133604,
-      "sha256": "908e0721a797daf46dd825b53c96521d32dc3546d1a294ac4dacbc54410a0023"
+      "size": 133815,
+      "sha256": "de36e494e89798cbfa7baa2fc49aac91b44c292c4a8461c19a4403a7a3663d8d"
     },
     {
       "path": "public/joe/app.js",
@@ -159,8 +159,8 @@
     },
     {
       "path": "public/joe/desk.js",
-      "size": 110842,
-      "sha256": "64a7e6f0fbff7403351b36f3067f79749a028088b4bf43aa1c274caa7a788130"
+      "size": 111067,
+      "sha256": "e0e6880201fefc234af35fb9df474a6e1e040b531c87f12ebbcb1c7944e4c84e"
     },
     {
       "path": "public/joe/events.js",
@@ -340,7 +340,7 @@
     {
       "path": "release/contracts.json",
       "size": 2815,
-      "sha256": "de73dcc195e3054bb0ea53882c994f7255adb3f5567e5af1adb9eb6069c19747"
+      "sha256": "d2b4976c11696d71c1248addab7200ae0d1b1bedfe4b4478314e3b7914cc5212"
     },
     {
       "path": "release/data-migration.mjs",
@@ -359,8 +359,8 @@
     },
     {
       "path": "server.mjs",
-      "size": 32155,
-      "sha256": "9e17f0ca89eafa88453513707e2764ea970b24ffeb9f2a54c77f3ecd1f5f86a8"
+      "size": 32361,
+      "sha256": "85c3f831c08970ad14ba9ed7fd076d6ef3f39356acc12786ed98b43704d09cf0"
     },
     {
       "path": "server/account-history.mjs",
