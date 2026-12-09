@@ -2037,3 +2037,52 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 50 candidate
+
+Reserve `261209142652.0.0` at `2026-12-09T14:26:52Z` as `inspr-calver-3`, stable sequence 50,
+for three improvements already merged to `main` by integration PR #175 (head
+`f74377f`, main merge `3034ac3`): #171 (JOED-205) puts the collapsed phone Desk
+market state on a quiet second line below “New York market” at widths up to
+480 px, keeps a separator in text and accessible names, and leaves tablet and
+desktop unchanged; #172 makes the Results contract reject two daily summaries
+for the same date under its `uniqueDay` rule with HTTP 422, records the
+rejection durably, and keeps the last-good Results through restart; and #173
+makes the server fail closed instead of accepting inbox posts when the inbox
+token secret cannot be read.
+
+No release ticket is recorded for release 50. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing JOED-205, which belongs only
+to #171, or inventing a ticket.
+
+Previous and last deployed release are sequence 49 (`261209003050.0.0`), main
+`8e38f6325e453109eacd1c0b1be5c47b292fca77` (PR #169), currently live on csb0.
+No verified live-since timestamp or adoption record for sequence 49 is
+available in this repository, so neither is reconstructed. Sequence 48
+(`261208140953.0.0`, JOED-203) was previously live on csb0; its adoption record
+is also absent. The sequence-47 adoption record remains absent, and the
+sequence-46 record `adoption/261111154448.0.0.json` is unchanged. About orders
+50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy;
+all previous entries retain their original content. Earlier preparation
+sections record their reservation-time state.
+
+- Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to `43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`; JOED-149 participants re-vendoring revision 11 target that digest.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, but the complete contract set changes from
+`c266b39e33e6e15be491263b0ca3575598dd264da3e1a9f6d5a147fc9f1bd49b` to
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f` because
+`uniqueDay` tightens Results validation. The revision and schema IDs do not
+change, and the new rule only rejects more. Participants re-vendoring revision
+11 under JOED-149 target the new digest. This coordinate leaves the integrated
+contract bytes unchanged.
+
+Before deployment, verify that the live stored Results on csb0 contains no
+duplicate dates: after restart, a stored duplicate would be marked invalid.
+Reseal the integrated runtime closure once; preserve historical artifacts and
+the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.

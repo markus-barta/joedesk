@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261209003050.0.0",
+    APP_VERSION: "261209142652.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 49,
+    RELEASE_SEQUENCE: 50,
     VERSION_HISTORY: [
+      {
+        version: "261209142652.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-09",
+        title: "Clearer phone market, stricter Results and inbox",
+        changes: [
+          "Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to 43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f; JOED-149 participants re-vendoring revision 11 target that digest.",
+        ],
+      },
       {
         version: "261209003050.0.0",
         versionScheme: "inspr-calver-3",
