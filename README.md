@@ -2617,9 +2617,11 @@ place on, each week's total stood beside the next week, the Results hero lost
 its two columns, and a phone desk row lost its Since figure. The label now
 spans the row of any grid. A phone section header keeps it in the title's
 column, beside the chevron. A phone desk row leaves it to its card, at the
-row's inset. The signed-out browser gate counts a label only where it is drawn
-and measures both layouts: a label as wide as its grid, and both figures of a
-phone desk row side by side inside the row.
+row's inset. A Settings section head, a flex row of an icon and its words,
+gives it the line above both; as a third item it wrapped to two or three lines
+beside the icon. The signed-out browser gate counts a label only where it is
+drawn and measures the layouts: a label as wide as its grid or Settings head,
+and both figures of a phone desk row side by side inside the row.
 
 The entire board is `inert`, with the banner outside it. Expiry closes native
 modals, chart inspectors and popovers so Reload remains reachable. Pending

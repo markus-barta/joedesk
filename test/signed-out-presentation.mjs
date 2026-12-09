@@ -164,10 +164,16 @@ test('JOED-206 frozen label: a line of its own in every grid, never one more cel
   assert.match(css, /\n@media \(max-width: 480px\) \{\n  #app\[data-last-known\] #desks \.dcard\[data-frozen\]::before \{ padding: 8px 10px 0; \}\n\}/);
   assert.match(css, /\n  #desks \.dcard \{ padding: 0; gap: 0; \}/, 'the phone card has no padding of its own');
   // The header was never a flex container: no flex rule pretends to place its label.
-  for (const line of frozen) assert.doesNotMatch(line, /flex-wrap|flex-basis/, line);
+  for (const line of frozen.filter(line => line.includes('.desk-disclosure'))) assert.doesNotMatch(line, /flex/, line);
+  // A Settings section head is a flex row of an icon and its words. The label
+  // takes the line above both; as a third item it wrapped beside the icon.
+  assert.match(css, /\n\.sec-head \{ display: flex; align-items: flex-start; gap: 12px; \}/);
+  assert.match(readFileSync(new URL('../public/joe/settings.js', import.meta.url), 'utf8'), /`<div class="sec-head"><span class="ico-sq">\$\{icon\(ic\)\}<\/span><div><h2 /, 'an icon and one block of words');
+  for (const rule of ['#app[data-last-known] .sec-head[data-frozen] { flex-wrap: wrap; row-gap: 0; }', '#app[data-last-known] .sec-head[data-frozen]::before { flex: 0 0 100%; }',
+    '#app[data-last-known] .sec-head[data-frozen] > div { flex: 1 1 0; min-width: 0; }']) assert.ok(frozen.includes(rule), rule);
   // The browser gate counts a label only where it is drawn and measures both layouts.
   assert.match(gate, /const drawn = n => \{ const label = getComputedStyle\(n, '::before'\); return label\.content\.includes\('Stale'\) && label\.display !== 'none'; \};/);
-  assert.match(gate, /labelRows: sections\.filter\(n => getComputedStyle\(n\)\.display === 'grid' && !n\.matches\('\.desk-disclosure'\)\)\.every\(/);
+  assert.match(gate, /labelRows: sections\.filter\(n => n\.matches\('\.sec-head'\) \|\| \(getComputedStyle\(n\)\.display === 'grid' && !n\.matches\('\.desk-disclosure'\)\)\)\.every\(/);
   assert.match(gate, /deskRows: \[\.\.\.app\.querySelectorAll\('\.desk-row'\)\]\.filter\(n => n\.getClientRects\(\)\.length\)\.every\(sideBySide\)/);
   assert.match(gate, /assert\.ok\(view\.sections && view\.labels && view\.labelRows && view\.deskRows && view\.headers && /);
 });

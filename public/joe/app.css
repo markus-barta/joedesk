@@ -1726,6 +1726,11 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
    card's label speaks for the row, at the row's inset; the row's own label
    was a sixth cell that pushed Since out of its column. */
 #app[data-last-known] .desk-row[data-frozen]::before { display: none; }
+/* A Settings section head is an icon beside its words: the label takes the
+   line above both instead of a narrow third column of its own. */
+#app[data-last-known] .sec-head[data-frozen] { flex-wrap: wrap; row-gap: 0; }
+#app[data-last-known] .sec-head[data-frozen]::before { flex: 0 0 100%; }
+#app[data-last-known] .sec-head[data-frozen] > div { flex: 1 1 0; min-width: 0; }
 @media (max-width: 480px) {
   #app[data-last-known] #desks .dcard[data-frozen]::before { padding: 8px 10px 0; }
 }

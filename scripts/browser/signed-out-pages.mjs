@@ -108,13 +108,14 @@ try {
       // phone desk row leaves it to its card: as one more cell of the row's
       // grid it pushed Since out of its column. In every other grid it spans
       // the row: as a cell it moved each tile and calendar day one place on.
+      // A Settings section head gives it the line above its icon and words.
       const drawn = n => { const label = getComputedStyle(n, '::before'); return label.content.includes('Stale') && label.display !== 'none'; };
       const marked = n => drawn(n) || (n.matches('.desk-row') && getComputedStyle(n, '::before').display === 'none' && drawn(n.closest('.dcard[data-frozen]')));
       const contentWidth = n => { const s = getComputedStyle(n); return n.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight); };
       const sideBySide = row => { const box = row.getBoundingClientRect(), figures = [...row.querySelectorAll('.compact-figure')].map(n => n.getBoundingClientRect());
         return figures.length === 2 && Math.abs(figures[0].top - figures[1].top) < 1 && figures.every(f => f.width >= 60 && f.left >= box.left - 1 && f.right <= box.right + 1 && f.bottom <= box.bottom + 1); };
       return { sections: sections.length, labels: sections.every(marked),
-        labelRows: sections.filter(n => getComputedStyle(n).display === 'grid' && !n.matches('.desk-disclosure')).every(n => Math.abs(parseFloat(getComputedStyle(n, '::before').width) - contentWidth(n)) < 1),
+        labelRows: sections.filter(n => n.matches('.sec-head') || (getComputedStyle(n).display === 'grid' && !n.matches('.desk-disclosure'))).every(n => Math.abs(parseFloat(getComputedStyle(n, '::before').width) - contentWidth(n)) < 1),
         deskRows: [...app.querySelectorAll('.desk-row')].filter(n => n.getClientRects().length).every(sideBySide),
         muted: values.every(n => Number(getComputedStyle(n).opacity) < 1 || Boolean(n.closest('.chart, .acct-value, .acct-change, .bars'))),
         headers: [...app.querySelectorAll('.sec-h, .sec-head, .scr-h, .desk-disclosure')].filter(n => n.getClientRects().length).every(n => n.closest('[data-frozen]') && marked(n)),
