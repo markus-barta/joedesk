@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261209142652.0.0",
+    APP_VERSION: "261209215452.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 50,
+    RELEASE_SEQUENCE: 51,
     VERSION_HISTORY: [
+      {
+        version: "261209215452.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-09",
+        title: "Aligned signed-out grids and clearer holdings",
+        changes: [
+          "Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today's-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board's words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261209142652.0.0",
         versionScheme: "inspr-calver-3",

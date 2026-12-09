@@ -2086,3 +2086,44 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 51 candidate
+
+Reserve `261209215452.0.0` at `2026-12-09T21:54:52Z` as `inspr-calver-3`, stable sequence 51,
+for JOED-206, already merged to `main` by integration PR #177 (head `8a161cb`,
+main merge `7e6974a`): #174 (head `35a26287`) keeps signed-out labels from
+disturbing board grid placement; separates panel and price health from each
+row's Today's-result precision in Positions and Kept holdings, so healthy
+closed sections stay quiet; shows short quantities without a duplicate minus;
+removes producer valuation sentences from History › Desk changes and renders
+v2 issue codes in the board's reason words; and preserves the spaces in the
+whole-account base-currency chip.
+
+No release ticket is recorded for release 51. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing JOED-206, which belongs only
+to feature PR #174, or inventing a release ticket.
+
+Previous and last deployed release are sequence 50 (`261209142652.0.0`), main
+`31a75e1e880eea4061e47f48260efcbf20d9fcfb` (PR #176), live on csb0 since
+19:22 Europe/Vienna on 2026-12-09 with `/joe/healthz` verified. No adoption
+record for sequence 50 is available in this repository, so none is
+reconstructed. The sequence-49, sequence-48 and sequence-47 adoption records
+are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 51, 50, 49, 48,
+47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy; all
+previous entries retain their original content. Earlier preparation sections
+record their reservation-time state.
+
+- Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today's-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board's words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, and the complete contract set remains
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
