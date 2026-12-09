@@ -1595,7 +1595,9 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 .acct-eyebrow { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; min-height: 22px; font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--ink-2); }
 .acct-eyebrow > .i { width: 15px; height: 15px; color: var(--ink-3); }
 .acct-title { font: inherit; color: inherit; }
-.acct-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--sunken); color: var(--ink-2); font: 600 11px/20px var(--mono); letter-spacing: .02em; white-space: nowrap; }
+/* One run of words on its 20 px line, never a flex row: as flex items “EUR · ”,
+   “account ” and “base currency” lost their spaces (“EUR ·accountbase currency”). */
+.acct-chip { display: inline-block; height: 20px; padding: 0 7px; border-radius: 6px; background: var(--sunken); color: var(--ink-2); font: 600 11px/20px var(--mono); letter-spacing: .02em; white-space: nowrap; }
 .acct-chip.keep { background: color-mix(in srgb, var(--desk-joel) 14%, transparent); color: var(--ink); font-family: var(--font); letter-spacing: 0; }
 .acct-narrow, .acct-details { display: none; }
 .acct-value { height: 58px; margin-top: 8px; font-size: 52px; line-height: 58px; font-weight: 650; letter-spacing: -.035em; }

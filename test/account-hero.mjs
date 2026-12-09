@@ -78,6 +78,12 @@ test('JOED-156 hero: the whole account first, its change for the range, Cash and
   assert.equal(p.text('#acctTitle .acct-wide'), 'IB paper account · whole account');
   assert.ok(p.$('#acctTitle .term[data-term="paperacct"]'), 'the trade term behind it is explained');
   assert.equal(p.text('.acct-eyebrow .acct-chip.keep'), 'incl. kept holdings');
+  // JOED-206: the base-currency chip mixes words and an element (the phone
+  // drops "account"). As a flex row its three runs lost the spaces between
+  // them: "EUR ·accountbase currency" above 480 px. A chip is one run of words.
+  assert.equal(p.$('.acct-eyebrow .acct-chip.mono').textContent, 'EUR · account base currency');
+  assert.equal(p.$('.acct-eyebrow .acct-chip.mono .acct-wide').textContent, 'account ', 'the word the phone drops is an element between two runs of text');
+  assert.match(readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8'), /\n\.acct-chip \{ display: inline-block; height: 20px; /);
   // 1M: from the 13 Sep close to the value shown now.
   assert.equal(p.text('#acctChange .acct-rng'), '1M');
   assert.equal(p.text('#acctChange .bn'), '+€1.800,00');
