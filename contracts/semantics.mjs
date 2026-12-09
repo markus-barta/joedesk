@@ -185,8 +185,11 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
     // Partial days have incomplete numbers. Full days cover every
     // desk that closed trades, including desks missing from the summary.
     // Dates absent from days[] are not yet reconciled. Never round the sums.
+    const seenDays = new Set();
     payload.days.forEach((day, i) => {
       const at = `$.days[${i}]`;
+      if (seenDays.has(day.date)) fail(`${at}.date`, 'uniqueDay');
+      seenDays.add(day.date);
       if (today && day.date < today && day.coverage === 'partial' && !day.partialReasons?.length)
         fail(`${at}.partialReasons`, 'partialReasonsRequired');
       if (day.partialReasons) {
