@@ -35,6 +35,7 @@ import './feed-robust.mjs';
 import './signed-out-presentation.mjs';
 import './signed-out-pages.mjs';
 import './position-claims.mjs';
+import './live-feed-shape.mjs';
 import './history-view.mjs';
 import './header-nav.mjs';
 import './chart-axis.mjs';

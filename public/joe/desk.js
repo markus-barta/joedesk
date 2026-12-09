@@ -119,8 +119,11 @@ export function disclosureProblem(candidates) {
     const first = list[0];
     return { tone: first.tone, icon: first.icon, text: first.label + (first.reason ? ` · ${first.reason}` : ''), detail };
   };
-  const sharedReason = sharedSectionReason(candidates.map(([, cell]) => cell)) ??
-    candidates.filter(([, cell]) => Array.isArray(cell?.value)).map(([, cell]) => positionSectionReason(cell)).find(Boolean) ?? null;
+  // A position section's header shares the reason its body states ("Prices
+  // unavailable · …"), so the open header never repeats the body's line and
+  // keeps every other warning; any other header, the reason its figures repeat.
+  const sharedReason = candidates.filter(([, cell]) => Array.isArray(cell?.value)).map(([, cell]) => positionSectionReason(cell)).find(Boolean) ??
+    sharedSectionReason(candidates.map(([, cell]) => cell)) ?? null;
   return { ...summarize(problems), sharedReason,
     expanded: sharedReason ? summarize(problems.filter(p => p.why !== sharedReason)) : null };
 }

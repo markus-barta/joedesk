@@ -209,6 +209,25 @@ test('JOED-206 phone summary: a not-exact Today’s result never leads a closed 
   ] };
   assert.deepEqual(rowProblems(cell).map(([label, problem]) => [label, problem.reason]),
     [['AAA Last price', 'position_stale'], ['AAA desk', 'desk_unmapped'], ['CCC Today’s result', 'source_unavailable']]);
+  // One kept holding is not exact, the other is not reported by the broker.
+  // The header shares the reason the body states, so the open header keeps the
+  // warning the body does not state instead of repeating the body's line.
+  const mixed = context(liveSnapshot(snapshot => {
+    // The producer writes a withheld row's reasons in this field order.
+    const fields = ['quantity', 'mark', 'marketValue', 'dayPnl', 'openPnl'];
+    for (const [row, reason] of [[snapshot.positions.rows.at(-2), 'not_exact_yet'], [snapshot.positions.rows.at(-1), 'source_unavailable']]) {
+      for (const field of fields) row[field] = null;
+      row.reasons = Object.fromEntries(fields.map(field => [field, reason]));
+    }
+  }));
+  const kept = summary(mixed, 'kept', 'Kept holdings'), body = htmlDocument(keptHtml(mixed));
+  assert.match(words(body.querySelector('.pstate')), /^Prices unavailable · not exact/);
+  assert.equal(positionSectionReason(mixed.states.kept), 'not exact');
+  assert.equal(kept.sharedReason, 'not exact');
+  assert.equal(kept.text, 'TSLA Quantity: unavailable · not reported by the broker');
+  assert.equal(kept.expanded.text, kept.text, 'the open header keeps the other holding’s warning');
+  assert.doesNotMatch(kept.detail, /SXR8 Today’s result/);
+  assert.match(kept.detail, /SXR8 Quantity: not exact.*TSLA Today’s result: unavailable|TSLA Today’s result: unavailable.*SXR8 Quantity: not exact/);
 });
 
 test('JOED-206 positions: a short holding reads “Short 12”, as Results writes a short trade, never “Short −12”', () => {

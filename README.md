@@ -1840,6 +1840,18 @@ height. The phone section is then titled “Market hours” instead of
 “Today’s chart”. Within a phase nothing moves; the box appears with the first
 point of a session.
 
+JOED-206 applies the same rule to History's Desk changes. The v2 producer
+writes one of the valuation sentences into every desk's `action`, by how many
+of its money figures it withholds, so the list recorded a “what it does” entry
+each time a figure turned null or came back and pushed real changes out of its
+20 shown entries. The sentences live in one list (`PUSHER_STATUS`, `events.js`,
+shared with the desk cards): they are never a desk change and never the suffix
+of a state change (“Now sitting out”, not “Now sitting out: Valuation is not
+exact yet.”). A list stored by an earlier release is read without them. A
+desk's own activity sentence is still recorded. A v2 `issues` reason code reads
+in the board's reason words (“Desk ledger not reconciled”); an older feed's
+sentence stays as sent, with a capital first letter.
+
 Amy's A3 (2026-10-29, JOED-148) changes one light rule. During New York
 regular hours a Today that the feed explains as not exact no longer turns the
 header yellow: the board stays green, and Details says why once, in its
@@ -2380,6 +2392,21 @@ geometry check at 390/1024/1440 in both themes. The phone transition checks
 visible collapsed summaries first, then opens the disclosures and checks each
 body and its rows; expanded and collapsed geometry checks remain. Execution
 belongs to agm2 CI.
+
+JOED-206 keeps a position's Today's result out of the section's shared reason.
+The v2 producer sends every position row with a null Today's result
+(`not_exact_yet`) beside real prices; two such rows, and the two kept holdings
+are always two, made the section say “Prices unavailable · not exact” above
+prices it showed. The shared reason is now the panel's own or that of missing
+quantities, prices, worths and open results. Today's result has no column: a
+row says “Today’s result: not exact”, or keeps “Today’s result: —” while the
+prices share that reason. On a phone, a row's not-exact Today's result is no
+warning of the closed section either (it led the section's one line for good,
+ahead of a panel that went stale); a missing price, an unmatched desk and a
+faulty Today's result still are. The feed's quantity is the broker's signed
+position: a short holding reads “Short 12”, as Results writes a short trade,
+and its worth keeps its sign. `test/live-feed-shape.mjs` renders a snapshot of
+the producer's shape.
 The hero keeps its primary results, sentence and board caption on the left,
 with the clock and chart on the right. Its supporting figures (Open result and
 Desks’ money since JOED-153; the paper account and Cash are the whole-account
