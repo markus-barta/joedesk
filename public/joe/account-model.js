@@ -47,6 +47,8 @@ const reasonOf = r => (typeof r === 'string' && /^[a-z_]{1,64}$/.test(r) ? r : n
 const lossOf = d => (d && typeof d === 'object' && validInstant(d.at) ? { at: d.at, reason: reasonOf(d.reason) } : null);
 const invalid = () => { throw new Error('contract_invalid'); };
 const unitsOf = decimalUnits;
+const START_AMOUNT = /^(?:0|[1-9][0-9]*)(?:\.[0-9]{1,2})?$/;
+const CENT = UNIT / 100n, MAX_SAFE_CENTS = BigInt(Number.MAX_SAFE_INTEGER);
 const columns = (source, n) => ({ source, t: new Float64Array(n), v: new Float64Array(n), u: new Array(n).fill(0n), why: new Uint8Array(n),
   reasons: [], day: source === 'daily' ? [] : null });
 // The endpoint's body as two series. Anything outside the documented shape
@@ -206,10 +208,20 @@ export function rangeChange(series, [x0, x1]) {
   return { from: t[s], to: t[e], startUnits: a, endUnits: b, change: b - a,
     pct: a > 0n ? divRound((b - a) * 10000n, a) : null, fromStart: stands };
 }
+// Settings stores the start as a Number, but its canonical decimal is the
+// value the board validated and reviewed. Parse that decimal directly: even
+// safe integer cents near Number.MAX_SAFE_INTEGER can move by one cent when
+// the amount is first multiplied by 100 in binary floating point.
+export function accountStartUnits(start) {
+  const amount = start?.amountEur, text = typeof amount === 'number' && Number.isFinite(amount) ? String(amount) : '';
+  if (!(amount > 0) || !START_AMOUNT.test(text)) return null;
+  const units = unitsOf(text), cents = units / CENT;
+  return units % CENT === 0n && cents <= MAX_SAFE_CENTS ? units : null;
+}
 // The whole account against the account start set in Settings.
 export function sinceStart(units, start) {
-  if (typeof units !== 'bigint' || !start || !(start.amountEur > 0)) return null;
-  const base = BigInt(Math.round(start.amountEur * 100)) * (UNIT / 100n);
+  const base = accountStartUnits(start);
+  if (typeof units !== 'bigint' || base === null) return null;
   return { base, change: units - base, pct: divRound((units - base) * 10000n, base) };
 }
 // Hundredths of a percent as words: "+6,75 %", "−1,49 %", "0,00 %".

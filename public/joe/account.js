@@ -7,7 +7,7 @@
 // Read-only: nothing here can trade, and kept holdings are never actionable.
 import { $, $$, icon, term, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
 import { esc, money, digits, dayDM, dayDDM, timeHM, age, MINUS, NB, cashAmount } from './format.js';
-import { decimalUnits } from './contracts/decimal.mjs';
+import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
 import { accountStart, boardSettingsState } from './board-settings.js';
@@ -36,7 +36,10 @@ const nw = html => `<span class="nowrap">${html}</span>`;
 const units = value => { try { return typeof value?.amount === 'string' && typeof value.currency === 'string' ? decimalUnits(value.amount) : null; } catch { return null; } };
 const plain = html => html.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]);
 const startDate = date => `${dayDM(zonedInstant(date, '12:00:00', VIENNA))} ${date.slice(0, 4)}`;
-const startMoney = start => { const cents = Math.round(start.amountEur * 100); return moneyNoWrap(BigInt(cents) * 1000000n, 'EUR', false, cents % 100 ? 2 : 0); };
+const startMoney = start => {
+  const amount = M.accountStartUnits(start);
+  return amount === null ? '—' : moneyNoWrap(amount, 'EUR', false, amount % UNIT ? 2 : 0);
+};
 // A plain link: the router (route.js) opens Settings at the account start.
 const settingsLink = words => `<a class="set-link" href="#settings/set-account">${words}</a>`;
 
