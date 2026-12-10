@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261209215452.0.0",
+  "version": "261210192410.0.0",
   "release_channel": "stable",
-  "release_sequence": 51,
+  "release_sequence": 52,
   "status": "candidate",
-  "note": "Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today's-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board's words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged."
+  "note": "Release 52: phone position rows name their Open result figure; Settings account starts keep every safely representable cent exact in the Since start comparison and basis; aborted authenticated inbox uploads leave last-good feed health and rejection storage unchanged, while complete invalid payloads remain durable rejections. The contract set is unchanged."
 }

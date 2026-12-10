@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261209215452.0.0",
+    APP_VERSION: "261210192410.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 51,
+    RELEASE_SEQUENCE: 52,
     VERSION_HISTORY: [
+      {
+        version: "261210192410.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-10",
+        title: "Named phone results, exact starts, resilient feeds",
+        changes: [
+          "Release 52: phone position rows name their Open result figure; Settings account starts keep every safely representable cent exact in the Since start comparison and basis; aborted authenticated inbox uploads leave last-good feed health and rejection storage unchanged, while complete invalid payloads remain durable rejections. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261209215452.0.0",
         versionScheme: "inspr-calver-3",

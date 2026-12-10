@@ -2127,3 +2127,46 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 52 candidate
+
+Reserve `261210192410.0.0` at `2026-12-10T19:24:10Z` as `inspr-calver-3`, stable sequence 52,
+for three changes already merged to `main` by integration PR #182 (head
+`7e74138`, main merge `d896281`): #179 (JOED-207; head `6c560f9`) gives every
+phone position row's right-hand Open result figure a visible label and one
+complete accessible name while keeping tablet and desktop presentation
+unchanged; #180 (head `f51287a`) parses the validated Settings account start
+directly into exact 10^-8 EUR units and reuses that basis for both the Since
+start comparison and its label; and #181 (head `4dbd16e`) treats authenticated
+disconnects and body-read transport errors as ephemeral, preserving last-good
+feed health and rejection storage while complete oversized, malformed and
+contract-invalid payloads remain durable rejections.
+
+No release ticket is recorded for release 52. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing JOED-207, which belongs only
+to feature PR #179, or inventing a release ticket.
+
+Previous and last deployed release are sequence 51 (`261209215452.0.0`), main
+`bbcc4c01abe95b4431accc02b648a9c517c2251a` (PR #178), live on csb0 since
+04:31 Europe/Vienna on 2026-12-10 with `/joe/healthz` verified. No adoption
+record for sequence 51 is available in this repository, so none is
+reconstructed. The sequence-50, sequence-49, sequence-48 and sequence-47
+adoption records are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 52, 51, 50, 49,
+48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy; all
+previous entries retain their original content. Earlier preparation sections
+record their reservation-time state.
+
+- Release 52: phone position rows name their Open result figure; Settings account starts keep every safely representable cent exact in the Since start comparison and basis; aborted authenticated inbox uploads leave last-good feed health and rejection storage unchanged, while complete invalid payloads remain durable rejections. The contract set is unchanged.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, and the complete contract set remains
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
