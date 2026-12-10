@@ -104,8 +104,8 @@
     },
     {
       "path": "public/joe/account-model.js",
-      "size": 24295,
-      "sha256": "e63082262679bb78b7e832eef10851cb91940a522e658f74b240a1422e160c79"
+      "size": 25027,
+      "sha256": "48f9fe7d6e130b7008006e9500eb074a5c4fc2f684fc0e19d11228f37d66ced2"
     },
     {
       "path": "public/joe/account-worker.js",
@@ -114,13 +114,13 @@
     },
     {
       "path": "public/joe/account.js",
-      "size": 67543,
-      "sha256": "0e071f2f68f9e8c5ca9967a67b8c662c00fb913456481caa1c852dfc94009501"
+      "size": 67557,
+      "sha256": "ccb01e86d93c4177766a5f8852ab523e56d24008221b9581ff2a4e3440dac4c6"
     },
     {
       "path": "public/joe/app.css",
-      "size": 135019,
-      "sha256": "dbe4161d0bf9e056b4c70dcee76218c5c5157286eb127b3df719ac2d43773cfe"
+      "size": 135405,
+      "sha256": "e682e20216a36f1e17dac14660037a3cc98ccf5ff3bb83b61e96f5e417f66280"
     },
     {
       "path": "public/joe/app.js",
@@ -159,8 +159,8 @@
     },
     {
       "path": "public/joe/desk.js",
-      "size": 112442,
-      "sha256": "015013cd4851579c98617459354ca412accb2ab4e995c52360a50d6e0518dc80"
+      "size": 113309,
+      "sha256": "afc0c4360961ebe749ac59af13c03920e19cd1fc4fab7193d3b3257c14896434"
     },
     {
       "path": "public/joe/events.js",
@@ -359,8 +359,8 @@
     },
     {
       "path": "server.mjs",
-      "size": 32361,
-      "sha256": "85c3f831c08970ad14ba9ed7fd076d6ef3f39356acc12786ed98b43704d09cf0"
+      "size": 32699,
+      "sha256": "2efe0280731a1a8756eb8dc24fb7da5e1db1aadec596d7c0afd3ce6de4aa1356"
     },
     {
       "path": "server/account-history.mjs",
