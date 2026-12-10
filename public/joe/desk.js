@@ -1267,6 +1267,15 @@ function positionReasons(row, cell, sharedReason = null) {
   return `<span class="position-notes"${reasons || day ? '' : ' aria-hidden="true"'}>${day}${reasons}</span>`;
 }
 
+// JOED-207: up to 700 px the Positions header row is hidden and side, price
+// and worth move into the holding's line, so the one figure left at the right
+// would be a bare, coloured amount. Its cell names itself: a caption above it
+// on the phone, read by screen readers only where the header column shows.
+// A labelled dash already starts with these words, so the caption stays silent
+// beside it; the hidden separator keeps "Open result: +$ 1,55" apart in text.
+const openCaption = (dash = false) =>
+  `<span class="open-cap"${dash ? ' aria-hidden="true"' : ''}>${OPEN}<span class="vh">: </span></span>`;
+
 // Unknown quantity remains unknown; only an exact, confirmed zero is flat.
 const openPositionRows = cell => cell?.value?.filter(row => row.quantity == null || decimalUnits(row.quantity) !== 0n);
 
@@ -1337,7 +1346,7 @@ export function positionsHtml(ctx) {
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
-      <div class="r">${presentNull(r, 'openPnl') ? positionValue(r, 'openPnl', cell) : pl(r.openPnl ? decimalUnits(r.openPnl.amount) : null, r.openPnl?.currency ?? cur)}</div>
+      <div class="r c-open">${openCaption(presentNull(r, 'openPnl'))}${presentNull(r, 'openPnl') ? positionValue(r, 'openPnl', cell) : pl(r.openPnl ? decimalUnits(r.openPnl.amount) : null, r.openPnl?.currency ?? cur)}</div>
       <div class="r c-opened num">${updatedLabels.get(r.updatedAt) ?? '—'}</div>
     </div>`;
   }).join('');

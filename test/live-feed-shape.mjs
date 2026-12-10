@@ -252,3 +252,45 @@ test('JOED-206 positions: a short holding reads “Short 12”, as Results write
   assert.equal(side(keptRow), 'Short 2');
   assert.equal(side(keptRow, '.position-summary'), 'Short 2 · last price $ 441,20');
 });
+
+// JOED-207: up to 700 px the Positions header row is hidden, so the one
+// figure at a row's right (its Open result) names itself; wider, the header
+// column names it and the label is for screen readers only.
+test('JOED-207 positions: every desk row names its Open result figure; kept rows do not', () => {
+  const ctx = context(liveSnapshot(data => {
+    const ko = data.positions.rows.find(r => r.symbol === 'KO');
+    ko.openPnl = null; ko.reasons.openPnl = 'open_pnl_unavailable';
+  }));
+  const doc = htmlDocument(positionsHtml(ctx).html);
+  const rows = [...doc.querySelectorAll('.prow:not(.hd)')];
+  assert.deepEqual(rows.map(r => r.querySelector('.name b').textContent), ['NVDA', 'AMD', 'KO']);
+  for (const row of rows) {
+    const cells = row.querySelectorAll('.c-open');
+    assert.equal(cells.length, 1, 'one Open result cell per row');
+    const cap = cells[0].firstElementChild;
+    assert.equal(cap.getAttribute('class'), 'open-cap', 'the label leads the cell');
+    assert.equal(cap.textContent, 'Open result: ');
+    assert.equal(cap.querySelector('.vh').textContent, ': ', 'the separator is visually hidden');
+  }
+  const cell = symbol => rows.find(r => r.querySelector('.name b').textContent === symbol).querySelector('.c-open');
+  assert.equal(words(cell('NVDA')), 'Open result: +$ 1,55', 'the figure reads with its label');
+  assert.equal(cell('NVDA').querySelector('.open-cap').getAttribute('aria-hidden'), null);
+  // A labelled dash already starts with these words: the caption stays silent beside it.
+  const dash = cell('KO').querySelector('.position-value');
+  assert.match(dash.getAttribute('aria-label'), /^Open result: /);
+  assert.equal(cell('KO').querySelector('.open-cap').getAttribute('aria-hidden'), 'true');
+  // The header row keeps its own column label and gains no caption.
+  assert.equal(doc.querySelector('.prow.hd .open-cap'), null);
+  assert.equal(htmlDocument(keptHtml(ctx)).querySelector('.open-cap'), null, 'kept holdings have no Open result column');
+  // CSS: hidden by default (the header names it), a caption in the phone block.
+  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  const base = css.match(/\n\.prow \.open-cap \{ ([^}]*) \}/);
+  assert.ok(base, 'a base rule exists');
+  assert.match(base[1], /position: absolute;/);
+  assert.match(base[1], /clip: rect\(0 0 0 0\);/);
+  const phoneStart = css.indexOf('/* ---------- Phone ---------- */\n@media (max-width: 700px) {');
+  const phone = css.slice(phoneStart).match(/\n  \.prow \.open-cap \{ ([^}]*) \}/);
+  assert.ok(phoneStart > 0 && phone, 'the caption rule sits in the 700 px block');
+  assert.ok(css.indexOf('  .prow.hd { display: none; }', phoneStart) < phoneStart + phone.index, 'beside the hidden header row');
+  for (const decl of ['position: static;', 'display: block;', 'clip: auto;', 'color: var(--ink-3);', 'font-size: 12px;']) assert.ok(phone[1].includes(decl), decl);
+});

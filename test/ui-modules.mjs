@@ -405,7 +405,8 @@ test('position rows: omitted optional P&L stays a plain dash without a reason or
   for (const data of [valid.data, read('positions-null.json')]) {
     const ctx = { states: panelStates({ data: { value: data } }, data.receivedAt), feeds: { data: { value: data } }, now: data.receivedAt };
     const html = positionsHtml(ctx).html;
-    assert.match(html, /<div class="r"><span class="muted">—<\/span><\/div>/);
+    // JOED-207: the cell names its figure; the dash itself stays plain.
+    assert.match(html, /<div class="r c-open"><span class="open-cap">Open result<span class="vh">: <\/span><\/span><span class="muted">—<\/span><\/div>/);
     assert.doesNotMatch(html, /Open result:|Today’s result:|no data received yet/);
   }
   for (const field of ['dayPnl', 'openPnl']) for (const scope of ['stage0', 'keep']) {
