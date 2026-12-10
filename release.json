@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261209142652.0.0",
+  "version": "261209215452.0.0",
   "release_channel": "stable",
-  "release_sequence": 50,
+  "release_sequence": 51,
   "status": "candidate",
-  "note": "Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to 43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f; JOED-149 participants re-vendoring revision 11 target that digest."
+  "note": "Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today's-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board's words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged."
 }

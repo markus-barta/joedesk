@@ -130,20 +130,20 @@ test('P6 reservation: one UTC second, no collisions, continued sequence, mixed-e
   const later = reserveVersion({ ...next, version_scheme: 'inspr-calendar-v2' }, laterUTC);
   assert.equal(later.version_scheme, 'inspr-calver-3'); assert.equal(later.release_sequence, next.release_sequence + 1);
 });
-test('release 50: closure names the active candidate version', () => {
+test('release 51: closure names the active candidate version', () => {
   assert.equal(read('release/closure.json').candidate_version, active.version);
 });
-test('release 50: sequence 50 follows deployed 49 and preserves About history', () => {
-  assert.equal(prep.ticket, null, 'no release-50 ticket is recorded; JOED-205 belongs only to #171');
-  assert.equal(next.release_sequence, 50);
+test('release 51: sequence 51 follows deployed 50 and preserves About history', () => {
+  assert.equal(prep.ticket, null, 'no release-51 ticket is recorded; JOED-206 belongs only to #174');
+  assert.equal(next.release_sequence, 51);
   assert.equal(active.status, 'candidate');
-  assert.equal(active.note, 'Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to 43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f; JOED-149 participants re-vendoring revision 11 target that digest.');
+  assert.equal(active.note, 'Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today\'s-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board\'s words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged.');
   assert.deepEqual(oldRelease, {
-    product: 'JoeDesk', version_scheme: 'inspr-calver-3', version: '261209003050.0.0',
-    release_channel: 'stable', release_sequence: 49, status: 'published-candidate',
-    source_branch: 'main', source_commit: '8e38f6325e453109eacd1c0b1be5c47b292fca77',
+    product: 'JoeDesk', version_scheme: 'inspr-calver-3', version: '261209142652.0.0',
+    release_channel: 'stable', release_sequence: 50, status: 'published-candidate',
+    source_branch: 'main', source_commit: '31a75e1e880eea4061e47f48260efcbf20d9fcfb',
     release_set_ticket: null, disposition: 'deployed', deployed: true,
-    note: 'live on csb0; no verified live-since timestamp or adoption record in this repository',
+    note: 'live on csb0 since 2026-12-09 19:22 Europe/Vienna; /joe/healthz verified; no adoption record in this repository',
   });
   // Sequence 46 stays adopted; its supplied record is kept byte for byte.
   const adoption = read('adoption/261111154448.0.0.json');
@@ -151,6 +151,7 @@ test('release 50: sequence 50 follows deployed 49 and preserves About history', 
   assert.equal(fs.existsSync(new URL('../adoption/261119221928.0.0.json', import.meta.url)), false);
   assert.equal(fs.existsSync(new URL('../adoption/261208140953.0.0.json', import.meta.url)), false);
   assert.equal(fs.existsSync(new URL('../adoption/261209003050.0.0.json', import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL('../adoption/261209142652.0.0.json', import.meta.url)), false);
   assert.equal(adoption.version, '261111154448.0.0');
   assert.equal(adoption.release_sequence, 46);
   assert.equal(adoption.source.commit, '6d5d25708206abeb0e4cb1e9bade7c11ed6f51b7');
@@ -158,9 +159,9 @@ test('release 50: sequence 50 follows deployed 49 and preserves About history', 
   assert.equal(adoption.adopted_at, '2026-11-12T10:30:54Z');
   assert.deepEqual(prep.anchor, { legacy_scheme: 'calendar', last_legacy_version: '26.09.21.12.00',
     last_legacy_sequence: 23, first_calendar_version: '261016151218.0.0', first_calendar_sequence: 24 });
-  assert.equal(lastDeployed.version, '261209003050.0.0');
-  assert.equal(lastDeployed.release_sequence, 49);
-  assert.equal(lastDeployed.note, 'live on csb0; no verified live-since timestamp or adoption record in this repository');
+  assert.equal(lastDeployed.version, '261209142652.0.0');
+  assert.equal(lastDeployed.release_sequence, 50);
+  assert.equal(lastDeployed.note, 'live on csb0 since 2026-12-09 19:22 Europe/Vienna; /joe/healthz verified; no adoption record in this repository');
   const versionSource = fs.readFileSync(new URL('../public/joe/joe-version.js', import.meta.url), 'utf8');
   const ui = new Function('window', `${versionSource}; return window.JoeVersion;`)({});
   assert.equal(ui.APP_VERSION, active.version);
@@ -172,30 +173,35 @@ test('release 50: sequence 50 follows deployed 49 and preserves About history', 
   ]);
   assert.deepEqual(ui.VERSION_HISTORY[1], {
     version: oldRelease.version, versionScheme: 'inspr-calver-3', date: '2026-12-09',
+    title: 'Clearer phone market, stricter Results and inbox',
+    changes: ['Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to 43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f; JOED-149 participants re-vendoring revision 11 target that digest.'],
+  });
+  assert.deepEqual(ui.VERSION_HISTORY[2], {
+    version: '261209003050.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-09',
     title: 'Safer History, exact large values, clearer dates',
     changes: ['Release 49: History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[2], {
+  assert.deepEqual(ui.VERSION_HISTORY[3], {
     version: '261208140953.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-08',
     title: 'Positions updates name their day',
     changes: ['Release 48: the Positions Updated column names its day when an update is not from today, and Fleet audit keys stay unique as invariant hardening.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[3], {
+  assert.deepEqual(ui.VERSION_HISTORY[4], {
     version: '261119221928.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-19',
     title: 'Inconclusive CI speed checks on an overloaded machine',
     changes: ['Release 47 changes only a CI check: a speed check measured while the build machine is still overloaded is reported as inconclusive instead of failing; board behaviour is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[4], {
+  assert.deepEqual(ui.VERSION_HISTORY[5], {
     version: '261111154448.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-11',
     title: 'Faster signed-out CI checks and nightly Results coverage',
     changes: ['Release 46 changes only CI checks: faster signed-out checks and Results coverage split into a nightly run; board behaviour is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[5], {
+  assert.deepEqual(ui.VERSION_HISTORY[6], {
     version: '261109023132.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-09',
     title: 'Steadier CI timing checks',
     changes: ['Release 45 changes only CI checks; board behaviour is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[6], {
+  assert.deepEqual(ui.VERSION_HISTORY[7], {
     version: '261104111323.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-04',
     title: 'Honest account chart gaps',
     changes: [
@@ -203,23 +209,23 @@ test('release 50: sequence 50 follows deployed 49 and preserves About history', 
       'History thinned before this release keeps its old gaps until it ages out within 14 days.',
     ],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[7], {
+  assert.deepEqual(ui.VERSION_HISTORY[8], {
     version: '261101023838.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-01',
     title: 'Clear signed-out figures after returning',
     changes: ['When your sign-in expires, keep clearly frozen figures, including after returning with Back or Forward, and reload to sign in again.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[8], {
+  assert.deepEqual(ui.VERSION_HISTORY[9], {
     version: '261031052151.0.0', versionScheme: 'inspr-calver-3', date: '2026-10-31',
     title: 'Clear signed-out notice',
     changes: ['When your sign-in expires, keep clearly frozen figures and reload to sign in again.'],
   });
   assert.equal(ui.VERSION_HISTORY[1].version, lastDeployed.version);
-  assert.deepEqual(ui.VERSION_HISTORY[9], {
+  assert.deepEqual(ui.VERSION_HISTORY[10], {
     version: '261030154842.0.0', versionScheme: 'inspr-calver-3', date: '2026-10-30',
     title: 'Faster Results switching',
     changes: ['Switch Results views faster while keeping rows readable.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[10], {
+  assert.deepEqual(ui.VERSION_HISTORY[11], {
     version: '261030085000.0.0', versionScheme: 'inspr-calver-3', date: '2026-10-30',
     title: 'Exact Results dates and clearer missing values',
     changes: [
@@ -228,27 +234,27 @@ test('release 50: sequence 50 follows deployed 49 and preserves About history', 
       'Get steadier release speed checks by running browser checks one job at a time and recording machine load.',
     ],
   });
-  assert.equal(ui.VERSION_HISTORY[11].version, '261029192345.0.0');
-  assert.equal(ui.VERSION_HISTORY[12].version, '261029075623.0.0');
-  assert.equal(ui.VERSION_HISTORY[13].version, '261028202622.0.0');
-  assert.equal(ui.VERSION_HISTORY[14].version, '261028081016.0.0');
-  assert.equal(ui.VERSION_HISTORY[15].version, '261027124551.0.0');
-  assert.equal(ui.VERSION_HISTORY[16].version, '261026232616.0.0');
-  assert.equal(ui.VERSION_HISTORY[17].version, '261026070713.0.0');
-  assert.equal(ui.VERSION_HISTORY[18].version, '261025221940.0.0');
-  assert.equal(ui.VERSION_HISTORY[19].version, '261025144826.0.0');
-  assert.equal(ui.VERSION_HISTORY[20].version, '261023155418.0.0');
-  assert.equal(ui.VERSION_HISTORY[21].version, '261023100632.0.0');
-  assert.equal(ui.VERSION_HISTORY[22].version, '261021113113.0.0');
-  assert.equal(ui.VERSION_HISTORY[23].version, '261021083537.0.0');
-  assert.equal(ui.VERSION_HISTORY[24].version, '261021015923.0.0');
-  assert.equal(ui.VERSION_HISTORY[25].version, prep.anchor.last_legacy_version);
+  assert.equal(ui.VERSION_HISTORY[12].version, '261029192345.0.0');
+  assert.equal(ui.VERSION_HISTORY[13].version, '261029075623.0.0');
+  assert.equal(ui.VERSION_HISTORY[14].version, '261028202622.0.0');
+  assert.equal(ui.VERSION_HISTORY[15].version, '261028081016.0.0');
+  assert.equal(ui.VERSION_HISTORY[16].version, '261027124551.0.0');
+  assert.equal(ui.VERSION_HISTORY[17].version, '261026232616.0.0');
+  assert.equal(ui.VERSION_HISTORY[18].version, '261026070713.0.0');
+  assert.equal(ui.VERSION_HISTORY[19].version, '261025221940.0.0');
+  assert.equal(ui.VERSION_HISTORY[20].version, '261025144826.0.0');
+  assert.equal(ui.VERSION_HISTORY[21].version, '261023155418.0.0');
+  assert.equal(ui.VERSION_HISTORY[22].version, '261023100632.0.0');
+  assert.equal(ui.VERSION_HISTORY[23].version, '261021113113.0.0');
+  assert.equal(ui.VERSION_HISTORY[24].version, '261021083537.0.0');
+  assert.equal(ui.VERSION_HISTORY[25].version, '261021015923.0.0');
+  assert.equal(ui.VERSION_HISTORY[26].version, prep.anchor.last_legacy_version);
   for (const version of ['261019102825.0.0', prep.anchor.first_calendar_version]) {
     assert.equal(ui.VERSION_HISTORY.some(r => r.version === version), false,
       'About must not imply either superseded candidate was deployed');
   }
 });
-test('release 50 check-release: accepts the reservation and rejects equal or earlier reservations after integrity verification', t => {
+test('release 51 check-release: accepts the reservation and rejects equal or earlier reservations after integrity verification', t => {
   const root = temporary(t), closure = read('release/closure.json');
   for (const name of [...closure.files.map(f => f.path), 'release/closure.json', 'scripts/check-release.mjs']) {
     const target = join(root, name); fs.mkdirSync(join(target, '..'), { recursive: true });
@@ -258,7 +264,7 @@ test('release 50 check-release: accepts the reservation and rejects equal or ear
   const accepted = run();
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(JSON.parse(accepted.stdout).candidate, next.version);
-  for (const [version, reserved_at] of [['261209003050.0.0', '2026-12-09T00:30:50Z'], ['261209003049.0.0', '2026-12-09T00:30:49Z']]) {
+  for (const [version, reserved_at] of [['261209142652.0.0', '2026-12-09T14:26:52Z'], ['261209142651.0.0', '2026-12-09T14:26:51Z']]) {
     const invalid = structuredClone(prep);
     Object.assign(invalid.reservation, { version, reserved_at });
     fs.writeFileSync(join(root, 'release/preparation.json'), JSON.stringify(invalid, null, 2) + '\n');

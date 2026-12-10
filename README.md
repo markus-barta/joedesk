@@ -2,14 +2,18 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261209142652.0.0` (`inspr-calver-3`, stable sequence 50), reserved once at `2026-12-09T14:26:52Z` for the phone market title layout, unique Results days, and inbox token fail-closed behavior (#171/#172/#173; no release-50 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
+**Candidate version:** `261209215452.0.0` (`inspr-calver-3`, stable sequence 51), reserved once at `2026-12-09T21:54:52Z` for JOED-206's signed-out layouts, position status, Desk-change cleanup, short quantities and account-chip spacing (#174; no release-51 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
 
-**Last deployed release:** `inspr-calver-3` / `261209003050.0.0` / sequence 49,
-published on `main` at `8e38f6325e453109eacd1c0b1be5c47b292fca77` by PR #169 and
-live on csb0. No verified live-since timestamp or adoption record for sequence
-49 is available in this repository. Both `previous_release` and
-`last_deployed_release` record sequence 49, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261209142652.0.0` / sequence 50,
+published on `main` at `31a75e1e880eea4061e47f48260efcbf20d9fcfb` by PR #176 and
+live on csb0 since 19:22 Europe/Vienna on 2026-12-09; `/joe/healthz` was
+verified. No adoption record for sequence 50 is available in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 50, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 49 (`261209003050.0.0`) was published on `main` at
+`8e38f6325e453109eacd1c0b1be5c47b292fca77` by PR #169 and previously live on
+csb0. No verified live-since timestamp or adoption record for sequence 49 is
+available in this repository.
 Sequence 48 (`261208140953.0.0`, JOED-203) was published on `main` at
 `1097160cf8c5722c3859ba97eaab6492ebb24337` and previously live on csb0. No
 verified live-since timestamp or adoption record for sequence 48 is available
@@ -68,14 +72,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-50 candidate has not been published. The candidate
+cutover**. The sequence-51 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -125,7 +129,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261209142652.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261209215452.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -3515,6 +3519,47 @@ Before deployment, verify that the live stored Results on csb0 contains no
 duplicate dates: after restart, a stored duplicate would be marked invalid.
 Reseal the integrated runtime closure once; preserve historical artifacts and
 the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
+
+## Release 51 candidate
+
+Reserve `261209215452.0.0` at `2026-12-09T21:54:52Z` as `inspr-calver-3`, stable sequence 51,
+for JOED-206, already merged to `main` by integration PR #177 (head `8a161cb`,
+main merge `7e6974a`): #174 (head `35a26287`) keeps signed-out labels from
+disturbing board grid placement; separates panel and price health from each
+row's Today's-result precision in Positions and Kept holdings, so healthy
+closed sections stay quiet; shows short quantities without a duplicate minus;
+removes producer valuation sentences from History › Desk changes and renders
+v2 issue codes in the board's reason words; and preserves the spaces in the
+whole-account base-currency chip.
+
+No release ticket is recorded for release 51. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing JOED-206, which belongs only
+to feature PR #174, or inventing a release ticket.
+
+Previous and last deployed release are sequence 50 (`261209142652.0.0`), main
+`31a75e1e880eea4061e47f48260efcbf20d9fcfb` (PR #176), live on csb0 since
+19:22 Europe/Vienna on 2026-12-09 with `/joe/healthz` verified. No adoption
+record for sequence 50 is available in this repository, so none is
+reconstructed. The sequence-49, sequence-48 and sequence-47 adoption records
+are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 51, 50, 49, 48,
+47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy; all
+previous entries retain their original content. Earlier preparation sections
+record their reservation-time state.
+
+- Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today's-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board's words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, and the complete contract set remains
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
 
 The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
