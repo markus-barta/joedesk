@@ -74,7 +74,7 @@ async function setup(t, options = {}) {
   const push = value => request('/joe/inbox', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(value) });
   const pushResults = value => request('/joe/inbox/results', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(value) });
   const close = () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
-  return { dataDir, base, request, push, pushResults, close, time, model: server.readModel };
+  return { dataDir, base, request, push, pushResults, close, time, model: server.readModel, server };
 }
 
 test('P2 acceptance: 400 malformed, 413 streamed bound, 422 contract failure precede snapshot writes', async t => {
@@ -276,6 +276,37 @@ test('P2 transport: chunked oversized input responds 413 without resetting the c
     req.end();
   });
   assert.equal(status, 413); assert.equal(s.model.hasData(), false);
+});
+
+test('P2 transport: an aborted partial inbox upload does not poison the last-good feed', async t => {
+  const s = await setup(t);
+  assert.equal((await s.push(snapshot())).status, 200);
+  const before = (await s.request('/joe/healthz')).body;
+  const { default: http } = await import('node:http');
+  let startedResolve, abortedResolve;
+  const started = new Promise(resolve => { startedResolve = resolve; });
+  const aborted = new Promise(resolve => { abortedResolve = resolve; });
+  s.server.once('request', req => {
+    req.once('aborted', abortedResolve);
+    startedResolve();
+  });
+  const req = http.request(s.base + '/joe/inbox', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${TOKEN}`, 'content-length': '1024' },
+  });
+  req.on('error', () => {});
+  req.flushHeaders();
+  await started;
+  req.write('{"schema":"inspr.joe.household.');
+  req.destroy();
+  await aborted;
+  await new Promise(resolve => setImmediate(resolve));
+
+  const after = (await s.request('/joe/healthz')).body;
+  assert.deepEqual(after.feeds.data, before.feeds.data);
+  assert.deepEqual(after.gateway, before.gateway);
+  assert.equal((await s.request('/joe/data.json')).headers.get('x-joe-feed-reason'), null);
+  assert.equal(readdirSync(s.dataDir).includes('feed-rejections.json'), false);
 });
 
 test('P2 restart: seq, generation progress and receive regressions stay durable', async t => {

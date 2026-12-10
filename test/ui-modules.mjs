@@ -405,8 +405,9 @@ test('position rows: omitted optional P&L stays a plain dash without a reason or
   for (const data of [valid.data, read('positions-null.json')]) {
     const ctx = { states: panelStates({ data: { value: data } }, data.receivedAt), feeds: { data: { value: data } }, now: data.receivedAt };
     const html = positionsHtml(ctx).html;
-    assert.match(html, /<div class="r"><span class="muted">—<\/span><\/div>/);
-    assert.doesNotMatch(html, /Open result:|Today’s result:|no data received yet/);
+    // JOED-207: the cell names its figure; the dash itself stays plain.
+    assert.match(html, /<div class="r c-open" role="img" aria-label="Open result: —"><span class="open-cap" aria-hidden="true">Open result<\/span><span class="muted">—<\/span><\/div>/);
+    assert.doesNotMatch(html, /Today’s result:|no data received yet/);
   }
   for (const field of ['dayPnl', 'openPnl']) for (const scope of ['stage0', 'keep']) {
     const row = structuredClone(valid.data.positions.rows.find(r => r.scope === scope));
@@ -414,15 +415,18 @@ test('position rows: omitted optional P&L stays a plain dash without a reason or
     row.reasons = { [field]: 'not_exact_yet' };
     const render = value => scope === 'keep' ? keptHtml({ states: { kept: { state: 'fresh', value: [value] } } })
       : positionsHtml({ states: { positions: { state: 'fresh', value: [value] } }, feeds: {}, now: valid.data.receivedAt }).html;
-    assert.doesNotMatch(render(row), /not exact|no data received yet|Open result:|Today’s result:/, `${scope} absent ${field}`);
+    assert.doesNotMatch(render(row), /not exact|no data received yet/, `${scope} absent ${field}`);
     row[field] = null;
     const html = render(row), label = field === 'openPnl' ? 'Open result' : 'Today’s result';
     assert.ok(html.includes(`${label}: not exact`), `${scope} null ${field}`);
     assert.doesNotMatch(html, /not exact yet/);
     if (scope === 'stage0' && field === 'openPnl') assert.match(html, /title="Open result: not exact" aria-label="Open result: not exact">—<\/span>/);
     row[field] = { amount: '1.25', currency: 'EUR' };
-    assert.doesNotMatch(render(row), /not exact|no data received yet|Open result:|Today’s result:/, `${scope} valued ${field}`);
-    if (scope === 'stage0' && field === 'openPnl') assert.match(render(row), /\+€ 1,25/);
+    assert.doesNotMatch(render(row), /not exact|no data received yet/, `${scope} valued ${field}`);
+    if (scope === 'stage0' && field === 'openPnl') {
+      assert.match(render(row), /aria-label="Open result: \+€ 1,25"/);
+      assert.match(render(row), /\+€ 1,25/);
+    }
   }
 });
 
