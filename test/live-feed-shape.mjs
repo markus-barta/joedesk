@@ -269,28 +269,32 @@ test('JOED-207 positions: every desk row names its Open result figure; kept rows
     assert.equal(cells.length, 1, 'one Open result cell per row');
     const cap = cells[0].firstElementChild;
     assert.equal(cap.getAttribute('class'), 'open-cap', 'the label leads the cell');
-    assert.equal(cap.textContent, 'Open result: ');
-    assert.equal(cap.querySelector('.vh').textContent, ': ', 'the separator is visually hidden');
+    assert.equal(cap.textContent, 'Open result');
+    assert.equal(cap.getAttribute('aria-hidden'), 'true', 'the figure or reasoned dash owns the accessible name');
   }
   const cell = symbol => rows.find(r => r.querySelector('.name b').textContent === symbol).querySelector('.c-open');
-  assert.equal(words(cell('NVDA')), 'Open result: +$ 1,55', 'the figure reads with its label');
-  assert.equal(cell('NVDA').querySelector('.open-cap').getAttribute('aria-hidden'), null);
-  // A labelled dash already starts with these words: the caption stays silent beside it.
+  const names = el => [el, ...el.querySelectorAll('[aria-label]')]
+    .filter(node => node.getAttribute('aria-label')?.startsWith('Open result:'));
+  assert.equal(cell('NVDA').getAttribute('role'), 'img');
+  assert.equal(cell('NVDA').getAttribute('aria-label'), `Open result: +$${NB}1,55`, 'the figure reads with its label and amount');
+  assert.equal(names(cell('NVDA')).length, 1, 'one complete Open result name');
+  // A labelled dash already owns the complete name: the cell and caption stay silent beside it.
   const dash = cell('KO').querySelector('.position-value');
   assert.match(dash.getAttribute('aria-label'), /^Open result: /);
+  assert.equal(cell('KO').getAttribute('aria-label'), null);
   assert.equal(cell('KO').querySelector('.open-cap').getAttribute('aria-hidden'), 'true');
+  assert.equal(names(cell('KO')).length, 1, 'one complete unavailable name');
   // The header row keeps its own column label and gains no caption.
   assert.equal(doc.querySelector('.prow.hd .open-cap'), null);
   assert.equal(htmlDocument(keptHtml(ctx)).querySelector('.open-cap'), null, 'kept holdings have no Open result column');
-  // CSS: hidden by default (the header names it), a caption in the phone block.
+  // CSS: no hidden box above phone width, and a real caption in the phone block.
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const base = css.match(/\n\.prow \.open-cap \{ ([^}]*) \}/);
   assert.ok(base, 'a base rule exists');
-  assert.match(base[1], /position: absolute;/);
-  assert.match(base[1], /clip: rect\(0 0 0 0\);/);
+  assert.equal(base[1].trim(), 'display: none;', 'a desktop caption contributes no clipped layout box');
   const phoneStart = css.indexOf('/* ---------- Phone ---------- */\n@media (max-width: 700px) {');
   const phone = css.slice(phoneStart).match(/\n  \.prow \.open-cap \{ ([^}]*) \}/);
   assert.ok(phoneStart > 0 && phone, 'the caption rule sits in the 700 px block');
   assert.ok(css.indexOf('  .prow.hd { display: none; }', phoneStart) < phoneStart + phone.index, 'beside the hidden header row');
-  for (const decl of ['position: static;', 'display: block;', 'clip: auto;', 'color: var(--ink-3);', 'font-size: 12px;']) assert.ok(phone[1].includes(decl), decl);
+  for (const decl of ['display: block;', 'color: var(--ink-3);', 'font-size: 12px;', 'white-space: nowrap;']) assert.ok(phone[1].includes(decl), decl);
 });

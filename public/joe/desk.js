@@ -1269,12 +1269,19 @@ function positionReasons(row, cell, sharedReason = null) {
 
 // JOED-207: up to 700 px the Positions header row is hidden and side, price
 // and worth move into the holding's line, so the one figure left at the right
-// would be a bare, coloured amount. Its cell names itself: a caption above it
-// on the phone, read by screen readers only where the header column shows.
-// A labelled dash already starts with these words, so the caption stays silent
-// beside it; the hidden separator keeps "Open result: +$ 1,55" apart in text.
-const openCaption = (dash = false) =>
-  `<span class="open-cap"${dash ? ' aria-hidden="true"' : ''}>${OPEN}<span class="vh">: </span></span>`;
+// gets a visible caption. Above that width the caption is display:none: the
+// valued figure's one accessible name carries both label and amount instead.
+// A reasoned dash already owns that complete name, so it remains the cell's
+// only accessible object.
+const openCaption = () => `<span class="open-cap" aria-hidden="true">${OPEN}</span>`;
+function openResultFigure(row, cell, fallbackCurrency) {
+  if (presentNull(row, 'openPnl'))
+    return `<div class="r c-open">${openCaption()}${positionValue(row, 'openPnl', cell)}</div>`;
+  const units = row.openPnl ? decimalUnits(row.openPnl.amount) : null;
+  const currency = row.openPnl?.currency ?? fallbackCurrency;
+  const label = `${OPEN}: ${money(units, currency, true)}`;
+  return `<div class="r c-open" role="img" aria-label="${esc(label)}">${openCaption()}${pl(units, currency)}</div>`;
+}
 
 // Unknown quantity remains unknown; only an exact, confirmed zero is flat.
 const openPositionRows = cell => cell?.value?.filter(row => row.quantity == null || decimalUnits(row.quantity) !== 0n);
@@ -1346,7 +1353,7 @@ export function positionsHtml(ctx) {
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
-      <div class="r c-open">${openCaption(presentNull(r, 'openPnl'))}${presentNull(r, 'openPnl') ? positionValue(r, 'openPnl', cell) : pl(r.openPnl ? decimalUnits(r.openPnl.amount) : null, r.openPnl?.currency ?? cur)}</div>
+      ${openResultFigure(r, cell, cur)}
       <div class="r c-opened num">${updatedLabels.get(r.updatedAt) ?? '—'}</div>
     </div>`;
   }).join('');
