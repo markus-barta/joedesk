@@ -8,6 +8,7 @@ import { compactAccountPoints } from '../server/account-history.mjs';
 
 const M = await import('../public/joe/account-model.js');
 const { decimalUnits } = await import('../contracts/decimal.mjs');
+const { validateBoardSettings } = await import('../public/joe/board-settings-validation.js');
 
 const flatNight = start => Array.from({ length: 2401 }, (_, i) => point(start + i * 30e3, '985100.10'));
 function compactedChart(points) {
@@ -241,6 +242,15 @@ test('JOED-156 model: Since start uses the Settings start exactly; percentages a
   assert.equal(M.sinceStart(decimalUnits('12.34'), { amountEur: 12.34, date: '2024-02-29' }).change, 0n);
   assert.equal(M.sinceStart(null, { amountEur: 1, date: '2024-02-29' }), null, 'no value, no figure');
   assert.equal(M.sinceStart(decimalUnits('1'), null), null, 'no start, no figure');
+});
+
+test('account start keeps its exact safe cents instead of rounding through a binary Number product', () => {
+  const amount = '45035996273704.95', start = { amountEur: Number(amount), date: '2024-02-29' };
+  assert.equal(validateBoardSettings({ accountStart: start }), null, 'the Settings contract accepts these safely representable cents');
+  assert.equal(Math.round(start.amountEur * 100), 4503599627370496, 'the old Number multiplication rounds this valid start up by one cent');
+  assert.deepEqual(M.sinceStart(decimalUnits(amount), start), {
+    base: decimalUnits(amount), change: 0n, pct: 0n,
+  });
 });
 
 test('JOED-156 model: gaps break the line and are hatched; values are never joined across them or drawn past the last one', () => {

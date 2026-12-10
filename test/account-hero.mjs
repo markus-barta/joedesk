@@ -134,6 +134,14 @@ test('JOED-156 hero: Since start comes from the Settings start; until it is set 
   assert.match(words(set.wide), /<span class="nowrap">−97,20 %<\/span>/);
 });
 
+test('account hero shows an exact safe-cent start and derives zero change from the same amount', () => {
+  const amount = '45035996273704.95';
+  const ctx = ctxFor({ mutate: data => { data.brokerAccount.equity.amount = amount; } });
+  const start = { amountEur: Number(amount), date: '2024-02-29' };
+  const shown = words(htmlDocument(A.subParts(ctx, start, { reason: null }).wide).textContent);
+  assert.match(shown, /^Since start \(€ 45\.035\.996\.273\.704,95 on 29 Feb 2024\): € 0,00 · 0,00 %/);
+});
+
 test('JOED-156 hero: a value that is not current and exact keeps its state, never shown as current; unavailable is a dash with its reason', async t => {
   const p = page(t);
   await p.render(ctxFor({ now: SNAP + 75000 }));

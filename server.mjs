@@ -372,8 +372,14 @@ async function handleInbox(req, res, kind = 'data') {
   try { raw = await readBody(req, CONTRACTS.limits[kind]); }
   catch (error) {
     const status = error.code === "TOO_LARGE" ? 413 : 400;
-    const rejected = model.reject("contract_invalid", status, kind);
-    return sendJson(res, rejected.status, rejected);
+    // A size violation is complete evidence about the attempted payload. A
+    // transport error or disconnect is not: no candidate reached acceptance,
+    // so it must not poison an otherwise healthy last-good feed.
+    const rejected = error.code === "TOO_LARGE"
+      ? model.reject("contract_invalid", status, kind)
+      : { ok: false, status, reason: "contract_invalid" };
+    if (!res.destroyed) sendJson(res, rejected.status, rejected);
+    return;
   }
   let candidate;
   try { candidate = JSON.parse(raw.toString("utf8")); }
