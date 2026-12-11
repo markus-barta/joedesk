@@ -296,7 +296,9 @@ try {
         sources: [...document.querySelectorAll('#set-source tbody tr')].map(r => [...r.cells].map(c => c.innerText.trim())),
         log: [...document.querySelectorAll('#log li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()), logIntro: document.querySelector('#set-log .sec-head p').innerText.trim(),
         app: [...document.querySelectorAll('#set-appearance [data-themeopt]')].map(b => [b.innerText.trim(), b.getAttribute('aria-pressed')]), appIntro: document.querySelector('#set-appearance .sec-head p').innerText.trim(),
-        about: [...document.querySelectorAll('#set-about .ver li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()), aboutVersion: document.querySelector('#set-about [data-product-version]')?.dataset.canonical, aboutIntro: document.querySelector('#set-about .sec-head p').innerText.trim(),
+        about: [...document.querySelectorAll('#set-about .ver li')].map(l => l.textContent.replace(/\\s+/g, ' ').trim()), aboutRendered: document.getElementById('set-about').innerText,
+        aboutDisclosure: (() => { const d = document.querySelector('#set-about .ver-more'), s = d?.querySelector('summary'); return d ? { open: d.open, summary: s.innerText.trim(), tag: d.tagName, tabIndex: s.tabIndex } : null; })(),
+        aboutVersion: document.querySelector('#set-about [data-product-version]')?.dataset.canonical, aboutIntro: document.querySelector('#set-about .sec-head p').innerText.trim(),
         sub: document.getElementById('setSub').innerText.trim() })`);
       check('AC-27', `${tag}: How fleet settings work has its five steps and closing line`, copy.how.length === 5 && /^1\s*Change a value/.test(copy.how[0]) && /Review changes/.test(copy.how[1]) && /Confirm review/.test(copy.how[2]) && /Send to the desks/.test(copy.how[3]) && /Save draft/.test(copy.how[4]) && /Passwords, tokens, broker access/.test(copy.howEnd), copy.how);
       check('AC-27', `${tag}: Where this is defined lists the file, version and last send, and Sources has one home per setting`, J(copy.where) === J(['Format', 'Format name', 'Saved version', 'Saved at', 'File the board reads', 'Last sent']) &&
@@ -305,7 +307,17 @@ try {
       check('AC-27', `${tag}: the change log lists every send newest first, attributed, with changed keys only`, copy.log.length === 4 && /^Sent 9 Oct, 20:12:44 Version 11 ?12 markus · desks\.maxBusyDesks, quota\.codex\.reservePct$/.test(N(copy.log[0])) &&
         /^Not sent 9 Oct, 20:10:00 Version 11 · not changed markus · the version had changed · desks\.maxBusyDesks$/.test(N(copy.log[1])) && /secret values are never logged/.test(copy.logIntro), copy.log);
       check('AC-27', `${tag}: Appearance offers Light, Dark and System (System chosen with nothing stored), saved in this browser only`, J(copy.app) === J([['Light', 'false'], ['Dark', 'false'], ['System', 'true']]) && copy.appIntro === 'Saved in this browser only.', copy.app);
-      check('AC-27', `${tag}: About says what JoeDesk is and lists the version history`, copy.aboutIntro === 'JoeDesk is a read-only paper board: no broker access, no order placement.' && copy.about.length === HISTORY.length && copy.aboutVersion === HISTORY[0].version && N(copy.about[0]).endsWith(HISTORY[0].title), copy.about.slice(0, 2));
+      const recentReleases = Math.min(6, HISTORY.length), olderReleases = Math.max(0, HISTORY.length - recentReleases);
+      const renderedReleases = HISTORY.filter(v => copy.aboutRendered.includes(v.title)).map(v => v.title);
+      check('AC-27', `${tag}: About shows the newest ${recentReleases} releases and keeps all ${olderReleases} older releases in a closed native disclosure`,
+        copy.aboutIntro === 'JoeDesk is a read-only paper board: no broker access, no order placement.' && copy.about.length === HISTORY.length && J(renderedReleases) === J(HISTORY.slice(0, recentReleases).map(v => v.title)) &&
+        copy.aboutVersion === HISTORY[0].version && N(copy.about[0]).endsWith(HISTORY[0].title) && copy.aboutDisclosure?.tag === 'DETAILS' && !copy.aboutDisclosure.open &&
+        copy.aboutDisclosure.summary === `Older releases (${olderReleases})` && copy.aboutDisclosure.tabIndex === 0, { renderedReleases, total: copy.about.length, disclosure: copy.aboutDisclosure });
+      await ev(`(() => { const s = document.querySelector('#set-about .ver-more summary'); s.scrollIntoView({ block: 'center' }); s.focus(); })()`); await key('Enter');
+      const expandedHistory = await ev(`(() => { const d = document.querySelector('#set-about .ver-more'), s = d.querySelector('summary'), rendered = document.getElementById('set-about').innerText; return { open: d.open, active: document.activeElement === s, renderedOlder: [...d.querySelectorAll('.ver-older li p')].filter(e => rendered.includes(e.innerText)).length, overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })()`);
+      check('AC-27', `${tag}: keyboard Enter opens every older release without horizontal overflow and keeps focus on the disclosure`, expandedHistory.open && expandedHistory.active && expandedHistory.renderedOlder === olderReleases && !expandedHistory.overflow, expandedHistory);
+      await key('Enter');
+      check('AC-27', `${tag}: keyboard Enter closes the older releases again`, !(await ev(`document.querySelector('#set-about .ver-more').open`)));
       check('AC-22', `${tag}: the title's line names the fleet settings version and paper only`, N(copy.sub) === 'Fleet settings version 12 · paper only', copy.sub);
       // AC-39: a field's Learn tip gives the longer help, where it applies and the key.
       const learn = '#set-desks [data-term="f:desks.maxBusyDesks"]';
