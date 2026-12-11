@@ -83,6 +83,40 @@ test('phone Settings note exactly describes the independent account and appearan
   assert.equal(doc.querySelector('.set-phone-note').textContent.trim(), PHONE_SETTINGS_NOTE);
 });
 
+test('About shows six recent releases and keeps the complete older ledger in a closed disclosure', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const previous = globalThis.JoeVersion, previousDocument = globalThis.document;
+  const releases = Array.from({ length: 8 }, (_, i) => ({
+    version: `release-${8 - i}`,
+    versionScheme: 'test',
+    date: `2026-12-${String(8 - i).padStart(2, '0')}`,
+    title: `Release title ${8 - i}`,
+  }));
+  globalThis.document = { documentElement: { dataset: {} } };
+  globalThis.JoeVersion = { VERSION_HISTORY: releases };
+  try {
+    const page = await builders('settings.js', ['aboutSection'], 'about-history');
+    const doc = htmlDocument(page.aboutSection());
+    const recent = doc.querySelectorAll('.ver-recent li');
+    const older = doc.querySelectorAll('.ver-older li');
+    const disclosure = doc.querySelector('.ver-more');
+    assert.deepEqual(recent.map(node => node.querySelector('.t').textContent), releases.slice(0, 6).map(v => v.version));
+    assert.deepEqual(older.map(node => node.querySelector('.t').textContent), releases.slice(6).map(v => v.version));
+    assert.equal(disclosure.tagName, 'details');
+    assert.equal(disclosure.hasAttribute('open'), false);
+    assert.equal(disclosure.querySelector('summary').textContent, 'Older releases (2)');
+    assert.deepEqual(doc.querySelectorAll('[data-product-version]').map(node => node.dataset.productVersion), releases.map(v => v.version));
+
+    globalThis.JoeVersion = { VERSION_HISTORY: releases.slice(0, 6) };
+    const short = htmlDocument(page.aboutSection());
+    assert.equal(short.querySelectorAll('.ver-recent li').length, 6);
+    assert.equal(short.querySelector('.ver-more'), null);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
+    if (previous === undefined) delete globalThis.JoeVersion; else globalThis.JoeVersion = previous;
+  }
+});
+
 test('account start row shows the saved EUR amount/date or exact honest unset text with a reason', () => {
   const unset = "Not set: the whole account's 'Since start' stays hidden until you set it.";
   const accountStart = { amountEur: 12.34, date: '2024-02-29' };

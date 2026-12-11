@@ -67,7 +67,12 @@ async function pollResults(started) {
   const accepted = accept('results', res);
   const status = { '/joe/results.json': outcome(res, accepted) };
   const value = accepted.value;
-  const key = JSON.stringify([value ? [value.seq, value.generatedAt, value.receivedAt] : null, accepted.reason ?? null]);
+  // The producer document can stay on the same sequence while the server's
+  // independent daily-close record advances from newer exact History rows.
+  // Include that evidence in the identity so a quiet-day close is reindexed
+  // immediately instead of being mistaken for an unchanged Results read.
+  const closes = value?.days.map(day => [day.date, ...DESK_IDS.map(id => day.desks[id]?.equityClose?.amount ?? null)]);
+  const key = JSON.stringify([value ? [value.seq, value.generatedAt, value.receivedAt, closes] : null, accepted.reason ?? null]);
   if (!frozen && key === posted.results) { self.postMessage({ status, reason: accepted.reason ?? null, generatedAdvancedAt: accepted.generatedAdvancedAt, valid: res.status !== 200 || accepted.value === res.payload, auth: { ...auth }, kind: 'unchanged', feed: 'results', clock: clockNow(res), ms: performance.now() - started }); return; }
   posted.results = key;
   if (!value) { self.postMessage({ status, valid: res.status !== 200 || accepted.value === res.payload, auth: { ...auth }, kind: 'results', reason: accepted.reason ?? null, index: null, clock: clockNow(res), ms: performance.now() - started }); return; }

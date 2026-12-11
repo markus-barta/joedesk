@@ -279,13 +279,17 @@ function appearanceSection() {
 
 // Version history titles; a trade term in an old title keeps its explanation.
 const versionTitle = text => esc(text).replace(/\bFleet Config\b/g, () => term('fleet', 'Fleet Config'));
+const RECENT_RELEASES = 6;
+const versionItems = (history, when) => history.map(v => `<li><span class="t${v.versionScheme ? ' product-version' : ''}"${v.versionScheme ? ` data-product-version="${esc(v.version)}" data-version-scheme="${esc(v.versionScheme)}"` : ''}>${esc(v.version)}</span>${when(v.date) ? ` <span class="m">${when(v.date)}</span>` : ''}<p>${versionTitle(v.title)}</p></li>`).join('');
 function aboutSection() {
   const history = globalThis.JoeVersion?.VERSION_HISTORY ?? [];
   const when = date => (/^\d{4}-\d{2}-\d{2}$/.test(date ?? '') ? `${Number(date.slice(8))}${NB}${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][Number(date.slice(5, 7)) - 1]} ${date.slice(0, 4)}` : '');
+  const recent = history.slice(0, RECENT_RELEASES);
+  const older = history.slice(RECENT_RELEASES);
   return `<section class="set-sec" id="set-about" aria-labelledby="h-about">
     ${secHead('about', 'h-about', 'About', 'JoeDesk is a read-only paper board: no broker access, no order placement.')}
-    <ul class="ver">${history.length ? history.map(v => `<li><span class="t${v.versionScheme ? ' product-version' : ''}"${v.versionScheme ? ` data-product-version="${esc(v.version)}" data-version-scheme="${esc(v.versionScheme)}"` : ''}>${esc(v.version)}</span>${when(v.date) ? ` <span class="m">${when(v.date)}</span>` : ''}<p>${versionTitle(v.title)}</p></li>`).join('')
-      : '<li><p>The version history is not available.</p></li>'}</ul>
+    <ul class="ver ver-recent">${history.length ? versionItems(recent, when) : '<li><p>The version history is not available.</p></li>'}</ul>
+    ${older.length ? `<details class="ver-more"><summary>Older releases (${older.length})</summary><ul class="ver ver-older">${versionItems(older, when)}</ul></details>` : ''}
   </section>`;
 }
 

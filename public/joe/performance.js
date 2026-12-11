@@ -2,6 +2,7 @@
 // fleet contracts have no starting-capital field: retain the board's established
 // aggregate practice capital, never infer individual bases from current equity.
 import { decimalUnits, divRound } from './contracts/decimal.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
 import { NOT_EXACT_REASONS, outageValue } from './board-state.js';
 import { nyDay } from './time.mjs';
 
@@ -58,7 +59,8 @@ export function todayBase(states, source) {
   const day = states['today.dayPnl'], equity = states['today.equity'];
   const result = exactCell(day), moneyNow = exactCell(equity);
   // Never combine observations from different snapshots into a new baseline.
-  if (result === null || moneyNow === null || day.valueReceivedAt !== equity.valueReceivedAt) return null;
+  if (result === null || moneyNow === null || !validInstant(day.valueReceivedAt) ||
+      day.valueReceivedAt !== equity.valueReceivedAt) return null;
   return moneyNow - result > 0n ? moneyNow - result : null;
 }
 

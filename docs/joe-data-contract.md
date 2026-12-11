@@ -476,13 +476,38 @@ reasons, showing em dashes and visible explanations; no partial total is
 derived. Producers re-vendor the complete `contracts/` directory and the
 revision-9 digest in `release/contracts.json` before coordinated activation.
 
-## Results v2 missing daily summaries
+## Results v2 daily closes and missing summaries
 
 The rebuilt Results feed uses `inspr.joe.household.results.v2` and the shared
 `contracts/` package (manifest revision 7). Its producer sends `days[]` and
 `trades[]` to `POST /joe/inbox/results`; `receivedAt` and `missingDays` are
 server-owned and must be omitted at ingress. See README “Results ingress” for
 the complete acceptance and producer-pin contract.
+
+The board independently records the last exact History-equity observation of
+each desk on every observed Vienna date. `GET /joe/results.json` clones the
+accepted document and projects those values into the existing
+`days[].desks[].equityClose` cells where they fill an omitted/null executor
+close or correct a different value. It may add an omitted date using
+trade counts and exact realised-net/fee sums derived from `trades[]`. From the
+daily ledger's first retained observation through the Results generation date,
+the protected read contains every Vienna date and all three desk cells. The
+persisted producer document is unchanged. Results uses the observed close as
+canonical, so a desk with no trade summary can still have known money and
+History and Results agree.
+
+This read projection does not remove `missingDays`: that diagnostic still says
+the producer omitted a closed-trade daily summary, even when the server can
+derive its trade sums and supply independently observed desk closes.
+
+No observation means no close: the server never copies a prior date, estimates
+through a History gap, or treats a zero-trade summary as proof that equity did
+not move. A required close with neither reported nor observed exact money stays
+unknown. The protected read represents that absence as an explicit null, and
+the hero says that no exact desk close was reported or recorded. Current-day
+calculations still require current exact desk money rather than a recorded past
+close. The Results worker reindexes when this independently stored projection
+advances, even when the executor sequence and receipt are unchanged.
 
 Each Vienna date may appear only once in `days[]`. A second summary for the
 same date is rejected at its `date` field with `uniqueDay`; otherwise two
