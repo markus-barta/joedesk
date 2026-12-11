@@ -683,6 +683,56 @@ test('JOED-27 results: accepted snapshot and server receipt survive a stopped-se
   assert.equal((await restarted.pushResults(resultsSnapshot(102, 9000))).status, 200);
 });
 
+test('daily desk closes: exact EUR equity with FX records every desk close', async t => {
+  const value = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).exact;
+  delete value.receivedAt;
+  const s = await setup(t);
+  s.time.ms = Date.parse(value.generatedAt) - BASE_TIME;
+
+  assert.equal((await s.push(value)).status, 200);
+  const history = (await s.request('/joe/history.json')).body;
+  assert.ok(history.points[0].desks.j.money.equity.fx, 'History preserves the accepted FX evidence');
+
+  const closes = JSON.parse(readFileSync(join(s.dataDir, 'desk-closes-state.json'))).value;
+  assert.deepEqual(Object.fromEntries(['j', 'joe', 'joel'].map(id =>
+    [id, closes.days[0].desks[id]?.equityClose.amount])), {
+    j: '5150',
+    joe: '4975',
+    joel: '5025',
+  });
+});
+
+test('daily desk closes: reasoned, non-EUR and invalid money never records a close', async t => {
+  await t.test('reasoned equity', async t => {
+    const value = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).mixed;
+    delete value.receivedAt;
+    const s = await setup(t);
+    s.time.ms = Date.parse(value.generatedAt) - BASE_TIME;
+
+    assert.equal((await s.push(value)).status, 200);
+    const closes = JSON.parse(readFileSync(join(s.dataDir, 'desk-closes-state.json'))).value;
+    assert.deepEqual(Object.keys(closes.days[0].desks).sort(), ['joe', 'joel']);
+    assert.deepEqual(['joe', 'joel'].map(id => closes.days[0].desks[id].equityClose.amount), ['4975', '5025']);
+  });
+
+  for (const [name, mutate, rule] of [
+    ['non-EUR equity', money => { money.currency = 'USD'; }, 'EUR'],
+    ['invalid equity decimal', money => { money.amount = '01'; }, 'anyOf'],
+  ]) await t.test(name, async t => {
+    const value = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).exact;
+    delete value.receivedAt;
+    mutate(value.desks[0].money.equity);
+    const s = await setup(t);
+    s.time.ms = Date.parse(value.generatedAt) - BASE_TIME;
+
+    const result = await s.push(value);
+    assert.equal(result.status, 422);
+    assert.ok(result.body.errors.some(error =>
+      error.path === '$.desks[0].money.equity' && error.rule === rule));
+    assert.equal(readdirSync(s.dataDir).includes('desk-closes-state.json'), false);
+  });
+});
+
 test('daily desk closes: exact History money survives quiet holidays/restart and an unobserved day stays null', async t => {
   const s = await setup(t);
   const instants = [

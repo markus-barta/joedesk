@@ -74,11 +74,12 @@ function appendDeskCloses(previous, historyPoints, snapshot, states) {
   const days = new Map(previous.days.map(day => [day.date, structuredClone(day)]));
   let changed = false;
   const observe = (observedAt, id, equityClose, source) => {
-    if (!validInstant(observedAt) || !exactEUR(equityClose)) return;
+    const normalized = equityClose && { amount: equityClose.amount, currency: equityClose.currency };
+    if (!validInstant(observedAt) || !exactEUR(normalized)) return;
     const date = viennaDay(observedAt), oldDay = days.get(date), old = oldDay?.desks[id];
     if (old && Date.parse(old.observedAt) >= Date.parse(observedAt)) return;
     const day = oldDay ?? { date, desks: {} };
-    day.desks[id] = { equityClose: { amount: equityClose.amount, currency: "EUR" }, observedAt, basis: deskBasis(source) };
+    day.desks[id] = { equityClose: normalized, observedAt, basis: deskBasis(source) };
     days.set(date, day); changed = true;
   };
   for (const point of historyPoints ?? []) for (const id of DESK_IDS) {
