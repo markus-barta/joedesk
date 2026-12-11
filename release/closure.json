@@ -119,8 +119,8 @@
     },
     {
       "path": "public/joe/app.css",
-      "size": 135405,
-      "sha256": "e682e20216a36f1e17dac14660037a3cc98ccf5ff3bb83b61e96f5e417f66280"
+      "size": 135664,
+      "sha256": "bb9057b37d62bf76ae20fb738fd4d87dffb539df40fe8a9cca7471ccbc45a380"
     },
     {
       "path": "public/joe/app.js",
@@ -209,13 +209,13 @@
     },
     {
       "path": "public/joe/history-model.js",
-      "size": 22311,
-      "sha256": "614bd99b00c565122ad5c62bb7f710db76a275ab1eb11d2520bf95e90c98a928"
+      "size": 23389,
+      "sha256": "367926f7c7b985c181f79b65817c8de207999ebdd5037430cbce0fb56ff2d226"
     },
     {
       "path": "public/joe/history-worker.js",
-      "size": 6615,
-      "sha256": "7325052de07bd921dba4052ee06ae121a9cba39630da6e551553774efe4f0202"
+      "size": 7046,
+      "sha256": "e4b26fbff77fd71c590b52082934421719f071d91a9519318679187decf5c3af"
     },
     {
       "path": "public/joe/history.js",
@@ -239,8 +239,8 @@
     },
     {
       "path": "public/joe/performance.js",
-      "size": 4112,
-      "sha256": "b1c4b742fdfdee4cf4fab3fb75d773a80b2c564857c98133a25c3870d56822ed"
+      "size": 4221,
+      "sha256": "a9a02c6197c6ff92df120dc738ecea27ebf9f7d65271d40a19e1c3c91663c212"
     },
     {
       "path": "public/joe/presentation.js",
@@ -254,8 +254,8 @@
     },
     {
       "path": "public/joe/results.js",
-      "size": 59461,
-      "sha256": "3b1c0c9b64fb7850d6eddb4a12e4c786848e673dc96ebe41f5718684aa9656ff"
+      "size": 59926,
+      "sha256": "9a1fbdd1331e5befb5603dc6c55f959f3fe556fdb4af789ac23a28db969feddd"
     },
     {
       "path": "public/joe/route.js",
@@ -269,8 +269,8 @@
     },
     {
       "path": "public/joe/settings.js",
-      "size": 55087,
-      "sha256": "70faea499f7fbcb380092f50610b44f80202607a4a829b4b2b3610551fb11939"
+      "size": 55463,
+      "sha256": "6b1b26d1c886f2a499313b588bf33618817f69e0cc981de0923d292b4e89680d"
     },
     {
       "path": "public/joe/terms.js",
@@ -359,8 +359,8 @@
     },
     {
       "path": "server.mjs",
-      "size": 32959,
-      "sha256": "e340388379fbd9897bf4313025724cde81c2ad85ed0788eef7c92e271224bcfb"
+      "size": 41479,
+      "sha256": "72400a329bd75a944e87529e2c9752469eeb3524df78f0c61d71f6bc3241dea8"
     },
     {
       "path": "server/account-history.mjs",
