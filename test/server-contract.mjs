@@ -109,6 +109,54 @@ test('P2 acceptance: 400 malformed, 413 streamed bound, 422 contract failure pre
   assert.equal((await s.request('/joe/data.json')).headers.get('x-joe-feed-reason'), null);
 });
 
+test('#184 inbox rejects malformed UTF-8 without replacing last-good data or results', async t => {
+  const cases = [
+    {
+      kind: 'data', inbox: '/joe/inbox', read: '/joe/data.json', state: 'data-state.json', panel: 'halt',
+      accept: s => s.push(snapshot()),
+      candidate: () => { const value = snapshot(102, 1000); value.source.label = 'invalid-data-byte'; return value; },
+      marker: 'invalid-data-byte',
+    },
+    {
+      kind: 'results', inbox: '/joe/inbox/results', read: '/joe/results.json', state: 'results-state.json', panel: 'results',
+      accept: s => s.pushResults(resultsSnapshot()),
+      candidate: () => { const value = resultsSnapshot(102, 1000); value.trades[0].fx.source = 'invalid-results-byte'; return value; },
+      marker: 'invalid-results-byte',
+    },
+  ];
+
+  for (const scenario of cases) await t.test(scenario.kind, async t => {
+    const s = await setup(t);
+    assert.equal((await scenario.accept(s)).status, 200);
+    const originalState = readFileSync(join(s.dataDir, scenario.state));
+    const originalRead = await s.request(scenario.read);
+    s.time.ms = 9000;
+
+    const body = Buffer.from(JSON.stringify(scenario.candidate()));
+    const invalidAt = body.indexOf(scenario.marker);
+    assert.notEqual(invalidAt, -1);
+    body[invalidAt] = 0x80;
+    const rejected = await s.request(scenario.inbox, {
+      method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body,
+    });
+    assert.deepEqual(rejected.body, { ok: false, status: 400, reason: 'contract_invalid' });
+    assert.deepEqual(readFileSync(join(s.dataDir, scenario.state)), originalState);
+
+    const retained = await s.request(scenario.read);
+    assert.deepEqual(retained.body, originalRead.body);
+    assert.equal(retained.headers.get('x-joe-feed-reason'), 'contract_invalid');
+    assert.equal(retained.headers.get('x-joe-received-at'), at(0));
+
+    await s.close();
+    const restarted = await setup(t, { dataDir: s.dataDir });
+    restarted.time.ms = 9000;
+    assert.deepEqual(restarted.model.feeds()[scenario.kind].value, originalRead.body);
+    assert.equal(restarted.model.feeds()[scenario.kind].reason, 'contract_invalid');
+    assert.equal(restarted.model.panels()[scenario.panel].retained, true);
+    assert.equal(restarted.model.panels()[scenario.panel].ageSeconds, 9);
+  });
+});
+
 test('P2 inbox auth: missing and wrong bearer return 401; unconfigured token returns 503 before writes', async t => {
   for (const [inboxToken, authorization, expected] of [[TOKEN, '', 401], [TOKEN, 'Bearer wrong-fixture', 401], ['', `Bearer ${TOKEN}`, 503]]) {
     const s = await setup(t, { inboxToken });
