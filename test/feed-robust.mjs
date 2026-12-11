@@ -210,6 +210,25 @@ test('JOED-130 timeouts retain warm values and ignore late bodies before a clean
   assert.equal(clock.deadlines.size, 0);
 });
 
+test('daily desk closes: worker reindexes server close evidence without a new producer sequence', async t => {
+  let value = structuredClone(fixture.results), resolveReply;
+  property(t, 'self', { postMessage(data) { resolveReply?.(data); } });
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(value), {
+    headers: { 'X-Joe-Server-Now': stamp },
+  }));
+  await import('../public/joe/history-worker.js?daily-desk-closes');
+  const poll = () => new Promise(resolve => { resolveReply = resolve; self.onmessage({ data: 'results' }); });
+  const first = await poll();
+  assert.equal(first.kind, 'results');
+
+  value = structuredClone(value);
+  value.days[0].desks.j.equityClose.amount = '4998';
+  const second = await poll();
+  assert.equal(second.kind, 'results', 'the served close projection changes the index even while seq and receipt stay fixed');
+  assert.equal(second.index.close.amount[0], 499800000000n);
+  assert.equal((await poll()).kind, 'unchanged', 'the same evidence remains a cheap unchanged read');
+});
+
 const authResponses = {
   '302 to SSO': () => new Response(null, { status: 302, headers: { Location: 'https://auth.inspr.at/sign-in' } }),
   '303 to SSO': () => new Response(null, { status: 303, headers: { Location: 'https://auth.inspr.at/sign-in' } }),

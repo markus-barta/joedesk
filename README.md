@@ -1094,6 +1094,30 @@ worker (shared `acceptRead`, then indexed once) and uses its existing
 live/stale/rejected/unavailable states. History stores only observations
 and null gaps, never the UI's assumed/interpolated continuity values.
 
+The server also keeps **`desk-closes-state.json`**, an independent mode-0600
+record of the last exact History-equity observation for each desk and Vienna
+date. A data acceptance backfills any still-retained History rows and records
+the current exact desk values even if short History cannot write. Each desk
+advances independently; null, retained or reason-bearing money cannot erase or
+renew a close. No missing date is synthesized and no previous close is carried
+into another date. The bounded 2 MiB store keeps the latest 2,196 observed
+dates and survives History's 14-day cut and server restarts.
+
+When an executor close is null, omitted or differs from that exact observation,
+the protected Results read clones the snapshot and fills the existing
+`days[].desks[].equityClose` cell. From the ledger's first retained observation
+onward, the read has one row and all three desk cells for every Vienna date
+through the Results generation date. Added rows derive only their exact trade
+count, realised net and fees from the Results trade list; a desk with neither a
+reported nor observed close gets an explicit null. The persisted producer
+snapshot remains byte-for-byte unchanged. Results treats the History
+observation as canonical, including on quiet days, US holidays and weekends,
+and an explicit null prevents a legacy cross-day carry. The result then says
+that no exact close was reported or recorded. The worker includes the projected
+daily cells in its unchanged-read identity, so it does not wait for another
+executor sequence. Existing `missingDays` still reports a producer summary that
+was absent; a server-derived row does not erase that diagnostic.
+
 JOED-150 records exact whole-account EUR equity/cash (including kept holdings)
 in **`account-history-state.json`**, envelope `joedesk.account-history.v1`.
 It has its own 14-day retention, bounded account compaction and 2 MiB cap.
@@ -1104,7 +1128,7 @@ within 14 days.
 Desk `history-state.json` stays byte-compatible v2: its fields, compaction timing
 and `sizeBytes` remain desk-only. Authenticated GET-only
 `/joe/account-history.json` exposes the account points and independent daily
-closes. Each of the three stores writes independently in the snapshot step.
+closes. Each store writes independently in the snapshot step.
 Account points preserve the same accepted producer timestamps as desk points;
 both envelopes use server receipt time. The contract's shared five-second
 producer-skew tolerance applies without clamping point timestamps.
@@ -1224,7 +1248,7 @@ measure can write. Node tests: `test/chart-axis.mjs`, `test/history-view.mjs`,
 `scripts/browser/history-controls.mjs` (P3).
 
 P2 persists `data-state.json` (snapshot plus progress and retained-cell receipts),
-`history-state.json` and `results-state.json` as independent atomic/fsynced
+`history-state.json`, `desk-closes-state.json` and `results-state.json` as independent atomic/fsynced
 envelopes (mode 0600). Results snapshots, receipts, generation progress and
 rejection reasons survive restarts; corrupt Results storage stays untouched
 and fails closed independently of data/history. Closed rejection
@@ -1331,6 +1355,15 @@ warning marker, without moving the layout or changing the trade amounts.
 The day panel and phone sheet prefix the retained trade count and net amount
 with **Stale** and show **Daily summary missing** in the day note.
 Desk filtering warns only where the selected desks have trades on that date.
+
+The protected read may project the board's exact daily desk-close store into a
+clone of this same v2 document. It fills an omitted/null
+`days[].desks[].equityClose`, corrects a different value, or adds a missing
+date with trade summaries derived exactly from `trades[]`; it never
+changes `results-state.json`. From the ledger's first observation, every date
+and desk is explicit. A projected close is the last exact History observation
+on that Vienna date; a cell without an exact reported or observed value is null
+and is not forward-filled from another date.
 
 Results marks **closed past Vienna dates** with `coverage: "partial"` as
 **Partial**, using the existing half-circle warning SVG and calendar warning
@@ -2897,7 +2930,8 @@ Persistence failures return 503 `refresh_failed` here; the existing data inbox
 still returns 500 for its snapshot save failure.
 
 `GET /joe/results.json` returns the last accepted snapshot (200), including
-`receivedAt`, with `X-Joe-Received-At`, `X-Joe-Server-Now`,
+`receivedAt` and any applicable same-schema daily-close projection, with
+`X-Joe-Received-At`, `X-Joe-Server-Now`,
 `X-Joe-Generated-Advanced-At` and, when present, `X-Joe-Feed-Reason`. No snapshot
 means 503 with the closed reason (`feed_not_received` before any push). Reads
 and rejected pushes never refresh receipts. `/joe/state.json` carries Results

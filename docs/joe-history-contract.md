@@ -25,6 +25,64 @@ run supplies each selected desk's observations and comparisons in every range,
 including ALL. Older points remain stored; no consumer infers a basis cutover
 from a money value.
 
+## Daily desk closes
+
+`desk-closes-state.json` preserves History's last exact desk-equity observation
+for each Vienna calendar date beyond the chart's 14-day retention. Its envelope
+format is `joedesk.desk-closes-store.v1`; the value has schema
+`inspr.joe.desk-closes.v1`, `timeZone: Europe/Vienna`, and sorted `days`. It is
+an independent bounded atomic/fsynced mode-0600 store with a 2 MiB cap and the
+latest 2,196 observed dates.
+
+One day entry is:
+
+```json
+{
+  "date": "2026-11-26",
+  "desks": {
+    "j": {
+      "equityClose": { "amount": "5000", "currency": "EUR" },
+      "observedAt": "2026-11-26T20:00:00.000Z",
+      "basis": "[\"j.paper.v2\",null,null]"
+    }
+  }
+}
+```
+
+`observedAt` is the accepted snapshot generation time, exactly the timestamp of
+the corresponding History row. `basis` is History's composite identity
+`[historyBasis, accounting.periodStart, accounting.method]`. Each exact desk
+equity replaces only an older observation for that desk and date. Another desk
+can remain absent. Null, retained or reason-bearing values cannot erase a close
+or renew its timestamp. A date with no exact desk values has no entry. Nothing
+is interpolated, estimated, synthesized, or carried into another date; these
+are last-observed daily values, not NY market closes.
+
+After a successful data acceptance the recorder first visits all still-retained
+History rows, which backfills up to the short retention boundary on first use,
+then independently considers the current selected desk equities. Thus a History
+write failure cannot prevent an exact current close from being recorded. Store
+failure cannot block the snapshot, short History, account stores, or Results
+producer storage.
+
+`GET /joe/results.json` may project this store into the existing v2
+`days[].desks[].equityClose` cells without changing `results-state.json` or the
+sealed contract. It fills an omitted/null executor close, supplies an observed
+quiet date, or corrects a different executor value. From this ledger's first
+retained observation through the Results generation date, the read makes every
+Vienna date and all three desk cells explicit. Any new full-day summary is
+derived exactly from the Results trade list; a new partial-day desk keeps its
+summary money null. The recorded observation is canonical because it is the
+value History actually observed. A desk/date with neither a reported nor
+recorded exact value is null, never forward-filled, and the result explains
+that no exact close was reported or recorded.
+
+This store uses the same missing, damaged, future-version, discontinuity-journal
+and retry policy documented below for the account stores. A missing file starts
+with `feed_not_received`; valid data creates it on the next accepted snapshot.
+Corrupt bytes are preserved before replacement, future formats remain read-only,
+and I/O failures report `history_write_failed`.
+
 ## Account observations (JOED-150)
 
 The server records whole paper-account equity and cash from `brokerAccount`,

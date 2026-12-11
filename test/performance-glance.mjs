@@ -59,6 +59,14 @@ test('Today never rounds large money through a Number or subtracts rounded cents
   assert.equal(todayPercent(states), 100n);
 });
 
+test('Today omits percentage when both inputs lack receipt identity', () => {
+  const states = {
+    'today.dayPnl': cell('50', { valueReceivedAt: null }),
+    'today.equity': cell('1050', { valueReceivedAt: null }),
+  };
+  assert.equal(todayPercent(states), null);
+});
+
 test('unknown, not-exact, retained, mismatched and estimated Today inputs omit %', () => {
   const states = { 'today.dayPnl': cell('50'), 'today.equity': cell('1050') };
   for (const key of Object.keys(states)) for (const extra of [
