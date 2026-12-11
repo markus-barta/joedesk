@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { reserveVersion, compareReleases } from '../release/versioning.mjs';
 
-export const CLOSURE_SHA256 = 'cc5fb67acb653919cfef6779e4bdfc12559fb5e20f0603700cd73675546e3bfc';
+export const CLOSURE_SHA256 = 'f47e2513d33ba9c8ac4515eb4526e5dd3581b8d2c25d59c0d85d5e17aadcb7cc';
 export const PRESENTATION_PIN = Object.freeze({
   source_commit: '01b3080948c21899cbbacbfa3447da6799af1b56',
   config_sha256: 'bf6aa144cd73dc97dc941f0f0914138b04ae0a28fbead5123465b15b1f2a2fd9',

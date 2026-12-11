@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261210192410.0.0",
+    APP_VERSION: "261211103635.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 52,
+    RELEASE_SEQUENCE: 53,
     VERSION_HISTORY: [
+      {
+        version: "261211103635.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-11",
+        title: "Stronger Settings tests, correct bases and strict inbox bytes",
+        changes: [
+          "Release 53: the real board Settings modules now run under plain Node in the test suite (test-only; board behavior is unchanged); History treats a row whose only number is Open result as the start of its bookkeeping basis, so Results cuts at the actual boundary; malformed UTF-8 bytes on the data and Results inboxes are durably rejected without replacing the exact last-good snapshots. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261210192410.0.0",
         versionScheme: "inspr-calver-3",
