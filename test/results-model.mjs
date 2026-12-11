@@ -868,6 +868,19 @@ test('basis: a change of bookkeeping basis is shown as such, never as a result, 
   assert.deepEqual(M.basisCuts(cols, { ...snap('j.c'), j: null }, nowMs), inputs.cuts, 'no money now: no basis now to compare');
 });
 
+test('basis: an Open-result-only History row starts a basis; an all-null row does not', () => {
+  const previous = histRow('2026-10-14T12:00:00.000Z', { j: ['5000', 'j.v2'] });
+  const openOnly = { t: '2026-10-14T12:30:00.000Z', desks: { j: { money: { openPnl: eurOf('12.34') } } }, totals: {} };
+  const unknown = histRow('2026-10-14T12:45:00.000Z', { j: [null, null] });
+  const history = { schema: 'inspr.joe.household.history.v2', seq: 1, generatedAt: unknown.t, receivedAt: unknown.t, points: [previous, openOnly, unknown], sizeBytes: 0 };
+  assert.equal(validateContract('history', history).ok, true, 'the contract permits one observed money field without equity');
+
+  const cols = hm.toColumns(history.points);
+  assert.deepEqual([hm.meaningful(cols, 'j', 1), hm.meaningful(cols, 'j', 2)], [true, false]);
+  assert.deepEqual(hm.latestCompatibleBasis(cols, 'j'), { start: 1, identified: false }, 'History does not carry the preceding identified basis across the Open result');
+  assert.deepEqual(M.basisCuts(cols), [{ desk: 'j', from: Date.parse(previous.t), at: Date.parse(openOnly.t) }], 'Results cuts at the first number on the changed basis');
+});
+
 test('today’s money: only the snapshot’s current equity; a close in the record never stands in (r1 Medium)', () => {
   // The record already has a close for today (J € 5.020); the snapshot has no money now.
   const ix = M.indexResults(record([closeDay('2026-10-13', '5000'), closeDay(today, '5020')]));

@@ -63,7 +63,7 @@ export const transferables = cols => [cols.t.buffer, cols.continuous.buffer, ...
 // All-null rows without calculation metadata are unknown, not a new basis.
 export const meaningful = (cols, id, i) => {
   const d = cols.desks[id];
-  return d.identified[i] === 1 || !Number.isNaN(d.equity[i]) || !Number.isNaN(d.dayPnl[i]) || !Number.isNaN(d.totalPnl[i]);
+  return d.identified[i] === 1 || FIELDS.some(field => !Number.isNaN(d[field][i]));
 };
 export const compatibleBasis = (cols, id, a, b) => cols.desks[id].basis[a] === cols.desks[id].basis[b];
 
