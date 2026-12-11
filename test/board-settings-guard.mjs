@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
+import './register-browser-contracts.mjs';
+import { resolve as resolveBrowserContract } from './browser-contract-loader.mjs';
 
 const root = new URL('../public/joe/', import.meta.url);
 const files = Object.fromEntries(readdirSync(root).filter(name => name.endsWith('.js'))
@@ -30,6 +32,14 @@ test('JOED-155 Low 5: real writer import guard rejects factory, aliases, namespa
       assert.ok(failures({ [name]: text }).some(error => /only Settings/.test(error)), `${name}: ${text}`);
     }
   }
+});
+
+test('plain Node maps the browser contract URL to the real contracts package', async () => {
+  const parentURL = new URL('../public/joe/transport.js', import.meta.url).href;
+  const resolved = await resolveBrowserContract('./contracts/index.mjs', { parentURL }, async specifier => ({ url: String(specifier) }));
+  assert.equal(resolved.url, new URL('../contracts/index.mjs', import.meta.url).href);
+  const untouched = await resolveBrowserContract('./board-settings.js', { parentURL }, async specifier => ({ url: String(specifier) }));
+  assert.equal(untouched.url, './board-settings.js');
 });
 
 test('JOED-155 Low 5: page facade exports no writable client or save capability', async () => {
