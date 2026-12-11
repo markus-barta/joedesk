@@ -9,6 +9,7 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { isUtf8 } from "node:buffer";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -382,7 +383,12 @@ async function handleInbox(req, res, kind = 'data') {
     return;
   }
   let candidate;
-  try { candidate = JSON.parse(raw.toString("utf8")); }
+  try {
+    // Buffer decoding normally replaces malformed bytes with U+FFFD. Reject
+    // them first so the persisted snapshot always matches the wire payload.
+    if (!isUtf8(raw)) throw new SyntaxError("invalid UTF-8");
+    candidate = JSON.parse(raw.toString("utf8"));
+  }
   catch {
     const rejected = model.reject("contract_invalid", 400, kind);
     return sendJson(res, rejected.status, rejected);
