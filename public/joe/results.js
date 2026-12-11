@@ -275,11 +275,16 @@ export function renderResults(ctx) {
 
 const cutSentence = (phrase, cut) => `No result ${phrase}: ${cutText(cut)}, and a change of basis is not a gain or a loss.`;
 const unknownSentence = (phrase, when) => `The result ${phrase} is not known yet: the desks’ money ${when} is not available.`;
+const missingCloseSentence = (phrase, date) => `The result ${phrase} cannot be established: no exact desk close was reported or recorded for ${M.fmtDDM(date)}.`;
+const missingBoundary = R => R.units.startE === null ? M.addDays(R.start, -1) : R.end;
 function heroSentence(view, per, R, partialDays) {
   if (!view.ix) return `Results are unavailable: ${cellReason(view.reason)}.`;
   if (R.cut) return cutSentence(per.phrase, R.cut);
   if (R.empty) return `No trades${partialDays ? ' recorded' : ''} ${per.phrase}. Paper results start on ${startText(view.trackingStart)}.`;
-  if (R.net === null) return unknownSentence(per.phrase, R.end === view.today ? 'now' : `on ${M.fmtDDM(R.end)}`);
+  if (R.net === null) {
+    const missing = missingBoundary(R);
+    return missing === view.today ? unknownSentence(per.phrase, 'now') : missingCloseSentence(per.phrase, missing);
+  }
   return `${signedWord(R.units.net)} ${per.phrase}.`;
 }
 
@@ -297,8 +302,10 @@ const WIDE_CUT = { desks: DESKS, at: Date.parse('2026-05-27T12:00:00.000Z') };
 const SENTENCE_RESERVE = {
   cut: WIDE_PHRASES.map(phrase => cutSentence(phrase, WIDE_CUT)),
   unknown: WIDE_PHRASES.map(phrase => unknownSentence(phrase, `on ${WIDE_DATE}`)),
+  missingClose: WIDE_PHRASES.map(phrase => missingCloseSentence(phrase, '2026-05-27')),
 };
-export const sentenceReserve = (view, R) => (!view.ix || !R ? [] : R.cut ? SENTENCE_RESERVE.cut : !R.empty && R.net === null ? SENTENCE_RESERVE.unknown : []);
+export const sentenceReserve = (view, R) => (!view.ix || !R ? [] : R.cut ? SENTENCE_RESERVE.cut
+  : !R.empty && R.net === null ? SENTENCE_RESERVE[missingBoundary(R) === view.today ? 'unknown' : 'missingClose'] : []);
 
 // The hero names what it shows (result, desks, period) above the figure, its
 // percentage with the base it divides by, the sentence and the split. Each row

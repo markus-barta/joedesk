@@ -21,11 +21,140 @@ import { withNextFleetRevision } from "./fleet-config.mjs";
 import { normalizeFleetConfig, appendFleetNormalizationAudit, validateFleetActions, FLEET_ACTION_LOG_MAX } from "./server/fleet-normalization.mjs";
 import { createBoardSettingsStore, validateBoardSettings } from "./server/board-settings.mjs";
 import { changedAuditKeys } from "./server/fleet-audit.mjs";
+import { openAccountStore } from "./server/account-store.mjs";
+import { validInstant } from "./contracts/schema-validator.mjs";
+import { viennaDay } from "./contracts/vienna-date.mjs";
+import { decimalUnits, unitsDecimal } from "./contracts/decimal.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, "public", "joe");
 const TOKEN_FILE = "/run/secrets/joe-board-push-token";
 const MIN_INBOX_TOKEN_LENGTH = 16;
+const DESK_IDS = Object.freeze(["j", "joe", "joel"]);
+const DESK_CLOSES_FORMAT = "joedesk.desk-closes-store.v1";
+const DESK_CLOSES_SCHEMA = "inspr.joe.desk-closes.v1";
+const DESK_CLOSES_CAP = 2 * 1024 * 1024;
+const DESK_CLOSES_DAYS = 2196;
+const plainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const keysOnly = (value, keys) => plainObject(value) && Object.keys(value).every(key => keys.includes(key));
+const exactEUR = value => keysOnly(value, ["amount", "currency"]) && value.currency === "EUR" &&
+  typeof value.amount === "string" && value.amount.length <= 32 && /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/.test(value.amount);
+const deskBasis = desk => JSON.stringify([desk?.historyBasis ?? null, desk?.accounting?.periodStart ?? null, desk?.accounting?.method ?? null]);
+const emptyDeskCloses = () => ({ schema: DESK_CLOSES_SCHEMA, timeZone: "Europe/Vienna", days: [] });
+
+function validDeskBasis(value) {
+  if (typeof value !== "string" || value.length < 1 || value.length > 512) return false;
+  try {
+    const parts = JSON.parse(value);
+    return Array.isArray(parts) && parts.length === 3 && parts.every(part => part === null || typeof part === "string");
+  } catch { return false; }
+}
+
+function validateDeskCloses(value) {
+  if (!keysOnly(value, ["schema", "timeZone", "days"]) || value.schema !== DESK_CLOSES_SCHEMA ||
+      value.timeZone !== "Europe/Vienna" || !Array.isArray(value.days) || value.days.length > DESK_CLOSES_DAYS ||
+      Buffer.byteLength(JSON.stringify({ format: DESK_CLOSES_FORMAT, value })) > DESK_CLOSES_CAP) throw new Error("contract_invalid");
+  let previous = null;
+  for (const day of value.days) {
+    if (!keysOnly(day, ["date", "desks"]) || !keysOnly(day.desks, DESK_IDS) || !Object.keys(day.desks).length ||
+        (previous !== null && day.date <= previous)) throw new Error("contract_invalid");
+    for (const close of Object.values(day.desks)) if (!keysOnly(close, ["equityClose", "observedAt", "basis"]) ||
+        !exactEUR(close.equityClose) || !validInstant(close.observedAt) || viennaDay(close.observedAt) !== day.date ||
+        !validDeskBasis(close.basis)) throw new Error("contract_invalid");
+    previous = day.date;
+  }
+  return value;
+}
+
+// Persist the exact rows History accepted, plus the independently selected
+// current equity when History itself cannot write. Each desk advances alone;
+// unavailable values never erase or renew a close, and no date is filled by
+// carrying another date's money.
+function appendDeskCloses(previous, historyPoints, snapshot, states) {
+  const days = new Map(previous.days.map(day => [day.date, structuredClone(day)]));
+  let changed = false;
+  const observe = (observedAt, id, equityClose, source) => {
+    if (!validInstant(observedAt) || !exactEUR(equityClose)) return;
+    const date = viennaDay(observedAt), oldDay = days.get(date), old = oldDay?.desks[id];
+    if (old && Date.parse(old.observedAt) >= Date.parse(observedAt)) return;
+    const day = oldDay ?? { date, desks: {} };
+    day.desks[id] = { equityClose: { amount: equityClose.amount, currency: "EUR" }, observedAt, basis: deskBasis(source) };
+    days.set(date, day); changed = true;
+  };
+  for (const point of historyPoints ?? []) for (const id of DESK_IDS) {
+    const desk = point.desks?.[id];
+    observe(point.t, id, desk?.money?.reasons?.equity ? null : desk?.money?.equity, desk);
+  }
+  for (const id of DESK_IDS) {
+    const cell = states?.[`desks.${id}.equity`], desk = snapshot?.desks?.find(row => row.id === id);
+    if (cell?.state === "fresh" && !cell.retained && !cell.reason) observe(snapshot.generatedAt, id, desk?.money?.equity, desk);
+  }
+  if (!changed) return previous;
+  const next = { ...previous, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-DESK_CLOSES_DAYS) };
+  return validateDeskCloses(next);
+}
+
+function resultsWithDeskCloses(value, stored) {
+  if (!value) return null;
+  const through = viennaDay(value.generatedAt);
+  const firstRecorded = stored.days.find(day => day.date <= through);
+  if (!firstRecorded) return value;
+  const summaries = new Map();
+  for (const trade of value.trades) {
+    const key = `${viennaDay(trade.closedAt)}|${trade.desk}`;
+    const sum = summaries.get(key) ?? { trades: 0, realisedNet: 0n, fees: 0n };
+    sum.trades++;
+    sum.realisedNet += decimalUnits(trade.netEur.amount);
+    sum.fees += decimalUnits(trade.feesEur.amount);
+    summaries.set(key, sum);
+  }
+  const summary = (date, id, partial, equityClose) => {
+    const sum = summaries.get(`${date}|${id}`) ?? { trades: 0, realisedNet: 0n, fees: 0n };
+    return { equityClose: equityClose ? structuredClone(equityClose) : null,
+      realisedNet: partial ? null : { amount: unitsDecimal(sum.realisedNet), currency: "EUR" },
+      fees: partial ? null : { amount: unitsDecimal(sum.fees), currency: "EUR" }, trades: sum.trades };
+  };
+  const days = new Map(value.days.map(day => [day.date, structuredClone(day)]));
+  const recordedDays = new Map(stored.days.map(day => [day.date, day]));
+  let changed = false;
+  // The new ledger can backfill retained History, but it cannot manufacture
+  // observations already pruned before rollout. Make every day explicit from
+  // its first real observation onward; older producer semantics stay intact.
+  let date = firstRecorded.date < value.trackingStart ? value.trackingStart : firstRecorded.date, projected = 0;
+  while (date <= through) {
+    // The contract itself permits at most 40,000 daily rows. Avoid unbounded
+    // calendar work on a pathological but schema-valid tracking range; the
+    // unchanged accepted record remains the safe fallback.
+    if (++projected > 40000) return value;
+    const recorded = recordedDays.get(date);
+    let day = days.get(date);
+    if (!day) {
+      day = { date, desks: Object.fromEntries(DESK_IDS.map(id =>
+        [id, summary(date, id, false, recorded?.desks[id]?.equityClose)])) };
+      days.set(date, day);
+      changed = true;
+    } else for (const id of DESK_IDS) {
+      const current = day.desks[id], exact = recorded?.desks[id]?.equityClose ?? null;
+      if (!current) {
+        day.desks[id] = summary(day.date, id, day.coverage === "partial", exact);
+        changed = true;
+      } else if (exact && (!current.equityClose ||
+          decimalUnits(current.equityClose.amount) !== decimalUnits(exact.amount))) {
+        current.equityClose = structuredClone(exact);
+        changed = true;
+      }
+    }
+    if (date === through) break;
+    const next = new Date(`${date}T00:00:00.000Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    date = next.toISOString().slice(0, 10);
+  }
+  if (!changed) return value;
+  const enriched = { ...value, days: [...days.values()].sort((a, b) => a.date.localeCompare(b.date)) };
+  // A producer may already use the full Results byte budget. Never make an
+  // otherwise valid read unreadable when the same-schema projection cannot fit.
+  return validateContract("results", enriched).ok ? enriched : value;
+}
 
 export function resolveInboxToken({
   readFile = fs.readFileSync,
@@ -49,6 +178,16 @@ export function createJoeServer({ dataDir = "/var/lib/joe-board", clock = () => 
 // Fixed container paths (not taken from request or free-form env paths).
 const DATA_DIR = dataDir;
 const model = createReadModel({ dataDir, clock, ...(write ? { write } : {}) });
+const deskCloses = openAccountStore({ file: path.join(dataDir, "desk-closes-state.json"),
+  format: DESK_CLOSES_FORMAT, cap: DESK_CLOSES_CAP, empty: emptyDeskCloses,
+  validate: validateDeskCloses, clock, ...(write ? { write } : {}) });
+let projectionSource = null, projectionDays = null, projectionValue = null;
+const projectResults = value => {
+  const stored = deskCloses.view();
+  if (value === projectionSource && stored.days === projectionDays) return projectionValue;
+  projectionSource = value; projectionDays = stored.days;
+  return projectionValue = resultsWithDeskCloses(value, stored);
+};
 const boardSettings = createBoardSettingsStore({ dataDir, ...(write ? { write } : {}) });
 const FLEET_CONFIG_FILE = path.join(DATA_DIR, "fleet-config.json");
 const FLEET_ACTION_LOG_FILE = path.join(DATA_DIR, "fleet-config-actions.json");
@@ -393,7 +532,14 @@ async function handleInbox(req, res, kind = 'data') {
     const rejected = model.reject("contract_invalid", 400, kind);
     return sendJson(res, rejected.status, rejected);
   }
+  const priorData = kind === 'data' ? model.feeds().data.value : null;
   const result = kind === 'results' ? model.acceptResults(candidate) : model.accept(candidate);
+  const acceptedData = kind === 'data' ? model.feeds().data.value : null;
+  // A directory fsync can fail after the snapshot rename committed. Observe
+  // actual feed advancement, not only the response flag, so that one exact
+  // generation cannot be lost when its producer retry is correctly rejected.
+  if (acceptedData && acceptedData !== priorData) deskCloses.append(previous =>
+    appendDeskCloses(previous, model.feeds().history.value?.points, acceptedData, model.panels()));
   sendJson(res, result.status, result);
 }
 
@@ -701,7 +847,8 @@ function handleStatic(req, res, urlPath) {
   }
   if (urlPath === "/joe/results.json") {
     const feed = model.feeds().results;
-    sendJson(res, feed.value ? 200 : 503, feed.value ?? { ok: false, schema: CONTRACTS.contracts.results, reason: feed.reason }, feedHeaders("results"));
+    const value = projectResults(feed.value);
+    sendJson(res, value ? 200 : 503, value ?? { ok: false, schema: CONTRACTS.contracts.results, reason: feed.reason }, feedHeaders("results"));
     return;
   }
   if (urlPath === "/joe/state.json") {

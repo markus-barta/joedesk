@@ -683,6 +683,65 @@ test('JOED-27 results: accepted snapshot and server receipt survive a stopped-se
   assert.equal((await restarted.pushResults(resultsSnapshot(102, 9000))).status, 200);
 });
 
+test('daily desk closes: exact History money survives quiet holidays/restart and an unobserved day stays null', async t => {
+  const s = await setup(t);
+  const instants = [
+    '2026-11-26T20:00:00.000Z', // US Thanksgiving
+    '2026-11-27T20:00:00.000Z',
+    '2026-11-28T20:00:00.000Z', // weekend
+    '2026-11-29T20:00:00.000Z',
+  ];
+  for (const [i, instant] of instants.entries()) {
+    const ms = Date.parse(instant) - BASE_TIME;
+    s.time.ms = ms;
+    assert.equal((await s.push(snapshot(101 + i, ms))).status, 200);
+  }
+  // Results advances one more day without a data observation. That date must
+  // become explicit unknown money, never a carried Sunday close.
+  s.time.ms = Date.parse('2026-11-30T20:00:00.000Z') - BASE_TIME;
+  const summary = { equityClose: null, realisedNet: { amount: '0', currency: 'EUR' },
+    fees: { amount: '0', currency: 'EUR' }, trades: 0 };
+  const value = resultsSnapshot(101, s.time.ms);
+  value.trackingStart = '2026-11-26';
+  value.trades = [];
+  value.days = [
+    { date: '2026-11-26', desks: { j: structuredClone(summary) } },
+    { date: '2026-11-27', desks: {} },
+    // The producer posts no daily row at all on Saturday.
+    { date: '2026-11-29', desks: { joe: structuredClone(summary) } },
+  ];
+  assert.equal((await s.pushResults(value)).status, 200);
+
+  const served = await s.request('/joe/results.json');
+  assert.equal(served.status, 200);
+  assert.equal(validateContract('results', served.body).ok, true);
+  assert.deepEqual(served.body.days.map(day => day.date),
+    ['2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30']);
+  for (const day of served.body.days.slice(0, -1)) {
+    assert.deepEqual(Object.keys(day.desks).sort(), ['j', 'joe', 'joel']);
+    assert.deepEqual(['j', 'joe', 'joel'].map(id => day.desks[id].equityClose.amount), ['4999', '5000', '5000']);
+  }
+  const unknown = served.body.days.at(-1);
+  assert.deepEqual(['j', 'joe', 'joel'].map(id => unknown.desks[id].equityClose), [null, null, null]);
+  const history = (await s.request('/joe/history.json')).body;
+  for (const day of served.body.days.slice(0, -1)) {
+    const observed = history.points.filter(point => viennaDay(point.t) === day.date).at(-1);
+    for (const id of ['j', 'joe', 'joel']) assert.equal(day.desks[id].equityClose.amount,
+      observed.desks[id].money.equity.amount, `${day.date}/${id}: Results uses History's last exact observation`);
+  }
+  assert.equal(history.points.some(point => viennaDay(point.t) === unknown.date), false);
+  assert.deepEqual(s.model.feeds().results.value.days, value.days,
+    'the accepted producer document remains unchanged by the read projection');
+  assert.equal((await stat(join(s.dataDir, 'desk-closes-state.json'))).mode & 0o777, 0o600);
+
+  await s.close();
+  const restarted = await setup(t, { dataDir: s.dataDir });
+  restarted.time.ms = s.time.ms;
+  const after = await restarted.request('/joe/results.json');
+  assert.deepEqual(after.body.days, served.body.days);
+  assert.deepEqual(restarted.model.feeds().results.value.days, value.days);
+});
+
 test('JOED-30 results: partial coverage, empty desks and unknown summary money reach the protected read unchanged', async t => {
   const now = '2026-10-16T12:00:00.000Z';
   const s = await setup(t, { clock: () => now });
@@ -1437,6 +1496,8 @@ test('P2 durability: a post-rename sync failure cannot roll sequence back in mem
   assert.equal((await s.push(snapshot(102, 30000))).body.reason, 'refresh_failed');
   assert.equal(s.model.feeds().data.value.seq, 102);
   assert.deepEqual(s.model.feeds().history.value.points.map(p => p.t), [at(0), at(30000)]);
+  assert.equal(JSON.parse(readFileSync(join(s.dataDir, 'desk-closes-state.json'))).value.days.at(-1).desks.j.observedAt, at(30000),
+    'the committed generation records its close even though the response reports the failed directory sync');
   assert.equal((await s.push(snapshot(102, 30000))).body.reason, 'sequence_replayed');
   const restart = createReadModel({ dataDir: s.dataDir, clock: () => at(30000) });
   assert.deepEqual(restart.feeds().history.value.points.map(p => p.t), [at(0), at(30000)]);

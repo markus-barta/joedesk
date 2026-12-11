@@ -46,6 +46,7 @@ const { scenario, preflightSnapshot } = await import('../scripts/browser/board.m
 const { priorRollupBase, priorRollupPercent } = await import('./fixtures/period-base-reference.mjs');
 
 const fixture = name => JSON.parse(readFileSync(new URL(`../fixtures/results/${name}.json`, import.meta.url)));
+const realFixture = name => JSON.parse(readFileSync(new URL(`../fixtures/results/real/${name}.json`, import.meta.url)));
 const ALL = ['j', 'joe', 'joel'];
 const E = euros => decimalUnits(String(euros));
 const today = '2026-10-14';
@@ -72,6 +73,68 @@ function record(days, trades = [], trackingStart = '2026-09-10', receivedAt = '2
 // A History point: each desk's equity (null: not observed) and its bookkeeping basis.
 const histRow = (t, desks) => ({ t, desks: Object.fromEntries(Object.entries(desks).map(([id, [equity, basis]]) =>
   [id, { money: { equity: equity === null ? null : eurOf(equity) }, ...(basis ? { historyBasis: basis } : {}) }])), totals: {} });
+function withHistoryCloses(value, rows) {
+  const next = structuredClone(value), days = new Map(next.days.map(day => [day.date, day]));
+  for (const observed of hm.dailyEquityCloses(hm.toColumns(rows))) {
+    const day = days.get(observed.date) ?? { date: observed.date, desks: {} };
+    for (const [id, close] of Object.entries(observed.desks)) {
+      day.desks[id] ??= { equityClose: null, realisedNet: eurOf('0'), fees: eurOf('0'), trades: 0 };
+      day.desks[id].equityClose = close.equityClose;
+    }
+    days.set(day.date, day);
+  }
+  next.days = [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
+  return withTradeSummaries(next);
+}
+
+test('daily desk closes: real null-close payload uses exact History observations on quiet days', () => {
+  const rows = [
+    histRow('2026-10-19T20:00:00.000Z', { j: ['5000', 'j.paper.v2'], joe: ['5000', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
+    histRow('2026-10-20T20:00:00.000Z', { j: ['5000', 'j.paper.v2'], joe: ['5000', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
+    histRow('2026-10-21T20:00:00.000Z', { j: ['5000', 'j.paper.v2'], joe: ['5000', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
+    histRow('2026-10-22T10:00:00.000Z', { j: ['4990', 'j.paper.v2'], joe: ['5001', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
+    histRow('2026-10-22T20:00:00.000Z', { j: ['5012.5517929', 'j.paper.v2'], joe: ['4996.68192921', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
+  ];
+  const value = withHistoryCloses(realFixture('2026-10-22-paper-proof'), rows);
+  const checked = validateContract('results', value);
+  assert.ok(checked.ok, JSON.stringify(checked.errors));
+
+  const ix = M.indexResults(value);
+  assert.equal(M.closeUnits(ix, 0, '2026-10-19'), E('5000'), 'a reported null is replaced only by the exact observed close');
+  assert.equal(M.closeUnits(ix, 1, '2026-10-20'), E('5000'), 'a quiet desk still has its observed close');
+  assert.equal(M.closeUnits(ix, 2, '2026-10-22'), E('5000'), 'a desk omitted by Results keeps its independently observed close');
+  const ctx = { today: '2026-10-23', todayUnits: [null, null, null], nowMs: Date.parse('2026-10-23T12:00:00.000Z'), intraday: null };
+  assert.equal(roll(ix, 'day', '2026-10-22', ALL, ctx).units.net, E('9.23372211'));
+});
+
+test('daily desk closes: holiday, weekend and omitted-desk dates require an exact observation', () => {
+  const days = [
+    closeDay('2026-11-25', '5000'),
+    closeDay('2026-11-26', null), // US Thanksgiving: producer reports unknown closes.
+    { date: '2026-11-27', desks: {} }, // No desk posts a daily summary.
+    { date: '2026-11-29', desks: {} },
+  ];
+  const rows = ['25', '26', '27', '28', '29'].map(day =>
+    histRow(`2026-11-${day}T20:00:00.000Z`, { j: ['5000', 'j.paper.v2'], joe: ['5000', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }));
+  const value = withHistoryCloses(record(days, [], '2026-11-25', '2026-11-30T12:00:00.000Z'), rows);
+  assert.ok(validateContract('results', value).ok);
+  const ix = M.indexResults(value);
+  for (const date of ['2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29']) {
+    for (let desk = 0; desk < 3; desk++) assert.equal(M.closeUnits(ix, desk, date), E('5000'), `${date}/${ALL[desk]}`);
+  }
+
+  const missing = structuredClone(value);
+  missing.days.find(day => day.date === '2026-11-29').desks.j.equityClose = null;
+  const missingIx = M.indexResults(missing);
+  assert.equal(M.closeUnits(missingIx, 0, '2026-11-29'), null,
+    'an exact Saturday close cannot be carried into Sunday when Sunday was not observed');
+  assert.equal(M.closeUnits(missingIx, 1, '2026-11-29'), E('5000'), 'another desk may still have its own exact close');
+
+  const reasoned = histRow('2026-11-30T20:00:00.000Z', { j: ['5000', 'j.paper.v2'], joe: [null, null], joel: [null, null] });
+  reasoned.desks.j.money.reasons = { equity: 'retained_values' };
+  assert.deepEqual(hm.dailyEquityCloses(hm.toColumns([reasoned])), [],
+    'a reason-bearing value is not independent exact close evidence');
+});
 
 test('JOED-28 results: server missing-day warnings survive indexing and worker transfer without changing trade money', () => {
   const value = fixture('scratches');
@@ -1519,14 +1582,26 @@ test('JOED-32 hero: unknown-money explanations never carry a partial-day hint', 
   partial.days[1].partialReasons = ['history_gap'];
   for (const desks of [ALL, ['j'], ['joe'], ['joel']]) {
     const plain = textOf(render(full, now, 'month', '2026-10-16', desks).sentence);
-    assert.equal(plain, 'The result this month is not known yet: the desks’ money now is not available.');
+    assert.equal(plain,
+      'The result this month cannot be established: no exact desk close was reported or recorded for Wed 30\u00a0Sep.');
     assert.equal(textOf(render(partial, now, 'month', '2026-10-16', desks).sentence), plain);
-    const olderWeek = 'The result in the week of 21\u00a0Sep is not known yet: the desks’ money on Sun 27\u00a0Sep is not available.';
+    const olderWeek = 'The result in the week of 21\u00a0Sep cannot be established: no exact desk close was reported or recorded for Sun 27\u00a0Sep.';
     for (const coverage of [false, true]) {
       const value = record([{ ...closeDay('2026-09-27', null, null, null), ...(coverage ? { coverage: 'partial', partialReasons: ['history_gap'] } : {}) }]);
       assert.equal(textOf(render(value, now, 'week', '2026-09-21', desks).sentence), olderWeek);
     }
   }
+});
+
+test('daily desk closes: an actually missing close says what evidence is missing', t => {
+  const render = heroCapture(t), now = '2026-10-16T12:00:00.000Z';
+  const value = record([closeDay('2026-09-30', null), closeDay('2026-10-15', null)]);
+  assert.equal(textOf(render(value, now, 'month', '2026-10-16').sentence),
+    'The result this month cannot be established: no exact desk close was reported or recorded for Wed 30\u00a0Sep.');
+
+  const current = record([closeDay('2026-09-30', '5000'), closeDay('2026-10-15', '5000')]);
+  assert.equal(textOf(render(current, now, 'month', '2026-10-16', ALL, [null, null, null]).sentence),
+    'The result this month is not known yet: the desks’ money now is not available.');
 });
 
 test('JOED-32 hero: basis-change explanations never carry a partial-day hint', t => {
@@ -1620,7 +1695,8 @@ test('JOED-32 browser snapshots: valid ingress, two closed partial dates and rea
   for (const day of empty.days) assert.deepEqual(ALL.map(id => E(day.desks[id].equityClose.amount)), todayUnits);
   assert.equal(textOf(render(empty, now, 'month', '2026-10-16', ALL, todayUnits).sentence),
     'No trades recorded this month. Paper results start on 30\u00a0Sep 2026 incl. 2 partial days');
-  assert.match(textOf(render(unknown, now, 'month', '2026-10-16').sentence), /^The result this month is not known yet: .+\.$/);
+  assert.match(textOf(render(unknown, now, 'month', '2026-10-16').sentence),
+    /^The result this month cannot be established: no exact desk close was reported or recorded for .+\.$/);
   assert.doesNotMatch(render(unknown, now, 'month', '2026-10-16').sentence, /incl\./);
 });
 
@@ -2648,7 +2724,10 @@ test('JOED-151 r1 hero: a change of basis or an unknown result reserves its long
   const wide = `J, Joe and Joel’s bookkeeping basis changed on Wed 27${NB}May, and a change of basis is not a gain or a loss.`;
   const reserved = {
     cut: [`No result in the week of 25${NB}May: ${wide}`, `No result in September 2025: ${wide}`, `No result on Wed 27${NB}May: ${wide}`],
-    unknown: [`in the week of 25${NB}May`, 'in September 2025', `on Wed 27${NB}May`].map(p => `The result ${p} is not known yet: the desks’ money on Wed 27${NB}May is not available.`),
+    current: [`in the week of 25${NB}May`, 'in September 2025', `on Wed 27${NB}May`]
+      .map(p => `The result ${p} is not known yet: the desks’ money on Wed 27${NB}May is not available.`),
+    missing: [`in the week of 25${NB}May`, 'in September 2025', `on Wed 27${NB}May`]
+      .map(p => `The result ${p} cannot be established: no exact desk close was reported or recorded for Wed 27${NB}May.`),
   };
   const noJ = [null, E('5000'), E('5000')];
   for (const [state, source, desks, units, inputs] of [['cut', value, ALL, undefined, { cuts }], ['cut', value, ['joel'], undefined, { cuts }],
@@ -2656,10 +2735,12 @@ test('JOED-151 r1 hero: a change of basis or an unknown result reserves its long
     for (const period of ['day', 'week', 'month', 'ytd', 'all']) for (const anchor of anchors) {
       const shown = render(source, now, period, anchor, desks, units, inputs), why = `${state} ${desks.join()} ${period} ${anchor}`;
       const sentence = textOf(shown.sentence);
-      assert.match(sentence, state === 'cut' ? /^No result .+ bookkeeping basis changed on / : /^The result .+ is not known yet: /, why);
-      assert.deepEqual(reserveOf(shown.html), reserved[state], `${why}: the same reserve for the whole state`);
+      assert.match(sentence, state === 'cut' ? /^No result .+ bookkeeping basis changed on /
+        : /^The result .+ (?:cannot be established: no exact desk close was reported or recorded for |is not known yet: )/, why);
+      const reserve = state === 'cut' ? reserved.cut : reserved[sentence.includes('cannot be established') ? 'missing' : 'current'];
+      assert.deepEqual(reserveOf(shown.html), reserve, `${why}: reserve matches the missing boundary`);
       assert.equal(sizer(shown.html).getAttribute('aria-hidden'), 'true', why);
-      assert.ok(sentence.length <= Math.max(...reserved[state].map(c => c.length)), `${why}: no real copy is longer than the reserve`);
+      assert.ok(sentence.length <= Math.max(...reserve.map(c => c.length)), `${why}: no real copy is longer than the reserve`);
     }
   }
   // Every other state keeps the three-line row and no reserve.

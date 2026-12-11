@@ -622,7 +622,8 @@ async function assertNarrowSentence(page, viewport, theme, tag, want) {
       splitTop: divider.top + scrollY, reserve: sizer ? [...sizer.children].map(c => c.textContent) : [], hidden: !sizer || getComputedStyle(sizer).visibility === 'hidden',
       scroll: root.scrollWidth, client: root.clientWidth };
   })()`);
-  const stateOf = text => (/^No result /.test(text) ? 'cut' : /^The result .+ is not known yet: /.test(text) ? 'unknown' : 'plain');
+  const stateOf = text => (/^No result /.test(text) ? 'cut'
+    : /^The result .+ (?:is not known yet:|cannot be established:)/.test(text) ? 'unknown' : 'plain');
   const said = [];
   try {
     for (const width of [320, 390]) {
@@ -2088,7 +2089,7 @@ try {
           sameGeometry(next, plainGeometry), { sentence: plain, before: next, after: plainGeometry });
         requireView('period-hint', 'unknown', viewport, theme);
         await push(unknown);
-        await waitFor(page, 'document.querySelector("#rheroL .say").textContent.startsWith("The result this month is not known yet:")');
+        await waitFor(page, 'document.querySelector("#rheroL .say").textContent.startsWith("The result this month cannot be established:")');
         const unknownCovered = await probe(), unknownGeometry = await rects(page, fixed);
         check('period-hint', `${tag}: unknown money has no hero hint while the month line counts partial dates`,
           !unknownCovered.hint && unknownCovered.sentence.endsWith('.') && unknownCovered.monthHint === 'incl. 2 partial days', unknownCovered);

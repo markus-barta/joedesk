@@ -4,8 +4,8 @@
 // comparisons, sparklines, totals or storage. The validated history arrives as
 // typed columns (one row per point, NaN for a missing value) so a 10,000-point
 // file never costs the page more than a few milliseconds.
-import { nyDay, marketSession, zonedInstant, NY, GAP_MS } from './time.mjs';
-import { decimalUnits } from './contracts/decimal.mjs';
+import { nyDay, marketSession, zonedInstant, viennaDay, NY, GAP_MS } from './time.mjs';
+import { decimalUnits, unitsDecimal } from './contracts/decimal.mjs';
 import { continuityClaims } from './history-continuity.js';
 
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
@@ -46,7 +46,8 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
     for (const id of DESK_IDS) {
       const d = p.desks?.[id], c = desks[id];
       for (const f of FIELDS) c[f][i] = number(d?.money?.[f]);
-      if (typeof d?.money?.equity?.amount === 'string') c.equityUnits[i] = decimalUnits(d.money.equity.amount);
+      if (typeof d?.money?.equity?.amount === 'string' && !d.money.reasons?.equity)
+        c.equityUnits[i] = decimalUnits(d.money.equity.amount);
       const key = basisKey(d);
       if (!basisIndex.has(key)) { basisIndex.set(key, basisKeys.length); basisKeys.push(key); }
       c.basis[i] = basisIndex.get(key);
@@ -54,6 +55,29 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
     }
   }
   return { n, t, continuous, desks, totals, basisKeys };
+}
+
+// The last exact equity observation of each desk on each Vienna date. These
+// are observations, not market-close estimates: an unavailable desk is simply
+// absent, and a later exact row replaces only that desk's earlier row. The
+// server persists the same shape beyond History's 14-day chart retention so
+// Results and History use one close whenever the observation exists.
+export function dailyEquityCloses(cols) {
+  if (!cols?.n) return [];
+  const days = new Map();
+  for (let i = 0; i < cols.n; i++) {
+    const observedAt = new Date(cols.t[i]).toISOString(), date = viennaDay(observedAt);
+    let day = days.get(date);
+    for (const id of DESK_IDS) {
+      const units = cols.desks[id].equityUnits[i];
+      if (units === null) continue;
+      day ??= { date, desks: {} };
+      day.desks[id] = { equityClose: { amount: unitsDecimal(units), currency: 'EUR' }, observedAt,
+        basis: cols.basisKeys[cols.desks[id].basis[i]] };
+    }
+    if (day) days.set(date, day);
+  }
+  return [...days.values()];
 }
 
 export const transferables = cols => [cols.t.buffer, cols.continuous.buffer, ...Object.values(cols.totals).map(a => a.buffer),
