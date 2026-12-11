@@ -2170,3 +2170,48 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 53 candidate
+
+Reserve `261211103635.0.0` at `2026-12-11T10:36:35Z` as `inspr-calver-3`, stable sequence 53,
+for three changes already merged to `main` by integration PR #188 (head
+`08063d7`, main merge `1af0bcb`): #185 (head `31c4573`) adds a test-only
+plain-Node loader that maps the board Settings browser contract URL to the real
+repository contract entry point before importing the production Settings
+modules and reuses the fresh-page session fixture, without changing production,
+browser or server behavior; #186 (head `4b7b656`) treats every declared History
+money field, including `openPnl`, as meaningful, so a row whose only number is
+Open result starts its bookkeeping basis while an all-null row remains unknown
+and Results cuts at the actual boundary; and #187 (#184; head `9df84dc`)
+validates completed data and Results inbox bodies as well-formed UTF-8 before
+JSON decoding, durably rejects malformed bytes as `400 contract_invalid`, and
+preserves the exact last-good snapshots and receipts through restart.
+
+No release ticket is recorded for release 53. `release/preparation.json` keeps
+the `ticket` field as `null` instead of borrowing #184, which belongs only to
+feature PR #187, or inventing a release ticket.
+
+Previous and last deployed release are sequence 52 (`261210192410.0.0`), main
+`eaa009059bd8d42cbcb8e89bfd49f8a55c1df3a2` (PR #183), live on csb0 since
+01:23 Europe/Vienna on 2026-12-11 with `/joe/healthz` verified. No adoption
+record for sequence 52 is available in this repository, so none is
+reconstructed. The sequence-51, sequence-50, sequence-49, sequence-48 and
+sequence-47 adoption records are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 53, 52, 51, 50,
+49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26, then legacy;
+all previous entries retain their original content. Earlier preparation
+sections record their reservation-time state.
+
+- Release 53: the real board Settings modules now run under plain Node in the test suite (test-only; board behavior is unchanged); History treats a row whose only number is Open result as the start of its bookkeeping basis, so Results cuts at the actual boundary; malformed UTF-8 bytes on the data and Results inboxes are durably rejected without replacing the exact last-good snapshots. The contract set is unchanged.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, and the complete contract set remains
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
