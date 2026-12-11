@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
+import './register-browser-contracts.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createBoardSettingsStore, validateBoardSettings, BOARD_SETTINGS_MAX_BYTES } from '../server/board-settings.mjs';
-import { accountStart } from '../public/joe/board-settings.js';
-import { createBoardSettings } from '../public/joe/board-settings-write.js';
+
+const { accountStart } = await import('../public/joe/board-settings.js');
+const { createBoardSettings } = await import('../public/joe/board-settings-write.js');
+const { freshPageSession } = await import('./fixtures/board-session.mjs');
+
+beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
 
 const value = { accountStart: { amountEur: 12.34, date: '2024-02-29' } };
 function temporary(t) { const root = scratch('joed-155-store-'); t.after(() => discard(root, 'board settings unit test')); return root; }
@@ -83,13 +88,12 @@ test('client hides account start on failed or invalid reads and accepts missing/
   for (const invalid of [{ ...value, reason: 'invalid' }, { ...value, reason: 'unknown' }, { accountStart: null, reason: null }, { accountStart: {} }, {}]) {
     body = invalid; assert.equal((await client.refresh()).ok, false); assert.equal(client.accountStart(), null);
   }
-  body = { ...value, reason: null }; status = 401;
-  assert.equal((await client.refresh()).ok, false); assert.equal(client.accountStart(), null);
-  status = 200;
   for (const reason of ['missing', 'unset', 'invalid', 'unreadable']) {
     body = { accountStart: null, reason }; assert.equal((await client.refresh()).ok, true);
     assert.deepEqual(client.snapshot(), body);
   }
+  body = { ...value, reason: null }; status = 401;
+  assert.equal((await client.refresh()).ok, false); assert.equal(client.accountStart(), null);
 });
 
 test('late GET cannot overwrite a newer save; background refresh does not race an active save', async () => {
