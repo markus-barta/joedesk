@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261212040337.0.0",
+  "version": "261212190328.0.0",
   "release_channel": "stable",
-  "release_sequence": 54,
+  "release_sequence": 55,
   "status": "candidate",
-  "note": "Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged."
+  "note": "Release 55: Settings (#196) keeps reasons for refused fleet-setting changes at their fields until fixed; Account (#197) tooltips no longer borrow a recorded close from inside a visible history gap; Results (#198) keeps the executor's own daily close for every finished day and uses the board's last exact observation only where none was supplied. This corrects release 54's note: release 54 (#192) also replaced supplied producer daily closes that differed from the board's last exact observation although its note mentioned only omitted ones. The contract set is unchanged."
 }

@@ -294,12 +294,12 @@ function renderedBoard(t) {
 test('preview sections: the real multi-section board markup passes the entire serialized selector table through capture', async t => {
   const document = renderedBoard(t), dir = temporary(t);
   const versions = document.querySelectorAll('[data-product-version]').map(e => e.dataset.productVersion);
-  assert.equal(versions.length, 30, 'P6 expects the footer and twenty-nine calendar releases in rendered About');
+  assert.equal(versions.length, 31, 'P6 expects the footer and thirty calendar releases in rendered About');
   assert.equal(versions.filter(v => v === activeRelease.version).length, 2, 'current release appears in footer and About');
   const history = document.querySelectorAll('#set-about .ver .t').map(e => e.textContent);
-  assert.deepEqual(history.slice(0, 30), [activeRelease.version, '261211103635.0.0', '261210192410.0.0', '261209215452.0.0', '261209142652.0.0', '261209003050.0.0', '261208140953.0.0', '261119221928.0.0', '261111154448.0.0', '261109023132.0.0', '261104111323.0.0', '261101023838.0.0', '261031052151.0.0', '261030154842.0.0', '261030085000.0.0', '261029192345.0.0', '261029075623.0.0', '261028202622.0.0', '261028081016.0.0', '261027124551.0.0', '261026232616.0.0', '261026070713.0.0', '261025221940.0.0', '261025144826.0.0', '261023155418.0.0',
+  assert.deepEqual(history.slice(0, 31), [activeRelease.version, '261212040337.0.0', '261211103635.0.0', '261210192410.0.0', '261209215452.0.0', '261209142652.0.0', '261209003050.0.0', '261208140953.0.0', '261119221928.0.0', '261111154448.0.0', '261109023132.0.0', '261104111323.0.0', '261101023838.0.0', '261031052151.0.0', '261030154842.0.0', '261030085000.0.0', '261029192345.0.0', '261029075623.0.0', '261028202622.0.0', '261028081016.0.0', '261027124551.0.0', '261026232616.0.0', '261026070713.0.0', '261025221940.0.0', '261025144826.0.0', '261023155418.0.0',
     '261023100632.0.0', '261021113113.0.0', '261021083537.0.0', '261021015923.0.0', '26.09.21.12.00'],
-  'rendered About orders sequence 54, deployed sequences 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38, deployed sequences 37 through 26, then legacy history');
+  'rendered About orders sequence 55, deployed sequences 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38, deployed sequences 37 through 26, then legacy history');
   for (const version of ['261019102825.0.0', '261016151218.0.0']) assert.equal(history.includes(version), false);
   assert.ok(document.querySelector('#tiles [data-tile="pf"] .tval').textContent.trim() === '—');
   assert.match(document.querySelector('#tiles [data-tile="pf"] .tmean').textContent, /losing trade/);
