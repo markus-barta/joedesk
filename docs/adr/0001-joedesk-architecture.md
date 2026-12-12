@@ -2215,3 +2215,54 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 54 candidate
+
+Reserve `261212040337.0.0` at `2026-12-12T04:03:37Z` as `inspr-calver-3`, stable sequence 54,
+for changes merged to `main` by integration PR #193 (head `25ce6c8`, main
+merge `fe58882`), whose octopus merge `e3670e7` preserves the approved feature
+heads: #190 (head `4b29368`) keeps the six newest Settings About releases in
+view and puts the complete older history in a native disclosure with pointer
+and keyboard behavior; #191 (head `20a83e4`) requires a contract-valid shared
+`valueReceivedAt` instant before deriving the Today starting-money baseline,
+so cells without receipt identity produce no percentage; and #192 (head
+`a1b8841`) records exact per-desk History observations in an independent daily
+close ledger and projects them into Results without carrying or estimating
+money for an unobserved Vienna date. Integration also scoped a document stub to
+the About-history test and resealed the integrated runtime closure.
+
+PR #193 was merged before its browser check finished and left two browser gates
+failing on `main`. Follow-up PR #194 (head `08e40ee`, main merge `327fb68`)
+removes closed older-release rows from layout so Chromium text ranges cannot
+overlap the About introduction, makes manual `refresh()` wait for its pending
+render frame before resolving, and reseals those two runtime assets without
+changing a browser tolerance or contract.
+
+No release ticket is recorded for release 54. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating a feature, integration or fix
+PR number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 53 (`261211103635.0.0`), main
+`eaabf7e546d7922ddf21f252b9e718a5b95b7a0b` (PR #189), live on csb0 since
+15:51 Europe/Vienna on 2026-12-11 with `/joe/healthz` verified. No adoption
+record for sequence 53 is available in this repository, so none is
+reconstructed. The sequence-52, sequence-51, sequence-50, sequence-49,
+sequence-48 and sequence-47 adoption records are also absent, and the
+sequence-46 record `adoption/261111154448.0.0.json` is unchanged. About orders
+54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37
+through 26, then legacy; all previous entries retain their original content.
+Earlier preparation sections record their reservation-time state.
+
+- Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, and the complete contract set remains
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
