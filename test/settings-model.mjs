@@ -106,6 +106,9 @@ test('About shows six recent releases and keeps the complete older ledger in a c
     assert.equal(disclosure.hasAttribute('open'), false);
     assert.equal(disclosure.querySelector('summary').textContent, 'Older releases (2)');
     assert.deepEqual(doc.querySelectorAll('[data-product-version]').map(node => node.dataset.productVersion), releases.map(v => v.version));
+    const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+    assert.match(css, /\.ver-more:not\(\[open\]\) > \.ver \{ display: none; \}/,
+      'a closed native disclosure explicitly removes old release text from layout');
 
     globalThis.JoeVersion = { VERSION_HISTORY: releases.slice(0, 6) };
     const short = htmlDocument(page.aboutSection());

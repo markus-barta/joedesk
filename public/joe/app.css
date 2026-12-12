@@ -1064,6 +1064,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .ver .t { font-weight: 600; } .ver .m { color: var(--ink-3); font-size: 12px; } .ver p { color: var(--ink-2); font-size: 13px; margin-top: 2px; }
 .ver-more { margin-top: 2px; border-top: 1px solid var(--line); }
 .ver-more > summary { width: fit-content; min-height: 44px; padding: 10px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.ver-more:not([open]) > .ver { display: none; }
 .ver-more > .ver { margin-top: 0; }
 .theme-seg button { min-width: 0; }
 /* A disabled button keeps its disabled look under the pointer. */
