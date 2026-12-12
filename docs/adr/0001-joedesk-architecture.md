@@ -1214,6 +1214,14 @@ date with "only day". Display values are rounded once, half away from zero
 `divUnits`, `unitsDecimal`, `unitsNumber`); FX arithmetic is proven exact per
 trade (`grossFromFx`: quantity × price move × close rate = `grossEur`).
 
+**Daily-close authority.** For a finished past Vienna date, the executor-owned
+non-null `equityClose` is authoritative. A board daily-close observation is an
+exact point-in-time value, not proof of the later finalized day close, and may
+only fill an omitted/null producer cell. For the still-open current Vienna
+date, the current exact, non-retained data snapshot is authoritative for
+Results calculations; neither a producer daily cell nor the observed fallback
+stands in for unavailable current money.
+
 **KEEP.** The contract rejects SXR8/TSLA trades. A record that still trades any
 symbol on the accepted Fleet Config KEEP list is held back as a whole
 (`source_not_authoritative`), never partially subtracted (§3's rule).

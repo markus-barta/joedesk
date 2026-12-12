@@ -520,6 +520,139 @@ test('review: an invalid field stops at its message; a draft equal to the saved 
   assert.ok(!M.isDirty(same.s));
 });
 
+test('JOED-208 review: every refused field keeps its own error, and the edit bar the next one, until it is fixed', () => {
+  let s = M.editState(design());
+  s = M.edit(s, 'cadence.usOpenArm', '9:30');
+  s = M.edit(s, 'desks.maxBusyDesks', '40');
+  s = M.edit(s, 'amy.routines.close', 'Close of day recap');
+  assert.deepEqual(s.errors, {}, 'typing alone never shows an error');
+  assert.equal(M.bar(s).state, 'dirty');
+  const r = M.review(s);
+  assert.equal(r.invalid, 'desks.maxBusyDesks', 'the first in page order, not in typing order');
+  assert.equal(r.error, 'Busy desks at once must be from 1 to 32.');
+  assert.deepEqual(r.rows, []);
+  assert.equal(r.s.reviewed, null);
+  assert.deepEqual(r.s.draft, s.draft, 'the draft is kept as typed');
+  assert.deepEqual(r.s.errors, {
+    'desks.maxBusyDesks': { message: 'Busy desks at once must be from 1 to 32.', at: null },
+    'cadence.usOpenArm': { message: 'Earliest US-open start must use 24-hour time like 15:35.', at: null },
+  });
+  s = r.s;
+  const text = x => { const b = M.bar(x); return `${b.state}/${b.tone}: ${b.lead} · ${b.rest}`; };
+  assert.equal(text(s), 'invalid/bad: 2 settings need fixing · Busy desks at once must be from 1 to 32.');
+  assert.deepEqual(M.bar(s).buttons, { discard: true, save: true, review: true, send: false });
+  // Another field's edit leaves them; a refused field's error follows its value.
+  s = M.edit(s, 'amy.routines.review', 'Desk review two');
+  assert.equal(Object.keys(s.errors).length, 2);
+  s = M.edit(s, 'desks.maxBusyDesks', '');
+  assert.equal(text(s), 'invalid/bad: 2 settings need fixing · Busy desks at once must be a whole number.');
+  s = M.edit(s, 'desks.maxBusyDesks', '8');
+  assert.equal(text(s), 'invalid/bad: 1 setting needs fixing · Earliest US-open start must use 24-hour time like 15:35.');
+  // The saved value again, a valid value, Discard and newly saved settings all end it.
+  assert.deepEqual(M.edit(s, 'cadence.usOpenArm', '15:35').errors, {});
+  assert.deepEqual(M.discard(s, design()).errors, {});
+  s = M.edit(s, 'cadence.usOpenArm', '15:40');
+  assert.deepEqual(s.errors, {});
+  assert.equal(text(s), 'dirty/warn: 4 changes in your draft · review before you send');
+  const ok = M.review(s);
+  assert.equal(ok.error, null); assert.equal(ok.rows.length, 4);
+  assert.ok(M.canSend(M.confirm(ok.s, true)));
+  // A failed read still leads the bar; the field keeps its error.
+  const refused = M.review(M.edit(M.editState(design()), 'desks.maxBusyDesks', '40')).s;
+  const outage = M.adopt(refused, design(), 'refresh_failed');
+  assert.equal(M.bar(outage).state, 'last-good');
+  assert.ok(outage.errors['desks.maxBusyDesks']);
+});
+
+test('JOED-208 review: a wake window’s error names the window and the control that fixes it', () => {
+  const at = change => {
+    const ws = design().cadence.wakeWindows;
+    change(ws[1]);
+    return M.review(M.edit(M.editState(design()), 'cadence.wakeWindows', JSON.stringify(ws))).s.errors['cadence.wakeWindows'];
+  };
+  assert.deepEqual(at(w => { w.id = 'EU'; }), { message: 'Wake window 2 needs a lowercase name, for example us-session.', at: { window: 1, part: 'id' } });
+  assert.deepEqual(at(w => { w.days = []; }), { message: 'Wake window 2 needs at least one day.', at: { window: 1, part: 'days' } });
+  assert.deepEqual(at(w => { w.from = '8:55'; }).at, { window: 1, part: 'from' });
+  assert.deepEqual(at(w => { w.until = '24:00'; }).at, { window: 1, part: 'until' });
+  assert.deepEqual(at(w => { w.desks = []; }), { message: 'Wake window 2 needs at least one desk.', at: { window: 1, part: 'desks' } });
+});
+
+test('JOED-208 rendered Settings: a refused review marks, describes and focuses the field, without a toast, until it is fixed', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
+  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><div id="toast"></div>');
+  let focused = null, scrolled = null;
+  const selectAll = doc.querySelectorAll.bind(doc);
+  doc.querySelectorAll = selector => selectAll(selector).map(el => {
+    el.focus = () => { focused = el; }; el.scrollIntoView = options => { scrolled = [el, options.block]; };
+    return el;
+  });
+  doc.getElementById = id => doc.querySelector(`#${id}`);
+  doc.documentElement = { dataset: {} };
+  doc.body = { dataset: {} };
+  globalThis.document = doc;
+  globalThis.matchMedia = () => ({ matches: false });
+  let page;
+  try {
+    page = await builders('settings.js', ['buildSkeleton', 'update', 'review'], 'joed-208');
+    const { addTerms } = await import('../public/joe/ui.js');
+    addTerms(M.FIELD_TERMS);
+    page.buildSkeleton();
+    const config = design();
+    page.renderSettings({ feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt });
+    const $ = selector => doc.querySelector(selector);
+    const busy = () => $('#f-desks-maxBusyDesks'), error = key => $(`[data-error="${key}"]`);
+    const ids = el => (el.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean);
+    assert.ok(doc.querySelectorAll('[data-error]').every(el => el.hidden), 'nothing is marked before a review');
+    let draft = M.edit(M.edit(M.editState(config), 'desks.maxBusyDesks', '40'), 'cadence.usOpenArm', '9:30');
+    page.update(draft);
+    assert.equal(error('desks.maxBusyDesks').hidden, true, 'typing alone marks nothing');
+    page.review({});
+    assert.equal(error('desks.maxBusyDesks').hidden, false);
+    assert.equal(error('desks.maxBusyDesks').textContent, 'Busy desks at once must be from 1 to 32.');
+    assert.equal(error('cadence.usOpenArm').textContent, 'Earliest US-open start must use 24-hour time like 15:35.');
+    assert.equal(doc.querySelectorAll('[data-error]').filter(el => !el.hidden).length, 2);
+    for (const key of ['desks-maxBusyDesks', 'cadence-usOpenArm']) {
+      assert.equal($(`#f-${key}`).getAttribute('aria-invalid'), 'true');
+      assert.deepEqual(ids($(`#f-${key}`)), [`f-${key}-error`, `f-${key}-saved`], 'the error, then the saved value');
+    }
+    assert.equal(focused.id, 'f-desks-maxBusyDesks');
+    assert.deepEqual([scrolled[0].id, scrolled[1]], ['f-desks-maxBusyDesks', 'center']);
+    assert.equal($('#editNote').dataset.state, 'invalid');
+    assert.equal($('#editNote').textContent, '2 settings need fixing · Busy desks at once must be from 1 to 32.');
+    assert.equal($('#toast').classList.contains('on'), false, 'the message does not leave on a timer');
+    // Fixing the first clears only its marks.
+    draft = M.edit(M.review(draft).s, 'desks.maxBusyDesks', '8');
+    page.update(draft);
+    assert.equal(error('desks.maxBusyDesks').hidden, true);
+    assert.equal(busy().getAttribute('aria-invalid'), null);
+    assert.deepEqual(ids(busy()), ['f-desks-maxBusyDesks-saved']);
+    assert.equal($('#f-cadence-usOpenArm').getAttribute('aria-invalid'), 'true');
+    assert.match($('#editNote').textContent, /^1 setting needs fixing · Earliest US-open start/);
+    // A wake window without days: its first day button, not the whole group.
+    const ws = design().cadence.wakeWindows;
+    ws[1].days = [];
+    draft = M.edit(M.edit(draft, 'cadence.usOpenArm', '15:40'), 'cadence.wakeWindows', JSON.stringify(ws));
+    page.update(draft);
+    page.review({});
+    assert.equal(focused.dataset.wday, '1');
+    assert.equal(focused.dataset.d, 'mon');
+    assert.deepEqual(ids(focused), ['f-cadence-wakeWindows-error']);
+    assert.equal(focused.getAttribute('aria-invalid'), null, 'a button has no invalid state');
+    assert.deepEqual(ids($('#f-cadence-wakeWindows')), ['f-cadence-wakeWindows-saved']);
+    assert.equal(error('cadence.wakeWindows').textContent, 'Wake window 2 needs at least one day.');
+    // Discard forgets every error.
+    page.update(M.discard(draft, config));
+    assert.ok(doc.querySelectorAll('[data-error]').every(el => el.hidden));
+    assert.equal(doc.querySelectorAll('[aria-describedby]').some(el => ids(el).some(id => id.startsWith('f-') && id.endsWith('-error'))), false);
+    assert.equal($('#editNote').dataset.state, 'clean');
+  } finally {
+    clearTimeout(page?.toast.timer);
+    if (realMatchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = realMatchMedia;
+    if (realDocument === undefined) delete globalThis.document; else globalThis.document = realDocument;
+  }
+});
+
 test('load states: loading and unavailable disable every button', () => {
   const none = M.editState();
   assert.deepEqual(M.bar(none), { tone: 'none', state: 'loading', lead: 'Loading the fleet settings', rest: 'editing starts once they arrive', buttons: { discard: false, save: false, review: false, send: false } });

@@ -308,7 +308,8 @@ function fixedValue(f, v) {
   return `<span class="mono">${breakable(v)}</span>`;
 }
 const phoneValue = html => `<div class="ro phone-only"><span data-value>${html}</span></div>`;
-const savedHtml = f => `<div class="f-saved dsk" data-saved="${f.key}" aria-hidden="true"></div><span class="vh dsk" id="${fieldId(f.key)}-saved" hidden></span>`;
+// Under a control: its Saved line, then what Review changes found wrong with it.
+const savedHtml = f => `<div class="f-saved dsk" data-saved="${f.key}" aria-hidden="true"></div><span class="vh dsk" id="${fieldId(f.key)}-saved" hidden></span><p class="f-err dsk" data-error="${f.key}" hidden>${icon('stop')}<span id="${fieldId(f.key)}-error"></span></p>`;
 
 function keepControl(f) {
   const floor = `<p class="kfloor">${icon('keep')}<span><span class="mono">SXR8</span> and <span class="mono">TSLA</span> are always kept</span></p>`;
@@ -430,10 +431,9 @@ function syncDraft() {
     const description = document.getElementById(`${fieldId(k)}-saved`);
     if (description.textContent !== text) description.textContent = text;
     description.hidden = !on;
-    const control = document.getElementById(fieldId(k));
-    if (on) control.setAttribute('aria-describedby', description.id);
-    else control.removeAttribute('aria-describedby');
+    describe(document.getElementById(fieldId(k)), '-saved', on ? description.id : null);
   }
+  syncErrors();
   for (const el of $$('#setMain [data-field]')) {
     if (el !== document.activeElement && el.value !== state.draft[el.dataset.field]) el.value = state.draft[el.dataset.field];
   }
@@ -447,6 +447,43 @@ function syncDraft() {
   for (const el of $$('#setMain [data-ww]')) { const w = ws[Number(el.dataset.ww)]; if (w && el !== document.activeElement && el.value !== w[el.dataset.wk]) el.value = w[el.dataset.wk]; }
   for (const el of $$('#setMain [data-wday]')) { const w = ws[Number(el.dataset.wday)]; if (w) el.setAttribute('aria-pressed', String(w.days.includes(el.dataset.d))); }
   for (const el of $$('#setMain [data-wdesk]')) { const w = ws[Number(el.dataset.wdesk)]; if (w) el.setAttribute('aria-pressed', String(w.desks.includes(el.dataset.d))); }
+}
+
+// One description of a control by its id's ending ("-saved", "-error"), added
+// or removed beside any other; unchanged attributes are left alone.
+function describe(el, ending, id) {
+  const old = el.getAttribute('aria-describedby') ?? '';
+  const ids = old.split(/\s+/).filter(token => token && !token.endsWith(ending));
+  // The error is read first: it is what the reader came to fix.
+  if (id) ids[ending === '-error' ? 'unshift' : 'push'](id);
+  const next = ids.join(' ');
+  if (next === old) return;
+  if (next) el.setAttribute('aria-describedby', next); else el.removeAttribute('aria-describedby');
+}
+// The control a refused value is fixed in. A wake window's error names its
+// window and part; days and desks are fixed from their first button.
+function errorControl(key, { at }) {
+  if (!at) return document.getElementById(fieldId(key));
+  return $(at.part === 'days' ? `#setMain [data-wday="${at.window}"]` : at.part === 'desks' ? `#setMain [data-wdesk="${at.window}"]`
+    : `#setMain [data-ww="${at.window}"][data-wk="${at.part}"]`);
+}
+// Each refused field says what is wrong under its control until it is fixed.
+let refused = new Set();
+function syncErrors() {
+  const now = new Set();
+  for (const el of $$('#setMain [data-error]')) {
+    const key = el.dataset.error, error = state.errors[key] ?? null, text = document.getElementById(`${fieldId(key)}-error`);
+    if (text.textContent !== (error?.message ?? '')) text.textContent = error?.message ?? '';
+    if (el.hidden !== !error) el.hidden = !error;
+    const control = error && errorControl(key, error);
+    if (!control) continue;
+    now.add(control);
+    describe(control, '-error', text.id);
+    // A day or desk toggle is a button, which has no invalid state of its own.
+    if (control.matches('input') && control.getAttribute('aria-invalid') !== 'true') control.setAttribute('aria-invalid', 'true');
+  }
+  for (const el of refused) if (!now.has(el)) { describe(el, '-error', null); el.removeAttribute('aria-invalid'); }
+  refused = now;
 }
 
 // ---------- Runtime state (read-only, seven rows) ----------
@@ -646,6 +683,15 @@ function review(event) {
   const r = M.review(state);
   state = r.s;
   syncDraft(); renderBar(lastCtx);
+  if (r.invalid) {
+    // Refused: the field and the edit bar say why until it is fixed. Go to the
+    // first one, clear of the header and the edit bar.
+    const control = errorControl(r.invalid, state.errors[r.invalid]);
+    pinnedSec = null;
+    control?.scrollIntoView({ block: 'center' });
+    control?.focus({ preventScroll: true });
+    return;
+  }
   if (r.error) { toast(r.error); return; }
   $('#diffBase').textContent = `Version ${M.vnum(state.config.rev)}`;
   // Wake windows read one window per line.

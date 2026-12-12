@@ -61,7 +61,7 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
 // are observations, not market-close estimates: an unavailable desk is simply
 // absent, and a later exact row replaces only that desk's earlier row. The
 // server persists the same shape beyond History's 14-day chart retention so
-// Results and History use one close whenever the observation exists.
+// Results can fill a daily close only where the executor supplied none.
 export function dailyEquityCloses(cols) {
   if (!cols?.n) return [];
   const days = new Map();

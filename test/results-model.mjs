@@ -79,7 +79,7 @@ function withHistoryCloses(value, rows) {
     const day = days.get(observed.date) ?? { date: observed.date, desks: {} };
     for (const [id, close] of Object.entries(observed.desks)) {
       day.desks[id] ??= { equityClose: null, realisedNet: eurOf('0'), fees: eurOf('0'), trades: 0 };
-      day.desks[id].equityClose = close.equityClose;
+      day.desks[id].equityClose ??= close.equityClose;
     }
     days.set(day.date, day);
   }
