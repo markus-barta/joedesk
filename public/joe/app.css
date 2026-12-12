@@ -985,6 +985,12 @@ dialog.dlg::backdrop { background: var(--scrim); }
    hidden until the draft differs. Long strings ellipsise; title and control description stay complete. */
 .f-saved { width: 100%; height: 18px; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; visibility: hidden; font-size: 12px; line-height: 18px; color: var(--ink-3); margin-top: 4px; text-align: right; }
 .f-saved.on { visibility: visible; }
+/* What Review changes found wrong, whole and under its control until fixed. */
+.f-err { display: flex; align-items: flex-start; justify-content: flex-end; gap: 6px; width: 100%; margin: 4px 0 0; font-size: 12.5px; line-height: 18px; color: var(--bad); text-align: right; overflow-wrap: anywhere; }
+.f-err > span { min-width: 0; }
+.f-err .i { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.fields .inp[aria-invalid="true"], .affix:has([aria-invalid="true"]), .stepper:has([aria-invalid="true"]) { box-shadow: inset 0 0 0 2px var(--bad); }
+.fields .affix .inp[aria-invalid="true"] { box-shadow: none; }
 .kfloor { display: flex; align-items: flex-start; gap: 7px; margin: 0 0 6px; color: var(--ink-2); font-size: 13px; text-align: right; }
 .kfloor .i { width: 15px; height: 15px; margin-top: 2px; color: var(--ink-3); }
 .set-main .phone-only { display: none; }
@@ -1004,6 +1010,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .tog[aria-pressed="true"] { background: var(--accent-tint); color: var(--accent-ink); box-shadow: inset 0 0 0 1px var(--accent-line); }
 .ww-add { margin-top: 10px; display: flex; justify-content: flex-start; }
 .ww .f-saved, .ww .ww-none { text-align: left; }
+.ww .f-err { justify-content: flex-start; text-align: left; }
 .ww-ph { flex-direction: column; gap: 8px; }
 .wph { display: grid; gap: 2px; margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--sunken); overflow-wrap: anywhere; }
 .wph b { font-weight: 600; }
@@ -1160,6 +1167,7 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
   .f-in { align-items: flex-start; }
   .ro, .ro .entry, .ro .secret { justify-content: flex-start; text-align: left; }
   .ro-why, .f-saved, .kfloor, .ww-none { text-align: left; }
+  .f-err { justify-content: flex-start; text-align: left; }
   .ww-add { justify-content: flex-start; }
   .mode-panel { grid-template-columns: 88px minmax(0, 1fr); gap: 0 18px; padding: 20px; }
   .mode-art svg { width: 88px; height: 88px; }

@@ -960,9 +960,26 @@ try {
       check('AC-24', `${tag}: Discard restores the saved settings and forgets the draft`, (await toastText()) === 'Draft discarded. The fields show the saved settings again.' && N(discarded.text) === 'No changes · version 12 is current' &&
         (await ev(`document.querySelector('${fieldSel('amy.routines.close')}').value`)) === 'Close recap' && (await ev(`localStorage.getItem('joe-fleet-config-preview-v1')`)) === null, discarded);
       const since = page.requests.length;
+      await resetToast();
+      // JOED-208: a refused review stays at its field and in the edit bar.
+      const refusal = () => ev(`(() => { const e = document.querySelector('${fieldSel('cadence.usOpenArm')}'), p = document.querySelector('[data-error="cadence.usOpenArm"]'), r = e.getBoundingClientRect(), m = p.getBoundingClientRect();
+        return { shown: __audit.visible(p), text: p.innerText.trim(), whole: p.scrollWidth <= p.clientWidth, focused: document.activeElement === e, invalid: e.getAttribute('aria-invalid'),
+          described: (e.getAttribute('aria-describedby') ?? '').split(' ').map(id => document.getElementById(id)?.textContent ?? ''), below: m.top >= r.bottom - 1,
+          clear: r.top >= document.querySelector('header.top').getBoundingClientRect().bottom && m.bottom <= document.getElementById('editbar').getBoundingClientRect().top,
+          others: [...document.querySelectorAll('[data-error]')].filter(__audit.visible).length }; })()`);
       await type(fieldSel('cadence.usOpenArm'), '9:30');
+      const typing = await refusal();
+      check('AC-24', `${tag}: typing alone marks nothing as wrong`, !typing.shown && typing.invalid === null, typing);
       await mouse('#reviewBtn');
-      check('AC-24', `${tag}: an invalid value stops at its message in a toast; no dialog, no request`, (await toastText()) === 'Earliest US-open start must use 24-hour time like 15:35.' && !(await ev(`document.getElementById('diffDlg').open`)) && !posts(since).length);
+      const refusedAt = await refusal(), refusedBar = await note(), wrong = 'Earliest US-open start must use 24-hour time like 15:35.';
+      check('AC-24', `${tag}: an invalid value is named under its field and in the edit bar; no dialog, no toast, no request`, refusedAt.shown && refusedAt.whole && refusedAt.below && N(refusedAt.text) === wrong && refusedAt.others === 1 &&
+        refusedBar.state === 'invalid' && N(refusedBar.text) === `1 setting needs fixing · ${wrong}` && J(refusedBar.buttons) === J([true, true, true, false]) && (await toastText()) === null && !(await ev(`document.getElementById('diffDlg').open`)) && !posts(since).length, { refusedAt, refusedBar });
+      check('AC-33', `${tag}: the refused field has the focus, says it is invalid and why, clear of the header and the edit bar`, refusedAt.focused && refusedAt.invalid === 'true' && refusedAt.described[0] === wrong && refusedAt.clear, refusedAt);
+      await viewShot('1024-light-settings-invalid', 'Settings: Review changes refused one value; the message stays at its field and in the edit bar');
+      await auditScreen(page, viewport, 'light', 'settings (invalid)');
+      await type(fieldSel('cadence.usOpenArm'), '15:40');
+      const fixed = await refusal(), fixedBar = await note();
+      check('AC-24', `${tag}: a valid value clears the message at once`, !fixed.shown && fixed.invalid === null && N(fixedBar.text) === '1 change in your draft · review before you send', { fixed, fixedBar });
       await mouse('#discardBtn');
       await resetToast();
     }
@@ -1646,6 +1663,11 @@ Every screenshot was taken again. What changed, per fix:
   reserved before editing. Long kept lists and wake windows use counts;
   a long string ends in an ellipsis, keeps its complete title and accessible
   description on the field control, without its own tab stop. Review changes lists every difference.
+- **A refused value (JOED-208).** Review changes names every invalid setting
+  under its own control, moves focus to the first one, and the edit bar reads
+  "1 setting needs fixing · …". No toast: the message stays until the value is
+  valid or the draft is discarded. Typing alone never marks a field. It is
+  the one state that adds a line under a control (\`1024-light-settings-invalid.png\`).
 - **Stored, change log unfinished.** When the server writes the version but
   cannot finish its change-log entry (a 500 naming the new version), the edit
   bar reads "Sent version 13 · saved to the shared file, but the change log
