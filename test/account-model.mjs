@@ -304,6 +304,17 @@ test('JOED-156 model: the tooltip names the nearest recorded value, or says none
   assert.deepEqual(ext.loaded, [27000, Math.max(...h.short.v.filter(Number.isFinite))]);
 });
 
+test('Account tooltip says no value inside the fixture\'s missing Vienna day', () => {
+  const daily = M.acceptAccountHistory(history()).daily;
+  const missingDay = Date.parse('2026-10-01T08:00:00.000Z'); // 10:00 Vienna
+  const { bands } = M.chartPoints(daily, [daily.t[0], daily.t.at(-1)], NOW);
+  assert.ok(bands.some(([from, to]) => from < missingDay && missingDay < to), 'the chart marks this instant as a gap');
+
+  const near = M.pointNear(daily, missingDay);
+  assert.equal(near.day, '2026-09-30', 'the nearest recorded close is from the preceding day');
+  assert.equal(near.stands, false, 'that close must not be presented as the missing day\'s value');
+});
+
 test('JOED-156 model: time labels keep their distance on Vienna wall-clock ticks, in every timezone the test runs', () => {
   const day = M.timeLabels(NOW - DAY, NOW, 900);
   assert.ok(day.labels.length >= 6);

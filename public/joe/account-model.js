@@ -335,7 +335,8 @@ export function pointNear(series, x) {
   if (k < 0) return null;
   const reach = series.day ? 0.75 * DAY : SHORT_GAP_MS / 2;
   const why = any !== k && !Number.isFinite(v[any]) && Math.abs(t[any] - x) < Math.abs(t[k] - x) ? reasonAt(series, any) ?? 'source_unavailable' : null;
-  return { i: k, x: t[k], v: v[k], u: series.u[k], day: series.day?.[k] ?? null, stands: Math.abs(t[k] - x) <= reach && !why, why };
+  const insideGap = a >= 0 && b < n && t[a] < x && x < t[b] && (b > a + 1 || apart(series, a, b));
+  return { i: k, x: t[k], v: v[k], u: series.u[k], day: series.day?.[k] ?? null, stands: Math.abs(t[k] - x) <= reach && !insideGap && !why, why };
 }
 export const observedTimes = (series, [x0, x1]) => series.t.filter((x, i) => x >= x0 && x <= x1 && Number.isFinite(series.v[i]));
 // The value extents of the window (the values inside it and where its line
