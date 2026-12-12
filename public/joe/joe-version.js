@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261211103635.0.0",
+    APP_VERSION: "261212040337.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 53,
+    RELEASE_SEQUENCE: 54,
     VERSION_HISTORY: [
+      {
+        version: "261212040337.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-12",
+        title: "Scannable releases, proven Today bases, exact closes",
+        changes: [
+          "Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261211103635.0.0",
         versionScheme: "inspr-calver-3",
