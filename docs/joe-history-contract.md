@@ -68,14 +68,21 @@ producer storage.
 `GET /joe/results.json` may project this store into the existing v2
 `days[].desks[].equityClose` cells without changing `results-state.json` or the
 sealed contract. It fills an omitted/null executor close, supplies an observed
-quiet date, or corrects a different executor value. From this ledger's first
-retained observation through the Results generation date, the read makes every
-Vienna date and all three desk cells explicit. Any new full-day summary is
-derived exactly from the Results trade list; a new partial-day desk keeps its
-summary money null. The recorded observation is canonical because it is the
-value History actually observed. A desk/date with neither a reported nor
+quiet date, or fills a missing desk. From this ledger's first retained
+observation through the Results generation date, the read makes every Vienna
+date and all three desk cells explicit. Any new full-day summary is derived
+exactly from the Results trade list; a new partial-day desk keeps its summary
+money null.
+
+For a finished past Vienna date, a non-null executor close is authoritative and
+is never replaced by a differing board observation: the latter is exact at its
+timestamp but may be an earlier intraday value. For the still-open current
+Vienna date, Results calculations use current exact, non-retained snapshot
+equity rather than either daily cell. A desk/date with neither a reported nor
 recorded exact value is null, never forward-filled, and the result explains
-that no exact close was reported or recorded.
+that no exact close was reported or recorded. If this projection cannot fit the
+unchanged Results byte budget, the accepted producer document is served
+unchanged.
 
 This store uses the same missing, damaged, future-version, discontinuity-journal
 and retry policy documented below for the account stores. A missing file starts

@@ -1214,6 +1214,14 @@ date with "only day". Display values are rounded once, half away from zero
 `divUnits`, `unitsDecimal`, `unitsNumber`); FX arithmetic is proven exact per
 trade (`grossFromFx`: quantity × price move × close rate = `grossEur`).
 
+**Daily-close authority.** For a finished past Vienna date, the executor-owned
+non-null `equityClose` is authoritative. A board daily-close observation is an
+exact point-in-time value, not proof of the later finalized day close, and may
+only fill an omitted/null producer cell. For the still-open current Vienna
+date, the current exact, non-retained data snapshot is authoritative for
+Results calculations; neither a producer daily cell nor the observed fallback
+stands in for unavailable current money.
+
 **KEEP.** The contract rejects SXR8/TSLA trades. A record that still trades any
 symbol on the accepted Fleet Config KEEP list is held back as a whole
 (`source_not_authoritative`), never partially subtracted (§3's rule).
@@ -2227,9 +2235,10 @@ and keyboard behavior; #191 (head `20a83e4`) requires a contract-valid shared
 `valueReceivedAt` instant before deriving the Today starting-money baseline,
 so cells without receipt identity produce no percentage; and #192 (head
 `a1b8841`) records exact per-desk History observations in an independent daily
-close ledger and projects them into Results without carrying or estimating
-money for an unobserved Vienna date. Integration also scoped a document stub to
-the About-history test and resealed the integrated runtime closure.
+close ledger and projects them only into omitted/null Results close cells,
+without carrying or estimating money for an unobserved Vienna date. Integration
+also scoped a document stub to the About-history test and resealed the
+integrated runtime closure.
 
 PR #193 was merged before its browser check finished and left two browser gates
 failing on `main`. Follow-up PR #194 (head `08e40ee`, main merge `327fb68`)
@@ -2253,7 +2262,7 @@ sequence-46 record `adoption/261111154448.0.0.json` is unchanged. About orders
 through 26, then legacy; all previous entries retain their original content.
 Earlier preparation sections record their reservation-time state.
 
-- Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.
+- Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results fill omitted/null producer close cells from observed daily values without replacing a supplied close or carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.
 
 Contract revision 11 remains accepted beside revision 10 under the same schema
 ID, and the complete contract set remains

@@ -139,8 +139,10 @@ function resultsWithDeskCloses(value, stored) {
       if (!current) {
         day.desks[id] = summary(day.date, id, day.coverage === "partial", exact);
         changed = true;
-      } else if (exact && (!current.equityClose ||
-          decimalUnits(current.equityClose.amount) !== decimalUnits(exact.amount))) {
+      // The executor owns a supplied daily close. Its finished-day value may
+      // post after the board's last intraday observation, so the observation
+      // is a fallback for an omitted/null cell, never a correction.
+      } else if (exact && !current.equityClose) {
         current.equityClose = structuredClone(exact);
         changed = true;
       }

@@ -733,6 +733,47 @@ test('daily desk closes: reasoned, non-EUR and invalid money never records a clo
   });
 });
 
+test('daily desk closes: observations fill only omitted or null producer closes', async t => {
+  const s = await setup(t);
+  for (const [seq, instant] of [
+    [101, '2026-11-26T20:00:00.000Z'],
+    [102, '2026-11-27T08:00:00.000Z'],
+  ]) {
+    s.time.ms = Date.parse(instant) - BASE_TIME;
+    assert.equal((await s.push(snapshot(seq, s.time.ms))).status, 200);
+  }
+
+  const zero = { realisedNet: { amount: '0', currency: 'EUR' },
+    fees: { amount: '0', currency: 'EUR' }, trades: 0 };
+  const value = resultsSnapshot(101, Date.parse('2026-11-27T12:00:00.000Z') - BASE_TIME);
+  value.trackingStart = '2026-11-26';
+  value.trades = [];
+  value.days = [
+    { date: '2026-11-26', desks: {
+      j: { equityClose: { amount: '5123.45000000', currency: 'EUR' }, ...structuredClone(zero) },
+      joe: { equityClose: null, ...structuredClone(zero) },
+    } },
+    { date: '2026-11-27', coverage: 'partial', desks: {
+      j: { equityClose: { amount: '6000.00000001', currency: 'EUR' }, realisedNet: null, fees: null, trades: 0 },
+    } },
+  ];
+  s.time.ms = Date.parse(value.generatedAt) - BASE_TIME;
+  assert.equal((await s.pushResults(value)).status, 200);
+
+  const recorded = JSON.parse(readFileSync(join(s.dataDir, 'desk-closes-state.json'))).value;
+  assert.equal(recorded.days[0].desks.j.equityClose.amount, '4999',
+    'the board observation intentionally differs from the executor close');
+  const served = (await s.request('/joe/results.json')).body;
+  assert.equal(served.days[0].desks.j.equityClose.amount, '5123.45000000',
+    'a finished day keeps the executor-owned close byte for byte');
+  assert.equal(served.days[1].desks.j.equityClose.amount, '6000.00000001',
+    'the open-day Results cell is not silently rewritten either');
+  assert.deepEqual(['joe', 'joel'].map(id => served.days[0].desks[id].equityClose.amount), ['5000', '5000'],
+    'an exact observation still fills a null or omitted producer close');
+  assert.deepEqual(s.model.feeds().results.value.days, value.days,
+    'the persisted producer document remains unchanged');
+});
+
 test('daily desk closes: exact History money survives quiet holidays/restart and an unobserved day stays null', async t => {
   const s = await setup(t);
   const instants = [

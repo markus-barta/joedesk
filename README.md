@@ -1107,20 +1107,27 @@ renew a close. No missing date is synthesized and no previous close is carried
 into another date. The bounded 2 MiB store keeps the latest 2,196 observed
 dates and survives History's 14-day cut and server restarts.
 
-When an executor close is null, omitted or differs from that exact observation,
-the protected Results read clones the snapshot and fills the existing
-`days[].desks[].equityClose` cell. From the ledger's first retained observation
-onward, the read has one row and all three desk cells for every Vienna date
-through the Results generation date. Added rows derive only their exact trade
-count, realised net and fees from the Results trade list; a desk with neither a
-reported nor observed close gets an explicit null. The persisted producer
-snapshot remains byte-for-byte unchanged. Results treats the History
-observation as canonical, including on quiet days, US holidays and weekends,
-and an explicit null prevents a legacy cross-day carry. The result then says
-that no exact close was reported or recorded. The worker includes the projected
-daily cells in its unchanged-read identity, so it does not wait for another
-executor sequence. Existing `missingDays` still reports a producer summary that
-was absent; a server-derived row does not erase that diagnostic.
+For a finished past Vienna date, a non-null executor
+`days[].desks[].equityClose` is authoritative. The last exact board observation
+is exact at its own timestamp but may be an earlier intraday value, so the
+protected Results read uses it only to fill an omitted/null close or a missing
+desk/date; it never replaces a different executor close. From the ledger's
+first retained observation onward, the read has one row and all three desk
+cells for every Vienna date through the Results generation date. Added rows
+derive only their exact trade count, realised net and fees from the Results
+trade list; a desk with neither a reported nor observed close gets an explicit
+null. The persisted producer snapshot remains byte-for-byte unchanged.
+
+The still-open current Vienna date is provisional: Results calculations use
+the current non-retained desk equity from the data snapshot, not either daily
+close, and stay unknown when current money is unavailable. Quiet days, US
+holidays and weekends may still use the observed fallback, while an explicit
+null prevents a legacy cross-day carry. If the enriched clone cannot remain a
+valid Results document within its byte budget, the read serves the unchanged
+accepted document. The worker includes projected daily cells in its
+unchanged-read identity, so it does not wait for another executor sequence.
+Existing `missingDays` still reports a producer summary that was absent; a
+server-derived row does not erase that diagnostic.
 
 JOED-150 records exact whole-account EUR equity/cash (including kept holdings)
 in **`account-history-state.json`**, envelope `joedesk.account-history.v1`.
@@ -1362,12 +1369,15 @@ Desk filtering warns only where the selected desks have trades on that date.
 
 The protected read may project the board's exact daily desk-close store into a
 clone of this same v2 document. It fills an omitted/null
-`days[].desks[].equityClose`, corrects a different value, or adds a missing
-date with trade summaries derived exactly from `trades[]`; it never
-changes `results-state.json`. From the ledger's first observation, every date
-and desk is explicit. A projected close is the last exact History observation
-on that Vienna date; a cell without an exact reported or observed value is null
-and is not forward-filled from another date.
+`days[].desks[].equityClose` or adds a missing date with trade summaries derived
+exactly from `trades[]`; it never changes `results-state.json` or replaces a
+non-null producer close. From the ledger's first observation, every date and
+desk is explicit. A projected close is the last exact History observation on
+that Vienna date; a cell without an exact reported or observed value is null
+and is not forward-filled from another date. A finished past date uses the
+producer close when supplied. The still-open current date uses current exact
+snapshot equity for Results calculations, independent of its provisional
+daily cell.
 
 Results marks **closed past Vienna dates** with `coverage: "partial"` as
 **Partial**, using the existing half-circle warning SVG and calendar warning
@@ -3711,9 +3721,10 @@ and keyboard behavior; #191 (head `20a83e4`) requires a contract-valid shared
 `valueReceivedAt` instant before deriving the Today starting-money baseline,
 so cells without receipt identity produce no percentage; and #192 (head
 `a1b8841`) records exact per-desk History observations in an independent daily
-close ledger and projects them into Results without carrying or estimating
-money for an unobserved Vienna date. Integration also scoped a document stub to
-the About-history test and resealed the integrated runtime closure.
+close ledger and projects them only into omitted/null Results close cells,
+without carrying or estimating money for an unobserved Vienna date. Integration
+also scoped a document stub to the About-history test and resealed the
+integrated runtime closure.
 
 PR #193 was merged before its browser check finished and left two browser gates
 failing on `main`. Follow-up PR #194 (head `08e40ee`, main merge `327fb68`)
@@ -3737,7 +3748,7 @@ sequence-46 record `adoption/261111154448.0.0.json` is unchanged. About orders
 through 26, then legacy; all previous entries retain their original content.
 Earlier preparation sections record their reservation-time state.
 
-- Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.
+- Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results fill omitted/null producer close cells from observed daily values without replacing a supplied close or carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.
 
 Contract revision 11 remains accepted beside revision 10 under the same schema
 ID, and the complete contract set remains
