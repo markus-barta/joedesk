@@ -304,6 +304,17 @@ test('JOED-156 model: the tooltip names the nearest recorded value, or says none
   assert.deepEqual(ext.loaded, [27000, Math.max(...h.short.v.filter(Number.isFinite))]);
 });
 
+test('Account tooltip says no value inside the fixture\'s missing Vienna day', () => {
+  const daily = M.acceptAccountHistory(history()).daily;
+  const missingDay = Date.parse('2026-10-01T08:00:00.000Z'); // 10:00 Vienna
+  const { bands } = M.chartPoints(daily, [daily.t[0], daily.t.at(-1)], NOW);
+  assert.ok(bands.some(([from, to]) => from < missingDay && missingDay < to), 'the chart marks this instant as a gap');
+
+  const near = M.pointNear(daily, missingDay);
+  assert.equal(near.day, '2026-09-30', 'the nearest recorded close is from the preceding day');
+  assert.equal(near.stands, false, 'that close must not be presented as the missing day\'s value');
+});
+
 test('JOED-156 model: time labels keep their distance on Vienna wall-clock ticks, in every timezone the test runs', () => {
   const day = M.timeLabels(NOW - DAY, NOW, 900);
   assert.ok(day.labels.length >= 6);
@@ -331,6 +342,21 @@ test('JOED-156 model: time labels keep their distance on Vienna wall-clock ticks
 const T10 = Date.parse('2026-10-14T08:00:00.000Z'); // 10:00 Vienna
 const atMin = m => T10 + m * MIN;
 const shortOf = points => M.acceptAccountHistory(body(points, [])).short;
+
+test('Account tooltip keeps exact gap edges and refuses a skipped-unavailable interior', () => {
+  const series = shortOf([
+    point(atMin(0), '27000.00'),
+    point(atMin(5), null, 'gateway_down'),
+    point(atMin(10), '27001.00'),
+  ]);
+  for (const edge of [atMin(0), atMin(10)]) {
+    const near = M.pointNear(series, edge);
+    assert.deepEqual([near.x, near.stands], [edge, true], 'an exact recorded gap edge remains readable');
+  }
+  const inside = M.pointNear(series, atMin(5));
+  assert.deepEqual([inside.stands, inside.why], [false, 'gateway_down'],
+    'a skipped unavailable sample makes the interior unavailable');
+});
 
 test('JOED-156 fix 1: a window starting on an unavailable snapshot starts at the first value after it, never at an older one', () => {
   // Five-minute snapshots from 10:00 to 11:00; the 10:10 one is unavailable.

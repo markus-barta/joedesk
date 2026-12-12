@@ -320,8 +320,9 @@ export function liveTail(series, [x0, x1], buckets, thinned) {
   for (let i = from; i <= n; i++) pts.push({ x: t[i], v: v[i] });
   return { from, pts: thinned ? thin(pts, x0, x1, buckets) : pts };
 }
-// The observation nearest to x and whether it stands for x (it is within
-// the gap rule of it); inside a gap the tooltip says no value was recorded.
+// The observation nearest to x and whether it stands for x. Exact gap edges
+// stand; strictly inside a cadence, calendar or unavailable-sample gap, the
+// tooltip says no value was recorded.
 export function pointNear(series, x) {
   const { t, v } = series, n = t.length;
   if (!n) return null;
@@ -335,7 +336,8 @@ export function pointNear(series, x) {
   if (k < 0) return null;
   const reach = series.day ? 0.75 * DAY : SHORT_GAP_MS / 2;
   const why = any !== k && !Number.isFinite(v[any]) && Math.abs(t[any] - x) < Math.abs(t[k] - x) ? reasonAt(series, any) ?? 'source_unavailable' : null;
-  return { i: k, x: t[k], v: v[k], u: series.u[k], day: series.day?.[k] ?? null, stands: Math.abs(t[k] - x) <= reach && !why, why };
+  const insideGap = a >= 0 && b < n && t[a] < x && x < t[b] && (b > a + 1 || apart(series, a, b));
+  return { i: k, x: t[k], v: v[k], u: series.u[k], day: series.day?.[k] ?? null, stands: Math.abs(t[k] - x) <= reach && !insideGap && !why, why };
 }
 export const observedTimes = (series, [x0, x1]) => series.t.filter((x, i) => x >= x0 && x <= x1 && Number.isFinite(series.v[i]));
 // The value extents of the window (the values inside it and where its line

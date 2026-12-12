@@ -1107,20 +1107,27 @@ renew a close. No missing date is synthesized and no previous close is carried
 into another date. The bounded 2 MiB store keeps the latest 2,196 observed
 dates and survives History's 14-day cut and server restarts.
 
-When an executor close is null, omitted or differs from that exact observation,
-the protected Results read clones the snapshot and fills the existing
-`days[].desks[].equityClose` cell. From the ledger's first retained observation
-onward, the read has one row and all three desk cells for every Vienna date
-through the Results generation date. Added rows derive only their exact trade
-count, realised net and fees from the Results trade list; a desk with neither a
-reported nor observed close gets an explicit null. The persisted producer
-snapshot remains byte-for-byte unchanged. Results treats the History
-observation as canonical, including on quiet days, US holidays and weekends,
-and an explicit null prevents a legacy cross-day carry. The result then says
-that no exact close was reported or recorded. The worker includes the projected
-daily cells in its unchanged-read identity, so it does not wait for another
-executor sequence. Existing `missingDays` still reports a producer summary that
-was absent; a server-derived row does not erase that diagnostic.
+For a finished past Vienna date, a non-null executor
+`days[].desks[].equityClose` is authoritative. The last exact board observation
+is exact at its own timestamp but may be an earlier intraday value, so the
+protected Results read uses it only to fill an omitted/null close or a missing
+desk/date; it never replaces a different executor close. From the ledger's
+first retained observation onward, the read has one row and all three desk
+cells for every Vienna date through the Results generation date. Added rows
+derive only their exact trade count, realised net and fees from the Results
+trade list; a desk with neither a reported nor observed close gets an explicit
+null. The persisted producer snapshot remains byte-for-byte unchanged.
+
+The still-open current Vienna date is provisional: Results calculations use
+the current non-retained desk equity from the data snapshot, not either daily
+close, and stay unknown when current money is unavailable. Quiet days, US
+holidays and weekends may still use the observed fallback, while an explicit
+null prevents a legacy cross-day carry. If the enriched clone cannot remain a
+valid Results document within its byte budget, the read serves the unchanged
+accepted document. The worker includes projected daily cells in its
+unchanged-read identity, so it does not wait for another executor sequence.
+Existing `missingDays` still reports a producer summary that was absent; a
+server-derived row does not erase that diagnostic.
 
 JOED-150 records exact whole-account EUR equity/cash (including kept holdings)
 in **`account-history-state.json`**, envelope `joedesk.account-history.v1`.
@@ -1362,12 +1369,15 @@ Desk filtering warns only where the selected desks have trades on that date.
 
 The protected read may project the board's exact daily desk-close store into a
 clone of this same v2 document. It fills an omitted/null
-`days[].desks[].equityClose`, corrects a different value, or adds a missing
-date with trade summaries derived exactly from `trades[]`; it never
-changes `results-state.json`. From the ledger's first observation, every date
-and desk is explicit. A projected close is the last exact History observation
-on that Vienna date; a cell without an exact reported or observed value is null
-and is not forward-filled from another date.
+`days[].desks[].equityClose` or adds a missing date with trade summaries derived
+exactly from `trades[]`; it never changes `results-state.json` or replaces a
+non-null producer close. From the ledger's first observation, every date and
+desk is explicit. A projected close is the last exact History observation on
+that Vienna date; a cell without an exact reported or observed value is null
+and is not forward-filled from another date. A finished past date uses the
+producer close when supplied. The still-open current date uses current exact
+snapshot equity for Results calculations, independent of its provisional
+daily cell.
 
 Results marks **closed past Vienna dates** with `coverage: "partial"` as
 **Partial**, using the existing half-circle warning SVG and calendar warning
@@ -3062,7 +3072,7 @@ The original flip exposed 20 fields, omitted editable AMBER and wake windows, di
 
 **Where is this defined?** remains above the section navigation and shows the schema ID, saved revision, actual file used by the board, and latest propagation attempt/outcome. `GET /joe/fleet-config.json` reports `X-Joe-Fleet-Source-Path` and `X-Joe-Fleet-Source-Kind` (`example` or `stored`) from the successful file read, including on 304 responses. Thus the untouched starter example is distinguishable from `/var/lib/joe-board/fleet-config.json`. Missing provenance or failed reads are shown as unknown/unavailable, never inferred from the declared Mac path. The action log supplies propagation evidence; `updatedAt` is not treated as a successful propagation. Writing the shared file does not confirm that Amy, Mac or desk consumers reloaded it.
 
-A failed settings refresh keeps the last-good values and local draft visible, with review and send disabled until a validated read recovers. Send outcomes remain first in the edit bar alongside the last-good note. Confirming an open review during an outage shows a retry toast. Saved-value captions reserve the full control width and one non-wrapping line for both “Saved” and “Last good”; long text ellipsises with its complete title and accessible description. A matching conditional 304 clears an existing read failure without changing the original receipt or redrawing an already healthy feed. Proxies must preserve the server's `ETag` on 304 responses: a missing or mismatched tag fails closed as `refresh_failed`, retaining last-good settings and blocking review/send until a validated response recovers.
+A failed settings refresh keeps the last-good values and local draft visible, with review and send disabled until a validated read recovers. Send outcomes remain first in the edit bar alongside the last-good note. Confirming an open review during an outage shows a retry toast. When Review changes refuses a value, every invalid setting says why under its own control and the edit bar names the next one to fix; the messages stay until the value is valid or the draft is discarded. Saved-value captions reserve the full control width and one non-wrapping line for both “Saved” and “Last good”; long text ellipsises with its complete title and accessible description. A matching conditional 304 clears an existing read failure without changing the original receipt or redrawing an already healthy feed. Proxies must preserve the server's `ETag` on 304 responses: a missing or mismatched tag fails closed as `refresh_failed`, retaining last-good settings and blocking review/send until a validated response recovers.
 
 ### Release 34 preparation (JOED-97)
 

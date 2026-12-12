@@ -179,10 +179,11 @@ export function rawOf(field, config) {
 export const valuesOf = config => Object.fromEntries(EDITABLE.map(key => [key, rawOf(FIELD[key], config)]));
 
 // Today's validation (parsedFleetFieldValue): a parsed value, or an Error
-// with the message the toast shows.
+// with the message its field shows. A wake window's Error also says which
+// window and which of its controls (`at`).
 export function parseField(field, raw) {
   const value = String(raw ?? '').trim();
-  const fail = message => { throw new Error(message); };
+  const fail = (message, at = null) => { throw Object.assign(new Error(message), { at }); };
   if (field.type === 'windows') {
     let windows;
     try { windows = JSON.parse(value); } catch { fail('The wake windows could not be read. Reload Settings and try again.'); }
@@ -190,10 +191,10 @@ export function parseField(field, raw) {
     if (windows.length > MAX_WINDOWS) fail(`Use at most ${MAX_WINDOWS} wake windows.`);
     windows.forEach((w, i) => {
       const name = `Wake window ${i + 1}`;
-      if (!w || typeof w !== 'object' || Array.isArray(w) || typeof w.id !== 'string' || w.id.length > 64 || !ROUTINE_ID.test(w.id)) fail(`${name} needs a lowercase name, for example us-session.`);
-      if (!Array.isArray(w.days) || !w.days.length || w.days.length > 7 || new Set(w.days).size !== w.days.length || w.days.some(d => !DAYS.includes(d))) fail(`${name} needs at least one day.`);
-      if (!HHMM.test(w.from ?? '') || !HHMM.test(w.until ?? '')) fail(`${name} times must use 24-hour time like 15:25.`);
-      if (!Array.isArray(w.desks) || !w.desks.length || w.desks.length > 32 || new Set(w.desks).size !== w.desks.length || w.desks.some(d => typeof d !== 'string' || d.length > 64 || !ROUTINE_ID.test(d))) fail(`${name} needs at least one desk.`);
+      if (!w || typeof w !== 'object' || Array.isArray(w) || typeof w.id !== 'string' || w.id.length > 64 || !ROUTINE_ID.test(w.id)) fail(`${name} needs a lowercase name, for example us-session.`, { window: i, part: 'id' });
+      if (!Array.isArray(w.days) || !w.days.length || w.days.length > 7 || new Set(w.days).size !== w.days.length || w.days.some(d => !DAYS.includes(d))) fail(`${name} needs at least one day.`, { window: i, part: 'days' });
+      if (!HHMM.test(w.from ?? '') || !HHMM.test(w.until ?? '')) fail(`${name} times must use 24-hour time like 15:25.`, { window: i, part: HHMM.test(w.from ?? '') ? 'until' : 'from' });
+      if (!Array.isArray(w.desks) || !w.desks.length || w.desks.length > 32 || new Set(w.desks).size !== w.desks.length || w.desks.some(d => typeof d !== 'string' || d.length > 64 || !ROUTINE_ID.test(d))) fail(`${name} needs at least one desk.`, { window: i, part: 'desks' });
       if (Object.keys(w).some(k => !['id', 'days', 'from', 'until', 'desks'].includes(k))) fail(`${name} could not be read. Reload Settings and try again.`);
     });
     return windows.map(w => ({ id: w.id, days: DAYS.filter(d => w.days.includes(d)), from: w.from, until: w.until, desks: w.desks.slice() }));
@@ -301,11 +302,12 @@ export const windowLines = w => ({ id: w.id, times: `${w.from} to ${w.until}`,
 // ---------- The edit flow ----------
 // state: { config: the saved settings the draft is based on, base, draft,
 // readAvailable / readReason describe the latest fleet read independently of
-// the saved version and local draft; reviewed / confirmed are fingerprints.
+// the saved version and local draft; reviewed / confirmed are fingerprints;
+// errors: what Review changes found wrong, by key in page order, until fixed.
 export function editState(config = null) {
   const values = config ? valuesOf(config) : null;
   return { config, base: values, draft: values ? { ...values } : null, readAvailable: Boolean(config), readReason: null,
-    reviewed: null, confirmed: null, busy: false, outcome: null };
+    reviewed: null, confirmed: null, errors: {}, busy: false, outcome: null };
 }
 export const changes = s => (s.base ? changedKeys(s.base, s.draft) : []);
 export const isDirty = s => changes(s).length > 0;
@@ -325,23 +327,41 @@ export function adopt(s, config, reason = null) {
   // Just written: an older read in flight never replaces the version written.
   if ((s.outcome?.ok || s.outcome?.stored) && vnum(config.rev) < vnum(s.outcome.rev)) return s;
   const values = valuesOf(config);
-  return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null };
+  return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, errors: {} };
 }
+// What is wrong with one draft value ({ message, at }), or null.
+function fieldError(key, raw) {
+  try { parseField(FIELD[key], raw); return null; }
+  catch (error) { return { message: error.message, at: error.at ?? null }; }
+}
+// An edit never adds an error to a field Review changes has not refused; a
+// refused one keeps its error, in its current words, until its value is valid
+// or the saved one again.
 export function edit(s, key, raw) {
   if (!s.base || s.busy || !EDITABLE.includes(key)) return s;
-  return { ...s, draft: { ...s.draft, [key]: String(raw) }, reviewed: null, confirmed: null, outcome: null };
+  const draft = { ...s.draft, [key]: String(raw) };
+  let errors = s.errors;
+  if (errors[key]) {
+    const error = draft[key] === s.base[key] ? null : fieldError(key, draft[key]);
+    errors = Object.fromEntries(Object.entries({ ...errors, [key]: error }).filter(([, e]) => e));
+  }
+  return { ...s, draft, reviewed: null, confirmed: null, errors, outcome: null };
 }
 // Review changes: every changed field validated; the draft keeps the parsed
-// form, so the dialog shows exactly what would be sent.
+// form, so the dialog shows exactly what would be sent. Every field that is
+// not valid keeps its own error; `invalid` is the first one's key.
 export function review(s) {
   if (!s.base || s.busy) return { s, error: null, rows: [] };
   if (!s.readAvailable) return { s, error: 'The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.', rows: [] };
-  const draft = { ...s.draft };
+  const draft = { ...s.draft }, errors = {};
   for (const key of changedKeys(s.base, s.draft)) {
-    try { draft[key] = rawFromParsed(FIELD[key], parseField(FIELD[key], draft[key])); }
-    catch (error) { return { s, error: error.message, rows: [] }; }
+    const error = fieldError(key, draft[key]);
+    if (error) errors[key] = error;
+    else draft[key] = rawFromParsed(FIELD[key], parseField(FIELD[key], draft[key]));
   }
-  const next = { ...s, draft, confirmed: null };
+  const [invalid] = Object.keys(errors);
+  if (invalid) return { s: { ...s, reviewed: null, confirmed: null, errors }, error: errors[invalid].message, invalid, rows: [] };
+  const next = { ...s, draft, confirmed: null, errors };
   const keys = changedKeys(next.base, draft);
   if (!keys.length) return { s: { ...next, reviewed: null }, error: 'Your draft matches the saved settings.', rows: [] };
   return { s: { ...next, reviewed: fingerprint(next.base, draft) }, error: null,
@@ -412,6 +432,8 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
   }
   if (outcome) return outcome;
   if (!n) return { tone: 'ok', state: 'clean', lead: 'No changes', rest: `version ${v} is current`, buttons };
+  const errors = Object.values(s.errors);
+  if (errors.length) return { tone: 'bad', state: 'invalid', lead: plural(errors.length, 'setting needs fixing', 'settings need fixing'), rest: errors[0].message, buttons };
   if (isConfirmed(s)) return { tone: 'ok', state: 'reviewed', lead: `${plural(n, 'change')} reviewed`, rest: `ready to send as version ${v + 1}`, buttons };
   return { tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: 'review before you send', buttons };
 }
