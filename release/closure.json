@@ -119,13 +119,13 @@
     },
     {
       "path": "public/joe/app.css",
-      "size": 135664,
-      "sha256": "bb9057b37d62bf76ae20fb738fd4d87dffb539df40fe8a9cca7471ccbc45a380"
+      "size": 135712,
+      "sha256": "3a270eb3fa49daf0d9d4e233a621d8d206a50666de33560c13cbc636924cb1c3"
     },
     {
       "path": "public/joe/app.js",
-      "size": 23956,
-      "sha256": "920598a8321b59c35d15f962079bcec6ea8fcf5c2d0c150ae0e5dda2bd37ef6b"
+      "size": 24194,
+      "sha256": "10043009c31d091930c418d3eb08d2de2850ba8c1c1dfd50e08c3a9802bc9877"
     },
     {
       "path": "public/joe/board-settings-validation.js",

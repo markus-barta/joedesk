@@ -83,9 +83,12 @@ function start() {
   const tips = initTips({ now: () => feed.now(), since: () => sinceStarts(feed.feeds) });
   initBarTaps();
   // Read-only refresh hooks; a named read also allows transport isolation.
-  window.__joedesk.refresh = kind => {
+  window.__joedesk.refresh = async kind => {
     const read = { state: feed.refreshState, history: feed.refreshHistory, results: feed.refreshResults, fleet: feed.refreshFleet, actions: feed.refreshActions }[kind];
-    return read ? read() : Promise.all([feed.refresh(), feed.refreshActions()]);
+    await (read ? read() : Promise.all([feed.refresh(), feed.refreshActions()]));
+    // Feed acceptance schedules the visible state for the next frame. A
+    // completed manual refresh must expose that state, not the prior render.
+    while (frame) await new Promise(resolve => requestAnimationFrame(resolve));
   };
   window.__joedesk.worker = () => feed.usesWorker();
 
