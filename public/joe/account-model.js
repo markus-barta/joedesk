@@ -11,7 +11,7 @@ import { decimalUnits, divRound, UNIT } from './contracts/decimal.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { placeWindow, resolveView, resizeWindow } from './history-model.js';
 import { trustedCurrent } from './board-state.js';
-import { dayDM, timeHM, digits, MONTH, MINUS, NB } from './format.js';
+import { dayDM, viennaTimeHM, digits, MONTH, MINUS, NB } from './format.js';
 
 export const RANGES = Object.freeze(['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All']);
 const MIN = 60e3, HOUR = 3600e3, DAY = 864e5;
@@ -177,7 +177,7 @@ export function spanWords(ms) {
   const d = Math.floor(ms / DAY);
   return `${d}${NB}day${d === 1 ? '' : 's'}`;
 }
-const when = (ms, withTime) => { const at = new Date(ms).toISOString(); return withTime ? `${dayDM(at)}, ${timeHM(at)}` : dayDM(at); };
+const when = (ms, withTime) => { const at = new Date(ms).toISOString(); return withTime ? `${dayDM(at)}, ${viennaTimeHM(at)}` : dayDM(at); };
 export function recordingText(cov, source, now) {
   if (!cov.recorded || cov.complete) return '';
   const so = source === 'daily' ? `${cov.days}${NB}day${cov.days === 1 ? '' : 's'}` : spanWords(now - cov.first);
@@ -397,7 +397,7 @@ export function timeLabels(x0, x1, pw, gap = 56) {
       const start = midnight(day), next = nextDay(day), end = midnight(next);
       if (start > x1) break;
       if (minute) {
-        for (let at = start; at < end && at <= x1; at += minute * MIN) if (at >= x0) ticks.push({ at, text: at === start ? dayDM(new Date(at).toISOString()) : timeHM(new Date(at).toISOString()), date: at === start });
+        for (let at = start; at < end && at <= x1; at += minute * MIN) if (at >= x0) ticks.push({ at, text: at === start ? dayDM(new Date(at).toISOString()) : viennaTimeHM(new Date(at).toISOString()), date: at === start });
       } else if (start >= x0) {
         const index = dayIndex(day), weekday = (index + 3) % 7; // 1970-01-01 was a Thursday: 0 is Monday
         const step = days === 14 ? weekday === 0 && Math.floor(index / 7) % 2 === 0 : days === 7 ? weekday === 0 : index % days === 0;

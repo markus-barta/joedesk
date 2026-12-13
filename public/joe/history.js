@@ -4,7 +4,7 @@
 // with the shown window, its Controls, J's bookkeeping with its captured
 // results, and the desk changes this browser saw.
 import { $, $$, icon, term, st, pl, inlineMark, swatch, ageSpan, patch, statePhrase, stateCaption } from './ui.js';
-import { esc, amountOf, eur, age, dayDDM, dayDM, timeHM, money, digits, MINUS, NB } from './format.js';
+import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, money, digits, MINUS, NB } from './format.js';
 import { decimalUnits } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell } from './performance.js';
@@ -93,7 +93,7 @@ function compareLine(cols, bounds, endAt, measure = HS.measure) {
   return compareWords(result, measure);
 }
 function compareWords(result, measure) {
-  const when = iso => `${dayDDM(iso)}, ${timeHM(iso)}`, change = measure === 'change';
+  const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`, change = measure === 'change';
   const figures = result.desks.map(d => {
     const exact = typeof d.startUnits === 'bigint' && typeof d.endUnits === 'bigint';
     const start = exact ? d.startUnits : d.start, end = exact ? d.endUnits : d.end, name = LABEL[d.id];
@@ -200,7 +200,7 @@ function axisLabels(x0, x1, pw, gap = 56 + DRAWN_SLACK) {
     if (lead !== null) labels.push({ x: lead, text: dayWord(lead), anchor: 'start' });
     for (const t of ticks) {
       if (lead !== null && (t.at - lead) * perMin / 60e3 < gap) continue;
-      labels.push({ x: t.at, text: t.midnight ? dayWord(t.at) : timeHM(new Date(t.at).toISOString()), anchor: 'start' });
+      labels.push({ x: t.at, text: t.midnight ? dayWord(t.at) : viennaTimeHM(new Date(t.at).toISOString()), anchor: 'start' });
     }
   } else {
     const every = [1, 2, 4, 7, 14].find(n => n * 1440 * perMin >= gap) ?? 14;
@@ -250,7 +250,7 @@ function historyHit(observed, gaps, x) {
 // start is itself an estimate (estimatedStart[i]) says so.
 export function historyPointDetails(near, x, desks, unknown = false, since = null, estimatedStart = []) {
   const at = new Date(Math.round(x)).toISOString(), change = Number.isFinite(since);
-  const lines = [`${dayDDM(at)}, ${timeHM(at)} Vienna time`, ...(change ? [`Change since ${when(since)}`] : []), ...desks.map((id, i) => {
+  const lines = [`${dayDDM(at)}, ${viennaTimeHM(at)} Vienna time`, ...(change ? [`Change since ${when(since)}`] : []), ...desks.map((id, i) => {
     const p = near[i];
     return `${LABEL[id]} ${p ? `${eur(p.v, change)} ${p.estimated ? 'estimated' : 'observed'}${change && estimatedStart[i] ? ', from an estimated start' : ''}` : 'no value here'}`;
   }), ...(unknown ? ['Thinned or not reported: coverage unknown'] : [])];
@@ -314,7 +314,7 @@ function frameWindow(target) {
 }
 
 // ---------- The chart ----------
-const when = ms => { const at = new Date(Math.round(ms)).toISOString(); return `${dayDDM(at)}, ${timeHM(at)}`; };
+const when = ms => { const at = new Date(Math.round(ms)).toISOString(); return `${dayDDM(at)}, ${viennaTimeHM(at)}`; };
 function spanText(ms) {
   if (ms >= 2 * DAY) return `${digits(ms / DAY, ms >= 10 * DAY || Math.abs(ms / DAY - Math.round(ms / DAY)) < 0.05 ? 0 : 1)}${NB}days`;
   if (ms >= 2 * HOUR) return `${Math.round(ms / HOUR)}${NB}h`;
@@ -876,7 +876,7 @@ function capturedHtml(desk) {
     chart = `<svg class="capt" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" data-zero="1" data-ylo="${lo}" data-yhi="${hi}" role="img" aria-label="Captured J results in ${cur === 'USD' ? 'dollars' : esc(cur)}: from ${money(firstMoney, cur, true)} to ${money(lastMoney, cur, true)}"><defs><linearGradient id="ga-capt" x1="0" y1="${last < 0 ? 1 : 0}" x2="0" y2="${last < 0 ? 0 : 1}"><stop offset="0" style="stop-color:var(--${tint});stop-opacity:.22"/><stop offset="1" style="stop-color:var(--${tint});stop-opacity:0"/></linearGradient></defs><line x1="0" x2="${W}" y1="${cy(0).toFixed(1)}" y2="${cy(0).toFixed(1)}" stroke="var(--line-2)" vector-effect="non-scaling-stroke"/>${pts.length > 1 ? `<path d="M${pts.map(p => `${cx(p.x).toFixed(1)} ${cy(p.v).toFixed(1)}`).join(' L')} L${cx(pts[pts.length - 1].x).toFixed(1)} ${cy(0).toFixed(1)} L${cx(pts[0].x).toFixed(1)} ${cy(0).toFixed(1)} Z" fill="url(#ga-capt)"/><polyline points="${pts.map(p => `${cx(p.x).toFixed(1)},${cy(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="1.8" vector-effect="non-scaling-stroke"/>` : `<circle cx="${cx(pts[0].x)}" cy="${cy(pts[0].v)}" r="3" fill="${color}"/>`}</svg>`;
   }
   const curWord = cur === 'USD' ? 'dollars' : cur === 'EUR' ? 'euros' : cur;
-  const span = (from, to) => (viennaDay(from) === viennaDay(to) ? `${dayDM(from)}, ${timeHM(from)} to ${timeHM(to)}` : `${dayDM(from)}, ${timeHM(from)} to ${dayDM(to)}, ${timeHM(to)}`);
+  const span = (from, to) => (viennaDay(from) === viennaDay(to) ? `${dayDM(from)}, ${viennaTimeHM(from)} to ${viennaTimeHM(to)}` : `${dayDM(from)}, ${viennaTimeHM(from)} to ${dayDM(to)}, ${viennaTimeHM(to)}`);
   const partial = backfill.status === 'COMPLETE' ? 'complete' : 'partial';
   return `<div class="sec-h small"><h2>${term('captured')}, ${partial}</h2><span class="sub">In ${curWord}, on their own scale; never added to the euro totals</span></div>
     ${chart}
@@ -913,7 +913,7 @@ const EVENT_WORD = { state: 'state', action: 'what it does', learning: 'learning
 function eventsHtml(ctx) {
   const list = ctx.events.recent();
   if (!list.length) return `<li class="ev-empty"><span class="ev">${icon('info')}</span><div>${ctx.events.baseline() ? 'Baseline recorded. Changes appear when later snapshots differ.' : 'Waiting for the first snapshot.'}</div></li>`;
-  return list.map(e => `<li><span class="ev">${icon(EVENT_ICON[e.kind] ?? 'info')}</span><div><div>${esc(e.summary)}</div><div class="m">${dayDDM(e.snapshotAt)}, ${timeHM(e.snapshotAt)} · ${LABEL[e.deskId] ?? esc(e.deskId)} · ${EVENT_WORD[e.kind] ?? esc(e.kind)} · ${esc(e.sourceLabel)}</div></div></li>`).join('');
+  return list.map(e => `<li><span class="ev">${icon(EVENT_ICON[e.kind] ?? 'info')}</span><div><div>${esc(e.summary)}</div><div class="m">${dayDDM(e.snapshotAt)}, ${viennaTimeHM(e.snapshotAt)} · ${LABEL[e.deskId] ?? esc(e.deskId)} · ${EVENT_WORD[e.kind] ?? esc(e.kind)} · ${esc(e.sourceLabel)}</div></div></li>`).join('');
 }
 
 const hatch = '<svg viewBox="0 0 22 10" aria-hidden="true"><defs><pattern id="ht-lg" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="var(--ink-3)" stroke-width="1.2"/></pattern></defs><rect x="1" y="0.5" width="20" height="9" rx="2" fill="url(#ht-lg)"/></svg>';

@@ -4,6 +4,7 @@
 // gap-preserving compaction with what the page reads from it.
 // Pure functions, no browser.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders } from './fixtures/preview-dom.mjs';
 
@@ -19,6 +20,9 @@ const { historyChangeText } = await import('../scripts/browser/history-compare.m
 
 const MIN = 60e3, HOUR = 3600e3, DAY = 864e5, GAP = 20 * MIN;
 const K0 = Date.parse('2026-10-07T00:00:00.000Z'), K1 = K0 + 7.75 * DAY, RANGE = [K0, K1];
+const fallbackTrades = JSON.parse(readFileSync(new URL('../fixtures/results/dst-weeks.json', import.meta.url))).trades;
+const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
+  Date.parse(fallbackTrades.find(trade => trade.id === id).closedAt));
 const span = ([a, b]) => b - a;
 const inside = ([a, b], [k0, k1] = RANGE) => a >= k0 && b <= k1 && a <= b;
 
@@ -335,6 +339,13 @@ test('JOED-154 tooltip: in Change each value is the signed change since the wind
   const fromGap = historyPointDetails([{ v: 4 }, { v: 1 }, { v: 2, estimated: true }], x, hm.DESK_IDS, false, since, [true, false, true]).text.split('\n');
   assert.deepEqual(fromGap.slice(2), [`J +€${NB}4,00 observed, from an estimated start`, `Joe +€${NB}1,00 observed`, `Joel +€${NB}2,00 estimated, from an estimated start`]);
   assert.doesNotMatch(historyPointDetails([{ v: 4 }], x, ['j'], false, null, [true]).text, /estimated start/, 'Money has no start to name');
+});
+
+test('History tooltip distinguishes the repeated Vienna 02:30 instants from the DST fixture', () => {
+  const details = repeatedViennaTimes.map(x => historyPointDetails([{ v: 5000 }], x, ['j']).text);
+  assert.match(details[0], /02:30 CEST Vienna time/, 'the first 02:30 is still summer time');
+  assert.match(details[1], /02:30 CET Vienna time/, 'the second 02:30 is one real hour later, in standard time');
+  assert.notEqual(details[0].split('\n')[0], details[1].split('\n')[0], 'the reader can tell the two observations apart');
 });
 
 test('JOED-145 compare: over part of the window the line names the stretch it uses; over all of it, both ends (JOED-154: in euros, per measure)', () => {
