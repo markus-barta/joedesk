@@ -425,6 +425,8 @@ OPS owns these exact nixcfg items through its existing review path:
    on other routes.
 5. After the gates and Markus's cutover decision, run
    `node scripts/smoke-release.mjs BASE_JOE_URL VERSION_SCHEME CANONICAL_VERSION`.
+   After a rollback, run the smoke script from the restored release's checkout
+   so its validator matches that release's health contract.
    `BASE_JOE_URL` is the public SSO route ending **exactly** in `/joe/`, with no
    credentials, query or fragment (for example `https://board.example.invalid/joe/`).
    It sends no cookies or authorization, follows no redirect, validates the exact health

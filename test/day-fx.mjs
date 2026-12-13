@@ -172,7 +172,7 @@ test('rev 11: KEEP desks never show FX-derived Details, including a retained pri
 });
 
 test('rev 11: legacy rev 10 exact and mixed payloads and no-fx snapshots keep their board behaviour', () => {
-  assert.equal(CONTRACTS.revision, 11);
+  assert.equal(CONTRACTS.revision, 12);
   for (const data of [exact, mixed]) {
     assert.equal(validateContract('data', data).ok, true);
     const accepted = acceptRead('data', { status: 200, payload: data });

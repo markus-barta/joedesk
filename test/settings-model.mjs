@@ -817,7 +817,7 @@ test('JOED-117 fleet transport: healthy matching 304s preserve the feed object a
   } finally { globalThis.fetch = realFetch; }
 });
 
-test('JOED-117 rendered Settings: a failed warm read labels last-good values and disables send until revalidated', async () => {
+test('JOED-117 rendered Settings: failed reads label last-good values and a newer revision labels an unsent draft base replaced', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document;
   const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
@@ -878,6 +878,15 @@ test('JOED-117 rendered Settings: a failed warm read labels last-good values and
     assert.equal(doc.querySelector('#reviewBtn').disabled, false);
     assert.equal(doc.querySelector('#sendBtn').disabled, true, 'a new review is still required');
     assert.equal(doc.querySelector('[data-saved="desks.stage0.capEur"]').textContent, `Saved: €${NB}1,001`);
+    const newer = structuredClone(config);
+    newer.rev = 'fc-000013';
+    newer.updatedAt = '2026-10-10T18:12:44.000Z';
+    ctx.feeds['fleet-config'].value = newer;
+    page.renderSettings(ctx);
+    assert.equal(page.settingsState().config.rev, 'fc-000012', 'the unsent draft keeps its base revision');
+    assert.equal(page.settingsState().draft['desks.stage0.capEur'], '1.002');
+    assert.match(doc.querySelector('#srcFacts').textContent, /StateReplaced · version 13 is now saved/);
+    assert.doesNotMatch(doc.querySelector('#srcFacts').textContent, /StateCurrent/);
   } finally {
     clearTimeout(page?.toast.timer);
     if (realDocument === undefined) delete globalThis.document; else globalThis.document = realDocument;

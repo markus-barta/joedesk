@@ -558,14 +558,15 @@ function runtimeHtml(ctx) {
 
 // ---------- Where this is defined, change log ----------
 function sourceHtml(ctx) {
-  const c = state.config ?? loadedConfig(ctx), src = ctx.fleetSource, log = ctx.actions;
+  const loaded = loadedConfig(ctx), c = state.config ?? loaded, src = ctx.fleetSource, log = ctx.actions;
+  const replaced = c && state.readAvailable && M.vnum(loaded?.rev) > M.vnum(c.rev);
   const na = '<span class="muted">Not available</span>';
   const file = src?.path ? `<span class="mono">${breakable(src.path)}</span> · ${src.kind === 'example' ? 'the starter file; nothing has been sent yet' : src.kind === 'stored' ? 'the shared file' : 'kind not reported'}` : 'Not reported';
   const last = log?.entries?.[0];
   const lastText = log?.entries == null ? (log ? 'Unknown · the change log is unavailable' : 'Loading') : last
     ? `${M.actionView(last).word} · ${dayDM(last.at)}, ${timeHMS(last.at).slice(0, 5)} Vienna · version ${M.vnum(last.revAfter ?? last.revBefore) ?? '—'}` : 'None recorded';
   return [
-    ['State', c ? (state.readAvailable ? 'Current · stays current until replaced' : 'Unavailable · showing last good') : na],
+    ['State', c ? (!state.readAvailable ? 'Unavailable · showing last good' : replaced ? `Replaced · version ${M.vnum(loaded.rev)} is now saved` : 'Current · stays current until replaced') : na],
     ['Format', `${c ? `<span class="mono">${esc(c.$schema)}</span>` : na} ${keyCode('$schema')}`],
     ['Format name', `${c ? `<span class="mono">${esc(c.schema)}</span>` : na} ${keyCode('schema')}`],
     [`${c && !state.readAvailable ? 'Last good' : 'Saved'} ${term('version', 'version')}`, `${c ? `Version ${M.vnum(c.rev)} · <span class="mono">${esc(c.rev)}</span>` : na} ${keyCode('rev')}`],
