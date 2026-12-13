@@ -971,6 +971,35 @@ test('change log: newest first; outcomes in plain words; malformed logs are refu
   assert.equal(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: Array.from({ length: 201 }, () => entries[0]) }), null);
 });
 
+test('change log and send messages name every key the server can log as the page does; an unknown key stays as it is', () => {
+  const names = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url))).$defs.action.properties.changedKeys.items.enum;
+  for (const key of names) assert.ok(M.isNamed(key) && M.keyName(key) !== key, key);
+  for (const f of M.FIELDS) assert.equal(M.keyName(f.key), f.label);
+  assert.deepEqual(['mode', 'tools.[read-only]', 'secretSlots.[redacted]'].map(M.keyName), ['Mode', 'Connections', 'Secret references']);
+  for (const key of ['desks.futureKey', 'constructor', 'toString']) { assert.equal(M.keyName(key), key); assert.equal(M.isNamed(key), false); }
+
+  const keys = ['desks.maxBusyDesks', 'quota.codex.reservePct', 'desks.futureKey'], named = 'Busy desks at once, Codex capacity kept free, desks.futureKey';
+  const next = 'Amy and the desks pick it up on their next read; this board cannot confirm that.';
+  assert.equal(M.sendMessage({ ok: true, rev: 'fc-000013', keys }, 'fc-000012'), `Sent version 13 to the desks: ${named}. ${next}`);
+  assert.equal(M.sendMessage(M.sendOutcome(500, { currentRev: 'fc-000013' }, keys), 'fc-000012'),
+    `Sent version 13 to the desks: ${named}. The change log could not record it and shows it as pending. ${next}`);
+  assert.equal(M.sendMessage(M.sendOutcome(409, { currentRev: 'fc-000013' }, keys), 'fc-000012'),
+    `Sending failed for version 12 (${named}): revision changed to fc-000013; reload before retrying.`);
+});
+
+test('the rendered change log shows page names with the exact key as tooltip, and an unknown key in mono', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const { logHtml } = await builders('settings.js', ['logHtml']);
+  const entry = { id: 'fa-1-aaaaaaaa', at: '2026-10-09T18:12:44.000Z', actor: 'markus', revBefore: 'fc-000011', revAfter: 'fc-000011',
+    changedKeys: ['desks.maxBusyDesks', 'secretSlots.[redacted]', 'desks.futureKey'], outcome: 'failure', reason: 'revision_conflict' };
+  const rendered = e => htmlDocument(`<ul>${logHtml({ actions: { entries: [e], reason: null } })}</ul>`).querySelector('.keys');
+  const line = rendered(entry);
+  assert.equal(line.textContent, 'markus · the version had changed · Busy desks at once, Secret references, desks.futureKey');
+  assert.deepEqual(line.querySelectorAll('[data-log-key]').map(e => [e.textContent, e.getAttribute('title') ?? null, e.getAttribute('class') ?? null]),
+    [['Busy desks at once', 'desks.maxBusyDesks', null], ['Secret references', 'secretSlots.[redacted]', null], ['desks.futureKey', null, 'mono']]);
+  assert.equal(rendered({ ...entry, changedKeys: [] }).textContent, 'markus · the version had changed');
+});
+
 test('writer: a non-paper draft, or one not based on the version it names, is refused before any request', async () => {
   const calls = [];
   const realFetch = globalThis.fetch;

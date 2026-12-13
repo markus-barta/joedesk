@@ -574,6 +574,11 @@ function sourceHtml(ctx) {
   ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
 
+// A changed setting by its name on this page, its exact key as the tooltip;
+// a key this page has no name for shows as the key itself.
+const logKey = key => (M.isNamed(key) ? `<span data-log-key="${esc(key)}" title="${esc(key)}">${esc(M.keyName(key))}</span>`
+  : `<span class="mono" data-log-key="${esc(key)}">${esc(key)}</span>`);
+
 function logHtml(ctx) {
   const log = ctx.actions;
   if (!log) return '<li class="log-empty">Loading the change log…</li>';
@@ -584,7 +589,7 @@ function logHtml(ctx) {
   return stale + log.entries.map(e => {
     const v = M.actionView(e);
     const versions = `Version ${v.versions.from ?? '—'}${v.versions.to != null ? `${arrow}${v.versions.to}` : ''}${v.versions.note ? ` · ${v.versions.note}` : ''}`;
-    const keys = v.keys.length ? `<span class="mono">${esc(v.keys.join(', '))}</span>` : '';
+    const keys = v.keys.map(logKey).join(', ');
     const what = [v.what ? esc(v.what) : '', keys].filter(Boolean).join(' · ');
     return `<li data-outcome="${esc(e.outcome)}">${st(v.tone, v.word)}<span class="num">${dayDM(e.at)}, ${timeHMS(e.at)}</span><span>${versions}</span><span class="keys">${esc(v.actor)}${what ? ` · ${what}` : ''}</span></li>`;
   }).join('');
@@ -736,9 +741,8 @@ async function send() {
   renderBar(lastCtx);
   if (outcome.ok || outcome.stored) {
     try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-    toast(outcome.ok ? `Sent version ${M.vnum(outcome.rev)} to the desks: ${outcome.keys.join(', ')}. Amy and the desks pick it up on their next read; this board cannot confirm that.`
-      : `Sent version ${M.vnum(outcome.rev)} to the desks: ${outcome.keys.join(', ')}. The change log could not record it and shows it as pending. Amy and the desks pick it up on their next read; this board cannot confirm that.`);
-  } else toast(`Sending failed for version ${M.vnum(baseRev)} (${keys.join(', ')}): ${outcome.reason}.`);
+  }
+  toast(M.sendMessage(outcome, baseRev));
   feed?.refreshFleet();
   feed?.refreshActions();
   rerender('fleet');

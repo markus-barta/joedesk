@@ -111,6 +111,15 @@ export const SOURCE_KEYS = Object.freeze(['$schema', 'schema', 'rev', 'updatedAt
 // Every key Settings shows, in page order.
 export const SHOWN_KEYS = Object.freeze(['mode', ...FIELDS.flatMap(f => [f.key, ...(ITEM_KEYS[f.key] ?? [])]), ...SOURCE_KEYS]);
 
+// What Settings calls a key in its messages and its change log. The server
+// logs a change to the connections or the secret references under one masked
+// name each; they read as their groups. A name not known here stays as it is.
+const groupTitle = id => GROUPS.find(g => g.id === id).title;
+const KEY_NAMES = new Map([['mode', 'Mode'], ...FIELDS.map(f => [f.key, f.label]),
+  ['tools.[read-only]', groupTitle('tools')], ['secretSlots.[redacted]', groupTitle('secrets')]]);
+export const isNamed = key => KEY_NAMES.has(key);
+export const keyName = key => KEY_NAMES.get(key) ?? key;
+
 // One home per setting: where each is read from, and what is never an input.
 export const SOURCES = Object.freeze({
   'desks.maxBusyDesks': 'trading-team/CONFIG.md is an old policy note; JoeDesk does not read it',
@@ -409,6 +418,14 @@ export function sendOutcome(status, body, attemptedKeys) {
   if (status === 500 && currentRev) return { ok: false, stored: true, rev: currentRev, keys: attemptedKeys, reason: 'the change log could not record it' };
   const detail = Array.isArray(body?.errors) && body.errors.length ? body.errors[0] : body?.error;
   return { ok: false, keys: attemptedKeys, reason: typeof detail === 'string' && PRINTABLE.test(detail) ? detail.slice(0, 160) : 'request rejected' };
+}
+
+// The toast after a send, naming each setting as the page does.
+export function sendMessage(outcome, baseRev) {
+  const names = outcome.keys.map(keyName).join(', ');
+  if (!outcome.ok && !outcome.stored) return `Sending failed for version ${vnum(baseRev)} (${names}): ${outcome.reason}.`;
+  const pending = outcome.ok ? '' : 'The change log could not record it and shows it as pending. ';
+  return `Sent version ${vnum(outcome.rev)} to the desks: ${names}. ${pending}Amy and the desks pick it up on their next read; this board cannot confirm that.`;
 }
 
 // The edit bar: the note and which buttons are enabled (spec §8.4, Part A words).
