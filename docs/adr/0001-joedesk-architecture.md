@@ -1404,11 +1404,22 @@ read-only tools and secret references, atomic write, bounded attributed
 audit. The UI edits exactly today's 14 settings; everything else is
 read-only with a lock and its reason. Edit → Review changes (the dialog and
 its review tick) → Confirm → Send. A draft in progress keeps the version it
-was made against, so a newer version makes its send meet the server's
-409, which the edit bar and the toast surface as "revision changed to
-fc-…; reload before retrying"; the server audits it. Discard takes the
-newest saved version. Save draft keeps today's browser key
-`joe-fleet-config-preview-v1`, restored only for the same version.
+was made against until Review changes. When a newer version is read, the
+edit bar names it, an earlier review no longer counts, and Send is off.
+Review changes then lays only the reader's own changes over the newer
+version and marks each setting that version changed as well. A send that
+still meets the server's 409 says which version was saved meanwhile and
+keeps the draft; the server audits it. Discard takes the newest saved
+version. Save draft keeps today's browser key `joe-fleet-config-preview-v1`
+with the values the draft was made on and the settings another version
+changed too, so its changes are restored for the same version and, by the
+same rule, on another one, and stay marked. A draft stored by release 56 or
+earlier lacks those values: it is stored again complete when Settings opens
+while its version is the saved one. On any other version it cannot be
+moved. If every value in it is saved already, the page removes it. Otherwise
+it is kept, and the edit bar says it is not shown, beside whatever else the
+bar reports, a send's outcome included, until Discard removes it or Save
+draft replaces it. Discard takes changes on the page first.
 
 **Paper and KEEP.** PAPER is fixed: the candidate is always the saved
 settings plus validated changes with `mode = "paper"`, and the writer refuses

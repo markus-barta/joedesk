@@ -111,6 +111,35 @@ const parts = (instant, zone = VIENNA) => {
 };
 export const localDay = (instant, zone = VIENNA) => parts(instant, zone).day;
 export const timeHM = (instant, zone) => parts(instant, zone).hm;
+// A Vienna wall time identifies an instant except during the repeated hour
+// when summer time ends. Name that hour's offset so two real instants never
+// both read as, for example, "02:30". Ordinary times stay just as compact.
+const exactViennaTimes = new Map(), HOUR_MS = 3600000;
+export function viennaTimeHM(instant) {
+  const key = String(instant), cached = exactViennaTimes.get(key);
+  if (cached) return cached;
+  const p = parts(instant, VIENNA), at = Date.parse(instant), minute = `${p.day} ${p.hm}`;
+  const repeated = [-HOUR_MS, HOUR_MS].some(by => {
+    try {
+      const other = parts(new Date(at + by).toISOString(), VIENNA);
+      return `${other.day} ${other.hm}` === minute;
+    } catch { return false; } // The neighbour may cross the contract's year 0000/9999 bounds.
+  });
+  let text = p.hm;
+  if (repeated) {
+    const local = Date.parse(`${p.w.replace(' ', 'T')}Z`);
+    const offset = Math.round((local - at) / 60000);
+    if (offset === 120) text += ' CEST';
+    else if (offset === 60) text += ' CET';
+    else {
+      const sign = offset < 0 ? '−' : '+', absolute = Math.abs(offset);
+      text += ` UTC${sign}${String(Math.floor(absolute / 60)).padStart(2, '0')}:${String(absolute % 60).padStart(2, '0')}`;
+    }
+  }
+  if (exactViennaTimes.size >= 512) exactViennaTimes.clear();
+  exactViennaTimes.set(key, text);
+  return text;
+}
 export const timeHMS = (instant, zone) => parts(instant, zone).hms;
 export const dayDM = (instant, zone) => { const p = parts(instant, zone); return `${p.d}${NB}${p.mon}`; };
 export const dayDDM = (instant, zone) => { const p = parts(instant, zone); return `${p.dow} ${p.d}${NB}${p.mon}`; };
