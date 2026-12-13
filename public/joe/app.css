@@ -1135,6 +1135,9 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 .diff .ba b { color: var(--ink); font-weight: 650; }
 .diff .ba.stack { flex-direction: column; align-items: flex-start; }
 .diff .ba.stack .i { transform: rotate(90deg); }
+.diff .d-also { margin: 4px 0 0; font-size: 13px; }
+.diff .d-also .st { align-items: flex-start; white-space: normal; }
+.diff .d-also .i { flex: none; margin-top: 2px; }
 .check { display: flex; align-items: flex-start; gap: 9px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--accent); flex: none; }
 

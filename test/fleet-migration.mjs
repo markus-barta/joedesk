@@ -38,6 +38,17 @@ function fleet(keep = ['SXR8', 'TSLA']) {
   value.secretSlots = { agenix: [], janus: [] };
   return value;
 }
+function pendingNormalization(config) {
+  const keep = [...config.desks.keep];
+  for (const symbol of ['SXR8', 'TSLA']) if (!keep.includes(symbol)) keep.push(symbol);
+  const normalized = { ...config, rev: 'fc-000020', updatedAt: NOW,
+    desks: { ...config.desks, keep } };
+  return { normalized, pending: { schema: 'inspr.joe.fleet-config.actions.v1', entries: [{
+    id: `fa-${Date.parse(NOW)}-1234abcd`, at: normalized.updatedAt, actor: 'migration',
+    revBefore: config.rev, revAfter: normalized.rev, changedKeys: ['desks.keep'],
+    outcome: 'pending', reason: 'write_started',
+  }] } };
+}
 function history(length) {
   return { ...audit, entries: Array.from({ length }, (_, i) => ({
     ...audit.entries[i % audit.entries.length], id: `fa-${1000 + i}-${i.toString(16).padStart(8, '0')}`,
@@ -390,6 +401,106 @@ for (const count of [0, 199, 200]) test(`JOED-58 board load: failed startup and 
     changedKeys: ['desks.keep'], outcome: 'success', reason: 'propagated',
   });
   assertAudit(log);
+});
+
+test('JOED-58 board load: recovery finalizes a pending audit after the normalized config was replaced', async t => {
+  const root = temporary(t), config = fleet([]);
+  const { normalized, pending } = pendingNormalization(config);
+  fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(normalized));
+  fs.writeFileSync(join(root, 'fleet-config-actions.json'), JSON.stringify(pending));
+
+  const base = await listen(t, root);
+  const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), normalized);
+
+  const actionResponse = await fetch(base + 'fleet-config/actions.json', { headers: { 'x-auth-request-user': 'fixture' } });
+  assert.equal(actionResponse.status, 200);
+  const recovered = await actionResponse.json();
+  assert.deepEqual(recovered.entries, [{ ...pending.entries[0], outcome: 'success', reason: 'propagated' }]);
+  assertAudit(recovered);
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(root, 'fleet-config-actions.json'))), recovered);
+
+  const beforeRestart = contents(root);
+  const restarted = await listen(t, root);
+  const again = await fetch(restarted + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), normalized);
+  assert.deepEqual(contents(root), beforeRestart, 'restarts must not rewrite a recovered action or renew its receipt');
+});
+
+test('JOED-58 board load: failed audit recovery keeps the committed config available and policy active, then retries', async t => {
+  const root = temporary(t), config = fleet(['DEMO']);
+  const { normalized, pending } = pendingNormalization(config);
+  const actionFile = join(root, 'fleet-config-actions.json');
+  const blocker = actionFile + '.next';
+  fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(normalized));
+  fs.writeFileSync(actionFile, JSON.stringify(pending));
+  fs.mkdirSync(blocker);
+  const pendingBytes = fs.readFileSync(actionFile);
+
+  const base = await listen(t, root);
+  const headers = { 'x-auth-request-user': 'fixture' };
+  const response = await fetch(base + 'fleet-config.json', { headers });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), normalized);
+  assert.deepEqual(fs.readFileSync(actionFile), pendingBytes,
+    'a failed final audit replacement must leave the durable row pending');
+
+  const startupState = await fetch(base + 'state.json', { headers });
+  assert.equal(startupState.status, 200);
+  const startupView = await startupState.json();
+  assert.deepEqual(startupView.feeds['fleet-config'].value, normalized);
+  assert.equal(startupView.feeds['fleet-config'].reason, null);
+  const receipt = fs.readFileSync(join(root, 'fleet-receipt.json'));
+
+  const accepted = await fetch(base + 'inbox', { method: 'POST',
+    headers: { authorization: 'Bearer joed-58-fixture' }, body: JSON.stringify(ingress()) });
+  assert.equal(accepted.status, 200); await accepted.body?.cancel();
+  const constrained = await fetch(base + 'state.json', { headers });
+  assert.equal(constrained.status, 200);
+  assert.equal((await constrained.json()).panels['desks.j.equity'].reason, 'source_not_authoritative',
+    'the committed KEEP policy must constrain the first ingress after startup');
+
+  const actionResponse = await fetch(base + 'fleet-config/actions.json', { headers });
+  assert.equal(actionResponse.status, 200);
+  assert.deepEqual(await actionResponse.json(), pending);
+  fs.renameSync(blocker, join(temporary(t), 'audit-write-blocker'));
+
+  const retried = await fetch(base + 'fleet-config.json', { headers });
+  assert.equal(retried.status, 200);
+  assert.deepEqual(await retried.json(), normalized);
+  const recovered = JSON.parse(fs.readFileSync(actionFile));
+  assert.deepEqual(recovered.entries, [{ ...pending.entries[0], outcome: 'success', reason: 'propagated' }]);
+  assertAudit(recovered);
+  assert.deepEqual(fs.readFileSync(join(root, 'fleet-receipt.json')), receipt,
+    'retrying audit finalization must not renew the Fleet receipt');
+});
+
+test('JOED-58 board load: audit recovery ignores pending rows not proven by the committed config', async t => {
+  const mismatches = [
+    ['different receipt', action => { action.at = new Date(Date.parse(action.at) + 1000).toISOString(); }],
+    ['other actor', action => { action.actor = 'fixture'; }],
+    ['two-step revision', action => { action.revBefore = 'fc-000018'; }],
+    ['other changed keys', action => { action.changedKeys = ['mode']; }],
+    ['null prior revision', action => { action.revBefore = null; }],
+  ];
+  for (const [name, mutate] of mismatches) {
+    const root = temporary(t), config = fleet([]);
+    const { normalized, pending } = pendingNormalization(config);
+    mutate(pending.entries[0]);
+    assertAudit(pending);
+    const actionFile = join(root, 'fleet-config-actions.json');
+    fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(normalized));
+    fs.writeFileSync(actionFile, JSON.stringify(pending));
+    const before = fs.readFileSync(actionFile);
+
+    const base = await listen(t, root);
+    const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
+    assert.equal(response.status, 200, name);
+    assert.deepEqual(await response.json(), normalized, name);
+    assert.deepEqual(fs.readFileSync(actionFile), before, name);
+  }
 });
 
 for (const outcome of ['pending', 'failure']) test(`JOED-58 board load: reuse the latest eligible ${outcome} migration row for the stored revision`, async t => {

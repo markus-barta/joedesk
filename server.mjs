@@ -17,7 +17,7 @@ import release from "./release.json" with { type: "json" };
 import { CONTRACTS, validateContract } from "./contracts/index.mjs";
 import { createReadModel } from "./server/read-model.mjs";
 import { healthProjection } from "./server/health.mjs";
-import { withNextFleetRevision } from "./fleet-config.mjs";
+import { nextFleetRevision, withNextFleetRevision } from "./fleet-config.mjs";
 import { normalizeFleetConfig, appendFleetNormalizationAudit, validateFleetActions, FLEET_ACTION_LOG_MAX } from "./server/fleet-normalization.mjs";
 import { createBoardSettingsStore, validateBoardSettings } from "./server/board-settings.mjs";
 import { changedAuditKeys } from "./server/fleet-audit.mjs";
@@ -336,6 +336,10 @@ function readFleetConfig(source = {}) {
     action.reason = "propagated";
     validateFleetActions(log);
     writeFleetActionLog(log);
+  } else {
+    // The config rename can commit before the final audit replacement fails.
+    // Its exact revision and receipt prove that the pending migration finished.
+    finalizeStoredFleetNormalization(config);
   }
   source.path = FLEET_CONFIG_FILE;
   source.kind = "stored";
@@ -367,6 +371,35 @@ function writeFleetActionLog(log) {
   };
   validateFleetActions(bounded);
   atomicWriteJson(FLEET_ACTION_LOG_FILE, bounded, 0o600);
+}
+
+function finalizeStoredFleetNormalization(config) {
+  let log;
+  try {
+    log = readFleetActionLog();
+    validateFleetActions(log);
+  } catch {
+    // A separate invalid audit must not make an otherwise valid policy
+    // unavailable. Its own read and every later mutation still fail closed.
+    return;
+  }
+  const action = log.entries.findLast(entry => entry.actor === "migration" &&
+    entry.outcome === "pending" && entry.reason === "write_started" &&
+    entry.revAfter === config.rev && entry.at === config.updatedAt &&
+    isDeepStrictEqual(entry.changedKeys, ["desks.keep"]));
+  if (!action) return;
+  try {
+    if (nextFleetRevision(action.revBefore) !== config.rev) return;
+  } catch { return; }
+  action.outcome = "success";
+  action.reason = "propagated";
+  try {
+    writeFleetActionLog(log);
+  } catch (error) {
+    // The policy replacement already committed. Keep serving and enforcing it;
+    // the durable pending row makes finalization retryable on the next read.
+    console.error("fleet normalization action log finalize failed", error);
+  }
 }
 
 function fleetActor(req) {

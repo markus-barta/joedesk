@@ -312,31 +312,56 @@ export const windowLines = w => ({ id: w.id, times: `${w.from} to ${w.until}`,
 // state: { config: the saved settings the draft is based on, base, draft,
 // readAvailable / readReason describe the latest fleet read independently of
 // the saved version and local draft; reviewed / confirmed are fingerprints;
-// errors: what Review changes found wrong, by key in page order, until fixed.
+// errors: what Review changes found wrong, by key in page order, until fixed;
+// latest: a newer saved version than the one the draft was made on;
+// overlap: the draft's settings that such a version changed too;
+// stranded: { rev, at }: the draft stored in this browser was made on version
+// `rev` and could not be moved to version `at`; it is kept but not shown.
 export function editState(config = null) {
   const values = config ? valuesOf(config) : null;
   return { config, base: values, draft: values ? { ...values } : null, readAvailable: Boolean(config), readReason: null,
-    reviewed: null, confirmed: null, errors: {}, busy: false, outcome: null };
+    reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [], stranded: null, busy: false, outcome: null };
 }
 export const changes = s => (s.base ? changedKeys(s.base, s.draft) : []);
 export const isDirty = s => changes(s).length > 0;
 const current = s => (s.base ? fingerprint(s.base, s.draft) : null);
 export const isConfirmed = s => isDirty(s) && s.confirmed !== null && s.confirmed === current(s);
-export const canSend = s => s.readAvailable && isConfirmed(s) && !s.busy;
+export const canSend = s => s.readAvailable && !s.latest && isConfirmed(s) && !s.busy;
 
-// A newer saved version replaces a clean draft; a draft in progress keeps the
-// version it was made against, so its send meets the server's revision check.
+// A newer saved version replaces a clean draft. Under a draft in progress
+// nothing moves: the newer version waits as `latest`, an earlier review no
+// longer counts, and Review changes compares the draft with that version.
 export function adopt(s, config, reason = null) {
   const available = Boolean(config) && !reason;
   if (s.readAvailable !== available || s.readReason !== reason) {
     s = { ...s, readAvailable: available, readReason: reason, reviewed: null, confirmed: null };
   }
   if (!config || s.busy || s.config === config) return s;
-  if (s.config && isDirty(s)) return s;
+  if (s.config && isDirty(s)) {
+    if (vnum(config.rev) <= vnum((s.latest ?? s.config).rev)) return s;
+    return { ...s, latest: config, reviewed: null, confirmed: null };
+  }
   // Just written: an older read in flight never replaces the version written.
   if ((s.outcome?.ok || s.outcome?.stored) && vnum(config.rev) < vnum(s.outcome.rev)) return s;
   const values = valuesOf(config);
-  return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, errors: {} };
+  return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [] };
+}
+// The reader's own changes (a draft against the values it was made on) laid
+// over another saved version's values, and which of them that version had
+// changed as well, to something else.
+function carry(base, draft, values) {
+  const own = EDITABLE.filter(key => Object.hasOwn(base, key) && Object.hasOwn(draft, key) && draft[key] !== base[key]);
+  return { draft: { ...values, ...Object.fromEntries(own.map(key => [key, draft[key]])) },
+    overlap: own.filter(key => values[key] !== base[key] && values[key] !== draft[key]) };
+}
+// The draft moved onto the newer saved version: only the reader's own changes
+// differ from it, so sending never takes back what the other save changed
+// elsewhere. An outcome named the version left behind, so it goes.
+function rebase(s) {
+  if (!s.latest) return s;
+  const values = valuesOf(s.latest), moved = carry(s.base, s.draft, values);
+  return { ...s, config: s.latest, base: values, draft: moved.draft, latest: null,
+    overlap: [...new Set([...s.overlap, ...moved.overlap])], reviewed: null, confirmed: null, outcome: null };
 }
 // What is wrong with one draft value ({ message, at }), or null.
 function fieldError(key, raw) {
@@ -358,10 +383,13 @@ export function edit(s, key, raw) {
 }
 // Review changes: every changed field validated; the draft keeps the parsed
 // form, so the dialog shows exactly what would be sent. Every field that is
-// not valid keeps its own error; `invalid` is the first one's key.
+// not valid keeps its own error; `invalid` is the first one's key. The draft
+// is reviewed against the newest saved version known; a row says when another
+// save changed that setting too (`overlap`).
 export function review(s) {
   if (!s.base || s.busy) return { s, error: null, rows: [] };
   if (!s.readAvailable) return { s, error: 'The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.', rows: [] };
+  s = rebase(s);
   const draft = { ...s.draft }, errors = {};
   for (const key of changedKeys(s.base, s.draft)) {
     const error = fieldError(key, draft[key]);
@@ -374,7 +402,7 @@ export function review(s) {
   const keys = changedKeys(next.base, draft);
   if (!keys.length) return { s: { ...next, reviewed: null }, error: 'Your draft matches the saved settings.', rows: [] };
   return { s: { ...next, reviewed: fingerprint(next.base, draft) }, error: null,
-    rows: keys.map(key => ({ key, label: FIELD[key].label, before: display(FIELD[key], next.base[key]), after: display(FIELD[key], draft[key]) })) };
+    rows: keys.map(key => ({ key, label: FIELD[key].label, before: display(FIELD[key], next.base[key]), after: display(FIELD[key], draft[key]), overlap: next.overlap.includes(key) })) };
 }
 export function confirm(s, ticked) {
   if (!s.readAvailable || !ticked || !s.reviewed || s.reviewed !== current(s) || !isDirty(s)) return s;
@@ -388,18 +416,22 @@ export const start = s => ({ ...s, busy: true, outcome: null });
 export function finish(s, result) {
   if (result.ok) {
     const values = valuesOf(result.config);
-    return { ...s, config: result.config, base: values, draft: { ...values }, reviewed: null, confirmed: null, busy: false,
+    return { ...s, config: result.config, base: values, draft: { ...values }, reviewed: null, confirmed: null, latest: null, overlap: [], busy: false,
       outcome: { ok: true, rev: result.config.rev, keys: result.keys } };
   }
   if (result.stored) {
-    return { ...s, base: { ...s.draft }, busy: false, reviewed: null, confirmed: null,
+    return { ...s, base: { ...s.draft }, busy: false, reviewed: null, confirmed: null, latest: null, overlap: [],
       outcome: { ok: false, stored: true, rev: result.rev, keys: result.keys, reason: result.reason } };
   }
-  return { ...s, busy: false, reviewed: null, confirmed: null, outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason } };
+  return { ...s, busy: false, reviewed: null, confirmed: null, outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason, currentRev: result.currentRev ?? null } };
 }
+// Discard throws away the changes on the page. A stranded stored draft is not
+// among them: it goes only when there is nothing else to discard. Right after a
+// send only it goes: the page keeps the version written, which may be unread.
 export function discard(s, config) {
+  if (!isDirty(s) && s.outcome) return { ...s, stranded: null };
   const fresh = editState(config ?? s.config);
-  return { ...fresh, readAvailable: s.readAvailable, readReason: s.readReason, outcome: null };
+  return { ...fresh, readAvailable: s.readAvailable, readReason: s.readReason, stranded: isDirty(s) ? s.stranded : null, outcome: null };
 }
 
 // What the server's answer means (status and body as received).
@@ -414,7 +446,7 @@ export function sendOutcome(status, body, attemptedKeys) {
   // Only a 409 is a revision conflict. A 500 naming the current version means
   // the server stored the draft as that version but could not finish its
   // change-log entry: written, not "Not sent", and not a clean success either.
-  if (status === 409 && currentRev) return { ok: false, keys: attemptedKeys, reason: `revision changed to ${currentRev}; reload before retrying`, currentRev };
+  if (status === 409 && currentRev) return { ok: false, keys: attemptedKeys, reason: `version ${vnum(currentRev)} was saved meanwhile`, currentRev };
   if (status === 500 && currentRev) return { ok: false, stored: true, rev: currentRev, keys: attemptedKeys, reason: 'the change log could not record it' };
   const detail = Array.isArray(body?.errors) && body.errors.length ? body.errors[0] : body?.error;
   return { ok: false, keys: attemptedKeys, reason: typeof detail === 'string' && PRINTABLE.test(detail) ? detail.slice(0, 160) : 'request rejected' };
@@ -428,35 +460,58 @@ export function sendMessage(outcome, baseRev) {
   return `Sent version ${vnum(outcome.rev)} to the desks: ${names}. ${pending}Amy and the desks pick it up on their next read; this board cannot confirm that.`;
 }
 
+// A stored draft that is kept but not shown: in short, beside whatever else the
+// edit bar says, and why.
+const strandedNote = s => (s.stranded ? `Saved draft from version ${vnum(s.stranded.rev)} not shown.` : '');
+export const strandedWords = s => `made on version ${vnum(s.stranded.rev)} without a record of its changes, so it cannot move to version ${vnum(s.config.rev)}`;
+
 // The edit bar: the note and which buttons are enabled (spec §8.4, Part A words).
+// A stranded draft is named in every state, and only a write in progress turns
+// Discard off under it.
 export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason) } = {}) {
   const n = changes(s).length, v = vnum(s.config?.rev);
   const off = { discard: false, save: false, review: false, send: false };
   if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : 'editing starts once they arrive', buttons: off };
-  if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: '', buttons: off };
-  const buttons = { discard: n > 0, save: n > 0, review: n > 0, send: canSend(s) };
+  if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: strandedNote(s), buttons: off };
+  // A send refused for a newer version: Review waits until that one is read.
+  const newer = s.outcome?.currentRev ?? null, awaiting = newer !== null && vnum(newer) > vnum((s.latest ?? s.config).rev);
+  const buttons = { discard: n > 0 || Boolean(s.stranded), save: n > 0, review: n > 0 && !awaiting, send: canSend(s) };
+  const noted = b => (s.stranded ? { ...b, rest: `${b.rest}${/[.!?]$/.test(b.rest) ? '' : '.'} ${strandedNote(s)}` } : b);
+  const kept = rev => `${n === 1 ? 'your change is kept; review it' : `your ${n} changes are kept; review them`} against version ${vnum(rev)}`;
+  // A newer version read since is named beside whatever the bar says first.
+  const readable = s.readAvailable && !failed, since = s.latest ? ` Version ${vnum(s.latest.rev)} was saved meanwhile` : '';
+  const sinceFailure = since && `${since}${readable ? `; review your ${n === 1 ? 'change' : `${n} changes`} against it` : ''}.`;
   let outcome = null;
   if (s.outcome?.ok && !n) outcome = { tone: 'ok', state: 'sent', lead: `Sent version ${vnum(s.outcome.rev)}`, rest: 'saved to the shared file. The desks’ reload is not confirmed.', buttons };
   if (s.outcome?.stored && !n) outcome = { tone: 'warn', state: 'stored', lead: `Sent version ${vnum(s.outcome.rev)}`, rest: `saved to the shared file, but ${s.outcome.reason}. The desks’ reload is not confirmed.`, buttons };
-  if (s.outcome && !s.outcome.ok && !s.outcome.stored) outcome = { tone: 'bad', state: 'failed', lead: 'Not sent', rest: `version ${vnum(s.outcome.rev)} was not confirmed as written: ${s.outcome.reason}.`, buttons };
-  if (!s.readAvailable || failed) {
+  if (s.outcome && !s.outcome.ok && !s.outcome.stored) outcome = { tone: 'bad', state: 'failed', lead: 'Not sent', buttons,
+    rest: newer ? `${s.outcome.reason}. ${kept(s.latest?.rev ?? newer).replace(/^y/, 'Y')}.` : `version ${vnum(s.outcome.rev)} was not confirmed as written: ${s.outcome.reason}.${sinceFailure}` };
+  if (!readable) {
     const lead = 'Fleet settings unavailable · showing last good';
-    const rest = `version ${v} could not be revalidated${s.readReason ? `: ${s.readReason === 'auth_required' ? 'sign-in required' : s.readReason.replaceAll('_', ' ')}` : ''}. Your local draft is kept; reopen Settings to retry before reviewing or sending.`;
+    // Shorter beside a stranded draft's note: the bar's height is fixed.
+    const retry = !s.stranded ? 'Your local draft is kept; reopen Settings to retry before reviewing or sending.'
+      : n ? 'Your changes are kept; reopen Settings to retry.' : 'Reopen Settings to retry.';
+    const rest = `version ${s.latest ? `${vnum(s.latest.rev)}, saved meanwhile,` : v} could not be revalidated${s.readReason ? `: ${s.readReason === 'auth_required' ? 'sign-in required' : s.readReason.replaceAll('_', ' ')}` : ''}. ${retry}`;
     // Keep the write's answer first, alongside the independent read failure.
-    return { tone: outcome?.tone === 'bad' ? 'bad' : 'warn', state: 'last-good', lead: outcome?.lead ?? lead,
+    return noted({ tone: outcome?.tone === 'bad' ? 'bad' : 'warn', state: 'last-good', lead: outcome?.lead ?? lead,
       rest: outcome ? `${outcome.rest} ${lead}.` : rest,
-      buttons: { ...off, discard: n > 0, save: n > 0 } };
+      buttons: { ...off, discard: buttons.discard, save: buttons.save } });
   }
-  if (outcome) return outcome;
+  if (outcome) return noted(outcome);
+  if (!n && s.stranded) return { tone: 'warn', state: 'stranded', lead: 'Saved draft not shown', rest: `${strandedWords(s)}. Kept in this browser until you discard or replace it.`, buttons: { ...off, discard: true } };
   if (!n) return { tone: 'ok', state: 'clean', lead: 'No changes', rest: `version ${v} is current`, buttons };
   const errors = Object.values(s.errors);
-  if (errors.length) return { tone: 'bad', state: 'invalid', lead: plural(errors.length, 'setting needs fixing', 'settings need fixing'), rest: errors[0].message, buttons };
-  if (isConfirmed(s)) return { tone: 'ok', state: 'reviewed', lead: `${plural(n, 'change')} reviewed`, rest: `ready to send as version ${v + 1}`, buttons };
-  return { tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: 'review before you send', buttons };
+  if (errors.length) return noted({ tone: 'bad', state: 'invalid', lead: plural(errors.length, 'setting needs fixing', 'settings need fixing'), rest: `${errors[0].message}${since && `${since}.`}`, buttons });
+  if (s.latest) return noted({ tone: 'warn', state: 'outdated', lead: `Version ${vnum(s.latest.rev)} was saved meanwhile`, rest: kept(s.latest.rev), buttons });
+  if (isConfirmed(s)) return noted({ tone: 'ok', state: 'reviewed', lead: `${plural(n, 'change')} reviewed`, rest: `ready to send as version ${v + 1}`, buttons });
+  return noted({ tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: 'review before you send', buttons });
 }
 
 // ---------- The browser-local draft (Save draft) ----------
-export const previewPayload = s => JSON.stringify({ baseRev: s.config.rev, values: s.draft });
+// The saved values the draft was made on go with it, so that under another
+// version the reader's own changes can still be told apart; so do the settings
+// another save changed too, so that a later review still says so.
+export const previewPayload = s => JSON.stringify({ baseRev: s.config.rev, base: s.base, values: s.draft, overlap: s.overlap });
 // A draft value has the shape its control can hold: a line of text, one of
 // the switch's two values, or a list of wake windows the editor can draw.
 // Review changes still validates the content.
@@ -477,18 +532,36 @@ function draftValueOk(field, v) {
   if (field.type === 'switch') return [field.x.on, field.x.off].includes(v);
   return LINE.test(v);
 }
-// The draft saved in this browser comes back only for the version it names,
-// and only whole: one value of the wrong shape, or a key that is not an
-// editable setting, drops it (dropped: true; the caller forgets it).
+// The draft saved in this browser comes back as its own changes, laid over the
+// saved version (movedFrom: the version it names, when that is another one).
+// Only whole: one value of the wrong shape, or a key that is not an editable
+// setting, drops it (dropped: true; the caller forgets it and says so).
+// Release 56 and earlier stored a draft without the values it was made on.
+// While its version is the saved one those are known: it comes back, and the
+// caller stores it again complete (migrate: true). On any other version its
+// changes cannot be told from another save's: kept, not shown (stranded),
+// unless every value in it is saved already (spent: true; the caller forgets it).
 export function readPreview(text, s) {
+  if (s.stranded) s = { ...s, stranded: null };
   if (!s.config || !text) return { s, dropped: false };
+  const map = o => o !== null && typeof o === 'object' && !Array.isArray(o);
+  const shaped = o => map(o) && Object.entries(o).every(([key, v]) => EDITABLE.includes(key) && draftValueOk(FIELD[key], v));
   let stored;
   try { stored = JSON.parse(text); } catch { return { s, dropped: true }; }
-  const values = stored?.values;
-  if (!stored || typeof stored !== 'object' || typeof stored.baseRev !== 'string' || !values || typeof values !== 'object' || Array.isArray(values)) return { s, dropped: true };
-  if (stored.baseRev !== s.config.rev) return { s, dropped: false };
-  if (Object.entries(values).some(([key, v]) => !EDITABLE.includes(key) || !draftValueOk(FIELD[key], v))) return { s, dropped: true };
-  return { s: { ...s, draft: { ...s.draft, ...values }, reviewed: null, confirmed: null }, dropped: false };
+  if (!map(stored) || vnum(stored.baseRev) === null || !shaped(stored.values)) return { s, dropped: true };
+  const { baseRev, base, values, overlap = [] } = stored;
+  if (!Array.isArray(overlap) || !overlap.every(key => EDITABLE.includes(key))) return { s, dropped: true };
+  const same = baseRev === s.config.rev;
+  const complete = shaped(base) && Object.keys(values).every(key => Object.hasOwn(base, key));
+  if (!complete && !same) {
+    if (Object.keys(values).every(key => values[key] === s.base[key])) return { s, dropped: false, spent: true };
+    return { s: { ...s, stranded: { rev: baseRev, at: s.config.rev } }, dropped: false };
+  }
+  const own = carry(complete ? base : s.base, values, s.base);
+  const moved = { ...s, draft: own.draft, overlap: [...new Set([...overlap, ...own.overlap])], reviewed: null, confirmed: null };
+  if (!complete) return { s: moved, dropped: false, migrate: true };
+  if (!isDirty(moved)) return { s, dropped: false };
+  return same ? { s: moved, dropped: false } : { s: moved, dropped: false, movedFrom: baseRev };
 }
 
 // ---------- The change log (/joe/fleet-config/actions.json) ----------

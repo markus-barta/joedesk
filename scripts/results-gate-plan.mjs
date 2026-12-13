@@ -69,7 +69,7 @@ export const P4_DATE_PATHS = [
   { name: 'open-today-partial', source: 'results.js: dayWarning, dayContent', representative: 'partial-days/today-reason/1440/light' },
   { name: 'missing-closed-and-open-days', source: 'results.js: missingDayText, dayWarning, dayState', representative: 'missing-days/closed-open-recovery/1440/light' },
   { name: 'period-partial-day-hints', source: 'results.js: renderHero, renderCalendar; results-model.js: countPartialDays', representative: 'period-hint/partial/1440/light' },
-  { name: 'trade-open-close-and-held', source: 'results.js: held, tradeRows; format.js: timeHM', representative: 'trade-amount/rows/1440/light' },
+  { name: 'trade-open-close-and-held', source: 'results.js: held, tradeRows; format.js: viennaTimeHM', representative: 'trade-amount/rows/1440/light' },
   { name: 'open-position-today-time', source: 'results.js: dayContent; results-model.js: viennaDate', representative: 'partial-days/desk-filtered-reasoned/1440/light' },
   { name: 'receipt-ingress-clock', source: 'transport.js: serverClock, readJSON; feed.js: createFeed; history-worker.js: clockNow', representative: 'ingress/live-stale-recovery/1440/light' },
   { name: 'stale-retained-ago', source: 'results.js: renderStatus; format.js: age; ui.js: ageSpan', representative: 'states/stale-retained/1440/light' },

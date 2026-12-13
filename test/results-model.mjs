@@ -745,6 +745,14 @@ test('vienna dates: the fallback day lasts 25 hours; both midnights and repeated
   ].map(Date.parse));
 });
 
+test('Results distinguishes the two Vienna 02:30 close times on the fallback day', t => {
+  const rendered = calendarCapture(t)(fixture('dst-weeks'), '2026-10-26T12:00:00.000Z', '2026-10-25');
+  const rows = htmlDocument(rendered.panel).querySelectorAll('.trow');
+  const text = Object.fromEntries(rows.map(row => [row.dataset.trade, row.textContent]));
+  assert.match(text['rt-fixture-009'], /closed 02:30 CEST/, 'the first 02:30 is still summer time');
+  assert.match(text['rt-fixture-012'], /closed 02:30 CET/, 'the second 02:30 is one real hour later, in standard time');
+});
+
 test('calendar: a day is Σ net of its trades; tints are quarters of the largest day; a day lists exactly its trades', () => {
   const ix = M.indexResults(designResults());
   const max = M.maxAbsDay(ix, ALL);

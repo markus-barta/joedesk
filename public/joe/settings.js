@@ -603,12 +603,35 @@ function renderBar(ctx) {
   const b = M.bar(state);
   const toneIcon = { ok: 'ok', warn: 'half', bad: 'stop', none: 'ring' }[b.tone];
   const lead = b.state === 'unavailable' ? `${term('fleet', 'Fleet settings')} unavailable` : esc(b.lead);
-  const note = `<span class="note-i tone-${b.tone}">${icon(toneIcon)}</span><span class="note-t"><b>${lead}</b>${b.rest ? ` · ${esc(b.rest).replace(/revision changed to (fc-\d{6})/, 'revision changed to <span class="mono">$1</span>')}` : ''}</span>`;
+  const note = `<span class="note-i tone-${b.tone}">${icon(toneIcon)}</span><span class="note-t"><b>${lead}</b>${b.rest ? ` · ${esc(b.rest)}` : ''}</span>`;
   const el = $('#editNote');
   if (lastNote !== note) { el.innerHTML = note; el.dataset.state = b.state; lastNote = note; }
   const set = (id, on) => { const btn = $(id); if (btn.disabled === on) btn.disabled = !on; };
   set('#discardBtn', b.buttons.discard); set('#savePreview', b.buttons.save); set('#reviewBtn', b.buttons.review); set('#sendBtn', b.buttons.send);
   $('#editbar').dataset.state = b.state;
+}
+
+// ---------- The draft stored in this browser ----------
+const forgetDraft = () => { try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ } };
+// Read once, when the saved settings first arrive. A stranded draft is tried
+// again on each other version, while nothing is being edited.
+function restoreDraft() {
+  const stranded = state.stranded;
+  if (!state.config || (restored && !(stranded && stranded.at !== state.config.rev && !state.busy && !M.isDirty(state)))) return;
+  restored = true;
+  let text = null;
+  try { text = localStorage.getItem(M.PREVIEW_KEY); } catch { /* storage unavailable: no draft */ }
+  const r = M.readPreview(text, state);
+  state = r.s;
+  if (r.dropped) {
+    forgetDraft();
+    toast('Draft discarded. The fields show the saved settings again.');
+  } else if (r.spent) forgetDraft();
+  else if (r.migrate) {
+    // The stored draft stays as it was if this browser refuses the write.
+    try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { /* kept as stored */ }
+  } else if (r.movedFrom) toast(`Your saved draft was made on version ${M.vnum(r.movedFrom)}. Its changes are kept on version ${M.vnum(state.config.rev)}; review them before you send.`);
+  else if (state.stranded && !stranded) toast(`Your saved draft is not shown: ${M.strandedWords(state)}. It is kept in this browser.`);
 }
 
 // ---------- Rendering ----------
@@ -619,17 +642,7 @@ export function renderSettings(ctx) {
   const config = loadedConfig(ctx);
   const before = state;
   state = M.adopt(state, config, ctx.feeds['fleet-config']?.reason ?? null);
-  if (!restored && state.config) {
-    restored = true;
-    let text = null;
-    try { text = localStorage.getItem(M.PREVIEW_KEY); } catch { /* storage unavailable: no draft */ }
-    const r = M.readPreview(text, state);
-    state = r.s;
-    if (r.dropped) {
-      try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-      toast('Draft discarded. The fields show the saved settings again.');
-    }
-  }
+  restoreDraft();
   const rebuilt = renderFields(state.config !== before.config);
   if (!rebuilt) syncDraft();
   const hint = ctx.feeds.data?.value?.brokerAccount?.accountHint;
@@ -688,9 +701,11 @@ function editWindows(fn) {
 
 function review(event) {
   if (!editing()) return;
-  const r = M.review(state);
+  const r = M.review(state), moved = r.s.config !== state.config;
   state = r.s;
-  syncDraft(); renderBar(lastCtx);
+  // Reviewed against a newer saved version: the fields show its values too.
+  if (moved) { renderFields(true); rerender('fleet'); } else syncDraft();
+  renderBar(lastCtx);
   if (r.invalid) {
     // Refused: the field and the edit bar say why until it is fixed. Go to the
     // first one, clear of the header and the edit bar.
@@ -705,17 +720,42 @@ function review(event) {
   // Wake windows read one window per line.
   const lines = (row, text) => (row.key === 'cadence.wakeWindows' ? esc(text).replace(/; /g, '<br>') : esc(text));
   $('#diffList').innerHTML = r.rows.map(row => `<li><div class="d-k"><strong>${esc(row.label)}</strong> <code class="key" data-key="${esc(row.key)}">${esc(row.key)}</code></div>
-    <div class="ba${row.key === 'cadence.wakeWindows' ? ' stack' : ''}"><span>Before: <span data-value>${lines(row, row.before)}</span></span>${icon('arrow')}<span>After: <b data-value>${lines(row, row.after)}</b></span></div></li>`).join('');
+    <div class="ba${row.key === 'cadence.wakeWindows' ? ' stack' : ''}"><span>Before: <span data-value>${lines(row, row.before)}</span></span>${icon('arrow')}<span>After: <b data-value>${lines(row, row.after)}</b></span></div>${row.overlap ? `
+    <p class="d-also">${st('warn', 'Another save changed this too. Sending replaces that value with yours.')}</p>` : ''}</li>`).join('');
   $('#diffReviewed').checked = false;
   $('#diffConfirm').disabled = true;
   tips?.hide();
   openDialog($('#diffDlg'), { pointer: fromPointer(event) });
 }
 
+function saveDraft() {
+  if (!editing()) return;
+  const replaced = state.stranded;
+  try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { toast('The draft could not be saved in this browser.'); return; }
+  if (replaced) { state = { ...state, stranded: null }; renderBar(lastCtx); }
+  toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.${replaced ? ` It replaces the one made on version ${M.vnum(replaced.rev)}.` : ''}`);
+}
+
+// Discard takes the changes on the page first; a stored draft that could not
+// be shown stays until Discard is pressed for it.
+function discardDraft() {
+  if (!editing()) return;
+  state = M.discard(state, loadedConfig(lastCtx) ?? state.config);
+  if (!state.stranded) forgetDraft();
+  toast('Draft discarded. The fields show the saved settings again.');
+  restoreDraft();
+  renderFields(true); renderBar(lastCtx);
+}
+
 function confirmReview() {
   if (!state.readAvailable) {
     $('#diffDlg').close();
     toast('The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.');
+    return;
+  }
+  if (state.latest) {
+    $('#diffDlg').close();
+    toast(`Version ${M.vnum(state.latest.rev)} was saved while you were reviewing. Your draft is kept; review it again.`);
     return;
   }
   const next = M.confirm(state, $('#diffReviewed').checked);
@@ -742,9 +782,8 @@ async function send() {
   state = M.finish(state, outcome);
   renderFields(true);
   renderBar(lastCtx);
-  if (outcome.ok || outcome.stored) {
-    try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-  }
+  // What was sent is no draft any more; a stranded one was not sent.
+  if ((outcome.ok || outcome.stored) && !state.stranded) forgetDraft();
   toast(M.sendMessage(outcome, baseRev));
   feed?.refreshFleet();
   feed?.refreshActions();
@@ -877,18 +916,8 @@ export function initSettings(options) {
   addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; markSection(); }); }, { passive: true });
 
   // Edit bar.
-  $('#discardBtn').addEventListener('click', () => {
-    if (!editing()) return;
-    state = M.discard(state, loadedConfig(lastCtx) ?? state.config);
-    try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-    renderFields(true); renderBar(lastCtx);
-    toast('Draft discarded. The fields show the saved settings again.');
-  });
-  $('#savePreview').addEventListener('click', () => {
-    if (!editing()) return;
-    try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.`); }
-    catch { toast('The draft could not be saved in this browser.'); }
-  });
+  $('#discardBtn').addEventListener('click', discardDraft);
+  $('#savePreview').addEventListener('click', saveDraft);
   $('#reviewBtn').addEventListener('click', review);
   $('#sendBtn').addEventListener('click', send);
 
