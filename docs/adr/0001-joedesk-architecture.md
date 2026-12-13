@@ -136,6 +136,11 @@ cell. Explicit upstream/field reasons and rejected feeds still take precedence.
 This metadata stays outside producer JSON. All error codes come from the one
 closed enum, including transport and storage failures.
 
+That timed rule governs observation feeds, not Fleet Config. Fleet Config is
+reviewed desired policy whose revision remains authoritative until another valid
+revision replaces it. Its receipt age is still reported as revision provenance,
+but it has no producer cadence and no age-only staleness threshold.
+
 The Gateway signal is exclusively `apiSessionReady` plus `checkedAt` and a
 reason when false. A port, container status or executor `gatewayReachable`
 cannot set it true. **Choose explicit nulls while the session is dead or
@@ -371,10 +376,23 @@ gap/rejection fixtures and contract bounds, not a history renderer/compactor.
 
 P2 adds unauthenticated read-only `/joe/healthz` with canonical version/scheme,
 contract-set version, receipt-derived snapshot age and exactly four feed
-states/reasons. Schema is an exact nested allowlist: no money, account/desk/trade
-IDs, actor, file path, free diagnostic detail, token or full snapshot. The
-health validator's rejection tests cover nested additions. Existing `/healthz`
-and `/readyz` remain legacy probes until that change is separately integrated.
+entries with closed states/reasons. Schema is an exact nested allowlist: no
+money, account/desk/trade IDs, actor, file path, free diagnostic detail, token
+or full snapshot. The health validator's rejection tests cover nested additions.
+Existing `/healthz` and `/readyz` remain legacy probes until that change is
+separately integrated.
+
+Contract-set revision 12 makes the static-policy exception explicit without
+renaming healthz v2: only `feeds["fleet-config"].state` adds `current`. Data,
+History and Results retain `fresh`, `stale`, `not reported` and `broken` exactly.
+For compatibility, the revision-12 validator still accepts a prior v2 health
+document whose valid Fleet Config state was `fresh`; the server and release smoke
+emit/require `current`. A current config has a null reason and its real revision
+age. Rejected, unreadable or clock-regressed config keeps the established broken
+state/reason. Settings says “Current · stays current until replaced”, so neither
+the JSON reader nor the board reader sees an old static revision described as
+fresh. This is a health presentation change only; Fleet Config v1 bytes,
+revision rules and consumer reload-on-`rev` behavior are unchanged.
 
 P6 must declaratively exempt only the health path from SSO and test it without
 a cookie. Protected reads stay protected; a 302 is `auth_required`, not JSON
@@ -1503,11 +1521,13 @@ smoke variant recorded on JOED-59.
 
 JOED-59 reserved `261021083537.0.0` once at `2026-10-21T08:35:37Z`, stable
 sequence 27, for smoke and health semantics on a settled v2 board. A valid,
-unrejected stored Fleet Config is current (`fresh`) with an honest informational
-receipt age. Release smoke polls health every 10 seconds for up to 150 seconds
+unrejected stored Fleet Config was encoded as current (`fresh`) with an honest
+informational receipt age in that release. That historical encoding explains the
+old output; the revision-12 decision in §7 now names it `current`. Release smoke
+polls health every 10 seconds for up to 150 seconds
 by default, requiring fresh data/history, current config and a gateway confirmation
-observed in the window before running the access probes. No contract changes are
-needed. Sequence 27 was published on `main` at
+observed in the window before running the access probes. No contract changes were
+needed for sequence 27. Sequence 27 was published on `main` at
 `040d6756e92dc7c4e05fcf63b865242819b3d0ce` and has been live on csb0 since
 `2026-10-21T11:22:48Z` (JOED-59).
 

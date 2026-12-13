@@ -292,20 +292,22 @@ try {
       await settingFormChecks(tag, viewport, theme, fleet);
       // AC-27: the § 8.5 sections and their copy.
       const copy = await ev(`({ how: [...document.querySelectorAll('#set-how .how li')].map(l => l.innerText.trim()), howEnd: document.querySelector('#set-how .how-end').innerText.trim(),
-        where: [...document.querySelectorAll('#srcFacts dt')].map(d => d.innerText.trim()), whereDd: [...document.querySelectorAll('#srcFacts dd')].map(d => d.innerText.trim()),
+        where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])),
         sources: [...document.querySelectorAll('#set-source tbody tr')].map(r => [...r.cells].map(c => c.innerText.trim())),
         log: [...document.querySelectorAll('#log li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()), logIntro: document.querySelector('#set-log .sec-head p').innerText.trim(),
+        logKeys: [...document.querySelectorAll('#log li:first-child [data-log-key]')].map(e => [e.innerText.trim(), e.title]),
         app: [...document.querySelectorAll('#set-appearance [data-themeopt]')].map(b => [b.innerText.trim(), b.getAttribute('aria-pressed')]), appIntro: document.querySelector('#set-appearance .sec-head p').innerText.trim(),
         about: [...document.querySelectorAll('#set-about .ver li')].map(l => l.textContent.replace(/\\s+/g, ' ').trim()), aboutRendered: document.getElementById('set-about').innerText,
         aboutDisclosure: (() => { const d = document.querySelector('#set-about .ver-more'), s = d?.querySelector('summary'); return d ? { open: d.open, summary: s.innerText.trim(), tag: d.tagName, tabIndex: s.tabIndex } : null; })(),
         aboutVersion: document.querySelector('#set-about [data-product-version]')?.dataset.canonical, aboutIntro: document.querySelector('#set-about .sec-head p').innerText.trim(),
         sub: document.getElementById('setSub').innerText.trim() })`);
       check('AC-27', `${tag}: How fleet settings work has its five steps and closing line`, copy.how.length === 5 && /^1\s*Change a value/.test(copy.how[0]) && /Review changes/.test(copy.how[1]) && /Confirm review/.test(copy.how[2]) && /Send to the desks/.test(copy.how[3]) && /Save draft/.test(copy.how[4]) && /Passwords, tokens, broker access/.test(copy.howEnd), copy.how);
-      check('AC-27', `${tag}: Where this is defined lists the file, version and last send, and Sources has one home per setting`, J(copy.where) === J(['Format', 'Format name', 'Saved version', 'Saved at', 'File the board reads', 'Last sent']) &&
-        N(copy.whereDd[2]) === 'Version 12 · fc-000012 rev' && N(copy.whereDd[3]) === '9 Oct 2026, 20:12:44 Vienna updatedAt' && / · the shared file$/.test(N(copy.whereDd[4])) && N(copy.whereDd[5]) === 'Sent · 9 Oct, 20:12 Vienna · version 12' &&
-        copy.sources.length === Object.keys(M.SOURCES).length && copy.sources.every(([, from], i) => from === `fleet-config.json#${Object.keys(M.SOURCES)[i]}`), { where: copy.whereDd, sources: copy.sources.length });
-      check('AC-27', `${tag}: the change log lists every send newest first, attributed, with changed keys only`, copy.log.length === 4 && /^Sent 9 Oct, 20:12:44 Version 11 ?12 markus · desks\.maxBusyDesks, quota\.codex\.reservePct$/.test(N(copy.log[0])) &&
-        /^Not sent 9 Oct, 20:10:00 Version 11 · not changed markus · the version had changed · desks\.maxBusyDesks$/.test(N(copy.log[1])) && /secret values are never logged/.test(copy.logIntro), copy.log);
+      check('AC-27', `${tag}: Where this is defined lists the state, file, version and last send, and Sources has one home per setting`, J(Object.keys(copy.where)) === J(['State', 'Format', 'Format name', 'Saved version', 'Saved at', 'File the board reads', 'Last sent']) &&
+        N(copy.where.State) === 'Current · stays current until replaced' && N(copy.where['Saved version']) === 'Version 12 · fc-000012 rev' && N(copy.where['Saved at']) === '9 Oct 2026, 20:12:44 Vienna updatedAt' && / · the shared file$/.test(N(copy.where['File the board reads'])) && N(copy.where['Last sent']) === 'Sent · 9 Oct, 20:12 Vienna · version 12' &&
+        copy.sources.length === Object.keys(M.SOURCES).length && copy.sources.every(([, from], i) => from === `fleet-config.json#${Object.keys(M.SOURCES)[i]}`), { where: copy.where, sources: copy.sources.length });
+      check('AC-27', `${tag}: the change log lists every send newest first, attributed, with changed settings only, named as on the page with the exact key as tooltip`, copy.log.length === 4 && /^Sent 9 Oct, 20:12:44 Version 11 ?12 markus · Busy desks at once, Codex capacity kept free$/.test(N(copy.log[0])) &&
+        /^Not sent 9 Oct, 20:10:00 Version 11 · not changed markus · the version had changed · Busy desks at once$/.test(N(copy.log[1])) && /secret values are never logged/.test(copy.logIntro) &&
+        J(copy.logKeys) === J([['Busy desks at once', 'desks.maxBusyDesks'], ['Codex capacity kept free', 'quota.codex.reservePct']]), { log: copy.log, logKeys: copy.logKeys });
       check('AC-27', `${tag}: Appearance offers Light, Dark and System (System chosen with nothing stored), saved in this browser only`, J(copy.app) === J([['Light', 'false'], ['Dark', 'false'], ['System', 'true']]) && copy.appIntro === 'Saved in this browser only.', copy.app);
       const recentReleases = Math.min(6, HISTORY.length), olderReleases = Math.max(0, HISTORY.length - recentReleases);
       const renderedReleases = HISTORY.filter(v => copy.aboutRendered.includes(v.title)).map(v => v.title);
@@ -927,11 +929,11 @@ try {
       const after = await note();
       const tst = await toastText();
       const page2 = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), saved: [...document.querySelectorAll('#setMain [data-saved]')].filter(__audit.visible).map(e => e.textContent).join(''), log0: document.querySelector('#log li').innerText.replace(/\\s+/g, ' ').trim(),
-        last: document.querySelectorAll('#srcFacts dd')[5].innerText.trim(), rev: document.querySelectorAll('#srcFacts dd')[2].innerText.trim(), busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}').value })`);
-      check('AC-24', `${tag}: sent: the edit bar says version 13 is saved and the desks' reload is not confirmed; the toast names the keys`, N(after.text) === 'Sent version 13 · saved to the shared file. The desks’ reload is not confirmed.' &&
-        /^Sent version 13 to the desks: .*desks\.maxBusyDesks.*\. Amy and the desks pick it up on their next read; this board cannot confirm that\.$/.test(N(tst)) && J(after.buttons) === J([false, false, false, false]), { after, tst });
+        where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])), busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}').value })`);
+      check('AC-24', `${tag}: sent: the edit bar says version 13 is saved and the desks' reload is not confirmed; the toast names the settings as the page does`, N(after.text) === 'Sent version 13 · saved to the shared file. The desks’ reload is not confirmed.' &&
+        /^Sent version 13 to the desks: (?!.*desks\.maxBusyDesks).*Busy desks at once.*\. Amy and the desks pick it up on their next read; this board cannot confirm that\.$/.test(N(tst)) && J(after.buttons) === J([false, false, false, false]), { after, tst });
       check('AC-24', `${tag}: the page shows version 13: values saved, the change log attributes the send, Where this is defined updates`, N(page2.sub) === 'Fleet settings version 13 · paper only' && page2.saved === '' && page2.busy === '6' &&
-        new RegExp(`^Sent .* Version 12 ?13 ${ACTOR} · `).test(N(page2.log0)) && /desks\.maxBusyDesks/.test(page2.log0) && /^Sent · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(page2.last)) && N(page2.rev) === 'Version 13 · fc-000013 rev', page2);
+        new RegExp(`^Sent .* Version 12 ?13 ${ACTOR} · `).test(N(page2.log0)) && /Busy desks at once/.test(page2.log0) && /^Sent · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(page2.where['Last sent'])) && N(page2.where['Saved version']) === 'Version 13 · fc-000013 rev', page2);
       const stored = await served(b);
       check('AC-24', `${tag}: the board server holds version 13, paper, with the reviewed changes`, stored.rev === 'fc-000013' && stored.mode === 'paper' && stored.desks.maxBusyDesks === 6 && J(stored.desks.keep) === J(['SXR8', 'TSLA', 'DEMO']), { rev: stored.rev });
       const afterLog = shifted(aboveLog, await rects(ABOVE_LOG));
@@ -1004,10 +1006,10 @@ try {
       const failed = await note(), tst = await toastText();
       const body = JSON.parse(posts(since)[0]?.postData ?? 'null');
       check('AC-24', `${tag}: the stale send reads "revision changed to fc-000013; reload before retrying" in the edit bar and the toast`, N(failed.text) === 'Not sent · version 12 was not confirmed as written: revision changed to fc-000013; reload before retrying.' &&
-        N(tst) === 'Sending failed for version 12 (desks.maxBusyDesks): revision changed to fc-000013; reload before retrying.' && posts(since).length === 1 && body?.baseRev === 'fc-000012' && body.config.mode === 'paper', { failed, tst });
+        N(tst) === 'Sending failed for version 12 (Busy desks at once): revision changed to fc-000013; reload before retrying.' && posts(since).length === 1 && body?.baseRev === 'fc-000012' && body.config.mode === 'paper', { failed, tst });
       const log = await ev(`[...document.querySelectorAll('#log li')].slice(0, 2).map(l => l.innerText.replace(/\\s+/g, ' ').trim())`);
       // The server lists every key in which the stale draft differs from the current version.
-      check('AC-24', `${tag}: the conflict is audited: "Not sent · the version had changed", attributed, below it the other send`, new RegExp(`^Not sent .* Version 13 · not changed ${ACTOR} · the version had changed · (quota\\.codex\\.reservePct, )?desks\\.maxBusyDesks$`).test(N(log[0])) && /^Sent .* Version 12 ?13 amy · quota\.codex\.reservePct$/.test(N(log[1])), log);
+      check('AC-24', `${tag}: the conflict is audited: "Not sent · the version had changed", attributed, below it the other send`, new RegExp(`^Not sent .* Version 13 · not changed ${ACTOR} · the version had changed · (Codex capacity kept free, )?Busy desks at once$`).test(N(log[0])) && /^Sent .* Version 12 ?13 amy · Codex capacity kept free$/.test(N(log[1])), log);
       check('AC-24', `${tag}: the draft is kept for the reader to reload; nothing of it was written`, (await ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`)) === '6' && J(failed.buttons) === J([true, true, true, false]) &&
         (await served(b)).desks.maxBusyDesks === 5 && (await served(b)).rev === 'fc-000013');
       if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-stale`, 'Settings: a stale version, "revision changed to fc-000013; reload before retrying"');
@@ -1037,7 +1039,7 @@ try {
       await mouse('#sendBtn'); sends++;
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'failed'`);
       check('AC-24', `${tag}: a failed write (a plain 500): "version 12 was not confirmed as written: fleet config store failed"; the draft stays`, N((await note()).text) === 'Not sent · version 12 was not confirmed as written: fleet config store failed.' &&
-        N(await toastText()) === 'Sending failed for version 12 (cadence.deskWatch): fleet config store failed.' && (await ev(`document.querySelector('${fieldSel('cadence.deskWatch')}').value`)) === 'desk-watch-two');
+        N(await toastText()) === 'Sending failed for version 12 (Desk watcher routine): fleet config store failed.' && (await ev(`document.querySelector('${fieldSel('cadence.deskWatch')}').value`)) === 'desk-watch-two');
       if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-failed`, 'Settings: the send failed, the draft stays');
       await auditScreen(page, viewport, theme, 'settings (send failed)');
       await ready();
@@ -1084,14 +1086,14 @@ try {
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'stored'`);
       const stored = await note(), storedToast = await toastText();
       await waitFor(page, `document.getElementById('setSub').innerText.includes('version 13') && document.querySelector('#log li')?.dataset.outcome === 'pending'`);
-      const back = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), log0: document.querySelector('#log li').innerText.replace(/\\s+/g, ' ').trim(), last: document.querySelectorAll('#srcFacts dd')[5].innerText.trim(),
+      const back = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), log0: document.querySelector('#log li').innerText.replace(/\\s+/g, ' ').trim(), where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])),
         value: document.querySelector('${fieldSel('cadence.deskWatch')}').value, saved: [...document.querySelectorAll('#setMain [data-saved]')].filter(__audit.visible).map(e => e.textContent).join(''), note: document.getElementById('editNote').innerText.trim() })`);
       check('AC-24', `${tag}: stored but the change log unfinished (a 500 naming fc-000013): "Sent version 13 · saved to the shared file, but the change log could not record it", never "Not sent"`,
         N(stored.text) === 'Sent version 13 · saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.' && J(stored.buttons) === J([false, false, false, false]) &&
-        N(storedToast) === 'Sent version 13 to the desks: cadence.deskWatch. The change log could not record it and shows it as pending. Amy and the desks pick it up on their next read; this board cannot confirm that.' &&
+        N(storedToast) === 'Sent version 13 to the desks: Desk watcher routine. The change log could not record it and shows it as pending. Amy and the desks pick it up on their next read; this board cannot confirm that.' &&
         !/Not sent|failed/.test(`${stored.text} ${storedToast}`), { stored, storedToast });
       check('AC-24', `${tag}: stored: the page reads version 13 back, the outcome stays, and the change log shows the send pending, attributed`, N(back.sub) === 'Fleet settings version 13 · paper only' && back.value === 'desk-watch-two' && back.saved === '' && N(back.note) === N(stored.text) &&
-        new RegExp(`^Pending .* Version 12 ?13 · not confirmed ${ACTOR} · writing started; no outcome recorded · .*cadence\\.deskWatch`).test(N(back.log0)) && /^Pending · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(back.last)) &&
+        new RegExp(`^Pending .* Version 12 ?13 · not confirmed ${ACTOR} · writing started; no outcome recorded · .*Desk watcher routine`).test(N(back.log0)) && /^Pending · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(back.where['Last sent'])) &&
         (await served(b)).rev === 'fc-000013' && (await served(b)).cadence.deskWatch === 'desk-watch-two', back);
       check('no-shift', `${tag}: the stored outcome moves nothing above the change log (±0.5 px)`, !shifted(aboveLog, await rects(ABOVE_LOG)).length, shifted(aboveLog, await rects(ABOVE_LOG)).slice(0, 4));
       if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-stored`, 'Settings: stored as version 13, but the change log could not record it (warn outcome, toast; the log shows it pending)');
@@ -1185,8 +1187,8 @@ try {
     for (const [viewport, theme] of [[VIEWPORTS[0], 'light'], [PHONE, 'dark']]) {
       const tag = `${viewport.name} ${theme} starter file`;
       await openSettings(starter, viewport, theme);
-      const facts = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), file: document.querySelectorAll('#srcFacts dd')[4].innerText.trim(), last: document.querySelectorAll('#srcFacts dd')[5].innerText.trim(), log: document.getElementById('log').innerText.trim(), floor: document.querySelector('#set-desks .kfloor').innerText.trim() })`);
-      check('AC-27', `${tag}: without a stored file the board reads the starter file (version 0); nothing sent yet`, N(facts.sub) === 'Fleet settings version 0 · paper only' && /the starter file; nothing has been sent yet$/.test(N(facts.file)) && facts.last === 'None recorded' && facts.log === 'Nothing has been sent to the desks yet.' && facts.floor === 'SXR8 and TSLA are always kept', facts);
+      const facts = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])), log: document.getElementById('log').innerText.trim(), floor: document.querySelector('#set-desks .kfloor').innerText.trim() })`);
+      check('AC-27', `${tag}: without a stored file the board reads the starter file (version 0); nothing sent yet`, N(facts.sub) === 'Fleet settings version 0 · paper only' && /the starter file; nothing has been sent yet$/.test(N(facts.where['File the board reads'])) && facts.where['Last sent'] === 'None recorded' && facts.log === 'Nothing has been sent to the desks yet.' && facts.floor === 'SXR8 and TSLA are always kept', facts);
       await keyChecks(tag);
       await auditScreen(page, viewport, theme, 'settings (starter file)');
       await shot(page, viewport, `${viewport.name}-${theme}-settings-starter`, 'Settings with no stored file: the starter file, version 0');
@@ -1653,6 +1655,8 @@ Every screenshot was taken again. What changed, per fix:
   array's item keys read by their own names after the array's key
   ("cadence.wakeWindows · each window: id · days · …"; the connections'
   "Read-only · id and label per connection").
+- **Change log and send messages.** Both name a setting as the page does
+  ("Busy desks at once"); in the change log the exact key is the tooltip.
 - **Kept holdings.** SXR8 and TSLA are named as always kept (inert text, no
   control); only the other symbols are editable. The candidate always starts
   with the floor in its saved order.

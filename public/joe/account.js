@@ -417,7 +417,7 @@ function draw() {
   const following = AS.follow && atLiveEdge(full, [x0, x1]);
   const range = M.windowRange(full, [x0, x1], source, AS.range);
   // The tip and the reading follow the live value as it moves (last.series).
-  const hitTest = x => { const p = M.pointNear(last.series ?? series, x); return [!p ? null : p.stands ? { ...p, gap: false } : { x, v: p.v, gap: true, why: p.why, estimated: true }]; };
+  const hitTest = x => { const p = M.pointNear(last.series ?? series, x, settled); return [!p ? null : p.stands ? { ...p, gap: false } : { x, v: p.v, gap: true, why: p.why, estimated: true }]; };
   // Auto: the values in the window, with the money charts' honest minimum span
   // (base); Max: every value loaded; Custom: the viewer's own bounds.
   const choice = yAxis.get();

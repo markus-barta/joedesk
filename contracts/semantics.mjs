@@ -222,6 +222,7 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
     for (const [key, feed] of Object.entries(payload.feeds)) {
       if (['stale', 'broken'].includes(feed.state) && !feed.reason) fail(`$.feeds.${key}.reason`, 'reasonRequired');
       if (feed.state === 'fresh' && feed.reason) fail(`$.feeds.${key}`, 'freshWithReason');
+      if (feed.state === 'current' && feed.reason) fail(`$.feeds.${key}`, 'currentWithReason');
       if (feed.state !== 'not reported' && feed.ageSeconds === null && feed.state !== 'broken') fail(`$.feeds.${key}.ageSeconds`, 'ageRequired');
     }
     const coordinate = payload.versionScheme === 'calendar' ? payload.version.replaceAll('.', '').padEnd(12, '0') : payload.version.slice(0, 12);
