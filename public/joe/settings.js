@@ -611,6 +611,28 @@ function renderBar(ctx) {
   $('#editbar').dataset.state = b.state;
 }
 
+// ---------- The draft stored in this browser ----------
+const forgetDraft = () => { try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ } };
+// Read once, when the saved settings first arrive. A stranded draft is tried
+// again on each other version, while nothing is being edited.
+function restoreDraft() {
+  const stranded = state.stranded;
+  if (!state.config || (restored && !(stranded && stranded.at !== state.config.rev && !state.busy && !M.isDirty(state)))) return;
+  restored = true;
+  let text = null;
+  try { text = localStorage.getItem(M.PREVIEW_KEY); } catch { /* storage unavailable: no draft */ }
+  const r = M.readPreview(text, state);
+  state = r.s;
+  if (r.dropped) {
+    forgetDraft();
+    toast('Draft discarded. The fields show the saved settings again.');
+  } else if (r.migrate) {
+    // The stored draft stays as it was if this browser refuses the write.
+    try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { /* kept as stored */ }
+  } else if (r.movedFrom) toast(`Your saved draft was made on version ${M.vnum(r.movedFrom)}. Its changes are kept on version ${M.vnum(state.config.rev)}; review them before you send.`);
+  else if (state.stranded && !stranded) toast(`Your saved draft is not shown: ${M.strandedWords(state)}. It is kept in this browser.`);
+}
+
 // ---------- Rendering ----------
 export function renderSettings(ctx) {
   if (boardSession.signedOut()) return;
@@ -619,17 +641,7 @@ export function renderSettings(ctx) {
   const config = loadedConfig(ctx);
   const before = state;
   state = M.adopt(state, config, ctx.feeds['fleet-config']?.reason ?? null);
-  if (!restored && state.config) {
-    restored = true;
-    let text = null;
-    try { text = localStorage.getItem(M.PREVIEW_KEY); } catch { /* storage unavailable: no draft */ }
-    const r = M.readPreview(text, state);
-    state = r.s;
-    if (r.dropped) {
-      try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-      toast('Draft discarded. The fields show the saved settings again.');
-    } else if (r.movedFrom) toast(`Your saved draft was made on version ${M.vnum(r.movedFrom)}. Its changes are kept on version ${M.vnum(state.config.rev)}; review them before you send.`);
-  }
+  restoreDraft();
   const rebuilt = renderFields(state.config !== before.config);
   if (!rebuilt) syncDraft();
   const hint = ctx.feeds.data?.value?.brokerAccount?.accountHint;
@@ -715,6 +727,25 @@ function review(event) {
   openDialog($('#diffDlg'), { pointer: fromPointer(event) });
 }
 
+function saveDraft() {
+  if (!editing()) return;
+  const replaced = state.stranded;
+  try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { toast('The draft could not be saved in this browser.'); return; }
+  if (replaced) state = { ...state, stranded: null };
+  toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.${replaced ? ` It replaces the one made on version ${M.vnum(replaced.rev)}.` : ''}`);
+}
+
+// Discard takes the changes on the page first; a stored draft that could not
+// be shown stays until Discard is pressed for it.
+function discardDraft() {
+  if (!editing()) return;
+  state = M.discard(state, loadedConfig(lastCtx) ?? state.config);
+  if (!state.stranded) forgetDraft();
+  toast('Draft discarded. The fields show the saved settings again.');
+  restoreDraft();
+  renderFields(true); renderBar(lastCtx);
+}
+
 function confirmReview() {
   if (!state.readAvailable) {
     $('#diffDlg').close();
@@ -750,9 +781,8 @@ async function send() {
   state = M.finish(state, outcome);
   renderFields(true);
   renderBar(lastCtx);
-  if (outcome.ok || outcome.stored) {
-    try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-  }
+  // What was sent is no draft any more; a stranded one was not sent.
+  if ((outcome.ok || outcome.stored) && !state.stranded) forgetDraft();
   toast(M.sendMessage(outcome, baseRev));
   feed?.refreshFleet();
   feed?.refreshActions();
@@ -885,18 +915,8 @@ export function initSettings(options) {
   addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; markSection(); }); }, { passive: true });
 
   // Edit bar.
-  $('#discardBtn').addEventListener('click', () => {
-    if (!editing()) return;
-    state = M.discard(state, loadedConfig(lastCtx) ?? state.config);
-    try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-    renderFields(true); renderBar(lastCtx);
-    toast('Draft discarded. The fields show the saved settings again.');
-  });
-  $('#savePreview').addEventListener('click', () => {
-    if (!editing()) return;
-    try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.`); }
-    catch { toast('The draft could not be saved in this browser.'); }
-  });
+  $('#discardBtn').addEventListener('click', discardDraft);
+  $('#savePreview').addEventListener('click', saveDraft);
   $('#reviewBtn').addEventListener('click', review);
   $('#sendBtn').addEventListener('click', send);
 

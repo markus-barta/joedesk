@@ -1057,6 +1057,16 @@ try {
       const moved = await note(), movedToast = await toastText();
       check('AC-24', `${tag}: after a reload the saved draft is kept on version 15 and the page says so`, N(moved.text) === '2 changes in your draft · review before you send' &&
         N(movedToast) === 'Your saved draft was made on version 14. Its changes are kept on version 15; review them before you send.', { moved, movedToast });
+      // Saved again once it is on version 15, the draft still says what both changed after another reload.
+      await mouse('#reviewBtn'); await mouse('#diffCancel');
+      await mouse('#savePreview');
+      await resetToast();
+      await load(page, b.url, 'settings');
+      await waitFor(page, `document.querySelector('${fieldSel('amy.routines.close')}')?.value === 'Close of day recap'`);
+      await mouse('#reviewBtn');
+      const kept = await reviewed();
+      check('AC-24', `${tag}: saved on version 15 and reloaded, the review still marks the setting both changed`, kept.base === 'Version 15' && J(kept.rows) === J(both.rows), kept);
+      await mouse('#diffCancel');
       await mouse('#discardBtn');
       check('AC-24', `${tag}: Discard takes the newest saved version`, N((await note()).text) === 'No changes · version 15 is current' && (await ev(`document.querySelector('${fieldSel('quota.codex.reservePct')}').value`)) === '30');
       await resetToast();
@@ -1214,6 +1224,31 @@ try {
       check('AC-24', `${tag}: the draft is dropped with "Draft discarded. The fields show the saved settings again."`, s.toast === 'Draft discarded. The fields show the saved settings again.' && s.stored === null && (viewport.mobile || (N(s.note) === 'No changes · version 12 is current' && s.busy === '5' && s.windows === 2)), s);
       check('AC-22', `${tag}: every group renders all its settings`, J(s.groups) === J(want), { got: s.groups, want });
       await keyChecks(tag);
+      await resetToast();
+    }
+    // A draft as release 56 stored it, without the values it was made on.
+    for (const [viewport, theme] of [[VIEWPORTS[0], 'light'], [VIEWPORTS[1], 'dark']]) {
+      const tag = `${viewport.name} ${theme} release 56 draft`, stored = () => ev(`localStorage.getItem('joe-fleet-config-preview-v1')`);
+      const legacy = baseRev => J({ baseRev, values: { ...M.valuesOf(designFleet()), 'desks.maxBusyDesks': '7' } });
+      const reopen = async text => {
+        await ev(`localStorage.setItem('joe-fleet-config-preview-v1', ${J(text)})`);
+        await load(page, b.url, 'settings');
+        await waitFor(page, `document.querySelector('#rtRows .rt-row') && document.querySelector('#log li') && document.querySelector('#grp-mac [data-row]')`);
+      };
+      const busy = () => ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`);
+      await openSettings(b, viewport, theme);
+      await reopen(legacy('fc-000012'));
+      const completed = JSON.parse(await stored());
+      check('AC-24', `${tag}: on its own version it comes back and is stored again with the values it was made on`, (await busy()) === '7' && J(completed.base) === J(M.valuesOf(designFleet())) && completed.values['desks.maxBusyDesks'] === '7', completed);
+      await resetToast();
+      await reopen(legacy('fc-000011'));
+      const kept = await note(), said = await toastText();
+      check('AC-24', `${tag}: on another version it is kept, not shown, and the edit bar and the toast say so`, (await busy()) === '5' && (await stored()) === legacy('fc-000011') && kept.state === 'stranded' && J(kept.buttons) === J([true, false, false, false]) &&
+        N(kept.text) === 'Saved draft not shown · made on version 11 without a record of its changes, so it cannot move to version 12. Kept in this browser until you discard or replace it.' &&
+        N(said) === 'Your saved draft is not shown: made on version 11 without a record of its changes, so it cannot move to version 12. It is kept in this browser.', { kept, said });
+      await auditScreen(page, viewport, theme, 'settings (stored draft not shown)');
+      await mouse('#discardBtn');
+      check('AC-24', `${tag}: Discard removes it`, (await stored()) === null && N((await note()).text) === 'No changes · version 12 is current');
       await resetToast();
     }
   }
@@ -1457,6 +1492,8 @@ try {
     const widths = Array.from({ length: (1440 - 390) / 10 + 1 }, (_, i) => 390 + i * 10);
     // Long outcomes, including a stored write alongside the last-good read note.
     const LONGEST = [['Not sent', 'version 13 was saved meanwhile. Your 14 changes are kept; review them against version 13.'],
+      ['Not sent', 'version 12 was not confirmed as written: the board server did not answer. Version 13 was saved meanwhile; review your 14 changes against it.'],
+      ['Saved draft not shown', 'made on version 12 without a record of its changes, so it cannot move to version 13. Kept in this browser until you discard or replace it.'],
       ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.'],
       ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good.']];
     for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {

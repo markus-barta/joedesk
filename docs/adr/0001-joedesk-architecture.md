@@ -1411,8 +1411,13 @@ version and marks each setting that version changed as well. A send that
 still meets the server's 409 says which version was saved meanwhile and
 keeps the draft; the server audits it. Discard takes the newest saved
 version. Save draft keeps today's browser key `joe-fleet-config-preview-v1`
-with the values the draft was made on, so it is restored for the same
-version and, by the same rule, on a newer one.
+with the values the draft was made on and the settings another version
+changed too, so its changes are restored for the same version and, by the
+same rule, on another one, and stay marked. A draft stored by release 56 or
+earlier lacks those values: it is stored again complete when Settings opens
+while its version is the saved one. On any other version it cannot be
+moved; it is kept, the page says it is not shown, and Discard removes it or
+Save draft replaces it.
 
 **Paper and KEEP.** PAPER is fixed: the candidate is always the saved
 settings plus validated changes with `mode = "paper"`, and the writer refuses

@@ -1044,7 +1044,7 @@ test('browser draft: restored for its version or moved to a newer one, and only 
   let s = M.editState(design());
   s = M.edit(s, 'desks.maxBusyDesks', '7');
   const text = M.previewPayload(s);
-  assert.deepEqual(JSON.parse(text), { baseRev: 'fc-000012', base: s.base, values: s.draft });
+  assert.deepEqual(JSON.parse(text), { baseRev: 'fc-000012', base: s.base, values: s.draft, overlap: [] });
   const fresh = M.editState(design());
   const back = M.readPreview(text, fresh);
   assert.equal(back.dropped, false); assert.equal(back.s.draft['desks.maxBusyDesks'], '7');
@@ -1058,14 +1058,11 @@ test('browser draft: restored for its version or moved to a newer one, and only 
   assert.deepEqual(moved.s.overlap, []);
   const both = M.readPreview(M.previewPayload(M.edit(s, 'quota.codex.reservePct', '20')), newer);
   assert.deepEqual(M.review(both.s).rows.map(row => [row.key, row.overlap]), [['desks.maxBusyDesks', false], ['quota.codex.reservePct', true]]);
-  // Nothing of it left to change, a later version than the one read, or no
-  // record of what it was made on: left alone and not applied.
-  for (const [why, raw] of Object.entries({
-    'already saved': M.previewPayload(M.edit(M.editState(design()), 'quota.codex.reservePct', '25')),
-    'a later version': JSON.stringify({ ...JSON.parse(text), baseRev: 'fc-000014' }),
-    'no base values': JSON.stringify({ baseRev: 'fc-000012', values: s.draft }),
-  })) assert.deepEqual(M.readPreview(raw, newer), { s: newer, dropped: false }, why);
-  assert.deepEqual(M.readPreview(JSON.stringify({ ...JSON.parse(text), base: { ...s.base, 'cadence.wakeWindows': 'null' } }), newer), { s: newer, dropped: true }, 'a malformed base');
+  // Made on a later version than the saved one (the file was put back): the same rule.
+  const back14 = M.readPreview(JSON.stringify({ ...JSON.parse(text), baseRev: 'fc-000014' }), newer);
+  assert.equal(back14.movedFrom, 'fc-000014'); assert.deepEqual(M.changes(back14.s), ['desks.maxBusyDesks']);
+  // Every change of it is saved already: nothing is left to restore.
+  assert.deepEqual(M.readPreview(M.previewPayload(M.edit(M.editState(design()), 'quota.codex.reservePct', '25')), newer), { s: newer, dropped: false });
   assert.deepEqual(M.readPreview(null, fresh), { s: fresh, dropped: false }, 'no draft');
   // An in-progress value of the right shape comes back; Review changes judges it.
   const typing = M.readPreview(JSON.stringify({ baseRev: 'fc-000012', values: { 'cadence.usOpenArm': '9:3', 'cadence.wakeWindows': JSON.stringify([{ id: 'Late Night', days: [], from: '9', until: '', desks: ['j'] }]) } }), fresh);
@@ -1079,6 +1076,9 @@ test('browser draft: restored for its version or moved to a newer one, and only 
     'no values': JSON.stringify({ baseRev: 'fc-000012' }),
     'values a list': JSON.stringify({ baseRev: 'fc-000012', values: ['7'] }),
     'no version': JSON.stringify({ values: { 'desks.maxBusyDesks': '7' } }),
+    'a version that is none': JSON.stringify({ baseRev: 'twelve', values: { 'desks.maxBusyDesks': '7' } }),
+    'overlap not a list': JSON.stringify({ ...JSON.parse(text), overlap: 'desks.maxBusyDesks' }),
+    'overlap naming a key that is not editable': JSON.stringify({ ...JSON.parse(text), overlap: ['mode'] }),
     'wake windows null': windows('null'),
     'wake windows an object': windows('{"id":"a"}'),
     'wake windows unreadable': windows('[{'),
@@ -1100,6 +1100,158 @@ test('browser draft: restored for its version or moved to a newer one, and only 
   assert.deepEqual(M.windowsOf(JSON.stringify([w])), [w]);
   assert.equal(M.windowsOf('null'), null);
   assert.equal(M.windowsOf(undefined), null);
+});
+
+test('browser draft: a setting both changed stays marked through Save draft and a reload, and through a later version', () => {
+  const marks = s => M.review(s).rows.map(row => [row.key, row.before, row.overlap]);
+  const reviewed = M.review(M.adopt(M.edit(M.edit(M.editState(design()), 'quota.codex.reservePct', '20'), 'desks.maxBusyDesks', '6'), another())).s;
+  const expected = [['desks.maxBusyDesks', `5${NB}desks`, false], ['quota.codex.reservePct', `25${NB}%`, true]];
+  assert.deepEqual(marks(reviewed), expected);
+  const text = M.previewPayload(reviewed);
+  assert.equal(JSON.parse(text).baseRev, 'fc-000013');
+  const back = M.readPreview(text, M.editState(another()));
+  assert.equal(back.dropped, false); assert.equal(back.movedFrom, undefined);
+  assert.deepEqual(marks(back.s), expected, 'the same version');
+  assert.deepEqual(marks(M.readPreview(M.previewPayload(back.s), M.editState(another())).s), expected, 'saved and reloaded again');
+  // Version 14 leaves Codex alone and changes the busy desks: both are marked now.
+  const later = another(c => { c.rev = 'fc-000014'; c.desks.maxBusyDesks = 9; });
+  const both = [['desks.maxBusyDesks', `9${NB}desks`, true], ['quota.codex.reservePct', `25${NB}%`, true]];
+  assert.deepEqual(marks(M.readPreview(text, M.editState(later)).s), both, 'reloaded on version 14');
+  assert.deepEqual(marks(M.adopt(back.s, later)), both, 'version 14 read after the reload');
+  // Saved before the review, while version 13 waits: the mark is found on reload.
+  const waiting = M.adopt(M.edit(M.editState(design()), 'quota.codex.reservePct', '20'), another());
+  assert.deepEqual(marks(M.readPreview(M.previewPayload(waiting), M.editState(another())).s), [expected[1]]);
+});
+
+// A draft as release 56 stored it: no record of the values it was made on.
+const legacyDraft = (key = 'desks.maxBusyDesks', value = '7') => JSON.stringify({ baseRev: 'fc-000012', values: { ...M.valuesOf(design()), [key]: value } });
+
+test('browser draft of release 56: completed while its version is the saved one, then it moves; on another version it is kept and named', () => {
+  const r = M.readPreview(legacyDraft(), M.editState(design()));
+  assert.equal(r.migrate, true); assert.equal(r.dropped, false); assert.deepEqual(M.changes(r.s), ['desks.maxBusyDesks']);
+  const text = M.previewPayload(r.s);
+  assert.deepEqual(JSON.parse(text).base, M.valuesOf(design()));
+  assert.equal(M.readPreview(text, M.editState(design())).migrate, undefined, 'completed once');
+  const moved = M.readPreview(text, M.editState(another()));
+  assert.equal(moved.movedFrom, 'fc-000012');
+  assert.deepEqual(M.changes(moved.s), ['desks.maxBusyDesks'], 'only the reader’s change, not version 13’s taken back');
+  // Already on version 13: its changes cannot be told from the other save's.
+  const late = M.readPreview(legacyDraft(), M.editState(another()));
+  assert.equal(late.dropped, false); assert.equal(late.migrate, undefined);
+  assert.ok(!M.isDirty(late.s), 'nothing is guessed');
+  assert.deepEqual(M.bar(late.s), { tone: 'warn', state: 'stranded', lead: 'Saved draft not shown',
+    rest: 'made on version 12 without a record of its changes, so it cannot move to version 13. Kept in this browser until you discard or replace it.',
+    buttons: { discard: true, save: false, review: false, send: false } });
+  // An edit works as ever; discarding it leaves the stored draft, discarding again does not.
+  const edited = M.edit(late.s, 'desks.maxBusyDesks', '8');
+  assert.equal(M.bar(edited).state, 'dirty');
+  const once = M.discard(edited, another());
+  assert.equal(M.bar(once).state, 'stranded');
+  assert.equal(M.bar(M.discard(once, another())).state, 'clean');
+  // The same when the recorded base is unusable or lacks a value of the draft.
+  for (const base of [null, [], { ...M.valuesOf(design()), 'cadence.wakeWindows': 'null' }, { 'cadence.darwin': 'darwin' }]) {
+    const raw = JSON.stringify({ ...JSON.parse(legacyDraft()), base });
+    assert.deepEqual(M.readPreview(raw, M.editState(another())).s.stranded, { rev: 'fc-000012', at: 'fc-000013' });
+    assert.equal(M.readPreview(raw, M.editState(design())).migrate, true);
+  }
+  // Every value of it is the saved one: nothing is withheld.
+  const same = M.editState({ ...design(), rev: 'fc-000013' });
+  assert.deepEqual(M.readPreview(legacyDraft('desks.maxBusyDesks', '5'), same), { s: same, dropped: false });
+});
+
+test('newer version beside another note: a failed send, a refused value and an outage name it too', () => {
+  const reviewed = M.confirm(M.review(M.edit(M.editState(design()), 'desks.maxBusyDesks', '6')).s, true);
+  const failed = M.finish(M.start(reviewed), M.sendOutcome(0, null, M.changes(reviewed)));
+  const alone = 'version 12 was not confirmed as written: the board server did not answer.';
+  assert.equal(M.bar(failed).rest, alone);
+  const s = M.adopt(failed, another());
+  assert.deepEqual(M.bar(s), { tone: 'bad', state: 'failed', lead: 'Not sent', rest: `${alone} Version 13 was saved meanwhile; review your change against it.`,
+    buttons: { discard: true, save: true, review: true, send: false } });
+  const two = M.finish(M.start(M.confirm(M.review(M.edit(reviewed, 'cadence.darwin', 'darwin-two')).s, true)), M.sendOutcome(500, { ok: false, error: 'fleet config store failed' }, []));
+  assert.match(M.bar(M.adopt(two, another())).rest, /store failed\. Version 13 was saved meanwhile; review your 2 changes against it\.$/);
+  assert.equal(M.bar(M.adopt(s, another(), 'refresh_failed')).rest, `${alone} Version 13 was saved meanwhile. Fleet settings unavailable · showing last good.`, 'no review is offered during an outage');
+  assert.equal(M.bar(M.confirm(M.review(s).s, true)).rest, 'ready to send as version 14');
+  const refused = M.adopt(M.review(M.edit(M.editState(design()), 'desks.maxBusyDesks', '40')).s, another());
+  assert.equal(M.bar(refused).rest, 'Busy desks at once must be from 1 to 32. Version 13 was saved meanwhile.');
+  const outage = M.adopt(M.adopt(M.edit(M.editState(design()), 'desks.maxBusyDesks', '6'), another()), another(), 'refresh_failed');
+  assert.match(M.bar(outage).rest, /^version 13, saved meanwhile, could not be revalidated: refresh failed\./);
+});
+
+test('rendered Settings: a release 56 draft is stored again complete; one that cannot move is named, and only Discard or Save draft removes it', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const real = Object.fromEntries(['document', 'matchMedia', 'localStorage', 'fetch'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const put = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  const store = new Map();
+  put('localStorage', { getItem: key => store.get(key) ?? null, setItem: (key, value) => { store.set(key, String(value)); }, removeItem: key => { store.delete(key); } });
+  put('matchMedia', () => ({ matches: false }));
+  const { addTerms } = await import('../public/joe/ui.js');
+  addTerms(M.FIELD_TERMS);
+  const pages = [];
+  // One load of the page: a fresh document and module, the same browser storage.
+  const open = async config => {
+    const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><div id="toast"></div>');
+    for (const button of doc.querySelectorAll('button')) button.disabled = true;
+    doc.getElementById = id => doc.querySelector(`#${id}`);
+    doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
+    put('document', doc);
+    const page = await builders('settings.js', ['buildSkeleton', 'update', 'saveDraft', 'discardDraft', 'send'], `stored-draft-${pages.length}`);
+    pages.push(page);
+    page.buildSkeleton();
+    const ctx = { feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt };
+    page.renderSettings(ctx);
+    // The page's state accessor names only the version; an edit needs the settings.
+    const change = then => page.update(then(M.edit({ ...page.settingsState(), config: ctx.feeds['fleet-config'].value }, 'cadence.darwin', 'darwin-two')));
+    return { page, change, read: next => { ctx.feeds['fleet-config'].value = next; page.renderSettings(ctx); }, busy: () => page.settingsState().draft['desks.maxBusyDesks'],
+      note: () => doc.querySelector('#editNote').textContent, toast: () => doc.querySelector('#toast').textContent, discardOn: () => !doc.querySelector('#discardBtn').disabled };
+  };
+  const key = M.PREVIEW_KEY, stored = () => JSON.parse(store.get(key)), version14 = another(c => { c.rev = 'fc-000014'; });
+  const NOT_SHOWN = v => `Saved draft not shown · made on version 12 without a record of its changes, so it cannot move to version ${v}. Kept in this browser until you discard or replace it.`;
+  try {
+    // Opened on its own version: completed at once, without Save draft; version 13 then takes it over.
+    store.set(key, legacyDraft());
+    let p = await open(design());
+    assert.equal(p.busy(), '7'); assert.deepEqual(stored().base, M.valuesOf(design())); assert.deepEqual(stored().overlap, []);
+    p = await open(another());
+    assert.equal(p.busy(), '7');
+    assert.equal(p.toast(), 'Your saved draft was made on version 12. Its changes are kept on version 13; review them before you send.');
+    // First opened on version 13: said, kept, and still kept on version 14 and through another edit's discard.
+    store.set(key, legacyDraft());
+    p = await open(another());
+    assert.equal(p.busy(), '5'); assert.equal(p.note(), NOT_SHOWN(13)); assert.ok(p.discardOn());
+    assert.equal(p.toast(), 'Your saved draft is not shown: made on version 12 without a record of its changes, so it cannot move to version 13. It is kept in this browser.');
+    p.read(version14);
+    assert.equal(p.note(), NOT_SHOWN(14));
+    p.change(s => s);
+    p.page.discardDraft();
+    assert.equal(store.get(key), legacyDraft()); assert.equal(p.note(), NOT_SHOWN(14));
+    // Another change sent meanwhile does not take it along.
+    p.change(s => M.confirm(M.review(s).s, true));
+    const written = { ...structuredClone(version14), rev: 'fc-000015' };
+    written.cadence.darwin = 'darwin-two';
+    put('fetch', async () => new Response(JSON.stringify({ ok: true, rev: written.rev, config: written, action: { changedKeys: ['cadence.darwin'] } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await p.page.send();
+    assert.equal(p.page.settingsState().config.rev, 'fc-000015', p.toast());
+    assert.equal(store.get(key), legacyDraft());
+    // Its own version is the saved one again: it comes back, and is completed.
+    p = await open(another());
+    p.read(design());
+    assert.equal(p.busy(), '7'); assert.deepEqual(stored().base, M.valuesOf(design()));
+    // Save draft replaces it, and says so.
+    store.set(key, legacyDraft());
+    p = await open(another());
+    p.change(s => s);
+    p.page.saveDraft();
+    assert.equal(p.toast(), 'Draft saved in this browser for version 13. It replaces the one made on version 12.');
+    assert.equal(stored().baseRev, 'fc-000013');
+    // Nothing else to discard: Discard removes it.
+    store.set(key, legacyDraft());
+    p = await open(another());
+    p.page.discardDraft();
+    assert.equal(store.has(key), false); assert.equal(p.note(), 'No changes · version 13 is current');
+  } finally {
+    for (const page of pages) clearTimeout(page.toast.timer);
+    for (const [name, descriptor] of Object.entries(real)) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+  }
 });
 
 test('change log: newest first; outcomes in plain words; malformed logs are refused', () => {
