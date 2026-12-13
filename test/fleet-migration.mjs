@@ -392,6 +392,38 @@ for (const count of [0, 199, 200]) test(`JOED-58 board load: failed startup and 
   assertAudit(log);
 });
 
+test('JOED-58 board load: recovery finalizes a pending audit after the normalized config was replaced', async t => {
+  const root = temporary(t), config = fleet([]);
+  const normalized = { ...config, rev: 'fc-000020', updatedAt: NOW,
+    desks: { ...config.desks, keep: ['SXR8', 'TSLA'] } };
+  const pending = { schema: 'inspr.joe.fleet-config.actions.v1', entries: [{
+    id: `fa-${Date.parse(NOW)}-1234abcd`, at: normalized.updatedAt, actor: 'migration',
+    revBefore: config.rev, revAfter: normalized.rev, changedKeys: ['desks.keep'],
+    outcome: 'pending', reason: 'write_started',
+  }] };
+  fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(normalized));
+  fs.writeFileSync(join(root, 'fleet-config-actions.json'), JSON.stringify(pending));
+
+  const base = await listen(t, root);
+  const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), normalized);
+
+  const actionResponse = await fetch(base + 'fleet-config/actions.json', { headers: { 'x-auth-request-user': 'fixture' } });
+  assert.equal(actionResponse.status, 200);
+  const recovered = await actionResponse.json();
+  assert.deepEqual(recovered.entries, [{ ...pending.entries[0], outcome: 'success', reason: 'propagated' }]);
+  assertAudit(recovered);
+  assert.deepEqual(JSON.parse(fs.readFileSync(join(root, 'fleet-config-actions.json'))), recovered);
+
+  const beforeRestart = contents(root);
+  const restarted = await listen(t, root);
+  const again = await fetch(restarted + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), normalized);
+  assert.deepEqual(contents(root), beforeRestart, 'restarts must not rewrite a recovered action or renew its receipt');
+});
+
 for (const outcome of ['pending', 'failure']) test(`JOED-58 board load: reuse the latest eligible ${outcome} migration row for the stored revision`, async t => {
   const root = temporary(t), config = fleet([]), prior = history(6);
   for (const entry of prior.entries) entry.actor = 'migration';

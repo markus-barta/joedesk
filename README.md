@@ -300,8 +300,10 @@ row's ID when found. A config write failure records `failure`/`store_failed`
 with the unchanged revision, best effort, then fails the read. Repeated failing
 reads do not grow the log. Recovery finalizes the same row as
 `success`/`propagated`, with the new revision and this attempt's `updatedAt` as
-its receipt. Subsequent loads/restarts add no actions or revisions; submitted
-settings still require the strict contract.
+its receipt. If the config replacement committed but that final audit write
+failed, the next load recognizes the exact target revision and receipt and
+finalizes the pending row. Subsequent loads/restarts add no actions or revisions;
+submitted settings still require the strict contract.
 
 Migration establishes durable sequence/receipt state through the real server
 acceptance path. Legacy money/history cannot prove the v2
