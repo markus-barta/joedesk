@@ -305,7 +305,7 @@ test('rev 11: release participant requirements name the complete current contrac
     const bytes = readFileSync(new URL(`../${f.path}`, import.meta.url));
     return { path: f.path, size: bytes.length, sha256: sha(bytes) };
   });
-  assert.equal(release.manifest_revision, 11);
+  assert.equal(release.manifest_revision, 12);
   assert.equal(release.contract_set_sha256, sha(Buffer.from(JSON.stringify(entries))));
   for (const participant of ['pusher', 'executor', 'producer']) {
     assert.equal(release.participants[participant].required_contract_set_sha256, release.contract_set_sha256);
