@@ -62,7 +62,7 @@ async function preview(t, width, shape = '401', populated = true, { html = readF
   const controls = { ...R.RS };
   Object.assign(R.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
   R.forgetResults();
-  const old = Object.fromEntries(['document', 'matchMedia', 'localStorage', 'innerHeight', 'scrollY', 'CSS', 'window', 'navigator', 'fetch'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const old = Object.fromEntries(['document', 'matchMedia', 'localStorage', 'innerHeight', 'scrollY', 'CSS', 'window', 'navigator', 'fetch', 'addEventListener', 'removeEventListener'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   const doc = htmlDocument(html);
   if (!populated) {
     // The historical oracle includes the Mac chart hint (⌘ rather than Ctrl).
@@ -80,6 +80,8 @@ async function preview(t, width, shape = '401', populated = true, { html = readF
   globalThis.document = doc;
   globalThis.CSS = { escape: text => text };
   globalThis.innerHeight = 900; globalThis.scrollY = 0;
+  // Settings listens for the page being left while it holds a draft.
+  globalThis.addEventListener = globalThis.removeEventListener = () => {};
   globalThis.matchMedia = query => ({ matches: /prefers-reduced-motion/.test(query) || [...query.matchAll(/max-width: (\d+)px/g)].some(m => width <= Number(m[1])) });
   const f = pageFixture();
   globalThis.localStorage = { getItem: key => key.includes('preview') ? dirtyPreview(f['fleet-config']) : null, setItem() {}, removeItem() {} };

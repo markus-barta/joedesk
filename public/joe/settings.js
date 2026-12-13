@@ -242,7 +242,7 @@ function howSection() {
       <li><span class="n">2</span><span><b>Review changes</b> shows every Before and After value; tick the box when you have read them.</span></li>
       <li><span class="n">3</span><span><b>Confirm review</b> marks that exact version as reviewed.</span></li>
       <li><span class="n">4</span><span><b>${term('send')}</b> writes the next version. Amy and the desks pick it up when they next read it; this board cannot confirm that.</span></li>
-      <li><span class="n">5</span><span><b>Save draft</b> keeps your changes in this browser only. <b>Discard</b> throws them away.</span></li>
+      <li><span class="n">5</span><span><b>Save draft</b> keeps your changes in this browser only. <b>Discard</b> throws them away. Your browser asks before the page closes on changes you have not saved or sent.</span></li>
     </ol>
     <p class="sub how-end">Passwords, tokens, broker access and the ${term('halt', 'emergency stop')} stay in their own host and safety workflows. Board colours stay in this browser.</p>
   </section>`;
@@ -600,7 +600,8 @@ function logHtml(ctx) {
 
 // ---------- The edit bar ----------
 function renderBar(ctx) {
-  const b = M.bar(state);
+  const b = M.bar(state, { stored: draftStored() });
+  guardLeaving();
   const toneIcon = { ok: 'ok', warn: 'half', bad: 'stop', none: 'ring' }[b.tone];
   const lead = b.state === 'unavailable' ? `${term('fleet', 'Fleet settings')} unavailable` : esc(b.lead);
   const note = `<span class="note-i tone-${b.tone}">${icon(toneIcon)}</span><span class="note-t"><b>${lead}</b>${b.rest ? ` · ${esc(b.rest)}` : ''}</span>`;
@@ -613,6 +614,30 @@ function renderBar(ctx) {
 
 // ---------- The draft stored in this browser ----------
 const forgetDraft = () => { try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ } };
+// Read from the storage itself each time: another tab may save or discard there.
+let storedSeen = {};
+function draftStored() {
+  if (!M.isDirty(state)) return false;
+  let text = null;
+  try { text = localStorage.getItem(M.PREVIEW_KEY); } catch { /* storage unavailable: not saved */ }
+  if (storedSeen.text !== text || storedSeen.state !== state) storedSeen = { text, state, stored: M.isStored(text, state) };
+  return storedSeen.stored;
+}
+// Reloading or closing the page with changes that are neither saved here nor
+// sent: the browser asks first, in its own words. It listens only while there
+// is a draft, so a page without one stays in the browser's Back cache.
+let guarding = false;
+function askBeforeLeaving(event) {
+  if (!M.isDirty(state) || draftStored()) return;
+  event.preventDefault();
+  event.returnValue = true; // browsers that do not yet read preventDefault here
+}
+function guardLeaving() {
+  const on = M.isDirty(state);
+  if (on === guarding) return;
+  guarding = on;
+  if (on) addEventListener('beforeunload', askBeforeLeaving); else removeEventListener('beforeunload', askBeforeLeaving);
+}
 // Read once, when the saved settings first arrive. A stranded draft is tried
 // again on each other version, while nothing is being edited.
 function restoreDraft() {
@@ -732,7 +757,8 @@ function saveDraft() {
   if (!editing()) return;
   const replaced = state.stranded;
   try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { toast('The draft could not be saved in this browser.'); return; }
-  if (replaced) { state = { ...state, stranded: null }; renderBar(lastCtx); }
+  if (replaced) state = { ...state, stranded: null };
+  renderBar(lastCtx);
   toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.${replaced ? ` It replaces the one made on version ${M.vnum(replaced.rev)}.` : ''}`);
 }
 
