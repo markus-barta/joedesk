@@ -467,8 +467,9 @@ export const strandedWords = s => `made on version ${vnum(s.stranded.rev)} witho
 
 // The edit bar: the note and which buttons are enabled (spec §8.4, Part A words).
 // A stranded draft is named in every state, and only a write in progress turns
-// Discard off under it.
-export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason) } = {}) {
+// Discard off under it. `stored`: this draft is the one saved in this browser
+// (isStored), so a draft in progress says whether a reload would keep it.
+export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason), stored = false } = {}) {
   const n = changes(s).length, v = vnum(s.config?.rev);
   const off = { discard: false, save: false, review: false, send: false };
   if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : 'editing starts once they arrive', buttons: off };
@@ -504,7 +505,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
   if (errors.length) return noted({ tone: 'bad', state: 'invalid', lead: plural(errors.length, 'setting needs fixing', 'settings need fixing'), rest: `${errors[0].message}${since && `${since}.`}`, buttons });
   if (s.latest) return noted({ tone: 'warn', state: 'outdated', lead: `Version ${vnum(s.latest.rev)} was saved meanwhile`, rest: kept(s.latest.rev), buttons });
   if (isConfirmed(s)) return noted({ tone: 'ok', state: 'reviewed', lead: `${plural(n, 'change')} reviewed`, rest: `ready to send as version ${v + 1}`, buttons });
-  return noted({ tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: 'review before you send', buttons });
+  return noted({ tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: `${stored ? '' : 'not '}saved in this browser; review before you send`, buttons });
 }
 
 // ---------- The browser-local draft (Save draft) ----------
@@ -562,6 +563,14 @@ export function readPreview(text, s) {
   if (!complete) return { s: moved, dropped: false, migrate: true };
   if (!isDirty(moved)) return { s, dropped: false };
   return same ? { s: moved, dropped: false } : { s: moved, dropped: false, movedFrom: baseRev };
+}
+
+// Whether the text stored in this browser brings back exactly the changes now
+// on the page: asked of the reader that a reload uses, so it cannot say "saved"
+// about a draft that would not return.
+export function isStored(text, s) {
+  if (!text || !isDirty(s)) return false;
+  return current(readPreview(text, { ...s, draft: { ...s.base }, overlap: [] }).s) === current(s);
 }
 
 // ---------- The change log (/joe/fleet-config/actions.json) ----------

@@ -24,6 +24,10 @@ const { withNextFleetRevision } = await import('../fleet-config.mjs');
 const schema = JSON.parse(readFileSync(new URL('../contracts/fleet-config.schema.json', import.meta.url)));
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const NB = '\u00a0'; // numbers never part from their units
+// The page's window events under Node: Settings listens here before it is left.
+const leaving = new Set();
+globalThis.addEventListener = (type, fn) => { if (type === 'beforeunload') leaving.add(fn); };
+globalThis.removeEventListener = (type, fn) => { if (type === 'beforeunload') leaving.delete(fn); };
 
 test('Settings browser expectations include Account start in both rendered sections and canonical sub-nav links', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
@@ -424,7 +428,7 @@ test('edit flow: draft, review (dialog rows), tick and confirm, send; each state
   s = M.edit(s, 'desks.maxBusyDesks', ' 6');
   s = M.edit(s, 'quota.codex.reservePct', '20');
   let b = M.bar(s);
-  assert.equal(b.state, 'dirty'); assert.equal(`${b.lead} · ${b.rest}`, '2 changes in your draft · review before you send');
+  assert.equal(b.state, 'dirty'); assert.equal(`${b.lead} · ${b.rest}`, '2 changes in your draft · not saved in this browser; review before you send');
   assert.deepEqual(b.buttons, { discard: true, save: true, review: true, send: false });
   const r = M.review(s);
   assert.equal(r.error, null);
@@ -614,7 +618,7 @@ test('JOED-208 review: every refused field keeps its own error, and the edit bar
   assert.deepEqual(M.discard(s, design()).errors, {});
   s = M.edit(s, 'cadence.usOpenArm', '15:40');
   assert.deepEqual(s.errors, {});
-  assert.equal(text(s), 'dirty/warn: 4 changes in your draft · review before you send');
+  assert.equal(text(s), 'dirty/warn: 4 changes in your draft · not saved in this browser; review before you send');
   const ok = M.review(s);
   assert.equal(ok.error, null); assert.equal(ok.rows.length, 4);
   assert.ok(M.canSend(M.confirm(ok.s, true)));
@@ -1188,7 +1192,7 @@ test('a stored draft that is not shown: named in every state of the edit bar, wi
   }
   const failed = M.finish(M.start(reviewed), M.sendOutcome(0, null, keys));
   const states = {
-    dirty: [dirty, 'review before you send.'],
+    dirty: [dirty, 'not saved in this browser; review before you send.'],
     reviewed: [reviewed, 'ready to send as version 14.'],
     writing: [M.start(reviewed), ''],
     invalid: [M.review(M.edit(dirty, 'desks.maxBusyDesks', '40')).s, 'Busy desks at once must be from 1 to 32.'],
@@ -1311,10 +1315,10 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     store.set(key, legacyDraft());
     p = await open(another());
     p.change(s => s);
-    assert.equal(p.note(), `1 change in your draft · review before you send.${BESIDE}`);
+    assert.equal(p.note(), `1 change in your draft · not saved in this browser; review before you send.${BESIDE}`);
     p.page.saveDraft();
     assert.equal(p.toast(), 'Draft saved in this browser for version 13. It replaces the one made on version 12.');
-    assert.equal(p.note(), '1 change in your draft · review before you send', 'replaced: no longer named');
+    assert.equal(p.note(), '1 change in your draft · saved in this browser; review before you send', 'replaced: no longer named');
     assert.equal(stored().baseRev, 'fc-000013');
     // Nothing else to discard: Discard removes it.
     store.set(key, legacyDraft());
@@ -1323,6 +1327,99 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     assert.equal(store.has(key), false); assert.equal(p.note(), 'No changes · version 13 is current');
   } finally {
     for (const page of pages) clearTimeout(page.toast.timer);
+    for (const [name, descriptor] of Object.entries(real)) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+  }
+});
+
+test('a draft is called saved only when a reload would bring back exactly the changes on the page', () => {
+  const clean = M.editState(design()), one = M.edit(clean, 'desks.maxBusyDesks', '6'), text = M.previewPayload(one);
+  const words = (s, stored) => { const b = M.bar(s, { stored }); return `${b.lead} · ${b.rest}`; };
+  assert.equal(M.isStored(text, one), true);
+  assert.equal(words(one, true), '1 change in your draft · saved in this browser; review before you send');
+  assert.equal(words(one, false), '1 change in your draft · not saved in this browser; review before you send');
+  assert.deepEqual(M.bar(one, { stored: true }).buttons, M.bar(one).buttons, 'the words change, no button does');
+  // Nothing stored, nothing readable, or nothing changed.
+  for (const none of [null, '', 'not json', '{}', M.previewPayload(clean)]) assert.equal(M.isStored(none, one), false, String(none));
+  assert.equal(M.isStored(text, clean), false, 'no draft, so none is saved');
+  // One more change, another value, or one change taken back is a different draft; the same value again is not.
+  const two = M.edit(one, 'cadence.darwin', 'darwin-two');
+  assert.equal(M.isStored(text, two), false);
+  assert.equal(M.isStored(M.previewPayload(two), one), false);
+  assert.equal(M.isStored(text, M.edit(one, 'desks.maxBusyDesks', '7')), false);
+  assert.equal(M.isStored(text, M.edit(M.edit(one, 'desks.maxBusyDesks', '7'), 'desks.maxBusyDesks', '6')), true);
+  // Reviewed, or read beside a newer version: still the stored draft. Moved onto
+  // that version too: a reload lays the same changes over it.
+  assert.equal(M.isStored(text, M.review(one).s), true);
+  const newer = M.adopt(one, another());
+  assert.equal(M.isStored(text, newer), true);
+  assert.equal(M.isStored(text, M.review(newer).s), true);
+  // A release 56 draft returns on its own version only; elsewhere it is kept but not shown.
+  const legacy = legacyDraft('desks.maxBusyDesks', '6');
+  assert.equal(M.isStored(legacy, one), true);
+  assert.equal(M.isStored(legacy, M.edit(M.editState(another()), 'desks.maxBusyDesks', '6')), false);
+});
+
+test('rendered Settings: the page says whether the draft is saved, and is not left with an unsaved one without asking', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const real = Object.fromEntries(['document', 'matchMedia', 'localStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const put = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  const store = new Map();
+  let refuse = false;
+  put('localStorage', { getItem: key => store.get(key) ?? null, removeItem: key => { store.delete(key); },
+    setItem: (key, value) => { if (refuse) throw new Error('QuotaExceededError'); store.set(key, String(value)); } });
+  put('matchMedia', () => ({ matches: false }));
+  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><div id="toast"></div>');
+  doc.getElementById = id => doc.querySelector(`#${id}`);
+  doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
+  put('document', doc);
+  leaving.clear();
+  // What a reload does: every listener may ask; none listening asks nothing.
+  const asks = () => {
+    const event = { prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } };
+    for (const fn of leaving) fn(event);
+    assert.equal(event.prevented, event.returnValue === true);
+    return event.prevented;
+  };
+  let page;
+  try {
+    const { addTerms } = await import('../public/joe/ui.js');
+    addTerms(M.FIELD_TERMS);
+    page = await builders('settings.js', ['buildSkeleton', 'update', 'saveDraft', 'discardDraft'], 'leave-guard');
+    page.buildSkeleton();
+    const ctx = { feeds: { 'fleet-config': { value: design(), reason: null } }, states: {}, now: valid.data.receivedAt };
+    const note = () => doc.querySelector('#editNote').textContent;
+    const set = value => page.update(M.edit({ ...page.settingsState(), config: ctx.feeds['fleet-config'].value }, 'desks.maxBusyDesks', value));
+    const UNSAVED = '1 change in your draft · not saved in this browser; review before you send';
+    const SAVED = '1 change in your draft · saved in this browser; review before you send';
+    page.renderSettings(ctx);
+    assert.equal(leaving.size, 0, 'a page without a draft has no leave listener'); assert.equal(asks(), false);
+    set('6');
+    assert.equal(note(), UNSAVED); assert.equal(asks(), true);
+    // A browser that refuses the write: not saved, and still said so.
+    refuse = true; page.saveDraft(); refuse = false;
+    assert.equal(doc.querySelector('#toast').textContent, 'The draft could not be saved in this browser.');
+    assert.equal(note(), UNSAVED); assert.equal(asks(), true);
+    page.saveDraft();
+    assert.equal(note(), SAVED); assert.equal(asks(), false);
+    // Edited again, the stored draft is an older one.
+    set('7');
+    assert.equal(note(), UNSAVED); assert.equal(asks(), true);
+    page.saveDraft();
+    assert.equal(note(), SAVED); assert.equal(asks(), false);
+    // Another tab discards it: asked at once, said at the next render.
+    store.delete(M.PREVIEW_KEY);
+    assert.equal(asks(), true);
+    page.renderSettings(ctx);
+    assert.equal(note(), UNSAVED);
+    // Back at the saved value, or discarded: nothing to lose.
+    set('5');
+    assert.equal(leaving.size, 0); assert.equal(asks(), false);
+    set('6'); assert.equal(leaving.size, 1);
+    page.discardDraft();
+    assert.equal(note(), 'No changes · version 12 is current'); assert.equal(leaving.size, 0);
+  } finally {
+    clearTimeout(page?.toast.timer);
+    leaving.clear();
     for (const [name, descriptor] of Object.entries(real)) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
   }
 });

@@ -11,7 +11,7 @@ import { decimalUnits, divRound, UNIT } from './contracts/decimal.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { placeWindow, resolveView, resizeWindow } from './history-model.js';
 import { trustedCurrent } from './board-state.js';
-import { dayDM, timeHM, digits, MONTH, MINUS, NB } from './format.js';
+import { dayDM, viennaTimeHM, digits, MONTH, MINUS, NB } from './format.js';
 
 export const RANGES = Object.freeze(['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All']);
 const MIN = 60e3, HOUR = 3600e3, DAY = 864e5;
@@ -177,7 +177,7 @@ export function spanWords(ms) {
   const d = Math.floor(ms / DAY);
   return `${d}${NB}day${d === 1 ? '' : 's'}`;
 }
-const when = (ms, withTime) => { const at = new Date(ms).toISOString(); return withTime ? `${dayDM(at)}, ${timeHM(at)}` : dayDM(at); };
+const when = (ms, withTime) => { const at = new Date(ms).toISOString(); return withTime ? `${dayDM(at)}, ${viennaTimeHM(at)}` : dayDM(at); };
 export function recordingText(cov, source, now) {
   if (!cov.recorded || cov.complete) return '';
   const so = source === 'daily' ? `${cov.days}${NB}day${cov.days === 1 ? '' : 's'}` : spanWords(now - cov.first);
@@ -377,6 +377,9 @@ function midnight(day) {
 }
 const dayIndex = day => Math.round(Date.parse(`${day}T00:00:00Z`) / DAY);
 const MON3 = MONTH.map(m => m.slice(0, 3));
+// Chart text is 10.5 px monospace (about 6.4 px per character). Keep the
+// existing 40 px minimum room, but reserve longer fallback-hour labels fully.
+const axisLabelRoom = text => Math.max(40, text.length * 6.4 + 8);
 export function timeLabels(x0, x1, pw, gap = 56) {
   const span = x1 - x0, perMs = span > 0 ? pw / span : 0;
   const ticks = [];
@@ -397,7 +400,7 @@ export function timeLabels(x0, x1, pw, gap = 56) {
       const start = midnight(day), next = nextDay(day), end = midnight(next);
       if (start > x1) break;
       if (minute) {
-        for (let at = start; at < end && at <= x1; at += minute * MIN) if (at >= x0) ticks.push({ at, text: at === start ? dayDM(new Date(at).toISOString()) : timeHM(new Date(at).toISOString()), date: at === start });
+        for (let at = start; at < end && at <= x1; at += minute * MIN) if (at >= x0) ticks.push({ at, text: at === start ? dayDM(new Date(at).toISOString()) : viennaTimeHM(new Date(at).toISOString()), date: at === start });
       } else if (start >= x0) {
         const index = dayIndex(day), weekday = (index + 3) % 7; // 1970-01-01 was a Thursday: 0 is Monday
         const step = days === 14 ? weekday === 0 && Math.floor(index / 7) % 2 === 0 : days === 7 ? weekday === 0 : index % days === 0;
@@ -408,8 +411,8 @@ export function timeLabels(x0, x1, pw, gap = 56) {
   }
   const labels = [];
   for (const tick of ticks) {
-    const px = (tick.at - x0) * perMs;
-    if (px > pw - 40 || (labels.length && px - (labels.at(-1).x - x0) * perMs < gap)) continue;
+    const px = (tick.at - x0) * perMs, previous = labels.at(-1);
+    if (px + axisLabelRoom(tick.text) > pw || (previous && px - (previous.x - x0) * perMs < Math.max(gap, axisLabelRoom(previous.text)))) continue;
     labels.push({ x: tick.at, text: tick.text, anchor: 'start', date: tick.date });
   }
   // Within days the dashed lines mark each midnight; across weeks and months

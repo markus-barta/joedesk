@@ -882,7 +882,7 @@ try {
       await mouse('[data-wday="0"][data-d="sat"]'); await still('wake window day');
       const dirty = await note();
       const saved = await ev(`Object.fromEntries([...document.querySelectorAll('#setMain [data-saved]')].map(e => [e.dataset.saved, __audit.visible(e) ? e.textContent : '']))`);
-      check('AC-24', `${tag}: six changes in the draft; review before you send`, N(dirty.text) === '6 changes in your draft · review before you send' && J(dirty.buttons) === J([true, true, true, false]), dirty);
+      check('AC-24', `${tag}: six changes in the draft, not saved in this browser; review before you send`, N(dirty.text) === '6 changes in your draft · not saved in this browser; review before you send' && J(dirty.buttons) === J([true, true, true, false]), dirty);
       check('AC-24', `${tag}: each changed setting shows its saved value; the reserve's meter follows the draft, and no caption repeats its %`,
         N(saved['desks.maxBusyDesks']) === 'Saved: 5 desks' && N(saved['quota.codex.reservePct']) === 'Saved: 15 %' && N(saved['quota.behavior.amber']) === 'Saved: Slow down nonessential work' && N(saved['desks.keep']) === 'Saved: SXR8, TSLA' &&
         N(saved['cadence.usOpenArm']) === 'Saved: 15:35 Vienna time' && N(saved['cadence.wakeWindows']) === 'Saved: 2 wake windows' && saved['quota.grok.reservePct'] === '' &&
@@ -950,13 +950,17 @@ try {
       const b = await designBoard();
       await openSettings(b, viewport, 'light');
       await type(fieldSel('amy.routines.close'), 'Close of day recap');
+      const unsaved = await note();
       await mouse('#savePreview');
+      const savedBar = await note(), asked = page.leavePrompts.length;
+      check('AC-24', `${tag}: the edit bar says whether the draft is saved in this browser`, N(unsaved.text) === '1 change in your draft · not saved in this browser; review before you send' &&
+        N(savedBar.text) === '1 change in your draft · saved in this browser; review before you send' && J(savedBar.buttons) === J(unsaved.buttons), { unsaved, savedBar });
       check('AC-24', `${tag}: Save draft keeps the draft in this browser for version 12`, (await toastText()) === 'Draft saved in this browser for version 12.' &&
         JSON.parse(await ev(`localStorage.getItem('joe-fleet-config-preview-v1')`)).baseRev === 'fc-000012');
       await load(page, b.url, 'settings');
       await waitFor(page, `document.querySelector('${fieldSel('amy.routines.close')}')?.value === 'Close of day recap'`);
       const restored = await note();
-      check('AC-24', `${tag}: after a reload the saved draft is back, still to be reviewed`, N(restored.text) === '1 change in your draft · review before you send' && N(await ev(`document.querySelector('[data-saved="amy.routines.close"]').textContent`)) === 'Saved: Close recap', restored);
+      check('AC-24', `${tag}: after a reload, which asks nothing, the saved draft is back, still to be reviewed`, page.leavePrompts.length === asked && N(restored.text) === '1 change in your draft · saved in this browser; review before you send' && N(await ev(`document.querySelector('[data-saved="amy.routines.close"]').textContent`)) === 'Saved: Close recap', restored);
       await mouse('#discardBtn');
       const discarded = await note();
       check('AC-24', `${tag}: Discard restores the saved settings and forgets the draft`, (await toastText()) === 'Draft discarded. The fields show the saved settings again.' && N(discarded.text) === 'No changes · version 12 is current' &&
@@ -981,8 +985,15 @@ try {
       await auditScreen(page, viewport, 'light', 'settings (invalid)');
       await type(fieldSel('cadence.usOpenArm'), '15:40');
       const fixed = await refusal(), fixedBar = await note();
-      check('AC-24', `${tag}: a valid value clears the message at once`, !fixed.shown && fixed.invalid === null && N(fixedBar.text) === '1 change in your draft · review before you send', { fixed, fixedBar });
-      await mouse('#discardBtn');
+      check('AC-24', `${tag}: a valid value clears the message at once`, !fixed.shown && fixed.invalid === null && N(fixedBar.text) === '1 change in your draft · not saved in this browser; review before you send', { fixed, fixedBar });
+      // Left without saving: the browser asks once. Without a draft it asks nothing.
+      const prompts = page.leavePrompts.length;
+      await load(page, b.url, 'settings');
+      await waitFor(page, `document.getElementById('editNote').dataset.state === 'clean'`);
+      const left = page.leavePrompts.length - prompts;
+      await load(page, b.url, 'settings');
+      await waitFor(page, `document.getElementById('editNote').dataset.state === 'clean'`);
+      check('AC-24', `${tag}: leaving with an unsaved draft asks once; leaving without one asks nothing`, left === 1 && page.leavePrompts.length === prompts + 1, { left, total: page.leavePrompts.length - prompts });
       await resetToast();
     }
   }
@@ -1055,7 +1066,7 @@ try {
       await load(page, b.url, 'settings');
       await waitFor(page, `document.querySelector('${fieldSel('amy.routines.close')}')?.value === 'Close of day recap'`);
       const moved = await note(), movedToast = await toastText();
-      check('AC-24', `${tag}: after a reload the saved draft is kept on version 15 and the page says so`, N(moved.text) === '2 changes in your draft · review before you send' &&
+      check('AC-24', `${tag}: after a reload the saved draft is kept on version 15 and the page says so`, N(moved.text) === '2 changes in your draft · saved in this browser; review before you send' &&
         N(movedToast) === 'Your saved draft was made on version 14. Its changes are kept on version 15; review them before you send.', { moved, movedToast });
       // Saved again once it is on version 15, the draft still says what both changed after another reload.
       await mouse('#reviewBtn'); await mouse('#diffCancel');

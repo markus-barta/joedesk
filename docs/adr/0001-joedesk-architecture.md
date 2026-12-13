@@ -1419,7 +1419,10 @@ while its version is the saved one. On any other version it cannot be
 moved. If every value in it is saved already, the page removes it. Otherwise
 it is kept, and the edit bar says it is not shown, beside whatever else the
 bar reports, a send's outcome included, until Discard removes it or Save
-draft replaces it. Discard takes changes on the page first.
+draft replaces it. Discard takes changes on the page first. While changes
+wait for review the edit bar says whether the draft is saved in this
+browser; with changes neither saved nor sent, the browser asks before the
+page is reloaded or closed.
 
 **Paper and KEEP.** PAPER is fixed: the candidate is always the saved
 settings plus validated changes with `mode = "paper"`, and the writer refuses

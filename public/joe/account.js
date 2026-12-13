@@ -6,7 +6,7 @@
 // History's natural input and, on wider screens, an overview strip.
 // Read-only: nothing here can trade, and kept holdings are never actionable.
 import { $, $$, icon, term, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
-import { esc, money, digits, dayDM, dayDDM, timeHM, age, MINUS, NB, cashAmount } from './format.js';
+import { esc, money, digits, dayDM, dayDDM, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
@@ -331,7 +331,7 @@ function requestDraw() {
   if (boardSession.signedOut() || last.frame || typeof requestAnimationFrame !== 'function') return;
   last.frame = requestAnimationFrame(() => { last.frame = 0; draw(); });
 }
-const whenText = ms => { const at = new Date(Math.round(ms)).toISOString(); return `${dayDDM(at)}, ${timeHM(at)}`; };
+const whenText = ms => { const at = new Date(Math.round(ms)).toISOString(); return `${dayDDM(at)}, ${viennaTimeHM(at)}`; };
 // One wording for the visible tooltip and the polite keyboard announcement.
 export function pointDetails(p, x, series) {
   if (!p) return { html: '', text: '' };
@@ -342,10 +342,10 @@ export function pointDetails(p, x, series) {
   const at = new Date(p.x).toISOString(), value = money(p.u);
   if (series.source === 'daily') {
     const today = p.i === series.t.length - 1 && series.live === p.x;
-    const lines = [`${dayDDM(at)} · ${today ? 'so far today' : 'last value of the day'}`, `${value} at ${timeHM(at)} Vienna time`];
-    return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b><br>${esc(value)} <span class="t2">at ${esc(timeHM(at))} Vienna time</span>` };
+    const lines = [`${dayDDM(at)} · ${today ? 'so far today' : 'last value of the day'}`, `${value} at ${viennaTimeHM(at)} Vienna time`];
+    return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b><br>${esc(value)} <span class="t2">at ${esc(viennaTimeHM(at))} Vienna time</span>` };
   }
-  const lines = [`${dayDDM(at)}, ${timeHM(at)} Vienna time`, value];
+  const lines = [`${dayDDM(at)}, ${viennaTimeHM(at)} Vienna time`, value];
   return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b><br>${esc(value)}` };
 }
 // What a change covers, in a few words for its chip: since when, when it
@@ -355,15 +355,15 @@ export function pointDetails(p, x, series) {
 const spanChip = ([a, b], source, toNow) => {
   const at = ms => new Date(ms).toISOString();
   if (source === 'daily') return toNow ? `since ${dayDM(at(a))}` : `${dayDM(at(a))} – ${dayDM(at(b))}`;
-  const moment = (ms, sameDay) => (sameDay ? timeHM(at(ms)) : b - ms < 6 * 864e5 ? `${dayDDM(at(ms)).split(' ')[0]} ${timeHM(at(ms))}` : `${dayDM(at(ms))}, ${timeHM(at(ms))}`);
+  const moment = (ms, sameDay) => (sameDay ? viennaTimeHM(at(ms)) : b - ms < 6 * 864e5 ? `${dayDDM(at(ms)).split(' ')[0]} ${viennaTimeHM(at(ms))}` : `${dayDM(at(ms))}, ${viennaTimeHM(at(ms))}`);
   const sameDay = dayDM(at(a)) === dayDM(at(b));
-  return toNow ? `since ${moment(a, sameDay)}` : `${moment(a, sameDay)} – ${sameDay ? timeHM(at(b)) : moment(b, false)}`;
+  return toNow ? `since ${moment(a, sameDay)}` : `${moment(a, sameDay)} – ${sameDay ? viennaTimeHM(at(b)) : moment(b, false)}`;
 };
 const spanLabel = ([a, b], source, toNow) => {
   const at = ms => new Date(ms).toISOString();
   if (source === 'daily') return `${dayDM(at(a))} – ${toNow ? 'now' : dayDM(at(b))}`;
   const sameDay = dayDM(at(a)) === dayDM(at(b));
-  return `${dayDM(at(a))}, ${timeHM(at(a))} – ${toNow ? 'now' : sameDay ? timeHM(at(b)) : `${dayDM(at(b))}, ${timeHM(at(b))}`}`;
+  return `${dayDM(at(a))}, ${viennaTimeHM(at(a))} – ${toNow ? 'now' : sameDay ? viennaTimeHM(at(b)) : `${dayDM(at(b))}, ${viennaTimeHM(at(b))}`}`;
 };
 
 // What the chart and the strip are drawn for. Anything else (a new live
