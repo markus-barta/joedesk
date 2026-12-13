@@ -2,14 +2,18 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261212040337.0.0` (`inspr-calver-3`, stable sequence 54), reserved once at `2026-12-12T04:03:37Z` for collapsible older release history, receipt-backed Today percentages and exact daily desk closes (#190/#191/#192, with browser-gate follow-up #194; no release-54 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
+**Candidate version:** `261212190328.0.0` (`inspr-calver-3`, stable sequence 55), reserved once at `2026-12-12T19:03:28Z` for refused fleet-setting reasons at their fields, honest Account gap tooltips and executor-owned daily closes (#196/#197/#198; no release-55 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
 
-**Last deployed release:** `inspr-calver-3` / `261211103635.0.0` / sequence 53,
-published on `main` at `eaabf7e546d7922ddf21f252b9e718a5b95b7a0b` by PR #189 and
-live on csb0 since 15:51 Europe/Vienna on 2026-12-11; `/joe/healthz` was
-verified. No adoption record for sequence 53 is available in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 53, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261212040337.0.0` / sequence 54,
+published on `main` at `3d28755b7229e59a3e47fa980160fc4f4947aa23` by PR #195 and
+live on csb0 since 07:30 Europe/Vienna on 2026-12-12; `/joe/healthz` was
+verified. No adoption record for sequence 54 is available in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 54, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 53 (`261211103635.0.0`) was published on `main` at
+`eaabf7e546d7922ddf21f252b9e718a5b95b7a0b` by PR #189 and previously live on
+csb0 since 15:51 Europe/Vienna on 2026-12-11; `/joe/healthz` was verified. No
+adoption record for sequence 53 is available in this repository.
 Sequence 52 (`261210192410.0.0`) was published on `main` at
 `eaa009059bd8d42cbcb8e89bfd49f8a55c1df3a2` by PR #183 and previously live on
 csb0 since 01:23 Europe/Vienna on 2026-12-11; `/joe/healthz` was verified. No
@@ -84,14 +88,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-54 candidate has not been published. The candidate
+cutover**. The sequence-55 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -141,7 +145,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261212040337.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261212190328.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -3748,6 +3752,55 @@ through 26, then legacy; all previous entries retain their original content.
 Earlier preparation sections record their reservation-time state.
 
 - Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.
+
+Contract revision 11 remains accepted beside revision 10 under the same schema
+ID, and the complete contract set remains
+`43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
+
+## Release 55 candidate
+
+Reserve `261212190328.0.0` at `2026-12-12T19:03:28Z` as `inspr-calver-3`, stable sequence 55,
+for changes merged to `main` by integration PR #199 (head `8425b17`, main
+merge `e39392d`), whose octopus merge `a88a1b2` preserves the approved feature
+heads: #196 (JOED-208; head `4ec91d7`) keeps reasons for refused fleet-setting
+changes at their fields and in the edit bar until they are fixed; #197 (head
+`4c88b5b`) makes Account tooltips report an instant strictly inside a skipped
+or nonconsecutive-day history gap as unrecorded while retaining the exact gap
+edges; and #198 (head `e0b7fe7`) keeps every non-null executor close for a
+finished Vienna day, using the board's last exact observation only for an
+omitted or null close. The open Vienna day remains tied to current snapshot
+equity.
+
+Integration restored release 54's historical wording, kept #198's current
+source-authority documentation, aligned the History comment and Results test
+helper, and added coverage for a supplied zero close and Account gap branches.
+It resealed the six changed runtime files once at `8425b17` before PR #199
+merged to `main`.
+
+No release ticket is recorded for release 55. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating JOED-208 or a feature or
+integration PR number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 54 (`261212040337.0.0`), main
+`3d28755b7229e59a3e47fa980160fc4f4947aa23` (PR #195), live on csb0 since
+07:30 Europe/Vienna on 2026-12-12 with `/joe/healthz` verified. No adoption
+record for sequence 54 is available in this repository, so none is
+reconstructed. The sequence-53, sequence-52, sequence-51, sequence-50,
+sequence-49, sequence-48 and sequence-47 adoption records are also absent, and
+the sequence-46 record `adoption/261111154448.0.0.json` is unchanged. About
+orders 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39,
+38, 37 through 26, then legacy; all previous entries retain their original
+content. Earlier preparation sections record their reservation-time state.
+
+- Release 55: Settings (#196) keeps reasons for refused fleet-setting changes at their fields until fixed; Account (#197) tooltips no longer borrow a recorded close from inside a visible history gap; Results (#198) keeps the executor's own daily close for every finished day and uses the board's last exact observation only where none was supplied. This corrects release 54's note: release 54 (#192) also replaced supplied producer daily closes that differed from the board's last exact observation although its note mentioned only omitted ones. The contract set is unchanged.
 
 Contract revision 11 remains accepted beside revision 10 under the same schema
 ID, and the complete contract set remains

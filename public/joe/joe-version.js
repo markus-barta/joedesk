@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261212040337.0.0",
+    APP_VERSION: "261212190328.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 54,
+    RELEASE_SEQUENCE: 55,
     VERSION_HISTORY: [
+      {
+        version: "261212190328.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-12",
+        title: "Actionable Settings, honest gaps, executor closes",
+        changes: [
+          "Release 55: Settings (#196) keeps reasons for refused fleet-setting changes at their fields until fixed; Account (#197) tooltips no longer borrow a recorded close from inside a visible history gap; Results (#198) keeps the executor's own daily close for every finished day and uses the board's last exact observation only where none was supplied. This corrects release 54's note: release 54 (#192) also replaced supplied producer daily closes that differed from the board's last exact observation although its note mentioned only omitted ones. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261212040337.0.0",
         versionScheme: "inspr-calver-3",
