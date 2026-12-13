@@ -995,33 +995,70 @@ try {
       await openSettings(b, viewport, theme);
       await mouse('[data-bump="1"][data-for="desks.maxBusyDesks"]');
       await mouse('#reviewBtn'); await mouse('#diffDlg .check'); await mouse('#diffConfirm');
-      // Another reviewer sends version 13 first.
-      const other = designFleet(); other.quota.codex.reservePct = 25;
-      const r = await fetch(`${b.url}fleet-config/propagate`, { method: 'POST', headers: { 'x-auth-request-user': 'amy', origin: `http://127.0.0.1:${b.port}`, 'content-type': 'application/json' }, body: J({ baseRev: 'fc-000012', config: other }) });
-      check('AC-24', `${tag}: another send writes version 13 first`, r.status === 200, r.status);
+      // Another reviewer sends the next version first.
+      const otherSend = async change => {
+        const config = await served(b), baseRev = config.rev;
+        change(config);
+        const r = await fetch(`${b.url}fleet-config/propagate`, { method: 'POST', headers: { 'x-auth-request-user': 'amy', origin: `http://127.0.0.1:${b.port}`, 'content-type': 'application/json' }, body: J({ baseRev, config }) });
+        return r.status;
+      };
+      const reviewed = () => ev(`(() => { const d = document.getElementById('diffDlg'), also = [...d.querySelectorAll('.d-also')], box = d.getBoundingClientRect();
+        return { open: d.open, base: document.getElementById('diffBase').innerText, rows: [...d.querySelectorAll('#diffList li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()),
+          whole: also.every(p => { const r = document.createRange(); r.selectNodeContents(p); const t = r.getBoundingClientRect(); return t.left >= box.left && t.right <= box.right && d.scrollWidth <= d.clientWidth; }) }; })()`);
+      const first = await otherSend(c => { c.quota.codex.reservePct = 25; });
+      check('AC-24', `${tag}: another send writes version 13 first`, first === 200, first);
       const since = page.requests.length;
       await mouse('#sendBtn'); sends++;
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'failed'`);
       await waitFor(page, `document.querySelector('#log li')?.innerText.includes('the version had changed')`);
+      await waitFor(page, `!document.getElementById('reviewBtn').disabled`);
       const failed = await note(), tst = await toastText();
       const body = JSON.parse(posts(since)[0]?.postData ?? 'null');
-      check('AC-24', `${tag}: the stale send reads "revision changed to fc-000013; reload before retrying" in the edit bar and the toast`, N(failed.text) === 'Not sent · version 12 was not confirmed as written: revision changed to fc-000013; reload before retrying.' &&
-        N(tst) === 'Sending failed for version 12 (Busy desks at once): revision changed to fc-000013; reload before retrying.' && posts(since).length === 1 && body?.baseRev === 'fc-000012' && body.config.mode === 'paper', { failed, tst });
+      check('AC-24', `${tag}: the stale send names the version saved meanwhile in the edit bar and the toast, and says the draft is kept`, N(failed.text) === 'Not sent · version 13 was saved meanwhile. Your change is kept; review it against version 13.' &&
+        N(tst) === 'Sending failed for version 12 (Busy desks at once): version 13 was saved meanwhile.' && posts(since).length === 1 && body?.baseRev === 'fc-000012' && body.config.mode === 'paper', { failed, tst });
       const log = await ev(`[...document.querySelectorAll('#log li')].slice(0, 2).map(l => l.innerText.replace(/\\s+/g, ' ').trim())`);
       // The server lists every key in which the stale draft differs from the current version.
       check('AC-24', `${tag}: the conflict is audited: "Not sent · the version had changed", attributed, below it the other send`, new RegExp(`^Not sent .* Version 13 · not changed ${ACTOR} · the version had changed · (Codex capacity kept free, )?Busy desks at once$`).test(N(log[0])) && /^Sent .* Version 12 ?13 amy · Codex capacity kept free$/.test(N(log[1])), log);
-      check('AC-24', `${tag}: the draft is kept for the reader to reload; nothing of it was written`, (await ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`)) === '6' && J(failed.buttons) === J([true, true, true, false]) &&
+      check('AC-24', `${tag}: the draft is kept to be reviewed again; nothing of it was written`, (await ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`)) === '6' && J(failed.buttons) === J([true, true, true, false]) &&
         (await served(b)).desks.maxBusyDesks === 5 && (await served(b)).rev === 'fc-000013');
-      if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-stale`, 'Settings: a stale version, "revision changed to fc-000013; reload before retrying"');
+      if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-stale`, 'Settings: a send refused because version 13 was saved meanwhile; the draft is kept');
       await auditScreen(page, viewport, theme, 'settings (stale version)');
-      // Reload (Discard) takes version 13; the retry is reviewed and sent as version 14.
-      await mouse('#discardBtn');
-      check('AC-24', `${tag}: Discard takes the newest saved version`, N((await note()).text) === 'No changes · version 13 is current' && (await ev(`document.querySelector('${fieldSel('quota.codex.reservePct')}').value`)) === '25');
-      await mouse('[data-bump="1"][data-for="desks.maxBusyDesks"]');
-      await mouse('#reviewBtn'); await mouse('#diffDlg .check'); await mouse('#diffConfirm');
+      // The kept draft is reviewed against version 13 and sent as version 14, the other send's change included.
+      await mouse('#reviewBtn');
+      const again = await reviewed();
+      check('AC-24', `${tag}: the review is against version 13 and lists only the reader's own change`, again.open && again.base === 'Version 13' && J(again.rows.map(N)) === J(['Busy desks at once desks.maxBusyDesks Before: 5 desks After: 6 desks']) &&
+        (await ev(`document.querySelector('${fieldSel('quota.codex.reservePct')}').value`)) === '25', again);
+      await mouse('#diffDlg .check'); await mouse('#diffConfirm');
       await mouse('#sendBtn'); sends++;
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'sent'`);
-      check('AC-24', `${tag}: the retry after the reload is sent as version 14`, N((await note()).text).startsWith('Sent version 14') && (await served(b)).rev === 'fc-000014');
+      const merged = await served(b);
+      check('AC-24', `${tag}: the retry is sent as version 14 and keeps the other send's change`, N((await note()).text).startsWith('Sent version 14') && merged.rev === 'fc-000014' && merged.desks.maxBusyDesks === 6 && merged.quota.codex.reservePct === 25, merged);
+      await resetToast();
+      // Another send while the reader edits: the edit bar says so before any send, and the review marks what both changed.
+      await type(fieldSel('quota.codex.reservePct'), '20');
+      await type(fieldSel('amy.routines.close'), 'Close of day recap');
+      await mouse('#savePreview');
+      const second = await otherSend(c => { c.quota.codex.reservePct = 30; });
+      await ev(`window.__joedesk.refresh('fleet').then(() => true)`);
+      const outdated = await note();
+      check('AC-24', `${tag}: a version saved while editing is named in the edit bar at once; the draft stays and can be reviewed, not sent`, second === 200 && outdated.state === 'outdated' && N(outdated.text) === 'Version 15 was saved meanwhile · your 2 changes are kept; review them against version 15' &&
+        J(outdated.buttons) === J([true, true, true, false]) && (await ev(`document.querySelector('${fieldSel('quota.codex.reservePct')}').value`)) === '20', { second, outdated });
+      await auditScreen(page, viewport, theme, 'settings (newer version while editing)');
+      await mouse('#reviewBtn');
+      const both = await reviewed();
+      check('AC-24', `${tag}: the review marks the setting both changed, whole inside the dialog`, both.base === 'Version 15' && both.whole && J(both.rows.map(N)) === J(['Codex capacity kept free quota.codex.reservePct Before: 30 % After: 20 % Another save changed this too. Sending replaces that value with yours.',
+        'Close of day amy.routines.close Before: Close recap After: Close of day recap']), both);
+      if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-newer-review`, 'Settings: a draft reviewed against a version saved meanwhile; a setting both changed says so');
+      await mouse('#diffCancel');
+      // The draft saved before version 15 comes back on it after a reload.
+      await resetToast();
+      await load(page, b.url, 'settings');
+      await waitFor(page, `document.querySelector('${fieldSel('amy.routines.close')}')?.value === 'Close of day recap'`);
+      const moved = await note(), movedToast = await toastText();
+      check('AC-24', `${tag}: after a reload the saved draft is kept on version 15 and the page says so`, N(moved.text) === '2 changes in your draft · review before you send' &&
+        N(movedToast) === 'Your saved draft was made on version 14. Its changes are kept on version 15; review them before you send.', { moved, movedToast });
+      await mouse('#discardBtn');
+      check('AC-24', `${tag}: Discard takes the newest saved version`, N((await note()).text) === 'No changes · version 15 is current' && (await ev(`document.querySelector('${fieldSel('quota.codex.reservePct')}').value`)) === '30');
       await resetToast();
     }
   }
@@ -1419,7 +1456,7 @@ try {
     const b = await designBoard();
     const widths = Array.from({ length: (1440 - 390) / 10 + 1 }, (_, i) => 390 + i * 10);
     // Long outcomes, including a stored write alongside the last-good read note.
-    const LONGEST = [['Not sent', 'version 12 was not confirmed as written: revision changed to fc-000013; reload before retrying.'],
+    const LONGEST = [['Not sent', 'version 13 was saved meanwhile. Your 14 changes are kept; review them against version 13.'],
       ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.'],
       ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good.']];
     for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
@@ -1678,6 +1715,10 @@ Every screenshot was taken again. What changed, per fix:
   could not record it. The desks’ reload is not confirmed." with the warning
   icon, the toast says the change log shows it as pending, and the change log
   does (\`1440-light-settings-stored.png\`). Only a 409 is a stale version.
+- **A version saved meanwhile.** While the reader edits, the edit bar names it
+  ("Version 15 was saved meanwhile · your 2 changes are kept; …") and Send is
+  off. Review changes compares only the reader's changes with that version and
+  marks a setting both changed (\`1440-light-settings-newer-review.png\`).
 - **Malformed browser draft.** A saved draft with a value of the wrong shape
   (for example wake windows \`null\`) or a key that is not editable is dropped
   with "Draft discarded. The fields show the saved settings again."; every
@@ -1702,7 +1743,7 @@ Every screenshot was taken again. What changed, per fix:
 | --- | --- | --- |
 | AC-22 Mode, Account start, then Runtime state; all leaf keys as data-key with visible mono text, against the schema file | \`AC-22\` (clean, starter file, unavailable; six combos) | \`schema keys\`, \`Settings browser expectations\` (\`test/settings-model.mjs\`) |
 | AC-23 today's editable/read-only split; phone fleet settings read-only with the note, no visible inputs before opening Account start | \`AC-23\` | \`editability\`, \`phone Settings note\` |
-| AC-24 Edit → Review changes (dialog + tick) → Confirm → Send; edit-bar states and toasts; stale version "revision changed to …; reload before retrying"; audited | \`AC-24\` (edited, draft, stale = 409, failure = plain 500 / no answer / unreadable, stored = 500 naming the version, malformed draft, long values, unavailable) | \`edit flow\`, \`stale version\`, \`stored, change log unfinished\`, \`review\`, \`load states\`, \`browser draft\`, \`candidate\`, \`validation\`, \`diff model\`; server: \`Fleet Config propagates one atomic paper revision…\` |
+| AC-24 Edit → Review changes (dialog + tick) → Confirm → Send; edit-bar states and toasts; a version saved meanwhile is named, the draft kept and reviewed against it; audited | \`AC-24\` (edited, draft, stale = 409 and newer version while editing, failure = plain 500 / no answer / unreadable, stored = 500 naming the version, malformed draft, long values, unavailable) | \`edit flow\`, \`stale version\`, \`stored, change log unfinished\`, \`review\`, \`load states\`, \`browser draft\`, \`candidate\`, \`validation\`, \`diff model\`; server: \`Fleet Config propagates one atomic paper revision…\` |
 | AC-25 seven rows; "Not reported"; no secrets, tokens, full account numbers or env content | \`AC-25\` (frozen clocks: the same on any runner) | — |
 | AC-26 sub-nav reaches every section, including Account start, and marks the one in view | \`AC-26\` (clicks and scrolling; nothing moves) | \`Settings browser expectations\` |
 | AC-27 How it works, Where this is defined with Sources, Change log, Appearance, About | \`AC-27\` | \`change log\` |

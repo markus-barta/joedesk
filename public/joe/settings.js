@@ -603,7 +603,7 @@ function renderBar(ctx) {
   const b = M.bar(state);
   const toneIcon = { ok: 'ok', warn: 'half', bad: 'stop', none: 'ring' }[b.tone];
   const lead = b.state === 'unavailable' ? `${term('fleet', 'Fleet settings')} unavailable` : esc(b.lead);
-  const note = `<span class="note-i tone-${b.tone}">${icon(toneIcon)}</span><span class="note-t"><b>${lead}</b>${b.rest ? ` · ${esc(b.rest).replace(/revision changed to (fc-\d{6})/, 'revision changed to <span class="mono">$1</span>')}` : ''}</span>`;
+  const note = `<span class="note-i tone-${b.tone}">${icon(toneIcon)}</span><span class="note-t"><b>${lead}</b>${b.rest ? ` · ${esc(b.rest)}` : ''}</span>`;
   const el = $('#editNote');
   if (lastNote !== note) { el.innerHTML = note; el.dataset.state = b.state; lastNote = note; }
   const set = (id, on) => { const btn = $(id); if (btn.disabled === on) btn.disabled = !on; };
@@ -628,7 +628,7 @@ export function renderSettings(ctx) {
     if (r.dropped) {
       try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
       toast('Draft discarded. The fields show the saved settings again.');
-    }
+    } else if (r.movedFrom) toast(`Your saved draft was made on version ${M.vnum(r.movedFrom)}. Its changes are kept on version ${M.vnum(state.config.rev)}; review them before you send.`);
   }
   const rebuilt = renderFields(state.config !== before.config);
   if (!rebuilt) syncDraft();
@@ -688,9 +688,11 @@ function editWindows(fn) {
 
 function review(event) {
   if (!editing()) return;
-  const r = M.review(state);
+  const r = M.review(state), moved = r.s.config !== state.config;
   state = r.s;
-  syncDraft(); renderBar(lastCtx);
+  // Reviewed against a newer saved version: the fields show its values too.
+  if (moved) { renderFields(true); rerender('fleet'); } else syncDraft();
+  renderBar(lastCtx);
   if (r.invalid) {
     // Refused: the field and the edit bar say why until it is fixed. Go to the
     // first one, clear of the header and the edit bar.
@@ -705,7 +707,8 @@ function review(event) {
   // Wake windows read one window per line.
   const lines = (row, text) => (row.key === 'cadence.wakeWindows' ? esc(text).replace(/; /g, '<br>') : esc(text));
   $('#diffList').innerHTML = r.rows.map(row => `<li><div class="d-k"><strong>${esc(row.label)}</strong> <code class="key" data-key="${esc(row.key)}">${esc(row.key)}</code></div>
-    <div class="ba${row.key === 'cadence.wakeWindows' ? ' stack' : ''}"><span>Before: <span data-value>${lines(row, row.before)}</span></span>${icon('arrow')}<span>After: <b data-value>${lines(row, row.after)}</b></span></div></li>`).join('');
+    <div class="ba${row.key === 'cadence.wakeWindows' ? ' stack' : ''}"><span>Before: <span data-value>${lines(row, row.before)}</span></span>${icon('arrow')}<span>After: <b data-value>${lines(row, row.after)}</b></span></div>${row.overlap ? `
+    <p class="d-also">${st('warn', 'Another save changed this too. Sending replaces that value with yours.')}</p>` : ''}</li>`).join('');
   $('#diffReviewed').checked = false;
   $('#diffConfirm').disabled = true;
   tips?.hide();
@@ -716,6 +719,11 @@ function confirmReview() {
   if (!state.readAvailable) {
     $('#diffDlg').close();
     toast('The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.');
+    return;
+  }
+  if (state.latest) {
+    $('#diffDlg').close();
+    toast(`Version ${M.vnum(state.latest.rev)} was saved while you were reviewing. Your draft is kept; review it again.`);
     return;
   }
   const next = M.confirm(state, $('#diffReviewed').checked);

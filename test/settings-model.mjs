@@ -429,8 +429,8 @@ test('edit flow: draft, review (dialog rows), tick and confirm, send; each state
   const r = M.review(s);
   assert.equal(r.error, null);
   assert.deepEqual(r.rows, [
-    { key: 'desks.maxBusyDesks', label: 'Busy desks at once', before: `5${NB}desks`, after: `6${NB}desks` },
-    { key: 'quota.codex.reservePct', label: 'Codex capacity kept free', before: `15${NB}%`, after: `20${NB}%` },
+    { key: 'desks.maxBusyDesks', label: 'Busy desks at once', before: `5${NB}desks`, after: `6${NB}desks`, overlap: false },
+    { key: 'quota.codex.reservePct', label: 'Codex capacity kept free', before: `15${NB}%`, after: `20${NB}%`, overlap: false },
   ]);
   s = r.s;
   assert.equal(s.draft['desks.maxBusyDesks'], '6', 'review keeps the parsed form');
@@ -460,20 +460,81 @@ test('edit flow: draft, review (dialog rows), tick and confirm, send; each state
   assert.equal(M.bar(M.edit(s, 'desks.maxBusyDesks', '8')).state, 'dirty');
 });
 
-test('stale version: the conflict reads "revision changed to …; reload before retrying"; the draft stays', () => {
+// Version 13 as another reader saved it: Codex 15 → 25 %, the watcher renamed.
+const another = (change = () => {}) => {
+  const config = { ...design(), rev: 'fc-000013' };
+  config.quota.codex.reservePct = 25;
+  config.cadence.deskWatch = 'desk-watch-two';
+  change(config);
+  return config;
+};
+
+test('newer version under a draft: the edit bar says so at once, the review compares with it, and only the reader’s changes are sent', () => {
+  const config = design(), newer = another();
+  let s = M.confirm(M.review(M.edit(M.editState(config), 'desks.maxBusyDesks', '6')).s, true);
+  assert.ok(M.canSend(s));
+  s = M.adopt(s, newer);
+  assert.equal(s.config, config, 'nothing moves under the reader');
+  assert.equal(s.draft['desks.maxBusyDesks'], '6'); assert.equal(s.draft['quota.codex.reservePct'], '15');
+  assert.ok(!M.canSend(s), 'a send that would be refused is not offered');
+  assert.deepEqual(M.bar(s), { tone: 'warn', state: 'outdated', lead: 'Version 13 was saved meanwhile', rest: 'your change is kept; review it against version 13',
+    buttons: { discard: true, save: true, review: true, send: false } });
+  assert.equal(M.bar(M.edit(s, 'amy.routines.close', 'Recap')).rest, 'your 2 changes are kept; review them against version 13');
+  assert.equal(M.adopt(s, newer), s, 'the same version again changes nothing');
+  assert.equal(M.adopt(s, config), s, 'nor does an older read');
+  const latest = another(c => { c.rev = 'fc-000014'; });
+  assert.equal(M.bar(M.adopt(s, latest)).lead, 'Version 14 was saved meanwhile');
+  const r = M.review(s);
+  assert.equal(r.error, null);
+  assert.deepEqual(r.rows, [{ key: 'desks.maxBusyDesks', label: 'Busy desks at once', before: `5${NB}desks`, after: `6${NB}desks`, overlap: false }], 'only the reader’s own change');
+  s = M.confirm(r.s, true);
+  assert.equal(`${M.bar(s).lead} · ${M.bar(s).rest}`, '1 change reviewed · ready to send as version 14');
+  assert.ok(M.canSend(s));
+  const candidate = M.buildCandidate(s.config, s.base, s.draft);
+  assert.deepEqual(candidate, { ...newer, desks: { ...newer.desks, maxBusyDesks: 6 } }, 'the other save is kept whole');
+  // Reverting the edit leaves a clean draft, which takes the newer version.
+  const reverted = M.adopt(M.edit(M.adopt(M.edit(M.editState(config), 'desks.maxBusyDesks', '6'), newer), 'desks.maxBusyDesks', '5'), newer);
+  assert.equal(reverted.config, newer); assert.equal(reverted.latest, null); assert.equal(M.bar(reverted).rest, 'version 13 is current');
+});
+
+test('newer version under a draft: a setting both changed is marked in the review, until the draft is sent or discarded', () => {
+  const newer = another();
+  const edited = raw => M.adopt(M.edit(M.edit(M.editState(design()), 'quota.codex.reservePct', raw), 'desks.maxBusyDesks', '6'), newer);
+  let r = M.review(edited('20'));
+  assert.deepEqual(r.rows.map(row => [row.key, row.before, row.after, row.overlap]), [
+    ['desks.maxBusyDesks', `5${NB}desks`, `6${NB}desks`, false],
+    ['quota.codex.reservePct', `25${NB}%`, `20${NB}%`, true],
+  ]);
+  r = M.review(r.s);
+  assert.deepEqual(r.rows.map(row => row.overlap), [false, true], 'a second review still says so');
+  assert.deepEqual(M.discard(r.s, newer).overlap, []);
+  // The same value in both: nothing is left to send for it.
+  assert.deepEqual(M.review(edited('25')).rows.map(row => row.key), ['desks.maxBusyDesks']);
+  const same = M.review(M.adopt(M.edit(M.editState(design()), 'quota.codex.reservePct', '25'), newer));
+  assert.equal(same.error, 'Your draft matches the saved settings.');
+  assert.equal(same.s.config, newer); assert.ok(!M.isDirty(same.s));
+  // A refused value keeps its message, on the newer version.
+  const wrong = M.review(M.adopt(M.edit(M.editState(design()), 'desks.maxBusyDesks', '40'), newer));
+  assert.equal(wrong.invalid, 'desks.maxBusyDesks'); assert.equal(wrong.s.config, newer); assert.equal(M.bar(wrong.s).state, 'invalid');
+});
+
+test('stale version: the conflict names the version saved meanwhile and keeps the draft to review against it', () => {
   let s = M.confirm(M.review(M.edit(M.editState(design()), 'desks.maxBusyDesks', '6')).s, true);
   s = M.start(s);
   const out = M.sendOutcome(409, { ok: false, error: 'fleet config revision conflict', currentRev: 'fc-000013', action: { outcome: 'failure' } }, M.changes(s));
-  assert.deepEqual(out, { ok: false, keys: ['desks.maxBusyDesks'], reason: 'revision changed to fc-000013; reload before retrying', currentRev: 'fc-000013' });
+  assert.deepEqual(out, { ok: false, keys: ['desks.maxBusyDesks'], reason: 'version 13 was saved meanwhile', currentRev: 'fc-000013' });
   s = M.finish(s, out);
   const b = M.bar(s);
-  assert.equal(`${b.lead} · ${b.rest}`, 'Not sent · version 12 was not confirmed as written: revision changed to fc-000013; reload before retrying.');
+  assert.equal(`${b.lead} · ${b.rest}`, 'Not sent · version 13 was saved meanwhile. Your change is kept; review it against version 13.');
   assert.equal(s.draft['desks.maxBusyDesks'], '6', 'the draft is kept');
   assert.ok(!M.canSend(s), 'a new review is needed');
-  assert.deepEqual(b.buttons, { discard: true, save: true, review: true, send: false });
-  // A draft in progress keeps its version when a newer one arrives, so its send meets the server's check.
-  const pinned = M.adopt(s, { ...design(), rev: 'fc-000013' });
-  assert.equal(pinned, s);
+  assert.deepEqual(b.buttons, { discard: true, save: true, review: false, send: false }, 'the review waits until version 13 is read');
+  // Version 13 arrives: the same words, and the review opens on it.
+  const read = M.adopt(s, another());
+  assert.deepEqual(M.bar(read), { ...b, buttons: { ...b.buttons, review: true } });
+  const again = M.review(read);
+  assert.equal(again.s.config.rev, 'fc-000013'); assert.equal(again.s.outcome, null);
+  assert.equal(M.bar(M.confirm(again.s, true)).rest, 'ready to send as version 14');
   // Discard takes the newest saved settings.
   const fresh = M.discard(s, { ...design(), rev: 'fc-000013' });
   assert.equal(fresh.config.rev, 'fc-000013'); assert.ok(!M.isDirty(fresh)); assert.equal(fresh.outcome, null);
@@ -887,8 +948,71 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     assert.equal(page.settingsState().draft['desks.stage0.capEur'], '1.002');
     assert.match(doc.querySelector('#srcFacts').textContent, /StateReplaced · version 13 is now saved/);
     assert.doesNotMatch(doc.querySelector('#srcFacts').textContent, /StateCurrent/);
+    assert.equal(doc.querySelector('#editNote').dataset.state, 'outdated');
+    assert.equal(doc.querySelector('#editNote').textContent, 'Version 13 was saved meanwhile · your change is kept; review it against version 13');
+    assert.equal(doc.querySelector('#sendBtn').disabled, true);
   } finally {
     clearTimeout(page?.toast.timer);
+    if (realDocument === undefined) delete globalThis.document; else globalThis.document = realDocument;
+  }
+});
+
+test('rendered Settings: a draft under a newer version is reviewed against it, says what both changed, and survives a version saved during the review', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
+  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog><div id="toast"></div>');
+  const selectAll = doc.querySelectorAll.bind(doc);
+  doc.querySelectorAll = selector => selectAll(selector).map(el => {
+    el.focus = () => {}; el.scrollIntoView = () => {};
+    if (el.tagName === 'dialog') { el.showModal = () => { el.open = true; }; el.close = () => { el.open = false; }; }
+    return el;
+  });
+  doc.querySelector('#diffDlg h2').focus = () => {};
+  for (const button of doc.querySelectorAll('button')) button.disabled = true; // as index.html has them
+  doc.getElementById = id => doc.querySelector(`#${id}`);
+  doc.documentElement = { dataset: {} };
+  doc.body = { dataset: {} };
+  globalThis.document = doc;
+  globalThis.matchMedia = () => ({ matches: false });
+  let page;
+  try {
+    page = await builders('settings.js', ['buildSkeleton', 'update', 'review', 'confirmReview'], 'newer-version');
+    const { addTerms } = await import('../public/joe/ui.js');
+    addTerms(M.FIELD_TERMS);
+    page.buildSkeleton();
+    const $ = selector => doc.querySelector(selector), config = design();
+    const ctx = { feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt };
+    page.renderSettings(ctx);
+    page.update(M.edit(M.edit(M.editState(config), 'quota.codex.reservePct', '20'), 'desks.maxBusyDesks', '6'));
+    ctx.feeds['fleet-config'].value = another();
+    page.renderSettings(ctx);
+    assert.equal($('#f-cadence-deskWatch').getAttribute('value'), 'desk-watch', 'nothing moves before the review');
+    page.review({ pointerType: 'mouse' });
+    assert.equal($('#diffDlg').open, true);
+    assert.equal($('#diffBase').textContent, 'Version 13');
+    const rows = doc.querySelectorAll('#diffList li').map(li => li.textContent.replace(/\s+/g, ' ').trim());
+    assert.deepEqual(rows, ['Busy desks at once desks.maxBusyDesks Before: 5 desksAfter: 6 desks',
+      'Codex capacity kept free quota.codex.reservePct Before: 25 %After: 20 % Another save changed this too. Sending replaces that value with yours.']);
+    assert.equal($('#f-cadence-deskWatch').getAttribute('value'), 'desk-watch-two', 'the fields show version 13');
+    assert.equal($('#f-desks-maxBusyDesks').getAttribute('value'), '6', 'with the reader’s changes');
+    assert.equal($('[data-saved="quota.codex.reservePct"]').textContent, `Saved: 25${NB}%`);
+    // Version 14 is saved while the dialog is open: its Before values are no longer true.
+    ctx.feeds['fleet-config'].value = another(c => { c.rev = 'fc-000014'; });
+    page.renderSettings(ctx);
+    $('#diffReviewed').checked = true;
+    page.confirmReview();
+    assert.equal($('#diffDlg').open, false);
+    assert.equal($('#toast').textContent, 'Version 14 was saved while you were reviewing. Your draft is kept; review it again.');
+    assert.equal($('#sendBtn').disabled, true);
+    assert.match($('#editNote').textContent, /^Version 14 was saved meanwhile · your 2 changes are kept/);
+    page.review({ pointerType: 'mouse' });
+    $('#diffReviewed').checked = true;
+    page.confirmReview();
+    assert.equal($('#editNote').textContent, '2 changes reviewed · ready to send as version 15');
+    assert.equal($('#sendBtn').disabled, false);
+  } finally {
+    clearTimeout(page?.toast.timer);
+    if (realMatchMedia === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = realMatchMedia;
     if (realDocument === undefined) delete globalThis.document; else globalThis.document = realDocument;
   }
 });
@@ -916,17 +1040,32 @@ test('JOED-117 cap review and saved displays preserve every normalized accepted 
   }
 });
 
-test('browser draft: restored only for the same version, and only whole and well shaped; a malformed draft is dropped', () => {
+test('browser draft: restored for its version or moved to a newer one, and only whole and well shaped; a malformed draft is dropped', () => {
   let s = M.editState(design());
   s = M.edit(s, 'desks.maxBusyDesks', '7');
   const text = M.previewPayload(s);
-  assert.deepEqual(JSON.parse(text), { baseRev: 'fc-000012', values: s.draft });
+  assert.deepEqual(JSON.parse(text), { baseRev: 'fc-000012', base: s.base, values: s.draft });
   const fresh = M.editState(design());
   const back = M.readPreview(text, fresh);
   assert.equal(back.dropped, false); assert.equal(back.s.draft['desks.maxBusyDesks'], '7');
-  const other = M.readPreview(text, M.editState({ ...design(), rev: 'fc-000013' }));
-  assert.equal(other.dropped, false, 'another version’s draft is left alone');
-  assert.equal(other.s.draft['desks.maxBusyDesks'], '5', 'and not applied');
+  assert.equal(back.movedFrom, undefined);
+  // A newer version was saved since: only the reader's own changes come back, on it.
+  const newer = M.editState(another());
+  const moved = M.readPreview(text, newer);
+  assert.equal(moved.dropped, false); assert.equal(moved.movedFrom, 'fc-000012');
+  assert.deepEqual(M.changes(moved.s), ['desks.maxBusyDesks']);
+  assert.equal(moved.s.draft['desks.maxBusyDesks'], '7'); assert.equal(moved.s.draft['cadence.deskWatch'], 'desk-watch-two');
+  assert.deepEqual(moved.s.overlap, []);
+  const both = M.readPreview(M.previewPayload(M.edit(s, 'quota.codex.reservePct', '20')), newer);
+  assert.deepEqual(M.review(both.s).rows.map(row => [row.key, row.overlap]), [['desks.maxBusyDesks', false], ['quota.codex.reservePct', true]]);
+  // Nothing of it left to change, a later version than the one read, or no
+  // record of what it was made on: left alone and not applied.
+  for (const [why, raw] of Object.entries({
+    'already saved': M.previewPayload(M.edit(M.editState(design()), 'quota.codex.reservePct', '25')),
+    'a later version': JSON.stringify({ ...JSON.parse(text), baseRev: 'fc-000014' }),
+    'no base values': JSON.stringify({ baseRev: 'fc-000012', values: s.draft }),
+  })) assert.deepEqual(M.readPreview(raw, newer), { s: newer, dropped: false }, why);
+  assert.deepEqual(M.readPreview(JSON.stringify({ ...JSON.parse(text), base: { ...s.base, 'cadence.wakeWindows': 'null' } }), newer), { s: newer, dropped: true }, 'a malformed base');
   assert.deepEqual(M.readPreview(null, fresh), { s: fresh, dropped: false }, 'no draft');
   // An in-progress value of the right shape comes back; Review changes judges it.
   const typing = M.readPreview(JSON.stringify({ baseRev: 'fc-000012', values: { 'cadence.usOpenArm': '9:3', 'cadence.wakeWindows': JSON.stringify([{ id: 'Late Night', days: [], from: '9', until: '', desks: ['j'] }]) } }), fresh);
@@ -995,7 +1134,7 @@ test('change log and send messages name every key the server can log as the page
   assert.equal(M.sendMessage(M.sendOutcome(500, { currentRev: 'fc-000013' }, keys), 'fc-000012'),
     `Sent version 13 to the desks: ${named}. The change log could not record it and shows it as pending. ${next}`);
   assert.equal(M.sendMessage(M.sendOutcome(409, { currentRev: 'fc-000013' }, keys), 'fc-000012'),
-    `Sending failed for version 12 (${named}): revision changed to fc-000013; reload before retrying.`);
+    `Sending failed for version 12 (${named}): version 13 was saved meanwhile.`);
 });
 
 test('the rendered change log shows page names with the exact key as tooltip, and an unknown key in mono', async () => {
