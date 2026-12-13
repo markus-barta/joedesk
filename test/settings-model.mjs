@@ -817,7 +817,7 @@ test('JOED-117 fleet transport: healthy matching 304s preserve the feed object a
   } finally { globalThis.fetch = realFetch; }
 });
 
-test('JOED-117 rendered Settings: a failed warm read labels last-good values and disables send until revalidated', async () => {
+test('JOED-117 rendered Settings: failed reads label last-good values and a newer revision labels an unsent draft base replaced', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document;
   const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
@@ -848,6 +848,7 @@ test('JOED-117 rendered Settings: a failed warm read labels last-good values and
     const ctx = { feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt };
     page.renderSettings(ctx);
     assert.match(doc.querySelector('#editNote').textContent, /version 12 is current/);
+    assert.match(doc.querySelector('#srcFacts').textContent, /StateCurrent · stays current until replaced/);
     assert.equal(doc.querySelector('[data-row="desks.stage0.capEur"] .phone-only').textContent, `€${NB}1,001`);
     let draft = M.edit(M.editState(config), 'desks.stage0.capEur', '1.002');
     draft = M.confirm(M.review(draft).s, true);
@@ -858,6 +859,7 @@ test('JOED-117 rendered Settings: a failed warm read labels last-good values and
     assert.equal(doc.querySelector('#editNote').dataset.state, 'last-good');
     assert.match(doc.querySelector('#editNote').textContent, /showing last good.*refresh failed/);
     assert.match(doc.querySelector('#setSub').textContent, /unavailable · last good version 12/);
+    assert.match(doc.querySelector('#srcFacts').textContent, /StateUnavailable · showing last good/);
     assert.match(doc.querySelector('#srcFacts').textContent, /Last good version/);
     assert.equal(doc.querySelector('[data-saved="desks.stage0.capEur"]').textContent, `Last good: €${NB}1,001`);
     assert.equal(page.settingsState().draft['desks.stage0.capEur'], '1.002');
@@ -876,6 +878,15 @@ test('JOED-117 rendered Settings: a failed warm read labels last-good values and
     assert.equal(doc.querySelector('#reviewBtn').disabled, false);
     assert.equal(doc.querySelector('#sendBtn').disabled, true, 'a new review is still required');
     assert.equal(doc.querySelector('[data-saved="desks.stage0.capEur"]').textContent, `Saved: €${NB}1,001`);
+    const newer = structuredClone(config);
+    newer.rev = 'fc-000013';
+    newer.updatedAt = '2026-10-10T18:12:44.000Z';
+    ctx.feeds['fleet-config'].value = newer;
+    page.renderSettings(ctx);
+    assert.equal(page.settingsState().config.rev, 'fc-000012', 'the unsent draft keeps its base revision');
+    assert.equal(page.settingsState().draft['desks.stage0.capEur'], '1.002');
+    assert.match(doc.querySelector('#srcFacts').textContent, /StateReplaced · version 13 is now saved/);
+    assert.doesNotMatch(doc.querySelector('#srcFacts').textContent, /StateCurrent/);
   } finally {
     clearTimeout(page?.toast.timer);
     if (realDocument === undefined) delete globalThis.document; else globalThis.document = realDocument;
@@ -969,6 +980,38 @@ test('change log: newest first; outcomes in plain words; malformed logs are refu
   assert.equal(M.acceptActions({ schema: 'other', entries }), null);
   assert.equal(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: [{ ...entries[0], actor: 'x y' }] }), null);
   assert.equal(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: Array.from({ length: 201 }, () => entries[0]) }), null);
+});
+
+test('change log and send messages name every key the server can log as the page does; an unknown key stays as it is', () => {
+  const names = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url))).$defs.action.properties.changedKeys.items.enum;
+  for (const key of names) assert.ok(M.isNamed(key) && M.keyName(key) !== key, key);
+  for (const f of M.FIELDS) assert.equal(M.keyName(f.key), f.label);
+  assert.deepEqual(['mode', 'tools.[read-only]', 'secretSlots.[redacted]'].map(M.keyName), ['Mode', 'Connections', 'Secret references']);
+  for (const key of ['desks.futureKey', 'constructor', 'toString']) { assert.equal(M.keyName(key), key); assert.equal(M.isNamed(key), false); }
+
+  const keys = ['desks.maxBusyDesks', 'quota.codex.reservePct', 'desks.futureKey'], named = 'Busy desks at once, Codex capacity kept free, desks.futureKey';
+  const next = 'Amy and the desks pick it up on their next read; this board cannot confirm that.';
+  assert.equal(M.sendMessage({ ok: true, rev: 'fc-000013', keys }, 'fc-000012'), `Sent version 13 to the desks: ${named}. ${next}`);
+  assert.equal(M.sendMessage(M.sendOutcome(500, { currentRev: 'fc-000013' }, keys), 'fc-000012'),
+    `Sent version 13 to the desks: ${named}. The change log could not record it and shows it as pending. ${next}`);
+  assert.equal(M.sendMessage(M.sendOutcome(409, { currentRev: 'fc-000013' }, keys), 'fc-000012'),
+    `Sending failed for version 12 (${named}): revision changed to fc-000013; reload before retrying.`);
+});
+
+test('the rendered change log shows page names with the exact key as tooltip, and an unknown key in mono', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const { logHtml, SECTIONS } = await builders('settings.js', ['logHtml']);
+  assert.equal(SECTIONS.find(s => s.id === 'set-mode').nav, M.keyName('mode'));
+  const entry = { id: 'fa-1-aaaaaaaa', at: '2026-10-09T18:12:44.000Z', actor: 'markus', revBefore: 'fc-000011', revAfter: 'fc-000011',
+    changedKeys: ['desks.maxBusyDesks', 'secretSlots.[redacted]', 'desks.futureKey'], outcome: 'failure', reason: 'revision_conflict' };
+  const rendered = e => htmlDocument(`<ul>${logHtml({ actions: { entries: [e], reason: null } })}</ul>`).querySelector('.keys');
+  const line = rendered(entry);
+  assert.equal(line.textContent, 'markus · the version had changed · Busy desks at once, Secret references, desks.futureKey');
+  assert.deepEqual(line.querySelectorAll('[data-log-key]').map(e => [e.textContent, e.getAttribute('title') ?? null, e.getAttribute('class') ?? null]),
+    [['Busy desks at once', 'desks.maxBusyDesks', null], ['Secret references', 'secretSlots.[redacted]', null], ['desks.futureKey', null, 'mono']]);
+  // .keys is a flex row and each child node becomes a flex item: the text before the list, then the whole list as one.
+  assert.deepEqual(line.children.map(n => n.textContent ?? n), ['markus · the version had changed · ', 'Busy desks at once, Secret references, desks.futureKey']);
+  assert.deepEqual(rendered({ ...entry, changedKeys: [] }).children, ['markus · the version had changed']);
 });
 
 test('writer: a non-paper draft, or one not based on the version it names, is refused before any request', async () => {

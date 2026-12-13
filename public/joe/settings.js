@@ -16,7 +16,7 @@ import * as M from './settings-model.js';
 import { boardSession } from './transport.js';
 
 export const SECTIONS = Object.freeze([
-  { id: 'set-mode', nav: 'Mode', icon: 'shield' },
+  { id: 'set-mode', nav: M.keyName('mode'), icon: 'shield' },
   { id: 'set-account', nav: 'Account start', icon: 'wallet' },
   { id: 'set-runtime', nav: 'Runtime state', icon: 'gauge' },
   ...M.GROUPS.map(g => ({ id: `set-${g.id}`, nav: g.nav, icon: g.icon })),
@@ -558,13 +558,15 @@ function runtimeHtml(ctx) {
 
 // ---------- Where this is defined, change log ----------
 function sourceHtml(ctx) {
-  const c = state.config ?? loadedConfig(ctx), src = ctx.fleetSource, log = ctx.actions;
+  const loaded = loadedConfig(ctx), c = state.config ?? loaded, src = ctx.fleetSource, log = ctx.actions;
+  const replaced = c && state.readAvailable && M.vnum(loaded?.rev) > M.vnum(c.rev);
   const na = '<span class="muted">Not available</span>';
   const file = src?.path ? `<span class="mono">${breakable(src.path)}</span> · ${src.kind === 'example' ? 'the starter file; nothing has been sent yet' : src.kind === 'stored' ? 'the shared file' : 'kind not reported'}` : 'Not reported';
   const last = log?.entries?.[0];
   const lastText = log?.entries == null ? (log ? 'Unknown · the change log is unavailable' : 'Loading') : last
     ? `${M.actionView(last).word} · ${dayDM(last.at)}, ${timeHMS(last.at).slice(0, 5)} Vienna · version ${M.vnum(last.revAfter ?? last.revBefore) ?? '—'}` : 'None recorded';
   return [
+    ['State', c ? (!state.readAvailable ? 'Unavailable · showing last good' : replaced ? `Replaced · version ${M.vnum(loaded.rev)} is now saved` : 'Current · stays current until replaced') : na],
     ['Format', `${c ? `<span class="mono">${esc(c.$schema)}</span>` : na} ${keyCode('$schema')}`],
     ['Format name', `${c ? `<span class="mono">${esc(c.schema)}</span>` : na} ${keyCode('schema')}`],
     [`${c && !state.readAvailable ? 'Last good' : 'Saved'} ${term('version', 'version')}`, `${c ? `Version ${M.vnum(c.rev)} · <span class="mono">${esc(c.rev)}</span>` : na} ${keyCode('rev')}`],
@@ -573,6 +575,11 @@ function sourceHtml(ctx) {
     ['Last sent', lastText],
   ].map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
 }
+
+// A changed setting by its name on this page, its exact key as the tooltip;
+// a key this page has no name for shows as the key itself.
+const logKey = key => (M.isNamed(key) ? `<span data-log-key="${esc(key)}" title="${esc(key)}">${esc(M.keyName(key))}</span>`
+  : `<span class="mono" data-log-key="${esc(key)}">${esc(key)}</span>`);
 
 function logHtml(ctx) {
   const log = ctx.actions;
@@ -584,7 +591,8 @@ function logHtml(ctx) {
   return stale + log.entries.map(e => {
     const v = M.actionView(e);
     const versions = `Version ${v.versions.from ?? '—'}${v.versions.to != null ? `${arrow}${v.versions.to}` : ''}${v.versions.note ? ` · ${v.versions.note}` : ''}`;
-    const keys = v.keys.length ? `<span class="mono">${esc(v.keys.join(', '))}</span>` : '';
+    // .keys is a flex row: one element around the whole list keeps its commas inline.
+    const keys = v.keys.length ? `<span>${v.keys.map(logKey).join(', ')}</span>` : '';
     const what = [v.what ? esc(v.what) : '', keys].filter(Boolean).join(' · ');
     return `<li data-outcome="${esc(e.outcome)}">${st(v.tone, v.word)}<span class="num">${dayDM(e.at)}, ${timeHMS(e.at)}</span><span>${versions}</span><span class="keys">${esc(v.actor)}${what ? ` · ${what}` : ''}</span></li>`;
   }).join('');
@@ -736,9 +744,8 @@ async function send() {
   renderBar(lastCtx);
   if (outcome.ok || outcome.stored) {
     try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ }
-    toast(outcome.ok ? `Sent version ${M.vnum(outcome.rev)} to the desks: ${outcome.keys.join(', ')}. Amy and the desks pick it up on their next read; this board cannot confirm that.`
-      : `Sent version ${M.vnum(outcome.rev)} to the desks: ${outcome.keys.join(', ')}. The change log could not record it and shows it as pending. Amy and the desks pick it up on their next read; this board cannot confirm that.`);
-  } else toast(`Sending failed for version ${M.vnum(baseRev)} (${keys.join(', ')}): ${outcome.reason}.`);
+  }
+  toast(M.sendMessage(outcome, baseRev));
   feed?.refreshFleet();
   feed?.refreshActions();
   rerender('fleet');

@@ -53,7 +53,7 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
     gatewayConfirmed ||= health.gateway.confirmed;
     const feedsReady = health.snapshotAgeSeconds !== null && health.snapshotAgeSeconds < maxSnapshotAgeSeconds &&
       ['data', 'history'].every(k => health.feeds[k].state === 'fresh' && health.feeds[k].ageSeconds !== null && health.feeds[k].ageSeconds < maxSnapshotAgeSeconds) &&
-      health.feeds['fleet-config'].state === 'fresh' && health.feeds['fleet-config'].reason === null;
+      health.feeds['fleet-config'].state === 'current' && health.feeds['fleet-config'].reason === null;
     if (allowUnreported || (feedsReady && gatewayConfirmed && (maxWaitSeconds === 0 || clock() <= deadline))) break;
     const delay = deadline - clock();
     if (delay <= 0) throw new Error('feeds_not_ready');

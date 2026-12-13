@@ -315,6 +315,20 @@ test('Account tooltip says no value inside the fixture\'s missing Vienna day', (
   assert.equal(near.stands, false, 'that close must not be presented as the missing day\'s value');
 });
 
+test('Account tooltip says no value in the visible gap from stopped recording to now', () => {
+  const short = M.acceptAccountHistory(history()).short;
+  const now = SNAP + 3 * HOUR, last = short.t.at(-1), inside = last + 5 * MIN;
+  const { bands } = M.chartPoints(short, [SNAP - DAY, now], now);
+  assert.ok(bands.some(([from, to]) => from === last && to === now && from < inside && inside < to),
+    'the chart hatches the stopped-recording interval');
+
+  const near = M.pointNear(short, inside, now);
+  assert.equal(near.x, last, 'the last recorded point is still the nearest observation');
+  assert.equal(near.stands, false, 'it must not be presented as the value inside the visible gap');
+  assert.equal(M.pointNear(short, last, now).stands, true,
+    'the exact last recorded point remains readable at the edge of the gap');
+});
+
 test('JOED-156 model: time labels keep their distance on Vienna wall-clock ticks, in every timezone the test runs', () => {
   const day = M.timeLabels(NOW - DAY, NOW, 900);
   assert.ok(day.labels.length >= 6);

@@ -172,7 +172,7 @@ test('rev 11: KEEP desks never show FX-derived Details, including a retained pri
 });
 
 test('rev 11: legacy rev 10 exact and mixed payloads and no-fx snapshots keep their board behaviour', () => {
-  assert.equal(CONTRACTS.revision, 11);
+  assert.equal(CONTRACTS.revision, 12);
   for (const data of [exact, mixed]) {
     assert.equal(validateContract('data', data).ok, true);
     const accepted = acceptRead('data', { status: 200, payload: data });
@@ -305,7 +305,7 @@ test('rev 11: release participant requirements name the complete current contrac
     const bytes = readFileSync(new URL(`../${f.path}`, import.meta.url));
     return { path: f.path, size: bytes.length, sha256: sha(bytes) };
   });
-  assert.equal(release.manifest_revision, 11);
+  assert.equal(release.manifest_revision, 12);
   assert.equal(release.contract_set_sha256, sha(Buffer.from(JSON.stringify(entries))));
   for (const participant of ['pusher', 'executor', 'producer']) {
     assert.equal(release.participants[participant].required_contract_set_sha256, release.contract_set_sha256);

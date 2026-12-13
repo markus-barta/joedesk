@@ -27,6 +27,7 @@ import './fleet-migration.mjs';
 const read = file => JSON.parse(fs.readFileSync(new URL('../' + file, import.meta.url)));
 const samples = read('fixtures/valid.json'), active = read('release.json'), prep = read('release/preparation.json');
 const NOW = samples.data.receivedAt;
+const OLD_FLEET_AGE_SECONDS = 4087950;
 const ingress = () => { const v = structuredClone(samples.data); delete v.receivedAt; return v; };
 const oldRelease = prep.previous_release, next = prep.reservation;
 const lastDeployed = prep.last_deployed_release;
@@ -720,11 +721,12 @@ test('P6 smoke: SSO redirects are auth_required; wrong release, stale feeds, exp
 test('JOED-59 health: unchanged valid Fleet Config stays current with its original age across restart', t => {
   const root = temporary(t), model = createReadModel({ dataDir: root, clock: () => NOW });
   assert.equal(model.observeFleet(samples['fleet-config']).ok, true);
-  const later = new Date(Date.parse(NOW) + 86400000).toISOString();
+  const ageSeconds = OLD_FLEET_AGE_SECONDS;
+  const later = new Date(Date.parse(NOW) + ageSeconds * 1000).toISOString();
   const restarted = createReadModel({ dataDir: root, clock: () => later });
   assert.equal(restarted.observeFleet(samples['fleet-config']).ok, true);
   const health = healthProjection(restarted, active, later);
-  assert.deepEqual(health.feeds['fleet-config'], { state: 'fresh', ageSeconds: 86400, reason: null });
+  assert.deepEqual(health.feeds['fleet-config'], { state: 'current', ageSeconds, reason: null });
   assert.equal(validateContract('healthz', health).ok, true);
 });
 test('JOED-59 health: absent, rejected, failed-refresh and clock-regressed Fleet Config keep their reasons', t => {
@@ -751,7 +753,11 @@ function smokeFixture(transform = () => {}) {
   const health = structuredClone(samples.healthz);
   Object.assign(health, { version: active.version, versionScheme: active.version_scheme, snapshotAgeSeconds: 1,
     gateway: { confirmed: false, checkAgeSeconds: 70, reason: 'gateway_unconfirmed' } });
-  for (const name of ['data', 'history', 'fleet-config']) health.feeds[name] = { state: 'fresh', ageSeconds: name === 'fleet-config' ? 86400 : 1, reason: null };
+  for (const name of ['data', 'history', 'fleet-config']) health.feeds[name] = {
+    state: name === 'fleet-config' ? 'current' : 'fresh',
+    ageSeconds: name === 'fleet-config' ? OLD_FLEET_AGE_SECONDS : 1,
+    reason: null,
+  };
   let elapsed = 0, polls = 0, probes = 0;
   const waits = [];
   return { waits, polls: () => polls, probes: () => probes,
@@ -772,7 +778,7 @@ test('JOED-59 smoke: settled config and a gateway confirmed on only the third po
     if (poll === 3) health.gateway = { confirmed: true, checkAgeSeconds: 0, reason: null };
   });
   const result = await smokeRelease('https://board.example.invalid/joe/', active, fixture.options);
-  assert.equal(result.ok, true); assert.equal(result.feeds['fleet-config'].ageSeconds, 86400);
+  assert.equal(result.ok, true); assert.equal(result.feeds['fleet-config'].ageSeconds, OLD_FLEET_AGE_SECONDS);
   assert.equal(fixture.polls(), 3); assert.deepEqual(fixture.waits, [10000, 10000]);
   assert.equal(fixture.probes(), 2 * (PROTECTED_READS.length + 4));
 });
@@ -786,11 +792,12 @@ test('JOED-59 smoke: gateway confirmation is retained while waiting for fresh fe
   assert.equal((await smokeRelease('https://board.example.invalid/joe/', active, fixture.options)).ok, true);
   assert.equal(fixture.polls(), 2);
 });
-for (const fault of ['gateway never confirmed', 'fleet contract_invalid', 'fleet absent', 'data stale', 'history stale', 'snapshot stale']) {
+for (const fault of ['gateway never confirmed', 'fleet fresh label', 'fleet contract_invalid', 'fleet absent', 'data stale', 'history stale', 'snapshot stale']) {
   test(`JOED-59 smoke: ${fault} times out as feeds_not_ready without access probes`, async () => {
     const fixture = smokeFixture(health => {
       if (fault !== 'gateway never confirmed') health.gateway = { confirmed: true, checkAgeSeconds: 0, reason: null };
-      if (fault === 'fleet contract_invalid') health.feeds['fleet-config'] = { state: 'broken', ageSeconds: 86400, reason: 'contract_invalid' };
+      if (fault === 'fleet fresh label') health.feeds['fleet-config'].state = 'fresh';
+      if (fault === 'fleet contract_invalid') health.feeds['fleet-config'] = { state: 'broken', ageSeconds: OLD_FLEET_AGE_SECONDS, reason: 'contract_invalid' };
       if (fault === 'fleet absent') health.feeds['fleet-config'] = { state: 'not reported', ageSeconds: null, reason: 'feed_not_received' };
       for (const name of ['data', 'history']) if (fault === `${name} stale`) health.feeds[name] = { state: 'stale', ageSeconds: 60, reason: 'snapshot_stale' };
       if (fault === 'snapshot stale') health.snapshotAgeSeconds = 60;
@@ -831,7 +838,11 @@ test('JOED-59 smoke CLI: positional invocation defaults to 150 seconds; wait fla
   const preload = join(temporary(t), 'smoke-clock.mjs');
   const fixture = structuredClone(samples.healthz);
   Object.assign(fixture, { version: active.version, versionScheme: active.version_scheme, snapshotAgeSeconds: 1 });
-  for (const name of ['data', 'history', 'fleet-config']) fixture.feeds[name] = { state: 'fresh', ageSeconds: name === 'fleet-config' ? 86400 : 1, reason: null };
+  for (const name of ['data', 'history', 'fleet-config']) fixture.feeds[name] = {
+    state: name === 'fleet-config' ? 'current' : 'fresh',
+    ageSeconds: name === 'fleet-config' ? OLD_FLEET_AGE_SECONDS : 1,
+    reason: null,
+  };
   fs.writeFileSync(preload, `import timers from 'node:timers/promises';
 import { syncBuiltinESMExports } from 'node:module';
 let elapsed = 0;

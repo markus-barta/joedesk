@@ -201,7 +201,9 @@
           ],
           "properties": {
             "state": {
+              "description": "current means this valid policy revision remains authoritative until rejected or replaced; it has no update cadence",
               "enum": [
+                "current",
                 "fresh",
                 "stale",
                 "not reported",
@@ -210,6 +212,7 @@
               "x-owner": "server"
             },
             "ageSeconds": {
+              "description": "seconds since the current policy revision was received; informational revision age, not timed staleness",
               "anyOf": [
                 {
                   "type": "number",
