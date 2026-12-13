@@ -2407,3 +2407,51 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 57 candidate
+
+Reserve `261213152118.0.0` at `2026-12-13T15:21:18Z` as `inspr-calver-3`, stable sequence 57,
+for changes merged to `main` by integration PR #209 (head `10fc691`, main
+merge `6dd2008`), whose octopus merge `393602b` preserves the approved feature
+heads: #206 (head `ef4425a`) keeps a fleet-settings draft when a newer version
+is saved, names that version, marks same-setting conflicts, persists those
+marks through Save draft and requires review again; #207 (head `26d304d`)
+labels repeated Vienna fallback-hour Results times with CEST or CET so the two
+real instants stay distinct; and #208 (head `b2a21e7`) keeps an
+already-committed normalized Fleet Config available and enforced while a
+stranded audit write remains pending for retry and can finalize after the audit
+path recovers.
+
+Integration needed no textual conflict resolution. It retained both Settings
+and Fleet recovery documentation, applied #207's descriptive Results gate-plan
+name correction without changing a gate, and resealed the six changed runtime
+files once at `10fc691` before PR #209 merged to `main`.
+
+No release ticket is recorded for release 57. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating a feature or integration PR
+number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 56 (`261213080134.0.0`), main
+`fe130b4f09235cd5dec0c52f57f1b4b20f945022` (PR #205), live on csb0 since
+11:28 Europe/Vienna on 2026-12-13 with `/joe/healthz` verified. No adoption
+record for sequence 56 is available in this repository, so none is
+reconstructed. The sequence-55, sequence-54, sequence-53, sequence-52,
+sequence-51, sequence-50, sequence-49, sequence-48 and sequence-47 adoption
+records are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 57, 56, 55, 54,
+53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through
+26, then legacy; all previous entries retain their original content. Earlier
+preparation sections record their reservation-time state.
+
+- Release 57: Settings (#206) keeps a fleet-settings draft when a newer version is saved, names that version, marks same-setting conflicts and requires review again; saved release-56 drafts are migrated when possible or retained with an explanation. Results (#207) labels repeated Vienna fallback-hour times with CEST or CET so the two real instants stay distinct. Fleet Config (#208) keeps an already-committed normalized config available and enforced while a stranded audit write remains pending for retry and can later finalize. The contract set is unchanged.
+
+Contract-set revision 12 and the complete contract-set digest remain
+`67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
