@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, beforeEach } from 'node:test';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
-import { MIN, DAY, iso, valid, words, point, SNAP, NOW, history, ctxFor } from './fixtures/account-fixtures.mjs';
+import { MIN, HOUR, DAY, iso, valid, words, point, SNAP, NOW, history, ctxFor } from './fixtures/account-fixtures.mjs';
 
 import { freshPageSession } from './fixtures/board-session.mjs';
 beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
@@ -441,6 +441,21 @@ test('JOED-156 hero: the tooltip and the keyboard reading say the same words', (
   assert.equal(seenAs(gap), words(gap.text));
   const yesterday = A.pointDetails({ x: live.t.at(-2), v: 1, u: live.u.at(-2), i: live.t.length - 2, gap: false }, live.t.at(-2), live);
   assert.match(words(yesterday.text), /^Tue 13 Oct · last value of the day\n€ [\d.]+,\d\d at 21:30 Vienna time$/);
+});
+
+test('Account tooltip matches the visible gap from stopped recording to now', async t => {
+  const p = page(t), now = SNAP + 3 * HOUR, ctx = ctxFor({ now });
+  await p.render(ctx);
+  A.chooseRange('1D');
+  await p.render(ctx);
+
+  const last = M.acceptAccountHistory(history()).short.t.at(-1), inside = last + 5 * MIN;
+  const svg = p.svg(), x0 = Number(svg.dataset.x0), x1 = Number(svg.dataset.x1);
+  const clientX = 58 + (inside - x0) / (x1 - x0) * (p.chart.clientWidth - 58 - 14);
+  p.chart.onpointermove({ clientX, target: { closest: () => null } });
+
+  assert.match(p.text('#acctTip'), /No value recorded here/,
+    'the reader sees the gap instead of the last recorded account value');
 });
 
 // ---------- Fix round 1 (the Codex gate's findings) ----------
