@@ -2,14 +2,18 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261213080134.0.0` (`inspr-calver-3`, stable sequence 56), reserved once at `2026-12-13T08:01:34Z` for an honest Account trailing-gap tooltip, Fleet Config's `current` health state and Settings names in the change log and send messages (#201/#202/#203; no release-56 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
+**Candidate version:** `261213152118.0.0` (`inspr-calver-3`, stable sequence 57), reserved once at `2026-12-13T15:21:18Z` for durable Settings drafts across concurrent saves, distinct CEST/CET Results times in Vienna's repeated hour and resilient Fleet normalization-audit recovery (#206/#207/#208; no release-57 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
 
-**Last deployed release:** `inspr-calver-3` / `261212190328.0.0` / sequence 55,
-published on `main` at `673f12273c5903b146b4f0cbd9d1226dfa9607e6` by PR #200 and
-live on csb0 since 04:44 Europe/Vienna on 2026-12-13; `/joe/healthz` was
-verified. No adoption record for sequence 55 is available in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 55, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261213080134.0.0` / sequence 56,
+published on `main` at `fe130b4f09235cd5dec0c52f57f1b4b20f945022` by PR #205 and
+live on csb0 since 11:28 Europe/Vienna on 2026-12-13; `/joe/healthz` was
+verified. No adoption record for sequence 56 is available in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 56, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 55 (`261212190328.0.0`) was published on `main` at
+`673f12273c5903b146b4f0cbd9d1226dfa9607e6` by PR #200 and previously live on
+csb0 since 04:44 Europe/Vienna on 2026-12-13; `/joe/healthz` was verified. No
+adoption record for sequence 55 is available in this repository.
 Sequence 54 (`261212040337.0.0`) was published on `main` at
 `3d28755b7229e59a3e47fa980160fc4f4947aa23` by PR #195 and previously live on
 csb0 since 07:30 Europe/Vienna on 2026-12-12; `/joe/healthz` was verified. No
@@ -92,14 +96,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-56 candidate has not been published. The candidate
+cutover**. The sequence-57 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -149,7 +153,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261213080134.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261213152118.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -3879,6 +3883,54 @@ executor and producer status text in `release/contracts.json` to name revision
 12 consistently, without changing the required digest or contract bytes, then
 reseals the runtime closure once. Preserve historical artifacts and the legacy
 anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
+
+## Release 57 candidate
+
+Reserve `261213152118.0.0` at `2026-12-13T15:21:18Z` as `inspr-calver-3`, stable sequence 57,
+for changes merged to `main` by integration PR #209 (head `10fc691`, main
+merge `6dd2008`), whose octopus merge `393602b` preserves the approved feature
+heads: #206 (head `ef4425a`) keeps a fleet-settings draft when a newer version
+is saved, names that version, marks same-setting conflicts, persists those
+marks through Save draft and requires review again; #207 (head `26d304d`)
+labels repeated Vienna fallback-hour Results times with CEST or CET so the two
+real instants stay distinct; and #208 (head `b2a21e7`) keeps an
+already-committed normalized Fleet Config available and enforced while a
+stranded audit write remains pending for retry and can finalize after the audit
+path recovers.
+
+Integration needed no textual conflict resolution. It retained both Settings
+and Fleet recovery documentation, applied #207's descriptive Results gate-plan
+name correction without changing a gate, and resealed the six changed runtime
+files once at `10fc691` before PR #209 merged to `main`.
+
+No release ticket is recorded for release 57. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating a feature or integration PR
+number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 56 (`261213080134.0.0`), main
+`fe130b4f09235cd5dec0c52f57f1b4b20f945022` (PR #205), live on csb0 since
+11:28 Europe/Vienna on 2026-12-13 with `/joe/healthz` verified. No adoption
+record for sequence 56 is available in this repository, so none is
+reconstructed. The sequence-55, sequence-54, sequence-53, sequence-52,
+sequence-51, sequence-50, sequence-49, sequence-48 and sequence-47 adoption
+records are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 57, 56, 55, 54,
+53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through
+26, then legacy; all previous entries retain their original content. Earlier
+preparation sections record their reservation-time state.
+
+- Release 57: Settings (#206) keeps a fleet-settings draft when a newer version is saved, names that version, marks same-setting conflicts and requires review again; saved release-56 drafts are migrated when possible or retained with an explanation. Results (#207) labels repeated Vienna fallback-hour times with CEST or CET so the two real instants stay distinct. Fleet Config (#208) keeps an already-committed normalized config available and enforced while a stranded audit write remains pending for retry and can later finalize. The contract set is unchanged.
+
+Contract-set revision 12 and the complete contract-set digest remain
+`67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
 
 The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.

@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261213080134.0.0",
+    APP_VERSION: "261213152118.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 56,
+    RELEASE_SEQUENCE: 57,
     VERSION_HISTORY: [
+      {
+        version: "261213152118.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-13",
+        title: "Durable drafts, distinct fallback times, resilient Fleet recovery",
+        changes: [
+          "Release 57: Settings (#206) keeps a fleet-settings draft when a newer version is saved, names that version, marks same-setting conflicts and requires review again; saved release-56 drafts are migrated when possible or retained with an explanation. Results (#207) labels repeated Vienna fallback-hour times with CEST or CET so the two real instants stay distinct. Fleet Config (#208) keeps an already-committed normalized config available and enforced while a stranded audit write remains pending for retry and can later finalize. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261213080134.0.0",
         versionScheme: "inspr-calver-3",
