@@ -393,7 +393,13 @@ function finalizeStoredFleetNormalization(config) {
   } catch { return; }
   action.outcome = "success";
   action.reason = "propagated";
-  writeFleetActionLog(log);
+  try {
+    writeFleetActionLog(log);
+  } catch (error) {
+    // The policy replacement already committed. Keep serving and enforcing it;
+    // the durable pending row makes finalization retryable on the next read.
+    console.error("fleet normalization action log finalize failed", error);
+  }
 }
 
 function fleetActor(req) {
