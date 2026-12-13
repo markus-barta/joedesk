@@ -16,7 +16,7 @@ import * as M from './settings-model.js';
 import { boardSession } from './transport.js';
 
 export const SECTIONS = Object.freeze([
-  { id: 'set-mode', nav: 'Mode', icon: 'shield' },
+  { id: 'set-mode', nav: M.keyName('mode'), icon: 'shield' },
   { id: 'set-account', nav: 'Account start', icon: 'wallet' },
   { id: 'set-runtime', nav: 'Runtime state', icon: 'gauge' },
   ...M.GROUPS.map(g => ({ id: `set-${g.id}`, nav: g.nav, icon: g.icon })),
@@ -589,7 +589,8 @@ function logHtml(ctx) {
   return stale + log.entries.map(e => {
     const v = M.actionView(e);
     const versions = `Version ${v.versions.from ?? '—'}${v.versions.to != null ? `${arrow}${v.versions.to}` : ''}${v.versions.note ? ` · ${v.versions.note}` : ''}`;
-    const keys = v.keys.map(logKey).join(', ');
+    // .keys is a flex row: one element around the whole list keeps its commas inline.
+    const keys = v.keys.length ? `<span>${v.keys.map(logKey).join(', ')}</span>` : '';
     const what = [v.what ? esc(v.what) : '', keys].filter(Boolean).join(' · ');
     return `<li data-outcome="${esc(e.outcome)}">${st(v.tone, v.word)}<span class="num">${dayDM(e.at)}, ${timeHMS(e.at)}</span><span>${versions}</span><span class="keys">${esc(v.actor)}${what ? ` · ${what}` : ''}</span></li>`;
   }).join('');

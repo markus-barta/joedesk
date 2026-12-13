@@ -989,7 +989,8 @@ test('change log and send messages name every key the server can log as the page
 
 test('the rendered change log shows page names with the exact key as tooltip, and an unknown key in mono', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
-  const { logHtml } = await builders('settings.js', ['logHtml']);
+  const { logHtml, SECTIONS } = await builders('settings.js', ['logHtml']);
+  assert.equal(SECTIONS.find(s => s.id === 'set-mode').nav, M.keyName('mode'));
   const entry = { id: 'fa-1-aaaaaaaa', at: '2026-10-09T18:12:44.000Z', actor: 'markus', revBefore: 'fc-000011', revAfter: 'fc-000011',
     changedKeys: ['desks.maxBusyDesks', 'secretSlots.[redacted]', 'desks.futureKey'], outcome: 'failure', reason: 'revision_conflict' };
   const rendered = e => htmlDocument(`<ul>${logHtml({ actions: { entries: [e], reason: null } })}</ul>`).querySelector('.keys');
@@ -997,7 +998,9 @@ test('the rendered change log shows page names with the exact key as tooltip, an
   assert.equal(line.textContent, 'markus · the version had changed · Busy desks at once, Secret references, desks.futureKey');
   assert.deepEqual(line.querySelectorAll('[data-log-key]').map(e => [e.textContent, e.getAttribute('title') ?? null, e.getAttribute('class') ?? null]),
     [['Busy desks at once', 'desks.maxBusyDesks', null], ['Secret references', 'secretSlots.[redacted]', null], ['desks.futureKey', null, 'mono']]);
-  assert.equal(rendered({ ...entry, changedKeys: [] }).textContent, 'markus · the version had changed');
+  // .keys is a flex row and each child node becomes a flex item: the text before the list, then the whole list as one.
+  assert.deepEqual(line.children.map(n => n.textContent ?? n), ['markus · the version had changed · ', 'Busy desks at once, Secret references, desks.futureKey']);
+  assert.deepEqual(rendered({ ...entry, changedKeys: [] }).children, ['markus · the version had changed']);
 });
 
 test('writer: a non-paper draft, or one not based on the version it names, is refused before any request', async () => {
