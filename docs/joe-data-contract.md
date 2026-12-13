@@ -158,6 +158,15 @@ recent; a snapshot older than three freshness thresholds is red as a stopped
 board feed. The banner gives the reader a reload or Amy escalation action.
 See [Gateway flap recovery](gateway-flap-recovery.md) for the operator checklist.
 
+Healthz applies those time-based freshness words only to observation feeds.
+Fleet Config is desired policy and changes on a reviewed revision, not on the
+30-second producer cadence. In `inspr.joe.healthz.v2`, contract-set revision 12,
+a valid unrejected Fleet Config therefore has state `current`; its `ageSeconds`
+is the age of that revision, not evidence that policy is stale. The state remains
+`current` until a replacement is accepted or a rejection/clock regression makes
+it broken. Existing v2 health documents with Fleet Config state `fresh` remain
+accepted during compatibility, but current servers do not emit that label.
+
 For an intermittent incomplete-family snapshot, the browser retains the last
 complete desk equity, desk total PnL, and household equity for at most
 `safety.staleAfterSeconds` (300 seconds when absent). Retained values carry their

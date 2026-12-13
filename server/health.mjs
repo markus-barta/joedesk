@@ -11,9 +11,10 @@ export function healthProjection(model, release, now) {
     if (!feed.value && !feed.reason) state = {
       state: 'not reported', ageSeconds: null, reason: feed.reason ?? 'feed_not_received' };
     // Configuration remains current until rejected or replaced. Its receipt
-    // age describes the stored revision, not a producer update cadence.
+    // age describes the stored revision, not a producer update cadence, so do
+    // not call an arbitrarily old revision "fresh".
     if (name === 'fleet-config' && feed.value && !feed.reason && validateContract(name, feed.value).ok) state = {
-      state: 'fresh', ageSeconds: feedAge(feed, now), reason: null };
+      state: 'current', ageSeconds: feedAge(feed, now), reason: null };
     if (feed.value && Date.parse(now) < Date.parse(feed.value.receivedAt ?? feed.receivedAt)) state = {
       state: 'broken', ageSeconds: null, reason: 'clock_regressed' };
     feeds[name] = { state: state.state, ageSeconds: state.ageSeconds, reason: state.reason };

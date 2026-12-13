@@ -848,6 +848,7 @@ test('JOED-117 rendered Settings: a failed warm read labels last-good values and
     const ctx = { feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt };
     page.renderSettings(ctx);
     assert.match(doc.querySelector('#editNote').textContent, /version 12 is current/);
+    assert.match(doc.querySelector('#srcFacts').textContent, /StateCurrent · stays current until replaced/);
     assert.equal(doc.querySelector('[data-row="desks.stage0.capEur"] .phone-only').textContent, `€${NB}1,001`);
     let draft = M.edit(M.editState(config), 'desks.stage0.capEur', '1.002');
     draft = M.confirm(M.review(draft).s, true);
@@ -858,6 +859,7 @@ test('JOED-117 rendered Settings: a failed warm read labels last-good values and
     assert.equal(doc.querySelector('#editNote').dataset.state, 'last-good');
     assert.match(doc.querySelector('#editNote').textContent, /showing last good.*refresh failed/);
     assert.match(doc.querySelector('#setSub').textContent, /unavailable · last good version 12/);
+    assert.match(doc.querySelector('#srcFacts').textContent, /StateUnavailable · showing last good/);
     assert.match(doc.querySelector('#srcFacts').textContent, /Last good version/);
     assert.equal(doc.querySelector('[data-saved="desks.stage0.capEur"]').textContent, `Last good: €${NB}1,001`);
     assert.equal(page.settingsState().draft['desks.stage0.capEur'], '1.002');

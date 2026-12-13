@@ -565,6 +565,7 @@ function sourceHtml(ctx) {
   const lastText = log?.entries == null ? (log ? 'Unknown · the change log is unavailable' : 'Loading') : last
     ? `${M.actionView(last).word} · ${dayDM(last.at)}, ${timeHMS(last.at).slice(0, 5)} Vienna · version ${M.vnum(last.revAfter ?? last.revBefore) ?? '—'}` : 'None recorded';
   return [
+    ['State', c ? (state.readAvailable ? 'Current · stays current until replaced' : 'Unavailable · showing last good') : na],
     ['Format', `${c ? `<span class="mono">${esc(c.$schema)}</span>` : na} ${keyCode('$schema')}`],
     ['Format name', `${c ? `<span class="mono">${esc(c.schema)}</span>` : na} ${keyCode('schema')}`],
     [`${c && !state.readAvailable ? 'Last good' : 'Saved'} ${term('version', 'version')}`, `${c ? `Version ${M.vnum(c.rev)} · <span class="mono">${esc(c.rev)}</span>` : na} ${keyCode('rev')}`],

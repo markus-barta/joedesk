@@ -615,6 +615,17 @@ test('P2 health: anonymous exact allowlist, never-received null ages and failed-
   assert.equal((await get()).body.feeds.data.reason, 'clock_regressed');
 });
 
+test('healthz v2: a 47-day-old valid Fleet Config is current, never fresh or stale', async t => {
+  const s = await setup(t);
+  assert.equal((await s.request('/joe/fleet-config.json')).status, 200);
+  s.time.ms = 4087950 * 1000;
+  const health = (await s.request('/joe/healthz', { headers: { 'x-auth-request-user': '' } })).body;
+  assert.deepEqual(health.feeds['fleet-config'], {
+    state: 'current', ageSeconds: 4087950, reason: null,
+  });
+  assert.equal(validateContract('healthz', health).ok, true);
+});
+
 test('P2 auth: all four protected reads retain independent last-good ages on SSO failures', async t => {
   const s = await setup(t);
   await s.push(snapshot());

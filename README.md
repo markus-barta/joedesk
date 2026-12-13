@@ -433,10 +433,11 @@ OPS owns these exact nixcfg items through its existing review path:
    snapshot/feed ages below 60 seconds, Fleet Config must be current, and gateway
    confirmation must have been observed in at least one poll. Set
    `--max-wait-seconds N` (integer 0–600) to change the bound; 0 checks once.
-   Fleet Config is current (`fresh`) while a valid stored revision has no rejection;
-   its age is informational time since that revision was received/changed. It need
-   not change every minute. Missing/rejected config, stale data/history, or a gateway
-   never confirmed within the window fail with `feeds_not_ready`. These semantics
+   Fleet Config is `current` while a valid stored revision has no rejection;
+   its age is informational time since that revision was received/changed, not a
+   freshness timer. It need not change every minute. Missing/rejected config,
+   stale data/history, or a gateway never confirmed within the window fail with
+   `feeds_not_ready`. These semantics
    accommodate unchanged config and the gateway check cadence ([JOED-59](https://aeon.barta.cm/p/JOED/JOED-59)).
    After readiness, it probes all six reads once anonymously and once with spoofed
    identity, together with `/joe/`,
@@ -1066,11 +1067,18 @@ Only `/joe/healthz` is the new anonymous health route; `/healthz` and `/readyz`
 retain their legacy probe responses. Static UI/assets remain behind external SSO.
 
 `/joe/healthz` reports the actual `release.json` version/scheme, server clock,
-contract-set identifier, four feed states/receipt ages and gateway confirmation,
-check age and closed reason. Fleet Config's `fresh` state means a current, valid
-stored document without rejection, independent of its informational receipt age;
-rejections and clock regression retain their failure states. The board light,
-Settings and desk cards do not use Fleet Config age to warn about timed staleness.
+contract-set identifier, per-feed state/receipt age and gateway confirmation,
+check age and closed reason. Data, History and Results use timed `fresh`/`stale`
+states. Fleet Config is desired policy rather than an observation stream: a valid,
+unrejected stored revision reports `current` at any non-regressed age, and that age
+is only time since the revision was received. Contract-set revision 12 adds
+`current` only to `feeds["fleet-config"].state` under the unchanged
+`inspr.joe.healthz.v2` schema ID; the validator still accepts an older v2 document
+that called current config `fresh`, but this server and release smoke no longer emit
+or require that ambiguous label. Rejections and clock regression retain their
+failure states. Settings uses the same wording: **Current · stays current until
+replaced**. The board light and desk cards do not use Fleet Config age to warn
+about timed staleness.
 Never-received feeds have null age and
 `feed_not_received`, including Results before its first accepted push. Data/history
 without observations return HTTP 503 with that reason, distinct from a missing

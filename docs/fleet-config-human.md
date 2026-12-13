@@ -15,6 +15,8 @@ paper-only; it cannot place a trade.
 **Where is this defined?** stays above the settings navigation. It shows the schema,
 revision, actual file read, and last propagation attempt. Before the first save,
 the board may read its starter example; the strip says so.
+Its state reads **Current · stays current until replaced**. The saved date is the
+age of that policy revision, not a heartbeat or a timed-staleness warning.
 
 Expand **Sources — one home per knob** below the editor for each schema key and
 its older locations. Anything labelled **DEPRECATED / OUTSIDE** is not an input

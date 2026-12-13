@@ -92,7 +92,7 @@ test('one closed reason enum is used everywhere, including field errors', () => 
 });
 
 test('rev 7 executor: rev 6 payloads remain valid; the reason enum is append-only', () => {
-  assert.equal(CONTRACTS.revision, 11);
+  assert.equal(CONTRACTS.revision, 12);
   assert.equal(CONTRACTS.contracts.data, 'inspr.joe.household.v2');
   assert.equal(REASONS[29], 'executor_broker_disagreement');
   assert.equal(REASONS[30], 'results_capture_failed');
@@ -770,6 +770,26 @@ test('healthz is an exact allowlist: nested money, identifiers, arbitrary text a
     const health = copy(samples.healthz); modify(health);
     rejects(validateContract('healthz', health), rule, path);
   }
+});
+
+test('healthz revision 12: current is explicit, Fleet Config-only and backwards-readable', () => {
+  assert.equal(CONTRACTS.revision, 12);
+  assert.equal(samples.healthz.feeds['fleet-config'].state, 'current');
+  assert.equal(validateContract('healthz', samples.healthz).ok, true);
+
+  const legacy = copy(samples.healthz);
+  legacy.feeds['fleet-config'].state = 'fresh';
+  assert.equal(validateContract('healthz', legacy).ok, true, 'existing v2 health documents remain valid');
+
+  for (const name of ['data', 'history', 'results']) {
+    const misplaced = copy(samples.healthz);
+    misplaced.feeds[name].state = 'current';
+    rejects(validateContract('healthz', misplaced), 'enum', `$.feeds.${name}.state`);
+  }
+
+  const contradictory = copy(samples.healthz);
+  contradictory.feeds['fleet-config'].reason = 'refresh_failed';
+  rejects(validateContract('healthz', contradictory), 'currentWithReason', '$.feeds.fleet-config');
 });
 
 test('production host remains inside the current canonical host gate', async () => {
