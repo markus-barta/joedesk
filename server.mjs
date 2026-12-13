@@ -356,6 +356,9 @@ function readFleetActionLog() {
     if (!parsed || parsed.schema !== FLEET_ACTION_LOG_SCHEMA || !Array.isArray(parsed.entries)) {
       throw new Error("migration_fleet_actions_invalid");
     }
+    // Validate the complete stored log before a reader sees it or a writer can
+    // append and drop its oldest row through the bounded-ring truncation.
+    validateFleetActions(parsed);
     return parsed;
   } catch (err) {
     if (err && err.code === "ENOENT") return emptyFleetActionLog();

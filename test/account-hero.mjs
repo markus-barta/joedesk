@@ -13,6 +13,9 @@ const { boardSession } = await import('../public/joe/transport.js');
 const M = await import('../public/joe/account-model.js');
 const A = await import('../public/joe/account.js');
 const { chartHintSeen, dismissChartHint, forgetChartMemory, createAxisMode, CHART_HINT_KEY, CHART_AXES_KEY } = await import('../public/joe/chart.js');
+const fallbackTrades = JSON.parse(readFileSync(new URL('../fixtures/results/dst-weeks.json', import.meta.url))).trades;
+const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
+  Date.parse(fallbackTrades.find(trade => trade.id === id).closedAt));
 
 // ---------- The hero on the real page ----------
 // The Node DOM has no events: record listeners per element and run them by hand.
@@ -441,6 +444,13 @@ test('JOED-156 hero: the tooltip and the keyboard reading say the same words', (
   assert.equal(seenAs(gap), words(gap.text));
   const yesterday = A.pointDetails({ x: live.t.at(-2), v: 1, u: live.u.at(-2), i: live.t.length - 2, gap: false }, live.t.at(-2), live);
   assert.match(words(yesterday.text), /^Tue 13 Oct · last value of the day\n€ [\d.]+,\d\d at 21:30 Vienna time$/);
+});
+
+test('Account tooltip distinguishes the repeated Vienna 02:30 instants from the DST fixture', () => {
+  const details = repeatedViennaTimes.map(x => A.pointDetails({ x, u: 0n, gap: false }, x, { source: 'short' }).text);
+  assert.match(details[0], /02:30 CEST Vienna time/, 'the first 02:30 is still summer time');
+  assert.match(details[1], /02:30 CET Vienna time/, 'the second 02:30 is one real hour later, in standard time');
+  assert.notEqual(details[0].split('\n')[0], details[1].split('\n')[0], 'the reader can tell the two observations apart');
 });
 
 test('Account tooltip matches the visible gap from stopped recording to now', async t => {

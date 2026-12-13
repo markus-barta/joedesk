@@ -2044,6 +2044,52 @@ test('JOED-202 Fleet Config fails closed when the existing action log is schema-
   assert.equal(await readFile(configPath, 'utf8'), initialText);
 });
 
+test('Fleet audit refuses an invalid oldest row before serving or ring truncation', async t => {
+  const { base, dataDir, request } = await setup(t);
+  const initial = await request('/joe/fleet-config.json');
+  const configPath = join(dataDir, 'fleet-config.json');
+  const initialText = `${JSON.stringify(initial.body, null, 2)}\n`;
+  await writeFile(configPath, initialText);
+
+  const validEntry = index => ({
+    id: `fa-${1000 + index}-${index.toString(16).padStart(8, '0')}`,
+    at: at(0),
+    actor: FLEET_ACTOR,
+    revBefore: initial.body.rev,
+    revAfter: initial.body.rev,
+    changedKeys: [],
+    outcome: 'failure',
+    reason: 'no_changes',
+  });
+  const actionPath = join(dataDir, 'fleet-config-actions.json');
+  const invalidLog = JSON.stringify({
+    schema: 'inspr.joe.fleet-config.actions.v1',
+    entries: [{}, ...Array.from({ length: 199 }, (_, index) => validEntry(index))],
+  });
+  await writeFile(actionPath, invalidLog);
+
+  await t.test('the authenticated read fails closed', async () => {
+    const actions = await request('/joe/fleet-config/actions.json');
+    assert.equal(actions.status, 503);
+    assert.deepEqual(actions.body, { ok: false, error: 'fleet action log unavailable' });
+  });
+
+  await t.test('a save cannot erase the invalid row through ring truncation', async () => {
+    const candidate = structuredClone(initial.body);
+    candidate.amy.routines.morning = 'Morning check-in';
+    const propagated = await request('/joe/fleet-config/propagate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: base, 'sec-fetch-site': 'same-origin' },
+      body: JSON.stringify({ baseRev: initial.body.rev, config: candidate }),
+    });
+
+    assert.equal(propagated.status, 500);
+    assert.deepEqual(propagated.body, { ok: false, error: 'fleet config store failed' });
+    assert.equal(await readFile(configPath, 'utf8'), initialText);
+    assert.equal(await readFile(actionPath, 'utf8'), invalidLog);
+  });
+});
+
   test("Fleet Config propagates one atomic paper revision to the shared adapter", async t => {
     const { base: BASE, dataDir: DATA_DIR, request: jsonFetch } = await setup(t);
     const fleetWriteHeaders = () => ({ "content-type": "application/json", origin: BASE, "sec-fetch-site": "same-origin", "x-auth-request-user": FLEET_ACTOR });

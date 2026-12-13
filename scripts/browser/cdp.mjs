@@ -172,6 +172,14 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value ?? a.description).join(' '));
     if (m.method === 'Network.requestWillBeSent') requests.push({ url: m.params.request.url, method: m.params.request.method, postData: m.params.request.postData });
   });
+  // A page with an unsaved Settings draft asks before it is left, and the
+  // navigation waits for the answer. Leave, as the checks mean to, and keep count.
+  const leavePrompts = [];
+  browser.on(m => {
+    if (m.sessionId !== sessionId || m.method !== 'Page.javascriptDialogOpening' || m.params.type !== 'beforeunload') return;
+    leavePrompts.push(m.params.url);
+    s('Page.handleJavaScriptDialog', { accept: true }).catch(() => { /* the page has gone */ });
+  });
   const evaluate = async (expression, { awaitPromise = true } = {}) => {
     const r = await s('Runtime.evaluate', { expression, returnByValue: true, awaitPromise, userGesture: true });
     if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
@@ -192,5 +200,5 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     }
   };
   const owns = id => id === sessionId || children.has(id);
-  return { s, evaluate, errors, requests, workerTimeZones, targetId, setHeaders, setFetch, owns, routing };
+  return { s, evaluate, errors, requests, leavePrompts, workerTimeZones, targetId, setHeaders, setFetch, owns, routing };
 }
