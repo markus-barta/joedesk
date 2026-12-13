@@ -2343,3 +2343,56 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 56 candidate
+
+Reserve `261213080134.0.0` at `2026-12-13T08:01:34Z` as `inspr-calver-3`, stable sequence 56,
+for changes merged to `main` by integration PR #204 (head `f5b85f1`, main
+merge `cb197af`), whose octopus merge `47e6437` preserves the approved feature
+heads: #201 (head `d675930`) makes an Account hover strictly after the last
+observation report no recorded value when it lies inside the visible trailing
+observation-to-now hatch while keeping the exact endpoint readable; #202 (head
+`9241117`) reports a valid unrejected static Fleet Config revision as `current`
+with its real age rather than `fresh`; and #203 (head `3b9a332`) uses the names
+shown on the Settings page in its change log and send messages while retaining
+exact keys where needed.
+
+Integration resolved three browser-P5 conflict hunks while retaining both the
+Fleet Config state/source-fact assertions and the Settings wording assertions.
+It advanced the contract manifest to revision 12 and resealed the nine changed
+runtime files once at `f5b85f1` before PR #204 merged to `main`.
+
+No release ticket is recorded for release 56. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating a feature or integration PR
+number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 55 (`261212190328.0.0`), main
+`673f12273c5903b146b4f0cbd9d1226dfa9607e6` (PR #200), live on csb0 since
+04:44 Europe/Vienna on 2026-12-13 with `/joe/healthz` verified. No adoption
+record for sequence 55 is available in this repository, so none is
+reconstructed. The sequence-54, sequence-53, sequence-52, sequence-51,
+sequence-50, sequence-49, sequence-48 and sequence-47 adoption records are
+also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 56, 55, 54, 53,
+52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37 through 26,
+then legacy; all previous entries retain their original content. Earlier
+preparation sections record their reservation-time state.
+
+- Release 56: Account (#201) tooltips no longer show the last recorded euro value inside a visible trailing no-data interval after recording stops; Fleet Config (#202) reports a valid unrejected static revision as current with its real age instead of calling it fresh; Settings (#203) uses the page's setting names in the change log and send messages. The contract set changes to revision 12: Fleet Config healthz adds the state current, and external smoke checks must accept current.
+
+Contract-set revision 12 keeps the existing healthz v2 schema ID, adds
+`current` only for Fleet Config, and retains validator compatibility with older
+v2 documents that used `fresh` there. The complete contract set is
+`67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+External smoke checks must accept `current`; this release's smoke requires it
+and rejects `fresh` as the live Fleet Config label. The integration already
+changed the contract bytes and digest. This coordinate corrects the pusher,
+executor and producer status text in `release/contracts.json` to name revision
+12 consistently, without changing the required digest or contract bytes, then
+reseals the runtime closure once. Preserve historical artifacts and the legacy
+anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.

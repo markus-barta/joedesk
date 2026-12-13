@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261212190328.0.0",
+    APP_VERSION: "261213080134.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 55,
+    RELEASE_SEQUENCE: 56,
     VERSION_HISTORY: [
+      {
+        version: "261213080134.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-13",
+        title: "Honest trailing gaps, current config, named settings",
+        changes: [
+          "Release 56: Account (#201) tooltips no longer show the last recorded euro value inside a visible trailing no-data interval after recording stops; Fleet Config (#202) reports a valid unrejected static revision as current with its real age instead of calling it fresh; Settings (#203) uses the page's setting names in the change log and send messages. The contract set changes to revision 12: Fleet Config healthz adds the state current, and external smoke checks must accept current.",
+        ],
+      },
       {
         version: "261212190328.0.0",
         versionScheme: "inspr-calver-3",
