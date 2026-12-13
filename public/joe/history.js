@@ -183,6 +183,9 @@ export function wallTicks(from, to, stepMin) {
 }
 const midnightLines = (from, to) => wallTicks(from, to, 1440).map(t => t.at);
 const dayWord = at => dayDDM(new Date(at).toISOString()).split(NB)[0];
+// Chart text is 10.5 px monospace (about 6.4 px per character). Keep the
+// existing 40 px minimum room, but reserve longer fallback-hour labels fully.
+const axisLabelRoom = text => Math.max(40, text.length * 6.4 + 8);
 // Axis labels at least `gap` pixels apart at every width: clock times for a
 // day or two, dates beyond; a label at midnight is always the date, and a
 // window that starts during a day names that day at its left edge ("Wed 28"
@@ -207,9 +210,12 @@ function axisLabels(x0, x1, pw, gap = 56 + DRAWN_SLACK) {
     wallTicks(x0, x1, 1440).forEach((t, i) => { if (i % every === 0) labels.push({ x: t.at, text: dayWord(t.at), anchor: 'start' }); });
   }
   const px = l => (l.x - x0) / span * pw, kept = [];
-  for (const l of labels) if (!kept.length || px(l) - px(kept[kept.length - 1]) >= gap) kept.push(l);
-  // A label never runs past the plot's right edge.
-  return kept.filter(l => px(l) < pw - 40);
+  for (const l of labels) {
+    const previous = kept.at(-1);
+    if (px(l) + axisLabelRoom(l.text) > pw || (previous && px(l) - px(previous) < Math.max(gap, axisLabelRoom(previous.text)))) continue;
+    kept.push(l);
+  }
+  return kept;
 }
 
 // First point at or after x; both observations and gap samples are ordered.

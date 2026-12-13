@@ -327,6 +327,28 @@ test('JOED-154 axis: time labels keep 56 px apart and inside the plot at every w
   }
 });
 
+test('History fallback-hour axis labels do not overprint at phone or desktop widths', () => {
+  const x0 = Date.parse('2026-10-24T23:00:00.000Z'), x1 = x0 + 6 * HOUR, charPx = 6.3;
+  for (const pw of [300, 700]) {
+    const labels = axisLabels(x0, x1, pw), px = l => (l.x - x0) / (x1 - x0) * pw;
+    assert.ok(labels.some(l => / CE(?:S)?T$/.test(l.text)), `${pw} px: the repeated hour names its offset`);
+    labels.forEach((l, i) => {
+      const end = px(l) + l.text.length * charPx;
+      assert.ok(end <= pw + 1e-9, `${pw} px: ${l.text} ends inside the plot`);
+      if (i + 1 < labels.length) assert.ok(end <= px(labels[i + 1]) + 1e-9,
+        `${pw} px: ${l.text} ends at ${end.toFixed(1)}, after ${labels[i + 1].text} starts at ${px(labels[i + 1]).toFixed(1)}`);
+    });
+  }
+});
+
+test('History fallback-hour axis labels stay inside the right edge', () => {
+  for (const [pw, start] of [[300, '2026-10-24T22:25:00.000Z'], [700, '2026-10-24T21:15:00.000Z']]) {
+    const x0 = Date.parse(start), x1 = x0 + 3 * HOUR, px = l => (l.x - x0) / (x1 - x0) * pw;
+    for (const l of axisLabels(x0, x1, pw)) assert.ok(px(l) + l.text.length * 6.3 <= pw + 1e-9,
+      `${pw} px: ${l.text} ends at ${(px(l) + l.text.length * 6.3).toFixed(1)}`);
+  }
+});
+
 test('JOED-154 tooltip: in Change each value is the signed change since the window’s start, which a second line names; Money keeps its words', () => {
   const since = Date.parse('2026-10-29T07:00:00.000Z'), x = since + HOUR, NB = '\u00a0';
   const change = historyPointDetails([{ v: 12.5 }, { v: -3, estimated: true }, null], x, hm.DESK_IDS, false, since);
@@ -346,6 +368,20 @@ test('History tooltip distinguishes the repeated Vienna 02:30 instants from the 
   assert.match(details[0], /02:30 CEST Vienna time/, 'the first 02:30 is still summer time');
   assert.match(details[1], /02:30 CET Vienna time/, 'the second 02:30 is one real hour later, in standard time');
   assert.notEqual(details[0].split('\n')[0], details[1].split('\n')[0], 'the reader can tell the two observations apart');
+});
+
+test('History comparison distinguishes repeated Vienna endpoints', () => {
+  const [start, end] = repeatedViennaTimes;
+  const rows = [];
+  for (let at = start; at <= end; at += 10 * MIN) rows.push({
+    t: new Date(at).toISOString(), totals: {}, desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, {
+      money: { equity: { amount: String(5000 + (at - start) / MIN), currency: 'EUR' } }, historyBasis: `${id}.v1`,
+    }])),
+  });
+  const cols = hm.toColumns(rows), result = hm.sharedWindowCompare(cols, hm.DESK_IDS, [start, end], end);
+  const line = compareLine(cols, [start, end], end, 'change').text;
+  assert.ok(line.includes(`from Sun 25\u00a0Oct, 02:30 CEST to Sun 25\u00a0Oct, 02:30 CET`), line);
+  assert.equal(historyChangeText(result), line, 'the browser oracle uses the same unambiguous endpoints');
 });
 
 test('JOED-145 compare: over part of the window the line names the stretch it uses; over all of it, both ends (JOED-154: in euros, per measure)', () => {

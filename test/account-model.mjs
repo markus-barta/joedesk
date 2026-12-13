@@ -352,6 +352,29 @@ test('JOED-156 model: time labels keep their distance on Vienna wall-clock ticks
   assert.ok(year.labels.filter(l => l.text !== '2026').every(l => /^[A-Z][a-z]{2}$/.test(l.text)));
 });
 
+test('Account fallback-hour axis labels do not overprint at phone or desktop widths', () => {
+  const x0 = Date.parse('2026-10-24T23:00:00.000Z'), x1 = x0 + 6 * HOUR, charPx = 6.3;
+  for (const [pw, gap] of [[300, 50], [700, 56]]) {
+    const labels = M.timeLabels(x0, x1, pw, gap).labels;
+    const px = l => (l.x - x0) / (x1 - x0) * pw;
+    assert.ok(labels.some(l => / CEST$/.test(l.text)), `${pw} px: the repeated hour names its offset`);
+    labels.forEach((l, i) => {
+      const end = px(l) + l.text.length * charPx;
+      assert.ok(end <= pw + 1e-9, `${pw} px: ${l.text} ends inside the plot`);
+      if (i + 1 < labels.length) assert.ok(end <= px(labels[i + 1]) + 1e-9,
+        `${pw} px: ${l.text} ends at ${end.toFixed(1)}, after ${labels[i + 1].text} starts at ${px(labels[i + 1]).toFixed(1)}`);
+    });
+  }
+});
+
+test('Account fallback-hour axis labels stay inside the right edge', () => {
+  for (const [pw, gap, start] of [[300, 50, '2026-10-24T21:25:00.000Z'], [700, 56, '2026-10-24T21:15:00.000Z']]) {
+    const x0 = Date.parse(start), x1 = x0 + 3 * HOUR, px = l => (l.x - x0) / (x1 - x0) * pw;
+    for (const l of M.timeLabels(x0, x1, pw, gap).labels) assert.ok(px(l) + l.text.length * 6.3 <= pw + 1e-9,
+      `${pw} px: ${l.text} ends at ${(px(l) + l.text.length * 6.3).toFixed(1)}`);
+  }
+});
+
 // ---------- Fix round 1 (the Codex gate's findings) ----------
 const T10 = Date.parse('2026-10-14T08:00:00.000Z'); // 10:00 Vienna
 const atMin = m => T10 + m * MIN;

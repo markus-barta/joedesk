@@ -377,6 +377,9 @@ function midnight(day) {
 }
 const dayIndex = day => Math.round(Date.parse(`${day}T00:00:00Z`) / DAY);
 const MON3 = MONTH.map(m => m.slice(0, 3));
+// Chart text is 10.5 px monospace (about 6.4 px per character). Keep the
+// existing 40 px minimum room, but reserve longer fallback-hour labels fully.
+const axisLabelRoom = text => Math.max(40, text.length * 6.4 + 8);
 export function timeLabels(x0, x1, pw, gap = 56) {
   const span = x1 - x0, perMs = span > 0 ? pw / span : 0;
   const ticks = [];
@@ -408,8 +411,8 @@ export function timeLabels(x0, x1, pw, gap = 56) {
   }
   const labels = [];
   for (const tick of ticks) {
-    const px = (tick.at - x0) * perMs;
-    if (px > pw - 40 || (labels.length && px - (labels.at(-1).x - x0) * perMs < gap)) continue;
+    const px = (tick.at - x0) * perMs, previous = labels.at(-1);
+    if (px + axisLabelRoom(tick.text) > pw || (previous && px - (previous.x - x0) * perMs < Math.max(gap, axisLabelRoom(previous.text)))) continue;
     labels.push({ x: tick.at, text: tick.text, anchor: 'start', date: tick.date });
   }
   // Within days the dashed lines mark each midnight; across weeks and months
