@@ -1154,9 +1154,56 @@ test('browser draft of release 56: completed while its version is the saved one,
     assert.deepEqual(M.readPreview(raw, M.editState(another())).s.stranded, { rev: 'fc-000012', at: 'fc-000013' });
     assert.equal(M.readPreview(raw, M.editState(design())).migrate, true);
   }
-  // Every value of it is the saved one: nothing is withheld.
+  // Every value of it is the saved one: nothing is withheld, and the page forgets it.
   const same = M.editState({ ...design(), rev: 'fc-000013' });
-  assert.deepEqual(M.readPreview(legacyDraft('desks.maxBusyDesks', '5'), same), { s: same, dropped: false });
+  assert.deepEqual(M.readPreview(legacyDraft('desks.maxBusyDesks', '5'), same), { s: same, dropped: false, spent: true });
+});
+
+test('a stored draft that is not shown: named in every state of the edit bar, with Discard within reach', () => {
+  const NOTE = 'Saved draft from version 12 not shown.';
+  const clean = M.readPreview(legacyDraft(), M.editState(another())).s;
+  const one = { discard: true, save: false, review: false, send: false };
+  const dirty = M.edit(clean, 'cadence.darwin', 'darwin-two'), reviewed = M.confirm(M.review(dirty).s, true), keys = M.changes(reviewed);
+  const written = withNextFleetRevision(M.buildCandidate(reviewed.config, reviewed.base, reviewed.draft), reviewed.config.rev);
+  const results = {
+    sent: { ok: true, config: written, keys },
+    stored: { ok: false, stored: true, rev: written.rev, reason: 'the change log could not record it', keys },
+  };
+  for (const [state, result] of Object.entries(results)) {
+    const s = M.finish(M.start(reviewed), result), alone = M.bar({ ...s, stranded: null }), b = M.bar(s);
+    assert.equal(b.state, state); assert.equal(b.lead, 'Sent version 14');
+    assert.equal(b.rest, `${alone.rest} ${NOTE}`, 'the send’s answer first, then the stored draft');
+    assert.deepEqual(b.buttons, one);
+    // Read back, or the read fails: still both.
+    assert.equal(M.bar(M.adopt(s, written)).rest, b.rest);
+    const outage = M.bar(M.adopt(s, s.config, 'refresh_failed'));
+    assert.equal(outage.rest, `${alone.rest} Fleet settings unavailable · showing last good. ${NOTE}`);
+    assert.deepEqual(outage.buttons, one);
+    // Discard then takes only the stored draft. The settings last read may still
+    // be version 13: the page keeps what was written and its answer.
+    const gone = M.discard(s, another());
+    assert.deepEqual(gone, { ...s, stranded: null });
+    assert.deepEqual(M.bar(gone), alone);
+    assert.equal(alone.buttons.discard, false);
+  }
+  const failed = M.finish(M.start(reviewed), M.sendOutcome(0, null, keys));
+  const states = {
+    dirty: [dirty, 'review before you send.'],
+    reviewed: [reviewed, 'ready to send as version 14.'],
+    writing: [M.start(reviewed), ''],
+    invalid: [M.review(M.edit(dirty, 'desks.maxBusyDesks', '40')).s, 'Busy desks at once must be from 1 to 32.'],
+    outdated: [M.adopt(dirty, another(c => { c.rev = 'fc-000014'; })), 'your change is kept; review it against version 14.'],
+    failed: [failed, 'version 13 was not confirmed as written: the board server did not answer.'],
+  };
+  for (const [state, [s, rest]] of Object.entries(states)) {
+    assert.equal(M.bar(s).state, state);
+    assert.equal(M.bar(s).rest, `${rest} ${NOTE}`.trim(), state);
+    assert.deepEqual(M.bar(s).buttons, M.bar({ ...s, stranded: null }).buttons, `${state}: no button changes`);
+  }
+  const unread = 'version 13 could not be revalidated: refresh failed.';
+  const idle = M.bar(M.adopt(clean, clean.config, 'refresh_failed'));
+  assert.equal(idle.state, 'last-good'); assert.equal(idle.rest, `${unread} Reopen Settings to retry. ${NOTE}`); assert.deepEqual(idle.buttons, one);
+  assert.equal(M.bar(M.adopt(dirty, clean.config, 'refresh_failed')).rest, `${unread} Your changes are kept; reopen Settings to retry. ${NOTE}`);
 });
 
 test('newer version beside another note: a failed send, a refused value and an outage name it too', () => {
@@ -1232,6 +1279,30 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     await p.page.send();
     assert.equal(p.page.settingsState().config.rev, 'fc-000015', p.toast());
     assert.equal(store.get(key), legacyDraft());
+    const SENT = 'Sent version 15 · saved to the shared file. The desks’ reload is not confirmed.', BESIDE = ' Saved draft from version 12 not shown.';
+    assert.equal(p.note(), SENT + BESIDE); assert.ok(p.discardOn());
+    p.read(written);
+    assert.equal(p.note(), SENT + BESIDE, 'still named once version 15 is read'); assert.ok(p.discardOn());
+    p.page.discardDraft();
+    assert.equal(store.has(key), false); assert.equal(p.note(), SENT); assert.equal(p.discardOn(), false);
+    // Written, but its change-log entry failed: the same, and Discard before
+    // version 14 is read does not put version 13's values back.
+    store.set(key, legacyDraft());
+    p = await open(another());
+    p.change(s => M.confirm(M.review(s).s, true));
+    put('fetch', async () => new Response(JSON.stringify({ ok: false, currentRev: 'fc-000014' }), { status: 500, headers: { 'Content-Type': 'application/json' } }));
+    await p.page.send();
+    const STORED = 'Sent version 14 · saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.';
+    assert.equal(store.get(key), legacyDraft()); assert.equal(p.note(), STORED + BESIDE); assert.ok(p.discardOn());
+    p.page.discardDraft();
+    assert.equal(store.has(key), false); assert.equal(p.note(), STORED); assert.equal(p.discardOn(), false);
+    assert.equal(p.page.settingsState().draft['cadence.darwin'], 'darwin-two');
+    // Another save brings every value of it: nothing is left to keep, so it goes.
+    store.set(key, legacyDraft());
+    p = await open(another());
+    p.read({ ...design(), rev: 'fc-000014', desks: { ...design().desks, maxBusyDesks: 7 } });
+    assert.equal(store.has(key), false); assert.equal(p.note(), 'No changes · version 14 is current');
+    store.set(key, legacyDraft());
     // Its own version is the saved one again: it comes back, and is completed.
     p = await open(another());
     p.read(design());
@@ -1240,8 +1311,10 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     store.set(key, legacyDraft());
     p = await open(another());
     p.change(s => s);
+    assert.equal(p.note(), `1 change in your draft · review before you send.${BESIDE}`);
     p.page.saveDraft();
     assert.equal(p.toast(), 'Draft saved in this browser for version 13. It replaces the one made on version 12.');
+    assert.equal(p.note(), '1 change in your draft · review before you send', 'replaced: no longer named');
     assert.equal(stored().baseRev, 'fc-000013');
     // Nothing else to discard: Discard removes it.
     store.set(key, legacyDraft());

@@ -626,7 +626,8 @@ function restoreDraft() {
   if (r.dropped) {
     forgetDraft();
     toast('Draft discarded. The fields show the saved settings again.');
-  } else if (r.migrate) {
+  } else if (r.spent) forgetDraft();
+  else if (r.migrate) {
     // The stored draft stays as it was if this browser refuses the write.
     try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { /* kept as stored */ }
   } else if (r.movedFrom) toast(`Your saved draft was made on version ${M.vnum(r.movedFrom)}. Its changes are kept on version ${M.vnum(state.config.rev)}; review them before you send.`);
@@ -731,7 +732,7 @@ function saveDraft() {
   if (!editing()) return;
   const replaced = state.stranded;
   try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { toast('The draft could not be saved in this browser.'); return; }
-  if (replaced) state = { ...state, stranded: null };
+  if (replaced) { state = { ...state, stranded: null }; renderBar(lastCtx); }
   toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.${replaced ? ` It replaces the one made on version ${M.vnum(replaced.rev)}.` : ''}`);
 }
 

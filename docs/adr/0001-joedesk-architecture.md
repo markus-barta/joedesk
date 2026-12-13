@@ -1416,8 +1416,10 @@ changed too, so its changes are restored for the same version and, by the
 same rule, on another one, and stay marked. A draft stored by release 56 or
 earlier lacks those values: it is stored again complete when Settings opens
 while its version is the saved one. On any other version it cannot be
-moved; it is kept, the page says it is not shown, and Discard removes it or
-Save draft replaces it.
+moved. If every value in it is saved already, the page removes it. Otherwise
+it is kept, and the edit bar says it is not shown, beside whatever else the
+bar reports, a send's outcome included, until Discard removes it or Save
+draft replaces it. Discard takes changes on the page first.
 
 **Paper and KEEP.** PAPER is fixed: the candidate is always the saved
 settings plus validated changes with `mode = "paper"`, and the writer refuses

@@ -1495,7 +1495,11 @@ try {
       ['Not sent', 'version 12 was not confirmed as written: the board server did not answer. Version 13 was saved meanwhile; review your 14 changes against it.'],
       ['Saved draft not shown', 'made on version 12 without a record of its changes, so it cannot move to version 13. Kept in this browser until you discard or replace it.'],
       ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.'],
-      ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good.']];
+      ['Sent version 13', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good.'],
+      // The same beside a stored draft that is not shown.
+      ['Not sent', 'version 13 was not confirmed as written: the board server did not answer. Version 14 was saved meanwhile; review your 14 changes against it. Saved draft from version 12 not shown.'],
+      ['Sent version 14', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good. Saved draft from version 12 not shown.'],
+      ['Fleet settings unavailable · showing last good', 'version 14, saved meanwhile, could not be revalidated: sign-in required. Your changes are kept; reopen Settings to retry. Saved draft from version 12 not shown.']];
     for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
       const tag = `${theme}${font ? ' wide font' : ''} settings`;
       await openSettings(b, VIEWPORTS[0], theme, { font });

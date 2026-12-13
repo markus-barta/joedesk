@@ -426,8 +426,10 @@ export function finish(s, result) {
   return { ...s, busy: false, reviewed: null, confirmed: null, outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason, currentRev: result.currentRev ?? null } };
 }
 // Discard throws away the changes on the page. A stranded stored draft is not
-// among them: it goes only when there is nothing else to discard.
+// among them: it goes only when there is nothing else to discard. Right after a
+// send only it goes: the page keeps the version written, which may be unread.
 export function discard(s, config) {
+  if (!isDirty(s) && s.outcome) return { ...s, stranded: null };
   const fresh = editState(config ?? s.config);
   return { ...fresh, readAvailable: s.readAvailable, readReason: s.readReason, stranded: isDirty(s) ? s.stranded : null, outcome: null };
 }
@@ -458,18 +460,23 @@ export function sendMessage(outcome, baseRev) {
   return `Sent version ${vnum(outcome.rev)} to the desks: ${names}. ${pending}Amy and the desks pick it up on their next read; this board cannot confirm that.`;
 }
 
-// Why a stored draft is kept but not shown.
+// A stored draft that is kept but not shown: in short, beside whatever else the
+// edit bar says, and why.
+const strandedNote = s => (s.stranded ? `Saved draft from version ${vnum(s.stranded.rev)} not shown.` : '');
 export const strandedWords = s => `made on version ${vnum(s.stranded.rev)} without a record of its changes, so it cannot move to version ${vnum(s.config.rev)}`;
 
 // The edit bar: the note and which buttons are enabled (spec §8.4, Part A words).
+// A stranded draft is named in every state, and only a write in progress turns
+// Discard off under it.
 export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason) } = {}) {
   const n = changes(s).length, v = vnum(s.config?.rev);
   const off = { discard: false, save: false, review: false, send: false };
   if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : 'editing starts once they arrive', buttons: off };
-  if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: '', buttons: off };
+  if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: strandedNote(s), buttons: off };
   // A send refused for a newer version: Review waits until that one is read.
   const newer = s.outcome?.currentRev ?? null, awaiting = newer !== null && vnum(newer) > vnum((s.latest ?? s.config).rev);
-  const buttons = { discard: n > 0, save: n > 0, review: n > 0 && !awaiting, send: canSend(s) };
+  const buttons = { discard: n > 0 || Boolean(s.stranded), save: n > 0, review: n > 0 && !awaiting, send: canSend(s) };
+  const noted = b => (s.stranded ? { ...b, rest: `${b.rest}${/[.!?]$/.test(b.rest) ? '' : '.'} ${strandedNote(s)}` } : b);
   const kept = rev => `${n === 1 ? 'your change is kept; review it' : `your ${n} changes are kept; review them`} against version ${vnum(rev)}`;
   // A newer version read since is named beside whatever the bar says first.
   const readable = s.readAvailable && !failed, since = s.latest ? ` Version ${vnum(s.latest.rev)} was saved meanwhile` : '';
@@ -481,20 +488,23 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
     rest: newer ? `${s.outcome.reason}. ${kept(s.latest?.rev ?? newer).replace(/^y/, 'Y')}.` : `version ${vnum(s.outcome.rev)} was not confirmed as written: ${s.outcome.reason}.${sinceFailure}` };
   if (!readable) {
     const lead = 'Fleet settings unavailable · showing last good';
-    const rest = `version ${s.latest ? `${vnum(s.latest.rev)}, saved meanwhile,` : v} could not be revalidated${s.readReason ? `: ${s.readReason === 'auth_required' ? 'sign-in required' : s.readReason.replaceAll('_', ' ')}` : ''}. Your local draft is kept; reopen Settings to retry before reviewing or sending.`;
+    // Shorter beside a stranded draft's note: the bar's height is fixed.
+    const retry = !s.stranded ? 'Your local draft is kept; reopen Settings to retry before reviewing or sending.'
+      : n ? 'Your changes are kept; reopen Settings to retry.' : 'Reopen Settings to retry.';
+    const rest = `version ${s.latest ? `${vnum(s.latest.rev)}, saved meanwhile,` : v} could not be revalidated${s.readReason ? `: ${s.readReason === 'auth_required' ? 'sign-in required' : s.readReason.replaceAll('_', ' ')}` : ''}. ${retry}`;
     // Keep the write's answer first, alongside the independent read failure.
-    return { tone: outcome?.tone === 'bad' ? 'bad' : 'warn', state: 'last-good', lead: outcome?.lead ?? lead,
+    return noted({ tone: outcome?.tone === 'bad' ? 'bad' : 'warn', state: 'last-good', lead: outcome?.lead ?? lead,
       rest: outcome ? `${outcome.rest} ${lead}.` : rest,
-      buttons: { ...off, discard: n > 0, save: n > 0 } };
+      buttons: { ...off, discard: buttons.discard, save: buttons.save } });
   }
-  if (outcome) return outcome;
+  if (outcome) return noted(outcome);
   if (!n && s.stranded) return { tone: 'warn', state: 'stranded', lead: 'Saved draft not shown', rest: `${strandedWords(s)}. Kept in this browser until you discard or replace it.`, buttons: { ...off, discard: true } };
   if (!n) return { tone: 'ok', state: 'clean', lead: 'No changes', rest: `version ${v} is current`, buttons };
   const errors = Object.values(s.errors);
-  if (errors.length) return { tone: 'bad', state: 'invalid', lead: plural(errors.length, 'setting needs fixing', 'settings need fixing'), rest: `${errors[0].message}${since && `${since}.`}`, buttons };
-  if (s.latest) return { tone: 'warn', state: 'outdated', lead: `Version ${vnum(s.latest.rev)} was saved meanwhile`, rest: kept(s.latest.rev), buttons };
-  if (isConfirmed(s)) return { tone: 'ok', state: 'reviewed', lead: `${plural(n, 'change')} reviewed`, rest: `ready to send as version ${v + 1}`, buttons };
-  return { tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: 'review before you send', buttons };
+  if (errors.length) return noted({ tone: 'bad', state: 'invalid', lead: plural(errors.length, 'setting needs fixing', 'settings need fixing'), rest: `${errors[0].message}${since && `${since}.`}`, buttons });
+  if (s.latest) return noted({ tone: 'warn', state: 'outdated', lead: `Version ${vnum(s.latest.rev)} was saved meanwhile`, rest: kept(s.latest.rev), buttons });
+  if (isConfirmed(s)) return noted({ tone: 'ok', state: 'reviewed', lead: `${plural(n, 'change')} reviewed`, rest: `ready to send as version ${v + 1}`, buttons });
+  return noted({ tone: 'warn', state: 'dirty', lead: `${plural(n, 'change')} in your draft`, rest: 'review before you send', buttons });
 }
 
 // ---------- The browser-local draft (Save draft) ----------
@@ -529,7 +539,8 @@ function draftValueOk(field, v) {
 // Release 56 and earlier stored a draft without the values it was made on.
 // While its version is the saved one those are known: it comes back, and the
 // caller stores it again complete (migrate: true). On any other version its
-// changes cannot be told from another save's: kept, not shown (stranded).
+// changes cannot be told from another save's: kept, not shown (stranded),
+// unless every value in it is saved already (spent: true; the caller forgets it).
 export function readPreview(text, s) {
   if (s.stranded) s = { ...s, stranded: null };
   if (!s.config || !text) return { s, dropped: false };
@@ -543,8 +554,7 @@ export function readPreview(text, s) {
   const same = baseRev === s.config.rev;
   const complete = shaped(base) && Object.keys(values).every(key => Object.hasOwn(base, key));
   if (!complete && !same) {
-    // Every value is the saved one already: nothing of it is left to keep.
-    if (Object.keys(values).every(key => values[key] === s.base[key])) return { s, dropped: false };
+    if (Object.keys(values).every(key => values[key] === s.base[key])) return { s, dropped: false, spent: true };
     return { s: { ...s, stranded: { rev: baseRev, at: s.config.rev } }, dropped: false };
   }
   const own = carry(complete ? base : s.base, values, s.base);
