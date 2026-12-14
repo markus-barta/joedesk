@@ -129,7 +129,7 @@ async function tap(sel) {
   await settle(page);
 }
 const press = async (viewport, sel) => (viewport.mobile ? tap(sel) : mouse(sel));
-const CODES = { Escape: 27, Enter: 13, Tab: 9 };
+const CODES = { Escape: 27, Enter: 13, Tab: 9, End: 35 };
 async function key(name, shift = false) {
   const base = { key: name, code: name, windowsVirtualKeyCode: CODES[name], modifiers: shift ? 8 : 0 };
   await page.s('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...base });
@@ -875,6 +875,53 @@ try {
       const failed = Object.keys(conditions).filter(k => !conditions[k]);
       check('executor-health', `${viewport.name} ${theme}: very large TB values wrap without clipping and preserve exact bytes`, !failed.length, { failed, conditions, ledgerWait, ...largeView });
     }
+  }
+
+  // One changed day can put the review tick far below the fold: Before and
+  // After each show the full list of wake windows.
+  if (run('review-focus')) {
+    const fleet = designFleet(), [session] = fleet.cadence.wakeWindows;
+    fleet.cadence.wakeWindows = Array.from({ length: 16 }, (_, i) => ({ ...session, id: `session-${i}` }));
+    await openSettings(await designBoard({ fleet }), VIEWPORTS[1], 'light');
+    await click('[data-wday="0"][data-d="sat"]');
+    await ev(`document.getElementById('reviewBtn').focus()`);
+    const reviewFocus = () => ev(`(() => {
+      const body = document.querySelector('#diffDlg .dlg-b'), a = document.activeElement;
+      const box = body.getBoundingClientRect(), r = a.getBoundingClientRect();
+      return { active: a.id, body: a === body, ring: a.matches(':focus-visible') && getComputedStyle(a).outlineStyle !== 'none',
+        named: body.matches('[role="region"]') && Boolean(body.getAttribute('aria-label')?.trim()),
+        top: r.top, bottom: r.bottom, visible: r.top >= Math.max(0, box.top) && r.bottom <= Math.min(innerHeight, box.bottom),
+        scroll: body.scrollTop, overflow: body.scrollHeight - body.clientHeight };
+    })()`);
+    await key('Enter');
+    const start = await reviewFocus();
+    check('AC-33', 'A long keyboard review starts with visible focus at the top of the named comparison region',
+      start.overflow > 0 && start.scroll === 0 && start.body && start.named && start.ring && start.visible, start);
+    await key('End');
+    await waitFor(page, `(() => { const b = document.querySelector('#diffDlg .dlg-b'); return b.scrollTop > 0 && b.scrollHeight - b.clientHeight - b.scrollTop <= 1; })()`);
+    await key('Tab');
+    const tick = await reviewFocus();
+    check('AC-33', 'End scrolls the comparison and Tab reaches the visible review checkbox',
+      tick.active === 'diffReviewed' && tick.ring && tick.visible && tick.scroll > 0, tick);
+    await key('Escape');
+    await key('Enter');
+    const again = await reviewFocus();
+    check('AC-33', 'Escape returns to Review changes and reopening starts at the top again',
+      again.body && again.ring && again.scroll === 0, again);
+    await key('Tab');
+    const next = await reviewFocus();
+    check('AC-33', 'Tab from the top brings the checkbox into view even without manually scrolling',
+      next.active === 'diffReviewed' && next.visible && next.ring, next);
+    await key('Escape');
+    await click('[data-wday="0"][data-d="sat"]');
+    await click('[data-bump="1"][data-for="desks.maxBusyDesks"]');
+    await ev(`document.getElementById('reviewBtn').focus()`);
+    await key('Enter');
+    const short = await reviewFocus();
+    check('AC-33', 'A review that fits still goes straight to the visible checkbox',
+      short.overflow === 0 && short.active === 'diffReviewed' && short.visible && short.ring, short);
+    await key('Escape');
+    await click('#discardBtn');
   }
 
   // ---------- 2 · Edited: Edit, Review changes, Confirm, Send; nothing moves ----------
