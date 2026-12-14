@@ -222,9 +222,11 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     const accepted = acceptSnapshot('results', candidate, results?.feed ?? null, now);
     if (accepted.status !== 200) {
       const errors = accepted.errors.slice(0, 20).map(({ path, rule }) => ({ path, rule }));
-      // Like data, an exact retry is a rejected no-op: it cannot freshen the
-      // record, overwrite a different rejection or change the displayed state.
-      if (accepted.reason === 'sequence_replayed' && candidate.seq === results?.feed.value.seq) {
+      // After Vienna midnight an accepted open day can fail the closed-day
+      // check before sequence validation. Keep the 422 diagnostics, but an
+      // exact retry must neither spend rollover grace nor change feed health.
+      if (results && candidate?.seq === results.feed.value.seq &&
+          (accepted.reason === 'sequence_replayed' || accepted.errors.every(e => e.rule === 'partialReasonsRequired'))) {
         const { receivedAt, missingDays, ...previous } = results.feed.value;
         if (payloadDigest(candidate) === payloadDigest(previous)) return { ...failed(422, accepted.reason), errors };
       }
