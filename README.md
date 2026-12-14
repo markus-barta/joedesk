@@ -2,14 +2,18 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261213220421.0.0` (`inspr-calver-3`, stable sequence 58), reserved once at `2026-12-13T22:04:21Z` for clear CEST/CET Account and History fallback times, protected invalid Fleet audit evidence and visible saved-draft state with leave prompts (#211/#212/#213; no release-58 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
+**Candidate version:** `261214071025.0.0` (`inspr-calver-3`, stable sequence 59), reserved once at `2026-12-14T07:10:25Z` for Settings section-link focus, early declared-size upload rejection and observation-time History tooltips (#216/#217/#218; no release-59 ticket is recorded). `release.json` is authoritative for this candidate; package, UI and `/joe/healthz` report it. This candidate has not been published or deployed.
 
-**Last deployed release:** `inspr-calver-3` / `261213152118.0.0` / sequence 57,
-published on `main` at `f3e13b4d7c34a715dd5e5200a73e80f647c9dd35` by PR #210 and
-live on csb0 since 18:45 Europe/Vienna on 2026-12-13; `/joe/healthz` was
-verified. No adoption record for sequence 57 is available in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 57, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261213220421.0.0` / sequence 58,
+published on `main` at `269c18f8425a83c783ed2e2ab289e90ab5ca0ebb` by PR #215 and
+live on csb0 since 03:21 Europe/Vienna on 2026-12-14; `/joe/healthz` was
+verified. No adoption record for sequence 58 is available in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 58, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 57 (`261213152118.0.0`) was published on `main` at
+`f3e13b4d7c34a715dd5e5200a73e80f647c9dd35` by PR #210 and previously live on
+csb0 since 18:45 Europe/Vienna on 2026-12-13; `/joe/healthz` was verified. No
+adoption record for sequence 57 is available in this repository.
 Sequence 56 (`261213080134.0.0`) was published on `main` at
 `fe130b4f09235cd5dec0c52f57f1b4b20f945022` by PR #205 and previously live on
 csb0 since 11:28 Europe/Vienna on 2026-12-13; `/joe/healthz` was verified. No
@@ -100,14 +104,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-58 candidate has not been published. The candidate
+cutover**. The sequence-59 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -157,7 +161,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261213220421.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261214071025.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -3979,6 +3983,55 @@ through 26, then legacy; all previous entries retain their original content.
 Earlier preparation sections record their reservation-time state.
 
 - Release 58: Account and History (#211) label repeated Vienna fallback-hour timestamps with CEST or CET across tooltips, axes, accessibility, comparisons and event text, while fallback-day axis labels stay clear. Fleet audit (#212) rejects an invalid complete stored action log before serving or bounded-ring truncation, so propagation cannot silently erase its evidence. Settings (#213) says whether the current draft is saved in this browser and asks before a reload, close or navigation loses changes that are neither saved nor sent. The contract set is unchanged.
+
+Contract-set revision 12 and the complete contract-set digest remain
+`67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
+
+## Release 59 candidate
+
+Reserve `261214071025.0.0` at `2026-12-14T07:10:25Z` as `inspr-calver-3`, stable sequence 59,
+for changes merged to `main` by integration PR #219 (head `97aeca5`, main
+merge `802a493`), whose octopus merge `fa8f9b7` preserves the approved feature
+heads: #216 (head `0056d01`) moves keyboard focus to a Settings destination
+heading when its section link or Desk's "set in Settings" link opens the section,
+so the next Tab continues there; #217 (head `1f8a953`) returns the existing 413
+for a declared `Content-Length` above the route limit before waiting for the body,
+while the request is drained and chunked writes remain bounded as bytes arrive;
+and #218 (head `de87968`) dates snapped observed History values at their
+observation instant so the tooltip timestamp, crosshair and values agree, while
+all-estimated gaps retain their interpolated pointer time.
+
+Integration needed no textual conflict resolution. README was the only
+overlapping path and auto-merged while retaining both the Settings focus
+documentation and the declared-length upload rejection. #218 was path-disjoint.
+Integration resealed the four changed runtime files once at `97aeca5` before PR
+#219 merged to `main`.
+
+No release ticket is recorded for release 59. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating a feature or integration PR
+number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 58 (`261213220421.0.0`), main
+`269c18f8425a83c783ed2e2ab289e90ab5ca0ebb` (PR #215), live on csb0 since
+03:21 Europe/Vienna on 2026-12-14 with `/joe/healthz` verified. No adoption
+record for sequence 58 is available in this repository, so none is
+reconstructed. The sequence-57, sequence-56, sequence-55, sequence-54,
+sequence-53, sequence-52, sequence-51, sequence-50, sequence-49, sequence-48
+and sequence-47 adoption records are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 59, 58, 57, 56,
+55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38,
+37 through 26, then legacy; all previous entries retain their original content.
+Earlier preparation sections record their reservation-time state.
+
+- Release 59: Settings (#216) moves keyboard focus to the destination heading when a section link or Desk's "set in Settings" link opens a section, so the next Tab continues there. Inbox writes (#217) reject an over-limit declared Content-Length with 413 before waiting for the body, while chunked writes remain bounded as bytes arrive. History (#218) dates snapped observed values at their observation instant so the tooltip timestamp, crosshair and values agree; all-estimated gaps keep their interpolated pointer time. The contract set is unchanged.
 
 Contract-set revision 12 and the complete contract-set digest remain
 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.

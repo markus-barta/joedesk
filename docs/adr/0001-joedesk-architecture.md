@@ -2505,3 +2505,52 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 59 candidate
+
+Reserve `261214071025.0.0` at `2026-12-14T07:10:25Z` as `inspr-calver-3`, stable sequence 59,
+for changes merged to `main` by integration PR #219 (head `97aeca5`, main
+merge `802a493`), whose octopus merge `fa8f9b7` preserves the approved feature
+heads: #216 (head `0056d01`) moves keyboard focus to a Settings destination
+heading when its section link or Desk's "set in Settings" link opens the section,
+so the next Tab continues there; #217 (head `1f8a953`) returns the existing 413
+for a declared `Content-Length` above the route limit before waiting for the body,
+while the request is drained and chunked writes remain bounded as bytes arrive;
+and #218 (head `de87968`) dates snapped observed History values at their
+observation instant so the tooltip timestamp, crosshair and values agree, while
+all-estimated gaps retain their interpolated pointer time.
+
+Integration needed no textual conflict resolution. README was the only
+overlapping path and auto-merged while retaining both the Settings focus
+documentation and the declared-length upload rejection. #218 was path-disjoint.
+Integration resealed the four changed runtime files once at `97aeca5` before PR
+#219 merged to `main`.
+
+No release ticket is recorded for release 59. `release/preparation.json` keeps
+the `ticket` field as `null` instead of treating a feature or integration PR
+number as a release ticket or inventing one.
+
+Previous and last deployed release are sequence 58 (`261213220421.0.0`), main
+`269c18f8425a83c783ed2e2ab289e90ab5ca0ebb` (PR #215), live on csb0 since
+03:21 Europe/Vienna on 2026-12-14 with `/joe/healthz` verified. No adoption
+record for sequence 58 is available in this repository, so none is
+reconstructed. The sequence-57, sequence-56, sequence-55, sequence-54,
+sequence-53, sequence-52, sequence-51, sequence-50, sequence-49, sequence-48
+and sequence-47 adoption records are also absent, and the sequence-46 record
+`adoption/261111154448.0.0.json` is unchanged. About orders 59, 58, 57, 56,
+55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38,
+37 through 26, then legacy; all previous entries retain their original content.
+Earlier preparation sections record their reservation-time state.
+
+- Release 59: Settings (#216) moves keyboard focus to the destination heading when a section link or Desk's "set in Settings" link opens a section, so the next Tab continues there. Inbox writes (#217) reject an over-limit declared Content-Length with 413 before waiting for the body, while chunked writes remain bounded as bytes arrive. History (#218) dates snapped observed values at their observation instant so the tooltip timestamp, crosshair and values agree; all-estimated gaps keep their interpolated pointer time. The contract set is unchanged.
+
+Contract-set revision 12 and the complete contract-set digest remain
+`67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+This coordinate leaves `release/contracts.json`, `contracts/manifest.json` and
+all contract bytes unchanged. Reseal the integrated runtime closure once;
+preserve historical artifacts and the legacy anchor.
+
+The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
+is retained; the complete offline bundle remains active in footer/About.
+This local candidate grants no publication or deployment approval. The
+coordinator owns the cross-family gate, publication and live verification.
