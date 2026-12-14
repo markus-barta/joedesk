@@ -623,6 +623,13 @@ can pass an expected `receivedAt` option to check this rule locally. Served
 validation uses the persisted receipt, preserving an accepted open-day record
 after midnight or restart.
 
+An exact retry of the last accepted Results push (same sequence and producer
+payload, ignoring object key order) leaves the feed and its original receipt
+unchanged. If Vienna midnight has passed, the retry can now return 422 with
+`partialReasonsRequired` for the previously open day. It neither consumes the
+one-time exemption below nor changes an existing feed error, even after restart
+or more than five minutes later.
+
 A midnight-straddle rejection keeps its usual 422 reason and errors but leaves
 the feed reason, last accepted snapshot and rejection file unchanged once until
 the next accepted Results push. This applies only when every validation error

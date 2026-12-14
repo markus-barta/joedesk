@@ -1002,6 +1002,56 @@ test('JOED-28 results: HTTP diagnostics skip the open Vienna date and use the DS
   }
 });
 
+test('Results: exact retries across Vienna midnight keep the feed fresh and leave rollover grace unused', async t => {
+  const logs = []; t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
+  const s = await setupRollover(t);
+  const { receivedAt, ...retry } = s.original;
+  for (const payload of [retry, Object.fromEntries(Object.entries(retry).reverse())]) {
+    const response = await s.pushResults(payload);
+    assert.equal(response.status, 422);
+    assert.deepEqual(response.body.errors, [{ path: '$.days[0].partialReasons', rule: 'partialReasonsRequired' }]);
+  }
+  assert.deepEqual((await s.request('/joe/healthz')).body.feeds.results,
+    { state: 'fresh', ageSeconds: 10, reason: null });
+  const read = await s.request('/joe/results.json');
+  assert.equal(read.headers.get('x-joe-feed-reason'), null);
+  assert.equal(read.headers.get('x-joe-received-at'), receivedAt);
+  assert.deepEqual(read.body, s.original);
+  assert.deepEqual(logs, []); assert.deepEqual(s.writes, []);
+
+  // The first new sequence still gets the one-shot rollover exemption.
+  assert.equal((await s.pushResults(s.candidate)).status, 422);
+  assert.deepEqual(logs.map(entry => entry.event), ['rollover_resend_pending']);
+  assert.deepEqual(s.writes, []);
+  assert.equal((await s.pushResults(s.candidate)).status, 422);
+  assert.deepEqual(s.writes, ['feed-rejections.json']);
+});
+
+test('Results: exact retries after restart and the rollover window preserve staleness and existing faults', async t => {
+  const s = await setupRollover(t);
+  const { receivedAt, ...retry } = s.original;
+  await s.close();
+  const restarted = await setup(t, { dataDir: s.dataDir });
+  restarted.time.ms = Date.parse(receivedAt) - BASE_TIME + 360000;
+  assert.equal((await restarted.pushResults(retry)).status, 422);
+  const panel = (await restarted.request('/joe/state.json')).body.panels.results;
+  assert.equal(panel.state, 'stale'); assert.equal(panel.reason, 'snapshot_stale');
+  assert.equal(panel.ageSeconds, 360);
+  assert.equal(readdirSync(s.dataDir).includes('feed-rejections.json'), false);
+
+  assert.equal((await restarted.pushResults({ schema: 'unknown' })).status, 422);
+  const before = readFileSync(join(s.dataDir, 'feed-rejections.json'));
+  assert.equal((await restarted.pushResults(retry)).status, 422);
+  assert.deepEqual(readFileSync(join(s.dataDir, 'feed-rejections.json')), before);
+  const read = await restarted.request('/joe/results.json');
+  assert.equal(read.headers.get('x-joe-feed-reason'), 'schema_unsupported');
+  assert.deepEqual(read.body, s.original);
+
+  // A changed record with the same sequence is still a real rejection.
+  assert.equal((await restarted.pushResults({ ...retry, trackingStart: '2026-10-16' })).status, 422);
+  assert.equal(restarted.model.feeds().results.reason, 'contract_invalid');
+});
+
 test('JOED-36 results: a midnight straddle keeps the 422 response, last-good and rejection file; resend is accepted', async t => {
   const logs = []; t.mock.method(console, 'info', line => logs.push(JSON.parse(line)));
   const s = await setupRollover(t);
