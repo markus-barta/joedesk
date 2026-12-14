@@ -404,8 +404,8 @@
     },
     {
       "path": "server/read-model.mjs",
-      "size": 27876,
-      "sha256": "dbfb52a55884c467ca97237abc944352d77817d29311b86f3263278febc3a34c"
+      "size": 28039,
+      "sha256": "e9d6f6cc06971bfa2ee411fd68b20379bcfe5d6bc94cda6aa10824b93a0f29c2"
     },
     {
       "path": "server/storage.mjs",
