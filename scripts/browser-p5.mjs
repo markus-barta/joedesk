@@ -351,6 +351,22 @@ try {
         const pageMoved = shifted(before, await rects(PAGE));
         const stuck = await ev(`(() => { const n = document.getElementById('setNav').getBoundingClientRect(); return n.top; })()`);
         check('AC-26', `${tag}: the sub-nav keeps its links and sticks below the header; section changes move nothing (±0.5 px)`, !navMoved.length && !pageMoved.length && Math.abs(stuck - 78) <= 0.5, { nav: navMoved.slice(0, 3), page: pageMoved.slice(0, 3), stuck });
+        // A section link takes the reader along: its heading has focus, with the
+        // ring only from the keyboard, and the next Tab stays in the section.
+        const reached = () => ev(`(() => { const a = document.activeElement, o = getComputedStyle(a), r = a.getBoundingClientRect(); return { id: a.id, section: a.closest('.set-sec')?.id ?? null, ring: o.outlineStyle !== 'none', under: r.top < document.querySelector('header.top').getBoundingClientRect().bottom }; })()`);
+        await mouse('#setNav a[data-sec="set-amy"]', false);
+        const clicked = await reached();
+        check('AC-26', `${tag}: a clicked sub-nav link moves focus to its section's heading without a ring`, clicked.id === 'h-amy' && !clicked.ring && !clicked.under, clicked);
+        const lost = [];
+        for (const [id, heading] of [['set-mode', 'h-mode'], ['set-amy', 'h-amy'], ['set-appearance', 'h-app']]) {
+          await ev(`document.querySelector('#setNav a[data-sec="${id}"]').focus({ preventScroll: true })`);
+          await key('Enter');
+          const at = await reached();
+          await key('Tab');
+          const next = await reached();
+          if (at.id !== heading || !at.ring || at.under || next.section !== id) lost.push({ id, at, next });
+        }
+        check('AC-26', `${tag}: Enter on a sub-nav link focuses the section's heading with its ring, and Tab goes to that section's first control`, !lost.length, lost);
         // Scrolling by hand marks the section whose top has passed the header.
         const spy = [];
         for (const id of SECTION_IDS) {

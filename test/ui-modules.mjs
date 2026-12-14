@@ -1961,6 +1961,19 @@ test('JOED-145 history: the chart says what it shows: all kept history, the last
   assert.match(label({ zoom: [T0 + 864e5, T0 + 864e5 + 3600e3] }), /^Each desk’s money, zoomed: .+ to .+ Vienna time$/);
 });
 
+test('History pointer tooltip dates a snapped observed value at its observation, not at the pointer', t => {
+  const points = [pt(iso(0), { j: 10, joe: 20, joel: 30 }), pt(iso(10), { j: 11, joe: 21, joel: 31 })];
+  const h = historyPointer(t, points, { width: 1000, zoom: [T0, T0 + 10 * 60000] });
+  h.hover(T0 + 4 * 60000);
+
+  const observed = new Date(T0).toISOString();
+  assert.ok(h.tip.textContent.startsWith(`${format.dayDDM(observed)}, ${format.viennaTimeHM(observed)} Vienna time`),
+    `the tooltip must date the 12:00 observations it reports, not the 12:04 pointer: ${h.tip.textContent}`);
+  assert.match(h.tip.textContent, /J €\s10,00 observed/);
+  assert.ok(Math.abs(Number(h.el.querySelector('.xh').getAttribute('x1')) - h.scale.X(T0)) < 0.11,
+    'the existing crosshair already snaps to that observation');
+});
+
 test('JOED-145 history: thinned rows at most GAP_MS apart are observed and the nearest kept row answers; rows an older version left further apart are estimates with coverage unknown', t => {
   const raw = Array.from({ length: 11 }, (_, i) => pt(iso(120.5 + i / 2), { j: 200, joe: 200, joel: 200 }));
   const zoom = [T0, T0 + 125 * 60000], mark = T0 + 120 * 60000;
