@@ -916,7 +916,6 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .set-sec + .set-sec { border-top: 1px solid var(--line); padding-top: 24px; }
 .sec-head { display: flex; align-items: flex-start; gap: 12px; }
 .sec-head h2 { font-size: 16px; line-height: 22px; font-weight: 650; }
-.sec-head h2:focus { outline: none; }
 .sec-head p { color: var(--ink-2); margin-top: 2px; }
 .set-phone-note { display: none; }
 .account-start-summary { margin-top: 14px; font-weight: 600; overflow-wrap: anywhere; }
@@ -1019,7 +1018,6 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .mode-art svg { width: 132px; height: 132px; display: block; }
 .mode-body { min-width: 0; }
 .mode-panel h2 { font-size: 20px; line-height: 26px; font-weight: 650; letter-spacing: -.01em; }
-.mode-panel h2:focus { outline: none; }
 .mode-panel .lede { color: var(--ink-2); margin-top: 4px; }
 .mode-opts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-top: 16px; }
 .mode-opt { padding: 14px 16px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 8px; min-width: 0; }

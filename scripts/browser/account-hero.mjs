@@ -243,8 +243,8 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     const link = await page.evaluate(`(() => { const a = document.querySelector('#acctSub a.set-link'); a.scrollIntoView({ block: 'center' }); const r = a.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, href: a.getAttribute('href') }; })()`);
     await click(page, link);
     await settle(page);
-    const opened = await page.evaluate(`({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash })`);
-    check('JOED-156', `${tag}: "set in Settings" opens Settings at the account start`, link.href === '#settings/set-account' && opened.on && opened.top >= 0 && opened.top < 300 && /^#settings/.test(opened.hash), { link, opened });
+    const opened = await page.evaluate(`({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
+    check('JOED-156', `${tag}: "set in Settings" opens Settings at the account start, with focus on its heading`, opened.focus === 'h-account' && link.href === '#settings/set-account' && opened.on && opened.top >= 0 && opened.top < 300 && /^#settings/.test(opened.hash), { link, opened });
     await load(page, url, 'desk');
   } else {
     // A phone: Account details opens the kept holdings and the start; no strip.
