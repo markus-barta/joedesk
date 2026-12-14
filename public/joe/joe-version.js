@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261213220421.0.0",
+    APP_VERSION: "261214071025.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 58,
+    RELEASE_SEQUENCE: 59,
     VERSION_HISTORY: [
+      {
+        version: "261214071025.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-14",
+        title: "Focused Settings sections, early upload rejection, accurate History dates",
+        changes: [
+          "Release 59: Settings (#216) moves keyboard focus to the destination heading when a section link or Desk's \"set in Settings\" link opens a section, so the next Tab continues there. Inbox writes (#217) reject an over-limit declared Content-Length with 413 before waiting for the body, while chunked writes remain bounded as bytes arrive. History (#218) dates snapped observed values at their observation instant so the tooltip timestamp, crosshair and values agree; all-estimated gaps keep their interpolated pointer time. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261213220421.0.0",
         versionScheme: "inspr-calver-3",
