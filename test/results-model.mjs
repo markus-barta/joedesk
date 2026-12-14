@@ -838,6 +838,27 @@ test('hero chart: the result so far from € 0, one point per session close, tod
   assert.deepEqual(blind.pts, [], 'no money now and no intraday: nothing drawn, nothing invented');
 });
 
+test('Results Day chart: keep intraday points and add only a distinct, exact close for the selected desks', () => {
+  const date = '2026-10-25', next = '2026-10-26', per = M.periodOf('day', date, next, date);
+  const intraday = ['00:30', '01:30'].map((h, i) => ({ t: Date.parse(`${date}T${h}:00.000Z`), units: E(5000 + i) }));
+  const ctx = { today: next, intraday };
+  const before = closeDay('2026-10-24', '5000'), day = closeDay(date, '4998.005', null);
+  delete day.desks.joel;
+  const ix = M.indexResults(record([before, day], [], before.date, '2026-10-26T12:00:00.000Z'));
+  const c = M.curve(ix, per, ['j'], ctx);
+  const midnight = Date.parse('2026-10-25T23:00:00.000Z');
+  assert.deepEqual(c.pts.map(p => [p.x, p.u]), [[intraday[0].t, 0n], [intraday[1].t, E('1')], [midnight, E('-1.995')]]);
+  assert.equal(c.domain[1], midnight, 'the 25-hour Vienna day ends at the next local midnight');
+  for (const desks of [['j', 'joe'], ['j', 'joel']]) {
+    const both = intraday.map(p => ({ ...p, units: p.units + E('5000') }));
+    assert.equal(M.curve(ix, per, desks, { ...ctx, intraday: both }).pts.length, 2, 'neither null nor carried money supplies a close');
+  }
+  const same = { ...ctx, intraday: [intraday[0], { ...intraday[1], units: E('4998.005') }] };
+  assert.equal(M.curve(ix, per, ['j'], same).pts.length, 2, 'no flat extension for a matching close');
+  const live = M.curve(ix, per, ['j'], { ...ctx, today: date, todayUnits: [E('5002')], nowMs: intraday[1].t + 60000 });
+  assert.equal(live.pts.at(-1).u, E('2'), 'today ends at current money even with a provisional close');
+});
+
 test('the worker’s index arrives intact by transfer', () => {
   const ix = M.indexResults(designResults());
   const copy = structuredClone(ix, { transfer: M.transferables(ix) });
@@ -2453,7 +2474,32 @@ test('JOED-151 hero: it names result, desks and period, shows the base beside th
 });
 
 const { TERMS } = await import('../public/joe/terms.js');
-const { renderTiles: tilesOf, renderBreakdown: breakdownOf } = await (await import('./fixtures/preview-dom.mjs')).builders('results.js', ['renderTiles', 'renderBreakdown']);
+const { renderTiles: tilesOf, renderBreakdown: breakdownOf, renderCurve } =
+  await (await import('./fixtures/preview-dom.mjs')).builders('results.js', ['renderTiles', 'renderBreakdown', 'renderCurve']);
+
+test('Results Day chart: the final tooltip agrees with the finished day’s headline when History ends lower', t => {
+  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.document = htmlDocument('<div id="rheroL"></div><div id="curveLegend"></div><div id="curve"><div class="ctip"></div></div>');
+  globalThis.matchMedia = () => ({ matches: true });
+  const chart = document.querySelector('#curve'), tip = chart.querySelector('.ctip');
+  Object.assign(chart, { clientWidth: 600, clientHeight: 250 });
+  Object.assign(tip, { offsetWidth: 160, offsetHeight: 40 });
+
+  const ix = M.indexResults(fixture('scratches')), cols = hm.toColumns(scenario().history.points);
+  const view = { ...ctxOf(), ix, trackingStart: ix.meta.trackingStart, cols, cuts: M.basisCuts(cols) };
+  const per = M.periodOf('day', '2026-10-13', today, view.trackingStart);
+  const ctx = M.moneyContext(ix, view, per, ALL), result = M.rollup(ix, per, ALL, ctx);
+  assert.equal(result.units.net, E('1.995'));
+  assert.equal(ctx.intraday.at(-1).units - result.units.startE, E('-13.32'));
+  page.renderHero(view, per, ALL, result);
+  renderCurve(view, per, ALL, result, ctx);
+  assert.equal(document.querySelector('#rheroL .display').textContent, '+€2,00');
+  const dot = chart.querySelector('circle[r="4"]');
+  chart.onpointermove({ clientX: Number(dot.getAttribute('cx')), target: { closest: () => null } });
+  assert.equal(tip.textContent, 'Close · result so far +€\u00a02,00');
+});
+
 function markupOf(render) {
   const before = globalThis.document, node = markupNode();
   globalThis.document = { querySelector: () => node, activeElement: null };
