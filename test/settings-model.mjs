@@ -718,6 +718,63 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
   }
 });
 
+// The real page and the real click handler: a link in the section list, and a
+// link from another screen (app.js calls showSection), must bring focus along.
+test('a Settings section link moves focus to its section, so the next Tab goes on from there', async () => {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'innerHeight', 'scrollY'];
+  const before = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
+  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
+  const added = { focus(options) { doc.activeElement = this; calls.push(['focus', this.id, options]); },
+    scrollIntoView(options) { calls.push(['scroll', this.id, options]); },
+    addEventListener(type, fn) { const key = `${this.id}:${type}`; listeners.set(key, [...(listeners.get(key) ?? []), fn]); } };
+  Object.assign(proto, added);
+  doc.documentElement = { dataset: {}, scrollHeight: 9000 };
+  doc.body = { dataset: { screen: 'settings' } };
+  Object.assign(globalThis, { document: doc, matchMedia: () => ({ matches: false }), fetch: async () => { throw new Error('offline'); },
+    setInterval: () => 0, addEventListener: () => {}, innerHeight: 900, scrollY: 0 });
+  try {
+    const page = await builders('settings.js', ['buildSkeleton'], 'section-focus');
+    page.initSettings({ feed: {}, tips: { hide() {} }, schedule() {} });
+    await (await import('../public/joe/board-settings.js')).refreshBoardSettings();
+    page.renderSettings({ feeds: { 'fleet-config': { value: design(), reason: null } }, states: {}, now: valid.data.receivedAt });
+    const links = doc.querySelectorAll('#setNav a');
+    assert.equal(links.length, SETTINGS_SECTION_IDS.length);
+    const tabbable = () => doc.querySelector('#scr-settings').querySelectorAll('*').filter(el => ['a', 'button', 'input', 'h2'].includes(el.tagName));
+    for (const link of links) {
+      const id = link.dataset.sec, section = doc.querySelector(`#${id}`);
+      link.focus(); calls.length = 0;
+      let prevented = false;
+      // The small Node DOM has no descendant selectors in closest().
+      const target = { closest: selector => (selector === '#setNav a[data-sec]' ? link : null) };
+      for (const fn of listeners.get('scr-settings:click')) fn({ target, preventDefault: () => { prevented = true; } });
+      const heading = doc.activeElement;
+      assert.equal(prevented, true);
+      assert.equal(heading.id, section.getAttribute('aria-labelledby'), `${id}: its heading has focus`);
+      assert.equal(heading.getAttribute('tabindex'), '-1', `${id}: the heading takes focus but is no Tab stop`);
+      // Scrolled once, to the section; focus never scrolls the page again.
+      assert.deepEqual(calls, [['scroll', id, { block: 'start' }], ['focus', heading.id, { preventScroll: true }]]);
+      assert.deepEqual(doc.querySelectorAll('#setNav a[aria-current="true"]').map(a => a.dataset.sec), [id]);
+      // What follows the heading in the page is its own section's, never the list.
+      const order = tabbable(), next = order[order.indexOf(heading) + 1];
+      if (section.querySelectorAll('button, input, a').length) assert.ok(section.contains(next), `${id}: the next stop is in the section`);
+    }
+    // "set in Settings" beside the whole account's start, from Desk.
+    page.showSection('set-account');
+    assert.equal(doc.activeElement.id, 'h-account');
+    page.showSection('set-nothing');
+    assert.equal(doc.activeElement.id, 'h-account', 'an unknown section moves nothing');
+  } finally {
+    for (const name of Object.keys(added)) delete proto[name];
+    for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
+  }
+  // The ring is the page's own: no rule may hide it on a section's heading.
+  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  assert.match(css, /^:focus-visible \{ outline: 2px solid var\(--focus\);/m);
+  assert.doesNotMatch(css, /\.(?:sec-head|mode-panel) h2:focus(?:-visible)?[^{]*\{[^}]*outline: none/);
+});
+
 test('load states: loading and unavailable disable every button', () => {
   const none = M.editState();
   assert.deepEqual(M.bar(none), { tone: 'none', state: 'loading', lead: 'Loading the fleet settings', rest: 'editing starts once they arrive', buttons: { discard: false, save: false, review: false, send: false } });

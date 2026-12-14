@@ -705,11 +705,16 @@ export function markSection() {
     if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
   }
 }
+// Going to a section takes the reader there, not only the page: its heading
+// gets focus, so the next Tab goes on from there and a screen reader says the
+// section, as a link to a place on a page does. The heading shows the page's
+// own focus ring (app.css :focus-visible), so a click shows none.
 export function showSection(id) {
   const el = document.getElementById(id);
   if (!el) return;
   pinnedSec = id;
   el.scrollIntoView({ block: 'start' });
+  el.querySelector('h2[tabindex="-1"]')?.focus({ preventScroll: true });
   markSection();
 }
 

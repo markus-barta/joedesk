@@ -254,8 +254,9 @@ function historyHit(observed, gaps, x) {
 // (since: the window's start, in ms) each value is that desk's signed change
 // since then, and a second line says since when; a desk whose value at that
 // start is itself an estimate (estimatedStart[i]) says so.
+const historyTipTime = (near, x) => near.find(p => Number.isFinite(p?.x))?.x ?? x;
 export function historyPointDetails(near, x, desks, unknown = false, since = null, estimatedStart = []) {
-  const at = new Date(Math.round(x)).toISOString(), change = Number.isFinite(since);
+  const at = new Date(Math.round(historyTipTime(near, x))).toISOString(), change = Number.isFinite(since);
   const lines = [`${dayDDM(at)}, ${viennaTimeHM(at)} Vienna time`, ...(change ? [`Change since ${when(since)}`] : []), ...desks.map((id, i) => {
     const p = near[i];
     return `${LABEL[id]} ${p ? `${eur(p.v, change)} ${p.estimated ? 'estimated' : 'observed'}${change && estimatedStart[i] ? ', from an estimated start' : ''}` : 'no value here'}`;
@@ -418,8 +419,21 @@ export function historyChart(ctx) {
   // of a few cents never fills the chart.
   const base = firsts.length ? firsts.reduce((a, b) => a + b, 0) / firsts.length : ASSUMED_BASELINE;
   const most = yAxis.mode === 'max' && HS.desks.length ? historyExtremes(m, gaps) : null;
-  const hitTest = xv => m.models.map((d, i) => { const hit = historyHit(d.hits, gaps[i], xv); return hit && shifts[i] ? { ...hit, v: hit.v - shifts[i] } : hit; });
-  const tipFmt = (near, xv) => historyPointDetails(near, xv, HS.desks, coverageUnknownAt(cols, xv, thin), change ? x0 : null, estimatedStart);
+  const hitsAt = xv => m.models.map((d, i) => { const hit = historyHit(d.hits, gaps[i], xv); return hit && shifts[i] ? { ...hit, v: hit.v - shifts[i] } : hit; });
+  // The crosshair snaps to a real observation whenever one answers. Re-read
+  // every desk at that shared instant so the header, values and markers all
+  // describe one time; a window containing estimates only stays at the
+  // pointer's interpolated instant.
+  const hitTest = xv => {
+    let near = hitsAt(xv);
+    const observed = near.find(p => p && !p.estimated);
+    if (observed && observed.x !== xv) near = hitsAt(observed.x);
+    return near;
+  };
+  const tipFmt = (near, xv) => {
+    const at = historyTipTime(near, xv);
+    return historyPointDetails(near, at, HS.desks, coverageUnknownAt(cols, at, thin), change ? x0 : null, estimatedStart);
+  };
   const points = [x0, ...m.xs.slice(firstAt(m.xs, x0), firstAt(m.xs, x1, true)), x1].filter((x, i, list) => x !== list[i - 1]);
   // Synthetic window edges can snap to an observation in the same minute.
   // Keep every original observation, but skip an edge that repeats its neighbour.
