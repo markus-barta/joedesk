@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261213152118.0.0",
+    APP_VERSION: "261213220421.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 57,
+    RELEASE_SEQUENCE: 58,
     VERSION_HISTORY: [
+      {
+        version: "261213220421.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-13",
+        title: "Clear fallback times, protected Fleet evidence, visible saved drafts",
+        changes: [
+          "Release 58: Account and History (#211) label repeated Vienna fallback-hour timestamps with CEST or CET across tooltips, axes, accessibility, comparisons and event text, while fallback-day axis labels stay clear. Fleet audit (#212) rejects an invalid complete stored action log before serving or bounded-ring truncation, so propagation cannot silently erase its evidence. Settings (#213) says whether the current draft is saved in this browser and asks before a reload, close or navigation loses changes that are neither saved nor sent. The contract set is unchanged.",
+        ],
+      },
       {
         version: "261213152118.0.0",
         versionScheme: "inspr-calver-3",
