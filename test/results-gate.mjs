@@ -59,6 +59,16 @@ test('P4 inventory covers executable groups and explicitly classifies every view
   assert.ok(p4.indexOf('const selectedViews = selectP4Views(') < p4.indexOf('const browser = await launch('));
 });
 
+test('CI defers only the Vienna render budget, retaining the complete view inventory and both subsets', () => {
+  const functional = selectP4Views({ deferBudget: true }, fullViews);
+  const isolated = selectP4Views({ only: ['budget'] }, fullViews);
+  assert.deepEqual(names(isolated), ['host-timezone/hosts', 'budget/render']);
+  // Every new browser also checks the server, page and worker timezone.
+  assert.deepEqual([...functional, ...isolated.slice(1)], fullViews);
+  assert.deepEqual(selectP4Views({ zoneSubset: true, deferBudget: true }, fullViews),
+    selectP4Views({ zoneSubset: true }, fullViews));
+});
+
 test('P4 subset keeps host zones and all 14 differing screenshot variants', () => {
   const selected = selectP4Views({ zoneSubset: true });
   const subset = new Set(names(selected));

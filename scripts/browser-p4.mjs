@@ -35,7 +35,8 @@ if (args.some(arg => arg !== '--zone-subset')) throw new Error('Usage: browser-p
 const zoneSubset = args.includes('--zone-subset');
 const realFixtures = realResultsFixtures();
 const allViews = createP4Views(realFixtures.map(f => f.name));
-const selectedViews = selectP4Views({ zoneSubset, only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean) }, allViews);
+const selectedViews = selectP4Views({ zoneSubset, deferBudget: process.env.JOED_DEFER_BUDGET === '1',
+  only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean) }, allViews);
 const selectedViewNames = new Set(selectedViews.map(v => v.name));
 const selectedNames = new Set(selectedViews.map(v => v.group));
 const selectedScenarios = P4_SCENARIOS.filter(s => selectedNames.has(s.name));

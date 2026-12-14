@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Serialize browser execution across the agm2 runners, without GitHub's
-# pending-run replacement. This inode must be shared and must never be unlinked.
+# Functional shards may share the lock. Budgets, nightly and the four-browser
+# signed-out sweep keep exclusive access. Never unlink the shared inode.
 set -euo pipefail
 lock_path=/run/joedesk-browser/browser.lock
+lock_mode=--exclusive
+if [ "${1:-}" = --shared ]; then
+  lock_mode=--shared
+  shift
+fi
 export JOED_BROWSER_LOCK_REASON=''
 export JOED_BROWSER_LOCK_WAIT_STARTED_AT=unavailable JOED_BROWSER_LOCK_ACQUIRED_AT=unavailable JOED_BROWSER_LOCK_WAIT_SECONDS=0
 
@@ -29,11 +34,11 @@ case "$runner_kind" in
       umask "$previous_umask"
       JOED_BROWSER_LOCK_WAIT_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
       SECONDS=0
-      waiting="Browser host lock: waiting since $JOED_BROWSER_LOCK_WAIT_STARTED_AT (limit 3600 seconds)."
+      waiting="Browser host lock (${lock_mode#--}): waiting since $JOED_BROWSER_LOCK_WAIT_STARTED_AT (limit 3600 seconds)."
       printf '%s\n' "$waiting"
       if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$waiting" >> "$GITHUB_STEP_SUMMARY"; fi
       status=0
-      flock --exclusive --wait 3600 --conflict-exit-code 75 9 || status=$?
+      flock "$lock_mode" --wait 3600 --conflict-exit-code 75 9 || status=$?
       JOED_BROWSER_LOCK_WAIT_SECONDS=$SECONDS
       if [ "$status" -eq 75 ]; then
         failure="Browser host lock acquisition failed after $JOED_BROWSER_LOCK_WAIT_SECONDS seconds (exit $status; wait limit 3600 seconds); no browser phases started."

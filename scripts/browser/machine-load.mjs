@@ -152,7 +152,7 @@ export function budgetAttemptLine(name, row) {
 }
 
 export function machineLoadTable(traces, lock = process.env) {
-  return `Browser host lock (one acquisition for all CI browser phases):
+  return `Browser host lock for the render budgets:
 
 | State | Wait started (UTC) | Acquired (UTC) | Waited seconds | Reason |
 | --- | --- | --- | --- | --- |

@@ -113,7 +113,29 @@ test('browser lock acquisition timeout fails clearly without launching phases', 
   assert.doesNotMatch(result.stderr, /::warning::|UNLOCKED/);
 });
 
-test('browser shell queues four whole jobs without replacement, retains one lock across phases and releases after failure', { timeout: 15000 }, async t => {
+test('functional shards can overlap but cannot overlap exclusive measurements on the same inode', t => {
+  const flock = spawnSync(bash, ['-c', 'command -v flock'], { encoding: 'utf8' });
+  if (flock.status !== 0) { t.skip('requires flock'); return; }
+  const dir = scratch('joed-browser-lock-shared-');
+  t.after(() => discard(dir, 'browser shared lock test'));
+  const local = hostWrapper(dir);
+  symlinkSync(flock.stdout.trim(), join(dir, 'flock'));
+  for (const mode of [[], ['--shared']]) {
+    // fd 8 is a second open file description, just like another runner's.
+    const result = spawnSync(bash, [local, ...mode, '-c', `
+      test "$JOED_BROWSER_LOCK_STATE" = held
+      exec 8>> "$JOED_TEST_LOCK"
+      if flock --exclusive --nonblock 8; then exit 2; fi
+      status=0
+      flock --shared --nonblock 8 || status=$?
+      test "$status" -eq ${mode.length ? 0 : 1}
+    `], { encoding: 'utf8', env: { ...process.env, RUNNER_ENVIRONMENT: 'self-hosted',
+      PATH: dir, JOED_TEST_LOCK: join(dir, 'lock'), GITHUB_STEP_SUMMARY: join(dir, 'summary') } });
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
+test('exclusive browser shell queues four whole jobs without replacement, retains one lock across phases and releases after failure', { timeout: 15000 }, async t => {
   // macOS has no util-linux flock. Exercise the real wrapper with an adapter
   // that uses the same kernel flock primitive, mapping only the host path into
   // our scratch directory. Linux utility/agm2 integration remains a CI check.

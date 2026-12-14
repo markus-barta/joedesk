@@ -18,7 +18,8 @@ export function runResultsGate(args, {
   const zones = parseResultsGateArgs(args);
   const allViews = createP4Views(realResultsFixtures().map(f => f.name));
   const plan = zones.map(run => {
-    const views = selectP4Views({ zoneSubset: run.mode === 'subset', only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean) }, allViews);
+    const views = selectP4Views({ zoneSubset: run.mode === 'subset', deferBudget: process.env.JOED_DEFER_BUDGET === '1',
+      only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean) }, allViews);
     return { ...run, status: 'not run', views, summary: summarizeP4Views(views, allViews), directory: run.timeZone.replaceAll('/', '-') };
   });
   const subset = summarizeP4Views(selectP4Views({ zoneSubset: true }, allViews), allViews);

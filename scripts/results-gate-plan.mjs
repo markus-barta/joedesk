@@ -226,13 +226,13 @@ export function validateP4Views(views) {
   }
 }
 
-export function selectP4Views({ zoneSubset = false, only = [] } = {}, views = P4_VIEWS) {
+export function selectP4Views({ zoneSubset = false, only = [], deferBudget = false } = {}, views = P4_VIEWS) {
   validateP4Views(views);
   for (const name of only) {
     if (!P4_SCENARIOS.some(s => s.name === name)) throw new Error(`Unknown P4 scenario: ${name}`);
   }
   return views.filter(v => v.group === 'host-timezone' ||
-    ((!only.length || only.includes(v.group)) && (!zoneSubset || v.zoneSensitive)));
+    ((!only.length || only.includes(v.group)) && (!zoneSubset || v.zoneSensitive) && !(deferBudget && v.group === 'budget')));
 }
 
 export function selectP4Scenarios(options = {}, views = P4_VIEWS) {
