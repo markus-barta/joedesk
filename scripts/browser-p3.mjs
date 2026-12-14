@@ -466,10 +466,11 @@ async function resultsChecks(page, viewport, theme) {
   await settle(page);
 }
 
-// JOED_P3_ONLY=journey,cold runs only those sections (local iteration); the
-// gate itself always runs everything.
+// CI runs the budget separately under the exclusive host lock. Every other
+// group, including newly added ones, stays in the functional shard.
 const ONLY = (process.env.JOED_P3_ONLY ?? '').split(',').filter(Boolean);
 const run = name => {
+  if (name === 'budget' && process.env.JOED_DEFER_BUDGET === '1') return false;
   const selected = !ONLY.length || ONLY.includes(name);
   if (selected) timing.enter(name);
   return selected;
@@ -1692,6 +1693,10 @@ try {
     const r = await fetch(`http://127.0.0.1:${board.port}${path}`, { headers: { 'x-auth-request-user': ACTOR } });
     check('AC-34', `${path} is not served`, r.status === 404, r.status);
   }
+  } else if (budgetTrace) {
+    // The isolated budget uses a separate page, outside the design audit.
+    const writes = page.requests.filter(r => r.method !== 'GET');
+    check('AC-5', 'the isolated render budget sent only reads', page.requests.length > 0 && !writes.length, writes);
   }
 } finally {
   timing.enter('cleanup');

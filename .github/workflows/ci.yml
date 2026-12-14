@@ -11,14 +11,14 @@ permissions:
 
 # Keep every PR run: default concurrency replaces older pending runs, even
 # with cancel-in-progress: false (queue: max also has a 100-pending cap).
-# All browser phases share one host-local flock acquisition across agm2 runners.
 
 jobs:
   package:
-    runs-on: ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
+    runs-on: &ci-runner ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
-      - name: Keep temporary files under RUNNER_TEMP
+      - &runner-temp
+        name: Keep temporary files under RUNNER_TEMP
         run: |
           printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nNPM_CONFIG_CACHE=%s/npm-cache\n' \
             "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -46,33 +46,88 @@ jobs:
           TZ: UTC
         run: npm run test:release
 
-  browser:
-    runs-on: ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
-    # At typical load: PR work ~45 min (41272183028, 41211304715); push/dispatch 55–70 min
-    # (41276169961, 41215247109, 41602540403). Timeout: 60 lock + 70 work +
-    # 5 quiet + 15 setup/upload. The 60 min lock bound covers one PR-sized run
-    # ahead; a push-sized run ahead (up to 75 min) can exceed it (exit 75).
-    timeout-minutes: 150
+  browser-plan:
+    runs-on: *ci-runner
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.paths.outputs.skip || 'false' }}
     steps:
-      - name: Keep temporary files under RUNNER_TEMP
-        run: |
-          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\nNPM_CONFIG_CACHE=%s/npm-cache\n' \
-            "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - *runner-temp
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        id: checkout
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
         with:
           clean: true
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+          # The PR merge commit and its base and head parents.
+          fetch-depth: 2
+      - name: Check for server-only changes
+        id: paths
+        shell: bash
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Only an explicit skip suppresses the matrix. Never trust a stale
+          # workspace, a partial diff or just the destination of a rename.
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || [ "$CHECKOUT" != success ]; then exit 0; fi
+          paths="$RUNNER_TEMP/browser-paths"
+          if ! git rev-parse --verify "$GITHUB_SHA^1" | grep -Fxq -- "$BASE" ||
+             ! git rev-parse --verify "$GITHUB_SHA^2" | grep -Fxq -- "$HEAD_SHA" ||
+             ! git diff --no-renames --name-only -z "$BASE" "$GITHUB_SHA" -- > "$paths" ||
+             [ ! -s "$paths" ]; then
+            echo '::warning::Cannot confirm PR changes. Running all browser checks.'
+            exit 0
+          fi
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              server/account-store.mjs|server/fleet-audit.mjs|server/health.mjs|server/storage.mjs) ;;
+              *) exit 0 ;;
+            esac
+          done < "$paths"
+          echo 'skip=true' >> "$GITHUB_OUTPUT"
+
+  browser-shard:
+    needs: browser-plan
+    if: needs.browser-plan.outputs.skip != 'true'
+    runs-on: *ci-runner
+    # PRs 49219645627 and 49180644813: signed-out ~6 min, Board and
+    # Results ~7 min each without budgets, Settings ~5 min. Three agm2 slots.
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        shard: [signed-out, board, results, settings]
+    timeout-minutes: 150
+    # Local focus flags must never narrow a CI shard.
+    env:
+      JOED_P3_ONLY: ''
+      JOED_P4_ONLY: ''
+      JOED_P5_ONLY: ''
+    steps:
+      - *runner-temp
+      - &browser-checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          clean: true
+          persist-credentials: false
+      - &browser-node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - name: Install Google Chrome
+      - &install-chrome
+        name: Install Google Chrome
         if: runner.environment == 'github-hosted'
         run: |
+          if [ -x /usr/bin/google-chrome ]; then exit 0; fi
           sudo apt-get update
           sudo apt-get install -y wget gnupg
           wget -q -O "$RUNNER_TEMP/google-chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
           sudo apt-get install -y "$RUNNER_TEMP/google-chrome.deb"
-      - name: Resolve browser path
+      - &resolve-browser
+        name: Resolve browser path
         env:
           RUNNER_KIND: ${{ runner.environment }}
         run: |
@@ -85,31 +140,79 @@ jobs:
             exit 1
           fi
           printf 'BROWSER_PATH=%s\n' "$browser_path" >> "$GITHUB_ENV"
-      - name: Browser gates and preview checks (one lock through all phases and teardown)
+      - name: Signed-out PR subset
+        if: matrix.shard == 'signed-out' && github.event_name == 'pull_request'
+        shell: bash scripts/with-browser-lock.sh --shared {0}
+        run: TZ=UTC node scripts/browser/signed-out-pages.mjs --subset
+      - name: Full signed-out matrix with exact case reconciliation
+        if: matrix.shard == 'signed-out' && github.event_name != 'pull_request'
+        # This already runs four Chrome instances. Give it the host to itself.
+        shell: bash scripts/with-browser-lock.sh {0}
+        run: TZ=UTC node scripts/browser/signed-out-pages.mjs --full --parallel 4
+      - name: Board
+        if: matrix.shard == 'board'
+        shell: bash scripts/with-browser-lock.sh --shared {0}
+        env: &functional
+          JOED_QA_ROOT: ${{ runner.temp }}/joedesk-qa
+          JOED_DEFER_BUDGET: '1'
+        run: |
+          board_mode=--full
+          if [ "$GITHUB_EVENT_NAME" = 'pull_request' ]; then board_mode=--subset; fi
+          JOED_QA_DIR="$JOED_QA_ROOT/p3" node scripts/browser-p3.mjs "$board_mode"
+      - name: Results
+        if: matrix.shard == 'results'
+        shell: bash scripts/with-browser-lock.sh --shared {0}
+        env: *functional
+        run: JOED_QA_DIR="$JOED_QA_ROOT/p4" npm run test:results -- --full Europe/Vienna --subset UTC America/New_York
+      - name: Settings
+        if: matrix.shard == 'settings'
+        shell: bash scripts/with-browser-lock.sh --shared {0}
+        run: JOED_QA_DIR="$RUNNER_TEMP/joedesk-qa/p5" TZ=UTC node scripts/browser-p5.mjs
+      - name: Keep the screenshots for the visual check
+        if: always() && matrix.shard == 'board'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: joedesk-p3-screenshots
+          path: ${{ runner.temp }}/joedesk-qa/p3
+      - name: Keep the Results screenshots for the visual check
+        if: always() && matrix.shard == 'results'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: joedesk-p4-screenshots
+          path: ${{ runner.temp }}/joedesk-qa/p4
+      - name: Keep the Settings screenshots for the visual check
+        if: always() && matrix.shard == 'settings'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: joedesk-p5-screenshots
+          path: ${{ runner.temp }}/joedesk-qa/p5
+
+  browser-final:
+    needs: [browser-plan, browser-shard]
+    # Collect both budgets even if a functional check failed. Only successful
+    # gates may proceed to the synthetic previews and release carry-overs.
+    if: ${{ !cancelled() && needs.browser-plan.result == 'success' && needs.browser-plan.outputs.skip != 'true' }}
+    runs-on: *ci-runner
+    timeout-minutes: 90
+    steps:
+      - *runner-temp
+      - *browser-checkout
+      - *browser-node
+      - *install-chrome
+      - *resolve-browser
+      - name: Isolated render budgets and preview checks
         id: browser_phases
         shell: bash scripts/with-browser-lock.sh {0}
         env:
           JOED_QA_ROOT: ${{ runner.temp }}/joedesk-qa
+          JOED_DEFER_BUDGET: '0'
+          SHARDS: ${{ needs.browser-shard.result }}
         run: |
-          # Results and Settings still run after an earlier gate fails, as
-          # their former always() steps did. Retain failure for the job;
-          # preview and carry-over phases require all preceding gates to pass.
           status=0
-          board_mode=--full
-          if [ "$GITHUB_EVENT_NAME" = 'pull_request' ]; then board_mode=--subset; fi
-          JOED_QA_DIR="$JOED_QA_ROOT/p3" node scripts/browser-p3.mjs "$board_mode" || status=$?
-          # JOED-190: the full signed-out matrix runs as 4 parallel shards; the
-          # runner proves every planned case ran exactly once across them.
-          if [ "$board_mode" = --subset ]; then
-            TZ=UTC node scripts/browser/signed-out-pages.mjs --subset || status=$?
-          else
-            TZ=UTC node scripts/browser/signed-out-pages.mjs --full --parallel 4 || status=$?
-          fi
-          # JOED-192: every event runs Vienna full + UTC/New York subsets; the
-          # full 3-timezone Results suite runs nightly (results-nightly.yml).
-          JOED_QA_DIR="$JOED_QA_ROOT/p4" npm run test:results -- --full Europe/Vienna --subset UTC America/New_York || status=$?
-          JOED_QA_DIR="$JOED_QA_ROOT/p5" TZ=UTC node scripts/browser-p5.mjs || status=$?
+          JOED_QA_DIR="$JOED_QA_ROOT/budgets/p3" JOED_P3_ONLY=budget node scripts/browser-p3.mjs || status=$?
+          JOED_QA_DIR="$JOED_QA_ROOT/budgets/p4" JOED_P4_ONLY=budget TZ=Europe/Vienna node scripts/browser-p4.mjs || status=$?
           if [ "$status" -ne 0 ]; then exit "$status"; fi
+          if [ "$SHARDS" != success ]; then exit 1; fi
 
           # Preview capture refuses a 0755 output directory (exit 2, no files).
           bad_out=$(mktemp -d "$RUNNER_TEMP/joedesk-preview-public.XXXXXX")
@@ -123,6 +226,13 @@ jobs:
           printf 'preview_ready=true\n' >> "$GITHUB_OUTPUT"
 
           JOED_QA_DIR="$JOED_QA_ROOT/p6a" TZ=UTC node scripts/browser-p6.mjs
+      - name: Keep Board and Results render evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: joedesk-render-budgets
+          path: ${{ runner.temp }}/joedesk-qa/budgets
+          if-no-files-found: error
       - name: Keep synthetic preview PNGs and value-free summary
         if: always() && steps.browser_phases.outputs.preview_ready == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -130,30 +240,34 @@ jobs:
           name: joedesk-preview-capture
           path: ${{ runner.temp }}/joedesk-preview-capture
           if-no-files-found: error
-      - name: Keep the screenshots for the visual check
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: joedesk-p3-screenshots
-          path: ${{ runner.temp }}/joedesk-qa/p3
       - name: Keep the release screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: joedesk-p6a-screenshots
           path: ${{ runner.temp }}/joedesk-qa/p6a
-      - name: Keep the Results screenshots for the visual check
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: joedesk-p4-screenshots
-          path: ${{ runner.temp }}/joedesk-qa/p4
-      - name: Keep the Settings screenshots for the visual check
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: joedesk-p5-screenshots
-          path: ${{ runner.temp }}/joedesk-qa/p5
+
+  # Required check and release-set identity. Only the intentional server-only
+  # skip or a complete green run can satisfy it, even on upstream cancellation.
+  browser:
+    needs: [browser-plan, browser-shard, browser-final]
+    if: always()
+    runs-on: *ci-runner
+    timeout-minutes: 5
+    steps:
+      - *runner-temp
+      - name: Verify browser results
+        env:
+          PLAN: ${{ needs.browser-plan.result }}
+          SKIP: ${{ needs.browser-plan.outputs.skip }}
+          SHARDS: ${{ needs.browser-shard.result }}
+          FINAL: ${{ needs.browser-final.result }}
+        run: |
+          case "$PLAN:$SKIP:$SHARDS:$FINAL" in
+            success:true:skipped:skipped) echo 'Browser checks skipped for server-only changes.' ;;
+            success:false:success:success) echo 'All browser checks passed.' ;;
+            *) echo "::error::Browser plan=$PLAN skip=$SKIP shards=$SHARDS final=$FINAL"; exit 1 ;;
+          esac
 
   docker:
     runs-on: ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
@@ -213,7 +327,7 @@ jobs:
 
   release-set:
     needs: [package, browser, docker]
-    if: ${{ success() }}
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.browser.result == 'success' && needs.docker.result == 'success' }}
     runs-on: ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:

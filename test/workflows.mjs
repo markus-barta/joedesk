@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
@@ -71,28 +71,92 @@ test('runner expression stays hosted by default and for fork PRs even when opted
 });
 
 const ci = parse(workflows.get('ci.yml'));
-test('JOED-180 budget: CI retains every run and sizes all seven locked phases for push and dispatch work', () => {
-  assert.equal(ci.concurrency, undefined, 'workflow concurrency must not replace pending PR runs');
-  for (const job of Object.values(ci.jobs)) assert.equal(job.concurrency, undefined);
-  const steps = ci.jobs.browser.steps.filter(step => /scripts\/(?:browser-p[3456]|browser\/signed-out-pages|preview-capture(?:-ci)?)\.mjs|npm run test:results/.test(step.run ?? ''));
-  assert.equal(steps.length, 1, 'no browser execution outside the combined step');
-  assert.equal(steps[0].shell, 'bash scripts/with-browser-lock.sh {0}');
-  assert.equal(ci.jobs.browser.steps.filter(step => step.shell?.includes('with-browser-lock.sh')).length, 1);
-  for (const script of ['browser-p3', 'browser/signed-out-pages', 'browser-p5', 'browser-p6', 'preview-capture', 'preview-capture-ci']) {
-    assert.ok(steps[0].run.includes(`scripts/${script}.mjs`));
+const plan = ci.jobs['browser-plan'];
+const shards = ci.jobs['browser-shard'];
+const final = ci.jobs['browser-final'];
+const exclusive = 'bash scripts/with-browser-lock.sh {0}';
+const shared = 'bash scripts/with-browser-lock.sh --shared {0}';
+
+test('browser plan skips only verified server-only merge diffs, including both sides of renames', t => {
+  const checkout = plan.steps.find(step => step.id === 'checkout');
+  assert.equal(checkout.with['fetch-depth'], 2);
+  assert.equal(checkout['continue-on-error'], true);
+  assert.equal(plan.outputs.skip, "${{ steps.paths.outputs.skip || 'false' }}");
+  const step = plan.steps.find(step => step.id === 'paths');
+  const dir = scratch('joed-browser-paths-');
+  t.after(() => discard(dir, 'browser plan test'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', ...args],
+    { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const commit = (...parents) => git('commit-tree', git('write-tree'), '-m', 'fixture', ...parents.flatMap(p => ['-p', p]));
+  const add = name => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), 'same contents');
+    git('add', '--', name);
+  };
+  add('public/joe/app.js');
+  const base = commit();
+  const output = join(dir, 'outputs');
+  function skipped(changes, overrides = {}) {
+    git('read-tree', base);
+    for (const path of changes) {
+      if (path === '-public/joe/app.js') git('update-index', '--force-remove', path.slice(1));
+      else add(path);
+    }
+    const head = commit(base);
+    const merge = commit(base, head);
+    writeFileSync(output, '');
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, CHECKOUT: 'success',
+        GITHUB_EVENT_NAME: 'pull_request', BASE: base, HEAD_SHA: head, GITHUB_SHA: merge, ...overrides },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return readFileSync(output, 'utf8') === 'skip=true\n';
   }
-  assert.equal(ci.jobs.browser['timeout-minutes'], 60 + 70 + 5 + 15);
+  const server = ['server/storage.mjs', 'server/health.mjs'];
+  assert.equal(skipped(server), true);
+  assert.equal(skipped([]), false);
+  for (const overrides of [{ CHECKOUT: 'failure' }, { BASE: '' }, { HEAD_SHA: base }, { GITHUB_SHA: '0'.repeat(40) },
+    { GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }]) {
+    assert.equal(skipped(server, overrides), false);
+  }
+  for (const path of ['-public/joe/app.js', 'public/joe/app.css', 'server.mjs', 'server/new.mjs', 'server/read-model.mjs',
+    'server/storage.mjs\nunknown', 'package.json', 'test/package-lock.json', '.github/workflows/ci.yml', 'time.mjs',
+    'scripts/browser-p3.mjs', 'scripts/browser/board.mjs', 'scripts/with-browser-lock.sh', 'test/fixtures/some.mjs',
+    'fixtures/valid.json', 'contracts/index.mjs', 'unknown']) {
+    assert.equal(skipped([...server, path]), false, path);
+  }
 });
 
-function simulateBrowserPhases(t, { event = 'push', fail = '' } = {}) {
-  const step = ci.jobs.browser.steps.find(step => step.shell?.includes('with-browser-lock.sh'));
+test('browser aggregate accepts exactly the planned skip or all green checks', () => {
+  const job = ci.jobs.browser;
+  assert.equal(job.if, 'always()');
+  assert.deepEqual(job.needs, ['browser-plan', 'browser-shard', 'browser-final']);
+  assert.deepEqual(ci.jobs['release-set'].needs, ['package', 'browser', 'docker']);
+  assert.equal(shards.needs, 'browser-plan');
+  assert.equal(shards.if, "needs.browser-plan.outputs.skip != 'true'");
+  assert.deepEqual(final.needs, ['browser-plan', 'browser-shard']);
+  assert.match(final.if, /!cancelled\(\).*needs\.browser-plan\.outputs\.skip != 'true'/);
+  const step = job.steps.at(-1);
+  for (const [PLAN, SKIP, SHARDS, FINAL, pass] of [
+    ['success', 'false', 'success', 'success', true], ['success', 'true', 'skipped', 'skipped', true],
+    ['success', 'true', 'failure', 'skipped'], ['failure', 'true', 'skipped', 'skipped'],
+    ['success', 'false', 'skipped', 'skipped'], ['success', 'false', 'cancelled', 'success'],
+    ['success', 'false', 'failure', 'success'], ['success', 'false', 'success', 'failure'],
+    ['success', 'false', 'success', 'skipped'], ['cancelled', '', 'skipped', 'skipped'],
+  ]) {
+    const { status } = spawnSync('bash', ['-ec', step.run], { env: { PLAN, SKIP, SHARDS, FINAL } });
+    assert.equal(status, pass ? 0 : 1, [PLAN, SKIP, SHARDS, FINAL].join('/'));
+  }
+});
+
+function simulateBrowserStep(t, step, { event = 'push', fail = '', shardResult = 'success' } = {}) {
   const dir = scratch('joed-workflow-phases-');
   t.after(() => discard(dir, 'workflow browser phases test'));
   const output = join(dir, 'commands');
-  // Exercise the actual combined shell, replacing only browser/npm entry
-  // points. Never launch a browser, server or real npm command.
+  // Run the real workflow shell with only node/npm stubbed.
   const fake = `#!/bin/sh
-printf '%s|%s|%s\\n' "$*" "$JOED_QA_DIR" "$TZ" >> "$JOED_PHASE_COMMANDS"
+printf '%s|%s|%s|%s|%s\\n' "$*" "$JOED_QA_DIR" "$TZ" "$JOED_P3_ONLY" "$JOED_P4_ONLY" >> "$JOED_PHASE_COMMANDS"
 case "$*" in
   *"$JOED_FAIL_PHASE"*) if [ -n "$JOED_FAIL_PHASE" ]; then exit 7; fi ;;
 esac
@@ -101,63 +165,87 @@ case "$1" in scripts/preview-capture.mjs) exit 2 ;; esac
   for (const command of ['node', 'npm']) writeFileSync(join(dir, command), fake, { mode: 0o700 });
   const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step.run], {
     encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
-      JOED_QA_ROOT: join(dir, 'qa'), GITHUB_EVENT_NAME: event, JOED_PHASE_COMMANDS: output, GITHUB_OUTPUT: join(dir, 'outputs'),
-      JOED_FAIL_PHASE: fail },
+      JOED_QA_ROOT: join(dir, 'joedesk-qa'), GITHUB_EVENT_NAME: event, JOED_PHASE_COMMANDS: output, GITHUB_OUTPUT: join(dir, 'outputs'),
+      SHARDS: shardResult, JOED_FAIL_PHASE: fail, JOED_P3_ONLY: '', JOED_P4_ONLY: '' },
   });
   return { result, dir, outputs: existsSync(join(dir, 'outputs')) ? readFileSync(join(dir, 'outputs'), 'utf8') : '',
     commands: readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('|')) };
 }
 
-test('combined browser step preserves all phase arguments, Results zone plans and QA directories for each event', t => {
-  const step = ci.jobs.browser.steps.find(step => step.shell?.includes('with-browser-lock.sh'));
+test('CI shards keep every run, execute each functional suite once and retain their own screenshots on failure', t => {
+  assert.equal(ci.concurrency, undefined);
+  for (const job of Object.values(ci.jobs)) assert.equal(job.concurrency, undefined);
+  assert.equal(shards.strategy['fail-fast'], false);
+  assert.equal(shards.strategy['max-parallel'], 3);
+  assert.deepEqual(shards.strategy.matrix.shard, ['signed-out', 'board', 'results', 'settings']);
+  const phases = shards.steps.filter(step => step.shell?.includes('with-browser-lock.sh'));
+  assert.equal(phases.length, 5);
+  for (const event of ['push', 'pull_request', 'workflow_dispatch', '', 'unknown_event']) {
+    for (const shard of shards.strategy.matrix.shard) {
+      const subset = event === 'pull_request';
+      const condition = `matrix.shard == '${shard}'` + (shard === 'signed-out'
+        ? ` && github.event_name ${subset ? '==' : '!='} 'pull_request'` : '');
+      const selected = phases.filter(step => step.if === condition);
+      assert.equal(selected.length, 1, `${event} / ${shard}`);
+      const [step] = selected;
+      assert.equal(step.shell, shard === 'signed-out' && !subset ? exclusive : shared);
+      const { result, dir, commands } = simulateBrowserStep(t, step, { event });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(commands.length, 1);
+      const [[command, qa, zone]] = commands;
+      if (shard === 'signed-out') {
+        assert.equal(command, `scripts/browser/signed-out-pages.mjs ${subset ? '--subset' : '--full --parallel 4'}`);
+        assert.equal(zone, 'UTC');
+        continue;
+      }
+      const subdir = { board: 'p3', results: 'p4', settings: 'p5' }[shard];
+      assert.equal(qa, join(dir, 'joedesk-qa', subdir));
+      if (shard === 'settings') {
+        assert.equal(command, 'scripts/browser-p5.mjs');
+        assert.equal(zone, 'UTC');
+      } else {
+        assert.equal(step.env.JOED_QA_ROOT, '${{ runner.temp }}/joedesk-qa');
+        assert.equal(step.env.JOED_DEFER_BUDGET, '1');
+        if (shard === 'board') assert.equal(command, `scripts/browser-p3.mjs ${subset ? '--subset' : '--full'}`);
+        else {
+          assert.ok(command.startsWith('run test:results -- '));
+          assert.deepEqual(parseResultsGateArgs(command.split(' ').slice(3)),
+            [{ timeZone: 'Europe/Vienna', mode: 'full' }, { timeZone: 'UTC', mode: 'subset' }, { timeZone: 'America/New_York', mode: 'subset' }]);
+        }
+      }
+      const artifact = shards.steps.find(step => step.with?.name === `joedesk-${subdir}-screenshots`);
+      assert.equal(artifact.if, `always() && matrix.shard == '${shard}'`);
+      assert.equal(artifact.with.path, '${{ runner.temp }}/joedesk-qa/' + subdir);
+    }
+  }
+});
+
+test('exclusive final phase collects both budgets and gates previews and carry-overs on all preceding checks', t => {
+  const step = final.steps.find(step => step.id === 'browser_phases');
+  assert.equal(step.shell, exclusive);
   assert.equal(step.env.JOED_QA_ROOT, '${{ runner.temp }}/joedesk-qa');
-  const artifact = ci.jobs.browser.steps.find(step => step.with?.name === 'joedesk-p4-screenshots');
-  assert.equal(artifact.if, 'always()');
-  assert.equal(artifact.with.path, '${{ runner.temp }}/joedesk-qa/p4');
-  for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
-    const { result, dir, commands } = simulateBrowserPhases(t, { event });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(commands.length, 7, 'all browser phases execute inside the one shell');
-    assert.equal(commands[0][0], `scripts/browser-p3.mjs ${event === 'pull_request' ? '--subset' : '--full'}`);
-    assert.equal(commands[0][1], join(dir, 'qa/p3'));
-    assert.deepEqual(commands[1], [`scripts/browser/signed-out-pages.mjs ${event === 'pull_request' ? '--subset' : '--full --parallel 4'}`, '', 'UTC']);
-    assert.equal(commands[2][1], join(dir, 'qa/p4'));
-    assert.ok(commands[2][0].startsWith('run test:results -- '));
-    assert.deepEqual(parseResultsGateArgs(commands[2][0].split(' ').slice(3)),
-      [{ timeZone: 'Europe/Vienna', mode: 'full' }, { timeZone: 'UTC', mode: 'subset' }, { timeZone: 'America/New_York', mode: 'subset' }],
-      `${event}: JOED-192 one Results plan for every event`);
-    assert.deepEqual(commands[3], ['scripts/browser-p5.mjs', join(dir, 'qa/p5'), 'UTC']);
-    assert.match(commands[4][0], /^scripts\/preview-capture.mjs --base-url http:\/\/127.0.0.1:1\/joe\/ --out /);
-    assert.deepEqual(commands[5], [`scripts/preview-capture-ci.mjs ${dir}/joedesk-preview-capture/proxy ${dir}/joedesk-preview-capture/actor`, '', 'UTC']);
-    assert.deepEqual(commands[6], ['scripts/browser-p6.mjs', join(dir, 'qa/p6a'), 'UTC']);
+  assert.equal(step.env.JOED_DEFER_BUDGET, '0');
+  assert.equal(step.env.SHARDS, '${{ needs.browser-shard.result }}');
+  const { result, dir, commands } = simulateBrowserStep(t, step);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(commands.length, 5);
+  assert.deepEqual(commands[0].slice(0, 2), ['scripts/browser-p3.mjs', join(dir, 'joedesk-qa/budgets/p3')]);
+  assert.deepEqual(commands[0].slice(3), ['budget', '']);
+  assert.deepEqual(commands[1], ['scripts/browser-p4.mjs', join(dir, 'joedesk-qa/budgets/p4'), 'Europe/Vienna', '', 'budget']);
+  assert.match(commands[2][0], /^scripts\/preview-capture.mjs --base-url http:\/\/127.0.0.1:1\/joe\/ --out /);
+  assert.deepEqual(commands[3].slice(0, 3), [`scripts/preview-capture-ci.mjs ${dir}/joedesk-preview-capture/proxy ${dir}/joedesk-preview-capture/actor`, '', 'UTC']);
+  assert.deepEqual(commands[4].slice(0, 3), ['scripts/browser-p6.mjs', join(dir, 'joedesk-qa/p6a'), 'UTC']);
+  for (const [fail, count, shardResult] of [['', 2, 'failure'], ['browser-p3.mjs', 2], ['browser-p4.mjs', 2],
+    ['preview-capture.mjs', 3], ['preview-capture-ci.mjs', 4], ['browser-p6.mjs', 5]]) {
+    const run = simulateBrowserStep(t, step, { fail, shardResult });
+    assert.notEqual(run.result.status, 0, fail);
+    assert.equal(run.commands.length, count);
+    assert.equal(run.outputs, fail === 'browser-p6.mjs' ? 'preview_ready=true\n' : '');
   }
-});
-
-test('JOED-179 signed-out: empty and unknown events default to --full', t => {
-  for (const event of ['', 'unknown_event']) {
-    const { result, commands } = simulateBrowserPhases(t, { event });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(commands[0][0], 'scripts/browser-p3.mjs --full');
-    assert.equal(commands[1][0], 'scripts/browser/signed-out-pages.mjs --full --parallel 4');
-    assert.deepEqual(parseResultsGateArgs(commands[2][0].split(' ').slice(3)),
-      [{ timeZone: 'Europe/Vienna', mode: 'full' }, { timeZone: 'UTC', mode: 'subset' }, { timeZone: 'America/New_York', mode: 'subset' }],
-      `${event || 'empty'} event: JOED-192 Results plan`);
-  }
-});
-
-test('combined step retains failures, runs Results/Settings after earlier failures and gates previews/carry-overs', t => {
-  for (const [fail, count] of [['browser-p3.mjs', 4], ['browser/signed-out-pages.mjs', 4], ['run test:results', 4], ['browser-p5.mjs', 4],
-    ['preview-capture.mjs', 5], ['preview-capture-ci.mjs', 6], ['browser-p6.mjs', 7]]) {
-    const { result, commands, outputs } = simulateBrowserPhases(t, { fail });
-    assert.notEqual(result.status, 0, fail);
-    assert.equal(commands.length, count, `${fail}: subsequent phases follow the previous failure policy`);
-    assert.equal(outputs, fail === 'browser-p6.mjs' ? 'preview_ready=true\n' : '', 'completed previews survive carry-over failure');
-  }
-  const preview = ci.jobs.browser.steps.find(step => step.with?.name === 'joedesk-preview-capture');
+  const preview = final.steps.find(step => step.with?.name === 'joedesk-preview-capture');
   assert.equal(preview.if, "always() && steps.browser_phases.outputs.preview_ready == 'true'");
-  for (const name of ['joedesk-p3-screenshots', 'joedesk-p4-screenshots', 'joedesk-p5-screenshots', 'joedesk-p6a-screenshots']) {
-    const artifact = ci.jobs.browser.steps.find(step => step.with?.name === name);
-    assert.equal(artifact.if, 'always()', `${name}: failed checks retain evidence`);
+  for (const name of ['joedesk-render-budgets', 'joedesk-p6a-screenshots']) {
+    assert.equal(final.steps.find(step => step.with?.name === name).if, 'always()');
   }
 });
 
@@ -174,7 +262,8 @@ test('CI preserves push/PR triggers, offers manual dispatch and keeps host packa
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(output, 'utf8'), `TMPDIR=${dir}\nTMP=${dir}\nTEMP=${dir}\nNPM_CONFIG_CACHE=${dir}/npm-cache\n`);
     const checkouts = job.steps.filter(step => step.uses?.startsWith('actions/checkout@'));
-    assert.ok(checkouts.length, `${id}: checkout required`);
+    if (id === 'browser') assert.equal(checkouts.length, 0, 'aggregate only reads job results');
+    else assert.ok(checkouts.length, `${id}: checkout required`);
     for (const step of checkouts) {
       assert.equal(step.with.clean, true, `${id}: clean checkout required`);
       assert.equal(step.with['persist-credentials'], false, `${id}: checkout must not persist credentials`);
@@ -190,11 +279,11 @@ test('CI preserves push/PR triggers, offers manual dispatch and keeps host packa
   }
 });
 
-const browserStep = ci.jobs.browser.steps.find(step => step.name === 'Resolve browser path');
+const browserStep = shards.steps.find(step => step.name === 'Resolve browser path');
 test('browser resolution prefers executable BROWSER_PATH, falls back to PATH and keeps the hosted path without launching it', t => {
   assert.ok(browserStep, 'early browser resolution step required');
   assert.equal(browserStep.env.RUNNER_KIND, '${{ runner.environment }}');
-  assert.ok(ci.jobs.browser.steps.indexOf(browserStep) < ci.jobs.browser.steps.findIndex(step => step.run?.includes('scripts/browser-p3.mjs')));
+  assert.ok(shards.steps.indexOf(browserStep) < shards.steps.findIndex(step => step.run?.includes('scripts/browser-p3.mjs')));
   const bash = spawnSync('bash', ['--noprofile', '--norc', '-c', 'command -v bash'], { encoding: 'utf8' });
   assert.equal(bash.status, 0, bash.stderr);
   for (const [kind, installed, expected, configuredMode] of [
