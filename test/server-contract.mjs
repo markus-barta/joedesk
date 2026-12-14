@@ -326,6 +326,37 @@ test('P2 transport: chunked oversized input responds 413 without resetting the c
   assert.equal(status, 413); assert.equal(s.model.hasData(), false);
 });
 
+test('P2 transport: a declared oversized inbox body is rejected before the upload finishes', async t => {
+  const s = await setup(t);
+  const { default: http } = await import('node:http');
+  const status = await new Promise((resolve, reject) => {
+    let settled = false;
+    const req = http.request(s.base + '/joe/inbox', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        'content-length': String(CONTRACTS.limits.data + 1),
+      },
+    }, res => {
+      res.resume();
+      res.on('end', () => finish(null, res.statusCode));
+      res.on('error', finish);
+    });
+    const timer = setTimeout(() => finish(new Error('server waited for the rest of a declared oversized body')), 1000);
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.destroy();
+      if (error) reject(error); else resolve(value);
+    };
+    req.on('error', finish);
+    req.flushHeaders();
+    req.write(JSON.stringify(snapshot()));
+  });
+  assert.equal(status, 413); assert.equal(s.model.hasData(), false);
+});
+
 test('P2 transport: an aborted partial inbox upload does not poison the last-good feed', async t => {
   const s = await setup(t);
   assert.equal((await s.push(snapshot())).status, 200);

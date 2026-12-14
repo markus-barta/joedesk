@@ -1326,6 +1326,9 @@ The UI gates non-canonical hosts client-side (privacy stub). That is UX only, no
 ### Write routes
 
 `POST /joe/inbox` accepts machine pushes with `Authorization: Bearer <token>`. Configure the token via the secret file or `JOE_INBOX_TOKEN`. No browser session or OAuth on this route.
+Every bounded write route rejects a valid `Content-Length` above its route limit
+before waiting for the upload to finish; chunked bodies remain bounded as their
+bytes arrive. Both paths return the route's existing 413 response.
 
 ### Results ingress (for the producer)
 

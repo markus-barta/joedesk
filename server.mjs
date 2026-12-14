@@ -517,7 +517,10 @@ function sendJson(res, status, obj, headers = {}) {
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    let size = 0, oversized = false;
+    // A valid Content-Length is complete size evidence. Reject it before
+    // waiting for an oversized producer to finish (or even start) its upload;
+    // keep draining so a cooperative client can still receive the response.
+    let size = 0, oversized = Number(req.headers["content-length"]) > limit;
     req.on("data", chunk => {
       size += chunk.length;
       if (size > limit) {
@@ -529,6 +532,10 @@ function readBody(req, limit) {
     req.on("end", () => { if (!oversized) resolve(Buffer.concat(chunks)); });
     req.on("error", reject);
     req.on("aborted", () => reject(new Error("body aborted")));
+    if (oversized) {
+      reject(Object.assign(new Error("body too large"), { code: "TOO_LARGE" }));
+      req.resume();
+    }
   });
 }
 
