@@ -2,6 +2,20 @@
 // No production test hooks or storage are needed.
 import { settle } from './shots.mjs';
 
+// Predict the phone layout with a two-line board warning from the same
+// screen without it. Only the card bottom and content below it can move.
+export function withPhoneWarning(boxes) {
+  const card = boxes.find(r => r.key === '.hero-primary#0');
+  const sentence = boxes.find(r => r.key === '#heroL .say#0');
+  const height = 36;
+  const expected = boxes.map(r => {
+    if (r === card) return { ...r, height: r.height + height };
+    return r.top >= card.top + card.height ? { ...r, top: r.top + height } : r;
+  });
+  expected.push({ key: '#heroL .board-caption#0', top: sentence.top + sentence.height, left: sentence.left, height, width: sentence.width });
+  return expected;
+}
+
 // JOED-157: the household summary names its faulty desks. The complete
 // reason is stated once across its independent figures, in the title and
 // accessible text; a short first-figure warning need not repeat that reason.

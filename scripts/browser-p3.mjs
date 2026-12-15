@@ -11,7 +11,7 @@ import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, load as loadPage, go as goPage, screenshot, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView } from './browser/desk-disclosures.mjs';
+import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, withPhoneWarning } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
 import { runBudget, budgetTable, CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
@@ -86,6 +86,15 @@ async function go(page, screen) {
 async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
   const tag = `${viewport.name} ${theme} phone first screen`;
   const d = await phoneDeskSnapshot(page).then(copyText);
+  const today = await page.evaluate(`(() => {
+    const card = document.querySelector('#heroL .hero-primary');
+    const label = card.querySelector('.hero-k .cut-line');
+    const gap = card.getBoundingClientRect().bottom - card.querySelector('.say > span').getBoundingClientRect().bottom;
+    return { full: __audit.phoneSessionFits(label),
+      warning: card.querySelector('.board-caption').getBoundingClientRect().height, gap };
+  })()`);
+  check('phone-first', `${tag}: the full session label fits and no empty warning space follows the breakdown`,
+    today.full && today.warning === 0 && today.gap >= 0 && today.gap <= 16 && d.sentence.height >= 44, today);
   check('phone-first', `${tag}: Today, Since start, the one-line sentence and all ranked rows fit above the bottom navigation before the account`,
     d.primary.length === 2 && d.primary.every(p => /€/.test(p.euros) && /%/.test(p.pct) && p.top >= d.header.bottom - 0.5 && p.bottom <= d.sentence.top) &&
     d.rows.length === 3 && d.rows.every(r => r.icon && r.state && r.top >= d.sentence.bottom && r.bottom <= Math.min(844, d.bottomBar.top) - 8) &&
@@ -946,21 +955,23 @@ try {
           await page.evaluate(`document.querySelector('#desk-j .dnums > div').dataset.state === 'broken' && document.querySelector('#desk-j .compact-state[aria-label^="Broken"]') !== null && document.querySelector('#desk-j .compact-figure .bn').textContent !== '—'`));
         await checkMarks('kept during outage');
         const kept = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
-        check('no-shift', `${tag}: stale → kept estimate has exactly 0 px layout shift`, JSON.stringify(stale) === JSON.stringify(kept), shifted(stale, kept));
+        const warned = withPhoneWarning(kept);
+        const byKey = boxes => JSON.stringify(boxes.toSorted((a, b) => a.key.localeCompare(b.key)));
+        check('no-shift', `${tag}: stale → kept estimate removes only the board warning`, byKey(stale) === byKey(warned), shifted(warned, stale));
         const restoredEstimate = structuredClone(estimate); restoredEstimate.seq = ++seq;
         restoredEstimate.generatedAt = restoredEstimate.safety.gateway.checkedAt = at(valid.data.receivedAt, 90);
         b.setNow(at(valid.data.receivedAt, 90));
         check('fixtures', `${tag}: estimate recovery accepted`, (await b.push(restoredEstimate)).status === 200);
         b.setNow(at(valid.data.receivedAt, 160)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
         const restored = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
-        check('no-shift', `${tag}: kept → stale estimate has exactly 0 px layout shift`, JSON.stringify(kept) === JSON.stringify(restored), shifted(kept, restored));
+        check('no-shift', `${tag}: kept → stale estimate restores exactly the earlier layout`, JSON.stringify(stale) === JSON.stringify(restored), shifted(stale, restored));
       }
       if (viewport.mobile) check('fixtures', `${tag}: estimate marks preserve the 44 px phone disclosure targets`,
         await page.evaluate(`[...document.querySelectorAll('.desk-row')].every(e => e.getBoundingClientRect().height >= 44)`));
     }
   }
   // JOED-81: reuse the accepted broker-down fixture for a live transition.
-  // Fresh and outage boxes must match at 1440/1024/phone in both themes.
+  // The phone adds a board warning. All other geometry stays fixed.
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
     const f = fixture('a-gateway-up-but-dead'), b = await newBoard();
     b.setNow(valid.data.receivedAt);
@@ -992,8 +1003,8 @@ try {
       })()`);
       check('fixtures', `${tag}: each collapsed Desks’ money, desk, Positions and Kept summary visibly retains its icon and one shared reason`,
         collapsed.controls.length === 6 && collapsed.controls.every(c => c.expanded === 'false' && c.hidden && !c.bodyVisible && c.visible && c.icon && c.reason === 1 && c.detail === 1), collapsed);
-      const changed = moves(collapsedBefore, await rects(DESK_SHIFT));
-      check('no-shift', `${tag}: collapsed fresh → broker down shifts 0 px and does not scroll horizontally`,
+      const changed = moves(withPhoneWarning(collapsedBefore), await rects(DESK_SHIFT));
+      check('no-shift', `${tag}: only the warning expands the collapsed layout, without horizontal scroll`,
         !changed.length && collapsed.horizontal.scroll <= collapsed.horizontal.inner, { changed, horizontal: collapsed.horizontal });
       await setDeskDisclosures(page, true);
     }
@@ -1024,8 +1035,8 @@ try {
         /^(Last price|Worth|Today’s result|Open result): broker connection down$/.test(dash.label) && dash.title === dash.label))), d);
     if (phone) check('fixtures', `${tag}: opened Desks’ money, each desk, Positions and Kept visibly state the shared reason once in the body without repeating it in their summaries`,
       d.account === 1 && d.opened.length === 6 && d.opened.every(c => c.expanded === 'true' && c.visible && c.reason === 1 && c.summary === 0), d.opened);
-    const changed = moves(before, await rects(DESK_SHIFT));
-    check('no-shift', `${tag}: fresh → broker down shifts 0 px and does not scroll horizontally`, !changed.length && d.horizontal.scroll <= d.horizontal.inner, { changed, horizontal: d.horizontal });
+    const changed = moves(phone ? withPhoneWarning(before) : before, await rects(DESK_SHIFT));
+    check('no-shift', `${tag}: broker down keeps the expected layout without horizontal scroll`, !changed.length && d.horizontal.scroll <= d.horizontal.inner, { changed, horizontal: d.horizontal });
   }
   }
 
@@ -1229,7 +1240,7 @@ try {
   // 7 · HIGH regression and no-shift: one board walks not reported → fresh →
   // stale → broken with different reasons and ages per number → recovered, at
   // every viewport and theme. Each affected number names its own age and
-  // reason; nothing on Desk or History moves (±0.5 px) at any transition, and
+  // reason. Only the phone's board warning changes the layout (±0.5 px), and
   // the health line and Today's sentence keep one box in every state. Linux
   // lays text out in wider fonts than macOS, so it runs once more in a wide
   // font at 390 and 1024: a box that fits only this machine's font fails
@@ -1275,9 +1286,10 @@ try {
       percentages: document.querySelectorAll('#heroL .performance-pct').length,
       bars: document.querySelectorAll('.dcard .bars .b.today i.live, #positions .vbar i').length
     }))()`);
-    check('no-shift', `${tag}: fresh → stale hides derived amounts and moves nothing on Desk`,
+    const staleMoves = moves(viewport.mobile ? withPhoneWarning(desk0) : desk0, await rects(DESK_SHIFT));
+    check('no-shift', `${tag}: fresh → stale hides derived amounts and keeps the expected warning layout`,
       staleDerived.totals.length === 4 && staleDerived.totals.every(v => v === '—') && staleDerived.since.length === 3 && staleDerived.since.every(v => v === '—') && staleDerived.percentages === 0 && staleDerived.bars === 0 &&
-      !moves(desk0, await rects(DESK_SHIFT)).length, { derived: staleDerived, moves: moves(desk0, await rects(DESK_SHIFT)).slice(0, 5) });
+      !staleMoves.length, { derived: staleDerived, moves: staleMoves.slice(0, 5) });
     boxes.push(['stale', await rects(STATE_BOXES)]);
     if (!font && viewport.name !== '1024') await shot(page, viewport, `${viewport.name}-${theme}-desk-state-stale`, 'Desk, stale: every panel with its age and reason');
     await go(page, 'history');
@@ -1326,7 +1338,7 @@ try {
     // scrolled the sentence (below the whole account since JOED-153's slot)
     // to the window's middle, and the sticky header's page position is that
     // scroll, not a shift.
-    check('no-shift', `${tag}: stale → broken moves nothing on Desk`, !moves(desk0, await rects(DESK_SHIFT)).length, moves(desk0, await rects(DESK_SHIFT)).slice(0, 5));
+    check('no-shift', `${tag}: per-field warnings keep the fresh Desk layout`, !moves(desk0, await rects(DESK_SHIFT)).length, moves(desk0, await rects(DESK_SHIFT)).slice(0, 5));
     boxes.push(['broken', await rects(STATE_BOXES)]);
     await auditScreen(page, viewport, theme, 'desk (broken numbers)');
     if (!font && (viewport.name !== '1024' || theme === 'light')) await shot(page, viewport, `${viewport.name}-${theme}-desk-state-per-field`, 'Desk, numbers broken field by field: each with its own age and reason');

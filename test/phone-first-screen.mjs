@@ -20,9 +20,14 @@ function context() {
   return { feeds, now, states: panelStates(feeds, now) };
 }
 
-test('only the phone layout puts Today and the desk rows before the whole account, ranges and chart', () => {
+function phoneLayout() {
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const phone = [...css.matchAll(/@media \(max-width: 480px\) \{[\s\S]*?\n\}/g)].find(([block]) => block.includes('#scr-desk.on'))[0];
+  return { css, phone };
+}
+
+test('only the phone layout puts Today and the desk rows before the whole account, ranges and chart', () => {
+  const { css, phone } = phoneLayout();
   assert.match(phone, /#scr-desk\.on \{ display: flex; flex-direction: column;/);
   assert.match(phone, /#deskHero, #heroL \{ display: contents;/);
   const order = new Map([...phone.matchAll(/^  (.+?) \{ order: (\d+);/gm)].map(([, selector, n]) => [selector, Number(n)]));
@@ -36,6 +41,21 @@ test('only the phone layout puts Today and the desk rows before the whole accoun
   doc.querySelector('#acctHero').innerHTML = A.accountSkeleton();
   assert.equal(doc.querySelectorAll('#acctHero #acctRanges [data-acct-range]').length, 7);
   assert.ok(doc.querySelector('#acctHero #acctChart'));
+});
+
+test('the phone session label wraps and only an empty board warning collapses', () => {
+  const { phone } = phoneLayout();
+  assert.match(phone, /#heroL \.hero-k \{ height: auto; min-height: 36px;/);
+  assert.match(phone, /#heroL \.hero-k > \.term > \.cut-line \{ height: auto;[^}]*white-space: normal;[^}]*overflow: visible; text-overflow: clip;/);
+  assert.match(phone, /#heroL \.board-caption \{ height: auto; min-height: 36px;/);
+  assert.match(phone, /#heroL \.board-caption:empty \{ display: none; \}/);
+  const ctx = context();
+  assert.match(heroLeft(ctx), /<p class="board-caption"><\/p>/, 'the fresh caption matches :empty');
+  ctx.now = new Date(Date.parse(ctx.now) + 75000).toISOString();
+  ctx.states = boardStates(ctx.feeds, ctx.now);
+  const warning = htmlDocument(heroLeft(ctx)).querySelector('.board-caption');
+  assert.match(warning.textContent, /updates are late/);
+  assert.ok(warning.querySelector('.st'));
 });
 
 test('JOED-163: switch-set collapsed summaries keep attributed faults and one complete accessible reason', () => {

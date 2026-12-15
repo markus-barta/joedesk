@@ -1471,8 +1471,14 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 @media (max-width: 480px) {
   #scr-desk.on { display: flex; flex-direction: column; reading-flow: flex-visual; }
   #deskHero, #heroL { display: contents; }
-  #heroL .hero-primary { order: 1; padding: 14px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow-card); }
+  #heroL .hero-primary { order: 1; padding: 14px 14px 4px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow-card); }
   #heroL .performance { gap: 12px; }
+  /* Keep the amounts aligned when the session date wraps beside a state icon. */
+  #heroL .hero-k { height: auto; min-height: 36px; gap: 4px; font-size: clamp(12.5px, 4cqw, 13.5px); line-height: 18px; }
+  #heroL .hero-k > .cell-state { margin-left: 0; }
+  #heroL .hero-k > .term { text-align: left; }
+  #heroL .hero-k > .term::after { inset: calc(50% - 22px) -6px; }
+  #heroL .hero-k > .term > .cut-line { height: auto; line-height: inherit; white-space: normal; text-wrap: balance; overflow: visible; text-overflow: clip; }
   #heroL .display { height: 53px; margin-top: 0; }
   #heroL .primary-caption { height: 48px; }
   #heroL .primary-caption.day-caption { -webkit-line-clamp: 3; line-clamp: 3; max-height: 48px; }
@@ -1481,7 +1487,10 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
   .phone-primary-note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
   #heroL .say { height: 44px; line-height: 22px; margin-top: 0; }
   #heroL .say > span { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-  #heroL .board-caption { height: 36px; line-height: 18px; margin: 0; }
+  /* The 44px sentence button already leaves 11px below its text. Only
+     reserve the two warning lines when there's a warning to show. */
+  #heroL .board-caption { height: auto; min-height: 36px; margin: 0; display: grid; align-content: center; }
+  #heroL .board-caption:empty { display: none; }
   .desks-heading { order: 2; margin: 16px 0 8px; gap: 0 8px; }
   .desks-heading .sub { line-height: 18px; }
   /* Rows say "Since"; the one start day for all desks stays on the heading's first line. */
