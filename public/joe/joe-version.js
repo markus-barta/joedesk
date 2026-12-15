@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261214071025.0.0",
+    APP_VERSION: "261215112047.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 59,
+    RELEASE_SEQUENCE: 60,
     VERSION_HISTORY: [
+      {
+        version: "261215112047.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-15",
+        title: "Release 60 · #221, #224, #225, #222, #223, #226, #227, #228, #229",
+        changes: [
+          "Release 60: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261214071025.0.0",
         versionScheme: "inspr-calver-3",
