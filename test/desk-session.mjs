@@ -825,7 +825,8 @@ test('JOED-153 M5: the one-row status box reserves its worst case at every width
 test('JOED-153 no-shift: card amounts and the summary row keep one box in every state; narrow headers keep the name', () => {
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const rule = (selector, text = DESK_BLOCK) => text.match(new RegExp(`(?:^|\\n)\\s*${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`))?.[1] ?? '';
-  const media = query => DESK_BLOCK.slice(DESK_BLOCK.indexOf(query)).match(/^[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  // The phone controls and card rows have separate blocks at the same width.
+  const media = query => DESK_BLOCK.split(query).slice(1).map(part => part.match(/^[^{]*\{([\s\S]*?)\n\}/)?.[1] ?? '').join('\n');
   // A card's amount (AC-36): the link is a block with its amount filling it, as
   // a bare dash fills the line; an inline link added its own baseline leading.
   assert.match(rule('.dnums .v > .fig-link'), /display: flex;/);
@@ -862,6 +863,8 @@ test('JOED-153 no-shift: card amounts and the summary row keep one box in every 
   // A card narrower than 310 px (a 360 px phone): the Results link closes the
   // state's row, so the name keeps its width beside a long check-in.
   assert.match(media('@container (max-width: 309.98px)'), /\.dcard header \.hb \{ grid-column: 3 \/ 5; \}\s*\n\s*\.dcard header \.card-go \{ grid-row: 2; \}/);
+  // Phone scope buttons keep a 44px box without adding to their line's height.
+  assert.match(rule('#scr-desk .scope-info', media('@media (max-width: 700px)')), /width: 44px; height: 44px; padding: 11px; margin: -11px;/);
   // Phones: the one-row card's Results link closes its figures' row (it had no cell).
   assert.match(media('@media (max-width: 700px)'), /\.drow \.dnums \{ grid-column: 1 \/ 3;[^}]*\}\s*\n\s*\.drow \.hb \{ grid-column: 3; grid-row: 1; \}\s*\n\s*\.drow \.card-go \{ grid-column: 3; grid-row: 2;/);
 });
