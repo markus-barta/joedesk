@@ -307,6 +307,9 @@ const SENTENCE_RESERVE = {
 export const sentenceReserve = (view, R) => (!view.ix || !R ? [] : R.cut ? SENTENCE_RESERVE.cut
   : !R.empty && R.net === null ? SENTENCE_RESERVE[missingBoundary(R) === view.today ? 'unknown' : 'missingClose'] : []);
 
+// The hero and Result tile always show the same exact period result.
+const resultValue = R => !R || R.empty || R.net === null ? D : bn(R.units.net);
+
 // The hero names what it shows (result, desks, period) above the figure, its
 // percentage with the base it divides by, the sentence and the split. Each row
 // keeps a fixed line box, so no sentence or amount moves another row.
@@ -325,7 +328,7 @@ export function renderHero(view, per, desks, R) {
   patch($('#rheroL'), `
     <div class="hero-k">${icon('results')}<span>${term('result')} · ${esc(whoOf(desks))} · ${esc(per.head)}</span></div>
     <div class="result-figure" role="group" aria-label="Period result" style="--result-digits:${resultDigits};--percent-digits:${percentDigits}">
-      <div class="display">${none || R.net === null ? D : bn(R.units.net)}</div>
+      <div class="display">${resultValue(R)}</div>
       <div class="period-percent-slot">${percentMarkup}${percent === null ? '' : ` <button type="button" class="term of" data-term="result">of <span class="nw">${esc(baseText)}</span></button><span class="vh">, the money at the period start</span>`}</div>
     </div>
     <p class="say">${esc(partialDays ? sentence.replace(/\.$/, '') : sentence)}${partialHint(partialDays)}</p>${reserve.length
@@ -340,8 +343,7 @@ export function renderHero(view, per, desks, R) {
 
 // The eight tiles: a title with its explanation behind the info control, one
 // value that steps its size down to the tile's width (never clips) and what
-// it means. Their order and meanings follow spec r3 §4.2.
-const TILES = ['trades', 'won', 'avgtrade', 'pf', 'typical', 'besttrade', 'dip', 'bestday'];
+// it means.
 const size = html => Math.max(1, html.replace(/<[^>]*>/g, '').length);
 const tile = (k, val, mean) => `<article class="card tile" role="listitem" data-tile="${k}"><div class="tile-top"><h3>${TERMS[k][0]}</h3><button type="button" class="learn metric-info" data-term="${k}" data-learn="1" aria-expanded="false" aria-label="Learn about ${TERMS[k][0]}">${icon('info')}</button></div><div class="tval" style="--characters:${size(val)}">${val}</div><p class="tmean">${mean}</p></article>`;
 // Two signed amounts share a tile: one line where there is room, else one
@@ -357,27 +359,36 @@ export function dayTile(R) {
   return { val: two(bn(R.bestDay.units), bn(R.worstDay.units)), mean: `${M.fmtDDM(R.bestDay.date)} · ${M.fmtDDM(R.worstDay.date)}` };
 }
 
+// Only patch the contents so More stats keeps its open state and focus.
 function renderTiles(R) {
-  if (!R) {
-    patch($('#tiles'), TILES.map(k => tile(k, D, 'Unavailable')).join(''));
-    return;
-  }
-  const n = R.trades, decided = R.won + R.lost, u = R.units;
+  const values = R && tileValues(R);
+  const cards = keys => keys.map(k => values ? tile(k, ...values[k]) : tile(k, D, 'Unavailable')).join('');
+  patch($('#headlineTiles'), cards(M.HEADLINE_TILES));
+  patch($('#moreTiles'), cards(M.MORE_TILES));
+  const count = R?.trades;
+  const total = count ? `<span class="num">${count}</span>${NB}${term('trades', count === 1 ? 'trade' : 'trades')}` : `${term('trades')} <span class="num">—</span>`;
+  const split = !R ? 'Unavailable' : count ? `${R.won} won · ${R.lost} lost · ${R.flat} flat` : 'No finished trades';
+  patch($('#tradeCount'), `${total} · <span class="trade-split">${split}</span>`);
+}
+
+function tileValues(R) {
+  const decided = R.won + R.lost, u = R.units;
   const typical = R.avgWin === null && R.avgLoss === null ? D : two(R.avgWin === null ? '—' : bn(u.avgWin), R.avgLoss === null ? '—' : bn(u.avgLoss));
   const extremes = R.best || R.worst ? two(R.best ? bn(R.best.units.net) : '—', R.worst ? bn(R.worst.units.net) : '—') : D;
   const days = dayTile(R);
-  patch($('#tiles'), [
-    tile('trades', n ? `<span class="num">${n}</span>` : D, n ? `${R.won} won · ${R.lost} lost · ${R.flat} flat` : 'No finished trades'),
-    tile('won', R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`),
-    tile('avgtrade', R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
-      : isZero(u.expectancy) ? 'A typical trade breaks even' : u.expectancy > 0n ? 'A typical trade earns' : 'A typical trade loses, after fees'),
-    tile('pf', R.pf === null ? D : `<span class="num">${digits(R.pf)}</span>`, R.pf === null ? 'Needs a losing trade' : R.pf > 1 ? 'Above 1: won more than lost' : R.pf < 1 ? 'Below 1: lost more than won' : 'Exactly 1: won as much as lost'),
-    tile('typical', typical, R.sizeRatio !== null ? `A win is ${digits(R.sizeRatio)} times a loss` : 'Needs a win and a loss'),
-    tile('besttrade', extremes, R.best && R.worst ? `${tradeName(R.best)} · ${tradeName(R.worst)}` : R.best ? `${tradeName(R.best)} · no losing trade` : R.worst ? `No winning trade · ${tradeName(R.worst)}` : 'No finished trades'),
-    tile('dip', R.empty || R.dd === null ? D : bn(u.dd), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed' : R.dd === null ? 'The desks’ money is not available'
-      : R.dd === 0 ? 'Never below its high point' : `${pct(-R.ddPct, 2)} below the high point`),
-    tile('bestday', days.val, days.mean),
-  ].join(''));
+  return {
+    result: [resultValue(R), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
+      : R.net === null ? 'The desks’ money is not available' : 'Open and closed, after fees'],
+    won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
+    avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
+      : isZero(u.expectancy) ? 'A typical trade breaks even' : u.expectancy > 0n ? 'A typical trade earns' : 'A typical trade loses, after fees'],
+    dip: [R.empty || R.dd === null ? D : bn(u.dd), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed' : R.dd === null ? 'The desks’ money is not available'
+      : R.dd === 0 ? 'Never below its high point' : `${pct(-R.ddPct, 2)} below the high point`],
+    pf: [R.pf === null ? D : `<span class="num">${digits(R.pf)}</span>`, R.pf === null ? 'Needs a losing trade' : R.pf > 1 ? 'Above 1: won more than lost' : R.pf < 1 ? 'Below 1: lost more than won' : 'Exactly 1: won as much as lost'],
+    typical: [typical, R.sizeRatio !== null ? `A win is ${digits(R.sizeRatio)} times a loss` : 'Needs a win and a loss'],
+    besttrade: [extremes, R.best && R.worst ? `${tradeName(R.best)} · ${tradeName(R.worst)}` : R.best ? `${tradeName(R.best)} · no losing trade` : R.worst ? `No winning trade · ${tradeName(R.worst)}` : 'No finished trades'],
+    bestday: [days.val, days.mean],
+  };
 }
 
 // Every desk and All desks on one scale; the row of the chosen desks is tinted.

@@ -446,7 +446,9 @@ function skeleton() {
     </div>
     <button type="button" id="prevPer"></button><span id="perLabel"></span><button type="button" id="nextPer"></button>
     <div id="deskSeg"></div><div id="rheroL"></div><div id="curveLegend"></div>
-    <div id="curve"><div id="resStatus"></div></div><div id="tiles"></div><h2 id="bdTitle"></h2><div id="breakdown"></div>
+    <div id="curve"><div id="resStatus"></div></div>
+    <div id="tiles"><div id="headlineTiles"></div><details><summary>More stats</summary><p id="tradeCount"></p><div id="moreTiles"></div></details></div>
+    <h2 id="bdTitle"></h2><div id="breakdown"></div>
     <button type="button" id="prevMonth"></button><h3 id="calTitle"></h3><button type="button" id="nextMonth"></button>
     <div class="cal-head"><span class="sub" id="calSum"></span></div>
     <div id="cal"></div><div id="calLegend"></div><div id="daypanel"></div>

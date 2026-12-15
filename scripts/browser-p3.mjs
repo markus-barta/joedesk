@@ -559,6 +559,21 @@ try {
     const after = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
     check('phone-first', `${viewport.name} ${theme}: collapsed boxes have exactly 0 px shift on a refresh/tick`, JSON.stringify(before) === JSON.stringify(after), { before, after });
   }
+  // Measure the three collapsed single-title cards on the same fresh Desk.
+  for (const width of [390, 430]) {
+    await configure(page, { ...VIEWPORTS[2], width }, 'light', { scale: 3 });
+    await settle(page);
+    const cards = await page.evaluate(`['account', 'positions', 'kept'].map(key => {
+      const b = document.querySelector('[data-desk-disclosure="' + key + '"]');
+      const button = b.getBoundingClientRect(), title = b.firstElementChild.getBoundingClientRect();
+      const warning = b.querySelector('.disclosure-warning');
+      return { key, collapsed: b.getAttribute('aria-expanded') === 'false', height: button.height,
+        centered: Math.abs((title.top - button.top) - (button.bottom - title.bottom)) <= 1,
+        empty: warning.matches(':empty'), warningHeight: warning.getBoundingClientRect().height };
+    })`);
+    check('phone-first', `${width} @3x: collapsed cards center clean titles and fit a single warning line`,
+      cards.every(c => c.collapsed && c.height >= 44 && c.height <= 48 && (c.empty ? c.centered && !c.warningHeight : c.warningHeight === 14)), cards);
+  }
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
     await configure(page, viewport, theme);
     await load(page, board.url, 'desk');

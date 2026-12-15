@@ -2507,13 +2507,24 @@ function markupOf(render) {
   return htmlDocument(node.innerHTML);
 }
 
-test('JOED-151 tiles: eight compact tiles keep their explanations; values size from their own text', () => {
+test('Results: four headline tiles and four in More stats keep their values and explanations', t => {
+  const before = globalThis.document;
+  t.after(() => { if (before === undefined) delete globalThis.document; else globalThis.document = before; });
+  const doc = globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const details = doc.querySelector('#tiles details');
+  assert.equal(details.querySelector('summary').textContent, 'More stats');
+  assert.ok(!details.hasAttribute('open'));
   const ix = M.indexResults(record([closeDay('2026-10-12', '5001')], [tradeOf('rt-tile-win', 'j', '2026-10-12T15:00:00.000Z', '2', '0.5'),
     tradeOf('rt-tile-loss', 'joe', '2026-10-13T15:00:00.000Z', '-1', '0.25')]));
   const R = roll(ix, 'week', today, ALL, ctxOf([E('5001.5'), E('4999'), E('5000')]));
-  for (const doc of [markupOf(() => tilesOf(R)), markupOf(() => tilesOf(null))]) {
-    const tiles = doc.querySelectorAll('.tile');
-    assert.deepEqual(tiles.map(t => t.dataset.tile), ['trades', 'won', 'avgtrade', 'pf', 'typical', 'besttrade', 'dip', 'bestday']);
+  for (const value of [null, R]) {
+    tilesOf(value);
+    const tiles = doc.querySelectorAll('#tiles .tile');
+    assert.equal(tiles.length, 8);
+    assert.deepEqual(doc.querySelectorAll('#headlineTiles h3').map(h => h.textContent), ['Result', 'Trades won', 'Avg per trade', 'Biggest dip']);
+    assert.deepEqual(details.querySelectorAll('.tile').map(t => t.dataset.tile), ['pf', 'typical', 'besttrade', 'bestday']);
+    assert.equal(details.querySelector('[data-term="trades"]').textContent, value ? 'trades' : 'Trades');
+    assert.equal(details.querySelector('#tradeCount').textContent, value ? '2\u00a0trades · 1 won · 1 lost · 0 flat' : 'Trades — · Unavailable');
     for (const tile of tiles) {
       const key = tile.dataset.tile, info = tile.querySelector('.metric-info');
       assert.equal(tile.querySelector('h3').textContent, TERMS[key][0]);
@@ -2523,10 +2534,15 @@ test('JOED-151 tiles: eight compact tiles keep their explanations; values size f
       assert.equal(value.getAttribute('style'), `--characters:${Math.max(1, value.textContent.length)}`, key);
       assert.ok(tile.querySelector('.tmean').textContent.trim(), `${key} says what it means`);
     }
-    assert.equal(doc.querySelectorAll('.ico-sq').length + doc.querySelectorAll('.tfoot').length, 0, 'no icon squares or footers');
+    assert.equal(doc.querySelectorAll('#tiles .ico-sq').length + doc.querySelectorAll('#tiles .tfoot').length, 0, 'no icon squares or footers');
   }
-  const pair = markupOf(() => tilesOf(R)).querySelector('[data-tile="typical"] .tval');
+  assert.equal(doc.querySelector('[data-tile="result"] .tval').textContent, '+€0,50', 'uses the net result including open positions');
+  const pair = details.querySelector('[data-tile="typical"] .tval');
   assert.equal(pair.querySelectorAll('.pair-value').length, 2, 'a pair keeps both values and each one’s own length');
+  details.setAttribute('open', '');
+  tilesOf(null);
+  assert.equal(doc.querySelector('#tiles details[open]'), details, 'refresh keeps the open disclosure in place');
+  assert.ok(doc.querySelectorAll('#tiles .tile').every(t => t.querySelector('.tval').textContent === '—' && t.querySelector('.tmean').textContent === 'Unavailable'));
 });
 
 test('JOED-151 By desk: one card that ends in All desks, every bar coloured by its own sign', () => {
