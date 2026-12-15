@@ -2,15 +2,16 @@
 // overview strip's mapping and targets, the wheel/pinch/scroll rules, the
 // time axis, the comparison line, the no-data bands, and the server's
 // gap-preserving compaction with what the page reads from it.
-// Pure functions, no browser.
+// Model and chart inspection, no browser.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { builders } from './fixtures/preview-dom.mjs';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+import { scenario } from '../scripts/browser/board.mjs';
 
 const hm = await import('../public/joe/history-model.js');
 const { wheelIntent, createWheelLatch, wheelPixels, wheelZoomFactor, overviewTargets } = await import('../public/joe/chart.js');
-const { wallTicks, historyPointDetails } = await import('../public/joe/history.js');
+const { HS, historyChart, wallTicks, historyPointDetails } = await import('../public/joe/history.js');
 const { axisLabels, compareLine } = await builders('history.js', ['axisLabels', 'compareLine']);
 const { compactPoints, compactHistory, boundHistory, measureHistory, HISTORY_WARNING } = await import('../server/history.mjs');
 const { emptyContinuity, continuityClaims } = await import('../public/joe/history-continuity.js');
@@ -361,6 +362,57 @@ test('JOED-154 tooltip: in Change each value is the signed change since the wind
   const fromGap = historyPointDetails([{ v: 4 }, { v: 1 }, { v: 2, estimated: true }], x, hm.DESK_IDS, false, since, [true, false, true]).text.split('\n');
   assert.deepEqual(fromGap.slice(2), [`J +€${NB}4,00 observed, from an estimated start`, `Joe +€${NB}1,00 observed`, `Joel +€${NB}2,00 estimated, from an estimated start`]);
   assert.doesNotMatch(historyPointDetails([{ v: 4 }], x, ['j'], false, null, [true]).text, /estimated start/, 'Money has no start to name');
+});
+
+function zoomedHistory(t, stepMinutes, measure, startMinute) {
+  const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
+  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, state: { ...HS } };
+  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; Object.assign(HS, saved.state); });
+  globalThis.document = htmlDocument('<div id="histChart"><div class="ctip"></div></div><div id="histLive"></div>');
+  globalThis.matchMedia = () => ({ matches: true });
+  const chart = document.querySelector('#histChart'), tip = chart.querySelector('.ctip'), live = document.querySelector('#histLive');
+  Object.assign(chart, { clientWidth: 678, clientHeight: 250 });
+  const at = minute => Date.parse('2026-10-14T17:00:00.000Z') + minute * MIN;
+  Object.assign(HS, { desks: hm.DESK_IDS.slice(), view: [at(startMinute), at(39)], follow: false, measure });
+  const scale = historyChart({ now: history.generatedAt, states: { history: { value: { columns: hm.toColumns(history.points) } } } });
+  const crosshair = () => Number(chart.querySelector('.xh').getAttribute('x1'));
+  return { at, scale, crosshair, tip, key(key) {
+    chart.onkeydown({ key, target: chart, preventDefault() {} });
+    return live.textContent;
+  } };
+}
+
+test('History zoom inspection snaps only to observations inside the shown window', t => {
+  // The rows nearest the edges of 19:29–19:39 are 19:28 and 19:40, both off screen.
+  const { at, scale, crosshair, tip, key } = zoomedHistory(t, 4, 'change', 29);
+  for (const [command, edge, row, cents] of [['Home', 29, 32, '10'], ['End', 39, 36, '25']]) {
+    const text = key(command);
+    assert.ok(text.includes(`19:${row} Vienna time`), text);
+    assert.ok(text.includes(`J +€\u00a00,${cents} observed`), text);
+    assert.equal(crosshair(), scale.X(at(row)));
+    const html = tip.innerHTML;
+    assert.ok(scale.inspectAt(scale.X(at(edge))));
+    assert.equal(tip.innerHTML, html, 'pointer and keyboard inspect the same observation');
+    assert.equal(crosshair(), scale.X(at(row)));
+  }
+});
+
+test('History zoom inspection between two off-screen observations labels the drawn value as estimated', t => {
+  // The 19:30 and 19:40 observations are continuous, but neither is visible.
+  const { at, scale, crosshair, tip, key } = zoomedHistory(t, 10, 'money', 33);
+  assert.match(key('Home'), /19:33 Vienna time\nJ €.4\.987,67 estimated/);
+  assert.equal(crosshair(), scale.X(at(33)));
+  assert.match(key('End'), /19:39 Vienna time\nJ €.4\.987,46 estimated/);
+  assert.equal(crosshair(), scale.X(at(39)));
+  assert.ok(scale.inspectAt(scale.X(at(36))));
+  assert.match(tip.textContent, /19:36 Vienna time/);
+  assert.match(tip.textContent, /J €.4\.987,56 estimated/);
+  assert.equal(crosshair(), scale.X(at(36)));
+  assert.doesNotMatch(tip.textContent, /observed|coverage unknown/);
+  for (const [minute, offset] of [[33, -3], [39, 3]]) {
+    assert.ok(scale.inspectAt(scale.X(at(minute)) + offset));
+    assert.equal(crosshair(), scale.X(at(minute)), 'the pointer tolerance stops at the plot edge');
+  }
 });
 
 test('History tooltip distinguishes the repeated Vienna 02:30 instants from the DST fixture', () => {

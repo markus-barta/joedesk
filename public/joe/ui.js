@@ -276,9 +276,16 @@ export function initTips({ now = () => null, since = () => null } = {}) {
 // first control takes focus with its ring. Tab stays inside an open dialog.
 const controlsOf = root => $$('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])', root)
   .filter(n => !n.disabled && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden');
-export function openDialog(dialog, { pointer = false } = {}) {
+export function openDialog(dialog, { pointer = false, scrollBody = null } = {}) {
   if (!dialog) return;
   if (!dialog.open) dialog.showModal();
+  // Measure only once visible. Start each review at the top and let the
+  // keyboard scroll a long comparison before reaching its checkbox.
+  if (scrollBody) {
+    scrollBody.scrollTop = 0;
+    if (scrollBody.scrollHeight > scrollBody.clientHeight) scrollBody.setAttribute('tabindex', '0');
+    else scrollBody.removeAttribute('tabindex');
+  }
   // The browser's own first focus may land on the heading; choose explicitly.
   const heading = dialog.querySelector('h2[tabindex="-1"]');
   if (pointer && heading) heading.focus({ preventScroll: true });

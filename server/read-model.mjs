@@ -41,6 +41,28 @@ function fieldReasons(data, name) {
   return reasons;
 }
 const exactnessFailure = (data, name) => fieldReasons(data, name).some(reason => NOT_EXACT_REASONS.has(reason));
+// Match Account History and the chart's live edge. Both timestamps use the
+// producer clock, so the server receipt's skew allowance does not apply.
+const futureAccount = data => data?.brokerAccount?.observedAt > data?.generatedAt;
+function observedData(data) {
+  if (!futureAccount(data) || (data.brokerAccount.equity == null && data.brokerAccount.cash == null)) return data;
+  const account = { ...data.brokerAccount };
+  if (account.equity != null) {
+    account.equity = null;
+    account.reason ??= 'clock_ahead';
+  }
+  if (account.cash != null) {
+    account.cash = null;
+    account.reasons = { cash: account.reasons?.cash ?? 'clock_ahead' };
+  }
+  const projected = { ...data, brokerAccount: account };
+  // Only the cash reason can grow a validated snapshot (by at most six
+  // bytes). At the cap omit the optional null cash field, keeping its reason.
+  if (account.cash === null && Buffer.byteLength(JSON.stringify(projected)) > CONTRACTS.limits.data) {
+    delete account.cash;
+  }
+  return projected;
+}
 function unavailableSource(source, reason) {
   // Conversion proof belongs only to an available source. Keep the original
   // feed/last-good evidence intact while removing it from a demoted projection.
@@ -136,6 +158,15 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
         Date.parse(cell.valueReceivedAt) > Date.parse(state.feed.generatedAdvancedAt)) {
       cell.valueReceivedAt = state.feed.generatedAdvancedAt;
     }
+    // Older servers could save this generation's future amounts as last-good.
+    // Keep independently observed values from earlier receipts.
+    if (futureAccount(state.feed.value)) for (const [name, field] of [['paperAccount', 'equity'], ['paperCash', 'cash']]) {
+      const cell = state.cells[name];
+      if (cell.valueReceivedAt === state.feed.generatedAdvancedAt &&
+          isDeepStrictEqual(cell.value, state.feed.value.brokerAccount[field])) {
+        state.cells[name] = { value: null, valueReceivedAt: null };
+      }
+    }
     if (legacyLastGoods) {
       // Explicit provenance keys mark the upgraded shape, even when all
       // Today cells are empty. Current observations keep their source and date.
@@ -191,7 +222,10 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   const durableReasons = () => Object.fromEntries(Object.entries(rejections).filter(([k]) => ['data', 'history', 'results'].includes(k)));
   let savedReasons = JSON.stringify(durableReasons());
 
-  const feeds = () => ({ data: { ...state?.feed, gatewayProgress: state?.gatewayProgress, reason: rejections.data ?? (state ? null : 'feed_not_received') },
+  // Keep the accepted payload intact for exact retries. The board selects
+  // from feeds.data.value as well as the server's own panel projection.
+  let dataValue = observedData(state?.feed.value);
+  const feeds = () => ({ data: { ...state?.feed, value: dataValue, gatewayProgress: state?.gatewayProgress, reason: rejections.data ?? (state ? null : 'feed_not_received') },
     history: { value: history, reason: rejections.history ?? (history ? null : 'feed_not_received') },
     results: { ...results?.feed, reason: rejections.results ?? (results ? null : 'feed_not_received') },
     'fleet-config': { value: fleet?.value, receivedAt: fleet?.receivedAt, reason: rejections['fleet-config'] ?? (fleet ? null : 'feed_not_received') } });
@@ -286,7 +320,8 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
       gatewayProgress = { checkedAt: check.checkedAt, advancedAt: now,
         initialAgeMs: checkAge };
     }
-    const nextFeeds = { ...feeds(), data: { ...accepted, gatewayProgress } };
+    const nextValue = observedData(accepted.value);
+    const nextFeeds = { ...feeds(), data: { ...accepted, value: nextValue, gatewayProgress } };
     const selected = policyPanels(nextFeeds, now, state?.cells ?? {});
     // Only current observations advance receipt metadata. Retained cells keep
     // their original receipt, including false HALT and known-empty row sets.
@@ -314,7 +349,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
       stateSyncFailed = true;
     }
     const generationAdvanced = !state || Date.parse(accepted.value.generatedAt) > Date.parse(state.feed.value.generatedAt);
-    state = next; delete rejections.data;
+    state = next; dataValue = nextValue; delete rejections.data;
     // All three series advance in the snapshot step, with independent failure
     // handling. Neither account store can change desk bytes or compaction.
     if (generationAdvanced) {
@@ -385,10 +420,10 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   function view(now = clock()) {
     const selected = panels(now);
     const source = feeds();
-    // Feed rejection is a separate header/state diagnostic. Only actual
-    // session or KEEP-policy constraints may withhold snapshot values.
+    // Feed rejection is a separate header/state diagnostic. Apply session
+    // and policy constraints to the same observations the board receives.
     const projection = policyPanels({ ...source, data: { ...source.data, reason: null } }, now, state?.cells ?? {});
-    let value = state?.feed.value ? structuredClone(state.feed.value) : null;
+    const value = dataValue ? structuredClone(dataValue) : null;
     if (value) {
       const setBag = (bag, prefix) => {
         for (const field of MONEY_FIELDS) if (projection[`${prefix}.${field}`].state === 'broken' &&

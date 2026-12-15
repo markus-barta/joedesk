@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, beforeEach } from 'node:test';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
-import { MIN, HOUR, DAY, iso, valid, words, point, SNAP, NOW, history, ctxFor } from './fixtures/account-fixtures.mjs';
+import { MIN, HOUR, DAY, iso, valid, words, point, close, body, SNAP, NOW, history, ctxFor } from './fixtures/account-fixtures.mjs';
 
 import { freshPageSession } from './fixtures/board-session.mjs';
 beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
@@ -849,10 +849,47 @@ test('JOED-156 r39: the Since start · Cash line reserves the lines its longest 
 // live value moves the line's end, its dot and "now" in place, where a new
 // drawing puts them (every drawing is counted: accountDraws).
 const SEC = 1000;
-const snapshotAt = (ms, amount) => ctxFor({ now: ms + 5 * SEC, mutate: d => {
+const snapshotAt = (ms, amount, now = ms + 5 * SEC) => ctxFor({ now, mutate: d => {
   d.generatedAt = d.receivedAt = d.brokerAccount.observedAt = d.safety.gateway.checkedAt = iso(ms);
   d.brokerAccount.equity = { amount, currency: 'EUR' };
 } });
+
+// The two reads can straddle a snapshot. Both fixture ranges start €5 below
+// the headline and €5 above the account history's newer observation.
+for (const [range, current, next, currentText, nextText] of [
+  ['1D', '27293', '27283', '27.293,00', '27.283,00'],
+  ['1M', '26205', '26195', '26.205,00', '26.195,00'],
+]) {
+  test(`Account ${range} change and chart follow the headline when history arrives one snapshot ahead`, async t => {
+    const { points, dailyCloses } = history(), later = SNAP + 4 * SEC;
+    points.push(point(SNAP, current), point(later, next));
+    dailyCloses.days.splice(-1, 1, close('2026-10-14', iso(later), next));
+    const p = page(t, { body: body(points, dailyCloses.days) });
+    A.chooseRange(range);
+    const checkEnd = amount => {
+      p.chart.onkeydown({ key: 'End', target: p.chart, preventDefault() {} });
+      assert.ok(p.text('#acctTip').includes(`€ ${amount}`), 'the last dot shows the expected value');
+      assert.ok(p.text('#acctLive').includes(`€ ${amount}`), 'the keyboard reading agrees');
+      p.chart.onblur();
+    };
+    const check = (amount, change, percent) => {
+      assert.equal(p.text('#acctValue'), `€${amount}`);
+      assert.equal(p.text('#acctChange .acct-rng'), range);
+      assert.equal(p.text('#acctChange .bn'), change);
+      assert.equal(p.text('#acctChange .acct-pct'), percent);
+      checkEnd(amount);
+    };
+    await p.render(snapshotAt(SNAP, current));
+    check(currentText, '+€5,00', '+0,02 %');
+    await p.render(snapshotAt(later, next));
+    check(nextText, '−€5,00', '−0,02 %');
+    await p.render(snapshotAt(later, next, later + 75 * SEC));
+    assert.ok(p.$('#acctChange .acct-state'), 'a stale headline shows its state instead of a change');
+    checkEnd(nextText);
+    assert.equal(p.reads.length, 1, 'the newer observation stays available without another history read');
+  });
+}
+
 // What the chart shows: its lines, dots, "now", vertical axis and points.
 const shown = svg => ({
   lines: [...svg.querySelectorAll('path')].filter(x => x.getAttribute('stroke') === 'var(--accent)').map(x => x.getAttribute('d')),

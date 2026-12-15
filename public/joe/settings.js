@@ -5,7 +5,7 @@
 // The LIVE gate never sends anything and cannot change the mode.
 import { $, $$, icon, term, learnBtn, st, ageSpan, patch, statePhrase, addTerms, openDialog, fromPointer, isPhone, cashCaption } from './ui.js';
 import { esc, age, money, amountOf, timeHMS, dayDM, dateTimeFull, ledgerSize, NB } from './format.js';
-import { boardHealthPresentation, brokerState, dataAge, cellReason, executorPresentation, STALE_AFTER_S } from './health.js';
+import { boardHealthPresentation, brokerState, brokerCheckAge, dataAge, cellReason, executorPresentation, STALE_AFTER_S } from './health.js';
 import { panelState } from './contracts/panel-state.mjs';
 import { setTheme, storedTheme } from './theme.js';
 import { validateContract } from './contracts/index.mjs';
@@ -514,7 +514,7 @@ function runtimeHtml(ctx) {
   let broker;
   if (!data || !states.gateway?.value) broker = notReported(states.gateway);
   else {
-    const b = brokerState(states, data), g = data.safety.gateway, ago = states.gateway.ageSeconds;
+    const b = brokerState(states, data), g = data.safety.gateway, ago = brokerCheckAge(states, data);
     const words = b.word === 'OK' ? `Answering · checked ${ageSpan('rt.broker', `${age(ago)} ago`)} (${timeHMS(g.checkedAt)})`
       : b.word === 'down' ? `Down · ${esc(cellReason(g.reason))}` : b.word === 'degraded' ? `Unstable · ${esc(cellReason(g.reason))}`
         : `Not confirmed · ${ago == null ? 'no check-in time' : `last checked ${ageSpan('rt.broker', `${age(ago)} ago`)}`}`;
@@ -755,7 +755,7 @@ function review(event) {
   $('#diffReviewed').checked = false;
   $('#diffConfirm').disabled = true;
   tips?.hide();
-  openDialog($('#diffDlg'), { pointer: fromPointer(event) });
+  openDialog($('#diffDlg'), { pointer: fromPointer(event), scrollBody: $('#diffBody') });
 }
 
 function saveDraft() {
