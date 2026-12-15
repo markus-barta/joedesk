@@ -703,21 +703,30 @@ export function syncTheme() {
   for (const b of $$('[data-themeopt]')) { const on = String(b.dataset.themeopt === mode); if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on); }
 }
 
-// The section in view: the last whose top has passed the header; a section
-// chosen in the sub-nav stays marked while its top is in view.
+// Compare section starts with the actual sticky header. A long section
+// stays current while the next one is still below the viewport.
+function nearestSection(sections) {
+  const line = $('header.top').getBoundingClientRect().bottom;
+  let current = sections[0].id, nearest = Infinity;
+  for (const { id } of sections) {
+    const top = document.getElementById(id).getBoundingClientRect().top;
+    if (top >= innerHeight) break;
+    const distance = Math.abs(top - line);
+    if (distance <= nearest) { current = id; nearest = distance; }
+  }
+  return current;
+}
+
 export function markSection() {
   if (boardSession.signedOut()) return;
   const page = pages[document.body.dataset.screen];
   if (!page) return;
   const { sections, nav } = page;
-  if (pinnedSec && settingsScreen(pinnedSec) !== document.body.dataset.screen) pinnedSec = null;
-  const line = ($('header.top')?.getBoundingClientRect().bottom ?? 58) + 24;
-  let cur = sections[0].id;
-  for (const s of sections) { const el = document.getElementById(s.id); if (el && el.getBoundingClientRect().top <= line) cur = s.id; }
-  if (pinnedSec) {
-    const r = document.getElementById(pinnedSec)?.getBoundingClientRect();
-    if (r && r.top >= -1 && r.top < innerHeight - 60) cur = pinnedSec; else pinnedSec = null;
-  } else if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = sections.at(-1).id;
+  // Several links can land at the same scroll limit. Honour a chosen link
+  // there, and let the next change of position decide everywhere else.
+  const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+  if (!atEnd || (pinnedSec && settingsScreen(pinnedSec) !== document.body.dataset.screen)) pinnedSec = null;
+  const cur = pinnedSec ?? (atEnd && scrollY > 0 ? sections.at(-1).id : nearestSection(sections));
   for (const a of $$(`${nav} a`)) {
     const on = a.dataset.sec === cur;
     a.classList.toggle('on', on);
@@ -963,11 +972,13 @@ export function initSettings(options) {
     }
   });
 
-  // A scroll by the reader (not the sub-nav's own) frees the chosen section.
-  for (const type of ['wheel', 'touchstart']) addEventListener(type, () => { pinnedSec = null; }, { passive: true });
-  addEventListener('keydown', e => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(e.key) && !e.target.closest?.('input, textarea, dialog')) pinnedSec = null; });
+  // Scroll covers wheel, touch, keyboard, scrollbar and scripted movement.
   let frame = 0;
-  addEventListener('scroll', () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; markSection(); }); }, { passive: true });
+  const queueMark = () => {
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; markSection(); });
+  };
+  addEventListener('scroll', queueMark, { passive: true });
+  addEventListener('resize', () => { pinnedSec = null; queueMark(); });
 
   // Edit bar.
   $('#discardBtn').addEventListener('click', discardDraft);

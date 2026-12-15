@@ -17,7 +17,8 @@ export const settingsScreen = id => systemSections.has(id) ? 'system' : 'setting
 export function parseRoute(hash) {
   const raw = String(hash ?? '').replace(/^#/, '');
   const mark = raw.indexOf('?');
-  const [name, ...rest] = (mark < 0 ? raw : raw.slice(0, mark)).split('/');
+  const path = mark < 0 ? raw : raw.slice(0, mark);
+  const [name, ...rest] = (path === 'desk-limits' ? 'settings/set-desks' : path).split('/');
   if (!SCREENS.includes(name)) return { screen: 'desk', anchor: null, query: '', known: false };
   const anchor = rest.join('/') || null;
   return { screen: name === 'settings' ? settingsScreen(anchor) : name, anchor, query: mark < 0 ? '' : raw.slice(mark + 1), known: true };

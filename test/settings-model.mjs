@@ -731,26 +731,40 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
 
 // The real page and the real click handler: a link in the section list, and a
 // link from another screen (app.js calls showSection), must bring focus along.
-for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) test(`a ${screen} section link moves focus to its section, so the next Tab goes on from there`, async () => {
+for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) test(`${screen} section links move focus and the highlight follows scrolling and resize`, async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
-  const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'innerHeight', 'scrollY'];
+  const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'requestAnimationFrame', 'innerHeight', 'scrollY'];
   const before = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
   const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
+  let spacing = 300, frame;
+  const top = id => 150 + ids.indexOf(id) * spacing;
   const added = { focus(options) { doc.activeElement = this; calls.push(['focus', this.id, options]); },
-    scrollIntoView(options) { calls.push(['scroll', this.id, options]); },
+    scrollIntoView(options) {
+      globalThis.scrollY = Math.min(top(this.id) - 74, doc.documentElement.scrollHeight - innerHeight);
+      calls.push(['scroll', this.id, options]);
+    },
     addEventListener(type, fn) { const key = `${this.id}:${type}`; listeners.set(key, [...(listeners.get(key) ?? []), fn]); } };
   Object.assign(proto, added);
-  doc.documentElement = { dataset: {}, scrollHeight: 9000 };
+  doc.documentElement = { dataset: {}, get scrollHeight() { return 220 + ids.length * spacing; } };
+  doc.querySelector('header.top').clientHeight = 58;
   doc.body = { dataset: { screen } };
   Object.assign(globalThis, { document: doc, matchMedia: () => ({ matches: false }), fetch: async () => { throw new Error('offline'); },
-    setInterval: () => 0, addEventListener: () => {}, innerHeight: 900, scrollY: 0 });
+    setInterval: () => 0, addEventListener: (type, fn) => listeners.set(type, fn),
+    requestAnimationFrame: fn => { frame = fn; return 1; }, innerHeight: 900, scrollY: 0 });
   try {
     const page = await builders('settings.js', ['buildSkeleton'], `section-focus-${screen}`);
     page.initSettings({ feed: {}, tips: { hide() {} }, schedule() {} });
+    for (const id of ids) doc.getElementById(id).getBoundingClientRect = () => ({ top: top(id) - scrollY });
     await (await import('../public/joe/board-settings.js')).refreshBoardSettings();
     page.renderSettings({ feeds: { 'fleet-config': { value: design(), reason: null } }, states: {}, now: valid.data.receivedAt });
     const links = doc.querySelectorAll(`#${nav} a`);
+    const marked = id => {
+      assert.deepEqual(links.filter(a => a.classList.contains('on')).map(a => a.dataset.sec), [id]);
+      assert.deepEqual(links.filter(a => a.getAttribute('aria-current') === 'true').map(a => a.dataset.sec), [id]);
+    };
+    const fire = type => { frame = null; listeners.get(type)(); frame(); };
+    marked(ids[0]);
     assert.equal(links.length, ids.length);
     assert.deepEqual(fleetSettingsControls(doc.querySelector('#scr-system')), []);
     const tabbable = () => doc.querySelector(`#scr-${screen}`).querySelectorAll('*').filter(el => ['a', 'button', 'input', 'h2'].includes(el.tagName));
@@ -765,7 +779,8 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
       assert.equal(heading.getAttribute('tabindex'), '-1', `${id}: the heading takes focus but is no Tab stop`);
       // Scrolled once, to the section; focus never scrolls the page again.
       assert.deepEqual(calls, [['scroll', id, { block: 'start' }], ['focus', heading.id, { preventScroll: true }]]);
-      assert.deepEqual(doc.querySelectorAll(`#${nav} a[aria-current="true"]`).map(a => a.dataset.sec), [id]);
+      fire('scroll');
+      marked(id);
       // What follows the heading in the page is its own section's, never the list.
       const order = tabbable(), next = order[order.indexOf(heading) + 1];
       if (section.querySelectorAll('button, input, a').length) assert.ok(section.contains(next), `${id}: the next stop is in the section`);
@@ -775,6 +790,22 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
     assert.equal(doc.activeElement.id, target);
     page.showSection('set-nothing');
     assert.equal(doc.activeElement.id, target, 'an unknown section moves nothing');
+    // A scroll can happen without any wheel, key or touch event. Even if the
+    // selected heading stays visible, the nearer one must take over.
+    page.showSection(ids[2]);
+    marked(ids[2]);
+    globalThis.scrollY = top(ids[1]) - 74;
+    fire('scroll');
+    marked(ids[1]);
+    globalThis.scrollY = top(ids[2]) - 100;
+    fire('scroll');
+    marked(ids[2]);
+    spacing = 450;
+    fire('resize');
+    marked(ids[1]);
+    globalThis.scrollY = doc.documentElement.scrollHeight - innerHeight;
+    fire('scroll');
+    marked(ids.at(-1));
   } finally {
     for (const name of Object.keys(added)) delete proto[name];
     for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];

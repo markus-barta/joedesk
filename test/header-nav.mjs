@@ -195,6 +195,15 @@ function boot(source, b, extra = {}) {
   return runInContext('go', ctx);
 }
 
+test('the Desk limits shortcut opens the same Settings section as its list link', () => {
+  const b = browser(), focused = [];
+  boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'settings', id: 'set-desks' }], showSection: id => focused.push(id) });
+  b.typed('#desk-limits');
+  assert.equal(b.win.location.hash, '#settings');
+  assert.deepEqual(focused, ['set-desks']);
+  assert.deepEqual(parseRoute('#desk-limits?from=bookmark'), parseRoute('#settings/set-desks?from=bookmark'));
+});
+
 test('the gear links to System and a legacy Settings link opens the moved heading in one history step', () => {
   const b = browser(), focused = [];
   const go = boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'system', id: 'set-log' }], showSection: id => focused.push(id) });

@@ -379,6 +379,18 @@ try {
       if (!viewport.mobile) for (const [screen, navId, ids] of [['settings', 'setNav', SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) {
         if (screen === 'system') await go(page, 'system');
         await ev('window.scrollTo(0, 0)'); await settle(page);
+        // Move from the first section by wheel alone, independently of the
+        // scripted jumps below. Allow the compositor to finish scrolling.
+        const target = screen === 'settings' ? 'set-desks' : 'set-tools';
+        const deltaY = await ev(`Math.round(document.getElementById('${target}').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().bottom - 16)`);
+        await page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 48, y: 400, deltaX: 0, deltaY });
+        await waitFor(page, `Math.abs(scrollY - ${deltaY}) <= 2`, 5000);
+        await settle(page);
+        const wheel = await ev(`({ current: [...document.querySelectorAll('#${navId} a[aria-current="true"]')].map(a => a.dataset.sec),
+          highlighted: [...document.querySelectorAll('#${navId} a.on')].map(a => a.dataset.sec), scrollY })`);
+        check('AC-26', `${tag} ${screen}: wheel scrolling to ${target} updates the highlight and aria-current`,
+          wheel.scrollY > 0 && J(wheel.current) === J([target]) && J(wheel.highlighted) === J([target]), wheel);
+        await ev('window.scrollTo(0, 0)'); await settle(page);
         // The sticky header and sub-nav are measured in the window, the rest on the page.
         const PAGE = SHIFT;
         const before = await rects(PAGE);
@@ -416,10 +428,9 @@ try {
           }
           check('AC-26', `${tag} ${screen}: Enter on a sub-nav link focuses the section's heading with its ring, and Tab goes to that section's first control`, !lost.length, lost);
         }
-        // Scrolling by hand marks the section whose top has passed the header.
+        // Scripted movement must work without a preceding input event.
         const spy = [];
         for (const id of ids) {
-          await page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 700, y: 400, deltaX: 0, deltaY: 1 });
           const r = await ev(`(() => { const s = document.getElementById(${J(id)}); const want = s.getBoundingClientRect().top + scrollY - document.querySelector('header.top').getBoundingClientRect().bottom - 12;
             const max = document.documentElement.scrollHeight - innerHeight; window.scrollTo(0, want); return { capped: want >= max - 2 }; })()`);
           await settle(page); await settle(page);
@@ -427,7 +438,7 @@ try {
           const expected = r.capped ? ids.at(-1) : id;
           if (J(marked) !== J([expected])) spy.push({ id, marked, expected });
         }
-        check('AC-26', `${tag} ${screen}: scrolling by hand marks the section in view (the last one once the page ends)`, !spy.length, spy);
+        check('AC-26', `${tag} ${screen}: scripted scrolling marks the section in view (the last one once the page ends)`, !spy.length, spy);
         await ev('window.scrollTo(0, 0)'); await settle(page);
       }
     }
@@ -1861,9 +1872,9 @@ Every screenshot was taken again. What changed, per fix:
   AI capacity, Wake times, Amy’s check-ins and Appearance.
 - **System** shows Runtime state, Connections, Secret references, Old Mac
   paths, How fleet settings work, Where this is defined, Change log and About.
-  On both pages the sticky sub-nav marks the section in view.
-  A section chosen there stays marked while
-  its top is in view (the last ones cannot reach the top of the window).
+  On both pages the sticky sub-nav marks the section nearest the header.
+  At the bottom, where several links may share a scroll position, the
+  selected link stays marked until the reader scrolls away.
   Phones have no sub-nav, as in the approved design.
 - **Keys.** Every leaf key of \`contracts/fleet-config.schema.json\` shows in
   mono under its setting: ${LEAVES.length} keys, derived from the schema file (the spec's
