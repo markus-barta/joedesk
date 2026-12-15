@@ -477,6 +477,120 @@ test('rev 8 cash: exact ingress, stale read and null retention survive restart i
   assert.equal(s.model.panels().paperCash.retained, false);
 });
 
+test('future account observations are unavailable on both reads, just as in Account History', async t => {
+  const s = await setup(t);
+  const value = snapshot();
+  value.brokerAccount.observedAt = at(1);
+  value.brokerAccount.cash = { amount: '123.45', currency: 'EUR' };
+  assert.equal((await s.push(value)).status, 200);
+  const history = (await s.request('/joe/account-history.json')).body;
+  assert.deepEqual(history.points[0].account.reasons, { equity: 'clock_ahead', cash: 'clock_ahead' });
+  assert.deepEqual(history.dailyCloses.days, []);
+
+  const state = (await s.request('/joe/state.json')).body;
+  for (const data of [state.feeds.data.value, state.data, (await s.request('/joe/data.json')).body]) {
+    assert.equal(validateContract('data', data).ok, true);
+    assert.deepEqual(data.brokerAccount, { ...value.brokerAccount, equity: null, cash: null,
+      reason: 'clock_ahead', reasons: { cash: 'clock_ahead' } });
+    assert.deepEqual(data.totals, value.totals);
+  }
+  for (const key of ['paperAccount', 'paperCash']) {
+    assert.equal(state.panels[key].reason, 'clock_ahead');
+    assert.equal(state.panels[key].value, null);
+    assert.equal(state.panels[key].retained, false);
+  }
+  assert.equal(state.panels['today.equity'].state, 'fresh');
+  assert.equal(state.feeds.data.reason, null);
+});
+
+test('future account observations cannot replace a last-good value or renew its receipt across restart', async t => {
+  const s = await setup(t);
+  const good = snapshot();
+  good.brokerAccount.cash = { amount: '100', currency: 'EUR' };
+  assert.equal((await s.push(good)).status, 200);
+  s.time.ms = 10000;
+  const future = snapshot(102, 10000);
+  future.brokerAccount.observedAt = at(11000);
+  future.brokerAccount.equity.amount = '99999';
+  future.brokerAccount.cash = { amount: '999', currency: 'EUR' };
+  assert.equal((await s.push(future)).status, 200);
+  await s.close();
+  const restarted = await setup(t, { dataDir: s.dataDir });
+  restarted.time.ms = 20000;
+  assert.equal((await restarted.push(future)).body.reason, 'sequence_replayed');
+  const state = (await restarted.request('/joe/state.json')).body;
+  assert.equal(state.feeds.data.reason, null);
+  for (const [key, field] of [['paperAccount', 'equity'], ['paperCash', 'cash']]) {
+    const cell = state.panels[key];
+    assert.deepEqual(cell.value, good.brokerAccount[field]);
+    assert.equal(cell.retained, true);
+    assert.equal(cell.valueReceivedAt, at(0));
+    assert.equal(cell.reason, 'clock_ahead');
+  }
+  const recovery = snapshot(103, 25000);
+  recovery.brokerAccount = { ...future.brokerAccount, observedAt: recovery.generatedAt };
+  assert.equal((await restarted.push(recovery)).status, 200);
+  const recovered = (await restarted.request('/joe/state.json')).body;
+  assert.deepEqual(recovered.feeds.data.value.brokerAccount, recovery.brokerAccount);
+  assert.equal(recovered.panels.paperAccount.state, 'fresh');
+  assert.equal(recovered.panels.paperCash.state, 'fresh');
+});
+
+test('future account observations saved as last-good by an older server are withheld on restart', async t => {
+  const s = await setup(t);
+  const value = snapshot();
+  assert.equal((await s.push(value)).status, 200);
+  await s.close();
+  const file = join(s.dataDir, 'data-state.json');
+  const stored = JSON.parse(readFileSync(file));
+  stored.feed.value.brokerAccount.observedAt = at(1);
+  await writeFile(file, JSON.stringify(stored));
+  const restarted = await setup(t, { dataDir: s.dataDir });
+  const state = (await restarted.request('/joe/state.json')).body;
+  assert.equal(state.panels.paperAccount.value, null);
+  assert.equal(state.panels.paperAccount.reason, 'clock_ahead');
+  assert.equal(state.panels.paperCash.state, 'not reported');
+  assert.equal(Object.hasOwn(state.feeds.data.value.brokerAccount, 'cash'), false);
+  assert.equal(state.panels['today.equity'].state, 'fresh');
+});
+
+test('future account observations cannot make the served data exceed the byte limit', async t => {
+  const s = await setup(t);
+  const value = snapshot();
+  value.brokerAccount.observedAt = at(1);
+  value.brokerAccount.equity.amount = '0';
+  value.brokerAccount.cash = { amount: '0', currency: 'EUR' };
+  // Two short amounts need more bytes when replaced by nulls and their reasons.
+  const money = { amount: '1', currency: 'EUR', fx: { base: 'USD', quote: 'EUR', rate: '1',
+    source: 'F'.repeat(65), observedAt: at(0) } };
+  value.positions.rows = Array.from({ length: 256 }, (_, i) => ({ ...value.positions.rows[0],
+    symbol: `TEST${i}`, company: 'A', mark: money, marketValue: money, openPnl: money, dayPnl: money }));
+  const stamped = { ...value, receivedAt: at(0) };
+  let padding = CONTRACTS.limits.data - Buffer.byteLength(JSON.stringify(stamped));
+  for (const row of value.positions.rows) {
+    const extra = Math.min(99, padding);
+    row.company += 'X'.repeat(extra);
+    padding -= extra;
+  }
+  assert.equal(Buffer.byteLength(JSON.stringify(stamped)), CONTRACTS.limits.data);
+  assert.equal(validateContract('data', stamped).ok, true);
+  assert.equal((await s.push(value)).status, 200);
+  const check = async server => {
+    const state = (await server.request('/joe/state.json')).body;
+    for (const data of [state.feeds.data.value, state.data]) {
+      assert.equal(validateContract('data', data).ok, true);
+      assert.equal(data.brokerAccount.equity, null);
+      assert.equal(data.brokerAccount.cash, undefined);
+      assert.equal(data.brokerAccount.reasons.cash, 'clock_ahead');
+    }
+    assert.equal(state.panels.paperCash.value, null);
+    assert.equal(state.panels.paperCash.reason, 'clock_ahead');
+  };
+  await check(s);
+  await s.close();
+  await check(await setup(t, { dataDir: s.dataDir }));
+});
+
 test('rev 8 cash: API check expiry and explicit session loss withhold the value exactly like equity', async t => {
   const s = await setup(t);
   const value = snapshot(101, 0, -20000); value.brokerAccount.cash = { amount: '12345.67890123', currency: 'EUR' };
@@ -523,13 +637,19 @@ test('rev 8 cash: a rev 7 durable cell set preserves sequence and last-good cell
 test('P2 gateway: persisted old-check progress invalidates every money, account and both position panels', async t => {
   for (const skew of [5000, -61000]) {
     const s = await setup(t);
-    assert.equal((await s.push(snapshot(101, skew, skew))).status, 200);
+    const push = (seq, generated, checked = skew) => {
+      const value = snapshot(seq, generated, checked);
+      // Move the account observation with the producer, including the slow clock.
+      value.brokerAccount.observedAt = value.generatedAt;
+      return s.push(value);
+    };
+    assert.equal((await push(101, skew)).status, 200);
     s.time.ms = 30000;
-    assert.equal((await s.push(snapshot(102, skew + 1000, skew))).status, 200);
+    assert.equal((await push(102, skew + 1000)).status, 200);
     s.time.ms = 60000;
     // Producer progress is deliberately slow: reported age is only 2s, but
     // this is the same check the server first saw 60s ago.
-    assert.equal((await s.push(snapshot(103, skew + 2000, skew))).status, 200);
+    assert.equal((await push(103, skew + 2000)).status, 200);
     const restart = createReadModel({ dataDir: s.dataDir, clock: () => at(60000) });
     const selected = restart.panels();
     for (const name of ['today.equity', 'today.dayPnl', 'today.openPnl', 'today.totalPnl', 'paperAccount', 'positions', 'kept',
@@ -547,7 +667,7 @@ test('P2 gateway: persisted old-check progress invalidates every money, account 
     const validated = validateContract('data', wire);
     assert.equal(validated.ok, true, JSON.stringify(validated.errors));
     s.time.ms = 61000;
-    assert.equal((await s.push(snapshot(104, skew + 3000, skew + 3000))).status, 200);
+    assert.equal((await push(104, skew + 3000, skew + 3000)).status, 200);
     assert.equal(s.model.panels()['today.equity'].state, 'fresh');
     assert.equal(s.model.panels().positions.retained, false);
   }

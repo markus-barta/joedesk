@@ -94,6 +94,16 @@ KEEP. Missing, non-EUR or stale cash stays null with its own reason. There is
 no per-desk cash property; omit it rather than sending a new `money.cash` key.
 No NAV, cash, KEEP worth or missing-field zero enters desk totals.
 
+When `brokerAccount.observedAt` is later than the snapshot's `generatedAt`,
+`/joe/data.json` and both `data` and `feeds.data.value` in `/joe/state.json`
+withhold the account amounts, as Account History does. Each supplied amount
+becomes null with its existing reason or `clock_ahead`. Omitted cash stays
+omitted. Account panels can retain an earlier verified value with its original
+receipt. Desk observations still advance. The five-second allowance for clock
+skew applies only to generation versus server receipt. If the added reasons
+would exceed the data byte limit, the read omits the optional null `cash`
+field and keeps `reasons.cash`.
+
 The board renders present values and complete Today/Since start percentages
 through the exact-decimal path. Position last price, worth and open result,
 kept rows and per-currency kept sums stay in exact units until one display
