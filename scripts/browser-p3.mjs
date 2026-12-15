@@ -90,15 +90,35 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
     const card = document.querySelector('#heroL .hero-primary');
     const label = card.querySelector('.hero-k .cut-line');
     const gap = card.getBoundingClientRect().bottom - card.querySelector('.say > span').getBoundingClientRect().bottom;
+    const pnl = card.querySelector('.say > span');
+    const words = [...document.querySelectorAll('.compact-word .cut-line')];
     return { full: __audit.phoneSessionFits(label),
+      breakdown: pnl.querySelectorAll('.desk-pnl').length === 3 && pnl.scrollHeight <= pnl.clientHeight &&
+        pnl.scrollWidth <= pnl.clientWidth && getComputedStyle(pnl).whiteSpace !== 'nowrap',
+      statesFit: words.length === 3 && words.every(w => w.scrollWidth <= w.clientWidth && w.title === w.textContent),
       warning: card.querySelector('.board-caption').getBoundingClientRect().height, gap };
   })()`);
   check('phone-first', `${tag}: the full session label fits and no empty warning space follows the breakdown`,
     today.full && today.warning === 0 && today.gap >= 0 && today.gap <= 16 && d.sentence.height >= 44, today);
-  check('phone-first', `${tag}: Today, Since start, the one-line sentence and all ranked rows fit above the bottom navigation before the account`,
+  check('phone-first', `${tag}: all three P&Ls and desk statuses are visible without ellipses`, today.breakdown && today.statesFit, today);
+  if (viewport.width === 360) {
+    // The usual fixture also fits on one line in narrower system fonts.
+    const wrapped = await page.evaluate(`(() => {
+      const say = document.querySelector('#heroL .say > span');
+      const amounts = [...say.querySelectorAll('.desk-pnl .num')], original = amounts.map(e => e.textContent);
+      try {
+        for (const e of amounts) e.textContent = '+€ 123.456,78';
+        return amounts.length === 3 && say.clientHeight > parseFloat(getComputedStyle(say).lineHeight) &&
+          say.scrollWidth <= say.clientWidth && say.scrollHeight <= say.clientHeight &&
+          say.parentElement.scrollHeight <= say.parentElement.clientHeight;
+      } finally { amounts.forEach((e, i) => { e.textContent = original[i]; }); }
+    })()`);
+    check('phone-first', `${tag}: long desk amounts wrap without clipping`, wrapped);
+  }
+  check('phone-first', `${tag}: Today, Since start, the breakdown and all ranked rows fit above the bottom navigation before the account`,
     d.primary.length === 2 && d.primary.every(p => /€/.test(p.euros) && /%/.test(p.pct) && p.top >= d.header.bottom - 0.5 && p.bottom <= d.sentence.top) &&
     d.rows.length === 3 && d.rows.every(r => r.icon && r.state && r.top >= d.sentence.bottom && r.bottom <= Math.min(844, d.bottomBar.top) - 8) &&
-    d.account && d.desks.bottom < d.account.top && await page.evaluate(`document.querySelector('#heroL .say > span').dataset.clamp === '1' && scrollY === 0`), d);
+    d.account && d.desks.bottom < d.account.top && await page.evaluate('scrollY === 0'), d);
   check('phone-first', `${tag}: the open whole account, range controls and chart fit together after scrolling`,
     d.account && /€/.test(d.account.value) && d.account.ranges.top >= d.account.top && d.account.ranges.height > 0 &&
     d.account.ranges.bottom <= d.account.chart.top && d.account.chart.height > 0 && d.account.chart.bottom <= d.account.bottom && await phoneAccountInView(page), d.account);
@@ -229,8 +249,8 @@ async function deskChecks(page, viewport, theme, snapshot) {
         : layout.right.top >= layout.primary.bottom - 0.5 && layout.row.top >= layout.right.bottom - 0.5 && close(layout.row.right, layout.primary.right));
   check('AC-19', `${tag}: the whole account follows the desks on phones and leads on wider screens, with Today larger beside Since and the market beside them at 1440`,
     d.primary[0].top === d.primary[1].top && d.primary[0].left + d.primary[0].width <= d.primary[1].left && d.primary[0].size > d.primary[1].size && supportingLayout, { primary: d.primary, layout });
-  check('P1-2', `${tag}: the sentence is the per-desk breakdown in sign colours, one line${viewport.mobile ? ' with its ellipsis on phones' : ' at ≥ 820 px'}`,
-    /^J ([+−]€\s[\d.]+,\d\d|flat) · Joe ([+−]€\s[\d.]+,\d\d|flat) · Joel ([+−]€\s[\d.]+,\d\d|flat)$/.test(copyText(d.say.text)) && d.say.lines === 1 &&
+  check('P1-2', `${tag}: the sentence is the per-desk breakdown in sign colours, wrapping on phones`,
+    /^J ([+−]€\s[\d.]+,\d\d|flat) · Joe ([+−]€\s[\d.]+,\d\d|flat) · Joel ([+−]€\s[\d.]+,\d\d|flat)$/.test(copyText(d.say.text)) && (viewport.mobile ? d.say.lines >= 1 : d.say.lines === 1) &&
     await page.evaluate(`[...document.querySelectorAll('#heroL .say .num')].every(n => /\\b(gain|loss)\\b/.test(n.className))`), d.say);
   check('M3', `${tag}: the market block is the linear New York day with now, the session and New York's own time; the session line keeps its room while live`,
     /^New York market\s*open\s*closes 22:00 · 2\sh\s17\smin left$/.test(d.market.title) && /^Regular session 15:30–22:00 Vienna$/.test(d.market.sub) && /^New York 13:42 · 6\sh behind$/.test(d.market.ny) &&
@@ -1379,7 +1399,7 @@ try {
     check('journey', `${tag} broken: unavailable totals keep their own reasons; Today states its reason once`, brokenJourneyTotalsOk(ui), { cells: ui.cells, account: ui.account, say: ui.say });
     const rebuiltSay = await page.evaluate(SAY_TIP);
     check('clamp', `${tag} broken: the pinned tip follows Today's rebuilt sentence`, sayWhole(rebuiltSay) && rebuiltSay.say === 'No desk has an exact result for today.' && pinnedSay.say !== rebuiltSay.say, { pinnedSay, rebuiltSay });
-    if (!font && viewport.name === '390' && theme === 'light') await shot(page, viewport, '390-light-desk-say-tip', `Desk, broken: Today's one-line phone sentence${rebuiltSay.clamped ? ' with its ellipsis' : ''}, a tap shows it whole in the explanation tip`);
+    if (!font && viewport.name === '390' && theme === 'light') await shot(page, viewport, '390-light-desk-say-tip', `Desk, broken: Today's phone sentence${rebuiltSay.clamped ? ' with its ellipsis' : ''}, a tap shows it whole in the explanation tip`);
     await key(page, 'Escape');
     await leaveSay(page);
     // Measured as fresh and stale were, at the top of the page: clickSay
@@ -1478,7 +1498,7 @@ try {
   const clamped = await page.evaluate('__audit.clamps()');
   const longTip = await clickSay(page);
   check('lines', '390: the longest reason and sentence end in an ellipsis, and a tap shows the sentence whole', clamped.length === 3 && clamped.every(c => c.ok) && clamped.filter(c => c.lines === 1).every(c => c.truncated) && sayWhole(longTip) && longTip.say === norm(longSay), { clamped, longTip });
-  await shot(page, VIEWPORTS[2], '390-light-desk-clamps', 'Desk on a phone with the longest health reason and Today’s longest sentence put in: one line each, with ellipsis and the complete sentence on tap; Since start retains its own three-line caption and explanation');
+  await shot(page, VIEWPORTS[2], '390-light-desk-clamps', 'Desk on a phone with the longest health reason and Today’s longest sentence put in: one line for health and two for Today, with the complete sentence on tap; Since start retains its own three-line caption and explanation');
   await leaveSay(page);
   }
 
@@ -1782,9 +1802,10 @@ ${sweepErrors.length ? `Sweep inventory errors:\n${sweepErrors.map(error => `- $
 ## State lines: clamps, no blank lines
 
 The health line's reason is one line at every width. A longer one ends in an
-ellipsis; its title and Details give it whole. Today's sentence uses one line
-inside a 44 px target up to 480 px, and two lines above it. A longer one ends in an ellipsis,
-and a click, tap or keyboard focus shows it whole in the explanation tip. No
+ellipsis and its title and Details give it whole. Today's sentence reserves
+two lines. On phones the desk breakdown wraps to show every amount inside
+a target at least 44 px high. Longer explanations open in full on click,
+tap or keyboard focus. No
 blank lines are kept for longer states. Both boxes stay the same through not
 reported, fresh, stale, broken and recovered, in this machine's font and a wide
 one (\`no-shift\`, \`lines\`, \`clamp\`). See \`390-light-desk-clamps.png\`,

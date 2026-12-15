@@ -46,11 +46,7 @@ export function syncDeskDisclosures(phone = matchMedia('(max-width: 480px)').mat
     if (body.hidden !== !open) body.hidden = !open;
   }
   const sentence = document.querySelector('#heroL .say > span');
-  if (sentence) {
-    const clamp = phone ? '1' : '2';
-    if (sentence.dataset.clamp !== clamp) sentence.dataset.clamp = clamp;
-    if (sentence.parentElement.title !== sentence.textContent) sentence.parentElement.title = sentence.textContent;
-  }
+  if (sentence && sentence.parentElement.title !== sentence.textContent) sentence.parentElement.title = sentence.textContent;
 }
 export function toggleDeskDisclosure(key) {
   if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
@@ -230,9 +226,9 @@ export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
     return `<span class="compact-figure" data-compact-value="dayPnl" style="--digits:${f.units === null ? 1 : eur(f.units, true).length}"><span class="compact-label">${first.short}${marker}</span>${html}</span>`;
   };
   const counts = positionCounts(ctx.states), held = facts.label?.phase === 'live' ? 'open' : 'held';
-  const word = `${info.word}${counts?.[id] ? ` · ${counts[id]}${NB}${held}` : ''}`;
+  const count = counts?.[id] ? `${NB}· ${counts[id]}${NB}${held}` : '';
   return `<button type="button" class="desk-disclosure desk-row" data-desk-disclosure="${id}" aria-expanded="${expanded.has(id)}" aria-controls="detail-${id}">
-    ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${cutWords(esc(word))}">${cutWords(esc(word))}</span></span></span>
+    ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${esc(info.word + count)}">${esc(info.word)}${count ? `<span class="compact-count">${count}</span>` : ''}</span></span></span>
     ${first.last ? lastFigure(first.last) : figure('dayPnl', first.label, first.short)}${figure('totalPnl', since, starts.common ? 'Since' : since)}${icon('chev-d', 'i disclosure-chevron')}
     <span class="disclosure-warning">${problemHtml(deskProblem(ctx, id, facts))}</span></button>`;
 }
@@ -732,7 +728,7 @@ export function heroSentence(ctx, facts = deskFacts(ctx)) {
   const { states } = ctx, data = ctx.feeds.data?.value, label = facts.label;
   if (!data) return null;
   const days = classifyDays(states, data), counts = positionCounts(states), held = heldWord(ctx.now, label);
-  const amount = (id, units, estimated = false) => `${LABEL[id]} ${isZero(units) ? 'flat' : signedMoney(units)}${estimated ? ' estimated' : ''}`;
+  const amount = (id, units, estimated = false) => `<span class="desk-pnl">${LABEL[id]} ${isZero(units) ? 'flat' : signedMoney(units)}</span>${estimated ? ' estimated' : ''}`;
   const extra = [];
   if (held && counts?.all) extra.push(positionsText(counts.all, held));
   if (label?.phase === 'last') {

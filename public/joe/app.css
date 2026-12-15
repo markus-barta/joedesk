@@ -562,9 +562,8 @@ span.vbar { display: block; }
 .facts-dl .cap { color: var(--ink-3); font-size: 12px; }
 /* Freshness changes never move the page: texts that carry a state are sized
    for their longer, not-fresh wording. */
-/* Today's sentence is two lines at every width: a longer one ends in an
-   ellipsis, and a click, tap or keyboard focus shows it whole in the
-   explanation tip. Its box never depends on the words or the font. */
+/* Reserve two lines. The tip gives the full sentence for long explanations.
+   Phone P&L can grow beyond the reserve to show every amount. */
 .hero-l .say { display: block; width: 100%; height: 2lh; padding: 0; border: 0; background: none; font: inherit; font-size: 15px; color: var(--ink); text-align: left; cursor: help; }
 .hero-l .say > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 /* Today's number keeps the approved box with or without a value: its line
@@ -1462,9 +1461,11 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   .dcard header .card-go { grid-row: 2; }
 }
 @media (max-width: 480px) {
-  /* A phone row's state and what the desk holds: one line that, on the
-     narrowest rows, ends in an ellipsis with its whole words in its title and
-     the row's name, as designed (never cut silently, AC-36). */
+  /* Keep the count in the row's accessible name and title even when
+     there is only room for the state beside the two figures. */
+  @container (max-width: 349.98px) {
+    .compact-count { position: absolute; width: 0; height: 0; overflow: hidden; }
+  }
   .compact-word > .cut-line { display: block; min-width: 0; height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .pct-slot .basis { display: none; }
 }
@@ -1502,10 +1503,10 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #heroL .since-primary > .primary-caption { display: none; }
   #heroL .phone-primary-note { display: block; width: 100%; height: 48px; padding: 0; border: 0; background: none; color: var(--ink-3); font-size: 12px; line-height: 16px; text-align: left; }
   .phone-primary-note > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
-  #heroL .say { height: 44px; line-height: 22px; margin-top: 0; }
-  #heroL .say > span { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-  /* The 44px sentence button already leaves 11px below its text. Only
-     reserve the two warning lines when there's a warning to show. */
+  #heroL .say { height: auto; min-height: 44px; line-height: 22px; margin-top: 0; }
+  #heroL .say > span:has(.desk-pnl) { display: block; white-space: normal; text-wrap: balance; overflow: visible; -webkit-line-clamp: unset; line-clamp: none; }
+  #heroL .desk-pnl { white-space: nowrap; }
+  /* Only reserve the two warning lines when there's a warning to show. */
   #heroL .board-caption { height: auto; min-height: 36px; margin: 0; display: grid; align-content: center; }
   #heroL .board-caption:empty { display: none; }
   .desks-heading { order: 2; margin: 16px 0 8px; gap: 0 8px; }

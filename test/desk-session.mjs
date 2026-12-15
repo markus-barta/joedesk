@@ -420,10 +420,10 @@ test('JOED-153: the phone row labels its first figure per phase and counts what 
   assert.deepEqual(last.querySelectorAll('.compact-label').map(l => l.textContent), ['Wed', 'Since']);
   assert.equal(last.querySelector('[data-compact-value="dayPnl"] .bn').textContent, '+€10,00');
   assert.equal(last.querySelector('.compact-word').textContent, `Working${NB}· 1${NB}held`);
-  // AC-36 (agm2, 360 px): on the narrowest rows the words end in an ellipsis,
-  // as designed, with their whole text as the title and in the row's name.
+  // Only the count may disappear visually on a narrow phone.
   const word = htmlDocument(desk.compactDesk(context(), 'j')).querySelector('.compact-word .cut-line');
   assert.equal(word?.getAttribute('title'), `Working${NB}· 1${NB}open`);
+  assert.equal(word.querySelector('.compact-count').textContent, `${NB}· 1${NB}open`);
   assert.equal(joinUnits(word.textContent, { joinDot: true }), word.textContent, 'the phone’s own joining (app.js fixUnits) changes nothing');
   assert.equal(word.textContent, word.getAttribute('title'));
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');

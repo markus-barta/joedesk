@@ -184,6 +184,13 @@
         const range = document.createRange();
         range.selectNodeContents(el);
         const cut = [...range.getClientRects()].filter(r => r.width > 0 && r.top < box.bottom - 0.5 && r.bottom > box.bottom + 0.5).length;
+        // On phones the desk breakdown may use as many whole lines as it needs.
+        if (el.matches('#heroL .say > span:has(.desk-pnl)') && matchMedia('(max-width: 480px)').matches) {
+          const fits = cs.whiteSpace !== 'nowrap' && cs.webkitLineClamp === 'none' &&
+            el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+            el.parentElement.scrollHeight <= el.parentElement.clientHeight;
+          return { ok: !cut && fits && el.parentElement.title === el.textContent, text: el.textContent, shown, cut, truncated: !fits };
+        }
         const whole = Math.abs(shown - Math.round(shown)) < 0.02 && Math.round(shown) >= 1 && Math.round(shown) <= lines;
         const ellipsis = lines === 1 ? cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap' && cs.overflowX === 'hidden'
           : cs.webkitLineClamp === String(lines) && cs.overflowY === 'hidden';
