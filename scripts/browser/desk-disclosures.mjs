@@ -2,6 +2,9 @@
 // No production test hooks or storage are needed.
 import { settle } from './shots.mjs';
 
+// Keep the conditional caption last, matching the order in withPhoneWarning.
+export const PHONE_WARNING_SELECTORS = ['.hero-primary', '#heroL .say', '#heroL .board-caption'];
+
 // Predict the phone layout with a two-line board warning from the same
 // screen without it. Only the card bottom and content below it can move.
 export function withPhoneWarning(boxes) {

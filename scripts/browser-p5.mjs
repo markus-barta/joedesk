@@ -12,7 +12,7 @@ import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk } from './browser/desk-disclosures.mjs';
+import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, PHONE_WARNING_SELECTORS, withPhoneWarning } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, designSnapshot, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
 import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
@@ -586,7 +586,11 @@ try {
         // The boxes around Cash: on Desk the whole account's rows (the line's
         // text changes width inside its fixed box) and the desk hero;
         // in System the row, its reserve and the value.
-        const measure = () => ev(`(() => {
+        // On phones #deskHero is display:contents. Measure its visible card
+        // and the account below it in document coordinates.
+        const phoneDesk = screen === 'desk' && viewport.mobile;
+        const phoneBoxes = ['#acctHero', '#acctHero .acct-sub', '#acctValue', '#acctChange', '#acctChart', ...PHONE_WARNING_SELECTORS];
+        const measure = () => phoneDesk ? ev(`__audit.rects(${J(phoneBoxes)})`) : ev(`(() => {
           const parent = document.querySelector(${J(selector)}), p = parent.getBoundingClientRect();
           const nodes = ${J(screen)} === 'desk'
             ? [['whole account', parent], ['Since start · Cash line', [...parent.querySelectorAll('.acct-sub')].find(__audit.visible)], ['value', document.getElementById('acctValue')],
@@ -634,12 +638,10 @@ try {
           check('paper-cash', `${tag}: Cash's text is whole: no italics, overflow or clipping`, seen.fits && !seen.clipped && seen.style === 'normal', seen);
           check('paper-cash', `${tag}: nothing on the screen scrolls sideways or clips`, seen.horizontal.scroll <= seen.horizontal.inner && !seen.clipping.length, { horizontal: seen.horizontal, clipping: seen.clipping });
           const after = await measure();
-          const moved = baseline.flatMap((r, i) => ['top', 'left', 'width', 'height'].filter(k => r[k] !== after[i]?.[k]).map(k => ({ key: r.key, k, from: r[k], to: after[i]?.[k] })));
-          // On Desk the desk hero is measured too: a Cash phase moves or
-          // resizes nothing there either (its own reserves are JOED-153's).
-          const own = moved.filter(m => m.key !== 'desk hero'), hero = moved.filter(m => m.key === 'desk hero');
-          check('paper-cash', `${tag}: Cash and the boxes around it have exactly 0 px shift`, !own.length, own);
-          if (screen === 'desk') check('paper-cash', `${tag}: the desk hero keeps its box through the Cash phases`, !hero.length, hero);
+          const expectedBoxes = phoneDesk && shared ? withPhoneWarning(baseline) : baseline;
+          const moved = expectedBoxes.flatMap((r, i) => ['top', 'left', 'width', 'height'].filter(k => r[k] !== after[i]?.[k]).map(k => ({ key: r.key, k, from: r[k], to: after[i]?.[k] })));
+          check('paper-cash', `${tag}: only the phone warning changes the layout of the hero and Cash`,
+            (!phoneDesk || baseline.length === 7) && expectedBoxes.length === after.length && !moved.length, { moved, expectedBoxes, after });
           if (screen === 'desk' && viewport.width <= 480) {
             // The whole account is open on a phone, never a collapsed section:
             // every non-green cash reason is in view, beside Cash or once in the change line.

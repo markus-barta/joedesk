@@ -497,7 +497,7 @@ async function resultsChecks(page, viewport, theme) {
   const tag = `${viewport.name} ${theme} results`;
   const sel = ['#rhero', '.tile', '.brow', '.calcard', '.cell', '#daypanel', '.res-tools'];
   const before = await page.evaluate(`__audit.rects(${JSON.stringify(sel)})`);
-  const r = await page.evaluate(`({ hero: document.getElementById('rheroL').innerText, tiles: [...document.querySelectorAll('.tile .tval')].map(t => t.innerText.trim()), label: document.getElementById('perLabel').innerText, rows: document.querySelectorAll('#cal .cell').length + document.querySelectorAll('#cal .cell.out').length })`);
+  const r = await page.evaluate(`({ hero: document.getElementById('rheroL').innerText, tiles: [...document.querySelectorAll('.tile .tval')].map(t => t.textContent.trim()), label: document.getElementById('perLabel').innerText, rows: document.querySelectorAll('#cal .cell').length + document.querySelectorAll('#cal .cell.out').length })`);
   check('P4-notreceived', `${tag}: before the first push Results shows its unavailable state with dashes, no zeros`, /Results are unavailable: no data received yet\./.test(r.hero) && r.tiles.length === 8 && r.tiles.every(t => t === '—') && !/€ 0,00/.test(r.hero), r);
   await page.evaluate(`document.querySelector('#periodSeg [data-period="month"]').click()`);
   await settle(page);
@@ -572,7 +572,7 @@ const HIST_TEXT = copyExpression(`(() => ({ status: document.querySelector('#his
   retry: Boolean(document.getElementById('histRetry')), j: document.querySelector('#jAcct .facts-dl')?.innerText ?? '', lines: document.querySelectorAll('#histChart > svg path[stroke^="var(--desk-"]').length,
   estimates: document.querySelectorAll('#histChart > svg [data-estimate]').length, chart: document.querySelector('#histChart > svg')?.getAttribute('aria-label') }))()`);
 const RES_TEXT = copyExpression(`(() => ({ on: document.getElementById('scr-results').classList.contains('on'), hero: document.getElementById('rheroL').innerText,
-  tiles: [...document.querySelectorAll('#tiles .tile .tval')].map(t => t.innerText.trim()), label: document.getElementById('perLabel').innerText, days: document.querySelectorAll('#cal [data-day]').length,
+  tiles: [...document.querySelectorAll('#tiles .tile .tval')].map(t => t.textContent.trim()), label: document.getElementById('perLabel').innerText, days: document.querySelectorAll('#cal [data-day]').length,
   rows: document.querySelectorAll('#breakdown .brow').length, curve: document.querySelector('#curve > svg')?.getAttribute('aria-label') ?? null, day: document.getElementById('daypanel').innerText }))()`);
 // Results without a record because its own read failed: the reason, dashes, no zeros.
 const unavailable = (r, words) => r.on && r.hero.includes(`Results are unavailable: ${words}.`) && !/€\s0,00/.test(r.hero) && r.tiles.length === 8 && r.tiles.every(t => t === '—') &&
@@ -1052,12 +1052,13 @@ try {
           .filter(b => ['account', 'j', 'joe', 'joel', 'positions', 'kept'].includes(b.dataset.deskDisclosure)).map(b => {
             const body = document.getElementById(b.getAttribute('aria-controls')), summary = b.querySelector('.collapsed-summary .summary-text');
             return { key: b.dataset.deskDisclosure, expanded: b.getAttribute('aria-expanded'), hidden: body.hidden,
-              visible: __audit.visible(b) && __audit.visible(summary), bodyVisible: __audit.visible(body),
+              height: b.getBoundingClientRect().height, visible: __audit.visible(b) && __audit.visible(summary), bodyVisible: __audit.visible(body),
               icon: __audit.visible(b.querySelector('.collapsed-summary .i')), reason: count(summary?.innerText ?? ''), detail: count(summary?.title ?? '') };
           }), horizontal: __audit.horizontal() };
       })()`);
       check('fixtures', `${tag}: each collapsed Desks’ money, desk, Positions and Kept summary visibly retains its icon and one shared reason`,
-        collapsed.controls.length === 6 && collapsed.controls.every(c => c.expanded === 'false' && c.hidden && !c.bodyVisible && c.visible && c.icon && c.reason === 1 && c.detail === 1), collapsed);
+        collapsed.controls.length === 6 && collapsed.controls.every(c => c.expanded === 'false' && c.hidden && !c.bodyVisible && c.visible &&
+          c.height === (['account', 'positions', 'kept'].includes(c.key) ? 48 : 66) && c.icon && c.reason === 1 && c.detail === 1), collapsed);
       const changed = moves(withPhoneWarning(collapsedBefore), await rects(DESK_SHIFT));
       check('no-shift', `${tag}: only the warning expands the collapsed layout, without horizontal scroll`,
         !changed.length && collapsed.horizontal.scroll <= collapsed.horizontal.inner, { changed, horizontal: collapsed.horizontal });
