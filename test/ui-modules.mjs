@@ -880,6 +880,31 @@ test('health: a missing gateway on a cold load cannot use receipt age to excuse 
   });
 });
 
+for (const cold of [true, false]) test(`health: broker check time in Details excludes the ${cold ? 'new' : 'retained'} receipt age`, () => {
+  const ctx = board(fixture('a-missing-gateway'), { cold, display: true });
+  assert.equal(ctx.states.gateway.ageSeconds, cold ? 9 : 609);
+  const details = htmlDocument(healthPop(ctx, health.boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
+  assert.match(details.textContent, /Not confirmed · no check reported/);
+  assert.doesNotMatch(details.textContent, /broker connection last checked in/);
+  assert.match(details.textContent, /broker connection’s check-in time is unknown/);
+});
+
+test('health: broker check time in Settings excludes a retained receipt age', async () => {
+  const ctx = board(fixture('a-missing-gateway'), { display: true });
+  assert.equal(ctx.states.gateway.retained, true);
+  const runtime = htmlDocument(await captureRuntime(ctx));
+  assert.doesNotMatch(runtime.textContent, /Not confirmed · last checked/);
+  assert.match(runtime.textContent, /Not confirmed · no check-in time/);
+});
+
+test('health: broker check time stays visible for an actual old check in Details and Settings', async () => {
+  const ctx = board(fixture('a-frozen-ready-gateway'), { display: true });
+  const details = htmlDocument(healthPop(ctx, health.boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
+  assert.match(details.textContent, /broker connection last checked in 10\smin ago/);
+  const runtime = htmlDocument(await captureRuntime(ctx));
+  assert.equal(runtime.querySelector('[data-age="rt.broker"]').textContent, '10 min ago');
+});
+
 test('health: invalid or absent real check timestamps cannot excuse null money even with a finite panel age', () => {
   // Ranking must fail closed even if an inconsistent selector still has an age.
   for (const checkedAt of [undefined, null, 'invalid', '2026-10-14T17:50:51Z',
