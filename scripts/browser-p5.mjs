@@ -455,7 +455,7 @@ try {
         })()`);
         const caption = neutral ? 'Numbers: not exact' : 'Numbers: unavailable · not reported by the broker';
         check('not-exact', `${tag} ${i}: header word, tone and icon reflect the actual null reason`,
-          (neutral ? /^Live · updated/.test(seen.word) : seen.word === 'Board numbers are missing') && seen.headerIcon === (neutral ? '#i-check' : '#i-stop') && seen.headerColour === (neutral ? seen.ok : seen.bad), seen);
+          (neutral ? /^Updated \d+\ss ago$/.test(seen.word) : seen.word === 'Board numbers are missing') && seen.headerIcon === (neutral ? '#i-check' : '#i-stop') && seen.headerColour === (neutral ? seen.ok : seen.bad), seen);
         checkHeaderLayout('not-exact', `${tag} ${i} ${seen.word}`, seen.headerLayout);
         check('not-exact', `${tag} ${i}: all three desk cards use the neutral info icon only for not-exact values`, seen.cards.length === 3 && seen.nulls && seen.cards.every(c =>
           c.text === caption && c.tone === `st ${neutral ? 'none' : 'bad'}` && c.icon === (neutral ? '#i-info' : '#i-stop') && c.colour === (neutral ? seen.neutral : seen.bad) && c.style === 'normal'), seen.cards);
@@ -633,8 +633,8 @@ try {
       const after = await figures();
       check('desk-unmapped', `${tag}: desk cards, Today and account figures exclude the unmapped row`, J(before.values) === J(after.values), { before, after });
       check('desk-unmapped', `${tag}: open count includes every listed row and names the unmatched row`,
-        N(before.count) === '1 open · desk positions only · each in its own currency' &&
-        N(after.count) === '2 open · 1 not matched to a desk · each in its own currency', { before: before.count, after: after.count });
+        N(before.count) === '1 open' &&
+        N(after.count) === '2 open · 1 not matched to a desk', { before: before.count, after: after.count });
       const afterBoxes = await rects(figureSelectors);
       const figureMovement = figureBoxes.flatMap((r, i) => ['top', 'left', 'width', 'height'].filter(k => r[k] !== afterBoxes[i]?.[k]).map(k => ({ key: r.key, k, from: r[k], to: afterBoxes[i]?.[k] })));
       if (figureBoxes.length !== afterBoxes.length) figureMovement.push({ count: [figureBoxes.length, afterBoxes.length] });
@@ -769,8 +769,8 @@ try {
         })()`);
         const text = N(seen.text);
         const title = seen.label;
-        check('executor-health', `${tag}: row copy, semantic tone and header label/tone`, text.startsWith(c.start) && text.endsWith(' · brakes off · checked 19:42:13') && seen.tone === `st ${c.tone}` && seen.colour === seen.want && (c.headerTone === 'ok' ? /^Live · updated/.test(seen.label) : seen.label === 'Trade record is full') && seen.headerTone.includes(`tone-${c.headerTone}`), seen);
-        check('executor-health', `${tag}: complete status sentence in the accessible name and title`, seen.name === `${c.headerTone === 'ok' ? 'Live. Numbers are up to date' : seen.label}. Open status details.` && seen.title === title, seen);
+        check('executor-health', `${tag}: row copy, semantic tone and header label/tone`, text.startsWith(c.start) && text.endsWith(' · brakes off · checked 19:42:13') && seen.tone === `st ${c.tone}` && seen.colour === seen.want && (c.headerTone === 'ok' ? /^Updated \d+\ss ago$/.test(seen.label) : seen.label === 'Trade record is full') && seen.headerTone.includes(`tone-${c.headerTone}`), seen);
+        check('executor-health', `${tag}: complete status sentence in the accessible name and title`, seen.name === `${c.headerTone === 'ok' ? 'Numbers are up to date' : seen.label}. Open status details.` && seen.title === title, seen);
         check('executor-health', `${tag}: header keeps board health's semantic colour`, seen.headerColour === seen.headerWant, seen);
         check('executor-health', `${tag}: exact bytes in the ledger title and accessible name, only when reported`, c.ledger ? seen.ledger?.title === c.ledger && seen.ledger?.name === c.ledger : seen.ledger === null && !text.includes('ledger'), seen.ledger);
         if (c.name === 'healthy') check('executor-health', `${tag}: healthy copy is unchanged`, text === c.start, seen);

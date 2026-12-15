@@ -148,16 +148,16 @@ async function deskChecks(page, viewport, theme, snapshot) {
       header, boardOkElsewhere: /Board OK/.test(rest), strip: t('#healthPop .health-facts'), freshCheckins: [...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim()),
       display: t('#heroL .display'), kpis: [...document.querySelectorAll('#heroL .kpi')].map(kpi),
       account: (() => { const cash = [...document.querySelectorAll('#acctHero [data-cash]')].find(__audit.visible);
-        return { title: t('#acctTitle'), keep: t('#acctHero .acct-chip.keep'), base: t('#acctHero .acct-chip.mono'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
+        return { title: t('#acctTitle'), base: t('#acctHero .acct-chip.mono'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
           cash: cash ? { text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state, muted: Boolean(cash.querySelector('b.muted')) } : null }; })(),
-      eyebrow: t('#desksEyebrow'), scope: t('#heroL .desk-scope'),
+      eyebrow: t('#desksEyebrow'), scopes: [...document.querySelectorAll('#scr-desk .scope-info')].filter(__audit.visible).map(b => b.dataset.term ?? b.getAttribute('aria-controls')),
       say: { text: say.innerText, lines: Math.round(say.scrollHeight / parseFloat(getComputedStyle(say).lineHeight)) },
       market: { title: t('#heroSession .mkt-t'), sub: t('#heroSession .mkt-s'), ny: t('#heroSession .mkt-ny'), bar: document.querySelector('#heroSession .daybar')?.getAttribute('aria-label'),
         slot: document.getElementById('sessSlot').getBoundingClientRect().height, line: Boolean(document.querySelector('#heroChart > svg')) },
       heroLayout: (() => {
         const rect = e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
         return { hero: rect(document.getElementById('deskHero')), primary: rect(document.querySelector('.hero-primary')), right: rect(document.querySelector('.hero-r')), row: rect(document.querySelector('#heroL .kpis')),
-          scope: rect(document.querySelector('#heroL .desk-scope')), slot: rect(document.getElementById('acctHero')), eyebrow: rect(document.getElementById('desksEyebrow')),
+          slot: rect(document.getElementById('acctHero')), eyebrow: rect(document.getElementById('desksEyebrow')),
           figures: [...document.querySelectorAll('#heroL .kpi')].map(rect) };
       })(),
       primary: [...document.querySelectorAll('#heroL .primary')].map(k => ({ cell: k.dataset.cell, phase: k.dataset.phase, label: k.querySelector('.term').textContent, value: k.querySelector('.bn').innerText, pct: k.querySelector('.performance-pct')?.textContent,
@@ -169,11 +169,11 @@ async function deskChecks(page, viewport, theme, snapshot) {
         why: c.querySelector('.bars-why')?.innerText.trim(), bars: c.querySelectorAll('.bars .b').length, box: c.querySelector('.bars')?.getBoundingClientRect().height })),
       plum: getComputedStyle(document.documentElement).getPropertyValue('--desk-j').trim(),
       positions: [...document.querySelectorAll('#positions .prow:not(.hd) .name b')].map(b => b.textContent),
-      kept: [...document.querySelectorAll('#kept [data-keep]')].map(r => ({ sym: r.dataset.keep, label: /Kept\\s· not traded by any desk/.test(r.innerText), interactive: r.querySelectorAll('a, button, input, select, textarea, summary, details, label, [tabindex], [onclick], [role=button], [role=link], [title], [href]:not(use)').length,
+      kept: [...document.querySelectorAll('#kept [data-keep]')].map(r => ({ sym: r.dataset.keep, label: __audit.visible(r.querySelector('.kept-label')) && /Kept\\s· not traded by any desk/.test(r.querySelector('.kept-label').textContent), interactive: r.querySelectorAll('a, button, input, select, textarea, summary, details, label, [tabindex], [onclick], [role=button], [role=link], [title], [href]:not(use)').length,
         pointer: [r, ...r.querySelectorAll('*')].some(n => getComputedStyle(n).cursor === 'pointer'), hover: r.matches(':hover') })),
-      keptCap: t('#kept .keep-cap'), keptState: t('#kept .pstate'), notJoe: document.body.innerText.includes('not traded by Joe'),
+      keptCap: t('#kept .keep-cap'), keptTerm: document.querySelector('#kept .keep-cap .scope-info')?.dataset.term, keptState: t('#kept .pstate'), notJoe: document.body.innerText.includes('not traded by Joe'),
     }; })()`).then(copyText);
-  check('AC-18', `${tag}: one live header control and no fresh card check-ins or visible status strip`, /Live/.test(d.header) && !d.boardOkElsewhere && !d.freshCheckins && !await page.evaluate(`Boolean(document.querySelector('#health, .hstrip, #footData'))`), d);
+  check('AC-18', `${tag}: one freshness control and no fresh card check-ins or visible status strip`, /Updated \d+\ss/.test(d.header) && !d.boardOkElsewhere && !d.freshCheckins && !await page.evaluate(`Boolean(document.querySelector('#health, .hstrip, #footData'))`), d);
   // JOED-153: the desks' summary row is Open result and Desks' money; the
   // whole account (incl. kept holdings) and Cash are the whole-account block's,
   // which fills the slot above the hero (JOED-156).
@@ -181,12 +181,11 @@ async function deskChecks(page, viewport, theme, snapshot) {
   const sinceCaption = copyText(await page.evaluate(`__audit.deskCaption(document.querySelector('[data-cell="hero.since"]'))`));
   check('AC-19', `${tag}: Today and Since start remain primary and name their session; the summary row and the whole-account block keep their captions`, Boolean(d.display) && d.primary.length === 2 &&
     d.primary.map(p => p.label).join() === 'Today · Wed 14 Oct · live,Since 10 Sep' && d.primary[0].phase === 'live' && d.primary[0].dot && !d.primary[1].dot &&
-    d.kpis.map(k => k.dt).join() === 'Open result,Desks’ money' && d.kpis[0].cap === `${held} position${held === 1 ? '' : 's'} · changes until they close` && /^started with €\s15\.000 on 10\sSep$/.test(d.kpis[1].cap) &&
-    d.account.title === (viewport.mobile ? 'Whole account' : 'IB paper account · whole account') && d.account.keep === 'incl. kept holdings' && Boolean(d.account.cash) &&
-    // JOED-206: one run of words; as a flex row the chip read "EUR ·accountbase currency".
-    d.account.base === (viewport.mobile ? 'EUR · base currency' : 'EUR · account base currency') &&
-    sinceCaption === 'after fees, incl. open positions' && d.primary[1].basis === `of ${fmt.eur(STARTING_MONEY, false, 0)}` &&
-    d.scope === 'Desk figures never include the kept holdings. The whole account, with them, is at the top.' && /^Desks J, Joe and Joel · their €\s15\.000 practice capital|^Desks · €\s15\.000 practice capital/.test(d.eyebrow), { primary: d.primary, kpis: d.kpis, account: d.account, sinceCaption, scope: d.scope, eyebrow: d.eyebrow });
+    d.kpis.map(k => k.dt).join() === 'Open result,Desks’ money' && d.kpis[0].cap === `${held} position${held === 1 ? '' : 's'}` && /^started with €\s15\.000 on 10\sSep$/.test(d.kpis[1].cap) &&
+    d.account.title === 'Whole paper account' && d.account.base === 'EUR' && Boolean(d.account.cash) &&
+    sinceCaption === '' && d.primary[1].basis === `of ${fmt.eur(STARTING_MONEY, false, 0)}` &&
+    d.scopes.join() === 'acctDetails,deskscope,session,deskresults,positionscope,keptscope' &&
+    /^Desks · €\s15\.000 practice capital$/.test(d.eyebrow), { primary: d.primary, kpis: d.kpis, account: d.account, sinceCaption, scopes: d.scopes, eyebrow: d.eyebrow });
   check('AC-19', `${tag}: unreported Cash is a muted dash with its reason beside it, in the whole account`, d.account.cash?.muted && d.account.cash.state === 'not reported' &&
     d.account.cash.text === 'Cash — · no data received yet' && d.account.cash.name === 'Cash no data received yet', d.account);
   const day = decimalUnits(snapshot.totals.dayPnl.amount), equity = decimalUnits(snapshot.totals.equity.amount), since = decimalUnits(snapshot.totals.totalPnl.amount);
@@ -199,11 +198,11 @@ async function deskChecks(page, viewport, theme, snapshot) {
   const desksTop = await page.evaluate(`document.getElementById('desks').getBoundingClientRect().bottom`);
   const supportingLayout = viewport.mobile
     ? layout.primary.bottom <= layout.row.top && layout.row.bottom <= layout.right.top && layout.figures[1].top > layout.figures[0].top && layout.row.top > desksTop
-    : layout.slot.bottom <= layout.eyebrow.top && layout.eyebrow.bottom <= layout.hero.top && close(layout.row.left, layout.primary.left) && layout.scope.top >= layout.row.bottom - 0.5 && close(layout.hero.bottom, layout.scope.bottom) &&
+    : layout.slot.bottom <= layout.eyebrow.top && layout.eyebrow.bottom <= layout.hero.top && close(layout.row.left, layout.primary.left) && close(layout.hero.bottom, layout.row.bottom) &&
       close(layout.figures[0].top, layout.figures[1].top) && (viewport.name === '1440'
         ? close(layout.primary.top, layout.right.top) && layout.primary.right < layout.right.left && layout.row.top >= Math.max(layout.primary.bottom, layout.right.bottom) - 0.5 && close(layout.row.right, layout.right.right)
         : layout.right.top >= layout.primary.bottom - 0.5 && layout.row.top >= layout.right.bottom - 0.5 && close(layout.row.right, layout.primary.right));
-  check('AC-19', `${tag}: the whole account (the slot), the eyebrow, then the hero; Today larger beside Since; the market block beside the figures at 1440 and under them at 1024; Open result and Desks’ money in one row across the hero, then the kept-holdings line (stacked on phones, below Desks)`,
+  check('AC-19', `${tag}: the whole account (the slot), the eyebrow, then the hero; Today larger beside Since; the market block beside the figures at 1440 and under them at 1024; Open result and Desks’ money in one row across the hero (stacked on phones, below Desks)`,
     d.primary[0].top === d.primary[1].top && d.primary[0].left + d.primary[0].width <= d.primary[1].left && d.primary[0].size > d.primary[1].size && supportingLayout, { primary: d.primary, layout });
   check('P1-2', `${tag}: the sentence is the per-desk breakdown in sign colours, one line${viewport.mobile ? ' with its ellipsis on phones' : ' at ≥ 820 px'}`,
     /^J ([+−]€\s[\d.]+,\d\d|flat) · Joe ([+−]€\s[\d.]+,\d\d|flat) · Joel ([+−]€\s[\d.]+,\d\d|flat)$/.test(copyText(d.say.text)) && d.say.lines === 1 &&
@@ -217,7 +216,7 @@ async function deskChecks(page, viewport, theme, snapshot) {
   // No closed-trade record in this scenario: the last sessions say why once, in
   // their own fixed box, and no desk is shown as one row (unknown is never none).
   check('M4', `${tag}: without Results each card's last sessions say why once, in the bars' own box; one Results link per card`, d.cards.length === 3 && d.cards.every(c => c.layout === 'card' && !c.bars &&
-    c.why === 'Results unavailable · no data received yet' && c.head === 'Last sessions · each session’s result in €, after fees' && close(c.box, 76) && c.go === `#results?period=week&date=2026-10-14&desk=${c.id}`), d.cards);
+    c.why === 'Results unavailable · no data received yet' && c.head === 'Last sessions' && close(c.box, 76) && c.go === `#results?period=week&date=2026-10-14&desk=${c.id}`), d.cards);
   check('M4', `${tag}: J's identity colour is plum`, d.plum === (theme === 'dark' ? '#c0a2e8' : '#7b51a8'), d.plum);
   const worth = await page.evaluate(`__audit.bars('.vbar i[data-v]')`);
   check('AC-42', `${tag}: worth bars proportional within each currency`, viewport.mobile || (worth.length >= 2 && !proportional(worth, 'worth')), worth);
@@ -784,10 +783,10 @@ try {
       const tag = `${id} @${viewport.name}`;
       if (RETAINED_GRACE_CASES.has(id)) check('fixtures', `${tag}: the page keeps the retained-value warning inside the grace`, ui.label === 'retained_values', ui.label);
       const sentence = copyText(ui.sentence);
-      const sameSentence = expectedStatus.reason === 'board_ok' ? /^Live · updated .+ ago$/.test(sentence)
+      const sameSentence = expectedStatus.reason === 'board_ok' ? /^Updated \d+\ss ago$/.test(sentence)
         : expectedStatus.reason === 'gateway_unconfirmed' ? sentence.startsWith(expectedStatus.sentence.split(':')[0] + ':')
           : sentence === expectedStatus.sentence;
-      const visibleSentence = (expectedStatus.tone === 'green' && /^Live ·/.test(copyText(ui.compact))) ||
+      const visibleSentence = (expectedStatus.tone === 'green' && /^Updated \d+\ss$/.test(copyText(ui.compact))) ||
         (ui.visibleSentence.length === 1 && ui.visibleSentence[0].startsWith(ui.sentence) && ui.compact !== ui.sentence);
       check('fixtures', `${tag}: original health rank ${label} keeps its status sentence (compact green allowed)`, ui.label === expectedStatus.reason && sameSentence && visibleSentence,
         { ui, expected: expectedStatus });
@@ -1270,7 +1269,7 @@ try {
     // The whole account, its own block above the hero, says its value's state in its own change line.
     check('journey', `${tag} stale: one board caption gives the matching age/reason; every number retains its state and icon`, Object.values(ui.cells).every(c => c.state === 'stale') && Object.entries(ui.cells).filter(([k]) => k !== 'hero.day').every(([, c]) => c.cap === '') && late.test(ui.boardCaption) &&
       ui.account.state === 'stale' && late.test(norm(ui.account.line ?? '')) &&
-      ui.say === 'Today’s result is not available.' && ui.cards.every(c => c.label === 'Last sessions · each session’s result in €, after fees' && !c.status && c.icons === 3) && /^As of 1\smin ago · updates are late$/.test(ui.positions) &&
+      ui.say === 'Today’s result is not available.' && ui.cards.every(c => c.label === 'Last sessions' && !c.status && c.icons === 3) && /^As of 1\smin ago · updates are late$/.test(ui.positions) &&
       /^As of 1\smin ago · updates are late · worth —$/.test(ui.kept), ui);
     const staleDerived = await page.evaluate(`(() => ({
       totals: ['day', 'since', 'open', 'equity'].map(k => document.querySelector('[data-cell="hero.' + k + '"] .bn').textContent),
@@ -1355,8 +1354,8 @@ try {
     b.setNow(at(NOW, 125));
     await refresh(`[...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`);
     ui = await page.evaluate(DESK_TEXT);
-    check('journey', `${tag} recovered: every panel is fresh again`, /^Live · updated/.test(ui.label) && ui.cards.every(c => !c.lines.length && c.nums.every(x => x === 'fresh')) && ui.posState === 'fresh' &&
-      /^Worth €\s12\.248,00 and \$\s441,20 now, each in its own currency\.$/.test(ui.kept), ui);
+    check('journey', `${tag} recovered: every panel is fresh again`, /^Updated \d+\ss ago$/.test(ui.label) && ui.cards.every(c => !c.lines.length && c.nums.every(x => x === 'fresh')) && ui.posState === 'fresh' &&
+      /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(ui.kept), ui);
     check('no-shift', `${tag}: broken → recovered moves nothing on Desk`, !moves(desk0, await rects(DESK_SHIFT)).length, moves(desk0, await rects(DESK_SHIFT)).slice(0, 5));
     boxes.push(['recovered', await rects(STATE_BOXES)]);
     // The same boxes, compared directly: position and size, never a pixel value.
@@ -1451,7 +1450,7 @@ try {
   b.setNow(at(NOW, 9));
   // The header light's labels (health.js) and broker words (desk.js), and the
   // desk cards' longest state and heartbeat texts (desk.js).
-  const light = { labels: HEALTH_LINES.concat(['Live · 59 s', 'Live · 9 s']), brokers: [''],
+  const light = { labels: HEALTH_LINES.concat(['Updated 59 s', 'Updated 9 s']), brokers: [''],
     cards: [['Sitting out since 16:02', `${fmt.age(86399)} ago`], ['Not reported', `${fmt.age(86399)} old`], ['Working', `${fmt.age(5)} ago`]] };
   for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
     await configure(page, VIEWPORTS[0], theme);

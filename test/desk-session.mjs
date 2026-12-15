@@ -205,9 +205,9 @@ test('JOED-153 A2: before the open the hero shows the last session’s Results �
   assert.equal(first.querySelector('.pct-slot').textContent, `+0,08${NB}% of ${eur(base)}`);
   assert.equal(first.querySelector('.pct-slot .basis').dataset.term, 'result', 'the tip gives Results’ day base, nothing invented');
   assert.equal(percentOf(R.units.net, base), 8n);
-  // The full caption, and the short one a phone shows (CSS picks one).
-  assert.equal(first.querySelector('.primary-caption .cap-long').textContent, `closed €${NB}0,00 · still open +€${NB}12,00 · after fees · from the trade record`);
-  assert.equal(first.querySelector('.primary-caption .cap-short').textContent, `closed €${NB}0,00 · still open +€${NB}12,00`);
+  // The split and any warning stay visible at every width.
+  assert.equal(first.querySelector('.primary-caption').textContent, `closed €${NB}0,00 · still open +€${NB}12,00 Partial`);
+  assert.match(TERMS.lastsession[1], /trade record.*after fees/);
   assert.equal(first.querySelector('.primary-caption .st').textContent, 'Partial');
   assert.equal(first.querySelector('.primary-caption .st').getAttribute('title'), `Partial: this day's record is incomplete. FX missing`);
   assert.equal(first.dataset.state, 'stale');
@@ -235,7 +235,7 @@ test('JOED-153: Today keeps the classifier in the session; its basis is the boar
   assert.equal(todayPercent(ctx.states, ctx.feeds.data.value.pnlSources.day), percentOf(exactCell(ctx.states['today.dayPnl']), base));
   assert.equal(first.querySelector('.pct-slot .basis').textContent, `of ${eur(base)}`);
   assert.equal(first.querySelector('.pct-slot .basis').dataset.term, 'today');
-  assert.equal(first.querySelector('.primary-caption').textContent, 'since New York midnight · after fees');
+  assert.equal(first.querySelector('.primary-caption').textContent, '');
   assert.equal(hero.querySelector('.say').textContent, `J −€${NB}1,00 · Joe flat · Joel flat`, 'the per-desk breakdown, one line');
   // An estimate's percentage and base stay omitted, as before.
   const estimate = structuredClone(ctx.feeds.data.value.pnlSources.day); estimate.method = 'session-open-estimate';
@@ -245,9 +245,11 @@ test('JOED-153: Today keeps the classifier in the session; its basis is the boar
   assert.equal(todayBase(states, ctx.feeds.data.value.pnlSources.day), null);
 });
 
-test('JOED-153: after the close the caption says what still moves Today, with no timing promise', () => {
+test('JOED-153: after the close the explanation says what still moves Today, with no timing promise', () => {
   const first = htmlDocument(desk.heroLeft(context('2026-10-14T21:00:00.000Z'))).querySelector('[data-cell="hero.day"]');
-  assert.equal(first.querySelector('.primary-caption').textContent, 'after fees · after-hours prices and the exchange rate still move it');
+  assert.equal(first.querySelector('.primary-caption').textContent, '');
+  assert.equal(first.querySelector('.term').dataset.term, 'closedday');
+  assert.match(TERMS.closedday[1], /after fees.*After-hours prices and the exchange rate/);
   assert.doesNotMatch(first.textContent, /final|until \d|will be|yet\b/);
 });
 
@@ -255,13 +257,13 @@ test('JOED-153 summary row: Open result with its fresh position count, Desks’ 
   const hero = visible(htmlDocument(desk.heroLeft(context())));
   const open = hero.querySelector('[data-cell="hero.open"]'), money = hero.querySelector('[data-cell="hero.equity"]');
   assert.equal(open.querySelector('dt').textContent, 'Open result');
-  assert.equal(open.querySelector('.account-caption').children[0].textContent, `1${NB}position · changes until they close`);
+  assert.equal(open.querySelector('.account-caption').children[0].textContent, `1${NB}position`);
   assert.equal(money.querySelector('.account-caption').children[0].textContent, `started with ${eur(STARTING_MONEY, false, 0)} on 10${NB}Sep`);
   assert.equal(money.querySelector('.fig-link').getAttribute('href'), '#history?range=week&mode=money');
   assert.equal(hero.querySelector('[data-cell="hero.since"] .fig-link').getAttribute('href'), '#results?period=all&date=2026-10-14&desk=all');
   // A positions panel that is not fresh gives no count, never an old one.
   const ctx = context(); ctx.states.positions = { ...ctx.states.positions, state: 'stale', reason: 'snapshot_stale' };
-  assert.equal(visible(htmlDocument(desk.heroLeft(ctx))).querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, 'changes until they close');
+  assert.equal(visible(htmlDocument(desk.heroLeft(ctx))).querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, '');
   assert.equal(desk.positionCounts(ctx.states), null);
 });
 
@@ -310,7 +312,7 @@ test('JOED-153 M4: last ten sessions from Results’ per-desk Day figures, today
   assert.equal(bars[0].querySelector('.bt').getAttribute('aria-hidden'), 'true', 'the link’s own name says it');
   assert.match(bars[6].getAttribute('aria-label'), /Stale: still incomplete; FX missing$/);
   assert.deepEqual(card.querySelectorAll('.bars-ax span').map(s => s.textContent), [`Thu 1${NB}Oct`, 'today']);
-  assert.equal(card.querySelector('.spark-h').textContent, 'Last 10 sessions · each session’s result in €, after fees');
+  assert.equal(card.querySelector('.spark-h').textContent, 'Last 10 sessions');
 });
 
 test('JOED-153 M4: a not-exact Today is a dashed outline without a number; a missing record says why once', () => {
@@ -339,7 +341,7 @@ test('JOED-153 M5: card header says what the desk does; one Results link; first 
   assert.equal(live.querySelectorAll('.card-go').length, 1);
   assert.equal(live.querySelector('.card-go').getAttribute('href'), '#results?period=week&date=2026-10-14&desk=j');
   assert.equal(live.querySelector('.dnums .term').textContent, 'Today');
-  assert.deepEqual(live.querySelectorAll('.dnums .c').map(c => c.textContent), ['so far · after fees', `1${NB}position`, 'after fees']);
+  assert.deepEqual(live.querySelectorAll('.dnums .c').map(c => c.textContent), ['', `1${NB}position`, '']);
   const closed = htmlDocument(deskCard(context('2026-10-14T21:00:00.000Z'), 'j'));
   assert.equal(closed.querySelector('.dnums .term').textContent, `Wed 14${NB}Oct`);
   assert.equal(text(closed.querySelector('header .state')), `Working${NB}· 1${NB}position held overnight`);
@@ -496,7 +498,8 @@ test('JOED-153 slot, filled by JOED-156: the whole-account block above the hero,
   assert.equal(htmlDocument(account.valueHtml(ctx.states.paperAccount)).querySelector('.bn').textContent, '€28.000,00');
   assert.equal(htmlDocument(account.subParts(ctx, null, { reason: 'missing' }).wide).querySelectorAll('[data-cash="acct.cash"]').length, 1);
   assert.doesNotMatch(desk.heroLeft(ctx), /data-cash=|hero\.account/, 'neither is a desk figure');
-  assert.equal(desk.desksEyebrow().includes('kept holdings left out'), true);
+  assert.equal(htmlDocument(desk.desksEyebrow()).querySelector('.scope-info').dataset.term, 'deskscope');
+  assert.match(TERMS.deskscope[1], /Kept holdings count in the whole paper account above, never here/);
 });
 
 // The label width a card writes (data-need) always has its CSS rule, at the
@@ -691,7 +694,7 @@ test('JOED-153 browser checks: AC-9 and the percent text hold on the page’s ow
   const hero = htmlDocument(desk.heroLeft(ctx)), whole = htmlDocument(account.valueHtml(ctx.states.paperAccount)), kept = htmlDocument(desk.keptHtml(ctx));
   const value = k => (k.querySelector('dd .bn') ?? k.querySelector('.cash-amount'))?.textContent;
   const d = { kpis: hero.querySelectorAll('.kpi').map(k => ({ value: value(k) })), account: { value: whole.querySelector('.bn').textContent },
-    keptCap: text(kept.querySelector('.keep-cap')), keptState: text(kept.querySelector('.pstate')) };
+    keptCap: text(kept.querySelector('.keep-cap')), keptTerm: kept.querySelector('.keep-cap .scope-info').dataset.term, keptState: text(kept.querySelector('.pstate')) };
   assert.equal(d.kpis.length, 2, 'the hero keeps Open result and Desks’ money only');
   assert.equal(keptOnlyInAccount(d), true, JSON.stringify(d));
   const day = decimalUnits(snapshot.totals.dayPnl.amount), equity = decimalUnits(snapshot.totals.equity.amount), since = decimalUnits(snapshot.totals.totalPnl.amount);

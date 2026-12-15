@@ -9,7 +9,7 @@ const { boardStates } = await import('../public/joe/board-state.js');
 import { copyText } from '../scripts/browser/shots.mjs';
 const { joinUnits, eur } = await import('../public/joe/format.js');
 const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
-const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk, healthPop } = await import('../public/joe/desk.js');
+const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk, healthPop, desksEyebrow, renderDesk } = await import('../public/joe/desk.js');
 // JOED-156: the whole account (with Cash) fills the slot above the hero.
 const { accountSkeleton, cashPart } = await import('../public/joe/account.js');
 const { cellReason } = await import('../public/joe/health.js');
@@ -120,12 +120,13 @@ test('hero keeps the desks’ four figures and promotes Since start beside Today
   assert.equal(doc.querySelector('[data-cell="hero.since"] .term').textContent, 'Since 10\u00a0Sep');
   // JOED-153: the summary row is Open result and Desks' money; the kept holdings never enter a desk figure.
   assert.deepEqual(doc.querySelectorAll('.kpi dt').map(el => el.textContent), ['Open result', 'Desks’ money']);
-  assert.equal(doc.querySelector('.desk-scope').textContent, 'Desk figures never include the kept holdings. The whole account, with them, is at the top.');
+  assert.equal(htmlDocument(desksEyebrow()).textContent, `Desks · ${eur(STARTING_MONEY, false, 0)} practice capital`);
+  assert.doesNotMatch(doc.textContent, /kept holdings|after fees/i);
   assert.equal(doc.querySelector('[data-cell="hero.day"] .bn').textContent, '−€1,00');
   // JOED-156: the paper account, kept holdings included, and Cash are the whole-account block's, once.
   const whole = htmlDocument(accountSkeleton());
-  assert.equal(whole.querySelector('#acctTitle .acct-wide').textContent, 'IB paper account · whole account');
-  assert.equal(whole.querySelector('.acct-chip.keep').textContent, 'incl. kept holdings');
+  assert.equal(whole.querySelector('#acctTitle').textContent, 'Whole paper account');
+  assert.equal(whole.querySelector('.acct-eyebrow .scope-info').getAttribute('aria-controls'), 'acctDetails');
   assert.equal(htmlDocument(cashPart(ctx.states.paperCash)).querySelectorAll('[data-cash="acct.cash"]').length, 1);
   assert.doesNotMatch(heroLeft(ctx), /data-cash=|hero\.account/, 'neither is a desk figure');
 });
@@ -192,7 +193,7 @@ test('AC-19 supporting captions and Cash explanation survive phone separator typ
     const captions = [...hero.querySelectorAll('.kpi')].map(figure => joinUnits(figure.querySelector('.account-caption').children[0].textContent, { joinDot }));
     // Cash's explanation, in the whole account's line above the hero (JOED-156).
     const reason = joinUnits(cash.querySelector('[data-cash]').textContent.replace(/\s+/g, ' ').trim().replace(/^Cash — · /, ''), { joinDot });
-    assert.deepEqual(copyText(captions), [`${positionCount(ctx)}\u00a0position · changes until they close`, `started with ${eur(STARTING_MONEY, false, 0)} on 10\u00a0Sep`]);
+    assert.deepEqual(copyText(captions), [`${positionCount(ctx)}\u00a0position`, `started with ${eur(STARTING_MONEY, false, 0)} on 10\u00a0Sep`]);
     assert.equal(copyText(reason), 'no data received yet');
     if (joinDot) assert.match(joinUnits(cash.querySelector('[data-cash]').textContent, { joinDot }), /—\u00a0·/);
   }
@@ -245,8 +246,39 @@ test('per-desk base omission is explained and position open results retain nativ
   for (const id of ['j', 'joe', 'joel']) assert.doesNotMatch(deskCard(ctx, id), /performance-pct/);
   ctx.states.positions.value = [{ desk: 'j', symbol: 'ABC', side: 'long', quantity: '1', scope: 'stage0',
     mark: { amount: '10', currency: 'USD' }, marketValue: { amount: '10', currency: 'USD' }, openPnl: { amount: '2', currency: 'USD' } }];
-  assert.match(positionsHtml(ctx).sub, /each in its own currency/);
+  assert.equal(positionsHtml(ctx).sub, '1 open');
+  assert.match(TERMS.positionscope[1], /each in its own currency/);
   assert.match(positionsHtml(ctx).html, /\$/);
+});
+
+test('Desk scope tips explain the figures outside phone toggles and read-only holdings', t => {
+  const { document, matchMedia } = globalThis;
+  t.after(() => Object.assign(globalThis, { document, matchMedia }));
+  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  globalThis.document = doc;
+  globalThis.matchMedia = () => ({ matches: true });
+  const grid = doc.querySelector('#desks');
+  grid.children = grid.children.filter(n => typeof n !== 'string');
+  renderDesk(context());
+  for (const [section, key, meaning] of [
+    ['#desksEyebrow', 'deskscope', /J, Joe and Joel.*Kept holdings.*midnight in New York.*after fees.*open positions.*until they close/],
+    ['#heroSession', 'session', /New York.*early closes/],
+    ['#desksSub', 'deskresults', /session bars.*euros after fees.*excluding kept holdings.*trade record/],
+    ['#posSub', 'positionscope', /Desk positions only, each in its own currency/],
+    ['#kept', 'keptscope', /No desk may trade.*Results screen exclude them.*own currency/],
+  ]) {
+    const buttons = doc.querySelectorAll(`${section} .scope-info`);
+    assert.equal(buttons.length, 1, section);
+    const [button] = buttons;
+    assert.equal(button.dataset.term, key);
+    assert.equal(button.getAttribute('aria-expanded'), 'false');
+    assert.equal(button.getAttribute('aria-label'), `Learn about ${TERMS[key][0]}`);
+    assert.equal(button.querySelector('use').getAttribute('href'), '#i-info');
+    assert.match(TERMS[key][1], meaning);
+  }
+  assert.equal(doc.querySelector('[data-desk-disclosure] .scope-info'), null);
+  assert.ok(doc.querySelector('[data-keep]'));
+  assert.equal(doc.querySelector('[data-keep] button, [data-keep] a, [data-keep] [tabindex]'), null);
 });
 
 test('all eight metric info buttons preserve their original term and explanation hooks', () => {
@@ -272,10 +304,11 @@ test('JOED-148 A4: Since start names its day and its basis from the configured s
   for (const node of doc.querySelectorAll('.cash-sizing')) node.remove();
   const since = doc.querySelector('[data-cell="hero.since"]');
   assert.equal(since.querySelector('.term').textContent, 'Since 10 Sep');
-  // JOED-153: the basis sits beside the percentage it defines; the caption says what is counted.
+  // JOED-153: the basis sits beside the percentage it defines; the disclosure says what is counted.
   assert.equal(since.querySelector('.pct-slot').textContent, `−0,01\u00a0% of ${eur(STARTING_MONEY, false, 0)}`);
-  assert.equal(since.querySelector('.account-caption').children[0].textContent, 'after fees, incl. open positions');
-  assert.equal(since.querySelector('.phone-primary-note').textContent, 'after fees, incl. open positions');
+  assert.equal(since.querySelector('.account-caption').children[0].textContent, '');
+  assert.ok(since.querySelector('.phone-primary-note').hasAttribute('disabled'));
+  assert.match(TERMS.deskscope[1], /after fees.*Since start includes open positions/);
   assert.equal(doc.querySelector('[data-cell="hero.equity"] .account-caption').children[0].textContent, `started with ${eur(STARTING_MONEY, false, 0)} on 10 Sep`);
   for (const id of ['j', 'joe', 'joel']) {
     const card = htmlDocument(deskCard(ctx, id));

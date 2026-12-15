@@ -140,12 +140,12 @@ export function subParts(ctx, start = accountStart(), settings = boardSettingsSt
   const cell = ctx.states.paperAccount, shared = cell?.reason ?? null;
   const since = sinceParts(cell, start, settings), cash = cashPart(ctx.states.paperCash, shared), kept = keptWorth(ctx.states.kept, shared);
   const sep = '<span class="acct-sep" aria-hidden="true"></span>';
-  const keptWide = kept.rows === 0 ? 'no kept holdings in this snapshot' : `incl. kept holdings ${kept.html}${kept.rows ? ', each in its own currency' : ''}`;
-  const keptDetail = kept.rows === 0 ? 'No kept holdings in this snapshot.' : `Kept holdings, each in its own currency: ${kept.html}. They count only in this whole-account figure.`;
+  const keptWide = kept.rows === 0 ? 'no kept holdings in this snapshot' : `${kept.rows ? 'incl.' : 'Kept holdings'} ${kept.html}`;
+  const keptDetail = kept.rows === 0 ? 'No kept holdings in this snapshot.' : `Kept holdings count only in this total. Each is shown in its own currency. ${kept.html}`;
   return {
     wide: `<span class="acct-item">${since.wide}</span>${sep}<span class="acct-item">${cash}</span>${sep}<span class="acct-item">${keptWide}</span>`,
     narrow: `<span class="acct-item">${since.narrow}</span> · <span class="acct-item">${cash}</span>`,
-    details: `<p>${keptDetail}</p>${since.detail ? `<p>${since.detail}</p>` : ''}`,
+    details: `<p>EUR is the base currency of the whole Interactive Brokers ${term('paperacct', 'paper account')}.</p><p>${keptDetail}</p>${since.detail ? `<p>${since.detail}</p>` : ''}`,
   };
 }
 
@@ -575,7 +575,7 @@ function syncWindowParts() {
   }
   const note = $('#acctNote'), text = now === null ? '' : noteText(series, source, now);
   const hint = !text && !chartHintSeen();
-  patch(note, text ? esc(text) : hint ? '<span class="hint-fine">Drag or scroll sideways to move · <span class="mod-key">Ctrl</span>-scroll or pinch to zoom</span><span class="hint-touch">Swipe · pinch · double-tap</span>' : '');
+  patch(note, text ? esc(text) : hint ? '<span class="hint-fine">Drag to move · <span class="mod-key">Ctrl</span>-scroll to zoom</span><span class="hint-touch">Swipe · pinch · double-tap</span>' : '');
   if (hint && isMac()) for (const k of $$('#acctNote .mod-key')) if (k.textContent !== '⌘') k.textContent = '⌘';
   note?.setAttribute('data-kind', text ? 'note' : hint ? 'hint' : 'none');
 }
@@ -1016,11 +1016,10 @@ function bindControls() {
 
 // ---------- Skeleton ----------
 // Built once: the parts that change are patched, the controls keep their
-// listeners. The phone shows the short eyebrow, the one-line Since start and
-// Cash, Account details, and no overview strip.
+// listeners. Account details opens from the scope line at every width.
 export function accountSkeleton() {
   const ranges = M.RANGES.map(r => `<button type="button" data-acct-range="${r}" aria-pressed="${r === AS.range}" title="${esc(M.RANGE_TITLE[r])}"><span class="mono">${r}</span></button>`).join('');
-  return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle"><span class="acct-wide">${term('paperacct', 'IB paper account')} · whole account</span><span class="acct-narrow">Whole account</span></h2><span class="acct-chip keep">incl. kept holdings</span><span class="acct-chip mono">EUR · <span class="acct-wide">account </span>base currency</span><button type="button" class="acct-dbtn" id="acctDetailsBtn" aria-expanded="false" aria-controls="acctDetails">Account details${icon('chev-d')}</button></div>
+  return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle">Whole paper account</h2><span class="acct-chip mono">EUR</span><button type="button" class="learn scope-info" id="acctDetailsBtn" aria-label="Account details" aria-expanded="false" aria-controls="acctDetails">${icon('info')}</button></div>
     <div class="acct-value" id="acctValue"></div>
     <div class="acct-change" id="acctChange"></div>
     <p class="acct-sub acct-wide" id="acctSub"></p>

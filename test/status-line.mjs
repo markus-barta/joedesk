@@ -23,7 +23,7 @@ function context(seconds = 9) {
 }
 const cases = [
   ['yellow', 'signed-out', 'Signed out — reload to sign in'],
-  ['green', 'board_ok', 'Live · updated 9 s ago'],
+  ['green', 'board_ok', 'Updated 9 s ago'],
   ['yellow', 'values_not_exact', 'Desk values are not exact'],
   ['yellow', 'snapshot_stale', 'Updates are late'],
   ['yellow', 'retained_values', 'Numbers a bit old'],
@@ -53,20 +53,20 @@ test('receipt age ticks and resets, while the announcement key stays stable', ()
   const ctx = context();
   const first = statusPresentation(ctx);
   const second = statusPresentation({ ...ctx, now: at(ctx.now, 1) });
-  assert.equal(first.sentence, 'Live · updated 9 s ago');
-  assert.equal(second.sentence, 'Live · updated 10 s ago');
-  assert.equal(first.compact, 'Live · 9 s');
+  assert.equal(first.sentence, 'Updated 9 s ago');
+  assert.equal(second.sentence, 'Updated 10 s ago');
+  assert.equal(first.compact, 'Updated 9 s');
   assert.equal(first.announcementKey, second.announcementKey);
   assert.equal(first.announcement, second.announcement);
   const late = statusPresentation({ ...ctx, now: at(ctx.now, 66), states: ctx.states });
   assert.equal(late.reason, 'snapshot_stale');
   assert.notEqual(late.announcementKey, first.announcementKey);
 });
-test('compact green copy remains recognizable after the browser joins its separator', () => {
+test('compact green copy keeps the age together and reserves LIVE for real money', () => {
   const view = statusPresentation(context());
   const rendered = joinUnits(view.compact, { joinDot: true });
-  assert.equal(rendered, 'Live · 9 s');
-  assert.match(copyText(rendered), /^Live ·/);
+  assert.equal(rendered, 'Updated 9 s');
+  assert.doesNotMatch([rendered, view.sentence, view.announcement].join(' '), /\blive\b/i);
   assert.equal(copyText(rendered), view.compact);
 });
 test('emergency stop keeps precedence over ledger, broker and stopped updates', () => {
@@ -85,7 +85,7 @@ test('header gives the complete sentence and opens Details, with no second broke
   const view = headerHealth(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now));
   assert.match(view.html, /#i-check/);
   assert.doesNotMatch(view.html, /Board OK|Broker OK|lbl-long/);
-  assert.equal(view.label, 'Live. Numbers are up to date. Open status details.');
+  assert.equal(view.label, 'Numbers are up to date. Open status details.');
   assert.equal(headerHealth({ ...ctx, now: at(ctx.now, 1) }, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)).label, view.label);
   assert.equal(view.title, view.sentence);
   const details = healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now));

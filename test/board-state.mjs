@@ -1595,7 +1595,7 @@ test('JOED-148 A3: a not-exact Today keeps the regular-hours light green and say
     const view = ctx(dayNotExact(reasons));  // 13:42 New York time on a Wednesday: regular hours
     const health = boardHealthPresentation(view.states, view.feeds, view.now);
     assert.deepEqual([health.tone, health.reason, health.label], ['green', 'board_ok', 'Board OK'], JSON.stringify(reasons));
-    assert.match(statusPresentation(view, health).sentence, /^Live · updated /);
+    assert.match(statusPresentation(view, health).sentence, /^Updated /);
     // Details explains it once, in its "Today’s result" row (no second note).
     const details = pop(view), notes = details.querySelectorAll('.st.none').map(note => note.textContent);
     const reason = reasons.joel ? cellReason(reasons.joel) : null;
@@ -1862,7 +1862,7 @@ const cardToday = doc => {
 };
 // The Today caption under a card's figure, in the state's own word (the
 // status line gives the age and reason): JOED-153 with JOED-157's words.
-const TODAY_CAPTION = { exact: 'so far · after fees', 'not exact': 'Not exact today', 'not reported': 'Not reported', 'last good': 'Last good', unavailable: 'Unavailable' };
+const TODAY_CAPTION = { exact: '', 'not exact': 'Not exact today', 'not reported': 'Not reported', 'last good': 'Last good', unavailable: 'Unavailable' };
 const phoneToday = doc => {
   const cell = doc.querySelector('[data-compact-value="dayPnl"] .bn');
   return { figure: cell.textContent, name: cell.getAttribute('aria-label'), line: doc.querySelector('.summary-text')?.textContent ?? null };
@@ -1938,11 +1938,11 @@ function daySurfaces(view, desks, household, quiet) {
   expect(figure.textContent === (shown ? '+€50,00' : '—'), `hero figure: ${figure.textContent}`);
   // JOED-153: the sentence is the per-desk breakdown of the exact desks
   // ("J +€ 50,00 · Joe −€ 5,00 · Joel +€ 5,00"), with the open result when
-  // the household Today is not shown; a shown Today has its designed caption.
+  // the household Today is not shown; a shown Today needs no extra caption.
   const open = exactCell(view.states['today.openPnl']);
   const breakdown = (desks, withOpen) => [...desks.map(d => `${d.name} ${OWN_FIGURE[d.id]}`), ...(withOpen && open !== null ? [`open result ${eur(open, true)}`] : [])].join(' · ');
   if (shown) {
-    expect(caption === 'since New York midnight · after fees', `hero caption: ${caption}`);
+    expect(caption === '', `hero caption: ${caption}`);
     expect(sentence === breakdown(own, false), `hero sentence: ${sentence}`);
   } else {
     const sentences = !caption ? ['Today’s result is not available.']

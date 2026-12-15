@@ -139,7 +139,7 @@ test('JOED-206 positions: priced rows whose only null is Today’s result keep t
   assert.equal(positionSectionReason(ctx.states.kept), null);
   const positions = htmlDocument(positionsHtml(ctx).html), kept = htmlDocument(keptHtml(ctx));
   assert.equal(words(positions.querySelector('.pstate')), `Up to date · prices from ${observed}`);
-  assert.equal(words(kept.querySelector('.pstate')), 'Worth € 12.248,00 and $ 441,20 now, each in its own currency.');
+  assert.equal(words(kept.querySelector('.pstate')), 'Worth € 12.248,00 and $ 441,20 now.');
   for (const doc of [positions, kept]) {
     assert.doesNotMatch(doc.textContent, /Prices unavailable/);
     assert.equal(doc.querySelector('.pstate').dataset.state, 'fresh');
