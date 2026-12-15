@@ -157,9 +157,7 @@ test('JOED-153 M1: the first figure names its session in every phase, with its o
     assert.equal(first.querySelector('.hero-k .term').dataset.term, term, now);
     assert.equal(Boolean(first.querySelector('.live-dot')), phase === 'live', `${now}: the live dot only while live`);
     if (href) assert.equal(first.querySelector('.fig-link').getAttribute('href'), href, now);
-    // AC-36 (agm2 sweep, 360–390 px): a label longer than a phone's column
-    // ends in an ellipsis, as designed, with its whole words as its title
-    // and the term's name; it never runs under Since start beside it.
+    // Wrapping the date on phones keeps its full title and term name.
     const cut = first.querySelector('.hero-k .term .cut-line');
     assert.equal(cut?.getAttribute('title'), shown, now);
     assert.equal(cut.textContent, shown, now);
@@ -167,13 +165,12 @@ test('JOED-153 M1: the first figure names its session in every phase, with its o
   }
 });
 
-// agm2 run 40929090877: the dated label ends in an ellipsis only on a phone.
 // Above 700 px its column holds the longest label of every session day of a
 // year, with its dot or clock, its state icon and their gaps, in the wide
 // font (Verdana Bold for 600). The column, from app.css: the page (1240 px at
 // most, 28 px gutters), the hero's 26 px padding, beside the market block
 // (2fr : 1.3fr, 32 px) above 1180 px, and half the figures (32 px apart).
-test('JOED-153 M1: the session-dated label never needs its ellipsis above a phone', () => {
+test('JOED-153 M1: session labels fit two lines on phones and one above 700 px', () => {
   const labels = new Set();
   for (let i = 0; i < 366; i++) {
     const day = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
@@ -182,9 +179,21 @@ test('JOED-153 M1: the session-dated label never needs its ellipsis above a phon
       if (label) labels.add(JSON.stringify([label.phase, label.text.replace(/ (?=·)/g, NB)]));
     }
   }
-  const need = [...labels].map(JSON.parse).map(([phase, text]) =>
+  const sessions = [...labels].map(JSON.parse);
+  const need = sessions.map(([phase, text]) =>
     (phase === 'live' ? 8 + 2 * 2 : 15) + 8 + width(text, 13.5, { table: VERDANA_BOLD }) + 8 + 12 + 3);
   assert.ok(need.length > 300, 'a year of sessions, each phase');
+  for (const vw of [360, 390, 430]) {
+    const hero = vw - 2 * 16 - 2 * 14, column = (hero - 12) / 2;
+    const size = Math.min(13.5, Math.max(12.5, hero * .04));
+    for (const [phase, text] of sessions) {
+      // Allow for the clock or dot, the state icon and both 4 px gaps.
+      const room = column - (phase === 'live' ? 12 : 15) - 4 - (phase === 'last' ? 0 : 12 + 4);
+      const words = text.split(' ');
+      const fits = line => width(line.join(' '), size, { table: VERDANA_BOLD, factor: 1.06 }) <= room;
+      assert.ok(words.some((_, i) => fits(words.slice(0, i)) && fits(words.slice(i))), `${vw} px: ${text}`);
+    }
+  }
   const widest = Math.max(...need);
   for (let vw = 701; vw <= 1440; vw++) {
     const hero = Math.min(vw, 1240) - 2 * 28 - 2 * 26, primary = vw > 1180 ? (hero - 32) * 2 / 3.3 : hero;
@@ -499,7 +508,7 @@ test('JOED-153 slot, filled by JOED-156: the whole-account block above the hero,
   assert.equal(htmlDocument(account.subParts(ctx, null, { reason: 'missing' }).wide).querySelectorAll('[data-cash="acct.cash"]').length, 1);
   assert.doesNotMatch(desk.heroLeft(ctx), /data-cash=|hero\.account/, 'neither is a desk figure');
   assert.equal(htmlDocument(desk.desksEyebrow()).querySelector('.scope-info').dataset.term, 'deskscope');
-  assert.match(TERMS.deskscope[1], /Kept holdings count in the whole paper account above, never here/);
+  assert.match(TERMS.deskscope[1], /Kept holdings count in the whole paper account, never here/);
 });
 
 // The label width a card writes (data-need) always has its CSS rule, at the

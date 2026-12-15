@@ -12,7 +12,7 @@ import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, collapsedMoneySummariesOk } from './browser/desk-disclosures.mjs';
+import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, designSnapshot, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
 import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
@@ -578,14 +578,13 @@ try {
         await configure(page, viewport, theme);
         await load(page, b.url, screen);
         if (screen === 'system') await waitFor(page, `document.querySelector('#rtRows [data-cash="rt.cash"]')`);
-        // JOED-156: on Desk, Cash is the whole account's (the block in JOED-153's
-        // slot above the hero), in its Since start · Cash line; a phone shows
-        // the short line, wider screens the long one.
+        // On Desk, Cash is in the whole account's Since start · Cash line.
+        // Phones show the short line, wider screens the long one.
         const selector = screen === 'desk' ? '#acctHero' : '#rtRows .rt-row:last-child';
         const cashKey = screen === 'desk' ? 'acct.cash' : 'rt.cash';
         const surface = screen === 'desk' ? 'desk-account-cash' : 'settings-account-cash';
         // The boxes around Cash: on Desk the whole account's rows (the line's
-        // text changes width inside its fixed box) and the desk hero below;
+        // text changes width inside its fixed box) and the desk hero;
         // in System the row, its reserve and the value.
         const measure = () => ev(`(() => {
           const parent = document.querySelector(${J(selector)}), p = parent.getBoundingClientRect();
@@ -636,19 +635,20 @@ try {
           check('paper-cash', `${tag}: nothing on the screen scrolls sideways or clips`, seen.horizontal.scroll <= seen.horizontal.inner && !seen.clipping.length, { horizontal: seen.horizontal, clipping: seen.clipping });
           const after = await measure();
           const moved = baseline.flatMap((r, i) => ['top', 'left', 'width', 'height'].filter(k => r[k] !== after[i]?.[k]).map(k => ({ key: r.key, k, from: r[k], to: after[i]?.[k] })));
-          // On Desk the desk hero below is measured too: a Cash phase moves or
+          // On Desk the desk hero is measured too: a Cash phase moves or
           // resizes nothing there either (its own reserves are JOED-153's).
-          const own = moved.filter(m => m.key !== 'desk hero'), below = moved.filter(m => m.key === 'desk hero');
+          const own = moved.filter(m => m.key !== 'desk hero'), hero = moved.filter(m => m.key === 'desk hero');
           check('paper-cash', `${tag}: Cash and the boxes around it have exactly 0 px shift`, !own.length, own);
-          if (screen === 'desk') check('paper-cash', `${tag}: the desk hero below keeps its box through the Cash phases`, !below.length, below);
+          if (screen === 'desk') check('paper-cash', `${tag}: the desk hero keeps its box through the Cash phases`, !hero.length, hero);
           if (screen === 'desk' && viewport.width <= 480) {
             // The whole account is open on a phone, never a collapsed section:
             // every non-green cash reason is in view, beside Cash or once in the change line.
             await setDeskDisclosures(page, false);
             const collapsed = await phoneDeskSnapshot(page).then(copyText);
             const account = collapsed.account;
-            check('phone-first', `${tag}: the open whole account carries every non-green cash reason in view`,
-              !collapsed.controls.some(c => c.key === 'whole') && N(account?.cash?.text) === expected && account.cash.bottom <= collapsed.bottomBar.top &&
+            check('phone-first', `${tag}: scrolling to the open whole account shows every non-green cash reason`,
+              !collapsed.controls.some(c => c.key === 'whole') && N(account?.cash?.text) === expected &&
+              account.cash.top >= account.top && account.cash.bottom <= account.bottom && await phoneAccountInView(page) &&
               (phase === 'value' || phase === 'recovered' || N(`${account.cash.text} ${account.line ?? ''}`).includes(why)) && collapsed.horizontal.scroll <= collapsed.horizontal.inner, account);
             await setDeskDisclosures(page, true);
           }

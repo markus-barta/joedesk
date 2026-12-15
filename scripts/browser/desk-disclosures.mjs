@@ -2,6 +2,20 @@
 // No production test hooks or storage are needed.
 import { settle } from './shots.mjs';
 
+// Predict the phone layout with a two-line board warning from the same
+// screen without it. Only the card bottom and content below it can move.
+export function withPhoneWarning(boxes) {
+  const card = boxes.find(r => r.key === '.hero-primary#0');
+  const sentence = boxes.find(r => r.key === '#heroL .say#0');
+  const height = 36;
+  const expected = boxes.map(r => {
+    if (r === card) return { ...r, height: r.height + height };
+    return r.top >= card.top + card.height ? { ...r, top: r.top + height } : r;
+  });
+  expected.push({ key: '#heroL .board-caption#0', top: sentence.top + sentence.height, left: sentence.left, height, width: sentence.width });
+  return expected;
+}
+
 // JOED-157: the household summary names its faulty desks. The complete
 // reason is stated once across its independent figures, in the title and
 // accessible text; a short first-figure warning need not repeat that reason.
@@ -27,6 +41,20 @@ export async function setDeskDisclosures(page, open) {
   await settle(page);
 }
 
+// Check the open account between the sticky header and phone navigation,
+// then restore the caller's scroll position for first-screen captures.
+export async function phoneAccountInView(page) {
+  return page.evaluate(`(() => {
+    const account = document.getElementById('acctHero'), top = scrollY;
+    account.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const box = account.getBoundingClientRect();
+    const fits = box.height > 0 && box.top >= document.querySelector('header.top').getBoundingClientRect().bottom &&
+      box.bottom <= document.querySelector('.bottom-nav').getBoundingClientRect().top - 8;
+    window.scrollTo({ top, behavior: 'instant' });
+    return fits;
+  })()`);
+}
+
 export async function phoneDeskSnapshot(page) {
   return page.evaluate(`(() => {
     const rect = e => { const r = e.getBoundingClientRect(); return { top: r.top + scrollY, bottom: r.bottom + scrollY, height: r.height, left: r.left, right: r.right }; };
@@ -40,12 +68,12 @@ export async function phoneDeskSnapshot(page) {
       primary: [...document.querySelectorAll('#heroL .primary')].map(e => ({ ...rect(e), euros: e.querySelector('.display').innerText, pct: e.querySelector('.pct-slot').innerText })),
       sentence: rect(document.querySelector('#heroL .say')),
       desks: rect(document.querySelector('#desks')),
-      // JOED-156: the whole account, first on Desk (JOED-153's slot), open on a
-      // phone: its value, change line, Cash and chart, with the gap below it.
+      // The whole account stays open below the desk rows, with a gap above it.
       account: (() => { const e = document.getElementById('acctHero'); if (!e) return null;
         const cash = [...e.querySelectorAll('[data-cash]')].find(__audit.visible);
-        return { ...rect(e), gap: parseFloat(getComputedStyle(e).marginBottom) || 0, value: e.querySelector('#acctValue').innerText,
-          line: e.querySelector('#acctChange [data-clamp]')?.innerText ?? null, chart: rect(e.querySelector('#acctChart')),
+        return { ...rect(e), gap: parseFloat(getComputedStyle(e).marginTop) || 0, value: e.querySelector('#acctValue').innerText,
+          line: e.querySelector('#acctChange [data-clamp]')?.innerText ?? null,
+          ranges: rect(e.querySelector('#acctRanges')), chart: rect(e.querySelector('#acctChart')),
           cash: cash ? { ...rect(cash), text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state } : null }; })(),
       rows: rows.map(e => ({ ...rect(e), key: e.dataset.deskDisclosure, text: e.innerText, icon: Boolean(e.querySelector('.dmark svg')), state: e.querySelector('.compact-word').innerText,
         card: rect(e.closest('.dcard')),

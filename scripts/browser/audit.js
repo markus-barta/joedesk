@@ -55,6 +55,13 @@
         ? cell.querySelector('.phone-primary-note > span') : cell.querySelector('.c');
       return caption?.innerText.trim() ?? '';
     },
+    phoneSessionFits(el) {
+      if (!visible(el)) return false;
+      const cs = getComputedStyle(el), label = el.getBoundingClientRect(), row = el.closest('.hero-k').getBoundingClientRect();
+      return el.title === el.textContent && cs.textOverflow !== 'ellipsis' && cs.whiteSpace !== 'nowrap' &&
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+        label.top >= row.top && label.bottom <= row.bottom && label.left >= row.left && label.right <= row.right;
+    },
     // Shared by P3's full width/font sweep and P5's real-ingress checks.
     headerLayout() {
       const row = document.querySelector('.top-in'), r = row.getBoundingClientRect(), css = getComputedStyle(row);
@@ -128,11 +135,13 @@
           if (el.title !== el.textContent || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.overflowX !== 'hidden') failures.push({ el: 'desk status', why: 'missing full title or ellipsis' });
           continue;
         }
-        // JOED-153 (as designed): the hero's session-dated label and a phone
-        // row's state words keep one line and may end in an ellipsis in a
-        // narrow column, with their whole words as the native title and in
-        // their control's name. Require that title and the ellipsis contract.
+        // Phone dates wrap in their own column. Compact row words and
+        // wider-screen session labels retain the one-line treatment.
         if (el.matches('.cut-line')) {
+          if (el.closest('#heroL .hero-k') && matchMedia('(max-width: 480px)').matches) {
+            if (!this.phoneSessionFits(el)) failures.push({ el: 'phone session label', why: 'incomplete date or title', text: el.textContent });
+            continue;
+          }
           const cs = getComputedStyle(el);
           // The page joins units and, on a phone, separators in text (app.js
           // fixUnits), never in a title: the words shown must be the title's.
