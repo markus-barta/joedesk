@@ -108,6 +108,14 @@ export function brokerState(states, data) {
   return { tone: 'warn', word: 'unsure' };
 }
 
+// Without a check in this snapshot the panel can carry a receipt age, even
+// for a retained gateway. For a real check keep the selector's progress age.
+export function brokerCheckAge(states, data) {
+  if (!data || gatewayCheckAgeMs(data.safety.gateway, data.generatedAt) === null) return null;
+  const seconds = states.gateway?.ageSeconds;
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
 // The data feed's own freshness, from the shared selector: receipt age, or the
 // generation-progress age when the producer froze. A rejection is ranked apart.
 export function dataAge(feeds, now) {
@@ -142,10 +150,8 @@ export function localBoardHealth(states, feeds, now) {
   if (broker.word === 'down') return { tone: 'red', reason: 'gateway_down' };
   if (receipt !== null && receipt >= FEED_STOPPED_S) return { tone: 'red', reason: 'feed_disconnected' };
   if (frozen !== null && frozen >= FEED_STOPPED_S) return { tone: 'red', reason: 'producer_stuck' };
-  // Without a canonical real check, the panel age may only be receipt age.
-  // Otherwise retain the selector's elapsed/progress age for the actual check.
-  const gatewayAge = gatewayCheckAgeMs(data.safety.gateway, data.generatedAt) === null ? null : states.gateway?.ageSeconds;
-  const briefBrokerGap = broker.word === 'unsure' && Number.isFinite(gatewayAge) && gatewayAge >= 0 && gatewayAge < FEED_STOPPED_S;
+  const gatewayAge = brokerCheckAge(states, data);
+  const briefBrokerGap = broker.word === 'unsure' && gatewayAge !== null && gatewayAge < FEED_STOPPED_S;
   const excused = cell => briefBrokerGap && !observation(cell).available && cell?.reason === 'gateway_unconfirmed';
   const usable = EQUITY_CELLS.every(name => {
     const cell = states[name];
@@ -199,9 +205,7 @@ export function statusSentence(health, { receipt = null, gatewayAge = null } = {
 
 export function statusPresentation(ctx, health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)) {
   const receipt = dataAge(ctx.feeds, ctx.now).receipt;
-  const data = ctx.feeds.data?.value;
-  const gatewayAge = data && gatewayCheckAgeMs(data.safety.gateway, data.generatedAt) !== null
-    ? ctx.states.gateway?.ageSeconds : null;
+  const gatewayAge = brokerCheckAge(ctx.states, ctx.feeds.data?.value);
   const sentence = statusSentence(health, { receipt, gatewayAge });
   const explanation = REASON_COPY[health.reason] ?? FALLBACK_COPY;
   const action = health.reason !== 'signed-out' && explanation.includes(' — ') ? capital(explanation.split(' — ')[1]) : '';
@@ -243,9 +247,12 @@ export function boardDiagnostics(states, feeds, now) {
   const { receipt, frozen } = dataAge(feeds, now);
   if (states.halt?.value === true) problems.push(`The emergency stop is on${data.safety.haltReason ? `: ${cellReason(data.safety.haltReason, states)}` : ''}.`);
   if (broker.word === 'down' || broker.word === 'degraded') problems.push(`The broker connection is ${broker.word === 'down' ? 'down' : 'unstable'}: ${cellReason(gateway.reason, states)}.`);
-  else if (broker.word === 'unsure') problems.push(states.gateway?.ageSeconds == null
-    ? 'The broker connection’s check-in time is unknown; the current connection is unconfirmed.'
-    : `The broker connection last checked in ${age(states.gateway.ageSeconds)} ago; the current connection is unconfirmed.`);
+  else if (broker.word === 'unsure') {
+    const gatewayAge = brokerCheckAge(states, data);
+    problems.push(gatewayAge === null
+      ? 'The broker connection’s check-in time is unknown; the current connection is unconfirmed.'
+      : `The broker connection last checked in ${age(gatewayAge)} ago; the current connection is unconfirmed.`);
+  }
   if (feeds.data.reason === 'auth_required') problems.push('The sign-in has expired; reload the page to sign in again. The board shows the last good numbers.');
   else if (feeds.data.reason === 'refresh_failed' || feeds.data.reason === 'route_not_found') problems.push(`The board could not load new numbers (${cellReason(feeds.data.reason, states)}); it shows the last good numbers.`);
   else if (feeds.data.reason) problems.push(`The last update was not used (${cellReason(feeds.data.reason, states)}); the board shows the last good numbers.`);
