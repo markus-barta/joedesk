@@ -755,7 +755,7 @@ function review(event) {
   $('#diffReviewed').checked = false;
   $('#diffConfirm').disabled = true;
   tips?.hide();
-  openDialog($('#diffDlg'), { pointer: fromPointer(event) });
+  openDialog($('#diffDlg'), { pointer: fromPointer(event), scrollBody: $('#diffBody') });
 }
 
 function saveDraft() {
