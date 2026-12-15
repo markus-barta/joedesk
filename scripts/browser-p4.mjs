@@ -241,6 +241,7 @@ const RES = `(() => {
           euroGlyphs.left >= euroBox.left - 0.5 && euroGlyphs.right <= euroBox.right + 0.5 && euroBox.bottom <= bounds.top + 0.5 };
     })(),
     split: [...document.querySelectorAll('#rheroL .split dd')].map(t),
+    periodResult: t(document.querySelector('#periodResult .num')),
     tiles: [...document.querySelectorAll('#tiles .tile')].map(el => ({ k: el.dataset.tile, val: t(el.querySelector('.tval')), mean: t(el.querySelector('.tmean')), head: t(el.querySelector('h3')) })),
     rows: [...document.querySelectorAll('#breakdown .brow')].map(el => ({ row: el.dataset.row, sel: el.classList.contains('sel'), bg: getComputedStyle(el).backgroundColor, val: t(el.querySelector('.val')), facts: el.querySelector('.facts').textContent, bar: el.querySelector('.track .b') ? Number(el.querySelector('.track .b').dataset.v) : null })),
     cal: { title: t(document.querySelector('#calTitle .cur')), sum: document.getElementById('calSum').textContent, slots: document.querySelectorAll('#cal .cell').length, weeks: document.querySelectorAll('#cal .wk').length,
@@ -290,8 +291,9 @@ function compare(tag, r, e, requirePercent = false) {
   want('before fees', r.split[2], none ? '—' : money(R.gross));
   want('fees', r.split[3], none ? '—' : fmt.eur(R.fees ? -R.fees : 0));
   const tile = k => r.tiles.find(x => x.k === k);
+  want('result in More stats', r.periodResult, none || R.net === null ? '—' : money(R.net));
   want('trades', tile('trades').val, R.trades || '—');
-  if (R.trades) want('trades split', tile('trades').mean, `${R.won} won · ${R.lost} lost · ${R.flat} flat`);
+  want('trades split', tile('trades').mean, R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades');
   want('win rate', tile('won').val, R.winRate === null ? '—' : `${R.winRate}%`);
   if (R.winRate !== null) want('win rate sample', tile('won').mean, `${R.won} of ${R.won + R.lost}${R.small ? ' · small sample' : ''}`);
   want('average per trade', tile('avgtrade').val, R.expectancy === null ? '—' : money(R.expectancy));
@@ -357,7 +359,7 @@ function metricGeometry() {
       return { text: el.textContent, bounds: [...range.getClientRects()].filter(r => r.width).map(r => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom })) };
     });
     const values = val.getBoundingClientRect(), mean = card.querySelector('.tmean').getBoundingClientRect();
-    return { key: card.dataset.tile, pairs: pairs.length, ok: card.scrollWidth <= card.clientWidth && val.scrollWidth <= val.clientWidth && values.bottom <= mean.top + 0.5 &&
+    return { key: card.dataset.tile, pairs: pairs.length, ok: box.width > 0 && card.scrollWidth <= card.clientWidth && val.scrollWidth <= val.clientWidth && values.bottom <= mean.top + 0.5 &&
       pairs.every(pair => pair.bounds.length && pair.bounds.every(r => r.left >= left - 0.5 && r.right <= right + 0.5 && r.top >= values.top - 0.5 && r.bottom <= values.bottom + 0.5)),
       values: { left, right, top: values.top, bottom: values.bottom }, glyphs: pairs };
   });
@@ -486,7 +488,7 @@ async function assertDesignLayout(page, viewport, tag) {
     const box = sel => document.querySelector(sel)?.getBoundingClientRect().toJSON() ?? null;
     const display = box('#rheroL .display'), percent = box('#rheroL .period-percent-slot');
     return { width: document.documentElement.clientWidth, left: box('#rheroL'), chart: box('#curve'),
-      tiles: getComputedStyle(document.getElementById('tiles')).gridTemplateColumns.split(' ').length,
+      tiles: [...document.querySelectorAll('#tiles .tiles')].map(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length),
       card: document.getElementById('breakdown').classList.contains('card'),
       rows: [...document.querySelectorAll('#breakdown .brow')].map(r => r.dataset.row).join(),
       total: document.querySelector('#breakdown [data-row="all"] .who').textContent.trim(),
@@ -497,7 +499,8 @@ async function assertDesignLayout(page, viewport, tag) {
       // The chart's quiet time marks: its vertical lines in the grid colour.
       marks: [...document.querySelectorAll('#curve > svg line[stroke="var(--line)"]')].filter(l => l.getAttribute('x1') === l.getAttribute('x2')).length };
   })()`);
-  assert.equal(g.tiles, g.width > 1180 ? 4 : g.width > 382 ? 2 : 1, `${tag}: tile columns`);
+  const columns = g.width > 1180 ? 4 : g.width > 382 ? 2 : 1;
+  assert.deepEqual(g.tiles, [columns, columns], `${tag}: both tile grids follow the viewport`);
   if (g.width > 900) {
     assert.equal(g.left.width, g.width > 1180 ? 300 : 280, `${tag}: hero figure column`);
     assert.ok(g.chart.left >= g.left.right, `${tag}: the chart sits beside the figures`);
@@ -740,6 +743,11 @@ try {
       await configure(page, viewport, theme);
       await load(page, board.url, 'results');
       await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
+      const visibleTiles = () => page.evaluate(`[...document.querySelectorAll('#tiles .tile')].filter(__audit.visible).map(el => el.dataset.tile)`);
+      const headlines = ['trades', 'won', 'avgtrade', 'dip'];
+      assert.deepEqual(await visibleTiles(), headlines, `${tag}: only headline stats start visible`);
+      await click(page, '#tiles summary');
+      assert.deepEqual(await visibleTiles(), [...headlines, 'pf', 'typical', 'besttrade', 'bestday'], `${tag}: More stats shows all eight`);
       await auditScreen(page, viewport, theme, 'results');
       if (viewport.mobile) await assertNarrowResults(page, viewport, theme);
       await checkMetricGeometry(page, tag);
@@ -767,7 +775,10 @@ try {
       }
       await page.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0)');
       await settle(page);
+      await click(page, '#tiles summary');
+      assert.deepEqual(await visibleTiles(), headlines, `${tag}: More stats collapses again`);
       await shot(page, viewport, `${viewport.name}-${theme}-results`, 'Results, design record: this week, all desks');
+      await click(page, '#tiles summary');
       const base = await rects(page, SHIFT), baseSay = await rects(page, SAY);
       let moved = [];
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
@@ -891,6 +902,7 @@ try {
       await configure(page, viewport, theme);
       await load(page, board.url, 'results');
       await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
+      await click(page, '#tiles summary');
       await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(WIDE_FONT)})`);
       await settle(page);
       await auditScreen(page, viewport, theme, 'results (wide font)');
@@ -931,7 +943,7 @@ try {
         return N(t('dip').val) === N(money(-40)) && N(t('dip').mean) === N('0,27 % below the high point') && N(r.display) === N(money(40));
       }, 'A dip in September: 15.030 down to 14.990'],
       ['empty', 'week', '2026-10-07', r => r.display === '—' && /^No trades last week\. Paper results start on 10.Sep 2026\.$/.test(r.say) && r.tiles.every(x => x.val.trim() === '—') &&
-        r.tiles.find(x => x.k === 'trades').mean === 'No finished trades' && r.rows.every(x => x.val.trim() === '—' && x.facts === 'No trades') && r.curve?.aria === 'No change in this period' && r.curve.empty &&
+        r.tiles.find(x => x.k === 'trades').mean === 'No finished trades' && r.periodResult === '—' && r.rows.every(x => x.val.trim() === '—' && x.facts === 'No trades') && r.curve?.aria === 'No change in this period' && r.curve.empty &&
         r.cal.cells.filter(c => c.day >= '2026-10-05' && c.day <= '2026-10-09').every(c => c.n === 'no trades'), 'The empty record: last week reads as the designed empty state'],
       // Real files join the same model comparisons, complete-section/reason
       // assertions and craft audit. Their own clock keeps captured dates exact.
@@ -948,6 +960,7 @@ try {
         await configure(page, viewport, theme);
         await load(page, board.url, 'results');
         await click(page, `#periodSeg [data-period="${period}"]`);
+        await click(page, '#tiles summary');
         // Step to the anchor's period.
         for (let i = 0; i < 12 && !(await page.evaluate(`document.querySelector('#cal [data-day="${anchor}"]')?.classList.contains('${period === 'month' ? 'cell' : 'inper'}')`)); i++) await click(page, '#prevPer');
         if (period === 'day') await click(page, `#cal [data-day="${anchor}"]`);
@@ -1005,7 +1018,7 @@ try {
         check('results-first-paint', `${tag}: first paint already says no data received yet`,
           (await page.evaluate('window.__resultsFirstSay')) === 'Results are unavailable: no data received yet.');
         check('AC-16', `${tag}: before the first push Results uses its existing unavailable state: reason, dashes, no zeros, dates kept`,
-          nw.say === 'Results are unavailable: no data received yet.' && nw.display === '—' && nw.split.every(x => x === '—') && nw.tiles.every(x => x.val.trim() === '—') &&
+          nw.say === 'Results are unavailable: no data received yet.' && nw.display === '—' && nw.periodResult === '—' && nw.split.every(x => x === '—') && nw.tiles.every(x => x.val.trim() === '—') &&
           nw.rows.every(x => x.val.trim() === '—') && nw.cal.cells.length >= 28 && !/€\s?0,00/.test(`${nw.say}${nw.split.join('')}`) && nw.curve?.aria === 'Results are unavailable' && nw.curve.empty, nw);
         const before = await shiftOf();
         await click(page, '#periodSeg [data-period="month"]'); await click(page, '#deskSeg [data-desk="joel"]'); await click(page, '#prevPer');
@@ -1115,7 +1128,8 @@ try {
       await click(page, '#periodSeg [data-period="week"]');
       for (let i = 0; i < 30 && N((await page.evaluate(RES)).label) !== N('26 Oct – 1 Nov 2026'); i++) await click(page, '#prevPer');
       const week = await page.evaluate(RES);
-      check('vienna', `${tag}: the week of 26 Oct – 1 Nov counts its 4 trades by Vienna date`, N(week.label) === N('26 Oct – 1 Nov 2026') && N(week.tiles.find(x => x.k === 'trades').val) === '4', { label: week.label, trades: week.tiles.find(x => x.k === 'trades').val });
+      const trades = week.tiles.find(x => x.k === 'trades').val;
+      check('vienna', `${tag}: the week of 26 Oct – 1 Nov counts its 4 trades by Vienna date`, N(week.label) === N('26 Oct – 1 Nov 2026') && N(trades) === '4', { label: week.label, trades });
       if (!viewport.mobile) {
         await click(page, '#nextMonth');
         await click(page, '#cal [data-day="2026-11-01"]');
@@ -1298,6 +1312,7 @@ try {
         await configure(page, viewport, theme);
         await load(page, board.url, 'results');
         await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
+        await click(page, '#tiles summary');
         const j = await open(board, 'week', 'j');
         compare(`${tag} week j`, j, expected(ix, inputs, 'week', inputs.today, 'j'));
         check('r1-exact', `${tag}: J's € 100.000,12345678 trade reads +€ 100.000,12 everywhere, rounded once`, N(j.split[0]) === N('+€ 100.000,12') && N(tileOf(j, 'besttrade').val) === N('+€ 100.000,12/—') &&
@@ -1991,6 +2006,7 @@ try {
       await click(page, '#periodSeg [data-period="month"]');
       await click(page, '#deskSeg [data-desk="all"]');
       await waitFor(page, 'document.querySelector("#tiles .tval .num")');
+      await click(page, '#tiles summary');
       const geometry = await rects(page, fixed), reserve = await probe(), baselineChart = await chart();
       check('period-hint', `${tag}: baseline has no hint and no clipping`, !reserve.hint && !reserve.clipped, reserve);
       // JOED-151: the design's 300 px hero column (280 px up to 1180 px); up

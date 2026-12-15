@@ -245,7 +245,14 @@
         <div class="chart rchart" id="curve"><div class="res-status" id="resStatus"></div><div class="ctip" role="tooltip"></div></div>
       </div>
     </section>
-    <div class="tiles" id="tiles" role="list"></div>
+    <div id="tiles">
+      <div class="tiles" id="headlineTiles" role="list" aria-label="Headline stats"></div>
+      <details class="more-stats">
+        <summary>More stats</summary>
+        <p id="periodResult"></p>
+        <div class="tiles" id="moreTiles" role="list" aria-label="More stats"></div>
+      </details>
+    </div>
     <div class="sec-h"><h2 id="bdTitle">By desk</h2><span class="sub">Every desk and the total, on one scale</span></div>
     <div class="card bdcard" id="breakdown"></div>
     <div class="sec-h"><h2>Calendar</h2><span class="sub">Closed-trade result per day, after fees · weeks start on Monday · click a day for its trades</span></div>

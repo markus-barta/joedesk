@@ -282,7 +282,7 @@ test('Desk scope tips explain the figures outside phone toggles and read-only ho
 });
 
 test('all eight metric info buttons preserve their original term and explanation hooks', () => {
-  for (const key of ['trades', 'won', 'avgtrade', 'pf', 'typical', 'besttrade', 'dip', 'bestday']) {
+  for (const key of ['trades', 'won', 'avgtrade', 'dip', 'pf', 'typical', 'besttrade', 'bestday']) {
     const doc = htmlDocument(tile(key, '—', 'Unavailable'));
     const button = doc.querySelector('.metric-info');
     assert.equal(button.dataset.term, key);

@@ -25,7 +25,7 @@ export const TERMS = Object.freeze({
   fees: ['Fees', 'Commissions the broker charges: at least $ 0,35 per order on this paper account.', 'Commissions'],
   trades: ['Trades', 'Finished round trips: a buy and its matching sell, or the reverse for a short.', 'Closed round trips'],
   won: ['Trades won', 'The share of finished trades that made money. Trades that ended at zero are left out.', 'Win rate'],
-  avgtrade: ['Average result per trade', 'The closed result divided by the number of trades. Above zero means a typical trade earns.', 'Expectancy'],
+  avgtrade: ['Avg per trade', 'The closed result divided by the number of trades. Above zero means a typical trade earns.', 'Expectancy'],
   pf: ['Gains against losses', 'All gains divided by all losses. Above 1 means more was won than lost.', 'Profit factor'],
   typical: ['Typical win and loss', 'The average winning trade next to the average losing trade.', 'Average win, average loss'],
   besttrade: ['Best and worst trade', 'The single trade that gained most, and the one that lost most.', 'Largest win, largest loss'],

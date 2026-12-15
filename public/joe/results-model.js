@@ -10,6 +10,9 @@ import { basisKey, meaningful, rowAt } from './history-model.js';
 import { STARTING_MONEY, percentOf } from './performance.js';
 
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
+// Use the same groups and order even before the first record arrives.
+export const HEADLINE_TILES = Object.freeze(['trades', 'won', 'avgtrade', 'dip']);
+export const MORE_TILES = Object.freeze(['pf', 'typical', 'besttrade', 'bestday']);
 const DESK_INDEX = Object.freeze({ j: 0, joe: 1, joel: 2 });
 // Before tracking starts each desk holds its € 5.000 of practice capital.
 export const START_EQUITY = 5000n * UNIT;

@@ -695,6 +695,10 @@ dialog.dlg::backdrop { background: var(--scrim); }
 /* Eight tiles: title with its explanation behind the info control, one value
    that steps its size down to the tile's own width (never clips), what it means. */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
+/* More stats stays in the document while closed, out of layout and tab order. */
+.more-stats > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.more-stats:not([open]) > :not(summary) { display: none; }
+.more-stats #periodResult { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .tile { container-type: inline-size; display: grid; grid-template-rows: 26px 30px 18px; row-gap: 2px; min-width: 0; padding: 12px 14px 11px; }
 .tile-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-top h3 { flex: 1; min-width: 0; font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--ink-2); }
@@ -893,6 +897,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .cal .agenda-date { display: inline; }
   .cal .grid-date { display: none; }
   .tiles { grid-template-columns: minmax(0, 1fr); }
+  /* Keep the result and its scope together when the amount gains a digit. */
+  .more-stats #periodResult { font-size: 12px; letter-spacing: -.02em; }
 }
 /* ==================== end of Results ==================== */
 
@@ -1512,7 +1518,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #chartTitle .dis-sub { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--ink-2); }
   .disclosure-warning { display: flex; align-items: flex-start; gap: 4px; grid-column: 1 / -1; height: 28px; min-width: 0; font-size: 11px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
   .disclosure-warning .i { flex: none; width: 12px; height: 12px; margin-top: 1px; }
-  /* Keep the warning reserve even when empty; reasons occupy one fixed line. */
+  /* Reasons occupy one fixed line. */
   .disclosure-warning .summary-text { display: block; flex: 1; min-width: 0; height: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
   /* Open sections explain their shared reason in the body. Keep the same
      summary reserve; a collapsed section always exposes its icon and reason. */
@@ -1557,6 +1563,21 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #chartDetail { padding: 0 12px 12px; }
   .positions-section .sec-h, .kept-section .sec-h { margin: 0 0 8px; }
   #positionsDetail, #keptDetail { padding: 0 12px 12px; }
+}
+
+/* Collapsed phone sections fit a title and one warning without moving the
+   next card. Center the title when there is no warning to show. */
+@media (max-width: 480px) {
+  .desk-disclosure:not(.desk-row)[aria-expanded="false"] {
+    min-height: 48px; padding-block: 6px; align-content: center;
+  }
+  .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning { height: 14px; }
+  .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning:empty { display: none; }
+  /* Drop the tablet divider. The market title and state share 32px, leaving
+     room for a real warning without reserving an empty row. */
+  #deskHero .hero-r:has(> .desk-disclosure[aria-expanded="false"]) { padding-top: 0; border-top: 0; }
+  #deskHero .hero-r > .desk-disclosure[aria-expanded="false"] { padding-block: 1px; line-height: 16px; }
+  [aria-expanded="false"] > #chartTitle .dis-sub { line-height: 14px; }
 }
 
 /* ---------- Header, nav and the phone's bottom bar ----------

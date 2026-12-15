@@ -577,6 +577,23 @@ try {
     const after = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
     check('phone-first', `${viewport.name} ${theme}: collapsed boxes have exactly 0 px shift on a refresh/tick`, JSON.stringify(before) === JSON.stringify(after), { before, after });
   }
+  // Measure the whole collapsed cards, including the market's wrapper and subtitle.
+  for (const width of [390, 430]) {
+    await configure(page, { ...VIEWPORTS[2], width }, 'light', { scale: 3 });
+    await settle(page);
+    const cards = await page.evaluate(`['account', 'chart', 'positions', 'kept'].map(key => {
+      const b = document.querySelector('[data-desk-disclosure="' + key + '"]');
+      const button = b.getBoundingClientRect(), title = b.firstElementChild.getBoundingClientRect();
+      const warning = b.querySelector('.disclosure-warning');
+      return { key, collapsed: b.getAttribute('aria-expanded') === 'false', height: button.height,
+        cardHeight: b.parentElement.getBoundingClientRect().height, subtitleHeight: b.querySelector('.dis-sub')?.getBoundingClientRect().height,
+        centered: Math.abs((title.top - button.top) - (button.bottom - title.bottom)) <= 1,
+        empty: warning.matches(':empty'), warningHeight: warning.getBoundingClientRect().height };
+    })`);
+    check('phone-first', `${width} @3x: 48px collapsed cards keep the market subtitle and fit one warning line`,
+      cards.every(c => c.collapsed && c.height === 48 && c.cardHeight === 48 && (c.key !== 'chart' || c.subtitleHeight > 0) &&
+        (c.empty ? c.centered && !c.warningHeight : c.warningHeight === 14)), cards);
+  }
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
     await configure(page, viewport, theme);
     await load(page, board.url, 'desk');
@@ -1072,6 +1089,19 @@ try {
       if (!live && (viewport.name === '1440' || viewport.mobile)) await shot(page, viewport, `${viewport.name}-${theme}-desk-state-no-data`, 'Desk, NO DATA (no snapshot yet)');
       if (live) continue;
       await auditScreen(page, viewport, theme, 'desk (no data)');
+      if (viewport.mobile) {
+        await setDeskDisclosures(page, false);
+        const market = await page.evaluate(`(() => {
+          const warning = document.querySelector('#chartSummary .summary-text');
+          const subtitle = document.querySelector('#chartTitle .dis-sub').getBoundingClientRect();
+          const card = document.querySelector('#deskHero .hero-r').getBoundingClientRect();
+          const line = warning.getBoundingClientRect();
+          return { height: card.height, text: warning.innerText, line: line.height,
+            fits: subtitle.bottom <= line.top && line.bottom <= card.bottom };
+        })()`);
+        check('nodata', `${tag}: the collapsed market fits its state and a single History warning in 48px`,
+          market.height === 48 && market.line === 14 && market.fits && market.text.includes('History'), market);
+      }
       await go(page, 'history');
       const h = await page.evaluate(HIST_TEXT);
       check('nodata', `${tag}: History not reported says so and offers Retry`, h.state === 'not reported' && h.status === 'History has not arrived yet.' && h.retry, h);
