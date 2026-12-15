@@ -632,11 +632,11 @@ export function tintStep(units, max) {
 export const unitsCents = cents;
 
 // The hero chart: the period's result so far from € 0 (v for drawing, u in
-// exact units for the text), on a real time axis. Day draws every observed
-// intraday point and now. Other periods put each session close at the end of
-// its Vienna date and today's money at now, over the period's own dates
-// (domain): missing dates keep their width, a session the record has no close
-// for breaks the line, and before tracking the line is zero by definition.
+// exact units for the text), on a real time axis. Day draws the intraday
+// observations and ends at now or a known close. Other periods put each
+// session close at the end of its Vienna date and today's money at now.
+// Missing dates keep their width, a session without a close breaks the
+// line, and before tracking the line is zero by definition.
 // Across a change of bookkeeping basis nothing is drawn (cut).
 export function curve(ix, per, desks, ctx) {
   const end = compareDates(per.end, ctx.today) > 0 ? ctx.today : per.end, day = per.p === 'day';
@@ -649,6 +649,12 @@ export function curve(ix, per, desks, ctx) {
     if (end === ctx.today && endE !== null && ctx.nowMs && (!pts.length || ctx.nowMs > pts[pts.length - 1].x)) pts.push({ x: ctx.nowMs, v: cents(endE - startE), u: endE - startE, at: ctx.nowMs, now: true });
     if (pts.length < 2 && endE !== null) {
       return { pts: [{ x: 0, v: 0, u: 0n, edge: 'start' }, { x: 1, v: cents(endE - startE), u: endE - startE, edge: end === ctx.today ? 'now' : 'close' }], startE, day: true, edges: true, domain: [0, 1] };
+    }
+    // History can stop before the day's final valuation. Mark a differing
+    // close at the Vienna day boundary only with same-day money for every desk.
+    if (end !== ctx.today && endE !== null && pts.at(-1).u !== endE - startE &&
+        deskIdx(desks).every(desk => closeDate(ix, desk, end) === end)) {
+      pts.push({ x: viennaMidnight(addDays(end, 1)), v: cents(endE - startE), u: endE - startE, edge: 'close' });
     }
     return { pts, startE, day: true, domain: pts.length ? [pts[0].x, pts[pts.length - 1].x] : [0, 1] };
   }
