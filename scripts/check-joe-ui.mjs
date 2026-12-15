@@ -94,7 +94,7 @@ required(/KEEP_FLOOR = Object\.freeze\(\['SXR8', 'TSLA'\]\)/.test(model) && /can
 const { TERMS } = await import(pathToFileURL(join(root, "terms.js")).href);
 const used = new Set();
 for (const [, text] of [...modules, ["index.html", files["index.html"]]]) {
-  for (const [, key] of text.matchAll(/(?:term|learnBtn)\('([a-z0-9]+)'/g)) used.add(key);
+  for (const [, key] of text.matchAll(/(?:term|learnBtn|scopeInfo)\('([a-z0-9]+)'/g)) used.add(key);
   for (const [, key] of text.matchAll(/data-term="([a-z0-9]+)"/g)) used.add(key);
 }
 for (const key of used) required(TERMS[key], `term "${key}" has no explanation`);

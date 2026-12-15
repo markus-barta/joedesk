@@ -90,7 +90,7 @@ export const GROUPS = Object.freeze([
     ['secretSlots.agenix', 'Host secret store', 'Locked secrets on the host.', 'Reference names only. Rotation and injection stay in the host secret workflow.', 'Host secret store, read-only', 'refs'],
     ['secretSlots.janus', 'Handed-out secrets', 'Locked secrets handed out by the secrets service.', 'Reference names only. Their values never enter this screen.', 'Secrets service, read-only', 'refs']] },
   { id: 'mac', icon: 'folder', nav: 'Old Mac paths', title: 'Old Mac paths', purpose: 'Historical locations, kept visible so nobody edits a mirror.', fields: [
-    ['mac.shared.configPath', 'Old settings mirror', 'A former copy of the settings file.', 'JoeDesk never reads it; the live file is shown under Where this is defined.', 'Mac-side mirror', 'fixed', { why: 'Read-only · not used' }],
+    ['mac.shared.configPath', 'Old settings mirror', 'A former copy of the settings file.', 'JoeDesk never reads it. See the current file under Where this is defined.', 'Mac-side mirror', 'fixed', { why: 'Read-only · not used' }],
     ['mac.shared.docsPath', 'Old documentation folder', 'A former documentation location.', 'Kept for reference; it does not control the board.', 'Mac-side documentation', 'fixed', { why: 'Read-only · not used' }],
     ['mac.knobs.syncMode', 'How readers reload', 'Readers reload when the version changes.', 'Fixed by the settings format: Amy and the desks reread the file only when its version changes.', 'Amy and desk processes', 'fixed', {}]] },
 ].map(g => Object.freeze({ ...g, fields: Object.freeze(g.fields.map(([key, label, help, long, scope, type, x = {}]) => Object.freeze({ key, label, help, long, scope, type, x: Object.freeze(x), group: g.id }))) })));
@@ -125,8 +125,8 @@ export const SOURCES = Object.freeze({
   'desks.maxBusyDesks': 'trading-team/CONFIG.md is an old policy note; JoeDesk does not read it',
   'desks.stage0.capEur': 'trading-team/CONFIG.md has old context; not used for this setting',
   'desks.keep': 'desk journals are evidence only; they never change the kept list',
-  'quota.grok.reservePct': 'quota-state.json is a live reading, not a setting',
-  'quota.codex.reservePct': 'quota-state.json is a live reading, not a setting',
+  'quota.grok.reservePct': 'quota-state.json only reports current capacity',
+  'quota.codex.reservePct': 'quota-state.json only reports current capacity',
   'quota.behavior.amber': 'quota-state.json reports capacity; the response is chosen here',
   'cadence.usOpenArm': 'schedulers must read this version; wiring is outside JoeDesk',
   'cadence.wakeWindows': 'schedulers must adopt these windows',

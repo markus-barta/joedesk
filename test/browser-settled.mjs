@@ -132,7 +132,7 @@ test('executor header payload settles the live page then measures both synthetic
   let frame = 0;
   const reads = [], attrs = {};
   const box = { top: 0, bottom: 58, left: 16, right: 100, width: 84, height: 58 };
-  const button = { innerHTML: 'live', title: 'Live', getBoundingClientRect: () => box,
+  const button = { innerHTML: 'Updated 11 s ago', title: 'Updated 11 s ago', getBoundingClientRect: () => box,
     setAttribute: (key, value) => { attrs[key] = value; }, getAttribute: key => attrs[key],
     querySelector: selector => selector === 'b' ? { get innerText() { return button.innerHTML; } } : { getAttribute: () => '#i-half' } };
   const row = { getBoundingClientRect: () => box, querySelector: () => button };
@@ -140,7 +140,7 @@ test('executor header payload settles the live page then measures both synthetic
     document: { fonts: { ready: Promise.resolve() }, documentElement: { clientWidth: 1009, scrollWidth: 1009 },
       getElementById: () => button, querySelector: () => row },
     requestAnimationFrame: done => {
-      frame++; button.innerHTML = 'live'; button.title = 'Live'; attrs['aria-label'] = 'Live'; done();
+      frame++; button.innerHTML = 'Updated 11 s ago'; button.title = 'Updated 11 s ago'; attrs['aria-label'] = 'Updated 11 s ago'; done();
     }, Date: { now: () => frame * 500 }, getComputedStyle: () => ({ paddingLeft: '16px', paddingRight: '16px' }),
     __audit: { rects: () => { reads.push({ frame, html: button.innerHTML }); return [box]; },
       clamps: () => [{ text: button.innerHTML, ok: true }], horizontal: () => ({ scroll: 1009, client: 1009 }), clipping: () => [] },

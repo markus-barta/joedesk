@@ -37,7 +37,7 @@ try {
       await go(page, screen);
       const before = await page.evaluate(rectangles);
       const state = await page.evaluate(`({screen:document.body.dataset.screen, sentence:document.getElementById('hdrHealth').title, expanded:document.getElementById('hdrHealth').getAttribute('aria-expanded'), old:!!document.querySelector('#health,.hstrip,#footData')})`);
-      test(`${tag} ${screen}: one live status, no old strip or footer age`, /^Live · updated/.test(state.sentence) && state.expanded==='false' && !state.old);
+      test(`${tag} ${screen}: one freshness status, no old strip or footer age`, /^Updated \d+\ss ago$/.test(state.sentence) && state.expanded==='false' && !state.old);
       await page.evaluate(`document.getElementById('hdrHealth').focus(); document.getElementById('hdrHealth').click()`); await settle(page);
       test(`${tag} ${screen}: Details opens without navigation or movement`, await page.evaluate(`document.body.dataset.screen===${JSON.stringify(screen)} && document.getElementById('healthPop').classList.contains('on') && document.getElementById('hdrHealth').getAttribute('aria-expanded')==='true'`) && JSON.stringify(before)===JSON.stringify(await page.evaluate(rectangles)));
       for (const term of ['broker','halt','datafrom','heartbeat']) {
@@ -68,7 +68,7 @@ try {
     test(`${tag}: halt repeats on no navigation announcement`,await page.evaluate('window.__statusAnnouncements.length===1'));
     await go(page,'settings'); test(`${tag}: tone change moves nothing`,JSON.stringify(baseline)===JSON.stringify(await page.evaluate(rectangles)));
     snapshot.seq=halted.seq+1; test(`${tag}: recovery accepted`,(await board.push(snapshot)).status===200); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-    test(`${tag}: recovery announced once`,await page.evaluate(`window.__statusAnnouncements.length===2 && document.getElementById('statusAnnouncement').textContent==='Live. Numbers are up to date.'`));
+    test(`${tag}: recovery announced once`,await page.evaluate(`window.__statusAnnouncements.length===2 && document.getElementById('statusAnnouncement').textContent==='Numbers are up to date.'`));
     await page.evaluate('window.__statusObserver.disconnect()');
 
     await page.evaluate(`document.getElementById('set-about').scrollIntoView({block:'center'})`); await settle(page);

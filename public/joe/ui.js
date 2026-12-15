@@ -44,6 +44,9 @@ const entryOf = (key, now = null, since = null) => {
   return [entry[0], entry[1].replace('{nyMidnightVienna}', viennaTime), entry[2]];
 };
 export const learnBtn = key => `<button type="button" class="learn" data-term="${esc(key)}" data-learn="1" aria-expanded="false" aria-label="Learn: ${esc(entryOf(key)[0])}">${icon('book')}Learn</button>`;
+// Keep scope help separate from the phone's section toggle.
+export const scopeInfo = (key, { id, label = `Learn about ${TERMS[key][0]}` } = {}) =>
+  `<button type="button" class="learn scope-info"${id ? ` id="${esc(id)}"` : ''} data-term="${esc(key)}" data-learn="1" aria-expanded="false" aria-label="${esc(label)}">${icon('info')}</button>`;
 export const term = (key, text) => `<button type="button" class="term" data-term="${key}">${esc(text ?? TERMS[key][0])}</button>`;
 
 const ST_ICON = { ok: 'ok', warn: 'half', bad: 'stop', none: 'ring' };
@@ -85,6 +88,15 @@ export function fitStatusLine(control, line, narrow = matchMedia('(max-width: 11
   line.setAttribute('aria-hidden', String(!visible));
 }
 
+// A scope can supply already escaped figures alongside the glossary entry.
+// Refresh a pinned explanation when its figures change, even without a new click.
+const termDetails = new WeakMap();
+export function setTermDetails(el, html) {
+  if (!el || termDetails.get(el) === html) return;
+  termDetails.set(el, html);
+  if (rebuilt.tip?.anchor() === el) rebuilt.tip.refresh(el);
+}
+
 // One shared, opaque tip. Hover or focus shows it, a click or tap pins it,
 // Escape closes it and keeps focus; scrolling closes it only if the anchor moved.
 // A clamped sentence (data-say) shows itself whole there on a click, tap or
@@ -120,6 +132,7 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     at = { x: r.left, y: r.top };
   }
   function fill(el) {
+    tip.role = 'tooltip';
     if (el.dataset.say) {
       if (!TERMS[el.dataset.say]) return false;
       tip.innerHTML = `<b>${esc(TERMS[el.dataset.say][0])}</b>${el.querySelector('[data-clamp]')?.innerHTML ?? ''}`;
@@ -127,7 +140,9 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     }
     const entry = entryOf(el.dataset.term, now(), since());
     if (!entry) return false;
-    tip.innerHTML = `<b>${esc(entry[0])}</b>${esc(entry[1])}<span class="t2">${el.dataset.learn ? 'Term' : 'Also called'}: ${esc(entry[2])}</span>`;
+    const details = termDetails.get(el);
+    tip.innerHTML = `<b>${esc(entry[0])}</b>${details ?? ''}${esc(entry[1])}<span class="t2">${el.dataset.learn ? 'Term' : 'Also called'}: ${esc(entry[2])}</span>`;
+    if (details && tip.querySelector('a[href]')) tip.role = 'group';
     return true;
   }
   function show(el, pin) {
@@ -194,6 +209,12 @@ export function initTips({ now = () => null, since = () => null } = {}) {
   // A rebuilt section hands an open tip to the same term in the new markup.
   rebuilt.tip = {
     anchor: () => anchor,
+    refresh(el) {
+      const focused = tip.contains(document.activeElement);
+      fill(el);
+      if (focused) (tip.querySelector('a[href]') ?? el).focus({ preventScroll: true });
+      place(el);
+    },
     // Focus handed back by a rebuild is not a new focus: it leaves the tip as it was.
     focus(el) {
       quiet = el;
@@ -258,6 +279,18 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     if (!overTip(e.target)) hide(true);
   }, true);
   document.addEventListener('keydown', e => {
+    // The pinned account tip lives at the end of the document. Put its
+    // Settings link next to the button in the keyboard sequence.
+    if (e.key === 'Tab' && pinned && tip.role === 'group') {
+      if (e.target === anchor && !e.shiftKey) {
+        e.preventDefault();
+        tip.querySelector('a[href]').focus({ preventScroll: true });
+      } else if (overTip(e.target)) {
+        rebuilt.tip.focus(anchor);
+        if (e.shiftKey) e.preventDefault();
+        else hide(true);
+      }
+    }
     if (e.key !== 'Escape' || !anchor) return;
     const el = anchor;
     hide(true);

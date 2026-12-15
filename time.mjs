@@ -108,7 +108,7 @@ export function sessionDayName(day) {
 
 // The session Desk's first figure is about at an instant, and its dated label:
 // - live: during the regular session of the instant's New York day,
-//   "Today · Thu 29 Oct · live";
+//   "Today · Thu 29 Oct";
 // - closed: from that session's close until New York midnight,
 //   "Thu 29 Oct · session closed";
 // - last: from New York midnight until the open, and all day on a day without
@@ -123,7 +123,7 @@ export function sessionLabel(instant) {
   if (s.openAt && at >= Date.parse(s.openAt)) {
     const phase = at < Date.parse(s.closeAt) ? 'live' : 'closed';
     return { phase, day: s.day, openAt: s.openAt, closeAt: s.closeAt,
-      text: phase === 'live' ? `Today · ${sessionDayName(s.day)} · live` : `${sessionDayName(s.day)} · session closed` };
+      text: phase === 'live' ? `Today · ${sessionDayName(s.day)}` : `${sessionDayName(s.day)} · session closed` };
   }
   const last = previousSession(instant);
   return last && { phase: 'last', ...last, text: `Last session · ${sessionDayName(last.day)}` };

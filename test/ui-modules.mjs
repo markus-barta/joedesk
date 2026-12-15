@@ -493,7 +493,7 @@ test('unmapped positions: visible reason, honest row count, neutral identity, la
     { ...structuredClone(mapped), desk: null, symbol: 'OLD', scope: 'legacy' });
   const context = value => ({ states: panelStates({ data: { value } }, value.receivedAt), feeds: { data: { value } }, now: value.receivedAt });
   const before = context(data), baseline = positionsHtml(before);
-  assert.equal(baseline.sub, '4 open · desk positions only · each in its own currency', 'no unmapped rows: byte-identical subtitle');
+  assert.equal(baseline.sub, '4 open', 'no unmapped rows: just the count');
   // Put it first in the input, with a symbol that also sorts before the desks.
   data.positions.rows.unshift(unmapped);
   const after = context(data), rendered = positionsHtml(after);
@@ -509,7 +509,7 @@ test('unmapped positions: visible reason, honest row count, neutral identity, la
   }
   assert.match(htmlDocument(rendered.html).querySelector('.pstate').textContent, /Prices unavailable · not exact$/);
   assert.doesNotMatch(row, /class="position-reasons"/, 'matching row reasons belong to the section; the unmatched desk explanation stays in the row');
-  assert.equal(rendered.sub, '5 open · 1 not matched to a desk · each in its own currency');
+  assert.equal(rendered.sub, '5 open · 1 not matched to a desk');
   assert.equal(Number.parseInt(rendered.sub), [...rendered.html.matchAll(/<div class="prow" data-desk=/g)].length,
     'open count matches every listed row, including legacy and unmapped positions');
   for (const name of DATA_PANELS.filter(name => name !== 'positions')) {
@@ -518,10 +518,10 @@ test('unmapped positions: visible reason, honest row count, neutral identity, la
   assert.equal(heroLeft(after), heroLeft(before), 'Today totals and account figures stay unchanged');
   assert.equal(keptHtml(after), keptHtml(before));
   const only = context({ ...data, positions: { ...data.positions, rows: [unmapped] } });
-  assert.equal(positionsHtml(only).sub, '1 open · 1 not matched to a desk · each in its own currency');
+  assert.equal(positionsHtml(only).sub, '1 open · 1 not matched to a desk');
   assert.ok(positionsHtml(only).html.includes(label), 'zero desk rows still shows the unmapped position');
   const multiple = context({ ...data, positions: { ...data.positions, rows: [...data.positions.rows, { ...unmapped, symbol: 'BBB' }] } });
-  assert.equal(positionsHtml(multiple).sub, '6 open · 2 not matched to a desk · each in its own currency');
+  assert.equal(positionsHtml(multiple).sub, '6 open · 2 not matched to a desk');
 });
 
 test('kept worth: one null summand withholds the complete total rather than showing a partial sum', () => {
@@ -645,7 +645,7 @@ test('header: every ranked reason carries a complete sentence and the existing t
     const view = headerHealth(b, { reason, tone, statusTone });
     const sentence = health.statusPresentation(b, { reason, tone, statusTone }).sentence;
     assert.ok(view.html.includes(`tone-${statusTone}`));
-    assert.equal(view.label, `${tone === 'green' ? 'Live. Numbers are up to date' : sentence}. Open status details.`);
+    assert.equal(view.label, `${tone === 'green' ? 'Numbers are up to date' : sentence}. Open status details.`);
     assert.equal(view.title, sentence);
     assert.doesNotMatch(view.html, /lbl-long|Board OK|Broker OK/);
   }
@@ -658,7 +658,7 @@ test('header: capture leaves the header unchanged; ledger Needs fix carries its 
   const view = () => headerHealth(b, health.boardHealthPresentation(b.states, b.feeds, b.now));
   const healthy = view();
   assert.match(healthy.html, /#i-check/);
-  assert.equal(healthy.label, 'Live. Numbers are up to date. Open status details.');
+  assert.equal(healthy.label, 'Numbers are up to date. Open status details.');
   assert.equal(healthy.title, healthy.sentence);
   Object.assign(b.feeds.data.value.safety.executor, { status: 'degraded', reason: 'results_capture_failed' });
   assert.deepEqual(view(), healthy);
