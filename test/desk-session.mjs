@@ -143,7 +143,7 @@ test('JOED-158 positions cache: receipt, reason, retention, KEEP and rejection i
 
 test('JOED-153 M1: the first figure names its session in every phase, with its own link and term', () => {
   for (const [now, phase, label, term, href] of [
-    [NOW, 'live', `Today · Wed 14${NB}Oct · live`, 'today', '#results?period=day&date=2026-10-14&desk=all'],
+    [NOW, 'live', `Today · Wed 14${NB}Oct`, 'today', '#results?period=day&date=2026-10-14&desk=all'],
     ['2026-10-14T21:00:00.000Z', 'closed', `Wed 14${NB}Oct · session closed`, 'closedday', '#results?period=day&date=2026-10-14&desk=all'],
     ['2026-10-15T12:00:00.000Z', 'last', `Last session · Wed 14${NB}Oct`, 'lastsession', '#results?period=day&date=2026-10-14&desk=all'],
     ['2026-10-17T10:00:00.000Z', 'last', `Last session · Fri 16${NB}Oct`, 'lastsession', null],

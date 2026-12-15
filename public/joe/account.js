@@ -5,7 +5,7 @@
 // then a stock-app chart (1D to All) of what the board server recorded, with
 // History's natural input and, on wider screens, an overview strip.
 // Read-only: nothing here can trade, and kept holdings are never actionable.
-import { $, $$, icon, term, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
+import { $, $$, icon, scopeInfo, setTermDetails, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
 import { esc, money, digits, dayDM, dayDDM, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
@@ -22,7 +22,7 @@ const MIN = 60e3;
 // The chart's state: the chosen range, a window the viewer moved (null while
 // a range shows) and whether it follows the newest value. full and shown are
 // the loaded range and the window drawn last, for the input below.
-export const AS = { range: '1M', view: null, follow: true, details: false, full: null, shown: null };
+export const AS = { range: '1M', view: null, follow: true, full: null, shown: null };
 // The account history as last read: the accepted series (kept through failed
 // reads), why the last read failed, and when to read again.
 const store = { value: null, reason: 'loading', loadedAt: null, key: null, version: 0, busy: false, next: 0 };
@@ -145,7 +145,7 @@ export function subParts(ctx, start = accountStart(), settings = boardSettingsSt
   return {
     wide: `<span class="acct-item">${since.wide}</span>${sep}<span class="acct-item">${cash}</span>${sep}<span class="acct-item">${keptWide}</span>`,
     narrow: `<span class="acct-item">${since.narrow}</span> · <span class="acct-item">${cash}</span>`,
-    details: `<p>EUR is the base currency of the whole Interactive Brokers ${term('paperacct', 'paper account')}.</p><p>${keptDetail}</p>${since.detail ? `<p>${since.detail}</p>` : ''}`,
+    details: `<div class="acct-details"><p>EUR is the base currency of the whole Interactive Brokers paper account.</p><p>${keptDetail}</p>${since.detail ? `<p>${since.detail}</p>` : ''}</div>`,
   };
 }
 
@@ -595,7 +595,7 @@ export function renderAccount(ctx) {
   const parts = subParts(ctx);
   patch($('#acctSub'), parts.wide);
   patch($('#acctSubN'), parts.narrow);
-  patch($('#acctDetails'), parts.details);
+  setTermDetails($('#acctDetailsBtn'), parts.details);
   root.dataset.history = store.value ? 'ok' : store.reason ?? 'ok';
   // The chart and the strip are drawn again only for what drawKey names; a
   // new live value inside the minute moves in place (moveLive).
@@ -1019,12 +1019,11 @@ function bindControls() {
 // listeners. Account details opens from the scope line at every width.
 export function accountSkeleton() {
   const ranges = M.RANGES.map(r => `<button type="button" data-acct-range="${r}" aria-pressed="${r === AS.range}" title="${esc(M.RANGE_TITLE[r])}"><span class="mono">${r}</span></button>`).join('');
-  return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle">Whole paper account</h2><span class="acct-chip mono">EUR</span><button type="button" class="learn scope-info" id="acctDetailsBtn" aria-label="Account details" aria-expanded="false" aria-controls="acctDetails">${icon('info')}</button></div>
+  return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle">Whole paper account</h2><span class="acct-chip mono">EUR</span>${scopeInfo('paperacct', { id: 'acctDetailsBtn', label: 'Account details' })}</div>
     <div class="acct-value" id="acctValue"></div>
     <div class="acct-change" id="acctChange"></div>
     <p class="acct-sub acct-wide" id="acctSub"></p>
     <p class="acct-sub acct-narrow" id="acctSubN"></p>
-    <div class="acct-details" id="acctDetails" hidden></div>
     <div class="seg acct-ranges" role="group" aria-label="Chart range" id="acctRanges">${ranges}</div>
     <div class="chart acct-chart" id="acctChart"><div class="ctip" id="acctTip" aria-hidden="true"></div></div>
     <p class="vh" id="acctInspectHelp">Use Left and Right to read the recorded values, Home and End for the ends, and Page Up and Page Down for larger steps. Shift with Left and Right moves the shown time, plus and minus zoom, and 0 shows everything loaded. Escape leaves the chart’s reading; Tab moves on.</p>
@@ -1052,11 +1051,6 @@ export function initAccount() {
   $('#acctRanges').addEventListener('click', e => {
     const b = e.target.closest('[data-acct-range]');
     if (b) chooseRange(b.dataset.acctRange);
-  });
-  $('#acctDetailsBtn').addEventListener('click', () => {
-    AS.details = !AS.details;
-    $('#acctDetailsBtn').setAttribute('aria-expanded', String(AS.details));
-    $('#acctDetails').hidden = !AS.details;
   });
   bindChart($('#acctChart'), $('#acctTrack'));
   bindControls();

@@ -133,6 +133,24 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
   const open = await phoneDeskSnapshot(page);
   check('phone-first', `${tag}: one tap per section exposes every retained detail, including charts`, open.controls.every(c => c.expanded === 'true' && !c.hidden && c.visible) &&
     await page.evaluate(`document.querySelectorAll('.dcard .spark').length === 3 && [...document.querySelectorAll('.dcard .spark')].every(__audit.visible) && document.querySelector('#heroChart > svg')`), open.controls);
+  // Probe the edges, including the first desk row just below its scope line.
+  const targets = await page.evaluate(`(() => {
+    const buttons = [...document.querySelectorAll('#scr-desk .scope-info, #acctRanges button, #desks .desk-row')];
+    const failures = [];
+    for (const b of buttons) {
+      b.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const { left, top, width, height } = b.getBoundingClientRect();
+      const x = left + width / 2, y = top + height / 2;
+      const points = [[x, y], [left + 1, y], [left + width - 1, y], [x, top + 1], [x, top + height - 1]];
+      if ((b.matches('.scope-info') && (width < 44 || height < 44)) ||
+          points.some(([px, py]) => !b.contains(document.elementFromPoint(px, py)))) {
+        failures.push({ button: b.dataset.term ?? b.dataset.acctRange ?? b.dataset.deskDisclosure, width, height });
+      }
+    }
+    window.scrollTo(0, 0);
+    return { failures, scopes: buttons.filter(b => b.matches('.scope-info')).length };
+  })()`);
+  check('AC-43', `${tag}: 44 px info buttons leave range pills and desk rows tappable`, targets.scopes === 6 && !targets.failures.length, targets);
 }
 
 async function deskChecks(page, viewport, theme, snapshot) {
@@ -145,12 +163,12 @@ async function deskChecks(page, viewport, theme, snapshot) {
       cashReason: k.querySelector('.cash-caption .cash-reason')?.innerText.trim(), muted: Boolean(k.querySelector('.cash-amount.muted')) });
     const say = document.querySelector('#heroL .say > span');
     return {
-      header, boardOkElsewhere: /Board OK/.test(rest), strip: t('#healthPop .health-facts'), freshCheckins: [...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim()),
+      header, deskLive: /\\blive\\b/i.test(t('#scr-desk')), boardOkElsewhere: /Board OK/.test(rest), strip: t('#healthPop .health-facts'), freshCheckins: [...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim()),
       display: t('#heroL .display'), kpis: [...document.querySelectorAll('#heroL .kpi')].map(kpi),
       account: (() => { const cash = [...document.querySelectorAll('#acctHero [data-cash]')].find(__audit.visible);
         return { title: t('#acctTitle'), base: t('#acctHero .acct-chip.mono'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
           cash: cash ? { text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state, muted: Boolean(cash.querySelector('b.muted')) } : null }; })(),
-      eyebrow: t('#desksEyebrow'), scopes: [...document.querySelectorAll('#scr-desk .scope-info')].filter(__audit.visible).map(b => b.dataset.term ?? b.getAttribute('aria-controls')),
+      eyebrow: t('#desksEyebrow'), scopes: [...document.querySelectorAll('#scr-desk .scope-info')].filter(__audit.visible).map(b => b.dataset.term),
       say: { text: say.innerText, lines: Math.round(say.scrollHeight / parseFloat(getComputedStyle(say).lineHeight)) },
       market: { title: t('#heroSession .mkt-t'), sub: t('#heroSession .mkt-s'), ny: t('#heroSession .mkt-ny'), bar: document.querySelector('#heroSession .daybar')?.getAttribute('aria-label'),
         slot: document.getElementById('sessSlot').getBoundingClientRect().height, line: Boolean(document.querySelector('#heroChart > svg')) },
@@ -173,18 +191,19 @@ async function deskChecks(page, viewport, theme, snapshot) {
         pointer: [r, ...r.querySelectorAll('*')].some(n => getComputedStyle(n).cursor === 'pointer'), hover: r.matches(':hover') })),
       keptCap: t('#kept .keep-cap'), keptTerm: document.querySelector('#kept .keep-cap .scope-info')?.dataset.term, keptState: t('#kept .pstate'), notJoe: document.body.innerText.includes('not traded by Joe'),
     }; })()`).then(copyText);
-  check('AC-18', `${tag}: one freshness control and no fresh card check-ins or visible status strip`, /Updated \d+\ss/.test(d.header) && !d.boardOkElsewhere && !d.freshCheckins && !await page.evaluate(`Boolean(document.querySelector('#health, .hstrip, #footData'))`), d);
+  check('AC-18', `${tag}: one freshness control and no fresh card check-ins or visible status strip`, /Updated \d+\ss/.test(d.header) && !/\blive\b/i.test(d.header) &&
+    !d.deskLive && !d.boardOkElsewhere && !d.freshCheckins && !await page.evaluate(`Boolean(document.querySelector('#health, .hstrip, #footData'))`), d);
   // JOED-153: the desks' summary row is Open result and Desks' money; the
   // whole account (incl. kept holdings) and Cash are the whole-account block's,
   // which fills the slot above the hero (JOED-156).
   const held = snapshot.positions.rows.filter(r => r.scope === 'stage0' && r.desk && decimalUnits(r.quantity) !== 0n).length;
   const sinceCaption = copyText(await page.evaluate(`__audit.deskCaption(document.querySelector('[data-cell="hero.since"]'))`));
   check('AC-19', `${tag}: Today and Since start remain primary and name their session; the summary row and the whole-account block keep their captions`, Boolean(d.display) && d.primary.length === 2 &&
-    d.primary.map(p => p.label).join() === 'Today · Wed 14 Oct · live,Since 10 Sep' && d.primary[0].phase === 'live' && d.primary[0].dot && !d.primary[1].dot &&
+    d.primary.map(p => p.label).join() === 'Today · Wed 14 Oct,Since 10 Sep' && d.primary[0].phase === 'live' && d.primary[0].dot && !d.primary[1].dot &&
     d.kpis.map(k => k.dt).join() === 'Open result,Desks’ money' && d.kpis[0].cap === `${held} position${held === 1 ? '' : 's'}` && /^started with €\s15\.000 on 10\sSep$/.test(d.kpis[1].cap) &&
     d.account.title === 'Whole paper account' && d.account.base === 'EUR' && Boolean(d.account.cash) &&
     sinceCaption === '' && d.primary[1].basis === `of ${fmt.eur(STARTING_MONEY, false, 0)}` &&
-    d.scopes.join() === 'acctDetails,deskscope,session,deskresults,positionscope,keptscope' &&
+    d.scopes.join() === 'paperacct,deskscope,session,deskresults,positionscope,keptscope' &&
     /^Desks · €\s15\.000 practice capital$/.test(d.eyebrow), { primary: d.primary, kpis: d.kpis, account: d.account, sinceCaption, scopes: d.scopes, eyebrow: d.eyebrow });
   check('AC-19', `${tag}: unreported Cash is a muted dash with its reason beside it, in the whole account`, d.account.cash?.muted && d.account.cash.state === 'not reported' &&
     d.account.cash.text === 'Cash — · no data received yet' && d.account.cash.name === 'Cash no data received yet', d.account);

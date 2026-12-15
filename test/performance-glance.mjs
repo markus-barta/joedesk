@@ -126,7 +126,7 @@ test('hero keeps the desks’ four figures and promotes Since start beside Today
   // JOED-156: the paper account, kept holdings included, and Cash are the whole-account block's, once.
   const whole = htmlDocument(accountSkeleton());
   assert.equal(whole.querySelector('#acctTitle').textContent, 'Whole paper account');
-  assert.equal(whole.querySelector('.acct-eyebrow .scope-info').getAttribute('aria-controls'), 'acctDetails');
+  assert.equal(whole.querySelector('.acct-eyebrow .scope-info').dataset.term, 'paperacct');
   assert.equal(htmlDocument(cashPart(ctx.states.paperCash)).querySelectorAll('[data-cash="acct.cash"]').length, 1);
   assert.doesNotMatch(heroLeft(ctx), /data-cash=|hero\.account/, 'neither is a desk figure');
 });

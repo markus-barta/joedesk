@@ -145,27 +145,27 @@ test('time: the previous session is the last one closed at or before the instant
 test('time: the session label is live in the session, closed until New York midnight, else the last session, through both clock changes', () => {
   for (const [instant, phase, day, text] of [
     ['2026-10-14T13:29:59.999Z', 'last', '2026-10-13', 'Last session · Tue 13 Oct'],
-    ['2026-10-14T13:30:00.000Z', 'live', '2026-10-14', 'Today · Wed 14 Oct · live'],
+    ['2026-10-14T13:30:00.000Z', 'live', '2026-10-14', 'Today · Wed 14 Oct'],
     ['2026-10-14T20:00:00.000Z', 'closed', '2026-10-14', 'Wed 14 Oct · session closed'],
     ['2026-10-15T03:59:59.999Z', 'closed', '2026-10-14', 'Wed 14 Oct · session closed'],
     ['2026-10-15T04:00:00.000Z', 'last', '2026-10-14', 'Last session · Wed 14 Oct'],
     // The five-hour week: Vienna has left summer time (25 Oct), New York not yet (1 Nov).
-    ['2026-10-29T13:30:00.000Z', 'live', '2026-10-29', 'Today · Thu 29 Oct · live'],
+    ['2026-10-29T13:30:00.000Z', 'live', '2026-10-29', 'Today · Thu 29 Oct'],
     ['2026-10-30T03:30:00.000Z', 'closed', '2026-10-29', 'Thu 29 Oct · session closed'],
     ['2026-10-30T04:30:00.000Z', 'last', '2026-10-29', 'Last session · Thu 29 Oct'],
     // New York's own change: midnight is 04:00 UTC before it and 05:00 after it.
     ['2026-11-02T04:30:00.000Z', 'last', '2026-10-30', 'Last session · Fri 30 Oct'],
-    ['2026-11-02T14:30:00.000Z', 'live', '2026-11-02', 'Today · Mon 2 Nov · live'],
+    ['2026-11-02T14:30:00.000Z', 'live', '2026-11-02', 'Today · Mon 2 Nov'],
     ['2026-11-03T04:30:00.000Z', 'closed', '2026-11-02', 'Mon 2 Nov · session closed'],
     ['2026-11-03T05:00:00.000Z', 'last', '2026-11-02', 'Last session · Mon 2 Nov'],
     // Weekends, holidays and an early close.
     ['2026-10-17T15:00:00.000Z', 'last', '2026-10-16', 'Last session · Fri 16 Oct'],
     ['2026-11-26T17:00:00.000Z', 'last', '2026-11-25', 'Last session · Wed 25 Nov'],
-    ['2026-11-27T17:59:59.999Z', 'live', '2026-11-27', 'Today · Fri 27 Nov · live'],
+    ['2026-11-27T17:59:59.999Z', 'live', '2026-11-27', 'Today · Fri 27 Nov'],
     ['2026-11-27T18:00:00.000Z', 'closed', '2026-11-27', 'Fri 27 Nov · session closed'],
     // Spring: New York changes first (14 Mar 2027), Vienna on 28 Mar 2027.
-    ['2027-03-15T13:30:00.000Z', 'live', '2027-03-15', 'Today · Mon 15 Mar · live'],
-    ['2027-03-29T13:30:00.000Z', 'live', '2027-03-29', 'Today · Mon 29 Mar · live'],
+    ['2027-03-15T13:30:00.000Z', 'live', '2027-03-15', 'Today · Mon 15 Mar'],
+    ['2027-03-29T13:30:00.000Z', 'live', '2027-03-29', 'Today · Mon 29 Mar'],
   ]) {
     const label = sessionLabel(instant);
     assert.deepEqual([label.phase, label.day, label.text], [phase, day, text], instant);

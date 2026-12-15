@@ -115,7 +115,7 @@ export function resetPreview() {
   const feed = createFeed(() => {}, () => {}, '', { actionsWanted: () => true, session: boardSession });
   const freeze = createBoardFreeze(doc, boardSession);
   A.forgetAccountHistory(); A.store.next = Infinity;
-  Object.assign(A.AS, { range: '1M', view: null, follow: true, details: false, full: null, shown: null });
+  Object.assign(A.AS, { range: '1M', view: null, follow: true, full: null, shown: null });
   Object.assign(A.last, { key: null, ctx: null, series: null, drawn: null });
   if (populated) {
     A.useAccountHistory(accountHistory());
