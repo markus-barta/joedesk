@@ -546,41 +546,33 @@ and requires approval for all outside collaborators; `pull_request_target` is
 forbidden. Checkout explicitly cleans the workspace, and CI temporary files and
 npm's cache stay under `RUNNER_TEMP`.
 
-The `browser` check aggregates the path decision, all four shards
-and the final checks. On PRs, `browser-plan` checks both parents of the merge
+On pull requests, the `browser` job checks both parents of the merge
 commit and diffs its tree against the base with rename detection disabled.
 It skips browser execution only for a nonempty diff confined to
 `server/account-store.mjs`, `server/fleet-audit.mjs`, `server/health.mjs`
 and `server/storage.mjs`. Changes to the static server, shared data models,
 contracts, release metadata, tests, tooling or any unrecognized path run the
 browser suite. So do checkout or diff failures, pushes and manual dispatches.
-An intentional skip passes the aggregate. Missing, failed or cancelled checks
-on a required run fail it. Package and Docker start independently on every run.
+An intentional skip still passes the `browser` check. Package and Docker
+start independently on every run.
 
-The matrix schedules signed-out, Board, Results and Settings across up to
-three runners with fail-fast disabled. In PR runs
-[49219645627](https://github.com/markus-barta/joedesk/actions/runs/49219645627)
-and [49180644813](https://github.com/markus-barta/joedesk/actions/runs/49180644813)
-these suites took about 6, 7, 7 and 5 minutes respectively before uploads,
-excluding render measurements. Each shard owns its screenshots. Signed-out
-uses the 544-case subset on PRs and all 2,496 cases on pushes and dispatches.
+Signed-out CI runs the invariant-enforced `--subset` on PRs (544 cases) and
+the complete `--full` matrix on main pushes and workflow dispatches (2,496 cases).
 
-CI keeps every run without a workflow concurrency group (JOED-169).
-On agm2, `scripts/with-browser-lock.sh --shared` lets functional checks
-overlap on the same host. The full signed-out sweep already uses four
-browsers and takes the default exclusive lock, as does nightly Results.
-`browser-final` runs the Board and Vienna Results render budgets under one
-exclusive lock with one shared quiet-wait allowance. The functional shards
-set `JOED_DEFER_BUDGET=1` for these two suites. Local and nightly runs keep
-their existing defaults. Look in `joedesk-render-budgets` for the two
-measurement reports, including on failure. Preview checks and release
-carry-overs run under the same exclusive lock only after all gates pass.
-Every lock covers browser teardown. Setup and uploads stay outside it.
-
-The three runner users belong to the `joedesk-browser` group and share
-`/run/joedesk-browser/browser.lock`. The directory uses setgid (mode 2770).
-The wrapper sets `umask 007` to create the file with mode 0660, then
-immediately restores the caller's umask for the phases.
+JOED-169: CI keeps every PR run; it has no workflow concurrency group. GitHub's
+default concurrency queue replaces older pending runs even with
+`cancel-in-progress: false`; `queue: max` still cancels overflow beyond 100
+pending runs ([GitHub concurrency semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)).
+Instead, one combined browser step uses `scripts/with-browser-lock.sh`.
+On agm2, `flock` acquires `/run/joedesk-browser/browser.lock` once for all six
+browser phases: Board, Results (all zones), Settings, both preview checks and
+release carry-overs, including browser teardown. There is no mid-job release
+or reacquisition. Setup and artifact uploads stay outside the lock. Results
+and Settings still execute after an earlier gate failure; preview checks and
+carry-overs require the preceding gates to pass. The three runner users belong
+to the `joedesk-browser` group and share the setgid `/run/joedesk-browser`
+directory (mode 2770); `umask 007` creates the lock with mode 0660, then the
+wrapper immediately restores the caller's umask for the phases.
 This avoids `fs.protected_regular` refusing another runner user's create/open
 in the sticky, world-writable `/dev/shm` directory. Missing
 `flock`, denied lock-file access, or a non-timeout acquisition error emits a
@@ -593,13 +585,31 @@ while jobs are running: its stable inode is the mutual exclusion boundary. No
 host configuration or runner labels are changed by the workflow. Hosted jobs use their isolated VMs
 without the lock; fork PRs retain the hosted-only runner guard.
 
-Each acquisition waits up to 60 minutes. A shard has a 150-minute timeout
-and the final job has 90 minutes, including setup, cleanup and uploads.
-`flock` makes no FIFO guarantee. A timeout fails with exit 75 before browser
-startup. The step log and summary record wait and acquisition times in UTC,
-and waited seconds. The render reports also show this evidence beside the
-machine-load tables. Hosted jobs report a bypass and zero wait. Package and
-OCI jobs and other tenants can still add load.
+Jobs can overlap while their browser phases wait for the lock. This preserves
+queued runs without a concurrency-group cap. The job timeout is 150 minutes:
+up to 60 minutes waiting for the lock, up to 70 minutes for its own browser
+work at typical load, at most 5 minutes of quiet-host waits shared across the job, and 15
+minutes for setup/uploads. The 60-minute lock bound covers one PR-sized run
+ahead (about 45 minutes plus its quiet waits). A push-sized run ahead can hold
+the lock for up to 75 minutes, which exceeds the bound: the waiting job then
+fails with exit 75 before any browser phase starts. At typical load, PR work is about 45 minutes
+([41272183028](https://github.com/markus-barta/joedesk/actions/runs/41272183028),
+[41211304715](https://github.com/markus-barta/joedesk/actions/runs/41211304715));
+push and dispatch work is 55–70 minutes at typical load
+([41276169961](https://github.com/markus-barta/joedesk/actions/runs/41276169961),
+[41215247109](https://github.com/markus-barta/joedesk/actions/runs/41215247109),
+[41602540403](https://github.com/markus-barta/joedesk/actions/runs/41602540403),
+which stopped at 59.8 minutes with phases still to run). `flock --wait 3600` gives lock
+waiting a separate one-hour bound; timeout fails clearly before any browser
+phase starts. Even two PR-sized runs ahead need about 90 minutes, beyond the
+lock bound; three overlapping jobs are not guaranteed to acquire the lock.
+`flock` makes no FIFO guarantee, so sustained contention can still exhaust the
+explicit wait bound. Timeout or cancellation remains visible; it never
+supersedes another pending PR run. Wait start/acquisition UTC times and waited
+seconds appear in the step log and summary and beside the machine-load tables
+in QA `index.md`; hosted runs report the bypass and zero wait, and commands
+outside the wrapper report unavailable lock evidence. Package/OCI jobs
+and other tenants can still add load; DEVOPS owns agm2's CPU reservation.
 
 Before each budget attempt, including the one permitted re-measurement, the
 shared budget scripts record UTC sample time, 1/5/15-minute host load averages,
@@ -2835,8 +2845,9 @@ transport, and prints each shard's minutes, the wall time and the peak load1. Th
 subset stays in one process because its invariant compares captures across shapes.
 A single unsharded `--full` run remains available locally. Each resume assertion observes a probe-triggered
 page reload and a live new document, including the Results-503 case with its cold
-unavailable state. It also exercises the real manual Reload control. A signed-out
-failure leaves the other matrix shards running and blocks preview checks.
+unavailable state. It also exercises the real manual Reload control. All
+seven CI browser phases run in the same locked shell; signed-out checks retain
+failure while Results and Settings still run, and preview phases stay gated.
 
 The complete non-auth page snapshot fixes the footer's release coordinate to
 `261030154842.0.0`, the value rendered by `a941776`, as a harness input.
