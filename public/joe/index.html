@@ -214,7 +214,7 @@
     <div class="desk-section kept-section">
       <button type="button" class="desk-disclosure" data-desk-disclosure="kept" aria-expanded="false" aria-controls="keptDetail"><span id="keptTitle">Kept holdings</span><span id="keptSummary" class="disclosure-warning"></span><svg class="i disclosure-chevron" aria-hidden="true"><use href="#i-chev-d"/></svg></button>
       <div class="disclosure-body" id="keptDetail">
-        <div class="sec-h"><h2>Kept holdings</h2><span class="sub">Kept · not traded by any desk</span></div>
+        <div class="sec-h"><h2>Kept holdings</h2></div>
         <div class="kept" id="kept"></div>
       </div>
     </div>
@@ -245,7 +245,14 @@
         <div class="chart rchart" id="curve"><div class="res-status" id="resStatus"></div><div class="ctip" role="tooltip"></div></div>
       </div>
     </section>
-    <div class="tiles" id="tiles" role="list"></div>
+    <div id="tiles">
+      <div class="tiles" id="headlineTiles" role="list" aria-label="Headline stats"></div>
+      <details class="more-stats">
+        <summary>More stats</summary>
+        <p id="periodResult"></p>
+        <div class="tiles" id="moreTiles" role="list" aria-label="More stats"></div>
+      </details>
+    </div>
     <div class="sec-h"><h2 id="bdTitle">By desk</h2><span class="sub">Every desk and the total, on one scale</span></div>
     <div class="card bdcard" id="breakdown"></div>
     <div class="sec-h"><h2>Calendar</h2><span class="sub">Closed-trade result per day, after fees · weeks start on Monday · click a day for its trades</span></div>
@@ -358,11 +365,28 @@
   </section>
 
   <section class="screen" id="scr-settings" aria-labelledby="setTitle">
-    <div class="scr-h"><h1 id="setTitle">Settings</h1><span class="sub" id="setSub"></span></div>
+    <div class="scr-h set-head">
+      <h1 id="setTitle">Settings</h1><span class="sub" id="setSub"></span>
+      <a class="btn" href="#system"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg>System<svg class="i" aria-hidden="true"><use href="#i-chev-r"/></svg></a>
+    </div>
     <p class="set-phone-note"><svg class="i" aria-hidden="true"><use href="#i-info"/></svg><span>Account start and appearance can be changed here. Change fleet settings on a larger screen.</span></p>
     <div class="set-grid">
-      <nav class="set-nav" id="setNav" aria-label="Settings sections"></nav>
+      <div class="set-index">
+        <nav class="set-nav" id="setNav" aria-label="Settings sections"></nav>
+        <p id="fleetNotice" role="status" hidden></p>
+      </div>
       <div class="set-main" id="setMain"></div>
+    </div>
+  </section>
+
+  <section class="screen" id="scr-system" aria-labelledby="systemTitle">
+    <div class="scr-h set-head">
+      <h1 id="systemTitle">System</h1><span class="sub">Read-only</span>
+      <a class="btn" href="#settings"><svg class="i" aria-hidden="true"><use href="#i-chev-l"/></svg>Settings</a>
+    </div>
+    <div class="set-grid">
+      <nav class="set-index set-nav" id="systemNav" aria-label="System sections"></nav>
+      <div class="set-main" id="systemMain"></div>
     </div>
   </section>
 

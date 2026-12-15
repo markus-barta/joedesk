@@ -1,7 +1,7 @@
 // Desk: health line and details, Today, the three desks, positions and the
 // kept holdings. Every number keeps its panel state; matching snapshot captions
 // are shared once, while different ages and reasons stay beside their values.
-import { $, icon, term, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
+import { $, icon, term, scopeInfo, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
 import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
@@ -46,11 +46,7 @@ export function syncDeskDisclosures(phone = matchMedia('(max-width: 480px)').mat
     if (body.hidden !== !open) body.hidden = !open;
   }
   const sentence = document.querySelector('#heroL .say > span');
-  if (sentence) {
-    const clamp = phone ? '1' : '2';
-    if (sentence.dataset.clamp !== clamp) sentence.dataset.clamp = clamp;
-    if (sentence.parentElement.title !== sentence.textContent) sentence.parentElement.title = sentence.textContent;
-  }
+  if (sentence && sentence.parentElement.title !== sentence.textContent) sentence.parentElement.title = sentence.textContent;
 }
 export function toggleDeskDisclosure(key) {
   if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
@@ -134,6 +130,7 @@ function problemHtml(problem) {
 function disclosureButton(key, label, bodyId, problem = null) {
   return `<button type="button" class="desk-disclosure" data-desk-disclosure="${key}" aria-expanded="${expanded.has(key)}" aria-controls="${bodyId}"><span>${esc(label)}</span><span class="disclosure-warning">${problemHtml(problem)}</span>${icon('chev-d', 'i disclosure-chevron')}</button>`;
 }
+
 // A row's not-exact Today's result is no warning of the closed section: no
 // column shows that figure and the feed sends it as a not-exact null on every
 // row, so it would lead the section's one line for good, ahead of a panel
@@ -229,9 +226,9 @@ export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
     return `<span class="compact-figure" data-compact-value="dayPnl" style="--digits:${f.units === null ? 1 : eur(f.units, true).length}"><span class="compact-label">${first.short}${marker}</span>${html}</span>`;
   };
   const counts = positionCounts(ctx.states), held = facts.label?.phase === 'live' ? 'open' : 'held';
-  const word = `${info.word}${counts?.[id] ? ` · ${counts[id]}${NB}${held}` : ''}`;
+  const count = counts?.[id] ? `${NB}· ${counts[id]}${NB}${held}` : '';
   return `<button type="button" class="desk-disclosure desk-row" data-desk-disclosure="${id}" aria-expanded="${expanded.has(id)}" aria-controls="detail-${id}">
-    ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${cutWords(esc(word))}">${cutWords(esc(word))}</span></span></span>
+    ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${esc(info.word + count)}">${esc(info.word)}${count ? `<span class="compact-count">${count}</span>` : ''}</span></span></span>
     ${first.last ? lastFigure(first.last) : figure('dayPnl', first.label, first.short)}${figure('totalPnl', since, starts.common ? 'Since' : since)}${icon('chev-d', 'i disclosure-chevron')}
     <span class="disclosure-warning">${problemHtml(deskProblem(ctx, id, facts))}</span></button>`;
 }
@@ -390,8 +387,9 @@ export function healthPop(ctx, health) {
 
 export function headerHealth(ctx, health) {
   const status = statusPresentation(ctx, health);
+  const summary = health.tone === 'green' ? status.announcement : `${status.sentence}.`;
   return { ...status, html: `${icon(health.tone === 'green' ? 'check' : TONE_ICON[health.statusTone], `i tone-${health.statusTone}`)}<span class="lbl"><b data-clamp="1" title="${esc(status.sentence)}"><span class="status-full">${esc(status.sentence)}</span><span class="status-compact">${esc(status.compact)}</span></b></span>${icon('chev-d', 'i status-chevron')}`,
-    label: `${health.tone === 'green' ? 'Live. Numbers are up to date' : status.sentence}. Open status details.`, title: status.sentence };
+    label: `${summary} Open status details.`, title: status.sentence };
 }
 
 // ---------- The New York market block (M3): a linear day bar ----------
@@ -454,15 +452,15 @@ export function marketBlock(now) {
   let html, summary;
   if (b.rth) {
     const left = age(Math.max(60, (Date.parse(b.closeAt) - t) / 1000)), early = b.close !== '16:00:00';
-    html = `${head('open', `closes ${timeHM(b.closeAt)} · ${left} left`)}<div class="mkt-s">${early ? `Early close today · ${term('session', 'session')}` : term('session', 'Regular session')} <b>${timeHM(b.openAt)}–${timeHM(b.closeAt)}</b> Vienna</div>`;
+    html = `${head('open', `closes ${timeHM(b.closeAt)} · ${left} left`)}<div class="mkt-s">${early ? 'Early close today · session' : 'Regular session'} <b>${timeHM(b.openAt)}–${timeHM(b.closeAt)}</b> Vienna${scopeInfo('session')}</div>`;
     summary = `Open · closes ${timeHM(b.closeAt)} · ${left} left`;
   } else {
     const after = b.closeAt && t >= Date.parse(b.closeAt), none = !b.openAt;
     const weekend = none && [0, 6].includes(new Date(`${b.day}T12:00:00.000Z`).getUTCDay());
     const rest = after ? `since ${timeHM(b.closeAt)}` : none ? `for the ${weekend ? 'weekend' : 'holiday'}` : '';
-    const sub = !next ? `Next ${term('session', 'session')} not known` : nextDay === 'today'
-      ? `Next ${term('session', 'session')} today <b>${sessionSpan(next)}</b> · opens in <b>${nextIn}</b>` : `Next ${term('session', 'session')} <b>${nextDay}, ${sessionSpan(next)}</b> Vienna`;
-    html = `${head('closed', rest)}<div class="mkt-s">${sub}</div>`;
+    const sub = !next ? 'Next session not known' : nextDay === 'today'
+      ? `Next session today <b>${sessionSpan(next)}</b> · opens in <b>${nextIn}</b>` : `Next session <b>${nextDay}, ${sessionSpan(next)}</b> Vienna`;
+    html = `${head('closed', rest)}<div class="mkt-s">${sub}${scopeInfo('session')}</div>`;
     summary = !next ? 'Closed' : nextDay === 'today' ? `Closed · opens ${timeHM(next)} · in ${nextIn}`
       : `${after ? `Closed at ${timeHM(b.closeAt)}` : none ? `Closed for the ${weekend ? 'weekend' : 'holiday'}` : 'Closed'} · next ${nextDay}, ${timeHM(next)}`;
   }
@@ -730,7 +728,7 @@ export function heroSentence(ctx, facts = deskFacts(ctx)) {
   const { states } = ctx, data = ctx.feeds.data?.value, label = facts.label;
   if (!data) return null;
   const days = classifyDays(states, data), counts = positionCounts(states), held = heldWord(ctx.now, label);
-  const amount = (id, units, estimated = false) => `${LABEL[id]} ${isZero(units) ? 'flat' : signedMoney(units)}${estimated ? ' estimated' : ''}`;
+  const amount = (id, units, estimated = false) => `<span class="desk-pnl">${LABEL[id]} ${isZero(units) ? 'flat' : signedMoney(units)}</span>${estimated ? ' estimated' : ''}`;
   const extra = [];
   if (held && counts?.all) extra.push(positionsText(counts.all, held));
   if (label?.phase === 'last') {
@@ -820,7 +818,7 @@ function heroFirst(ctx, facts, shared, board) {
     const pct = f.units === null ? '' : `${percentHtml(f.percent)}${f.percent !== null && f.base !== null ? ` ${basisTerm('result', f.base)}` : ''}`;
     const split = `closed ${signedMoney(f.closed)} · still open ${signedMoney(f.open)}`;
     const caption = f.units === null ? `${esc(capital(f.reason))}${marksHtml(marks)}`
-      : `<span class="cap-long">${split} · after fees · from the trade record</span><span class="cap-short">${split}</span>${marksHtml(marks)}`;
+      : `${split}${marksHtml(marks)}`;
     return { caption, html: `<div class="primary" data-cell="hero.day" data-phase="last" data-state="${f.units === null ? 'broken' : marks.length ? 'stale' : 'fresh'}"><div class="hero-k">${icon('clock')}${cutLabel(term('lastsession', label.text))}</div>
         <div class="display">${value}</div><div class="pct-slot">${pct}</div><span class="c primary-caption">${caption}</span></div>` };
   }
@@ -831,8 +829,7 @@ function heroFirst(ctx, facts, shared, board) {
   // A not-exact household Today names the desks that keep it from being exact.
   const household = onBoard ? null : householdDayReason(states, data, shared);
   const estimated = day.units !== null && source?.status === 'available' && source.method === 'session-open-estimate' ? dayMethodLabel(source) : null;
-  const designed = estimated ? `${estimated} · after fees` : label?.phase === 'closed'
-    ? 'after fees · after-hours prices and the exchange rate still move it' : 'since New York midnight · after fees';
+  const designed = estimated ?? '';
   const caption = day.units !== null ? onBoard ? designed : stateCaption(dayCell, 'hero.day', designed, undefined, shared)
     : household ?? (day.state === 'broken' && !onBoard && (!shared || why !== shared) ? day.caption : '');
   const text = label?.text ?? 'Today', base = todayBase(states, source);
@@ -845,7 +842,6 @@ function heroFirst(ctx, facts, shared, board) {
         <span class="c primary-caption day-caption" title="${esc(plainText(caption))}">${caption}</span></div>` };
 }
 
-const SINCE_CAPTION = 'after fees, incl. open positions';
 export function heroLeft(ctx, facts = deskFacts(ctx)) {
   const { states, feeds } = ctx;
   const data = feeds.data?.value;
@@ -882,33 +878,34 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
         // A shown value that is not current: its state is the figure's caption.
         : `${isZero(day.units) ? 'Flat' : `${day.units > 0n ? 'Up' : 'Down'} ${dayAmount}`} today.`;
   }
-  const sinceCell = states['today.totalPnl'], since = cellView(sinceCell, 'hero.since', { caption: SINCE_CAPTION, sharedReason: shared, label: sinceText });
+  const sinceCell = states['today.totalPnl'], since = cellView(sinceCell, 'hero.since', { sharedReason: shared, label: sinceText });
+  const sinceCaption = sharesBoardCaption(sinceCell, board) ? '' : since.caption;
   const sincePct = sincePercent(states);
   const sinceValue = since.units === null ? since.html : figureLink(since.html, resultsHref('all', facts.view.today, 'all'), `${sinceText}: ${eur(since.units, true)}. Opens Results for all time.`);
   const sharedCell = shared ? Object.values(states).find(cell => cell?.reason && cellReason(cell.reason) === shared && cell.state !== 'fresh') : null;
   const boardText = [board ? st(statePhrase(board, '').tone, stateCaption(board, 'board.caption')) : '',
     shared && (!board?.reason || cellReason(board.reason) !== shared) ? st(statePhrase(sharedCell, '').tone, sharedSectionPhrase(sharedCell), statePhrase(sharedCell, '').icon) : ''].filter(Boolean).join(' ');
   const counts = positionCounts(states);
-  const openCaption = counts ? `${positionsText(counts.all)} · changes until they close` : 'changes until they close';
+  const openCaption = counts ? positionsText(counts.all) : '';
   return `<div class="hero-primary"><div class="performance">
       ${first.html}
       <div class="primary since-primary" data-cell="hero.since" data-state="${since.state}"><div class="hero-k">${term('since', sinceText)}${cellIcon(sinceCell, shared)}</div>
         <div class="display">${sinceValue}</div><div class="pct-slot">${percentHtml(sincePct)}${sincePct !== null ? ` <span class="basis">of ${eur(STARTING_MONEY, false, 0)}</span>` : ''}</div>
-        <span class="c primary-caption">${reservedCaption(sharesBoardCaption(sinceCell, board) ? '' : since.caption, [SINCE_CAPTION])}</span>
-        <button type="button" class="phone-primary-note" data-say="since" aria-label="About Since start" aria-expanded="false"${sharesBoardCaption(sinceCell, board) ? ' disabled' : ''}><span data-clamp="3">${sharesBoardCaption(sinceCell, board) ? '&#160;' : stateCaption(sinceCell, 'hero.phone.since', SINCE_CAPTION, undefined, shared)}</span></button></div>
+        <span class="c primary-caption">${reservedCaption(sinceCaption, [])}</span>
+        <button type="button" class="phone-primary-note" data-say="since" aria-label="About Since start" aria-expanded="false"${sinceCaption ? '' : ' disabled'}><span data-clamp="3">${sinceCaption ? stateCaption(sinceCell, 'hero.phone.since', '', undefined, shared) : '&#160;'}</span></button></div>
     </div>
     <button type="button" class="say" data-say="today" aria-expanded="false"><span data-clamp="2">${say}</span></button>
     <p class="board-caption">${boardText}</p></div>
     <div class="account-section" id="accountSection">${disclosureButton('account', 'Desks’ money', 'accountDetail', disclosureProblem([
       [OPEN, states['today.openPnl'], openFault], ['Desks’ money', states['today.equity']],
     ]))}<div class="disclosure-body" id="accountDetail"><p class="pstate account-state"${shared ? '' : ' aria-hidden="true"'}>${shared ? st(statePhrase(sharedCell, '').tone, sharedSectionPhrase(sharedCell), statePhrase(sharedCell, '').icon) : ''}</p><dl class="kpis">
-      ${kpi('open', null, 'today.openPnl', 'hero.open', { caption: openCaption, captions: [`${positionsText(999)} · changes until they close`, 'changes until they close'] })}
+      ${kpi('open', null, 'today.openPnl', 'hero.open', { caption: openCaption, captions: [positionsText(999)] })}
       ${kpi('desksmoney', null, 'today.equity', 'hero.equity', { signed: false, caption: moneyCaptions[jIncomplete ? 1 : 0], captions: moneyCaptions, href: MONEY_HISTORY_HREF, goes: 'Opens History, the desks’ money this week.' })}
-    </dl><p class="desk-scope">Desk figures never include the kept holdings. The whole account, with them, is at the top.</p></div></div>`;
+    </dl></div></div>`;
 }
 
 // The line above the hero: whose money the figures below are.
-export const desksEyebrow = () => `${icon('desk')}<span>Desks J, Joe and Joel · their ${eur(STARTING_MONEY, false, 0)} practice capital · kept holdings left out · EUR</span>`;
+export const desksEyebrow = () => `${icon('desk')}<span>Desks · ${eur(STARTING_MONEY, false, 0)} practice capital</span>${scopeInfo('deskscope')}`;
 
 // ---------- The desk cards (M5) and their last ten sessions (M4) ----------
 // A desk's first figure for the session the hero names: its Today cell in the
@@ -1145,12 +1142,12 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   } else {
     const v = cellView(first.cell, `d.${id}.day`, { label: first.label, sharedReason: shared });
     firstNum = num(term(first.termKey, first.label), linked(v, resultsHref('day', first.day, id), `${LABEL[id]} · ${first.label}: ${v.units === null ? '' : eur(v.units, true)}. Opens Results for that day.`), first.cell,
-      cardCaption(first.cell, 'so far · after fees', board, first.label === 'Today' ? ' today' : '', first.label), v.state, v.units === null ? 1 : eur(v.units, true).length, dayEstimateMark(ctx, id), v.units === null);
+      cardCaption(first.cell, '', board, first.label === 'Today' ? ' today' : '', first.label), v.state, v.units === null ? 1 : eur(v.units, true).length, dayEstimateMark(ctx, id), v.units === null);
   }
   const openV = cellView(openCell, `d.${id}.open`, { label: termLabel('open'), sharedReason: shared });
   const sinceV = cellView(sinceCell, `d.${id}.since`, { label: sinceText, sharedReason: shared });
   const sinceNum = num(term('since', sinceText), linked(sinceV, resultsHref('all', today, id), `${LABEL[id]} · ${sinceText}: ${sinceV.units === null ? '' : eur(sinceV.units, true)}. Opens Results for all time.`),
-    sinceCell, cardCaption(sinceCell, 'after fees', board, '', sinceText), sinceV.state, sinceV.units === null ? 1 : eur(sinceV.units, true).length, '', sinceV.units === null);
+    sinceCell, cardCaption(sinceCell, '', board, '', sinceText), sinceV.state, sinceV.units === null ? 1 : eur(sinceV.units, true).length, '', sinceV.units === null);
   const go = `<a class="card-go" href="${resultsHref('week', today, id)}" aria-label="${esc(`Results for ${LABEL[id]}`)}">Results${icon('chev-r')}</a>`;
   const name = esc(desk?.label ?? LABEL[id]);
   const quietSince = noTradesSinceStart(ctx, facts, id), feed = feedMark(facts.view);
@@ -1183,7 +1180,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
         ${num(term('open'), openV.html, openCell, cardCaption(openCell, counts ? positionsText(counts[id]) : '', board, '', OPEN), openV.state, openV.units === null ? 1 : eur(openV.units, true).length, '', openV.units === null)}
         ${sinceNum}
       </div>
-      <div class="spark desk-sessions${status ? ' off' : ''}"><div class="spark-h"><span><b>${bars.head}</b> · ${bars.feed ? st('warn', esc(bars.feed.text), 'half') : 'each session’s result in €, after fees'}</span></div>${bars.html}<div class="bars-tap" hidden></div>${status ? `<div class="card-status">${status}</div>` : ''}</div>
+      <div class="spark desk-sessions${status ? ' off' : ''}"><div class="spark-h"><span><b>${bars.head}</b>${bars.feed ? ` · ${st('warn', esc(bars.feed.text), 'half')}` : ''}</span></div>${bars.html}<div class="bars-tap" hidden></div>${status ? `<div class="card-status">${status}</div>` : ''}</div>
       ${learning ? `<footer>${icon('learning')}<span>${term('learning')}: ${esc(learning)}${desk.learning.status === 'blocked' ? ' · blocked' : ''}</span></footer>` : ''}`;
 }
 
@@ -1311,8 +1308,8 @@ export function positionsHtml(ctx) {
   const observed = data?.positions?.observedAt ?? data?.generatedAt;
   const state = sectionState(cell, 'pos', { fresh: `Up to date · prices from ${observed ? timeHMS(observed) : 'the last snapshot'}`, held: 'last good positions',
     missing: 'Position detail is unavailable', absent: 'Position detail is not present in this snapshot.', sharedReason: shared });
-  if (!rows) return { sub: 'Desk positions only · each in its own currency', html: state };
-  if (!rows.length) return { sub: '0 open · desk positions only · each in its own currency', html: `${state}<p class="empty-line">${icon('info')}<span>No open positions.</span></p>` };
+  if (!rows) return { sub: 'Desk positions', html: state };
+  if (!rows.length) return { sub: '0 open', html: `${state}<p class="empty-line">${icon('info')}<span>No open positions.</span></p>` };
   const unmapped = row => row.scope === 'stage0' && row.desk === null;
   const deskOrder = row => unmapped(row) ? DESKS.length : DESKS.indexOf(row.desk);
   const sorted = [...rows].sort((a, b) => deskOrder(a) - deskOrder(b) || a.symbol.localeCompare(b.symbol));
@@ -1358,7 +1355,7 @@ export function positionsHtml(ctx) {
     </div>`;
   }).join('');
   const unmatched = rows.filter(unmapped).length;
-  return { sub: `${rows.length} open · ${unmatched ? `${unmatched} not matched to a desk` : 'desk positions only'} · each in its own currency`, html: `${state}${header}${body}` };
+  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${header}${body}` };
 }
 
 // Kept holdings: the read-only caption, then the section's own state line with
@@ -1373,16 +1370,16 @@ export function keptHtml(ctx) {
   const worth = !outageValue(cell) && rows?.length ? sumByCurrency(rows.map(r => r.marketValue))?.map(s => money(s.units, s.currency)).join(' and ') : null;
   const worthReasons = [...new Set(incomplete.map(r => rowReason(r, 'marketValue', cell)))].filter(reason => reason !== shared);
   const unavailableWorth = `Worth not available${worthReasons.length ? ` · ${worthReasons.map(esc).join(' · ')}` : ''}`;
-  const caption = `<p class="keep-cap">${icon('keep')}<span>Read-only. Left out of every desk result and of Results; counted in the ${term('paperacct', 'paper account')} (${nav}).</span></p>`;
+  const caption = `<p class="keep-cap">${icon('keep')}<span>Read-only · paper account (${nav})</span>${scopeInfo('keptscope')}</p>`;
   const p = statePhrase(cell, 'kept', 'last good values', shared);
-  const fresh = incomplete.length ? unavailableWorth : worth ? `Worth ${worth} now, each in its own currency.` : 'Up to date.';
+  const fresh = incomplete.length ? unavailableWorth : worth ? `Worth ${worth} now.` : 'Up to date.';
   const state = shared
     ? sectionState(cell, 'kept', { held: 'last good values', sharedReason: shared,
-      detail: outageValue(cell) ? ' · worth —' : incomplete.length ? ' · worth not available' : worth ? ` · worth ${worth}, each in its own currency` : '' })
+      detail: outageValue(cell) ? ' · worth —' : incomplete.length ? ' · worth not available' : worth ? ` · worth ${worth}` : '' })
     : incomplete.length
     ? `<p class="pstate" data-state="${p.state}">${st(p.state === 'fresh' ? 'none' : p.tone, `${p.text ? `${capital(p.text)} · ` : ''}${unavailableWorth}`, p.icon)}</p>`
     : rows && (worth || outageValue(cell)) && p.state !== 'fresh'
-    ? `<p class="pstate" data-state="${p.state}">${st(p.tone, `${capital(p.text)} · worth ${worth ? `${worth}, each in its own currency` : '—'}`, p.icon)}</p>`
+    ? `<p class="pstate" data-state="${p.state}">${st(p.tone, `${capital(p.text)} · worth ${worth ?? '—'}`, p.icon)}</p>`
     : sectionState(cell, 'kept', { fresh, held: 'last good values', missing: 'Kept holdings are unavailable', absent: 'Kept holdings are not present in this snapshot.' });
   if (!rows) return `${caption}${state}`;
   if (!rows.length) return `${caption}${state}<p class="empty-line">${icon('info')}<span>No kept holdings in this snapshot.</span></p>`;
@@ -1393,7 +1390,7 @@ export function keptHtml(ctx) {
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${positionValue(r, 'quantity', cell)}</div>
       <div class="r c-px num">${positionValue(r, 'mark', cell)}</div>
       <div class="c-worth num">${positionValue(r, 'marketValue', cell)}</div>
-      <div class="r"><span class="kept-label">${icon('keep')}Kept · not traded by any desk</span></div>
+      <div class="r"><span class="kept-label">${icon('keep')}<span>Kept</span><span class="vh"> · not traded by any desk</span></span></div>
     </div>`;
   }).join('')}`;
 }
@@ -1456,7 +1453,7 @@ export function renderDesk(ctx) {
   patch($('#heroSession'), market.html);
   const data = ctx.feeds.data?.value;
   const working = data ? data.desks.filter(d => d.state === 'working').length : 0;
-  $('#desksSub').textContent = data ? `${working} of 3 working · results leave out the kept holdings` : 'Waiting for the first valid snapshot';
+  patch($('#desksSub'), `${data ? `${working} of 3 working` : 'Waiting for the first valid snapshot'}${scopeInfo('deskresults')}`);
   const desksSince = $('#desksSince'), common = sinceStarts(ctx.feeds).common, sinceHeading = common ? sinceLabel(common) : '';
   if (desksSince && desksSince.textContent !== sinceHeading) desksSince.textContent = sinceHeading;
   let redraw = false;
@@ -1499,7 +1496,7 @@ export function renderDesk(ctx) {
   const history = ctx.states.history?.value?.columns ? ctx.states.history.value : null;
   drawHeroChart(ctx, history, facts.label);
   const pos = positionsFor(ctx);
-  $('#posSub').textContent = pos.sub;
+  patch($('#posSub'), `${esc(pos.sub)}${scopeInfo('positionscope')}`);
   patch($('#positions'), pos.html);
   patch($('#kept'), keptHtml(ctx));
   return { health, redraw };

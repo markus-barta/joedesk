@@ -4,6 +4,7 @@
 // whole-account slot, and threw before the later groups (the slot is the
 // whole-account block's since JOED-156). Import this after
 // the page-module resolve hooks: it formats with the page's own format.js.
+import { TERMS } from '../../public/joe/terms.js';
 import { digits } from '../../public/joe/format.js';
 import { divRound, UNIT } from '../../contracts/decimal.mjs';
 import { copyText } from './shots.mjs';
@@ -49,6 +50,8 @@ export function percentText(result, base) {
 // money leaves them out, and the paper account (the whole-account block's
 // value above the hero, JOED-156) includes them. `d` is deskChecks' reading
 // of the page.
-export const keptOnlyInAccount = d => /Left out of every desk result and of Results; counted in the paper account \(€\s31\.482,75\)/.test(d.keptCap ?? '') &&
-  /^Worth €\s12\.248,00 and \$\s441,20 now, each in its own currency\.$/.test(d.keptState ?? '') &&
+export const keptOnlyInAccount = d => d.keptTerm === 'keptscope' &&
+  /No desk may trade.*whole paper account only.*Every desk result and the Results screen exclude them.*own currency/.test(TERMS[d.keptTerm][1]) &&
+  /^Read-only · paper account \(€\s31\.482,75\)/.test(d.keptCap ?? '') &&
+  /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(d.keptState ?? '') &&
   d.kpis?.[1]?.value?.replace(/\s/g, '') === '€14.997,18' && d.account?.value?.replace(/\s/g, '') === '€31.482,75';

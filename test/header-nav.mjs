@@ -36,11 +36,12 @@ const elements = node => node.children.filter(child => typeof child !== 'string'
 const DESK = { screen: 'desk', anchor: null, query: '', known: false };
 
 test('routes: a screen, an anchor to scroll to and the screen’s own query; anything else is Desk', () => {
-  assert.deepEqual(SCREENS, ['desk', 'results', 'history', 'settings']);
+  assert.deepEqual(SCREENS, ['desk', 'results', 'history', 'settings', 'system']);
   assert.deepEqual(parseRoute('#desk'), { screen: 'desk', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#results?period=day&date=2026-10-28&desk=j'), { screen: 'results', anchor: null, query: 'period=day&date=2026-10-28&desk=j', known: true });
   assert.deepEqual(parseRoute('#history?range=week&mode=money'), { screen: 'history', anchor: null, query: 'range=week&mode=money', known: true });
   assert.deepEqual(parseRoute('#settings'), { screen: 'settings', anchor: null, query: '', known: true });
+  assert.deepEqual(parseRoute('#system'), { screen: 'system', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#settings/mode'), { screen: 'settings', anchor: 'mode', query: '', known: true });
   assert.deepEqual(parseRoute('#history/j-accounting?range=week'), { screen: 'history', anchor: 'j-accounting', query: 'range=week', known: true });
   assert.deepEqual(parseRoute('#results/'), { screen: 'results', anchor: null, query: '', known: true });
@@ -125,7 +126,7 @@ test('route readers: each screen gets its own parameters before it renders, poss
 function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   const entries = [...Array.from({ length: previousEntries }, (_, i) => ({ hash: `#desk?old=${i}`, state: null })), { hash: '#desk', state: null }];
   const timers = new Map(), rendered = new Set(), observers = new Set(), calls = [];
-  const tall = { desk: 3000, results: 2400, history: 2400, settings: 2400 };
+  const tall = { desk: 3000, results: 2400, history: 2400, settings: 2400, system: 2400 };
   let listeners = new Map(), index = previousEntries, clock = 0, timerId = 0, visible = 'desk', y = 0, data = true;
   const push = entry => {
     entries.splice(index + 1, Infinity, entry); index++;
@@ -193,6 +194,32 @@ function boot(source, b, extra = {}) {
   runInContext(code, ctx);
   return runInContext('go', ctx);
 }
+
+test('the Desk limits shortcut opens the same Settings section as its list link', () => {
+  const b = browser(), focused = [];
+  boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'settings', id: 'set-desks' }], showSection: id => focused.push(id) });
+  b.typed('#desk-limits');
+  assert.equal(b.win.location.hash, '#settings');
+  assert.deepEqual(focused, ['set-desks']);
+  assert.deepEqual(parseRoute('#desk-limits?from=bookmark'), parseRoute('#settings/set-desks?from=bookmark'));
+});
+
+test('the gear links to System and a legacy Settings link opens the moved heading in one history step', () => {
+  const b = browser(), focused = [];
+  const go = boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'system', id: 'set-log' }], showSection: id => focused.push(id) });
+  assert.equal(doc.querySelector('#scr-settings .set-head a').getAttribute('href'), '#system');
+  assert.equal(doc.querySelector('#scr-system .set-head a').getAttribute('href'), '#settings');
+  go('settings', { push: true });
+  b.scroll(500);
+  b.typed('#settings/set-log?from=bookmark');
+  assert.equal(b.win.location.hash, '#system?from=bookmark');
+  assert.deepEqual(focused, ['set-log']);
+  b.scroll(730);
+  b.traverse(-1);
+  assert.deepEqual([b.win.location.hash, b.win.scrollY], ['#settings', 500]);
+  b.traverse(1);
+  assert.deepEqual([b.win.location.hash, b.win.scrollY], ['#system?from=bookmark', 730]);
+});
 
 test('routes: a full 50-entry browser history still pushes one place per arrival, canonical corrections replace it, and the active gear adds none', () => {
   const b = browser({ historyLimit: 50, previousEntries: 49 }), go = boot(app, b);
@@ -694,7 +721,7 @@ test('header CSS: every header control is a 44 px target, and each fitted step i
   // The light's width never follows its words: a fixed width or the row's free room.
   assert.match(rule(css, '.hdr-health'), /width:\s*clamp\(220px, 25vw, 350px\)/);
   const tablet = media(css).find(b => b.query === '(max-width: 960px)' && /\.hdr-health\s*\{/.test(b.body));
-  assert.match(rule(tablet.body, '.hdr-health'), /flex:\s*1 1 0;\s*width:\s*auto;\s*min-width:\s*128px;\s*max-width:\s*280px;\s*height:\s*44px;/);
+  assert.match(rule(tablet.body, '.hdr-health'), /flex:\s*1 1 0;\s*width:\s*auto;\s*min-width:\s*168px;\s*max-width:\s*280px;\s*height:\s*44px;/);
   // viewport-fit=cover: content keeps clear of a landscape notch.
   assert.match(rule(css, '.page'), /padding:\s*0 max\(var\(--gutter\), var\(--safe-right\)\) 0 max\(var\(--gutter\), var\(--safe-left\)\);/);
 });
@@ -733,7 +760,7 @@ test('safe area: at tablet widths the Settings footer keeps 12 px above the floa
   assert.equal(height, 100);
   for (const inset of [0, 21]) {
     const bar = px(declared(css, '.editbar', 'bottom', 820), { inset }) + height;
-    const reserve = px(declared(css, 'body[data-screen="settings"] .foot', 'margin-bottom', 820), { inset });
+    const reserve = px(declared(css, 'body[data-screen="settings"]:has(.editbar:not([hidden])) .foot', 'margin-bottom', 820), { inset });
     assert.ok(reserve - bar >= 12, `inset ${inset}: the footer's reserve ${reserve} px, the edit bar's top ${bar} px up`);
   }
 });

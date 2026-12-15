@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { configure, load, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
 import { WIDE_FONT } from './gate.mjs';
-import { setDeskDisclosures } from './desk-disclosures.mjs';
+import { setDeskDisclosures, PHONE_WARNING_SELECTORS, withPhoneWarning } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../../fixtures/phase-b.json', import.meta.url)));
@@ -91,7 +91,7 @@ export const mixedHeaderOk = result => result.headerTone === 'warn' && result.he
 export const mixedDesksOk = result => /desk ledger not reconciled/.test(result.j) &&
   result.joeDay?.name === 'Today: not exact · start-of-day value missing' && result.joeDay.title === result.joeDay.name &&
   !/start-of-day value missing/.test(result.joe) && result.joeStatus === null &&
-  copyText(result.joeBars) === 'Last sessions · each session’s result in €, after fees' && result.joel.includes('+€5,00');
+  copyText(result.joeBars) === 'Last sessions' && result.joel.includes('+€5,00');
 
 export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, mixed = false }) {
   for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
@@ -107,7 +107,9 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
     if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
     // JOED-153 wraps exact Today/Since figures in Results links. Dashes
     // remain direct children: measure every amount in both states.
-    const geometry = () => page.evaluate(`__audit.rects(${JSON.stringify(['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR])})`);
+    const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
+    if (viewport.mobile && mixed) selectors.push(...PHONE_WARNING_SELECTORS);
+    const geometry = () => page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
     const before = await geometry();
     const moneyContained = async state => {
       const money = await page.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
@@ -164,8 +166,10 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
       result = await inspect();
       await moneyContained('recovered');
       const after = await geometry();
-      check('no-shift', `${tag}: mixed to recovered detail money has exactly 0 px layout shift`,
-        before.length === 27 && after.length === 27 && JSON.stringify(before) === JSON.stringify(after), { before, after });
+      // Recovery removes the phone's board warning above all 27 money boxes.
+      const expected = viewport.mobile ? withPhoneWarning(after) : after;
+      check('no-shift', `${tag}: recovery moves detail money only by the removed phone warning`,
+        after.length === (viewport.mobile ? 29 : 27) && JSON.stringify(before) === JSON.stringify(expected), { before, expected });
     }
     check('phase-b', `${tag}: exact totals render Today and Since start in euros and percent`,
       result.day === '+€50,00' && result.since === '+€150,00' && result.percentages.join() === '+0,33%,+1,00%', result);

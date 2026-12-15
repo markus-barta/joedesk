@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { SETTINGS_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from '../scripts/browser/settings-checks.mjs';
+import { SETTINGS_SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from '../scripts/browser/settings-checks.mjs';
 
 const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
   (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
@@ -29,10 +29,13 @@ const leaving = new Set();
 globalThis.addEventListener = (type, fn) => { if (type === 'beforeunload') leaving.add(fn); };
 globalThis.removeEventListener = (type, fn) => { if (type === 'beforeunload') leaving.delete(fn); };
 
-test('Settings browser expectations include Account start in both rendered sections and canonical sub-nav links', async () => {
+const panels = '<nav id="setNav"></nav><main id="setMain"></main><nav id="systemNav"></nav><main id="systemMain"></main>';
+const editor = panels + '<p id="fleetNotice" hidden></p><p id="setSub"></p><div id="editbar" hidden><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div>';
+
+test('Settings and System keep every section, with canonical links and working Settings bookmarks', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const previous = globalThis.document;
-  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main>');
+  const doc = htmlDocument(panels);
   doc.documentElement = { dataset: {} };
   globalThis.document = doc;
   try {
@@ -41,12 +44,20 @@ test('Settings browser expectations include Account start in both rendered secti
     addTerms(M.FIELD_TERMS);
     page.buildSkeleton();
     const main = doc.querySelector('#setMain');
-    const sections = main.children.filter(node => typeof node !== 'string' && node.matches('.set-sec'));
-    assert.deepEqual(sections.map(node => node.id), SETTINGS_SECTION_IDS);
-    const links = doc.querySelectorAll('#setNav a');
-    assert.deepEqual(links.map(node => node.dataset.sec), SETTINGS_SECTION_IDS);
-    assert.deepEqual(links.map(node => node.getAttribute('href')), SETTINGS_SECTION_IDS.map(id => `#settings/${id}`));
-    assert.equal(links[1].textContent, 'Account start');
+    const { parseRoute } = await import('../public/joe/route.js');
+    for (const [screen, prefix, ids] of [['settings', 'set', SETTINGS_SECTION_IDS], ['system', 'system', SYSTEM_SECTION_IDS]]) {
+      const links = doc.querySelectorAll(`#${prefix}Nav a`);
+      assert.deepEqual(doc.querySelectorAll(`#${prefix}Main .set-sec`).map(node => node.id), ids);
+      assert.deepEqual(links.map(node => node.dataset.sec), ids);
+      assert.deepEqual(links.map(node => node.getAttribute('href')), ids.map(id => `#${screen}/${id}`));
+      for (const anchor of ids) {
+        assert.deepEqual(parseRoute(`#settings/${anchor}?a=1`), { screen, anchor, query: 'a=1', known: true });
+        assert.equal(doc.querySelectorAll(`#${anchor}`).length, 1);
+      }
+    }
+    assert.equal(doc.querySelectorAll('#setNav a')[1].textContent, 'Account start');
+    assert.ok(main.querySelector('#set-mode .mode-opt.locked .mode-label.live'));
+    assert.equal(doc.querySelectorAll('#systemMain .src-tbl tbody tr').length, Object.keys(M.SOURCES).length);
 
     // Render the real cold/unavailable fleet fields alongside the independent
     // account form. The old page-wide selector counted its four hidden inputs.
@@ -56,7 +67,7 @@ test('Settings browser expectations include Account start in both rendered secti
     ]);
     // The small Node DOM handles individual selectors; supply native union
     // semantics while running the exact function serialized by the browser gate.
-    const root = { querySelectorAll: selector => [...new Set(selector.split(',').flatMap(part => main.querySelectorAll(part.trim())))] };
+    const root = { querySelectorAll: selector => [...new Set(selector.split(',').flatMap(part => doc.querySelectorAll(part.trim())))] };
     const controls = () => Array.from(runInNewContext(`(${fleetSettingsControls.toString()})(root)`, { root }));
     assert.equal(controls().length, 0);
     assert.equal(main.querySelectorAll('[data-value]').some(node => node.textContent === 'Not available'), true);
@@ -172,7 +183,7 @@ test('account start rendered form requires confirmation, invalidates edited/stal
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const board = await import('../public/joe/board-settings.js');
   const realDocument = globalThis.document, realFetch = globalThis.fetch;
-  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main>');
+  const doc = htmlDocument(panels);
   let focused = null, calls = [], stored = { accountStart: null, reason: 'missing' }, fail = false;
   const selectAll = doc.querySelectorAll.bind(doc);
   doc.querySelectorAll = selector => selectAll(selector).map(el => { el.focus = () => { focused = el.id; }; return el; });
@@ -645,7 +656,7 @@ test('JOED-208 review: a wake window’s error names the window and the control 
 test('JOED-208 rendered Settings: a refused review marks, describes and focuses the field, without a toast, until it is fixed', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
-  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><div id="toast"></div>');
+  const doc = htmlDocument(editor + '<div id="toast"></div>');
   let focused = null, scrolled = null;
   const selectAll = doc.querySelectorAll.bind(doc);
   doc.querySelectorAll = selector => selectAll(selector).map(el => {
@@ -720,51 +731,81 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
 
 // The real page and the real click handler: a link in the section list, and a
 // link from another screen (app.js calls showSection), must bring focus along.
-test('a Settings section link moves focus to its section, so the next Tab goes on from there', async () => {
+for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) test(`${screen} section links move focus and the highlight follows scrolling and resize`, async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
-  const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'innerHeight', 'scrollY'];
+  const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'requestAnimationFrame', 'innerHeight', 'scrollY'];
   const before = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
   const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
+  let spacing = 300, frame;
+  const top = id => 150 + ids.indexOf(id) * spacing;
   const added = { focus(options) { doc.activeElement = this; calls.push(['focus', this.id, options]); },
-    scrollIntoView(options) { calls.push(['scroll', this.id, options]); },
+    scrollIntoView(options) {
+      globalThis.scrollY = Math.min(top(this.id) - 74, doc.documentElement.scrollHeight - innerHeight);
+      calls.push(['scroll', this.id, options]);
+    },
     addEventListener(type, fn) { const key = `${this.id}:${type}`; listeners.set(key, [...(listeners.get(key) ?? []), fn]); } };
   Object.assign(proto, added);
-  doc.documentElement = { dataset: {}, scrollHeight: 9000 };
-  doc.body = { dataset: { screen: 'settings' } };
+  doc.documentElement = { dataset: {}, get scrollHeight() { return 220 + ids.length * spacing; } };
+  doc.querySelector('header.top').clientHeight = 58;
+  doc.body = { dataset: { screen } };
   Object.assign(globalThis, { document: doc, matchMedia: () => ({ matches: false }), fetch: async () => { throw new Error('offline'); },
-    setInterval: () => 0, addEventListener: () => {}, innerHeight: 900, scrollY: 0 });
+    setInterval: () => 0, addEventListener: (type, fn) => listeners.set(type, fn),
+    requestAnimationFrame: fn => { frame = fn; return 1; }, innerHeight: 900, scrollY: 0 });
   try {
-    const page = await builders('settings.js', ['buildSkeleton'], 'section-focus');
+    const page = await builders('settings.js', ['buildSkeleton'], `section-focus-${screen}`);
     page.initSettings({ feed: {}, tips: { hide() {} }, schedule() {} });
+    for (const id of ids) doc.getElementById(id).getBoundingClientRect = () => ({ top: top(id) - scrollY });
     await (await import('../public/joe/board-settings.js')).refreshBoardSettings();
     page.renderSettings({ feeds: { 'fleet-config': { value: design(), reason: null } }, states: {}, now: valid.data.receivedAt });
-    const links = doc.querySelectorAll('#setNav a');
-    assert.equal(links.length, SETTINGS_SECTION_IDS.length);
-    const tabbable = () => doc.querySelector('#scr-settings').querySelectorAll('*').filter(el => ['a', 'button', 'input', 'h2'].includes(el.tagName));
+    const links = doc.querySelectorAll(`#${nav} a`);
+    const marked = id => {
+      assert.deepEqual(links.filter(a => a.classList.contains('on')).map(a => a.dataset.sec), [id]);
+      assert.deepEqual(links.filter(a => a.getAttribute('aria-current') === 'true').map(a => a.dataset.sec), [id]);
+    };
+    const fire = type => { frame = null; listeners.get(type)(); frame(); };
+    marked(ids[0]);
+    assert.equal(links.length, ids.length);
+    assert.deepEqual(fleetSettingsControls(doc.querySelector('#scr-system')), []);
+    const tabbable = () => doc.querySelector(`#scr-${screen}`).querySelectorAll('*').filter(el => ['a', 'button', 'input', 'h2'].includes(el.tagName));
     for (const link of links) {
       const id = link.dataset.sec, section = doc.querySelector(`#${id}`);
       link.focus(); calls.length = 0;
       let prevented = false;
-      // The small Node DOM has no descendant selectors in closest().
-      const target = { closest: selector => (selector === '#setNav a[data-sec]' ? link : null) };
-      for (const fn of listeners.get('scr-settings:click')) fn({ target, preventDefault: () => { prevented = true; } });
+      for (const fn of listeners.get(`${nav}:click`)) fn({ target: link, preventDefault: () => { prevented = true; } });
       const heading = doc.activeElement;
       assert.equal(prevented, true);
       assert.equal(heading.id, section.getAttribute('aria-labelledby'), `${id}: its heading has focus`);
       assert.equal(heading.getAttribute('tabindex'), '-1', `${id}: the heading takes focus but is no Tab stop`);
       // Scrolled once, to the section; focus never scrolls the page again.
       assert.deepEqual(calls, [['scroll', id, { block: 'start' }], ['focus', heading.id, { preventScroll: true }]]);
-      assert.deepEqual(doc.querySelectorAll('#setNav a[aria-current="true"]').map(a => a.dataset.sec), [id]);
+      fire('scroll');
+      marked(id);
       // What follows the heading in the page is its own section's, never the list.
       const order = tabbable(), next = order[order.indexOf(heading) + 1];
       if (section.querySelectorAll('button, input, a').length) assert.ok(section.contains(next), `${id}: the next stop is in the section`);
     }
-    // "set in Settings" beside the whole account's start, from Desk.
-    page.showSection('set-account');
-    assert.equal(doc.activeElement.id, 'h-account');
+    const [anchor, target] = screen === 'settings' ? ['set-account', 'h-account'] : ['set-source', 'h-src'];
+    page.showSection(anchor);
+    assert.equal(doc.activeElement.id, target);
     page.showSection('set-nothing');
-    assert.equal(doc.activeElement.id, 'h-account', 'an unknown section moves nothing');
+    assert.equal(doc.activeElement.id, target, 'an unknown section moves nothing');
+    // A scroll can happen without any wheel, key or touch event. Even if the
+    // selected heading stays visible, the nearer one must take over.
+    page.showSection(ids[2]);
+    marked(ids[2]);
+    globalThis.scrollY = top(ids[1]) - 74;
+    fire('scroll');
+    marked(ids[1]);
+    globalThis.scrollY = top(ids[2]) - 100;
+    fire('scroll');
+    marked(ids[2]);
+    spacing = 450;
+    fire('resize');
+    marked(ids[1]);
+    globalThis.scrollY = doc.documentElement.scrollHeight - innerHeight;
+    fire('scroll');
+    marked(ids.at(-1));
   } finally {
     for (const name of Object.keys(added)) delete proto[name];
     for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
@@ -942,7 +983,7 @@ test('JOED-117 fleet transport: healthy matching 304s preserve the feed object a
 test('JOED-117 rendered Settings: failed reads label last-good values and a newer revision labels an unsent draft base replaced', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document;
-  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
+  const doc = htmlDocument(editor + '<dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
   // Only the DOM operations used by the real render/update path; no browser.
   const decorated = new WeakSet();
   const decorate = el => {
@@ -968,7 +1009,11 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     const config = design();
     config.desks.stage0.capEur = 1.001;
     const ctx = { feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt };
-    page.renderSettings(ctx);
+    const renderBoth = () => {
+      page.renderSettings(ctx, 'system');
+      page.renderSettings(ctx, 'settings');
+    };
+    renderBoth();
     assert.match(doc.querySelector('#editNote').textContent, /version 12 is current/);
     assert.match(doc.querySelector('#srcFacts').textContent, /StateCurrent · stays current until replaced/);
     assert.equal(doc.querySelector('[data-row="desks.stage0.capEur"] .phone-only').textContent, `€${NB}1,001`);
@@ -977,7 +1022,7 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     page.update(draft);
     assert.equal(doc.querySelector('#sendBtn').disabled, false);
     ctx.feeds['fleet-config'].reason = 'refresh_failed';
-    page.renderSettings(ctx);
+    renderBoth();
     assert.equal(doc.querySelector('#editNote').dataset.state, 'last-good');
     assert.match(doc.querySelector('#editNote').textContent, /showing last good.*refresh failed/);
     assert.match(doc.querySelector('#setSub').textContent, /unavailable · last good version 12/);
@@ -995,7 +1040,7 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     assert.equal(doc.querySelector('#toast').textContent, 'The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.');
     assert.ok(doc.querySelector('#toast').classList.contains('on'));
     ctx.feeds['fleet-config'].reason = null;
-    page.renderSettings(ctx);
+    renderBoth();
     assert.equal(doc.querySelector('#editNote').dataset.state, 'dirty');
     assert.equal(doc.querySelector('#reviewBtn').disabled, false);
     assert.equal(doc.querySelector('#sendBtn').disabled, true, 'a new review is still required');
@@ -1004,7 +1049,7 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     newer.rev = 'fc-000013';
     newer.updatedAt = '2026-10-10T18:12:44.000Z';
     ctx.feeds['fleet-config'].value = newer;
-    page.renderSettings(ctx);
+    renderBoth();
     assert.equal(page.settingsState().config.rev, 'fc-000012', 'the unsent draft keeps its base revision');
     assert.equal(page.settingsState().draft['desks.stage0.capEur'], '1.002');
     assert.match(doc.querySelector('#srcFacts').textContent, /StateReplaced · version 13 is now saved/);
@@ -1021,7 +1066,7 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
 test('rendered Settings: a draft under a newer version is reviewed against it, says what both changed, and survives a version saved during the review', async () => {
   const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
-  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog><div id="toast"></div>');
+  const doc = htmlDocument(editor + '<dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog><div id="toast"></div>');
   const selectAll = doc.querySelectorAll.bind(doc);
   doc.querySelectorAll = selector => selectAll(selector).map(el => {
     el.focus = () => {}; el.scrollIntoView = () => {};
@@ -1296,8 +1341,8 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
   addTerms(M.FIELD_TERMS);
   const pages = [];
   // One load of the page: a fresh document and module, the same browser storage.
-  const open = async config => {
-    const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><div id="toast"></div>');
+  const open = async (config, systemFirst = false) => {
+    const doc = htmlDocument(editor + '<div id="toast"></div>');
     for (const button of doc.querySelectorAll('button')) button.disabled = true;
     doc.getElementById = id => doc.querySelector(`#${id}`);
     doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
@@ -1306,10 +1351,18 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     pages.push(page);
     page.buildSkeleton();
     const ctx = { feeds: { 'fleet-config': { value: config, reason: null } }, states: {}, now: valid.data.receivedAt };
+    if (systemFirst) {
+      const saved = store.get(key);
+      page.renderSettings(ctx, 'system');
+      assert.deepEqual(fleetSettingsControls(doc.querySelector('#systemMain')), []);
+      assert.equal(store.get(key), saved, 'opening System leaves the saved draft untouched');
+      assert.equal(page.settingsState().draft['desks.maxBusyDesks'], '5');
+    }
     page.renderSettings(ctx);
     // The page's state accessor names only the version; an edit needs the settings.
     const change = then => page.update(then(M.edit({ ...page.settingsState(), config: ctx.feeds['fleet-config'].value }, 'cadence.darwin', 'darwin-two')));
     return { page, change, read: next => { ctx.feeds['fleet-config'].value = next; page.renderSettings(ctx); }, busy: () => page.settingsState().draft['desks.maxBusyDesks'],
+      barShown: () => !doc.querySelector('#editbar').hidden, notice: () => doc.querySelector('#fleetNotice').hidden ? null : doc.querySelector('#fleetNotice').textContent,
       note: () => doc.querySelector('#editNote').textContent, toast: () => doc.querySelector('#toast').textContent, discardOn: () => !doc.querySelector('#discardBtn').disabled };
   };
   const key = M.PREVIEW_KEY, stored = () => JSON.parse(store.get(key)), version14 = another(c => { c.rev = 'fc-000014'; });
@@ -1317,7 +1370,8 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
   try {
     // Opened on its own version: completed at once, without Save draft; version 13 then takes it over.
     store.set(key, legacyDraft());
-    let p = await open(design());
+    let p = await open(design(), true);
+    assert.ok(p.barShown());
     assert.equal(p.busy(), '7'); assert.deepEqual(stored().base, M.valuesOf(design())); assert.deepEqual(stored().overlap, []);
     p = await open(another());
     assert.equal(p.busy(), '7');
@@ -1342,10 +1396,12 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     assert.equal(store.get(key), legacyDraft());
     const SENT = 'Sent version 15 · saved to the shared file. The desks’ reload is not confirmed.', BESIDE = ' Saved draft from version 12 not shown.';
     assert.equal(p.note(), SENT + BESIDE); assert.ok(p.discardOn());
+    assert.ok(p.barShown(), 'an unsent older draft still needs Discard'); assert.equal(p.notice(), null);
     p.read(written);
     assert.equal(p.note(), SENT + BESIDE, 'still named once version 15 is read'); assert.ok(p.discardOn());
     p.page.discardDraft();
     assert.equal(store.has(key), false); assert.equal(p.note(), SENT); assert.equal(p.discardOn(), false);
+    assert.equal(p.barShown(), false); assert.equal(p.notice(), SENT);
     // Written, but its change-log entry failed: the same, and Discard before
     // version 14 is read does not put version 13's values back.
     store.set(key, legacyDraft());
@@ -1357,6 +1413,7 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
     assert.equal(store.get(key), legacyDraft()); assert.equal(p.note(), STORED + BESIDE); assert.ok(p.discardOn());
     p.page.discardDraft();
     assert.equal(store.has(key), false); assert.equal(p.note(), STORED); assert.equal(p.discardOn(), false);
+    assert.equal(p.barShown(), false); assert.equal(p.notice(), STORED);
     assert.equal(p.page.settingsState().draft['cadence.darwin'], 'darwin-two');
     // Another save brings every value of it: nothing is left to keep, so it goes.
     store.set(key, legacyDraft());
@@ -1425,7 +1482,7 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
   put('localStorage', { getItem: key => store.get(key) ?? null, removeItem: key => { store.delete(key); },
     setItem: (key, value) => { if (refuse) throw new Error('QuotaExceededError'); store.set(key, String(value)); } });
   put('matchMedia', () => ({ matches: false }));
-  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><p id="setSub"></p><div id="editbar"><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div><div id="toast"></div>');
+  const doc = htmlDocument(editor + '<div id="toast"></div>');
   doc.getElementById = id => doc.querySelector(`#${id}`);
   doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
   put('document', doc);
@@ -1449,15 +1506,23 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
     const UNSAVED = '1 change in your draft · not saved in this browser; review before you send';
     const SAVED = '1 change in your draft · saved in this browser; review before you send';
     page.renderSettings(ctx);
+    assert.ok(doc.querySelector('#editbar').hidden);
+    assert.ok(doc.querySelector('#fleetNotice').hidden);
     assert.equal(leaving.size, 0, 'a page without a draft has no leave listener'); assert.equal(asks(), false);
     set('6');
     assert.equal(note(), UNSAVED); assert.equal(asks(), true);
+    page.renderSettings(ctx, 'system');
+    page.renderSettings(ctx, 'settings');
+    assert.equal(page.settingsState().draft['desks.maxBusyDesks'], '6', 'visiting System preserves unsent changes');
+    assert.equal(asks(), true);
+    assert.equal(doc.querySelector('#editbar').hidden, false);
     // A browser that refuses the write: not saved, and still said so.
     refuse = true; page.saveDraft(); refuse = false;
     assert.equal(doc.querySelector('#toast').textContent, 'The draft could not be saved in this browser.');
     assert.equal(note(), UNSAVED); assert.equal(asks(), true);
     page.saveDraft();
     assert.equal(note(), SAVED); assert.equal(asks(), false);
+    assert.equal(doc.querySelector('#editbar').hidden, false, 'saved locally still needs review and send');
     // Edited again, the stored draft is an older one.
     set('7');
     assert.equal(note(), UNSAVED); assert.equal(asks(), true);
@@ -1470,10 +1535,17 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
     assert.equal(note(), UNSAVED);
     // Back at the saved value, or discarded: nothing to lose.
     set('5');
+    assert.ok(doc.querySelector('#editbar').hidden, 'manual revert');
     assert.equal(leaving.size, 0); assert.equal(asks(), false);
     set('6'); assert.equal(leaving.size, 1);
     page.discardDraft();
+    assert.ok(doc.querySelector('#editbar').hidden, 'discard');
     assert.equal(note(), 'No changes · version 12 is current'); assert.equal(leaving.size, 0);
+    page.renderSettings({ ...ctx, feeds: { 'fleet-config': { value: null, reason: 'not_received' } } });
+    assert.ok(doc.querySelector('#editbar').hidden);
+    assert.equal(doc.querySelector('#fleetNotice').hidden, false);
+    assert.match(doc.querySelector('#fleetNotice').textContent, /Fleet settings unavailable · showing last good/);
+    assert.doesNotMatch(doc.querySelector('#fleetNotice').textContent, /local draft is kept/);
   } finally {
     clearTimeout(page?.toast.timer);
     leaving.clear();

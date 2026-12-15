@@ -33,11 +33,11 @@ try {
     // The shared status opens the same Details from every screen. No navigation
     // or content shift, every removed status term still explains itself.
     const rectangles = `['.top-in', '#hdrHealth', '#statusAlert', 'main.page', 'footer.foot'].map(s => { const r=document.querySelector(s).getBoundingClientRect(); return [s,r.left,r.top+scrollY,r.width,r.height]; })`;
-    for (const screen of ['desk','results','history','settings']) {
+    for (const screen of ['desk','results','history','settings','system']) {
       await go(page, screen);
       const before = await page.evaluate(rectangles);
       const state = await page.evaluate(`({screen:document.body.dataset.screen, sentence:document.getElementById('hdrHealth').title, expanded:document.getElementById('hdrHealth').getAttribute('aria-expanded'), old:!!document.querySelector('#health,.hstrip,#footData')})`);
-      test(`${tag} ${screen}: one live status, no old strip or footer age`, /^Live · updated/.test(state.sentence) && state.expanded==='false' && !state.old);
+      test(`${tag} ${screen}: one freshness status, no old strip or footer age`, /^Updated \d+\ss ago$/.test(state.sentence) && state.expanded==='false' && !state.old);
       await page.evaluate(`document.getElementById('hdrHealth').focus(); document.getElementById('hdrHealth').click()`); await settle(page);
       test(`${tag} ${screen}: Details opens without navigation or movement`, await page.evaluate(`document.body.dataset.screen===${JSON.stringify(screen)} && document.getElementById('healthPop').classList.contains('on') && document.getElementById('hdrHealth').getAttribute('aria-expanded')==='true'`) && JSON.stringify(before)===JSON.stringify(await page.evaluate(rectangles)));
       for (const term of ['broker','halt','datafrom','heartbeat']) {
@@ -60,7 +60,7 @@ try {
     test(`${tag}: halt snapshot accepted`,(await board.push(halted)).status===200);
     await page.evaluate('window.__joedesk.refresh()'); await settle(page);
     test(`${tag}: halt announced once`,await page.evaluate(`window.__statusAnnouncements.length===1 && document.getElementById('statusAnnouncement').textContent.includes('Emergency stop is ON')`));
-    for(const screen of ['desk','results','history','settings']) {
+    for(const screen of ['desk','results','history','settings','system']) {
       await go(page,screen);
       const red=await page.evaluate(`(() => {const e=document.getElementById('statusAlertText'),cs=getComputedStyle(e);return {sentence:document.getElementById('hdrHealth').title,text:e.textContent,title:e.title,visible:cs.visibility,lines:e.getBoundingClientRect().height/parseFloat(cs.lineHeight),expanded:document.getElementById('hdrHealth').getAttribute('aria-expanded')};})()`);
       test(`${tag} ${screen}: emergency stop and action visible without opening Details, on one reserved line`,red.sentence==='Emergency stop is ON' && red.text.replaceAll('\u00a0',' ')==='Emergency stop is ON · The operator must check' && red.title.replaceAll('\u00a0',' ')===red.text.replaceAll('\u00a0',' ') && red.visible==='visible' && red.lines===1 && red.expanded==='false');
@@ -68,9 +68,10 @@ try {
     test(`${tag}: halt repeats on no navigation announcement`,await page.evaluate('window.__statusAnnouncements.length===1'));
     await go(page,'settings'); test(`${tag}: tone change moves nothing`,JSON.stringify(baseline)===JSON.stringify(await page.evaluate(rectangles)));
     snapshot.seq=halted.seq+1; test(`${tag}: recovery accepted`,(await board.push(snapshot)).status===200); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-    test(`${tag}: recovery announced once`,await page.evaluate(`window.__statusAnnouncements.length===2 && document.getElementById('statusAnnouncement').textContent==='Live. Numbers are up to date.'`));
+    test(`${tag}: recovery announced once`,await page.evaluate(`window.__statusAnnouncements.length===2 && document.getElementById('statusAnnouncement').textContent==='Numbers are up to date.'`));
     await page.evaluate('window.__statusObserver.disconnect()');
 
+    await go(page, 'system');
     await page.evaluate(`document.getElementById('set-about').scrollIntoView({block:'center'})`); await settle(page);
     const version = await page.evaluate(`(() => { const e=document.getElementById('appVersion'); return {canonical:e.dataset.canonical,title:e.title,label:e.getAttribute('aria-label'),segments:[...e.children].filter(n=>['yy','mm','dd','hh','mi','ss'].includes(n.className)).length,tail:!!e.querySelector('.tail,.v'),seconds:e.querySelector('.ss').getBoundingClientRect().width,transition:e.querySelector('.ss').style.transition,all:[...document.querySelectorAll('[data-product-version]')].map(n=>n.dataset.canonical)}; })()`);
     test(`${tag}: six-segment shared Pretty with hidden seconds and no decorative v/tail`, version.canonical === active.version && version.segments === 6 && !version.tail && version.seconds === 0 && version.all.length === 36 && version.all.filter(v=>v===active.version).length === 2 && version.all.includes(preparation.previous_release.version) && version.all.includes(preparation.last_deployed_release.version) && version.all.includes('261213220421.0.0') && version.all.includes('261213152118.0.0') && version.all.includes('261213080134.0.0') && version.all.includes('261212190328.0.0') && version.all.includes('261212040337.0.0') && version.all.includes('261211103635.0.0') && version.all.includes('261210192410.0.0') && version.all.includes('261209215452.0.0') && version.all.includes('261209142652.0.0') && version.all.includes('261209003050.0.0') && version.all.includes('261208140953.0.0') && version.all.includes('261119221928.0.0') && version.all.includes('261111154448.0.0') && version.all.includes('261030085000.0.0') && version.all.includes('261029192345.0.0') && version.all.includes('261029075623.0.0') && version.all.includes('261028202622.0.0') && version.all.includes('261028081016.0.0') && version.all.includes('261027124551.0.0') && version.all.includes('261026232616.0.0') && version.all.includes('261026070713.0.0') && version.all.includes('261025221940.0.0') && version.all.includes('261025144826.0.0') && version.all.includes('261023155418.0.0') && version.all.includes('261023100632.0.0') && version.all.includes('261021113113.0.0') && version.all.includes('261021083537.0.0') && version.all.includes('261021015923.0.0'));
@@ -108,6 +109,7 @@ try {
     await page.evaluate(`document.getElementById('appVersion').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);await settle(page);
     test(`${tag}: reduced display reuses shared canonical copy`,await page.evaluate(`__copies.at(-1)===${JSON.stringify(active.version)}`));
     await page.evaluate(`document.getElementById('versionMode').click()`);await settle(page);
+    await go(page, 'settings');
     if (!viewport.mobile) {
       for (const [key, value] of [['desks.keep', 'DEMO'], ['amy.routines.close', 'Close recap']]) {
         await page.evaluate(`(() => { const e = document.querySelector('[data-field="${key}"]'); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event('input', {bubbles:true})); })()`);

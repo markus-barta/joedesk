@@ -1,8 +1,9 @@
-// Independent expectations for Settings, including JOED-155's board setting.
+// The old section ids stay valid on both pages.
 export const SETTINGS_SECTION_IDS = Object.freeze([
-  'set-mode', 'set-account', 'set-runtime', 'set-desks', 'set-quota',
-  'set-cadence', 'set-amy', 'set-tools', 'set-secrets', 'set-mac',
-  'set-how', 'set-source', 'set-log', 'set-appearance', 'set-about',
+  'set-mode', 'set-account', 'set-desks', 'set-quota', 'set-cadence', 'set-amy', 'set-appearance',
+]);
+export const SYSTEM_SECTION_IDS = Object.freeze([
+  'set-runtime', 'set-tools', 'set-secrets', 'set-mac', 'set-how', 'set-source', 'set-log', 'set-about',
 ]);
 
 export const PHONE_SETTINGS_NOTE = 'Account start and appearance can be changed here. Change fleet settings on a larger screen.';

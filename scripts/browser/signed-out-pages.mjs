@@ -150,7 +150,9 @@ try {
   const go = async screen => {
     await page.evaluate(`location.hash = '#${screen}'`);
     await waitFor(page, `document.body.dataset.screen === ${JSON.stringify(screen)}`);
-    if (screen === 'desk') await page.evaluate(`for (const button of document.querySelectorAll('[data-desk-disclosure][aria-expanded="false"]')) button.click(); if (document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false') document.getElementById('acctDetailsBtn').click();`);
+    if (screen === 'system') await page.evaluate("window.__joedesk.refresh('actions')");
+    // Disclosures persist in the frozen document. The shared term tip closes.
+    if (screen === 'desk') await page.evaluate(`for (const button of document.querySelectorAll('[data-desk-disclosure][aria-expanded="false"]')) button.click();`);
     await settle();
   };
   const advance = async (ms = 125000) => {
@@ -223,9 +225,12 @@ try {
     console.log(`fix6: ${width}px collapsed headers and all eight endpoint freezes/probe reloads passed`);
     stage = `${width}: fix13 Results 503 after re-sign-in`;
     await go('desk');
+    await page.evaluate(`document.getElementById('acctDetailsBtn').click()`);
+    assert.ok(await page.evaluate(`document.querySelector('#tip.on.pinned .acct-details') !== null`));
     expired = true; only = 'state.json';
     await page.evaluate(`window.__joedesk.refresh('state')`);
     assert.equal((await capture()).marked, true, 'state 401 freezes the populated board');
+    assert.ok(await page.evaluate(`!document.querySelector('#tip.on') && document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false'`), 'expiry closes the account tip');
     const priorEquity = f.data.brokerAccount.equity.amount;
     f.data.seq++; f.data.brokerAccount.equity.amount = '29001';
     // recover() asserts exactly one new page generation. Install this before

@@ -196,7 +196,7 @@ export function boardHealthPresentation(states, feeds, now) {
 // Keep the action from the existing reason copy in Details and the red line.
 export function statusSentence(health, { receipt = null, gatewayAge = null } = {}) {
   if (health.reason === 'signed-out') return 'Signed out — reload to sign in';
-  if (health.tone === 'green') return `Live · updated ${age(receipt)} ago`;
+  if (health.tone === 'green') return `Updated ${age(receipt)} ago`;
   if (health.reason === 'halt_on') return 'Emergency stop is ON';
   if (health.reason === 'gateway_unconfirmed') return Number.isFinite(gatewayAge)
     ? `Broker unsure: last check ${age(gatewayAge)} ago` : 'Broker unsure: no check reported';
@@ -218,11 +218,11 @@ export function statusPresentation(ctx, health = boardHealthPresentation(ctx.sta
   };
   const control = health.tone === 'red' ? health.reason === 'halt_on' ? 'Emergency stop' : 'Problem' : sentence;
   return { ...health, sentence, control,
-    compact: health.tone === 'green' ? `Live · ${age(receipt)}` : health.tone === 'red' ? control : short[health.reason] ?? 'Check details',
+    compact: health.tone === 'green' ? `Updated ${age(receipt)}` : health.tone === 'red' ? control : short[health.reason] ?? 'Check details',
     alert: `${sentence}${action ? ` · ${action}` : ''}`,
     // Receipt/check ages tick; announcements change only with the ranked state.
     announcementKey: `${health.tone}:${health.reason}`,
-    announcement: health.tone === 'green' ? 'Live. Numbers are up to date.' : `${sentence}${action ? `. ${action}` : ''}` };
+    announcement: health.tone === 'green' ? 'Numbers are up to date.' : `${sentence}${action ? `. ${action}` : ''}` };
 }
 
 const PNL_COPY = { day: 'Today’s result', open: 'The open result' };

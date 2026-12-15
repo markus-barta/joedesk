@@ -183,7 +183,7 @@ test('JOED-133 Regular session help: normal hours are qualified by holidays and 
   const doc = htmlDocument(marketBlock(instant).html);
   assert.match(doc.textContent, /closes 19:00 · 3\sh left/);
   assert.match(doc.textContent, /Early close today · session 15:30–19:00 Vienna/);
-  assert.equal(doc.querySelector('.mkt-s .term').dataset.term, 'session', 'the session help stays one tap away');
+  assert.equal(doc.querySelector('.mkt-s .scope-info').dataset.term, 'session', 'the session help stays one tap away');
   assert.match(doc.querySelector('.daybar').getAttribute('aria-label'), /regular session 15:30 to 19:00; now 16:00$/);
   const help = TERMS.session[1];
   assert.match(help, /[Nn]ormal.*09:30 to 16:00/);

@@ -12,6 +12,7 @@ beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
 const { boardSession } = await import('../public/joe/transport.js');
 const M = await import('../public/joe/account-model.js');
 const A = await import('../public/joe/account.js');
+const { initTips, setTermDetails } = await import('../public/joe/ui.js');
 const { chartHintSeen, dismissChartHint, forgetChartMemory, createAxisMode, CHART_HINT_KEY, CHART_AXES_KEY } = await import('../public/joe/chart.js');
 const fallbackTrades = JSON.parse(readFileSync(new URL('../fixtures/results/dst-weeks.json', import.meta.url))).trades;
 const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
@@ -29,7 +30,7 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
     if (saved.add) Object.defineProperty(proto, 'addEventListener', saved.add); else delete proto.addEventListener;
     boardSession.observe('/joe/account-history.json', { auth: false });
     A.forgetAccountHistory(); forgetChartMemory();
-    Object.assign(A.AS, { range: '1M', view: null, follow: true, details: false, full: null, shown: null });
+    Object.assign(A.AS, { range: '1M', view: null, follow: true, full: null, shown: null });
   });
   proto.addEventListener = function (type, fn) { (this.listeners ??= {})[type] = fn; };
   const focus = Object.getOwnPropertyDescriptor(proto, 'focus'), contains = Object.getOwnPropertyDescriptor(proto, 'contains');
@@ -49,10 +50,8 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
   const reads = [];
   globalThis.fetch = async url => { reads.push(String(url)); const a = typeof answer === 'function' ? answer() : answer; return { type: 'basic', status: a?.status ?? 200, json: async () => a?.status ? {} : a }; };
   A.forgetAccountHistory(); forgetChartMemory(); A.forgetAccountWorker?.();
-  Object.assign(A.AS, { range: '1M', view: null, follow: true, details: false, full: null, shown: null });
+  Object.assign(A.AS, { range: '1M', view: null, follow: true, full: null, shown: null });
   A.initAccount();
-  // The browser reflects the hidden attribute as a property; this DOM does not.
-  for (const id of ['#acctPop', '#acctDetails']) document.querySelector(id).hidden = true;
   const chart = document.querySelector('#acctChart');
   Object.assign(chart, { clientWidth: phone ? 330 : 900, clientHeight: phone ? 120 : 230, getBoundingClientRect: () => ({ left: 0 }) });
   const $ = s => document.querySelector(s);
@@ -78,15 +77,13 @@ test('JOED-156 hero: the whole account first, its change for the range, Cash and
   assert.deepEqual(p.reads, ['./account-history.json'], 'one read of the account history');
   assert.equal(p.text('#acctValue'), '€28.000,00');
   assert.match(p.$('#acctValue').innerHTML, /class="bn "/, 'unsigned, the largest figure');
-  assert.equal(p.text('#acctTitle .acct-wide'), 'IB paper account · whole account');
-  assert.ok(p.$('#acctTitle .term[data-term="paperacct"]'), 'the trade term behind it is explained');
-  assert.equal(p.text('.acct-eyebrow .acct-chip.keep'), 'incl. kept holdings');
-  // JOED-206: the base-currency chip mixes words and an element (the phone
-  // drops "account"). As a flex row its three runs lost the spaces between
-  // them: "EUR ·accountbase currency" above 480 px. A chip is one run of words.
-  assert.equal(p.$('.acct-eyebrow .acct-chip.mono').textContent, 'EUR · account base currency');
-  assert.equal(p.$('.acct-eyebrow .acct-chip.mono .acct-wide').textContent, 'account ', 'the word the phone drops is an element between two runs of text');
-  assert.match(readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8'), /\n\.acct-chip \{ display: inline-block; height: 20px; /);
+  assert.equal(p.text('#acctTitle'), 'Whole paper account');
+  assert.equal(p.text('.acct-eyebrow .acct-chip.mono'), 'EUR');
+  assert.equal(p.$('#acctDetailsBtn').getAttribute('aria-label'), 'Account details');
+  assert.equal(p.$('#acctDetailsBtn use').getAttribute('href'), '#i-info');
+  assert.equal(p.$('#acctHero .acct-details'), null, 'the account has no inline disclosure');
+  assert.equal(p.$('#acctDetailsBtn').dataset.term, 'paperacct');
+  assert.equal(p.$('#acctDetailsBtn').dataset.learn, '1');
   // 1M: from the 13 Sep close to the value shown now.
   assert.equal(p.text('#acctChange .acct-rng'), '1M');
   assert.equal(p.text('#acctChange .bn'), '+€1.800,00');
@@ -95,9 +92,10 @@ test('JOED-156 hero: the whole account first, its change for the range, Cash and
   const sub = p.text('#acctSub');
   assert.match(sub, /^Account start loading/);
   assert.match(sub, /Cash — · no data received yet/);
-  assert.match(sub, /incl\. kept holdings SXR8 € 600,00 · TSLA \$ 200,00, each in its own currency$/, 'never converted');
+  assert.match(sub, /incl\. SXR8 € 600,00 · TSLA \$ 200,00$/, 'never converted');
   // Kept holdings are text only: nothing there can be acted on.
-  const kept = p.$('#acctSub').innerHTML.slice(p.$('#acctSub').innerHTML.indexOf('incl. kept holdings'));
+  const kept = p.$('#acctSub').innerHTML.split('<span class="acct-item">').at(-1);
+  assert.match(kept, /SXR8.*TSLA/);
   assert.doesNotMatch(kept, /<button|<a |href=|tabindex|role=|data-term/);
   assert.equal(p.$('#acctRanges [data-acct-range="1M"]').getAttribute('aria-pressed'), 'true');
   assert.equal(document.querySelectorAll('#acctRanges [data-acct-range]').length, 7);
@@ -225,7 +223,7 @@ test('JOED-156 hero: the first-visit hint is every chart’s: it goes after the 
   const p = page(t, { storage });
   await p.render();
   assert.equal(p.$('#acctNote').getAttribute('data-kind'), 'hint');
-  assert.match(p.text('#acctNote .hint-fine'), /^Drag or scroll sideways to move · (Ctrl|⌘)-scroll or pinch to zoom$/);
+  assert.match(p.text('#acctNote .hint-fine'), /^Drag to move · (Ctrl|⌘)-scroll to zoom$/);
   assert.equal(p.text('#acctNote .hint-touch'), 'Swipe · pinch · double-tap');
   // A move on this chart retires it, for History's chart too (one memory, chart.js).
   p.chart.listeners.wheel({ deltaX: 0, deltaY: -100, deltaMode: 0, clientX: 300, timeStamp: 1, ctrlKey: true, metaKey: false, shiftKey: false, preventDefault() {} });
@@ -256,18 +254,57 @@ test('JOED-156 hero: the first-visit hint is every chart’s: it goes after the 
 test('JOED-156 hero: on a phone the short eyebrow, one Since start · Cash line, Account details and no overview strip', async t => {
   const p = page(t, { phone: true });
   await p.render();
-  assert.equal(p.text('#acctTitle .acct-narrow'), 'Whole account');
+  assert.equal(p.text('#acctTitle'), 'Whole paper account');
   assert.match(p.text('#acctSubN'), /^Account start loading · Cash — · no data received yet$/);
   const details = p.$('#acctDetailsBtn');
-  assert.deepEqual([details.getAttribute('aria-expanded'), details.getAttribute('aria-controls'), p.$('#acctDetails').getAttribute('hidden')], ['false', 'acctDetails', '']);
-  details.listeners.click();
-  assert.equal(details.getAttribute('aria-expanded'), 'true');
-  assert.equal(p.$('#acctDetails').hidden, false);
-  assert.match(p.text('#acctDetails'), /^Kept holdings, each in its own currency: SXR8 € 600,00 · TSLA \$ 200,00\. They count only in this whole-account figure\.$/);
+  assert.equal(details.getAttribute('aria-expanded'), 'false');
+  assert.equal(details.dataset.term, 'paperacct');
   assert.equal(p.$('#acctStrip').getAttribute('data-off'), '', 'no strip on a phone');
   assert.equal(p.$('#acctWin').getAttribute('tabindex'), '-1');
   const svg = p.svg();
   assert.ok(svg && Number(svg.dataset.points) > 0, 'the chart draws at phone size');
+});
+
+test('Account details uses the shared tip, updates kept values in place and returns focus on Escape', async t => {
+  const p = page(t, { phone: true }), ctx = await p.render();
+  const button = p.$('#acctDetailsBtn'), tip = p.$('#tip');
+  document.body = p.$('body');
+  // The preview DOM understands one closest selector at a time.
+  const closest = button.closest.bind(button);
+  button.closest = selectors => selectors.split(', ').map(closest).find(Boolean) ?? null;
+  for (const [key, value] of Object.entries({ innerWidth: 390, innerHeight: 844, addEventListener() {} })) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+    globalThis[key] = value;
+  }
+  const tips = initTips();
+  const click = () => document.listeners.click({ target: button, preventDefault() {} });
+  click();
+  assert.ok(tip.classList.contains('on') && tip.classList.contains('pinned'));
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
+  assert.equal(button.getAttribute('aria-describedby'), 'tip');
+  assert.match(p.text('#tip'), /IB paper account NAV/);
+  assert.match(p.text('#tip .acct-details'), /^EUR is the base currency of the whole Interactive Brokers paper account\./);
+  assert.match(p.text('#tip .acct-details'), /Kept holdings count only in this total\. Each is shown in its own currency\. SXR8 € 600,00 · TSLA \$ 200,00$/);
+  assert.equal(p.$('#tip .acct-details button, #tip .acct-details a'), null);
+  ctx.states.kept.value = [];
+  await p.render(ctx);
+  assert.match(p.text('#tip'), /No kept holdings in this snapshot/);
+  assert.doesNotMatch(p.text('#tip'), /SXR8|TSLA/);
+  click();
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  setTermDetails(button, A.subParts(ctx, { amountEur: 1000000, date: '2025-06-02' }).details);
+  click();
+  const link = p.$('#tip .set-link');
+  assert.equal(link.getAttribute('href'), '#settings/set-account');
+  document.listeners.keydown({ key: 'Tab', target: button, preventDefault() {} });
+  assert.equal(document.activeElement, link);
+  document.listeners.keydown({ key: 'Escape', stopImmediatePropagation() {} });
+  assert.equal(document.activeElement, button);
+  assert.equal(button.getAttribute('aria-expanded'), 'false');
+  assert.equal(button.getAttribute('aria-describedby'), null);
+  assert.ok(!tip.classList.contains('on'));
+  tips.hide();
 });
 
 test('JOED-156 hero: Controls lists the moves for this device and offers the vertical axis', async t => {
@@ -279,6 +316,7 @@ test('JOED-156 hero: Controls lists the moves for this device and offers the ver
   assert.equal(button.getAttribute('aria-expanded'), 'true');
   assert.equal(pop.hidden, false);
   assert.match(words(pop.querySelector('.acct-keys.hint-fine').textContent), /Drag, or scroll sideways\s*move in time/);
+  assert.match(words(pop.querySelector('.acct-keys.hint-fine').textContent), /Ctrl \+ scroll, or pinch\s*zoom at the pointer/);
   assert.match(words(pop.querySelector('.acct-keys.hint-touch').textContent), /Double-tap\s*show everything loaded/);
   assert.doesNotMatch(pop.innerHTML, /[←→↑↓]/, 'keys are words, never arrow glyphs');
   // The vertical axis, as on History: three choices, Auto by default, Custom's form hidden.
@@ -818,8 +856,8 @@ test('JOED-156 r39: the Since start · Cash line reserves the lines its longest 
   assert.ok(narrow.some(h => text(h).endsWith(`Cash −€ 1.000.000.000,00 · ${CELL_REASON[longest]}`)), `the longest Cash reason (${longest}) beside the widest value`);
   assert.ok(heads.some(h => /\(€ 999\.999\.999,99 on 28 \w+ 2025\): [+−]€ 1\.000\.000\.000,00 · [+−]99\.999,99 %/.test(text(h))), 'the widest start with cents');
   assert.ok(heads.some(h => /\(€ 1\.000\.000\.000 on 28 \w+ 2025\): —/.test(text(h))), 'the whole-euro start, the value not current');
-  assert.ok(tails.some(h => text(h).endsWith('incl. kept holdings SXR8 −€ 1.000.000.000,00 · TSLA −$ 1.000.000.000,00, each in its own currency')));
-  assert.ok(tails.some(h => text(h).endsWith(`incl. kept holdings — · ${CELL_REASON[longest]}`)));
+  assert.ok(tails.some(h => text(h).endsWith('incl. SXR8 −€ 1.000.000.000,00 · TSLA −$ 1.000.000.000,00')));
+  assert.ok(tails.some(h => text(h).endsWith(`Kept holdings — · ${CELL_REASON[longest]}`)));
   assert.ok(heads.length >= 1140 && tails.length === 7 + 1 + Object.keys(CELL_REASON).length, `${heads.length} heads × ${tails.length} tails`);
 
   // At the narrowest width of each band, every form fits the lines reserved

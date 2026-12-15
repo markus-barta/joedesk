@@ -55,6 +55,13 @@
         ? cell.querySelector('.phone-primary-note > span') : cell.querySelector('.c');
       return caption?.innerText.trim() ?? '';
     },
+    phoneSessionFits(el) {
+      if (!visible(el)) return false;
+      const cs = getComputedStyle(el), label = el.getBoundingClientRect(), row = el.closest('.hero-k').getBoundingClientRect();
+      return el.title === el.textContent && cs.textOverflow !== 'ellipsis' && cs.whiteSpace !== 'nowrap' &&
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+        label.top >= row.top && label.bottom <= row.bottom && label.left >= row.left && label.right <= row.right;
+    },
     // Shared by P3's full width/font sweep and P5's real-ingress checks.
     headerLayout() {
       const row = document.querySelector('.top-in'), r = row.getBoundingClientRect(), css = getComputedStyle(row);
@@ -128,11 +135,13 @@
           if (el.title !== el.textContent || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.overflowX !== 'hidden') failures.push({ el: 'desk status', why: 'missing full title or ellipsis' });
           continue;
         }
-        // JOED-153 (as designed): the hero's session-dated label and a phone
-        // row's state words keep one line and may end in an ellipsis in a
-        // narrow column, with their whole words as the native title and in
-        // their control's name. Require that title and the ellipsis contract.
+        // Phone dates wrap in their own column. Compact row words and
+        // wider-screen session labels retain the one-line treatment.
         if (el.matches('.cut-line')) {
+          if (el.closest('#heroL .hero-k') && matchMedia('(max-width: 480px)').matches) {
+            if (!this.phoneSessionFits(el)) failures.push({ el: 'phone session label', why: 'incomplete date or title', text: el.textContent });
+            continue;
+          }
           const cs = getComputedStyle(el);
           // The page joins units and, on a phone, separators in text (app.js
           // fixUnits), never in a title: the words shown must be the title's.
@@ -175,12 +184,19 @@
         const range = document.createRange();
         range.selectNodeContents(el);
         const cut = [...range.getClientRects()].filter(r => r.width > 0 && r.top < box.bottom - 0.5 && r.bottom > box.bottom + 0.5).length;
+        const words = text => text?.replace(/\u00a0/g, ' ');
+        // On phones the desk breakdown may use as many whole lines as it needs.
+        if (el.matches('#heroL .say > span:has(.desk-pnl)') && matchMedia('(max-width: 480px)').matches) {
+          const fits = cs.whiteSpace !== 'nowrap' && cs.webkitLineClamp === 'none' &&
+            el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
+            el.parentElement.scrollHeight <= el.parentElement.clientHeight;
+          return { ok: !cut && fits && words(el.parentElement.title) === words(el.textContent), text: el.textContent, shown, cut, truncated: !fits };
+        }
         const whole = Math.abs(shown - Math.round(shown)) < 0.02 && Math.round(shown) >= 1 && Math.round(shown) <= lines;
         const ellipsis = lines === 1 ? cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap' && cs.overflowX === 'hidden'
           : cs.webkitLineClamp === String(lines) && cs.overflowY === 'hidden';
         const full = el.innerText.trim();
         const complete = el.querySelector('.status-full')?.textContent ?? full;
-        const words = text => text?.replace(/\u00a0/g, ' ');
         const given = lines === 1 ? words(el.closest('[title]')?.title) === words(complete) : Boolean(el.closest('[data-say]'));
         // Header labels clip inside their own fixed grid track. The outer
         // clamp cannot report the hidden overflow of that visible child.
@@ -335,14 +351,14 @@
       const shown = compact ? bar : nav, hidden = compact ? nav : bar;
       const buttons = [...shown.querySelectorAll('button')];
       const gear = document.getElementById('settingsBtn'), here = document.body.dataset.screen;
-      // Exactly the shown screen is current: both copies of the nav on a
-      // reading screen, the gear alone on Settings.
+      // Both nav copies on a reading screen, the gear alone on Settings and System.
+      const currentButton = here === 'system' ? 'settings' : here;
       const current = [...document.querySelectorAll('.top-in [data-go], .bottom-nav [data-go]')].filter(b => b.getAttribute('aria-current') === 'page');
       const navOk = visible(shown) && !visible(hidden) && buttons.map(b => b.dataset.go).join() === 'desk,results,history' &&
         buttons.every(b => { const r = box(b); return visible(b) && r.left >= -0.5 && r.right <= innerWidth + 0.5 && r.top >= -0.5 && r.bottom <= innerHeight + 0.5; }) &&
         visible(gear) && top.contains(gear) && gear.dataset.go === 'settings' && gear.getAttribute('aria-label') === 'Settings' &&
         !document.querySelector('.top .nav [data-go="settings"], .bottom-nav [data-go="settings"]') &&
-        current.length === (here === 'settings' ? 1 : 2) && current.every(b => b.dataset.go === here);
+        current.length === (currentButton === 'settings' ? 1 : 2) && current.every(b => b.dataset.go === currentButton);
       const health = document.getElementById('hdrHealth'), theme = document.getElementById('themeBtn');
       // Every header control at every width, and the bottom bar where it shows:
       // each real hit region is whole, 44 px each way and shared with no neighbour.

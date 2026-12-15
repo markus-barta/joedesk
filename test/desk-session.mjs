@@ -143,7 +143,7 @@ test('JOED-158 positions cache: receipt, reason, retention, KEEP and rejection i
 
 test('JOED-153 M1: the first figure names its session in every phase, with its own link and term', () => {
   for (const [now, phase, label, term, href] of [
-    [NOW, 'live', `Today · Wed 14${NB}Oct · live`, 'today', '#results?period=day&date=2026-10-14&desk=all'],
+    [NOW, 'live', `Today · Wed 14${NB}Oct`, 'today', '#results?period=day&date=2026-10-14&desk=all'],
     ['2026-10-14T21:00:00.000Z', 'closed', `Wed 14${NB}Oct · session closed`, 'closedday', '#results?period=day&date=2026-10-14&desk=all'],
     ['2026-10-15T12:00:00.000Z', 'last', `Last session · Wed 14${NB}Oct`, 'lastsession', '#results?period=day&date=2026-10-14&desk=all'],
     ['2026-10-17T10:00:00.000Z', 'last', `Last session · Fri 16${NB}Oct`, 'lastsession', null],
@@ -157,9 +157,7 @@ test('JOED-153 M1: the first figure names its session in every phase, with its o
     assert.equal(first.querySelector('.hero-k .term').dataset.term, term, now);
     assert.equal(Boolean(first.querySelector('.live-dot')), phase === 'live', `${now}: the live dot only while live`);
     if (href) assert.equal(first.querySelector('.fig-link').getAttribute('href'), href, now);
-    // AC-36 (agm2 sweep, 360–390 px): a label longer than a phone's column
-    // ends in an ellipsis, as designed, with its whole words as its title
-    // and the term's name; it never runs under Since start beside it.
+    // Wrapping the date on phones keeps its full title and term name.
     const cut = first.querySelector('.hero-k .term .cut-line');
     assert.equal(cut?.getAttribute('title'), shown, now);
     assert.equal(cut.textContent, shown, now);
@@ -167,13 +165,12 @@ test('JOED-153 M1: the first figure names its session in every phase, with its o
   }
 });
 
-// agm2 run 40929090877: the dated label ends in an ellipsis only on a phone.
 // Above 700 px its column holds the longest label of every session day of a
 // year, with its dot or clock, its state icon and their gaps, in the wide
 // font (Verdana Bold for 600). The column, from app.css: the page (1240 px at
 // most, 28 px gutters), the hero's 26 px padding, beside the market block
 // (2fr : 1.3fr, 32 px) above 1180 px, and half the figures (32 px apart).
-test('JOED-153 M1: the session-dated label never needs its ellipsis above a phone', () => {
+test('JOED-153 M1: session labels fit two lines on phones and one above 700 px', () => {
   const labels = new Set();
   for (let i = 0; i < 366; i++) {
     const day = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
@@ -182,9 +179,21 @@ test('JOED-153 M1: the session-dated label never needs its ellipsis above a phon
       if (label) labels.add(JSON.stringify([label.phase, label.text.replace(/ (?=·)/g, NB)]));
     }
   }
-  const need = [...labels].map(JSON.parse).map(([phase, text]) =>
+  const sessions = [...labels].map(JSON.parse);
+  const need = sessions.map(([phase, text]) =>
     (phase === 'live' ? 8 + 2 * 2 : 15) + 8 + width(text, 13.5, { table: VERDANA_BOLD }) + 8 + 12 + 3);
   assert.ok(need.length > 300, 'a year of sessions, each phase');
+  for (const vw of [360, 390, 430]) {
+    const hero = vw - 2 * 16 - 2 * 14, column = (hero - 12) / 2;
+    const size = Math.min(13.5, Math.max(12.5, hero * .04));
+    for (const [phase, text] of sessions) {
+      // Allow for the clock or dot, the state icon and both 4 px gaps.
+      const room = column - (phase === 'live' ? 12 : 15) - 4 - (phase === 'last' ? 0 : 12 + 4);
+      const words = text.split(' ');
+      const fits = line => width(line.join(' '), size, { table: VERDANA_BOLD, factor: 1.06 }) <= room;
+      assert.ok(words.some((_, i) => fits(words.slice(0, i)) && fits(words.slice(i))), `${vw} px: ${text}`);
+    }
+  }
   const widest = Math.max(...need);
   for (let vw = 701; vw <= 1440; vw++) {
     const hero = Math.min(vw, 1240) - 2 * 28 - 2 * 26, primary = vw > 1180 ? (hero - 32) * 2 / 3.3 : hero;
@@ -205,9 +214,9 @@ test('JOED-153 A2: before the open the hero shows the last session’s Results �
   assert.equal(first.querySelector('.pct-slot').textContent, `+0,08${NB}% of ${eur(base)}`);
   assert.equal(first.querySelector('.pct-slot .basis').dataset.term, 'result', 'the tip gives Results’ day base, nothing invented');
   assert.equal(percentOf(R.units.net, base), 8n);
-  // The full caption, and the short one a phone shows (CSS picks one).
-  assert.equal(first.querySelector('.primary-caption .cap-long').textContent, `closed €${NB}0,00 · still open +€${NB}12,00 · after fees · from the trade record`);
-  assert.equal(first.querySelector('.primary-caption .cap-short').textContent, `closed €${NB}0,00 · still open +€${NB}12,00`);
+  // The split and any warning stay visible at every width.
+  assert.equal(first.querySelector('.primary-caption').textContent, `closed €${NB}0,00 · still open +€${NB}12,00 Partial`);
+  assert.match(TERMS.lastsession[1], /trade record.*after fees/);
   assert.equal(first.querySelector('.primary-caption .st').textContent, 'Partial');
   assert.equal(first.querySelector('.primary-caption .st').getAttribute('title'), `Partial: this day's record is incomplete. FX missing`);
   assert.equal(first.dataset.state, 'stale');
@@ -235,7 +244,7 @@ test('JOED-153: Today keeps the classifier in the session; its basis is the boar
   assert.equal(todayPercent(ctx.states, ctx.feeds.data.value.pnlSources.day), percentOf(exactCell(ctx.states['today.dayPnl']), base));
   assert.equal(first.querySelector('.pct-slot .basis').textContent, `of ${eur(base)}`);
   assert.equal(first.querySelector('.pct-slot .basis').dataset.term, 'today');
-  assert.equal(first.querySelector('.primary-caption').textContent, 'since New York midnight · after fees');
+  assert.equal(first.querySelector('.primary-caption').textContent, '');
   assert.equal(hero.querySelector('.say').textContent, `J −€${NB}1,00 · Joe flat · Joel flat`, 'the per-desk breakdown, one line');
   // An estimate's percentage and base stay omitted, as before.
   const estimate = structuredClone(ctx.feeds.data.value.pnlSources.day); estimate.method = 'session-open-estimate';
@@ -245,9 +254,11 @@ test('JOED-153: Today keeps the classifier in the session; its basis is the boar
   assert.equal(todayBase(states, ctx.feeds.data.value.pnlSources.day), null);
 });
 
-test('JOED-153: after the close the caption says what still moves Today, with no timing promise', () => {
+test('JOED-153: after the close the explanation says what still moves Today, with no timing promise', () => {
   const first = htmlDocument(desk.heroLeft(context('2026-10-14T21:00:00.000Z'))).querySelector('[data-cell="hero.day"]');
-  assert.equal(first.querySelector('.primary-caption').textContent, 'after fees · after-hours prices and the exchange rate still move it');
+  assert.equal(first.querySelector('.primary-caption').textContent, '');
+  assert.equal(first.querySelector('.term').dataset.term, 'closedday');
+  assert.match(TERMS.closedday[1], /after fees.*After-hours prices and the exchange rate/);
   assert.doesNotMatch(first.textContent, /final|until \d|will be|yet\b/);
 });
 
@@ -255,13 +266,13 @@ test('JOED-153 summary row: Open result with its fresh position count, Desks’ 
   const hero = visible(htmlDocument(desk.heroLeft(context())));
   const open = hero.querySelector('[data-cell="hero.open"]'), money = hero.querySelector('[data-cell="hero.equity"]');
   assert.equal(open.querySelector('dt').textContent, 'Open result');
-  assert.equal(open.querySelector('.account-caption').children[0].textContent, `1${NB}position · changes until they close`);
+  assert.equal(open.querySelector('.account-caption').children[0].textContent, `1${NB}position`);
   assert.equal(money.querySelector('.account-caption').children[0].textContent, `started with ${eur(STARTING_MONEY, false, 0)} on 10${NB}Sep`);
   assert.equal(money.querySelector('.fig-link').getAttribute('href'), '#history?range=week&mode=money');
   assert.equal(hero.querySelector('[data-cell="hero.since"] .fig-link').getAttribute('href'), '#results?period=all&date=2026-10-14&desk=all');
   // A positions panel that is not fresh gives no count, never an old one.
   const ctx = context(); ctx.states.positions = { ...ctx.states.positions, state: 'stale', reason: 'snapshot_stale' };
-  assert.equal(visible(htmlDocument(desk.heroLeft(ctx))).querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, 'changes until they close');
+  assert.equal(visible(htmlDocument(desk.heroLeft(ctx))).querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, '');
   assert.equal(desk.positionCounts(ctx.states), null);
 });
 
@@ -310,7 +321,7 @@ test('JOED-153 M4: last ten sessions from Results’ per-desk Day figures, today
   assert.equal(bars[0].querySelector('.bt').getAttribute('aria-hidden'), 'true', 'the link’s own name says it');
   assert.match(bars[6].getAttribute('aria-label'), /Stale: still incomplete; FX missing$/);
   assert.deepEqual(card.querySelectorAll('.bars-ax span').map(s => s.textContent), [`Thu 1${NB}Oct`, 'today']);
-  assert.equal(card.querySelector('.spark-h').textContent, 'Last 10 sessions · each session’s result in €, after fees');
+  assert.equal(card.querySelector('.spark-h').textContent, 'Last 10 sessions');
 });
 
 test('JOED-153 M4: a not-exact Today is a dashed outline without a number; a missing record says why once', () => {
@@ -339,7 +350,7 @@ test('JOED-153 M5: card header says what the desk does; one Results link; first 
   assert.equal(live.querySelectorAll('.card-go').length, 1);
   assert.equal(live.querySelector('.card-go').getAttribute('href'), '#results?period=week&date=2026-10-14&desk=j');
   assert.equal(live.querySelector('.dnums .term').textContent, 'Today');
-  assert.deepEqual(live.querySelectorAll('.dnums .c').map(c => c.textContent), ['so far · after fees', `1${NB}position`, 'after fees']);
+  assert.deepEqual(live.querySelectorAll('.dnums .c').map(c => c.textContent), ['', `1${NB}position`, '']);
   const closed = htmlDocument(deskCard(context('2026-10-14T21:00:00.000Z'), 'j'));
   assert.equal(closed.querySelector('.dnums .term').textContent, `Wed 14${NB}Oct`);
   assert.equal(text(closed.querySelector('header .state')), `Working${NB}· 1${NB}position held overnight`);
@@ -409,10 +420,10 @@ test('JOED-153: the phone row labels its first figure per phase and counts what 
   assert.deepEqual(last.querySelectorAll('.compact-label').map(l => l.textContent), ['Wed', 'Since']);
   assert.equal(last.querySelector('[data-compact-value="dayPnl"] .bn').textContent, '+€10,00');
   assert.equal(last.querySelector('.compact-word').textContent, `Working${NB}· 1${NB}held`);
-  // AC-36 (agm2, 360 px): on the narrowest rows the words end in an ellipsis,
-  // as designed, with their whole text as the title and in the row's name.
+  // Only the count may disappear visually on a narrow phone.
   const word = htmlDocument(desk.compactDesk(context(), 'j')).querySelector('.compact-word .cut-line');
   assert.equal(word?.getAttribute('title'), `Working${NB}· 1${NB}open`);
+  assert.equal(word.querySelector('.compact-count').textContent, `${NB}· 1${NB}open`);
   assert.equal(joinUnits(word.textContent, { joinDot: true }), word.textContent, 'the phone’s own joining (app.js fixUnits) changes nothing');
   assert.equal(word.textContent, word.getAttribute('title'));
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
@@ -496,7 +507,8 @@ test('JOED-153 slot, filled by JOED-156: the whole-account block above the hero,
   assert.equal(htmlDocument(account.valueHtml(ctx.states.paperAccount)).querySelector('.bn').textContent, '€28.000,00');
   assert.equal(htmlDocument(account.subParts(ctx, null, { reason: 'missing' }).wide).querySelectorAll('[data-cash="acct.cash"]').length, 1);
   assert.doesNotMatch(desk.heroLeft(ctx), /data-cash=|hero\.account/, 'neither is a desk figure');
-  assert.equal(desk.desksEyebrow().includes('kept holdings left out'), true);
+  assert.equal(htmlDocument(desk.desksEyebrow()).querySelector('.scope-info').dataset.term, 'deskscope');
+  assert.match(TERMS.deskscope[1], /Kept holdings count in the whole paper account, never here/);
 });
 
 // The label width a card writes (data-need) always has its CSS rule, at the
@@ -691,7 +703,7 @@ test('JOED-153 browser checks: AC-9 and the percent text hold on the page’s ow
   const hero = htmlDocument(desk.heroLeft(ctx)), whole = htmlDocument(account.valueHtml(ctx.states.paperAccount)), kept = htmlDocument(desk.keptHtml(ctx));
   const value = k => (k.querySelector('dd .bn') ?? k.querySelector('.cash-amount'))?.textContent;
   const d = { kpis: hero.querySelectorAll('.kpi').map(k => ({ value: value(k) })), account: { value: whole.querySelector('.bn').textContent },
-    keptCap: text(kept.querySelector('.keep-cap')), keptState: text(kept.querySelector('.pstate')) };
+    keptCap: text(kept.querySelector('.keep-cap')), keptTerm: kept.querySelector('.keep-cap .scope-info').dataset.term, keptState: text(kept.querySelector('.pstate')) };
   assert.equal(d.kpis.length, 2, 'the hero keeps Open result and Desks’ money only');
   assert.equal(keptOnlyInAccount(d), true, JSON.stringify(d));
   const day = decimalUnits(snapshot.totals.dayPnl.amount), equity = decimalUnits(snapshot.totals.equity.amount), since = decimalUnits(snapshot.totals.totalPnl.amount);

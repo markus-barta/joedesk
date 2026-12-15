@@ -24,7 +24,8 @@ async function loadPage(revision) {
   const modelUrl = sourceModule('results-model.js', revision);
   return { page: await import(sourceModule('results.js', revision, modelUrl)), model: await import(modelUrl) };
 }
-const { page, model: M } = await loadPage(process.env.RESULTS_PAGE_PARENT === '1' ? 'd848cd0' : null);
+const replay = process.env.RESULTS_PAGE_PARENT === '1';
+const { page, model: M } = await loadPage(replay ? 'd848cd0' : null);
 const ALL = ['j', 'joe', 'joel'];
 const rollover = '9999-12-31T23:30:00.000Z';
 const fixture = JSON.parse(readFileSync(new URL('fixtures/results/exact-decimals.json', root), 'utf8'));
@@ -78,7 +79,8 @@ for (const [date, now] of [['0000-01-01', '0000-01-01T12:00:00.000Z'], ['0999-06
     assert.equal(page.resultsToday(now), date);
     assert.equal(page.RS.sel, date);
     assert.equal(c.dom('#daypanel').querySelectorAll('.trow').length, 1);
-    assert.equal(c.dom('#tiles').querySelector('[data-tile="trades"] .tval').textContent, '1');
+    const trades = c.dom(replay ? '#tiles' : '#headlineTiles').querySelector('[data-tile="trades"] .tval');
+    assert.equal(trades.textContent, '1');
     assert.match(c.cell(date).getAttribute('aria-label'), /1\u00a0trade/);
     assert.equal(c.cell(date).getAttribute('aria-pressed'), 'true');
   });
@@ -202,24 +204,33 @@ test('JOED-168 page: December 31 partial warning survives the expanded-year boun
   assert.match(c.cell('9999-12-31').getAttribute('aria-label'), /Stale: still incomplete/);
 });
 
-test('JOED-168 page: modern renderer output and controls remain byte-identical to d848cd0', t => {
-  // Frozen from the actual d848cd0 renderer with these same inputs. Normal
-  // unit runs need no Git history; parent replay independently verifies pins.
+test('JOED-168 page: modern output outside the regrouped stats remains byte-identical to d848cd0', t => {
+  // Captured from d848cd0 without its old tile grid. Check the new groups
+  // separately so changes to stats cannot mask a calendar or clock regression.
   const expected = {
-    day: 'a52f0bba46d56e76543a4c38cd40962828cbe74a40ef57707d2766082727b622',
-    week: 'acaa7be3de3280ff3af8e66fcaf476d715f33ab398404cf2c8119716102e57bd',
-    month: '91de4427876251a19ac9a30d29d08bef0de4ec1ca946aab2b9e160f552dc5307',
-    ytd: '86e5531639b753086b7c9dfc0ff45c0442f7cd9d29614b7cf9782f0dce260335',
-    all: '18a9de118a2f111c25fc9d809dfbd38a15cd111f775e8099bf5cab8a70ddc7be',
+    day: 'bc1bb5172743592fe99517dd7798726a142616e0c65c856544797431ec8ef822',
+    week: '5a080721de5b37bc6583d393906a2406843722919ac9433a49c06612fe344941',
+    month: '6a829d5760ca48ef0476046575f1e8cbb26b721fbf7276719e9bd03442323ed7',
+    ytd: 'dececa71d0737e39b04851f61743bc2a2517f25c30f7528520d6cefef8f9ef2d',
+    all: 'f9912b86fbaebbdca6cd54e44bbbccb262e8c979e972b14ffc4ce90e94669fc1',
   };
   for (const period of ['day', 'week', 'month', 'ytd', 'all']) {
     const c = capture(t);
     select('2026-10-14', period);
     const value = record('2026-10-14', '2026-10-14T12:00:00.000Z', { trackingStart: '2026-10-01' });
     const url = page.renderResults(context(value, '2026-10-14T17:42:22.000Z'));
-    const output = { url, html: ['#rheroL', '#tiles', '#breakdown', '#cal', '#daypanel', '#curveLegend', '#perLabel', '#calSum'].map(id => c.node(id).innerHTML),
+    const output = { url, html: ['#rheroL', '#breakdown', '#cal', '#daypanel', '#curveLegend', '#perLabel', '#calSum'].map(id => c.node(id).innerHTML),
       disabled: ['#prevPer', '#nextPer', '#prevMonth', '#nextMonth'].map(id => c.node(id).disabled) };
     assert.equal(createHash('sha256').update(JSON.stringify(output)).digest('hex'), expected[period], period);
+    const values = id => c.dom(id).querySelectorAll('.tval').map(t => t.textContent);
+    if (replay) {
+      assert.deepEqual(values('#tiles'), ['1', '100%', '+€7,00', '—', '+€7,00/—', '+€7,00/—', '—', '+€7,00'], period);
+    } else {
+      assert.deepEqual(values('#headlineTiles'), ['1', '100%', '+€7,00', '—'], period);
+      assert.equal(c.dom('#headlineTiles').querySelector('[data-tile="trades"] .tmean').textContent, '1 won · 0 lost', period);
+      assert.deepEqual(values('#moreTiles'), ['—', '+€7,00/—', '+€7,00/—', '+€7,00'], period);
+      assert.equal(c.dom('#periodResult').textContent, 'Result — · The desks’ money is not available', period);
+    }
     c.restore();
   }
 });

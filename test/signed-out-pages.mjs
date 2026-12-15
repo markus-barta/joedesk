@@ -32,6 +32,7 @@ function visible(node, width) {
     const n = node;
     const c = n.classList;
     if (n.hidden || ['head', 'style', 'script', 'symbol', 'noscript'].includes(n.tagName) || n.tagName === 'dialog' && !n.hasAttribute('open')) return false;
+    if (c.contains('editbar') && n.closest('body').dataset.screen === 'system') return false;
     if (c.contains('screen') && !c.contains('on') || c.contains('pop') && !c.contains('on')) return false;
     if (c.contains('cash-sizing') || c.contains('rt-sizing') || c.contains('vh') || c.contains('f-saved') && !c.contains('on')) return false;
     if (width <= 700 && c.contains('dsk') || width > 700 && c.contains('phone-only')) return false;
@@ -115,7 +116,7 @@ export function resetPreview() {
   const feed = createFeed(() => {}, () => {}, '', { actionsWanted: () => true, session: boardSession });
   const freeze = createBoardFreeze(doc, boardSession);
   A.forgetAccountHistory(); A.store.next = Infinity;
-  Object.assign(A.AS, { range: '1M', view: null, follow: true, details: false, full: null, shown: null });
+  Object.assign(A.AS, { range: '1M', view: null, follow: true, full: null, shown: null });
   Object.assign(A.last, { key: null, ctx: null, series: null, drawn: null });
   if (populated) {
     A.useAccountHistory(accountHistory());
@@ -207,7 +208,7 @@ const reproducers = [
   ['fix2 whole-account and Cash accessible names', 'desk'], ['fix2 row-only diagnostics', 'desk'],
   ['fix2 cold History size-limit before 401', 'history'], ['fix2 memoized views', 'results'],
   ['fix3 displayed Cash amount', 'desk'], ['fix3 derived Desk amounts and Since start', 'desk'],
-  ['fix3 retained holdings in account strip', 'desk'], ['fix3 Settings Cash', 'settings'],
+  ['fix3 retained holdings in account strip', 'desk'], ['fix3 System Cash', 'system'],
   ['fix3 dirty Settings caption and saved control descriptions', 'settings'],
   ['fix3 desk action', 'desk'], ['fix3 desk learning', 'desk'], ['fix3 observed History issues', 'history'],
   ['fix3 review retained session bars including amounts and CSS off state', 'desk'],
@@ -383,5 +384,5 @@ test('JOED-173 fix3 snapshot: complete non-auth pages keep exact text, labels an
   }
   const url = new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url);
   if (process.argv.includes('--capture-pages-non-auth')) writeFileSync(url, JSON.stringify(output, null, 2) + '\n');
-  else assert.deepEqual(output, JSON.parse(readFileSync(url)), 'frozen from complete a941776 rendered pages');
+  else assert.deepEqual(output, JSON.parse(readFileSync(url)), 'exact rendered pages including the Settings and System split');
 });

@@ -1,6 +1,6 @@
-// The whole account at the top of Desk (JOED-156) in the real page, fed by
-// the board server's own account stores (board.mjs accountScenario): first on
-// the screen; the value, its change for the range, Since start, Cash and the
+// The whole account on Desk (JOED-156) in the real page, fed by the board
+// server's own account stores (board.mjs accountScenario): first on wider
+// screens, after the desks on phones; the value, its change for the range, Since start, Cash and the
 // kept holdings each in its own currency; the seven ranges on their own
 // stores; an honest note where a range is longer than the record; the
 // tooltip and the keyboard reading; History's natural input; Controls with
@@ -8,6 +8,7 @@
 // first-visit hint, remembered; on wider screens the overview strip, on a
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
+import { phoneAccountInView } from './desk-disclosures.mjs';
 
 const DAY = 864e5;
 const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
@@ -27,7 +28,7 @@ const STATE = `(() => {
     label: svg?.getAttribute('aria-label') ?? '', now: Boolean(svg?.querySelector('[data-now]')), gaps: svg?.querySelectorAll('[data-gap]').length ?? 0,
     k0: Number(strip.dataset.k0), k1: Number(strip.dataset.k1), stripOn: !strip.hasAttribute('data-off') && __audit.visible(strip),
     hero: box(hero), desk: box(document.querySelector('.hero-primary')), chart: box(document.getElementById('acctChart')),
-    track: box(document.getElementById('acctTrack')), win: box(document.getElementById('acctWin')), bottomBar: box(document.querySelector('.bottom-nav')),
+    track: box(document.getElementById('acctTrack')), win: box(document.getElementById('acctWin')), desks: box(document.getElementById('desks')),
     others: [...document.querySelectorAll('#heroL .display, .dcard .dnums .v')].filter(__audit.visible).map(e => parseFloat(getComputedStyle(e).fontSize)),
     scrollY, innerHeight };
 })()`;
@@ -59,11 +60,11 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await settle(page);
   let s = await state();
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
-  check('JOED-156', `${tag}: first on Desk, the whole account incl. kept holdings in EUR, its value from the feed`,
-    s.history === 'ok' && s.hero.top < s.desk.top && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
-    (viewport.mobile ? /^Whole account incl\. kept holdings EUR · base currency/.test(s.eyebrow) : /^IB paper account · whole account incl\. kept holdings EUR · account base currency$/.test(s.eyebrow)), s);
+  check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks on phones and leads on wider screens, with its value from the feed`,
+    s.history === 'ok' && (viewport.mobile ? s.hero.top >= s.desks.bottom : s.hero.top < s.desk.top) && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
+    s.eyebrow === 'Whole paper account EUR' && await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !document.querySelector('#acctHero .acct-details')`), s);
   if (!viewport.mobile) check('JOED-156', `${tag}: the largest number on Desk`, s.others.every(size => s.valueSize > size), { valueSize: s.valueSize, others: s.others });
-  else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation`, s.hero.bottom <= s.bottomBar.top - 8, s);
+  else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
   check('JOED-156', `${tag}: 1M shows the daily closes and the change for the month, ending now`,
     s.range === '1M' && s.source === 'daily' && s.pressed.join() === '1M' && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
@@ -73,11 +74,11 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   const pointer = await page.evaluate(`({ coarse: matchMedia('(pointer: coarse)').matches, fine: __audit.visible(document.querySelector('#acctNote .hint-fine')), touch: __audit.visible(document.querySelector('#acctNote .hint-touch')) })`);
   check('JOED-156', `${tag}: the first-visit hint shows until the first move, then stays gone, in this pointer's words only`,
     hintStored === '1' ? s.noteKind !== 'hint' : s.noteKind === 'hint' && pointer.coarse === viewport.mobile && pointer.fine === !viewport.mobile && pointer.touch === viewport.mobile &&
-      (viewport.mobile ? s.note === 'Swipe · pinch · double-tap' : /^Drag or scroll sideways to move · (Ctrl|⌘)-scroll or pinch to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
+      (viewport.mobile ? s.note === 'Swipe · pinch · double-tap' : /^Drag to move · (Ctrl|⌘)-scroll to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
   check('JOED-156', `${tag}: the account history is read and converted in a worker`, await page.evaluate(`window.__joedesk.accountWorker?.() === true && !window.__joedesk.timings.some(t => t.reason === 'account-accept')`));
   check('JOED-156', `${tag}: Since start asks for the account start in Settings; Cash; kept holdings each in its own currency, never actionable`,
     /Account start not set · set in Settings/.test(s.sub) && /Cash/.test(s.sub) && s.keptActions === 0 &&
-    (viewport.mobile || /incl\. kept holdings SXR8 € 12\.248,00 · TSLA \$ 441,20, each in its own currency/.test(s.sub)), s);
+    (viewport.mobile || /incl\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(s.sub)), s);
   // The Since start · Cash line keeps the lines reserved for the block's
   // content width, read as the container query reads it (app.css bands from
   // 240 px, proved in test/account-hero.mjs: below `below` px, the rule's
@@ -246,15 +247,26 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     const opened = await page.evaluate(`({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
     check('JOED-156', `${tag}: "set in Settings" opens Settings at the account start, with focus on its heading`, opened.focus === 'h-account' && link.href === '#settings/set-account' && opened.on && opened.top >= 0 && opened.top < 300 && /^#settings/.test(opened.hash), { link, opened });
     await load(page, url, 'desk');
-  } else {
-    // A phone: Account details opens the kept holdings and the start; no strip.
-    s = await state();
-    await page.evaluate(`document.getElementById('acctDetailsBtn').click()`);
-    await settle(page);
-    const details = await page.evaluate(`({ expanded: document.getElementById('acctDetailsBtn').getAttribute('aria-expanded'), visible: __audit.visible(document.getElementById('acctDetails')), text: document.getElementById('acctDetails').innerText.replace(/\\s+/g, ' ').trim() })`);
-    check('JOED-156', `${tag}: Account details shows the kept holdings, each in its own currency, and the start`,
-      details.expanded === 'true' && details.visible && /^Kept holdings, each in its own currency: SXR8 € 12\.248,00 · TSLA \$ 441,20\. They count only in this whole-account figure\./.test(details.text) && !s.stripOn, { details, stripOn: s.stripOn });
-    await page.evaluate(`document.getElementById('acctDetailsBtn').click()`);
-    await settle(page);
   }
+  // The same scope button opens account details at every width.
+  s = await state();
+  const controls = ['#acctDetailsBtn', '#acctRanges button', '#acctChart', '#deskHero'];
+  const beforeDetails = await rects(controls);
+  await page.evaluate(`document.getElementById('acctDetailsBtn').click()`);
+  await settle(page);
+  const details = await page.evaluate(`(() => {
+    const b = document.getElementById('acctDetailsBtn'), tip = document.querySelector('#tip.on.pinned .acct-details');
+    return { expanded: b.getAttribute('aria-expanded'), described: b.getAttribute('aria-describedby'), visible: __audit.visible(tip),
+      text: tip?.innerText.replace(/\\s+/g, ' ').trim(), keptActions: tip?.querySelectorAll('b.nowrap :is(button, a, [tabindex])').length };
+  })()`);
+  check('JOED-156', `${tag}: Account details explains the base currency and lists each kept holding in its own currency`,
+    details.expanded === 'true' && details.described === 'tip' && details.visible && details.keptActions === 0 &&
+    /^EUR is the base currency of the whole Interactive Brokers paper account\. Kept holdings count only in this total\. Each is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
+  const withDetails = await rects(controls);
+  await press(page, 'Escape');
+  await settle(page);
+  check('AC-39', `${tag}: Escape closes account details and returns focus to the info button`,
+    await page.evaluate(`document.activeElement?.id === 'acctDetailsBtn' && document.activeElement.getAttribute('aria-expanded') === 'false' && !document.activeElement.hasAttribute('aria-describedby') && !document.querySelector('#tip.on')`));
+  const shift = [...moves(beforeDetails, withDetails), ...moves(beforeDetails, await rects(controls))];
+  check('no-shift', `${tag}: account details leaves the range pills and chart in place`, !shift.length, shift);
 }

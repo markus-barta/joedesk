@@ -202,7 +202,7 @@ test('JOED-130 timeouts retain warm values and ignore late bodies before a clean
   assert.equal(feed.feeds['fleet-config'].receivedAt, stamp);
   for (const finish of release) finish();
   await turn();
-  for (const value of Object.values(feed.feeds)) assert.equal(value.reason, 'refresh_failed', 'late success cannot restore Live');
+  for (const value of Object.values(feed.feeds)) assert.equal(value.reason, 'refresh_failed', 'late success cannot restore fresh data');
   hanging = false;
   await feed.refresh();
   for (const value of Object.values(feed.feeds)) assert.equal(value.reason, null);

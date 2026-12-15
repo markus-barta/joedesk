@@ -90,7 +90,7 @@ export const GROUPS = Object.freeze([
     ['secretSlots.agenix', 'Host secret store', 'Locked secrets on the host.', 'Reference names only. Rotation and injection stay in the host secret workflow.', 'Host secret store, read-only', 'refs'],
     ['secretSlots.janus', 'Handed-out secrets', 'Locked secrets handed out by the secrets service.', 'Reference names only. Their values never enter this screen.', 'Secrets service, read-only', 'refs']] },
   { id: 'mac', icon: 'folder', nav: 'Old Mac paths', title: 'Old Mac paths', purpose: 'Historical locations, kept visible so nobody edits a mirror.', fields: [
-    ['mac.shared.configPath', 'Old settings mirror', 'A former copy of the settings file.', 'JoeDesk never reads it; the live file is shown under Where this is defined.', 'Mac-side mirror', 'fixed', { why: 'Read-only · not used' }],
+    ['mac.shared.configPath', 'Old settings mirror', 'A former copy of the settings file.', 'JoeDesk never reads it. See the current file under Where this is defined.', 'Mac-side mirror', 'fixed', { why: 'Read-only · not used' }],
     ['mac.shared.docsPath', 'Old documentation folder', 'A former documentation location.', 'Kept for reference; it does not control the board.', 'Mac-side documentation', 'fixed', { why: 'Read-only · not used' }],
     ['mac.knobs.syncMode', 'How readers reload', 'Readers reload when the version changes.', 'Fixed by the settings format: Amy and the desks reread the file only when its version changes.', 'Amy and desk processes', 'fixed', {}]] },
 ].map(g => Object.freeze({ ...g, fields: Object.freeze(g.fields.map(([key, label, help, long, scope, type, x = {}]) => Object.freeze({ key, label, help, long, scope, type, x: Object.freeze(x), group: g.id }))) })));
@@ -108,7 +108,7 @@ export const ITEM_KEYS = Object.freeze({
 // An item key reads as its own name after its array's key ("id", "days").
 export const itemName = key => key.slice(key.lastIndexOf('[].') + 3);
 export const SOURCE_KEYS = Object.freeze(['$schema', 'schema', 'rev', 'updatedAt']);
-// Every key Settings shows, in page order.
+// Every key Settings and System show, in page order.
 export const SHOWN_KEYS = Object.freeze(['mode', ...FIELDS.flatMap(f => [f.key, ...(ITEM_KEYS[f.key] ?? [])]), ...SOURCE_KEYS]);
 
 // What Settings calls a key in its messages and its change log. The server
@@ -125,8 +125,8 @@ export const SOURCES = Object.freeze({
   'desks.maxBusyDesks': 'trading-team/CONFIG.md is an old policy note; JoeDesk does not read it',
   'desks.stage0.capEur': 'trading-team/CONFIG.md has old context; not used for this setting',
   'desks.keep': 'desk journals are evidence only; they never change the kept list',
-  'quota.grok.reservePct': 'quota-state.json is a live reading, not a setting',
-  'quota.codex.reservePct': 'quota-state.json is a live reading, not a setting',
+  'quota.grok.reservePct': 'quota-state.json only reports current capacity',
+  'quota.codex.reservePct': 'quota-state.json only reports current capacity',
   'quota.behavior.amber': 'quota-state.json reports capacity; the response is chosen here',
   'cadence.usOpenArm': 'schedulers must read this version; wiring is outside JoeDesk',
   'cadence.wakeWindows': 'schedulers must adopt these windows',
@@ -324,6 +324,9 @@ export function editState(config = null) {
 }
 export const changes = s => (s.base ? changedKeys(s.base, s.draft) : []);
 export const isDirty = s => changes(s).length > 0;
+// A draft from an older version may need Discard even when its changes
+// cannot be shown in the current fields. A browser save is still unsent.
+export const hasUnsentChanges = s => isDirty(s) || Boolean(s.stranded);
 const current = s => (s.base ? fingerprint(s.base, s.draft) : null);
 export const isConfirmed = s => isDirty(s) && s.confirmed !== null && s.confirmed === current(s);
 export const canSend = s => s.readAvailable && !s.latest && isConfirmed(s) && !s.busy;
@@ -490,7 +493,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
   if (!readable) {
     const lead = 'Fleet settings unavailable · showing last good';
     // Shorter beside a stranded draft's note: the bar's height is fixed.
-    const retry = !s.stranded ? 'Your local draft is kept; reopen Settings to retry before reviewing or sending.'
+    const retry = n && !s.stranded ? 'Your local draft is kept; reopen Settings to retry before reviewing or sending.'
       : n ? 'Your changes are kept; reopen Settings to retry.' : 'Reopen Settings to retry.';
     const rest = `version ${s.latest ? `${vnum(s.latest.rev)}, saved meanwhile,` : v} could not be revalidated${s.readReason ? `: ${s.readReason === 'auth_required' ? 'sign-in required' : s.readReason.replaceAll('_', ' ')}` : ''}. ${retry}`;
     // Keep the write's answer first, alongside the independent read failure.
