@@ -1,0 +1,43 @@
+TICK -> Amy (cc MAC-LEAD): JoeDesk UX, one paper pass.
+Basis: I couldn't see the live site, because it sits behind the inspr sign-in. I rendered origin/main instead (2026-12-15 09:16, About "26·12·14 07:10", the r59 code), using the repo's synthetic P3 fixtures, signed in as the test actor. I captured Desk, Results, History and Settings at 1440 light/dark and 390 light. Captures are on agm2 and you can have them on request. Nothing was changed, nothing was sent to the board, and no live control was touched.
+
+1. Biggest sources of friction
+F1 Two money scopes on one screen. The top card shows the whole IB account (EUR 31.482,75, incl. kept holdings). The next card shows the desks' EUR 15.000 practice capital, which leaves the kept holdings out. A reader has to work out which number answers "how are the desks doing". I counted the kept-holdings caveat 7 times on Desk alone.
+F2 Too much small print. Nearly every figure carries its provenance inline ("after fees", "since New York midnight", "each in its own currency", "Desk figures never include…", "Drag or scroll… Ctrl-scroll or pinch…"). The numbers are good, but the text around them reads like an audit.
+F3 Settings is about 7,900 px long with 15 sections. Only about 5 of them can be edited (Account start, Desk limits, AI capacity, Wake times, Amy's check-ins). The rest are read-only plumbing: Runtime state, Connections, Secret references, Old Mac paths, How fleet settings work, Where this is defined with its 14-row "One home per setting" table, Change log and About. The draft bar (Discard / Save draft / Review changes / Send to the desks) sticks mid-screen even when nothing has changed.
+F4 Results and History overlap. Both answer "how did each desk do over time". Results counts closed trades per period; History draws a curve per desk. They use different controls (Day/Week/Month/This year/All versus Fit all/Day/Week/Month/Follow) and different desk pickers.
+F5 The header pill says "Live · updated 11 s ago" with a green check. "Live" is also the word for the locked real-money mode (LIVE badge, "Switch to LIVE…"), so the most safety-critical word on the board is used for data freshness.
+
+2. Simpler structure
+Navigation becomes Desk · Results plus the gear. History is folded into Results.
+Home view at one glance, top to bottom:
+- "Desks today +EUR 10,50", then one row per desk with status, today, and since start.
+- The New York market as a single line ("open · closes 22:00 · 2 h 17 min left").
+- Open positions as a compact list.
+- The whole account as a single line ("Paper account EUR 31.482,75 · incl. SXR8, TSLA"). Its chart opens on demand.
+- Kept holdings collapsed by default, read-only as today.
+Progressive disclosure: each section gets one scope line with an (i) for its caveats, instead of inline caveats per number.
+Results: keep 4 headline tiles (Result, Trades won, Avg per trade, Biggest dip) and put the other 4 behind "More stats". Add a "Curve" view, which is today's History chart. J's bookkeeping and captured results move under a "How it's counted" disclosure.
+Settings: the Mode card stays at the top, unchanged and gated, with LIVE still prominent and locked. Below it, only the editable groups. Everything read-only moves to a "System" page (Runtime state, Connections, Secret refs, Old Mac paths, Where this is defined, Change log, About). The draft bar appears only once there is a change.
+
+3. Changes ranked by impact/effort, each about one Codex-worker PR
+P1 (S, high) Header freshness pill: change "Live · updated 11 s ago" to "Updated 11 s ago" and keep the green/amber/red state. That leaves "LIVE" meaning real money only.
+P2 (S-M, high) Desk caveats: one scope line per section with an (i) disclosure. Remove the repeated kept-holdings and fee phrases, but keep the meaning in the disclosure text.
+P3 (M, high) Desk order: desks today first, the whole account as a compact line with its chart on expand. The chart and range pills stay in the DOM but are collapsed.
+P4 (M, high) Phone first screen: on the 390 capture, Today and the desk rows sit below the account chart and its range pills. Put Today and the desks first.
+P5 (M, med) Settings split into Settings (editable) and System (read-only). The draft bar shows only when there are unsent changes. Mode/LIVE card untouched.
+P6 (S, med) Results: 4 tiles plus a "More stats" disclosure.
+P7 (L, med; needs Markus) Fold History into Results as a "Curve" view. #history redirects to #results?view=curve; the old anchors keep working.
+P8 (S, low) Phone: the collapsed cards "Desks' money", "Positions · 2 open" and "Kept holdings · 2" show about 30 px of empty space under their title. Worth a check in real WebKit at 390/430 @3x before fixing.
+Unchanged throughout: paper only, LIVE locked and gated (OPS-266), SXR8/TSLA never actionable. None of P1–P8 touches the executor or any write path except where the Settings layout moves.
+
+4. Decisions for Markus (Desk wording)
+D1 "JoeDesk: fold History into Results (two tabs plus the gear)?" Options:
+  - "Yes, History becomes a Curve view in Results" (recommended: one place for 'how did the desks do')
+  - "No, keep three tabs and only simplify each"
+D2 "JoeDesk home: desks first, whole account second?" Options:
+  - "Desks today first; whole account as one line with its chart on demand" (recommended)
+  - "Keep the whole account on top"
+P1–P6 and P8 need no decision; they are presentation only.
+
+Coordination: branch work/joed-n-ux (08:37 today) is open in the repo. Whoever owns JOED should sequence P1–P8 after it, to avoid conflicting with Desk/Settings edits. I can do the visual check on each PR (1440/1024/390, light/dark, plus WebKit for the phone pieces). — TICK
