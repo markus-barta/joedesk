@@ -1441,7 +1441,7 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
   .dcard header .card-go { grid-row: 2; }
 }
 @media (max-width: 480px) {
-  /* Phones: the whole account comes first, then the desk hero without the eyebrow. */
+  /* Phones start with the desk figures without the eyebrow. */
   .desks-eyebrow { display: none; }
   /* A phone row's state and what the desk holds: one line that, on the
      narrowest rows, ends in an ellipsis with its whole words in its title and
@@ -1469,7 +1469,7 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 .collapsed-summary { display: contents; }
 .expanded-summary { display: none; }
 @media (max-width: 480px) {
-  #scr-desk.on { display: flex; flex-direction: column; }
+  #scr-desk.on { display: flex; flex-direction: column; reading-flow: flex-visual; }
   #deskHero, #heroL { display: contents; }
   #heroL .hero-primary { order: 1; padding: 14px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow-card); }
   #heroL .performance { gap: 12px; }
@@ -1489,10 +1489,13 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
   #desks { order: 3; gap: 8px; }
   #desks .dcard { padding: 0; gap: 0; }
   .compact-row { display: contents; }
-  .account-section { order: 4; }
-  #deskHero .hero-r { order: 5; display: block; }
-  .positions-section { order: 6; }
-  .kept-section { order: 7; }
+  /* P4: keep the whole account, ranges and chart together after the ranked
+     rows on phones. The desktop layout still follows the source order. */
+  #acctHero { order: 4; }
+  .account-section { order: 5; }
+  #deskHero .hero-r { order: 6; display: block; }
+  .positions-section { order: 7; }
+  .kept-section { order: 8; }
   .account-section, #deskHero .hero-r, .desk-section { display: block; margin-top: 12px; min-width: 0; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-card); }
   .desk-disclosure { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 0 8px; width: 100%; min-height: 76px; padding: 10px 12px; border: 0; border-radius: 14px; background: none; text-align: left; font-weight: 600; }
   .desk-disclosure > .disclosure-chevron { grid-column: 2; grid-row: 1; width: 14px; height: 14px; color: var(--ink-3); }
@@ -1606,7 +1609,7 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 }
 
 /* ---------- Desk: the whole account (JOED-156) ----------
-   The IB paper account, kept holdings included, at the very top of Desk: the
+   The IB paper account, kept holdings included, at the top on wider screens: the
    value, the change for the chosen range, Since start, Cash and the kept
    holdings, then the stock-app chart with its overview strip and Controls.
    Rows that change with the data keep their heights, so no state change
@@ -1691,7 +1694,7 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 /* Phone: the value, one change line, one Since start · Cash line, Account
    details, the ranges and a 120 px chart; no overview strip. */
 @media (max-width: 480px) {
-  .acct-hero { padding: 14px; margin-bottom: 12px; }
+  .acct-hero { padding: 14px; margin: 12px 0 0; }
   .acct-eyebrow { font-size: 12px; }
   .acct-hero .acct-wide { display: none; }
   .acct-hero span.acct-narrow { display: inline; }

@@ -11,7 +11,7 @@ import { collapsedMoneySummariesOk } from '../scripts/browser/desk-disclosures.m
 import { copyText } from '../scripts/browser/shots.mjs';
 const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft } = await import('../public/joe/desk.js');
 const { boardStates } = await import('../public/joe/board-state.js');
-// JOED-156: the whole-account block fills the slot above the hero.
+// JOED-156: the whole-account block has its own slot in the page.
 const A = await import('../public/joe/account.js');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const cell = (state, reason = null, value = null, retained = false) => ({ state, reason, value, retained });
@@ -19,6 +19,24 @@ function context() {
   const feeds = { data: { value: structuredClone(valid.data) } }, now = valid.data.receivedAt;
   return { feeds, now, states: panelStates(feeds, now) };
 }
+
+test('only the phone layout puts Today and the desk rows before the whole account, ranges and chart', () => {
+  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  const phone = [...css.matchAll(/@media \(max-width: 480px\) \{[\s\S]*?\n\}/g)].find(([block]) => block.includes('#scr-desk.on'))[0];
+  assert.match(phone, /#scr-desk\.on \{ display: flex; flex-direction: column;/);
+  assert.match(phone, /#deskHero, #heroL \{ display: contents;/);
+  const order = new Map([...phone.matchAll(/^  (.+?) \{ order: (\d+);/gm)].map(([, selector, n]) => [selector, Number(n)]));
+  const sections = ['#heroL .hero-primary', '.desks-heading', '#desks', '#acctHero', '.account-section'];
+  assert.ok(sections.every((s, i) => !i || order.get(sections[i - 1]) < order.get(s)));
+  assert.doesNotMatch(css.replace(phone, ''), /(?:#acctHero|\.acct-hero)\s*\{[^}]*\border:/);
+
+  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const ids = doc.querySelector('#scr-desk').children.map(el => el.id).filter(id => ['acctHero', 'deskHero', 'desks'].includes(id));
+  assert.deepEqual(ids, ['acctHero', 'deskHero', 'desks'], 'desktop source order');
+  doc.querySelector('#acctHero').innerHTML = A.accountSkeleton();
+  assert.equal(doc.querySelectorAll('#acctHero #acctRanges [data-acct-range]').length, 7);
+  assert.ok(doc.querySelector('#acctHero #acctChart'));
+});
 
 test('JOED-163: switch-set collapsed summaries keep attributed faults and one complete accessible reason', () => {
   for (const reason of ['not_exact_yet', 'source_unavailable', 'not_exact_yet']) {
@@ -86,13 +104,13 @@ test('one-line summaries expose every independent reason in the accessible butto
   assert.equal(summary.getAttribute('aria-hidden'), 'true', 'do not announce the short reason twice');
   assert.equal(accessible.textContent, summary.getAttribute('title'));
   assert.doesNotMatch(accessible.textContent, /not exact yet/);
-  // JOED-153: the phone section is the desks' money; the whole account left it for the slot above the hero.
+  // The phone disclosure is for the desks' money. The whole account has its own card.
   assert.equal(doc.querySelector('[data-desk-disclosure="account"] span').textContent, 'Desks’ money');
   for (const label of ['Open result: not exact', 'Desks’ money: stale']) assert.ok(accessible.textContent.includes(label), label);
   assert.doesNotMatch(accessible.textContent, /Paper account|Cash/);
 });
 
-test('the whole account above the hero states its own figures in place, with their reasons, open on a phone', () => {
+test('the whole account stays open on a phone and states its figures with their reasons', () => {
   const ctx = context();
   ctx.states.paperAccount = cell('stale', 'snapshot_stale', { amount: '12.34', currency: 'EUR' });
   ctx.states.paperCash = cell('broken', 'gateway_unconfirmed');
@@ -110,8 +128,7 @@ test('the whole account above the hero states its own figures in place, with the
     assert.equal(cash.getAttribute('aria-label'), 'Cash broker connection not confirmed');
     assert.equal(cash.dataset.state, 'broken');
   }
-  // On a phone the block is open, no collapsed section of its own: the
-  // problems sit in place, on the first screen (the P3 phone-first checks).
+  // Scrolling to the account needs no disclosure to see the problems.
   assert.equal(htmlDocument(A.accountSkeleton()).querySelectorAll('[data-desk-disclosure]').length, 0);
 });
 
@@ -152,7 +169,7 @@ test('fresh position panels expose null-field and unmatched-desk problems in the
   assert.deepEqual(rowProblems(cell('broken')), []);
 });
 
-test('missing Cash keeps the figure’s default reason in the whole account above the hero', () => {
+test('missing Cash keeps the figure’s default reason in the whole account', () => {
   const ctx = context();
   for (const absent of [undefined, cell('not reported')]) {
     ctx.states.paperCash = absent;
@@ -227,15 +244,17 @@ test('all phone sections default collapsed, toggle independently and remain expa
   assert.equal(doc.querySelectorAll('[data-desk-disclosure]').length, 3);
   assert.equal(hero.querySelector('[data-desk-disclosure]').dataset.deskDisclosure, 'account');
   const previous = globalThis.document;
-  globalThis.document = { querySelectorAll: () => controls, querySelector: () => null, getElementById: id => bodies.get(id) };
+  globalThis.document = { querySelectorAll: () => controls, querySelector: selector => hero.querySelector(selector), getElementById: id => bodies.get(id) };
   try {
     syncDeskDisclosures(true);
+    assert.equal(hero.querySelector('.desk-scope').textContent, 'Desk figures never include the kept holdings. The whole account, with them, is just above.');
     assert.ok(controls.every(c => c.getAttribute('aria-expanded') === 'false'));
     assert.ok([...bodies.values()].every(b => b.hidden));
     toggleDeskDisclosure('j'); syncDeskDisclosures(true);
     assert.equal(controls[2].getAttribute('aria-expanded'), 'true');
     assert.ok(!bodies.get('test-j').hidden && bodies.get('test-joe').hidden);
     syncDeskDisclosures(false);
+    assert.equal(hero.querySelector('.desk-scope').textContent, 'Desk figures never include the kept holdings. The whole account, with them, is at the top.');
     assert.ok([...bodies.values()].every(b => !b.hidden));
     syncDeskDisclosures(true);
     assert.ok(!bodies.get('test-j').hidden && bodies.get('test-account').hidden);

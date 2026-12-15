@@ -1,6 +1,6 @@
-// The whole account at the top of Desk (JOED-156) in the real page, fed by
-// the board server's own account stores (board.mjs accountScenario): first on
-// the screen; the value, its change for the range, Since start, Cash and the
+// The whole account on Desk (JOED-156) in the real page, fed by the board
+// server's own account stores (board.mjs accountScenario): first on wider
+// screens, after the desks on phones; the value, its change for the range, Since start, Cash and the
 // kept holdings each in its own currency; the seven ranges on their own
 // stores; an honest note where a range is longer than the record; the
 // tooltip and the keyboard reading; History's natural input; Controls with
@@ -8,6 +8,7 @@
 // first-visit hint, remembered; on wider screens the overview strip, on a
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
+import { phoneAccountInView } from './desk-disclosures.mjs';
 
 const DAY = 864e5;
 const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
@@ -27,7 +28,7 @@ const STATE = `(() => {
     label: svg?.getAttribute('aria-label') ?? '', now: Boolean(svg?.querySelector('[data-now]')), gaps: svg?.querySelectorAll('[data-gap]').length ?? 0,
     k0: Number(strip.dataset.k0), k1: Number(strip.dataset.k1), stripOn: !strip.hasAttribute('data-off') && __audit.visible(strip),
     hero: box(hero), desk: box(document.querySelector('.hero-primary')), chart: box(document.getElementById('acctChart')),
-    track: box(document.getElementById('acctTrack')), win: box(document.getElementById('acctWin')), bottomBar: box(document.querySelector('.bottom-nav')),
+    track: box(document.getElementById('acctTrack')), win: box(document.getElementById('acctWin')), desks: box(document.getElementById('desks')),
     others: [...document.querySelectorAll('#heroL .display, .dcard .dnums .v')].filter(__audit.visible).map(e => parseFloat(getComputedStyle(e).fontSize)),
     scrollY, innerHeight };
 })()`;
@@ -59,11 +60,11 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await settle(page);
   let s = await state();
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
-  check('JOED-156', `${tag}: first on Desk, the whole account incl. kept holdings in EUR, its value from the feed`,
-    s.history === 'ok' && s.hero.top < s.desk.top && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
+  check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks on phones and leads on wider screens, with its value from the feed`,
+    s.history === 'ok' && (viewport.mobile ? s.hero.top >= s.desks.bottom : s.hero.top < s.desk.top) && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
     (viewport.mobile ? /^Whole account incl\. kept holdings EUR · base currency/.test(s.eyebrow) : /^IB paper account · whole account incl\. kept holdings EUR · account base currency$/.test(s.eyebrow)), s);
   if (!viewport.mobile) check('JOED-156', `${tag}: the largest number on Desk`, s.others.every(size => s.valueSize > size), { valueSize: s.valueSize, others: s.others });
-  else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation`, s.hero.bottom <= s.bottomBar.top - 8, s);
+  else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
   check('JOED-156', `${tag}: 1M shows the daily closes and the change for the month, ending now`,
     s.range === '1M' && s.source === 'daily' && s.pressed.join() === '1M' && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);

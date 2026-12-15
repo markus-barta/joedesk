@@ -38,6 +38,7 @@ const STATE = {
 // Phone disclosure choices last for this page visit only. No storage access,
 // account state or server write; desktop always exposes the complete content.
 const expanded = new Set();
+const deskScope = phone => `Desk figures never include the kept holdings. The whole account, with them, is ${phone ? 'just above' : 'at the top'}.`;
 export function syncDeskDisclosures(phone = matchMedia('(max-width: 480px)').matches) {
   for (const control of document.querySelectorAll('[data-desk-disclosure]')) {
     const open = !phone || expanded.has(control.dataset.deskDisclosure);
@@ -45,6 +46,8 @@ export function syncDeskDisclosures(phone = matchMedia('(max-width: 480px)').mat
     const body = document.getElementById(control.getAttribute('aria-controls'));
     if (body.hidden !== !open) body.hidden = !open;
   }
+  const scope = document.querySelector('#accountDetail .desk-scope');
+  if (scope && scope.textContent !== deskScope(phone)) scope.textContent = deskScope(phone);
   const sentence = document.querySelector('#heroL .say > span');
   if (sentence) {
     const clamp = phone ? '1' : '2';
@@ -904,7 +907,7 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
     ]))}<div class="disclosure-body" id="accountDetail"><p class="pstate account-state"${shared ? '' : ' aria-hidden="true"'}>${shared ? st(statePhrase(sharedCell, '').tone, sharedSectionPhrase(sharedCell), statePhrase(sharedCell, '').icon) : ''}</p><dl class="kpis">
       ${kpi('open', null, 'today.openPnl', 'hero.open', { caption: openCaption, captions: [`${positionsText(999)} · changes until they close`, 'changes until they close'] })}
       ${kpi('desksmoney', null, 'today.equity', 'hero.equity', { signed: false, caption: moneyCaptions[jIncomplete ? 1 : 0], captions: moneyCaptions, href: MONEY_HISTORY_HREF, goes: 'Opens History, the desks’ money this week.' })}
-    </dl><p class="desk-scope">Desk figures never include the kept holdings. The whole account, with them, is at the top.</p></div></div>`;
+    </dl><p class="desk-scope">${deskScope(false)}</p></div></div>`;
 }
 
 // The line above the hero: whose money the figures below are.
