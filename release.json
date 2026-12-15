@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261214071025.0.0",
+  "version": "261215112047.0.0",
   "release_channel": "stable",
-  "release_sequence": 59,
+  "release_sequence": 60,
   "status": "candidate",
-  "note": "Release 59: Settings (#216) moves keyboard focus to the destination heading when a section link or Desk's \"set in Settings\" link opens a section, so the next Tab continues there. Inbox writes (#217) reject an over-limit declared Content-Length with 413 before waiting for the body, while chunked writes remain bounded as bytes arrive. History (#218) dates snapped observed values at their observation instant so the tooltip timestamp, crosshair and values agree; all-estimated gaps keep their interpolated pointer time. The contract set is unchanged."
+  "note": "Release 60: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). The contract set is unchanged."
 }

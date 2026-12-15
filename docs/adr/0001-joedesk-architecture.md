@@ -2554,3 +2554,25 @@ The approved presentation source `01b3080948c21899cbbacbfa3447da6799af1b56`
 is retained; the complete offline bundle remains active in footer/About.
 This local candidate grants no publication or deployment approval. The
 coordinator owns the cross-family gate, publication and live verification.
+
+## Release 60 candidate
+
+Reserved `261215112047.0.0` at `2026-12-15T11:20:47Z` using `inspr-calver-3`, stable sequence 60.
+The release ticket is `null`. The base is `ad62662dcb89420c4c4f82cdf8da7831e70c0cd6`.
+
+- #221 Keep Results feed health intact on exact retries after Vienna midnight (`0d4e531e65548392da5692316e3acefbf6d0e1cf`)
+- #224 CI: shard browser tests and skip them for server-only changes (`27513626291ec304db75d4b7c107807d2d00bf5a`)
+- #225 CI: revert browser sharding, keep server-only skip (`f6f5cea39ac9b805ee463da6b02806225121bef6`)
+- #222 Results: end the Day chart at the finished day’s exact close (`44920f4340097963eeb77e117526da74e33a3a47`)
+- #223 Settings: keep keyboard focus visible in long change reviews (`f05df7ccb3fcdffaa1170b069009fcb708f8880b`)
+- #226 Account: keep the range change and chart on the headline snapshot (`9d53f25fcca6073188f6fb5f585896c704f6f705`)
+- #227 Keep History tooltips and crosshairs inside the visible window (`24a8a451fd91c2781184fef4f48e77a281d6e5a9`)
+- #228 Desk and Settings: stop showing board receipt ages as broker checks (`b95f9691758c667a56c63b8fa6c7220063dbd631`)
+- #229 Withhold account balances observed after snapshot generation (`953e5da7288f4ca8204f91a30e4fa14a86aa1fe9`)
+
+Sequence 59 (`261214071025.0.0`) was published on `main` at `c239d26f1aeba2c77c823d0196af254fa8b156df` by PR #220 and live on csb0 since 2026-12-15 09:59 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 60: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). The contract set is unchanged.
+
+Publication and deployment require separate approval.
