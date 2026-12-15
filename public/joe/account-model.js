@@ -106,11 +106,15 @@ export function liveObservation(cell, data) {
   try { unitsOf(cell.value.amount); } catch { return null; }
   return { t, observedAt, amount: cell.value.amount };
 }
-// The series with the live value at its end: after the newest snapshot, or
-// as today's close so far (it replaces an older value of the same day). It
-// only extends recorded history: alone it is no chart.
+// The series through the headline snapshot, with its live value as the
+// newest point or today's close so far. A live value alone is no chart.
 export function withLive(series, live) {
-  if (!live || !series.v.some(Number.isFinite)) return series;
+  if (!live) return series;
+  // History is read independently and can already include the next snapshot.
+  // Limit only the display copy to the headline's generation time. An older
+  // broker observation must still leave a newer close within that snapshot intact.
+  if (series.t.at(-1) > live.t) series = sliceSeries(series, 0, upper(series.t, live.t));
+  if (!series.v.some(Number.isFinite)) return series;
   const n = series.t.length, add = (at, day, replace) => {
     const keep = replace ? n - 1 : n;
     const put = (column, x) => { const out = new column.constructor(keep + 1); out.set(column.subarray(0, keep)); out[keep] = x; return out; };
