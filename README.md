@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261215112047.0.0` (`inspr-calver-3`, stable sequence 60), reserved once at `2026-12-15T11:20:47Z`. Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). No release-60 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261215163345.0.0` (`inspr-calver-3`, stable sequence 61), reserved once at `2026-12-15T16:33:45Z`. JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). No release-61 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261214071025.0.0` / sequence 59,
-published on `main` at `c239d26f1aeba2c77c823d0196af254fa8b156df` by PR #220 and
-live on csb0 since 2026-12-15 09:59 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 59, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261215112047.0.0` / sequence 60,
+published on `main` at `e1d909ffd1021edde76a87b4469d2819785056e6` by PR #235 and
+live on csb0 since 2026-12-15 15:52 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 60, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 59 (`261214071025.0.0`) was published on `main` at `c239d26f1aeba2c77c823d0196af254fa8b156df` by PR #220 and
+live on csb0 since 2026-12-15 09:59 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 58 (`261213220421.0.0`) was published on `main` at `269c18f8425a83c783ed2e2ab289e90ab5ca0ebb` by PR #215 and
 live on csb0 since 03:21 Europe/Vienna on 2026-12-14; `/joe/healthz` was
 verified. No adoption record for sequence 58 is available in this repository.
@@ -106,14 +108,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-60 candidate has not been published. The candidate
+cutover**. The sequence-61 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -163,7 +165,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261215112047.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261215163345.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4077,5 +4079,22 @@ Sequence 59 (`261214071025.0.0`) was published on `main` at `c239d26f1aeba2c77c8
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 60: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 61 candidate
+
+Reserved `261215163345.0.0` at `2026-12-15T16:33:45Z` using `inspr-calver-3`, stable sequence 61.
+The release ticket is `null`. The base is `6c24386740544d3733815965f01c3b0a94e21a4a`.
+
+- #234 JoeDesk UX a: header freshness pill and Desk caveats (`cd1bf1f0d645efb8abeaf5c2208abde8730e79fe`)
+- #233 JoeDesk UX b: Settings and System split (`8b8514e29d3e366c0b72e29f3cb2bbddf3473258`)
+- #232 JoeDesk UX c: Results tiles and phone collapsed cards (`1a6945322c98e8e61f60ec9f92b1a2e9969fe5b5`)
+- #231 JoeDesk UX d: phone first screen: Today and desks first (`f9fd87c7c7a54ffca6b8d34875ca7ba37c80fb54`)
+
+Sequence 60 (`261215112047.0.0`) was published on `main` at `e1d909ffd1021edde76a87b4469d2819785056e6` by PR #235 and live on csb0 since 2026-12-15 15:52 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 61: JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). The contract set is unchanged.
 
 Publication and deployment require separate approval.

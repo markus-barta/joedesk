@@ -2576,3 +2576,20 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 60: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 61 candidate
+
+Reserved `261215163345.0.0` at `2026-12-15T16:33:45Z` using `inspr-calver-3`, stable sequence 61.
+The release ticket is `null`. The base is `6c24386740544d3733815965f01c3b0a94e21a4a`.
+
+- #234 JoeDesk UX a: header freshness pill and Desk caveats (`cd1bf1f0d645efb8abeaf5c2208abde8730e79fe`)
+- #233 JoeDesk UX b: Settings and System split (`8b8514e29d3e366c0b72e29f3cb2bbddf3473258`)
+- #232 JoeDesk UX c: Results tiles and phone collapsed cards (`1a6945322c98e8e61f60ec9f92b1a2e9969fe5b5`)
+- #231 JoeDesk UX d: phone first screen: Today and desks first (`f9fd87c7c7a54ffca6b8d34875ca7ba37c80fb54`)
+
+Sequence 60 (`261215112047.0.0`) was published on `main` at `e1d909ffd1021edde76a87b4469d2819785056e6` by PR #235 and live on csb0 since 2026-12-15 15:52 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 61: JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). The contract set is unchanged.
+
+Publication and deployment require separate approval.
