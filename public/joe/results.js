@@ -307,8 +307,8 @@ const SENTENCE_RESERVE = {
 export const sentenceReserve = (view, R) => (!view.ix || !R ? [] : R.cut ? SENTENCE_RESERVE.cut
   : !R.empty && R.net === null ? SENTENCE_RESERVE[missingBoundary(R) === view.today ? 'unknown' : 'missingClose'] : []);
 
-// The hero and Result tile always show the same exact period result.
-const resultValue = R => !R || R.empty || R.net === null ? D : bn(R.units.net);
+// The hero and More stats share the same exact result and missing-value rules.
+const resultValue = (R, format = bn) => !R || R.empty || R.net === null ? D : format(R.units.net);
 
 // The hero names what it shows (result, desks, period) above the figure, its
 // percentage with the base it divides by, the sentence and the split. Each row
@@ -365,10 +365,8 @@ function renderTiles(R) {
   const cards = keys => keys.map(k => values ? tile(k, ...values[k]) : tile(k, D, 'Unavailable')).join('');
   patch($('#headlineTiles'), cards(M.HEADLINE_TILES));
   patch($('#moreTiles'), cards(M.MORE_TILES));
-  const count = R?.trades;
-  const total = count ? `<span class="num">${count}</span>${NB}${term('trades', count === 1 ? 'trade' : 'trades')}` : `${term('trades')} <span class="num">—</span>`;
-  const split = !R ? 'Unavailable' : count ? `${R.won} won · ${R.lost} lost · ${R.flat} flat` : 'No finished trades';
-  patch($('#tradeCount'), `${total} · <span class="trade-split">${split}</span>`);
+  const [result, note] = values?.result ?? [D, 'Unavailable'];
+  patch($('#periodResult'), `${term('result')} <span class="num">${result}</span> · ${note}`);
 }
 
 function tileValues(R) {
@@ -377,8 +375,10 @@ function tileValues(R) {
   const extremes = R.best || R.worst ? two(R.best ? bn(R.best.units.net) : '—', R.worst ? bn(R.worst.units.net) : '—') : D;
   const days = dayTile(R);
   return {
-    result: [resultValue(R), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
+    result: [resultValue(R, signed), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
       : R.net === null ? 'The desks’ money is not available' : 'Open and closed, after fees'],
+    trades: [R.trades ? `<span class="num">${R.trades}</span>` : D,
+      R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
     won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
     avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
       : isZero(u.expectancy) ? 'A typical trade breaks even' : u.expectancy > 0n ? 'A typical trade earns' : 'A typical trade loses, after fees'],

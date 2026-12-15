@@ -699,7 +699,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 /* More stats stays in the document while closed, out of layout and tab order. */
 .more-stats > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
 .more-stats:not([open]) > :not(summary) { display: none; }
-.more-stats #tradeCount { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.more-stats #periodResult { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .tile { container-type: inline-size; display: grid; grid-template-rows: 26px 30px 18px; row-gap: 2px; min-width: 0; padding: 12px 14px 11px; }
 .tile-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-top h3 { flex: 1; min-width: 0; font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--ink-2); }
@@ -898,6 +898,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .cal .agenda-date { display: inline; }
   .cal .grid-date { display: none; }
   .tiles { grid-template-columns: minmax(0, 1fr); }
+  /* Keep the result and its scope together when the amount gains a digit. */
+  .more-stats #periodResult { font-size: 12px; letter-spacing: -.02em; }
 }
 /* ==================== end of Results ==================== */
 
@@ -1555,11 +1557,16 @@ body:not([data-screen="settings"]) .toast { bottom: 24px; }
 /* Collapsed phone sections fit a title and one warning without moving the
    next card. Center the title when there is no warning to show. */
 @media (max-width: 480px) {
-  :is(.account-section, .positions-section, .kept-section) > .desk-disclosure[aria-expanded="false"] {
+  .desk-disclosure:not(.desk-row)[aria-expanded="false"] {
     min-height: 48px; padding-block: 6px; align-content: center;
   }
-  :is(.account-section, .positions-section, .kept-section) > .desk-disclosure[aria-expanded="false"] > .disclosure-warning { height: 14px; }
-  :is(.account-section, .positions-section, .kept-section) > .desk-disclosure[aria-expanded="false"] > .disclosure-warning:empty { display: none; }
+  .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning { height: 14px; }
+  .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning:empty { display: none; }
+  /* Drop the tablet divider. The market title and state share 32px, leaving
+     room for a real warning without reserving an empty row. */
+  #deskHero .hero-r:has(> .desk-disclosure[aria-expanded="false"]) { padding-top: 0; border-top: 0; }
+  #deskHero .hero-r > .desk-disclosure[aria-expanded="false"] { padding-block: 1px; line-height: 16px; }
+  [aria-expanded="false"] > #chartTitle .dis-sub { line-height: 14px; }
 }
 
 /* ---------- Header, nav and the phone's bottom bar ----------

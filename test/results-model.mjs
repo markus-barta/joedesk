@@ -2521,10 +2521,10 @@ test('Results: four headline tiles and four in More stats keep their values and 
     tilesOf(value);
     const tiles = doc.querySelectorAll('#tiles .tile');
     assert.equal(tiles.length, 8);
-    assert.deepEqual(doc.querySelectorAll('#headlineTiles h3').map(h => h.textContent), ['Result', 'Trades won', 'Avg per trade', 'Biggest dip']);
+    assert.deepEqual(doc.querySelectorAll('#headlineTiles h3').map(h => h.textContent), ['Trades', 'Trades won', 'Avg per trade', 'Biggest dip']);
     assert.deepEqual(details.querySelectorAll('.tile').map(t => t.dataset.tile), ['pf', 'typical', 'besttrade', 'bestday']);
-    assert.equal(details.querySelector('[data-term="trades"]').textContent, value ? 'trades' : 'Trades');
-    assert.equal(details.querySelector('#tradeCount').textContent, value ? '2\u00a0trades · 1 won · 1 lost · 0 flat' : 'Trades — · Unavailable');
+    assert.equal(details.querySelector('[data-term="result"]').textContent, 'Result');
+    assert.equal(details.querySelector('#periodResult').textContent, value ? 'Result +€\u00a00,50 · Open and closed, after fees' : 'Result — · Unavailable');
     for (const tile of tiles) {
       const key = tile.dataset.tile, info = tile.querySelector('.metric-info');
       assert.equal(tile.querySelector('h3').textContent, TERMS[key][0]);
@@ -2536,10 +2536,17 @@ test('Results: four headline tiles and four in More stats keep their values and 
     }
     assert.equal(doc.querySelectorAll('#tiles .ico-sq').length + doc.querySelectorAll('#tiles .tfoot').length, 0, 'no icon squares or footers');
   }
-  assert.equal(doc.querySelector('[data-tile="result"] .tval').textContent, '+€0,50', 'uses the net result including open positions');
+  const headline = key => doc.querySelector(`#headlineTiles [data-tile="${key}"]`).querySelectorAll('.tval, .tmean').map(el => el.textContent);
+  assert.deepEqual(headline('trades'), ['2', '1 won · 1 lost']);
   const pair = details.querySelector('[data-tile="typical"] .tval');
   assert.equal(pair.querySelectorAll('.pair-value').length, 2, 'a pair keeps both values and each one’s own length');
   details.setAttribute('open', '');
+  tilesOf(roll(M.indexResults(fixture('scratches')), 'day', '2026-10-13'));
+  assert.deepEqual(headline('trades'), ['8', '3 won · 2 lost · 3 flat']);
+  assert.deepEqual(headline('won'), ['60%', '3 of 5 · small sample']);
+  tilesOf(roll(M.indexResults(fixture('empty')), 'week', '2026-10-07'));
+  assert.deepEqual(headline('trades'), ['—', 'No finished trades']);
+  assert.equal(details.querySelector('#periodResult').textContent, 'Result — · No change in this period');
   tilesOf(null);
   assert.equal(doc.querySelector('#tiles details[open]'), details, 'refresh keeps the open disclosure in place');
   assert.ok(doc.querySelectorAll('#tiles .tile').every(t => t.querySelector('.tval').textContent === '—' && t.querySelector('.tmean').textContent === 'Unavailable'));
