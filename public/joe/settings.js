@@ -703,16 +703,17 @@ export function syncTheme() {
   for (const b of $$('[data-themeopt]')) { const on = String(b.dataset.themeopt === mode); if (b.getAttribute('aria-pressed') !== on) b.setAttribute('aria-pressed', on); }
 }
 
-// Compare section starts with the actual sticky header. A long section
-// stays current while the next one is still below the viewport.
-function nearestSection(sections) {
-  const line = $('header.top').getBoundingClientRect().bottom;
-  let current = sections[0].id, nearest = Infinity;
+// Keep the section under the sticky header until the next one reaches the
+// top fifth of the space below it. Stop at the first visible section start
+// so a short section reached by a link can't be skipped.
+function sectionInView(sections) {
+  const headerBottom = $('header.top').getBoundingClientRect().bottom;
+  const line = headerBottom + (innerHeight - headerBottom) / 5;
+  let current = sections[0].id;
   for (const { id } of sections) {
     const top = document.getElementById(id).getBoundingClientRect().top;
-    if (top >= innerHeight) break;
-    const distance = Math.abs(top - line);
-    if (distance <= nearest) { current = id; nearest = distance; }
+    if (top >= headerBottom) return top <= line ? id : current;
+    current = id;
   }
   return current;
 }
@@ -726,7 +727,7 @@ export function markSection() {
   // there, and let the next change of position decide everywhere else.
   const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
   if (!atEnd || (pinnedSec && settingsScreen(pinnedSec) !== document.body.dataset.screen)) pinnedSec = null;
-  const cur = pinnedSec ?? (atEnd && scrollY > 0 ? sections.at(-1).id : nearestSection(sections));
+  const cur = pinnedSec ?? (atEnd && scrollY > 0 ? sections.at(-1).id : sectionInView(sections));
   for (const a of $$(`${nav} a`)) {
     const on = a.dataset.sec === cur;
     a.classList.toggle('on', on);
