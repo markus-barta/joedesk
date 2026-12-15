@@ -104,8 +104,8 @@
     },
     {
       "path": "public/joe/account-model.js",
-      "size": 25719,
-      "sha256": "2e616906468e529a756d91b727039abe449ffbde789f4d63ec20a52050a819d2"
+      "size": 26004,
+      "sha256": "0aeea57a9c37981fc02396aaa5d9a880d789c3069edb3b4fcd16e374bbc25750"
     },
     {
       "path": "public/joe/account-worker.js",
@@ -199,8 +199,8 @@
     },
     {
       "path": "public/joe/health.js",
-      "size": 19168,
-      "sha256": "db3093a3ca004f8e630b4f089c46b3a0d6944b5fbc8c0b8a73ce13085d3587ed"
+      "size": 19256,
+      "sha256": "d914c8cc1215c39ddbe2913c5a5b94c411d5b5f0a5504c76d733bd78fcedf1d2"
     },
     {
       "path": "public/joe/history-continuity.js",
@@ -219,8 +219,8 @@
     },
     {
       "path": "public/joe/history.js",
-      "size": 61791,
-      "sha256": "24f8d0ef3a8448d153bdd4c06bf6015c103e4c04c97bc96e4770523eb97a3608"
+      "size": 62171,
+      "sha256": "f68e2302a6025d3f1a2c784bb561981d13be362c0607c15b4e1e40cbaf043f15"
     },
     {
       "path": "public/joe/host.js",
@@ -229,8 +229,8 @@
     },
     {
       "path": "public/joe/index.html",
-      "size": 46162,
-      "sha256": "986800a059c56a40ef9e2630d3d27fdcf7034fe1b46cca4a73999e9e910fd0dc"
+      "size": 46227,
+      "sha256": "9b6f89d423cc0e1c256eb009be877e6998236cb5dc9c6fbbbfa42dacec65680a"
     },
     {
       "path": "public/joe/joe-version.js",
@@ -269,8 +269,8 @@
     },
     {
       "path": "public/joe/settings.js",
-      "size": 61553,
-      "sha256": "393aa091438e46aa8054fff9dae8ec8810c584a2d63de388d92eeef1da425d1d"
+      "size": 61600,
+      "sha256": "7b366c904aecebd4032477961df8a185af71ddcd965eea87cad372169e099e58"
     },
     {
       "path": "public/joe/terms.js",
@@ -289,8 +289,8 @@
     },
     {
       "path": "public/joe/ui.js",
-      "size": 26261,
-      "sha256": "30c503ca610f4540d48653d3622a65125f76afd47d33eeffff03f87b39030997"
+      "size": 26626,
+      "sha256": "157571436b013f5e19c5cfa1c3923c59cbe31b5e5f18e4df579eba5c132d15fc"
     },
     {
       "path": "public/joe/vendor/calver/display.json",
@@ -404,8 +404,8 @@
     },
     {
       "path": "server/read-model.mjs",
-      "size": 28039,
-      "sha256": "e9d6f6cc06971bfa2ee411fd68b20379bcfe5d6bc94cda6aa10824b93a0f29c2"
+      "size": 29897,
+      "sha256": "ded3ca553f64e2bec0fa1f7f4dd00c3d1e0cf43a6912072aab5630b56320cb53"
     },
     {
       "path": "server/storage.mjs",
