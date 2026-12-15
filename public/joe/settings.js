@@ -1,6 +1,5 @@
-// Settings: Mode (paper fixed, live locked), Runtime state, every fleet
-// setting with today's editability, How it works, Where this is defined, the
-// change log, Appearance and About. The edit flow is Edit, Review changes
+// Settings keeps Mode first, followed by the editable groups. System shows
+// the read-only sections. The edit flow is Edit, Review changes
 // (dialog and review tick), Confirm, Send to the desks; fleet-write.js sends.
 // The LIVE gate never sends anything and cannot change the mode.
 import { $, $$, icon, term, learnBtn, st, ageSpan, patch, statePhrase, addTerms, openDialog, fromPointer, isPhone, cashCaption } from './ui.js';
@@ -14,18 +13,23 @@ import { boardSettingsState, refreshBoardSettings, onBoardSettingsChange } from 
 import { saveBoardSettings } from './board-settings-write.js';
 import * as M from './settings-model.js';
 import { boardSession } from './transport.js';
+import { settingsScreen } from './route.js';
 
 export const SECTIONS = Object.freeze([
-  { id: 'set-mode', nav: M.keyName('mode'), icon: 'shield' },
-  { id: 'set-account', nav: 'Account start', icon: 'wallet' },
-  { id: 'set-runtime', nav: 'Runtime state', icon: 'gauge' },
-  ...M.GROUPS.map(g => ({ id: `set-${g.id}`, nav: g.nav, icon: g.icon })),
-  { id: 'set-how', nav: 'How fleet settings work', icon: 'help' },
-  { id: 'set-source', nav: 'Where this is defined', icon: 'file' },
-  { id: 'set-log', nav: 'Change log', icon: 'log' },
-  { id: 'set-appearance', nav: 'Appearance', icon: 'palette' },
-  { id: 'set-about', nav: 'About', icon: 'about' },
-]);
+  { id: 'set-mode', nav: M.keyName('mode'), icon: 'shield', render: modeSection },
+  { id: 'set-account', nav: 'Account start', icon: 'wallet', render: accountStartSection },
+  { id: 'set-runtime', nav: 'Runtime state', icon: 'gauge', render: runtimeSection },
+  ...M.GROUPS.map(g => ({ id: `set-${g.id}`, nav: g.nav, icon: g.icon, render: () => groupSection(g) })),
+  { id: 'set-how', nav: 'How fleet settings work', icon: 'help', render: howSection },
+  { id: 'set-source', nav: 'Where this is defined', icon: 'file', render: sourceSection },
+  { id: 'set-log', nav: 'Change log', icon: 'log', render: logSection },
+  { id: 'set-appearance', nav: 'Appearance', icon: 'palette', render: appearanceSection },
+  { id: 'set-about', nav: 'About', icon: 'about', render: aboutSection },
+].map(s => ({ ...s, screen: settingsScreen(s.id) })));
+const pages = {
+  settings: { nav: '#setNav', main: '#setMain', sections: SECTIONS.filter(s => s.screen === 'settings') },
+  system: { nav: '#systemNav', main: '#systemMain', sections: SECTIONS.filter(s => s.screen === 'system') },
+};
 const PHRASE = 'switch joe to live money';
 const TOAST_MS = 4400;
 
@@ -294,8 +298,10 @@ function aboutSection() {
 }
 
 function buildSkeleton() {
-  $('#setNav').innerHTML = SECTIONS.map((s, i) => `<a href="#settings/${s.id}" data-sec="${s.id}"${i === 0 ? ' class="on" aria-current="true"' : ''}>${icon(s.icon)}<span>${esc(s.nav)}</span></a>`).join('');
-  $('#setMain').innerHTML = [modeSection(), accountStartSection(), runtimeSection(), ...M.GROUPS.map(groupSection), howSection(), sourceSection(), logSection(), appearanceSection(), aboutSection()].join('');
+  for (const { nav, main, sections } of Object.values(pages)) {
+    $(nav).innerHTML = sections.map((s, i) => `<a href="#${s.screen}/${s.id}" data-sec="${s.id}"${i === 0 ? ' class="on" aria-current="true"' : ''}>${icon(s.icon)}<span>${esc(s.nav)}</span></a>`).join('');
+    $(main).innerHTML = sections.map(s => s.render()).join('');
+  }
 }
 
 // ---------- Fleet setting fields ----------
@@ -609,7 +615,12 @@ function renderBar(ctx) {
   if (lastNote !== note) { el.innerHTML = note; el.dataset.state = b.state; lastNote = note; }
   const set = (id, on) => { const btn = $(id); if (btn.disabled === on) btn.disabled = !on; };
   set('#discardBtn', b.buttons.discard); set('#savePreview', b.buttons.save); set('#reviewBtn', b.buttons.review); set('#sendBtn', b.buttons.send);
-  $('#editbar').dataset.state = b.state;
+  const bar = $('#editbar'), notice = $('#fleetNotice');
+  bar.dataset.state = b.state;
+  bar.hidden = !M.hasUnsentChanges(state);
+  // Keep the result of a send and any read failure visible without a toolbar.
+  notice.hidden = !bar.hidden || b.state === 'clean';
+  patch(notice, notice.hidden ? '' : note);
 }
 
 // ---------- The draft stored in this browser ----------
@@ -660,21 +671,26 @@ function restoreDraft() {
 }
 
 // ---------- Rendering ----------
-export function renderSettings(ctx) {
+export function renderSettings(ctx, screen = document.body.dataset.screen) {
   if (boardSession.signedOut()) return;
   lastCtx = ctx;
-  renderAccountStart();
+  const system = screen === 'system';
   const config = loadedConfig(ctx);
   const before = state;
   state = M.adopt(state, config, ctx.feeds['fleet-config']?.reason ?? null);
-  restoreDraft();
+  if (!system) restoreDraft();
   const rebuilt = renderFields(state.config !== before.config);
   if (!rebuilt) syncDraft();
+  if (system) {
+    patch($('#rtRows'), runtimeHtml(ctx));
+    patch($('#srcFacts'), sourceHtml(ctx));
+    patch($('#log'), logHtml(ctx));
+    markSection();
+    return;
+  }
+  renderAccountStart();
   const hint = ctx.feeds.data?.value?.brokerAccount?.accountHint;
   patch($('#modeLede'), `Every order goes to the practice account${hint ? ` ${term('account', hint)}` : ' on Interactive Brokers'}. No real money moves, and nothing on JoeDesk can change that.`);
-  patch($('#rtRows'), runtimeHtml(ctx));
-  patch($('#srcFacts'), sourceHtml(ctx));
-  patch($('#log'), logHtml(ctx));
   const sub = state.config ? `${term('fleet', 'Fleet settings')} ${state.readAvailable ? '' : 'unavailable · last good '}version ${M.vnum(state.config.rev)} · paper only` : `${term('fleet', 'Fleet settings')} ${ctx.feeds['fleet-config']?.reason ? 'unavailable' : 'loading'} · paper only`;
   patch($('#setSub'), sub);
   syncTheme();
@@ -691,15 +707,18 @@ export function syncTheme() {
 // chosen in the sub-nav stays marked while its top is in view.
 export function markSection() {
   if (boardSession.signedOut()) return;
-  if (document.body.dataset.screen !== 'settings') return;
+  const page = pages[document.body.dataset.screen];
+  if (!page) return;
+  const { sections, nav } = page;
+  if (pinnedSec && settingsScreen(pinnedSec) !== document.body.dataset.screen) pinnedSec = null;
   const line = ($('header.top')?.getBoundingClientRect().bottom ?? 58) + 24;
-  let cur = SECTIONS[0].id;
-  for (const s of SECTIONS) { const el = document.getElementById(s.id); if (el && el.getBoundingClientRect().top <= line) cur = s.id; }
+  let cur = sections[0].id;
+  for (const s of sections) { const el = document.getElementById(s.id); if (el && el.getBoundingClientRect().top <= line) cur = s.id; }
   if (pinnedSec) {
     const r = document.getElementById(pinnedSec)?.getBoundingClientRect();
     if (r && r.top >= -1 && r.top < innerHeight - 60) cur = pinnedSec; else pinnedSec = null;
-  } else if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = SECTIONS.at(-1).id;
-  for (const a of $$('#setNav a')) {
+  } else if (innerHeight + scrollY >= document.documentElement.scrollHeight - 2) cur = sections.at(-1).id;
+  for (const a of $$(`${nav} a`)) {
     const on = a.dataset.sec === cur;
     a.classList.toggle('on', on);
     if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
@@ -887,6 +906,12 @@ export function initSettings(options) {
   });
   const main = $('#scr-settings');
 
+  for (const { nav } of Object.values(pages)) $(nav).addEventListener('click', e => {
+    const link = e.target.closest('a[data-sec]');
+    if (!link || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    showSection(link.dataset.sec);
+  });
   main.addEventListener('input', e => {
     const t = e.target;
     if (!editing()) return;
@@ -900,8 +925,6 @@ export function initSettings(options) {
     }
   });
   main.addEventListener('click', e => {
-    const nav = e.target.closest('#setNav a[data-sec]');
-    if (nav) { e.preventDefault(); showSection(nav.dataset.sec); return; }
     const opt = e.target.closest('[data-themeopt]');
     if (opt) { setTheme(opt.dataset.themeopt); syncTheme(); rerender('theme'); return; }
     if (e.target.closest('#liveOpen')) {

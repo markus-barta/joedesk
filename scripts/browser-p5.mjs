@@ -11,11 +11,11 @@ import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, load as loadPage, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, collapsedMoneySummariesOk } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, designSnapshot, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
-import { SETTINGS_SECTION_IDS as SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
+import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
 import { designResults } from './browser/results.mjs';
 import { pngColours } from './browser/pixels.mjs';
 import { captureHeaderCrop } from './browser/header-crop.mjs';
@@ -150,7 +150,7 @@ const viewShot = async (name, what) => {
 // Absolute boxes of the page (scroll-independent) and viewport boxes of the fixed bar.
 // The sticky header is left out: the page scrolls between steps; boxes are absolute.
 const SHIFT = ['.set-sec', '.set-sec .sec-head', '.mode-panel', '.rt-row', '.field', '.field .f-k', '.field .f-in', '.wrow', '.tbl', 'footer.foot'];
-const ABOVE_LOG = ['#set-mode', '#set-account', '#set-runtime', '.rt-row', ...M.GROUPS.map(g => `#set-${g.id}`), '#setMain [data-row]', '#setMain [data-row] .f-in', '#set-how', '#set-source .sec-head'];
+const ABOVE_LOG = ['#set-mode', '#set-account', '#set-runtime', '.rt-row', ...M.GROUPS.map(g => `#set-${g.id}`), '.set-main [data-row]', '.set-main [data-row] .f-in', '#set-how', '#set-source .sec-head'];
 const rects = list => ev(`__audit.rects(${J(list)})`);
 // Serialized into the page for both real-ingress and synchronous label checks.
 function headerLayout() {
@@ -163,7 +163,24 @@ function checkHeaderLayout(ac, tag, layout) {
     layout.paper === 'PAPER' && layout.inRow && !layout.overlaps.length && !layout.wordmarkClipped && !layout.overflow && layout.horizontal.scroll <= layout.horizontal.client, layout);
 }
 const bar = () => ev(`[...document.querySelectorAll('#editbar, #editNote, .edit-btns, #editbar .btn')].map((e, i) => { const r = e.getBoundingClientRect(); return { key: (e.id || e.className) + '#' + i, top: r.top, left: r.left, height: r.height, width: r.width }; })`);
-const note = () => ev(`({ state: document.getElementById('editNote').dataset.state, text: document.getElementById('editNote').innerText.trim(), buttons: ['discardBtn', 'savePreview', 'reviewBtn', 'sendBtn'].map(id => !document.getElementById(id).disabled) })`);
+// The page stays put as the bar appears or disappears. Once visible, the
+// bar itself must also stay put throughout editing and review.
+async function measureDraft() {
+  const base = await rects(SHIFT);
+  let baseBar;
+  return async () => {
+    const moved = shifted(base, await rects(SHIFT));
+    const boxes = await bar();
+    if (boxes[0].height) {
+      baseBar ??= boxes;
+      moved.push(...shifted(baseBar, boxes));
+    }
+    return moved;
+  };
+}
+const note = () => ev(`({ state: document.getElementById('editNote').dataset.state, text: document.getElementById('editNote').innerText.trim(),
+  bar: __audit.visible(document.getElementById('editbar')), notice: __audit.visible(document.getElementById('fleetNotice')) ? document.getElementById('fleetNotice').innerText.trim() : '',
+  buttons: ['discardBtn', 'savePreview', 'reviewBtn', 'sendBtn'].map(id => !document.getElementById(id).disabled) })`);
 const toastText = () => ev(`(() => { const t = document.getElementById('toast'); return t.classList.contains('on') ? t.innerText.trim() : null; })()`);
 const posts = since => page.requests.slice(since).filter(r => r.method !== 'GET');
 // The board server runs in this process and logs its own failures. A fixture
@@ -182,21 +199,36 @@ const resetToast = () => ev(`document.getElementById('toast').classList.remove('
 async function openSettings(b, viewport, theme, { font = null } = {}) {
   await configure(page, viewport, theme);
   await load(page, b.url, 'settings');
-  await waitFor(page, `document.querySelector('#rtRows .rt-row') && document.querySelector('#log li')`);
+  await waitFor(page, `document.querySelector('#grp-amy [data-row]') && document.getElementById('editNote').dataset.state !== 'loading'`);
   if (font) await setFont(font);
   await ev('window.scrollTo(0, 0)');
   await settle(page);
 }
 
+// Read the actual visible page, including its layout and accessible controls.
+async function onSystem(read) {
+  await go(page, 'system');
+  try { return await read(); }
+  finally { await click('#scr-system a[href="#settings"]'); }
+}
+const beforeLog = async () => [...await rects(ABOVE_LOG), ...await onSystem(() => rects(ABOVE_LOG))];
+const systemFacts = async expected => onSystem(async () => {
+  if (expected) await waitFor(page, expected);
+  return ev(`({ where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])),
+    log: [...document.querySelectorAll('#log li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()) })`);
+});
+
 // ---------- Checks shared by the screens ----------
 async function keyChecks(tag) {
-  const seen = await ev(`(() => { const out = {}; const els = [...document.querySelectorAll('#setMain [data-key]')].filter(__audit.visible);
-    for (const k of ${J(LEAVES)}) out[k] = els.filter(e => e.dataset.key === k).map(e => ({ text: e.textContent, mono: /mono|Menlo|Consolas|monospace/i.test(getComputedStyle(e).fontFamily) }));
-    return { out, order: [...document.querySelectorAll('#setMain > .set-sec')].map(s => s.id) }; })()`);
+  const read = () => ev(`({ keys: [...document.querySelectorAll('.screen.on .set-main [data-key]')].filter(__audit.visible)
+    .map(e => ({ key: e.dataset.key, text: e.textContent, mono: /mono|Menlo|Consolas|monospace/i.test(getComputedStyle(e).fontFamily) })),
+    order: [...document.querySelectorAll('.screen.on .set-main > .set-sec')].map(s => s.id) })`);
+  const settings = await read(), system = await onSystem(read);
+  const keys = [...settings.keys, ...system.keys];
   // An array's item keys read as their own names ("id"); data-key holds the full key.
-  const missing = LEAVES.filter(k => !seen.out[k].some(e => (e.text === k || (k.includes('[].') && e.text === M.itemName(k))) && e.mono));
+  const missing = LEAVES.filter(k => !keys.some(e => e.key === k && (e.text === k || (k.includes('[].') && e.text === M.itemName(k))) && e.mono));
   check('AC-22', `${tag}: all ${LEAVES.length} leaf keys of fleet-config.schema.json appear as data-key with visible mono text`, !missing.length, missing);
-  check('AC-22', `${tag}: Settings starts with Mode, Account start, then Runtime state, in the approved section order`, J(seen.order) === J(SECTION_IDS), seen.order);
+  check('AC-22', `${tag}: Settings starts with Mode and Account start, System with Runtime state`, J(settings.order) === J(SECTION_IDS) && J(system.order) === J(SYSTEM_SECTION_IDS), [settings.order, system.order]);
 }
 
 async function editabilityChecks(tag, viewport, fleet) {
@@ -214,9 +246,10 @@ async function editabilityChecks(tag, viewport, fleet) {
     check('AC-23', `${tag}: phones show every editable value read-only, as saved`, !wrong.length, wrong);
     return;
   }
-  const rows = await ev(`[...document.querySelectorAll('#setMain [data-row]')].map(r => ({ key: r.dataset.row,
+  const read = () => ev(`[...document.querySelectorAll('.screen.on .set-main [data-row]')].map(r => ({ key: r.dataset.row,
     controls: [...r.querySelectorAll('input, select, textarea, [role=switch], [data-bump], .tog, #wwAdd, [data-wwdel]')].filter(__audit.visible).length,
     lock: [...r.querySelectorAll('.ro use')].some(u => /#i-(lock|ring)$/.test(u.getAttribute('href')) && __audit.visible(u.closest('.ro'))), why: r.querySelector('.ro-why')?.textContent.trim() ?? '' }))`);
+  const rows = [...await read(), ...await onSystem(read)];
   const bad = rows.filter(r => r.key !== 'routine-health' && (M.EDITABLE.includes(r.key) ? r.controls === 0 : r.controls > 0 || !r.lock || !r.why));
   check('AC-23', `${tag}: today's ${M.EDITABLE.length} editable settings have controls; every other one is read-only with a lock and its reason`, !bad.length && rows.length === M.FIELDS.length + 1, bad);
 }
@@ -237,22 +270,25 @@ async function settingFormChecks(tag, viewport, theme, fleet) {
     const probe = v => { const i = document.createElement('i'); i.style.color = v; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
     const ww = document.querySelector('#setMain [data-row="cadence.wakeWindows"]'), key = ww.querySelector('.f-k code.key'), each = ww.querySelector('.key-each');
     const tops = [key, ...each.querySelectorAll('[data-key]')].map(e => e.getBoundingClientRect().top);
-    const why = document.querySelector('#setMain [data-row="tools.entries"] .ro-why');
     return { keyLine: (key.textContent + ' ' + each.innerText).replace(/\\s+/g, ' ').trim(), eachMono: mono(each), rows: tops.filter((t, i) => tops.findIndex(u => Math.abs(u - t) < 4) === i).length,
       leaves: [...each.querySelectorAll('[data-key]')].map(e => [e.dataset.key, e.textContent, mono(e)]),
-      why: why.innerText.trim(), whyMono: mono(why), whyLeaves: [...why.querySelectorAll('[data-key]')].map(e => [e.dataset.key, e.textContent, mono(e)]),
-      entries: [...document.querySelectorAll('#setMain [data-row="tools.entries"] .entry')].map(e => ({ text: e.innerText.replace(/\\s+/g, ' ').trim(), id: e.querySelector('.mono').textContent, idMono: mono(e.querySelector('.mono')), restMono: mono(e), display: getComputedStyle(e).display })),
       phone: [...ww.querySelectorAll('.wph')].filter(__audit.visible).map(p => { const [l1, l2] = p.children; return { l1: l1.innerText.trim(), l2: l2.innerText.trim(), id: l1.querySelector('b').textContent, weight: Number(getComputedStyle(l1.querySelector('b')).fontWeight), l1Colour: getComputedStyle(l1).color, l2Colour: getComputedStyle(l2).color, bg: getComputedStyle(p).backgroundColor, l1Mono: mono(l1), l2Mono: mono(l2) }; }),
       ink: probe('var(--ink)'), ink2: probe('var(--ink-2)'), sunken: (() => { const i = document.createElement('i'); i.style.backgroundColor = 'var(--sunken)'; document.body.append(i); const c = getComputedStyle(i).backgroundColor; i.remove(); return c; })(),
       caption: /of every 100/.test(document.getElementById('set-quota').innerText) || Boolean(document.querySelector('#setMain [data-example], #setMain .f-ex')) }; })()`);
   const names = ['id', 'days', 'from', 'until', 'desks'];
   check('AC-22', `${tag}: the wake windows' keys read "cadence.wakeWindows · each window: id · days · from · until · desks" (each item key a mono data-key, the words in the body font), on ${viewport.name === '1440' ? 'one line' : 'at most two lines'}`,
     f.keyLine === 'cadence.wakeWindows · each window: id · days · from · until · desks' && !f.eachMono && J(f.leaves) === J(names.map(n => [`cadence.wakeWindows[].${n}`, n, true])) && f.rows <= (viewport.name === '1440' ? 1 : 2), { keyLine: f.keyLine, rows: f.rows, leaves: f.leaves });
+  const connections = await onSystem(() => ev(`(() => {
+    const mono = e => ${MONO}.test(getComputedStyle(e).fontFamily);
+    const why = document.querySelector('#systemMain [data-row="tools.entries"] .ro-why');
+    return { why: why.innerText.trim(), whyMono: mono(why), whyLeaves: [...why.querySelectorAll('[data-key]')].map(e => [e.dataset.key, e.textContent, mono(e)]),
+      entries: [...document.querySelectorAll('#systemMain [data-row="tools.entries"] .entry')].map(e => ({ text: e.innerText.replace(/\\s+/g, ' ').trim(), id: e.querySelector('.mono').textContent, idMono: mono(e.querySelector('.mono')), restMono: mono(e), display: getComputedStyle(e).display })) };
+  })()`));
   check('AC-22', `${tag}: Expected connections reads "Read-only · id and label per connection", id and label as mono data-keys`,
-    f.why === 'Read-only · id and label per connection' && !f.whyMono && J(f.whyLeaves) === J([['tools.entries[].id', 'id', true], ['tools.entries[].label', 'label', true]]), { why: f.why, leaves: f.whyLeaves });
+    connections.why === 'Read-only · id and label per connection' && !connections.whyMono && J(connections.whyLeaves) === J([['tools.entries[].id', 'id', true], ['tools.entries[].label', 'label', true]]), { why: connections.why, leaves: connections.whyLeaves });
   const entries = fleet.tools.entries.map(e => `${e.id} · ${e.label}`);
   check('AC-22', `${tag}: each expected connection reads "id · label": the id mono, the dot and the label in the body font, on one line of text`,
-    J(f.entries.map(e => e.text)) === J(entries) && f.entries.every((e, i) => e.id === fleet.tools.entries[i].id && e.idMono && !e.restMono && e.display === 'block'), f.entries);
+    J(connections.entries.map(e => e.text)) === J(entries) && connections.entries.every((e, i) => e.id === fleet.tools.entries[i].id && e.idMono && !e.restMono && e.display === 'block'), connections.entries);
   check('AC-24', `${tag}: no caption under a capacity reserve repeats its %`, !f.caption);
   if (viewport.mobile) {
     const want = M.windowsOf(J(fleet.cadence.wakeWindows)).map(M.windowLines);
@@ -277,6 +313,17 @@ try {
       await shot(page, viewport, `${viewport.name}-${theme}-settings`, 'Settings, design fleet settings (version 12): clean');
       await keyChecks(tag);
       await editabilityChecks(tag, viewport, fleet);
+      await settingFormChecks(tag, viewport, theme, fleet);
+      await leakChecks(tag);
+      const settings = await ev(`({ app: [...document.querySelectorAll('#set-appearance [data-themeopt]')].map(b => [b.innerText.trim(), b.getAttribute('aria-pressed')]),
+        appIntro: document.querySelector('#set-appearance .sec-head p').innerText.trim(), sub: document.getElementById('setSub').innerText.trim() })`);
+      await press(viewport, '#scr-settings a[href="#system"]');
+      await waitFor(page, `document.querySelector('#log li[data-outcome]')`);
+      const system = await ev(`({ hash: location.hash, current: document.querySelector('.top-in [aria-current="page"]')?.dataset.go,
+        bar: __audit.visible(document.getElementById('editbar')), inputs: (${fleetSettingsControls.toString()})(document.getElementById('scr-system')).length })`);
+      check('AC-23', `${tag}: System is read-only under the gear`, system.hash === '#system' && system.current === 'settings' && !system.bar && !system.inputs, system);
+      await auditScreen(page, viewport, theme, 'system');
+      await shot(page, viewport, `${viewport.name}-${theme}-system`, 'System, runtime state and read-only fleet details');
       const rt = await runtime();
       const want = ['Paper · the board data and the fleet settings both say paper', 'Off · paper trading is not paused', 'Answering · checked 18 s ago (19:42:13)',
         'Running · broker reachable · brakes off · checked 19:42:13', 'Last numbers 19:42:22 · 9 s old · refreshes every 15 s', 'Board OK · numbers are up to date', 'DU…0597 · € 31.482,75 · checked 9 s ago Cash cash · as the broker reports it no data received yet'];
@@ -289,18 +336,15 @@ try {
         check('AC-25', `${tag}: with the board's and the page's clocks frozen, the ages read the same 1.5 s later (any runner speed)`, J(later) === J(rt), later.map(r => r.val));
       }
       await leakChecks(tag);
-      await settingFormChecks(tag, viewport, theme, fleet);
       // AC-27: the § 8.5 sections and their copy.
       const copy = await ev(`({ how: [...document.querySelectorAll('#set-how .how li')].map(l => l.innerText.trim()), howEnd: document.querySelector('#set-how .how-end').innerText.trim(),
         where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])),
         sources: [...document.querySelectorAll('#set-source tbody tr')].map(r => [...r.cells].map(c => c.innerText.trim())),
         log: [...document.querySelectorAll('#log li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()), logIntro: document.querySelector('#set-log .sec-head p').innerText.trim(),
         logKeys: [...document.querySelectorAll('#log li:first-child [data-log-key]')].map(e => [e.innerText.trim(), e.title]),
-        app: [...document.querySelectorAll('#set-appearance [data-themeopt]')].map(b => [b.innerText.trim(), b.getAttribute('aria-pressed')]), appIntro: document.querySelector('#set-appearance .sec-head p').innerText.trim(),
         about: [...document.querySelectorAll('#set-about .ver li')].map(l => l.textContent.replace(/\\s+/g, ' ').trim()), aboutRendered: document.getElementById('set-about').innerText,
         aboutDisclosure: (() => { const d = document.querySelector('#set-about .ver-more'), s = d?.querySelector('summary'); return d ? { open: d.open, summary: s.innerText.trim(), tag: d.tagName, tabIndex: s.tabIndex } : null; })(),
-        aboutVersion: document.querySelector('#set-about [data-product-version]')?.dataset.canonical, aboutIntro: document.querySelector('#set-about .sec-head p').innerText.trim(),
-        sub: document.getElementById('setSub').innerText.trim() })`);
+        aboutVersion: document.querySelector('#set-about [data-product-version]')?.dataset.canonical, aboutIntro: document.querySelector('#set-about .sec-head p').innerText.trim() })`);
       check('AC-27', `${tag}: How fleet settings work has its five steps and closing line`, copy.how.length === 5 && /^1\s*Change a value/.test(copy.how[0]) && /Review changes/.test(copy.how[1]) && /Confirm review/.test(copy.how[2]) && /Send to the desks/.test(copy.how[3]) && /Save draft/.test(copy.how[4]) && /Passwords, tokens, broker access/.test(copy.howEnd), copy.how);
       check('AC-27', `${tag}: Where this is defined lists the state, file, version and last send, and Sources has one home per setting`, J(Object.keys(copy.where)) === J(['State', 'Format', 'Format name', 'Saved version', 'Saved at', 'File the board reads', 'Last sent']) &&
         N(copy.where.State) === 'Current · stays current until replaced' && N(copy.where['Saved version']) === 'Version 12 · fc-000012 rev' && N(copy.where['Saved at']) === '9 Oct 2026, 20:12:44 Vienna updatedAt' && / · the shared file$/.test(N(copy.where['File the board reads'])) && N(copy.where['Last sent']) === 'Sent · 9 Oct, 20:12 Vienna · version 12' &&
@@ -308,7 +352,7 @@ try {
       check('AC-27', `${tag}: the change log lists every send newest first, attributed, with changed settings only, named as on the page with the exact key as tooltip`, copy.log.length === 4 && /^Sent 9 Oct, 20:12:44 Version 11 ?12 markus · Busy desks at once, Codex capacity kept free$/.test(N(copy.log[0])) &&
         /^Not sent 9 Oct, 20:10:00 Version 11 · not changed markus · the version had changed · Busy desks at once$/.test(N(copy.log[1])) && /secret values are never logged/.test(copy.logIntro) &&
         J(copy.logKeys) === J([['Busy desks at once', 'desks.maxBusyDesks'], ['Codex capacity kept free', 'quota.codex.reservePct']]), { log: copy.log, logKeys: copy.logKeys });
-      check('AC-27', `${tag}: Appearance offers Light, Dark and System (System chosen with nothing stored), saved in this browser only`, J(copy.app) === J([['Light', 'false'], ['Dark', 'false'], ['System', 'true']]) && copy.appIntro === 'Saved in this browser only.', copy.app);
+      check('AC-27', `${tag}: Appearance offers Light, Dark and System (System chosen with nothing stored), saved in this browser only`, J(settings.app) === J([['Light', 'false'], ['Dark', 'false'], ['System', 'true']]) && settings.appIntro === 'Saved in this browser only.', settings.app);
       const recentReleases = Math.min(6, HISTORY.length), olderReleases = Math.max(0, HISTORY.length - recentReleases);
       const renderedReleases = HISTORY.filter(v => copy.aboutRendered.includes(v.title)).map(v => v.title);
       check('AC-27', `${tag}: About shows the newest ${recentReleases} releases and keeps all ${olderReleases} older releases in a closed native disclosure`,
@@ -320,7 +364,9 @@ try {
       check('AC-27', `${tag}: keyboard Enter opens every older release without horizontal overflow and keeps focus on the disclosure`, expandedHistory.open && expandedHistory.active && expandedHistory.renderedOlder === olderReleases && !expandedHistory.overflow, expandedHistory);
       await key('Enter');
       check('AC-27', `${tag}: keyboard Enter closes the older releases again`, !(await ev(`document.querySelector('#set-about .ver-more').open`)));
-      check('AC-22', `${tag}: the title's line names the fleet settings version and paper only`, N(copy.sub) === 'Fleet settings version 12 · paper only', copy.sub);
+      check('AC-22', `${tag}: the title's line names the fleet settings version and paper only`, N(settings.sub) === 'Fleet settings version 12 · paper only', settings.sub);
+      await press(viewport, '#scr-system a[href="#settings"]');
+      check('AC-26', `${tag}: the return link brings back Settings`, await ev(`location.hash === '#settings' && document.body.dataset.screen === 'settings'`));
       // AC-39: a field's Learn tip gives the longer help, where it applies and the key.
       const learn = '#set-desks [data-term="f:desks.maxBusyDesks"]';
       if (viewport.mobile) await tap(learn); else { await ev(`document.querySelector(${J(learn)}).scrollIntoView({ block: 'center' })`); await ev(`document.querySelector(${J(learn)}).focus()`); await settle(page); }
@@ -330,55 +376,58 @@ try {
       await key('Escape');
       check('AC-39', `${tag}: Escape closes the Learn tip`, !(await ev(`document.getElementById('tip').classList.contains('on')`)));
       // AC-26: the sub-nav reaches every section and marks the one in view; nothing moves.
-      if (!viewport.mobile) {
+      if (!viewport.mobile) for (const [screen, navId, ids] of [['settings', 'setNav', SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) {
+        if (screen === 'system') await go(page, 'system');
         await ev('window.scrollTo(0, 0)'); await settle(page);
         // The sticky header and sub-nav are measured in the window, the rest on the page.
         const PAGE = SHIFT;
         const before = await rects(PAGE);
-        const navBefore = await ev(`[...document.querySelectorAll('#setNav a')].map(a => { const r = a.getBoundingClientRect(); return { key: a.dataset.sec, top: r.top, left: r.left, height: r.height, width: r.width }; })`);
-        check('AC-26', `${tag}: the sub-nav lists every section in order`, J(navBefore.map(n => n.key)) === J(SECTION_IDS), navBefore.map(n => n.key));
+        const navBefore = await ev(`[...document.querySelectorAll('#${navId} a')].map(a => { const r = a.getBoundingClientRect(); return { key: a.dataset.sec, top: r.top, left: r.left, height: r.height, width: r.width }; })`);
+        check('AC-26', `${tag} ${screen}: the sub-nav lists every section in order`, J(navBefore.map(n => n.key)) === J(ids), navBefore.map(n => n.key));
         const faults = [];
         let navMoved = [];
-        for (const id of SECTION_IDS) {
-          await mouse(`#setNav a[data-sec="${id}"]`, false);
+        for (const id of ids) {
+          await mouse(`#${navId} a[data-sec="${id}"]`, false);
           const r = await ev(`(() => { const s = document.getElementById(${J(id)}).getBoundingClientRect(), h = document.querySelector('header.top').getBoundingClientRect();
-            return { marked: [...document.querySelectorAll('#setNav a[aria-current="true"]')].map(a => a.dataset.sec), top: s.top, header: h.bottom, inner: innerHeight }; })()`);
+            return { marked: [...document.querySelectorAll('#${navId} a[aria-current="true"]')].map(a => a.dataset.sec), top: s.top, header: h.bottom, inner: innerHeight }; })()`);
           if (J(r.marked) !== J([id]) || r.top < r.header - 1 || r.top > r.inner - 60) faults.push({ id, ...r });
-          const nav = await ev(`[...document.querySelectorAll('#setNav a')].map(a => { const r = a.getBoundingClientRect(); return { key: a.dataset.sec, top: r.top, left: r.left, height: r.height, width: r.width }; })`);
+          const nav = await ev(`[...document.querySelectorAll('#${navId} a')].map(a => { const r = a.getBoundingClientRect(); return { key: a.dataset.sec, top: r.top, left: r.left, height: r.height, width: r.width }; })`);
           navMoved = navMoved.concat(shifted(navBefore, nav, ['left', 'height', 'width']), nav.filter(n => Math.abs(n.top - nav[0].top - (navBefore.find(b => b.key === n.key).top - navBefore[0].top)) > 0.5));
         }
-        check('AC-26', `${tag}: each of the ${SECTION_IDS.length} sub-nav links brings its section into view below the header and marks it`, !faults.length, faults);
+        check('AC-26', `${tag} ${screen}: each of the ${ids.length} sub-nav links brings its section into view below the header and marks it`, !faults.length, faults);
         const pageMoved = shifted(before, await rects(PAGE));
-        const stuck = await ev(`(() => { const n = document.getElementById('setNav').getBoundingClientRect(); return n.top; })()`);
-        check('AC-26', `${tag}: the sub-nav keeps its links and sticks below the header; section changes move nothing (±0.5 px)`, !navMoved.length && !pageMoved.length && Math.abs(stuck - 78) <= 0.5, { nav: navMoved.slice(0, 3), page: pageMoved.slice(0, 3), stuck });
+        const stuck = await ev(`(() => { const n = document.getElementById('${navId}').getBoundingClientRect(); return n.top; })()`);
+        check('AC-26', `${tag} ${screen}: the sub-nav keeps its links and sticks below the header; section changes move nothing (±0.5 px)`, !navMoved.length && !pageMoved.length && Math.abs(stuck - 78) <= 0.5, { nav: navMoved.slice(0, 3), page: pageMoved.slice(0, 3), stuck });
         // A section link takes the reader along: its heading has focus, with the
         // ring only from the keyboard, and the next Tab stays in the section.
-        const reached = () => ev(`(() => { const a = document.activeElement, o = getComputedStyle(a), r = a.getBoundingClientRect(); return { id: a.id, section: a.closest('.set-sec')?.id ?? null, ring: o.outlineStyle !== 'none', under: r.top < document.querySelector('header.top').getBoundingClientRect().bottom }; })()`);
-        await mouse('#setNav a[data-sec="set-amy"]', false);
-        const clicked = await reached();
-        check('AC-26', `${tag}: a clicked sub-nav link moves focus to its section's heading without a ring`, clicked.id === 'h-amy' && !clicked.ring && !clicked.under, clicked);
-        const lost = [];
-        for (const [id, heading] of [['set-mode', 'h-mode'], ['set-amy', 'h-amy'], ['set-appearance', 'h-app']]) {
-          await ev(`document.querySelector('#setNav a[data-sec="${id}"]').focus({ preventScroll: true })`);
-          await key('Enter');
-          const at = await reached();
-          await key('Tab');
-          const next = await reached();
-          if (at.id !== heading || !at.ring || at.under || next.section !== id) lost.push({ id, at, next });
+        if (screen === 'settings') {
+          const reached = () => ev(`(() => { const a = document.activeElement, o = getComputedStyle(a), r = a.getBoundingClientRect(); return { id: a.id, section: a.closest('.set-sec')?.id ?? null, ring: o.outlineStyle !== 'none', under: r.top < document.querySelector('header.top').getBoundingClientRect().bottom }; })()`);
+          await mouse('#setNav a[data-sec="set-amy"]', false);
+          const clicked = await reached();
+          check('AC-26', `${tag} ${screen}: a clicked sub-nav link moves focus to its section's heading without a ring`, clicked.id === 'h-amy' && !clicked.ring && !clicked.under, clicked);
+          const lost = [];
+          for (const [id, heading] of [['set-mode', 'h-mode'], ['set-amy', 'h-amy'], ['set-appearance', 'h-app']]) {
+            await ev(`document.querySelector('#${navId} a[data-sec="${id}"]').focus({ preventScroll: true })`);
+            await key('Enter');
+            const at = await reached();
+            await key('Tab');
+            const next = await reached();
+            if (at.id !== heading || !at.ring || at.under || next.section !== id) lost.push({ id, at, next });
+          }
+          check('AC-26', `${tag} ${screen}: Enter on a sub-nav link focuses the section's heading with its ring, and Tab goes to that section's first control`, !lost.length, lost);
         }
-        check('AC-26', `${tag}: Enter on a sub-nav link focuses the section's heading with its ring, and Tab goes to that section's first control`, !lost.length, lost);
         // Scrolling by hand marks the section whose top has passed the header.
         const spy = [];
-        for (const id of SECTION_IDS) {
+        for (const id of ids) {
           await page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 700, y: 400, deltaX: 0, deltaY: 1 });
           const r = await ev(`(() => { const s = document.getElementById(${J(id)}); const want = s.getBoundingClientRect().top + scrollY - document.querySelector('header.top').getBoundingClientRect().bottom - 12;
             const max = document.documentElement.scrollHeight - innerHeight; window.scrollTo(0, want); return { capped: want >= max - 2 }; })()`);
           await settle(page); await settle(page);
-          const marked = await ev(`[...document.querySelectorAll('#setNav a[aria-current="true"]')].map(a => a.dataset.sec)`);
-          const expected = r.capped ? SECTION_IDS.at(-1) : id;
+          const marked = await ev(`[...document.querySelectorAll('#${navId} a[aria-current="true"]')].map(a => a.dataset.sec)`);
+          const expected = r.capped ? ids.at(-1) : id;
           if (J(marked) !== J([expected])) spy.push({ id, marked, expected });
         }
-        check('AC-26', `${tag}: scrolling by hand marks the section in view (the last one once the page ends)`, !spy.length, spy);
+        check('AC-26', `${tag} ${screen}: scrolling by hand marks the section in view (the last one once the page ends)`, !spy.length, spy);
         await ev('window.scrollTo(0, 0)'); await settle(page);
       }
     }
@@ -387,11 +436,12 @@ try {
     for (const [viewport, theme] of [[VIEWPORTS[0], 'light'], [PHONE, 'dark']]) {
       const tag = `${viewport.name} ${theme} without executor or account hint`;
       await openSettings(bare, viewport, theme);
+      await go(page, 'system');
       const rt = await runtime();
       check('AC-25', `${tag}: absent proposed fields show "Not reported"`, rt[3].val === 'Not reported' && N(rt[6].val) === 'Account number not reported · € 31.482,75 · checked 9 s ago Cash cash · as the broker reports it no data received yet', rt);
-      await auditScreen(page, viewport, theme, 'settings (not reported)');
+      await auditScreen(page, viewport, theme, 'system (not reported)');
       await leakChecks(tag);
-      if (viewport.name === '1440') await shot(page, viewport, `${viewport.name}-${theme}-settings-not-reported`, 'Settings without the executor report or the account hint: "Not reported"');
+      if (viewport.name === '1440') await shot(page, viewport, `${viewport.name}-${theme}-settings-not-reported`, 'System without the executor report or the account hint: "Not reported"');
     }
   }
 
@@ -510,13 +560,13 @@ try {
         const accepted = await b.push(next);
         check('paper-cash', `${viewport.name} ${theme} ${phase}: real ingress accepts the snapshot`, accepted.status === 200, accepted);
       };
-      for (const screen of viewport.width === 320 ? ['desk'] : ['desk', 'settings']) {
+      for (const screen of viewport.width === 320 ? ['desk'] : ['desk', 'system']) {
         offset = screen === 'desk' ? 0 : 300;
         await push('value', 0);
         b.setNow(at(NOW, offset + 9));
         await configure(page, viewport, theme);
         await load(page, b.url, screen);
-        if (screen === 'settings') await waitFor(page, `document.querySelector('#rtRows [data-cash="rt.cash"]')`);
+        if (screen === 'system') await waitFor(page, `document.querySelector('#rtRows [data-cash="rt.cash"]')`);
         // JOED-156: on Desk, Cash is the whole account's (the block in JOED-153's
         // slot above the hero), in its Since start · Cash line; a phone shows
         // the short line, wider screens the long one.
@@ -525,7 +575,7 @@ try {
         const surface = screen === 'desk' ? 'desk-account-cash' : 'settings-account-cash';
         // The boxes around Cash: on Desk the whole account's rows (the line's
         // text changes width inside its fixed box) and the desk hero below;
-        // in Settings the row, its reserve and the value.
+        // in System the row, its reserve and the value.
         const measure = () => ev(`(() => {
           const parent = document.querySelector(${J(selector)}), p = parent.getBoundingClientRect();
           const nodes = ${J(screen)} === 'desk'
@@ -560,10 +610,10 @@ try {
           // On Desk a reason the account value shares (a stale snapshot, a lost
           // session) is said once, in the whole account's change line.
           const shared = screen === 'desk' && ['stale', 'session'].includes(phase);
-          // JOED-148: a not-exact Cash is named "not exact" like every other dash, on Desk and in Settings.
+          // JOED-148: a not-exact Cash is named "not exact" like every other dash, on Desk and in System.
           const missing = shared ? '' : why;
           const cashState = hasValue ? phase === 'stale' && !shared ? ` · ${why}` : '' : missing ? ` · ${missing}` : '';
-          // Desk (the whole account's line, as designed): "Cash", the amount or a dash, its state. Settings: the account row's figure.
+          // Desk (the whole account's line, as designed): "Cash", the amount or a dash, its state. System shows the account row's figure.
           const expected = screen === 'desk' ? `Cash ${hasValue ? '€ 12.345,68' : '—'}${cashState}`
             : hasValue ? `€ 12.345,68${phase === 'stale' ? ` · ${why}` : ''}` : phase === 'not-exact' ? 'not exact' : why;
           const exact = hasValue ? `Cash: EUR ${amount}${phase === 'stale' ? ` · ${why}` : ''}` : phase === 'not-exact' ? 'Cash: not exact' : `Cash ${why}`;
@@ -706,8 +756,8 @@ try {
       shots.push({ file: `${name}.png`, what: `Executor health: ${name}` });
     };
     // The longest label reserves the status width; every header component and
-    // the reserved Settings rows keep their boxes across state changes.
-    const geometrySelectors = ['header.top', '.top-in', '.top-in > *', '#hdrHealth .lbl', '#hdrHealth b', '#setMain > .set-sec', '#rtRows .rt-row'];
+    // the reserved System rows keep their boxes across state changes.
+    const geometrySelectors = ['header.top', '.top-in', '.top-in > *', '#hdrHealth .lbl', '#hdrHealth b', '#systemMain > .set-sec', '#rtRows .rt-row'];
     const geometry = () => ev(`(${afterStableLayout.toString()})(${J(geometrySelectors)}).then(layout => layout.boxes)`);
     const exactMoves = (before, after) => before.flatMap((a, i) => {
       const b = after[i];
@@ -730,6 +780,7 @@ try {
     for (const viewport of executorViewports) for (const theme of THEMES) {
       const b = await designBoard();
       await openSettings(b, viewport, theme);
+      await go(page, 'system');
       // Measure the font Chrome actually renders on this runner; the CSS
       // family list alone would hide a Linux fallback behind SF Pro.
       const { root } = await page.s('DOM.getDocument');
@@ -779,7 +830,7 @@ try {
         const bounds = await ev(`({ horizontal: __audit.horizontal(), clipping: __audit.clipping() })`);
         check('executor-health', `${tag}: no overflow or clipping`, bounds.horizontal.scroll <= bounds.horizontal.client && !bounds.clipping.length, bounds);
         if (['capture-degraded', 'ledger-full'].includes(c.name)) {
-          if (viewport.width !== 360) await auditScreen(page, viewport, theme, `settings executor ${c.name}`);
+          if (viewport.width !== 360) await auditScreen(page, viewport, theme, `system executor ${c.name}`);
           await crop('#rtRows .rt-row:nth-child(4)', `${viewport.name}-${theme}-settings-executor-${c.name}`);
           await crop('header.top', `${viewport.name}-${theme}-header-executor-${c.name}`);
         }
@@ -795,6 +846,7 @@ try {
         check('executor-health', `${tag}: Desk explanation has no overflow or clipping`, desk.horizontal.scroll <= desk.horizontal.client && !desk.clipping.length, desk);
         if (['capture-degraded', 'ledger-full'].includes(c.name)) await crop('#healthPop', `${viewport.name}-${theme}-desk-executor-${c.name}`);
         await click('#settingsBtn');
+        await go(page, 'system');
       }
       // The production status renderer: every ranked reason, in the same
       // viewport/font. Fixed geometry, complete title/name, and one-line clamp.
@@ -860,7 +912,7 @@ try {
       const large = await b.push(snapshot);
       check('executor-health', `${viewport.name} ${theme}: very large ledger is accepted`, large.status === 200, large);
       await ev('window.__joedesk.refresh().then(() => true)');
-      // refresh finishes the reads; Settings still renders on its next frame.
+      // refresh finishes the reads; System still renders on its next frame.
       // Wait for this ledger's exact bytes, rather than a frame or an old row.
       const exactLedger = 'Ledger: 9007199254740991 bytes of 9007199254740991 bytes';
       let ledgerWait = null;
@@ -932,10 +984,10 @@ try {
       const b = await designBoard();
       await openSettings(b, viewport, theme, { font });
       const clean = await note();
-      check('AC-24', `${tag}: no changes · version 12 is current; every button off`, N(clean.text) === 'No changes · version 12 is current' && clean.buttons.every(x => !x), clean);
-      const base = await rects(SHIFT), baseBar = await bar();
+      check('AC-24', `${tag}: no draft bar before a change and every action disabled`, !clean.bar && !clean.notice && N(clean.text) === 'No changes · version 12 is current' && clean.buttons.every(x => !x), clean);
+      const movements = await measureDraft();
       let moved = [];
-      const still = async what => { const m = shifted(base, await rects(SHIFT)).concat(shifted(baseBar, await bar())); if (m.length) moved.push({ what, m: m.slice(0, 3) }); };
+      const still = async what => { const m = await movements(); if (m.length) moved.push({ what, m: m.slice(0, 3) }); };
       // Edit six settings by their own controls.
       await mouse('[data-bump="1"][data-for="desks.maxBusyDesks"]'); await still('stepper');
       await type(fieldSel('quota.codex.reservePct'), '20'); await still('reserve');
@@ -945,7 +997,7 @@ try {
       await mouse('[data-wday="0"][data-d="sat"]'); await still('wake window day');
       const dirty = await note();
       const saved = await ev(`Object.fromEntries([...document.querySelectorAll('#setMain [data-saved]')].map(e => [e.dataset.saved, __audit.visible(e) ? e.textContent : '']))`);
-      check('AC-24', `${tag}: six changes in the draft, not saved in this browser; review before you send`, N(dirty.text) === '6 changes in your draft · not saved in this browser; review before you send' && J(dirty.buttons) === J([true, true, true, false]), dirty);
+      check('AC-24', `${tag}: six changes in the draft, not saved in this browser; review before you send`, dirty.bar && N(dirty.text) === '6 changes in your draft · not saved in this browser; review before you send' && J(dirty.buttons) === J([true, true, true, false]), dirty);
       check('AC-24', `${tag}: each changed setting shows its saved value; the reserve's meter follows the draft, and no caption repeats its %`,
         N(saved['desks.maxBusyDesks']) === 'Saved: 5 desks' && N(saved['quota.codex.reservePct']) === 'Saved: 15 %' && N(saved['quota.behavior.amber']) === 'Saved: Slow down nonessential work' && N(saved['desks.keep']) === 'Saved: SXR8, TSLA' &&
         N(saved['cadence.usOpenArm']) === 'Saved: 15:35 Vienna time' && N(saved['cadence.wakeWindows']) === 'Saved: 2 wake windows' && saved['quota.grok.reservePct'] === '' &&
@@ -969,7 +1021,7 @@ try {
         (await toastText()) === 'Review confirmed for version 12.', confirmed);
       await still('confirm and toast');
       // Section changes from the sub-nav, in this font too.
-      for (const id of ['set-log', 'set-cadence', 'set-about', 'set-mode']) {
+      for (const id of ['set-desks', 'set-cadence', 'set-appearance', 'set-mode']) {
         await mouse(`#setNav a[data-sec="${id}"]`, false);
         const marked = await ev(`document.querySelector('#setNav a[aria-current="true"]')?.dataset.sec`);
         if (marked !== id) moved.push({ what: `section ${id} not marked`, marked });
@@ -979,10 +1031,9 @@ try {
       if (viewport.name === '1440' && !font) await viewShot(`${viewport.name}-${theme}-settings-reviewed`, 'Settings: six changes reviewed, ready to send as version 13 (edit bar, toast)');
       // Send to the desks: one POST, a paper draft of version 12; version 13 is written.
       const since = page.requests.length;
-      const aboveLog = await rects(ABOVE_LOG);
+      const aboveLog = await beforeLog();
       await mouse('#sendBtn'); sends++;
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'sent'`);
-      await waitFor(page, `document.querySelector('#log li')?.innerText.includes('${ACTOR}')`);
       const sent = posts(since);
       const body = sent[0]?.postData ? JSON.parse(sent[0].postData) : null;
       const c = body?.config;
@@ -991,18 +1042,19 @@ try {
         J(c.cadence.wakeWindows[0].days) === J(['mon', 'tue', 'wed', 'thu', 'fri', 'sat']) && J(c.tools) === J(designFleet().tools) && J(c.secretSlots) === J(designFleet().secretSlots), { sent: sent.map(r => r.url), body });
       const after = await note();
       const tst = await toastText();
-      const page2 = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), saved: [...document.querySelectorAll('#setMain [data-saved]')].filter(__audit.visible).map(e => e.textContent).join(''), log0: document.querySelector('#log li').innerText.replace(/\\s+/g, ' ').trim(),
-        where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])), busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}').value })`);
-      check('AC-24', `${tag}: sent: the edit bar says version 13 is saved and the desks' reload is not confirmed; the toast names the settings as the page does`, N(after.text) === 'Sent version 13 · saved to the shared file. The desks’ reload is not confirmed.' &&
+      const { where, log } = await systemFacts(`document.querySelector('#log li')?.innerText.includes('${ACTOR}')`);
+      const page2 = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), saved: [...document.querySelectorAll('#setMain [data-saved]')].filter(__audit.visible).map(e => e.textContent).join(''),
+        busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}').value })`);
+      check('AC-24', `${tag}: sent: the bar closes and the status says version 13 is saved and the desks' reload is not confirmed; the toast names the settings as the page does`, !after.bar && N(after.notice) === 'Sent version 13 · saved to the shared file. The desks’ reload is not confirmed.' &&
         /^Sent version 13 to the desks: (?!.*desks\.maxBusyDesks).*Busy desks at once.*\. Amy and the desks pick it up on their next read; this board cannot confirm that\.$/.test(N(tst)) && J(after.buttons) === J([false, false, false, false]), { after, tst });
       check('AC-24', `${tag}: the page shows version 13: values saved, the change log attributes the send, Where this is defined updates`, N(page2.sub) === 'Fleet settings version 13 · paper only' && page2.saved === '' && page2.busy === '6' &&
-        new RegExp(`^Sent .* Version 12 ?13 ${ACTOR} · `).test(N(page2.log0)) && /Busy desks at once/.test(page2.log0) && /^Sent · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(page2.where['Last sent'])) && N(page2.where['Saved version']) === 'Version 13 · fc-000013 rev', page2);
+        new RegExp(`^Sent .* Version 12 ?13 ${ACTOR} · `).test(N(log[0])) && /Busy desks at once/.test(log[0]) && /^Sent · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(where['Last sent'])) && N(where['Saved version']) === 'Version 13 · fc-000013 rev', { page2, log, where });
       const stored = await served(b);
       check('AC-24', `${tag}: the board server holds version 13, paper, with the reviewed changes`, stored.rev === 'fc-000013' && stored.mode === 'paper' && stored.desks.maxBusyDesks === 6 && J(stored.desks.keep) === J(['SXR8', 'TSLA', 'DEMO']), { rev: stored.rev });
-      const afterLog = shifted(aboveLog, await rects(ABOVE_LOG));
+      const afterLog = shifted(aboveLog, await beforeLog());
       check('no-shift', `${tag}: sending moves nothing above the change log (±0.5 px)`, !afterLog.length, afterLog.slice(0, 4));
       if (viewport.name === '1440' && !font) {
-        await viewShot(`${viewport.name}-${theme}-settings-sent`, 'Settings: sent as version 13 (edit bar outcome, toast)');
+        await viewShot(`${viewport.name}-${theme}-settings-sent`, 'Settings: sent as version 13 (send status, toast)');
         await auditScreen(page, viewport, theme, 'settings (sent)');
       }
       await resetToast();
@@ -1016,17 +1068,17 @@ try {
       const unsaved = await note();
       await mouse('#savePreview');
       const savedBar = await note(), asked = page.leavePrompts.length;
-      check('AC-24', `${tag}: the edit bar says whether the draft is saved in this browser`, N(unsaved.text) === '1 change in your draft · not saved in this browser; review before you send' &&
+      check('AC-24', `${tag}: the edit bar says whether the draft is saved in this browser`, unsaved.bar && savedBar.bar && N(unsaved.text) === '1 change in your draft · not saved in this browser; review before you send' &&
         N(savedBar.text) === '1 change in your draft · saved in this browser; review before you send' && J(savedBar.buttons) === J(unsaved.buttons), { unsaved, savedBar });
       check('AC-24', `${tag}: Save draft keeps the draft in this browser for version 12`, (await toastText()) === 'Draft saved in this browser for version 12.' &&
         JSON.parse(await ev(`localStorage.getItem('joe-fleet-config-preview-v1')`)).baseRev === 'fc-000012');
       await load(page, b.url, 'settings');
       await waitFor(page, `document.querySelector('${fieldSel('amy.routines.close')}')?.value === 'Close of day recap'`);
       const restored = await note();
-      check('AC-24', `${tag}: after a reload, which asks nothing, the saved draft is back, still to be reviewed`, page.leavePrompts.length === asked && N(restored.text) === '1 change in your draft · saved in this browser; review before you send' && N(await ev(`document.querySelector('[data-saved="amy.routines.close"]').textContent`)) === 'Saved: Close recap', restored);
+      check('AC-24', `${tag}: after a reload, which asks nothing, the saved draft is back, still to be reviewed`, page.leavePrompts.length === asked && restored.bar && N(restored.text) === '1 change in your draft · saved in this browser; review before you send' && N(await ev(`document.querySelector('[data-saved="amy.routines.close"]').textContent`)) === 'Saved: Close recap', restored);
       await mouse('#discardBtn');
       const discarded = await note();
-      check('AC-24', `${tag}: Discard restores the saved settings and forgets the draft`, (await toastText()) === 'Draft discarded. The fields show the saved settings again.' && N(discarded.text) === 'No changes · version 12 is current' &&
+      check('AC-24', `${tag}: Discard restores the saved settings and forgets the draft`, (await toastText()) === 'Draft discarded. The fields show the saved settings again.' && !discarded.bar && N(discarded.text) === 'No changes · version 12 is current' &&
         (await ev(`document.querySelector('${fieldSel('amy.routines.close')}').value`)) === 'Close recap' && (await ev(`localStorage.getItem('joe-fleet-config-preview-v1')`)) === null, discarded);
       const since = page.requests.length;
       await resetToast();
@@ -1084,13 +1136,12 @@ try {
       const since = page.requests.length;
       await mouse('#sendBtn'); sends++;
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'failed'`);
-      await waitFor(page, `document.querySelector('#log li')?.innerText.includes('the version had changed')`);
       await waitFor(page, `!document.getElementById('reviewBtn').disabled`);
       const failed = await note(), tst = await toastText();
       const body = JSON.parse(posts(since)[0]?.postData ?? 'null');
       check('AC-24', `${tag}: the stale send names the version saved meanwhile in the edit bar and the toast, and says the draft is kept`, N(failed.text) === 'Not sent · version 13 was saved meanwhile. Your change is kept; review it against version 13.' &&
         N(tst) === 'Sending failed for version 12 (Busy desks at once): version 13 was saved meanwhile.' && posts(since).length === 1 && body?.baseRev === 'fc-000012' && body.config.mode === 'paper', { failed, tst });
-      const log = await ev(`[...document.querySelectorAll('#log li')].slice(0, 2).map(l => l.innerText.replace(/\\s+/g, ' ').trim())`);
+      const { log } = await systemFacts(`document.querySelector('#log li')?.innerText.includes('the version had changed')`);
       // The server lists every key in which the stale draft differs from the current version.
       check('AC-24', `${tag}: the conflict is audited: "Not sent · the version had changed", attributed, below it the other send`, new RegExp(`^Not sent .* Version 13 · not changed ${ACTOR} · the version had changed · (Codex capacity kept free, )?Busy desks at once$`).test(N(log[0])) && /^Sent .* Version 12 ?13 amy · Codex capacity kept free$/.test(N(log[1])), log);
       check('AC-24', `${tag}: the draft is kept to be reviewed again; nothing of it was written`, (await ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`)) === '6' && J(failed.buttons) === J([true, true, true, false]) &&
@@ -1174,15 +1225,15 @@ try {
         await ready();
         const file = join(b.dataDir, 'fleet-config.json'), mode = statSync(file).mode;
         chmodSync(file, 0o000);
-        let logged;
+        let logged, failureLog;
         try {
           logged = await serverLog('fleet config read failed', error => error?.code === 'EACCES' && error.path === file, async () => {
             await mouse('#sendBtn'); sends++;
-            await waitFor(page, `document.querySelector('#log li')?.innerText.includes('could not be read')`);
             await waitFor(page, `document.getElementById('editNote').dataset.state === 'last-good' && document.getElementById('editNote').innerText.includes('fleet config unavailable')`);
+            failureLog = await systemFacts(`document.querySelector('#log li')?.innerText.includes('could not be read')`);
           });
           check('AC-24', `${tag}: the server's own failure is surfaced and audited ("the saved settings could not be read")`, N((await note()).text) === 'Not sent · version 12 was not confirmed as written: fleet config unavailable. Fleet settings unavailable · showing last good.' &&
-            new RegExp(`^Not sent .* ${ACTOR} · the saved settings could not be read`).test(N(await ev(`document.querySelector('#log li').innerText`))));
+            new RegExp(`^Not sent .* ${ACTOR} · the saved settings could not be read`).test(N(failureLog.log[0])));
           check('AC-24', `${tag}: the board server logged this fixture's unreadable file once ("fleet config read failed", EACCES); nothing else`, logged.length === 1, logged.length);
         } finally {
           chmodSync(file, mode);
@@ -1202,21 +1253,23 @@ try {
         writeFileSync(file, J(log));
         return { status: 500, body: { ok: false, error: 'fleet config stored but action log finalization failed', currentRev: done.rev } };
       } });
-      const aboveLog = await rects(ABOVE_LOG);
+      const aboveLog = await beforeLog();
       await mouse('#sendBtn'); sends++;
       await waitFor(page, `document.getElementById('editNote').dataset.state === 'stored'`);
       const stored = await note(), storedToast = await toastText();
-      await waitFor(page, `document.getElementById('setSub').innerText.includes('version 13') && document.querySelector('#log li')?.dataset.outcome === 'pending'`);
-      const back = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), log0: document.querySelector('#log li').innerText.replace(/\\s+/g, ' ').trim(), where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])),
-        value: document.querySelector('${fieldSel('cadence.deskWatch')}').value, saved: [...document.querySelectorAll('#setMain [data-saved]')].filter(__audit.visible).map(e => e.textContent).join(''), note: document.getElementById('editNote').innerText.trim() })`);
+      await waitFor(page, `document.getElementById('setSub').innerText.includes('version 13')`);
+      const { where, log } = await systemFacts(`document.querySelector('#log li')?.dataset.outcome === 'pending'`);
+      const back = await ev(`({ sub: document.getElementById('setSub').innerText.trim(),
+        value: document.querySelector('${fieldSel('cadence.deskWatch')}').value, saved: [...document.querySelectorAll('#setMain [data-saved]')].filter(__audit.visible).map(e => e.textContent).join(''), note: document.getElementById('fleetNotice').innerText.trim() })`);
       check('AC-24', `${tag}: stored but the change log unfinished (a 500 naming fc-000013): "Sent version 13 · saved to the shared file, but the change log could not record it", never "Not sent"`,
-        N(stored.text) === 'Sent version 13 · saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.' && J(stored.buttons) === J([false, false, false, false]) &&
+        !stored.bar && N(stored.notice) === 'Sent version 13 · saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed.' && J(stored.buttons) === J([false, false, false, false]) &&
         N(storedToast) === 'Sent version 13 to the desks: Desk watcher routine. The change log could not record it and shows it as pending. Amy and the desks pick it up on their next read; this board cannot confirm that.' &&
         !/Not sent|failed/.test(`${stored.text} ${storedToast}`), { stored, storedToast });
-      check('AC-24', `${tag}: stored: the page reads version 13 back, the outcome stays, and the change log shows the send pending, attributed`, N(back.sub) === 'Fleet settings version 13 · paper only' && back.value === 'desk-watch-two' && back.saved === '' && N(back.note) === N(stored.text) &&
-        new RegExp(`^Pending .* Version 12 ?13 · not confirmed ${ACTOR} · writing started; no outcome recorded · .*Desk watcher routine`).test(N(back.log0)) && /^Pending · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(back.where['Last sent'])) &&
+      check('AC-24', `${tag}: stored: the page reads version 13 back, the outcome stays, and the change log shows the send pending, attributed`, N(back.sub) === 'Fleet settings version 13 · paper only' && back.value === 'desk-watch-two' && back.saved === '' && N(back.note) === N(stored.notice) &&
+        new RegExp(`^Pending .* Version 12 ?13 · not confirmed ${ACTOR} · writing started; no outcome recorded · .*Desk watcher routine`).test(N(log[0])) && /^Pending · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(where['Last sent'])) &&
         (await served(b)).rev === 'fc-000013' && (await served(b)).cadence.deskWatch === 'desk-watch-two', back);
-      check('no-shift', `${tag}: the stored outcome moves nothing above the change log (±0.5 px)`, !shifted(aboveLog, await rects(ABOVE_LOG)).length, shifted(aboveLog, await rects(ABOVE_LOG)).slice(0, 4));
+      const moved = shifted(aboveLog, await beforeLog());
+      check('no-shift', `${tag}: the stored outcome moves nothing above the change log (±0.5 px)`, !moved.length, moved.slice(0, 4));
       if (viewport.name === '1440') await viewShot(`${viewport.name}-${theme}-settings-stored`, 'Settings: stored as version 13, but the change log could not record it (warn outcome, toast; the log shows it pending)');
       await auditScreen(page, viewport, theme, 'settings (stored, change log unfinished)');
       await intercept(null);
@@ -1232,9 +1285,9 @@ try {
     for (const [viewport, theme, font] of combos) {
       const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''} long values`;
       await openSettings(b, viewport, theme, { font });
-      const base = await rects(SHIFT), baseBar = await bar();
+      const movements = await measureDraft();
       const moved = [];
-      const still = async what => { const m = shifted(base, await rects(SHIFT)).concat(shifted(baseBar, await bar())); if (m.length) moved.push({ what, m: m.slice(0, 3) }); };
+      const still = async what => { const m = await movements(); if (m.length) moved.push({ what, m: m.slice(0, 3) }); };
       // For the visual check, in the regular font: Desk limits before and while editing.
       const desksShot = async (suffix, what) => { if (font) return; await ev(`document.getElementById('set-desks').scrollIntoView({ block: 'start' })`); await settle(page); await viewShot(`${viewport.name}-${theme}-settings-long-values${suffix}`, what); };
       await desksShot('-before', 'Settings with the longest values, before editing: 64 kept holdings in the field; the Saved box is reserved, still hidden');
@@ -1255,7 +1308,7 @@ try {
       const rows = await ev(`[...document.querySelectorAll('#diffList li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim())`);
       check('AC-24', `${tag}: Review changes shows the long Before values whole`, rows.length === 3 && rows.some(r => r.includes(`Before: ${KEEP_SAVED.slice('Saved: '.length)}`)), rows.map(r => r.slice(0, 80)));
       await mouse('#diffDlg .check'); await mouse('#diffConfirm'); await still('confirm and toast');
-      for (const id of ['set-log', 'set-desks']) { await mouse(`#setNav a[data-sec="${id}"]`, false); await still(`section ${id}`); }
+      for (const id of ['set-amy', 'set-desks']) { await mouse(`#setNav a[data-sec="${id}"]`, false); await still(`section ${id}`); }
       await auditScreen(page, viewport, theme, 'settings (long values edited)');
       await mouse('#discardBtn'); await still('discard');
       check('no-shift', `${tag}: editing the longest values, their Saved lines, the review, the confirmation, the toast, section changes and Discard move nothing (±0.5 px)`, !moved.length, moved);
@@ -1291,8 +1344,8 @@ try {
       await openSettings(b, viewport, theme);
       await ev(`localStorage.setItem('joe-fleet-config-preview-v1', ${J(J({ baseRev: 'fc-000012', values: bad[which] }))})`);
       await load(page, b.url, 'settings');
-      await waitFor(page, `document.querySelector('#rtRows .rt-row') && document.querySelector('#log li') && document.querySelector('#grp-mac [data-row]')`);
-      const s = await ev(`({ groups: Object.fromEntries([...document.querySelectorAll('#setMain .fields')].map(g => [g.id, g.querySelectorAll('[data-row]').length])), toast: document.getElementById('toast').classList.contains('on') ? document.getElementById('toast').innerText.trim() : null,
+      await waitFor(page, `document.querySelector('#grp-mac [data-row]') && document.querySelector('#grp-amy [data-field]')`);
+      const s = await ev(`({ groups: Object.fromEntries([...document.querySelectorAll('.set-main .fields')].map(g => [g.id, g.querySelectorAll('[data-row]').length])), toast: document.getElementById('toast').classList.contains('on') ? document.getElementById('toast').innerText.trim() : null,
         stored: localStorage.getItem('joe-fleet-config-preview-v1'), note: document.getElementById('editNote').innerText.trim(), windows: document.querySelectorAll('#setMain [data-wrow]').length, busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}')?.value ?? null })`);
       const want = Object.fromEntries(M.GROUPS.map(g => [`grp-${g.id}`, g.fields.length + (g.id === 'cadence' ? 1 : 0)]));
       check('AC-24', `${tag}: the draft is dropped with "Draft discarded. The fields show the saved settings again."`, s.toast === 'Draft discarded. The fields show the saved settings again.' && s.stored === null && (viewport.mobile || (N(s.note) === 'No changes · version 12 is current' && s.busy === '5' && s.windows === 2)), s);
@@ -1307,7 +1360,7 @@ try {
       const reopen = async text => {
         await ev(`localStorage.setItem('joe-fleet-config-preview-v1', ${J(text)})`);
         await load(page, b.url, 'settings');
-        await waitFor(page, `document.querySelector('#rtRows .rt-row') && document.querySelector('#log li') && document.querySelector('#grp-mac [data-row]')`);
+        await waitFor(page, `document.querySelector('#grp-mac [data-row]') && document.querySelector('#grp-amy [data-field]')`);
       };
       const busy = () => ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`);
       await openSettings(b, viewport, theme);
@@ -1317,7 +1370,7 @@ try {
       await resetToast();
       await reopen(legacy('fc-000011'));
       const kept = await note(), said = await toastText();
-      check('AC-24', `${tag}: on another version it is kept, not shown, and the edit bar and the toast say so`, (await busy()) === '5' && (await stored()) === legacy('fc-000011') && kept.state === 'stranded' && J(kept.buttons) === J([true, false, false, false]) &&
+      check('AC-24', `${tag}: on another version it is kept, not shown, and the edit bar and the toast say so`, (await busy()) === '5' && (await stored()) === legacy('fc-000011') && kept.bar && kept.state === 'stranded' && J(kept.buttons) === J([true, false, false, false]) &&
         N(kept.text) === 'Saved draft not shown · made on version 11 without a record of its changes, so it cannot move to version 12. Kept in this browser until you discard or replace it.' &&
         N(said) === 'Your saved draft is not shown: made on version 11 without a record of its changes, so it cannot move to version 12. It is kept in this browser.', { kept, said });
       await auditScreen(page, viewport, theme, 'settings (stored draft not shown)');
@@ -1333,8 +1386,9 @@ try {
     for (const [viewport, theme] of [[VIEWPORTS[0], 'light'], [PHONE, 'dark']]) {
       const tag = `${viewport.name} ${theme} starter file`;
       await openSettings(starter, viewport, theme);
-      const facts = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])), log: document.getElementById('log').innerText.trim(), floor: document.querySelector('#set-desks .kfloor').innerText.trim() })`);
-      check('AC-27', `${tag}: without a stored file the board reads the starter file (version 0); nothing sent yet`, N(facts.sub) === 'Fleet settings version 0 · paper only' && /the starter file; nothing has been sent yet$/.test(N(facts.where['File the board reads'])) && facts.where['Last sent'] === 'None recorded' && facts.log === 'Nothing has been sent to the desks yet.' && facts.floor === 'SXR8 and TSLA are always kept', facts);
+      const { where, log } = await systemFacts();
+      const facts = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), floor: document.querySelector('#set-desks .kfloor').innerText.trim() })`);
+      check('AC-27', `${tag}: without a stored file the board reads the starter file (version 0); nothing sent yet`, N(facts.sub) === 'Fleet settings version 0 · paper only' && /the starter file; nothing has been sent yet$/.test(N(where['File the board reads'])) && where['Last sent'] === 'None recorded' && log[0] === 'Nothing has been sent to the desks yet.' && facts.floor === 'SXR8 and TSLA are always kept', facts);
       await keyChecks(tag);
       await auditScreen(page, viewport, theme, 'settings (starter file)');
       await shot(page, viewport, `${viewport.name}-${theme}-settings-starter`, 'Settings with no stored file: the starter file, version 0');
@@ -1345,11 +1399,14 @@ try {
       await configure(page, viewport, theme);
       await load(page, broken.url, 'settings');
       await waitFor(page, `document.getElementById('setSub').innerText.includes('unavailable')`);
-      const s = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), note: document.getElementById('editNote').innerText.trim(), buttons: ['discardBtn', 'savePreview', 'reviewBtn', 'sendBtn'].map(id => document.getElementById(id).disabled),
+      const hidden = await onSystem(() => ev(`({ inputs: (${fleetSettingsControls.toString()})(document.getElementById('systemMain')).length,
+        values: [...document.querySelectorAll('#systemMain .field .ro [data-value]')].filter(__audit.visible).map(e => e.innerText.trim()) })`));
+      const s = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), bar: __audit.visible(document.getElementById('editbar')),
+        note: document.getElementById('fleetNotice').innerText.trim(), buttons: ['discardBtn', 'savePreview', 'reviewBtn', 'sendBtn'].map(id => document.getElementById(id).disabled),
         inputs: (${fleetSettingsControls.toString()})(document.getElementById('setMain')).length, floor: document.querySelector('#set-desks .kfloor').innerText.trim(),
         values: [...document.querySelectorAll('#setMain .field .ro [data-value]')].filter(__audit.visible).map(e => e.innerText.trim()), mode: document.getElementById('modeLabel').innerText.trim() })`);
-      check('AC-24', `${tag}: fleet settings are unavailable: fleet values hidden, no fleet controls, every fleet edit-bar button off`, N(s.sub) === 'Fleet settings unavailable · paper only' && s.inputs === 0 && s.buttons.every(Boolean) &&
-        (viewport.mobile || N(s.note) === 'Fleet settings unavailable · values are hidden and editing is disabled. Reopen Settings to retry.') && s.values.every(v => /^(Not available|Other kept symbols are hidden|Not reported yet)$/.test(v)), s);
+      check('AC-24', `${tag}: fleet settings are unavailable: fleet values hidden, no fleet controls, every fleet edit-bar button off`, N(s.sub) === 'Fleet settings unavailable · paper only' && !s.bar && s.inputs === 0 && hidden.inputs === 0 && s.buttons.every(Boolean) &&
+        N(s.note) === 'Fleet settings unavailable · values are hidden and editing is disabled. Reopen Settings to retry.' && [...s.values, ...hidden.values].every(v => /^(Not available|Other kept symbols are hidden|Not reported yet)$/.test(v)), s);
       check('KEEP', `${tag}: SXR8 and TSLA are named as always kept`, s.floor === 'SXR8 and TSLA are always kept' && s.mode === 'PAPER', s.floor);
       await keyChecks(tag);
       await auditScreen(page, viewport, theme, 'settings (unavailable)');
@@ -1574,9 +1631,11 @@ try {
       ['Not sent', 'version 13 was not confirmed as written: the board server did not answer. Version 14 was saved meanwhile; review your 14 changes against it. Saved draft from version 12 not shown.'],
       ['Sent version 14', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good. Saved draft from version 12 not shown.'],
       ['Fleet settings unavailable · showing last good', 'version 14, saved meanwhile, could not be revalidated: sign-in required. Your changes are kept; reopen Settings to retry. Saved draft from version 12 not shown.']];
-    for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
-      const tag = `${theme}${font ? ' wide font' : ''} settings`;
+    for (const theme of THEMES) for (const font of [null, WIDE_FONT]) for (const screen of ['settings', 'system']) {
+      const tag = `${theme}${font ? ' wide font' : ''} ${screen}`;
       await openSettings(b, VIEWPORTS[0], theme, { font });
+      if (screen === 'system') await go(page, 'system');
+      else await click('[data-switch="quota.behavior.amber"]');
       const fail = { scroll: [], past: [], header: [], nav: [], targets: [], overlaps: [], bar: [], pointer: [] };
       for (const width of widths) {
         await configure(page, { name: String(width), width, height: 900, mobile: width <= 700 }, theme);
@@ -1591,7 +1650,7 @@ try {
         if (!r.nav) fail.nav.push(width);
         if (r.targets.length) fail.targets.push({ width, targets: r.targets });
         if (r.overlaps.length) fail.overlaps.push({ width, overlaps: r.overlaps.slice(0, 3) });
-        if (width > 700) {
+        if (screen === 'settings' && width > 700) {
           // The edit bar with its longest notes: inside the bar, the bar inside the window, clear of a bottom bar (phones only).
           const fit = await ev(`(() => { const n = document.getElementById('editNote'), keep = n.innerHTML, faults = [];
             for (const [lead, rest] of ${J(LONGEST)}) {
@@ -1609,13 +1668,17 @@ try {
           if (fit.length) fail.bar.push({ width, fit });
         }
       }
+      if (screen === 'settings') {
+        await configure(page, VIEWPORTS[0], theme);
+        await click('#discardBtn');
+      }
       const n = `${widths.length} widths from 390 to 1440 px`;
       check('AC-28', `sweep ${tag}: no horizontal page scroll at any of ${n}`, !fail.scroll.length, fail.scroll.slice(0, 6));
       check('AC-28', `sweep ${tag}: nothing reaches past the page's right edge at any of ${n}`, !fail.past.length, fail.past.slice(0, 4));
       check('header', `sweep ${tag}: the header stays in its row; one nav (Desk, Results, History) at every width, with Settings as the header's gear and the shown screen current`, !fail.header.length && !fail.nav.length, { header: fail.header.slice(0, 3), nav: fail.nav.slice(0, 6) });
       check('AC-30', `sweep ${tag}: every header control's real hit region (elementFromPoint) is whole, 44 px each way and shared with no neighbour at every width, and so is each bottom-bar button's`, !fail.targets.length, fail.targets.slice(0, 3));
       check('AC-36', `sweep ${tag}: no text overlaps other text at any of ${n}`, !fail.overlaps.length, fail.overlaps.slice(0, 4));
-      check('no-shift', `sweep ${tag}: from 710 px the edit bar holds its longest notes and its buttons inside it, inside the window and above the bottom bar`, !fail.bar.length, fail.bar.slice(0, 4));
+      if (screen === 'settings') check('no-shift', `sweep ${tag}: from 710 px the edit bar holds its longest notes and its buttons inside it, inside the window and above the bottom bar`, !fail.bar.length, fail.bar.slice(0, 4));
       check('touch', `sweep ${tag}: read right after each resize, the pointer is touch up to 700 px (no hover, coarse) and a mouse above (hover, fine) at every one of ${n}`, !fail.pointer.length, fail.pointer.slice(0, 8));
     }
     // For the visual check: the edit bar above the bottom bar at a tablet width.
@@ -1794,10 +1857,12 @@ Every screenshot was taken again. What changed, per fix:
 
 ## For the visual check
 
-- **Order.** Mode, Runtime state, Desk limits, AI capacity, Wake times, Amy’s
-  check-ins, Connections, Secret references, Old Mac paths, How fleet settings
-  work, Where this is defined, Change log, Appearance, About. The sticky
-  sub-nav marks the section in view; a section chosen there stays marked while
+- **Settings** opens with Mode and Account start, followed by Desk limits,
+  AI capacity, Wake times, Amy’s check-ins and Appearance.
+- **System** shows Runtime state, Connections, Secret references, Old Mac
+  paths, How fleet settings work, Where this is defined, Change log and About.
+  On both pages the sticky sub-nav marks the section in view.
+  A section chosen there stays marked while
   its top is in view (the last ones cannot reach the top of the window).
   Phones have no sub-nav, as in the approved design.
 - **Keys.** Every leaf key of \`contracts/fleet-config.schema.json\` shows in
@@ -1812,8 +1877,9 @@ Every screenshot was taken again. What changed, per fix:
 - **Kept holdings.** SXR8 and TSLA are named as always kept (inert text, no
   control); only the other symbols are editable. The candidate always starts
   with the floor in its saved order.
-- **Edit bar.** One row above 1180 px; two rows (note, then buttons) at 961 to
-  1180 px; up to 960 px it floats at the bottom, clear of the safe area, with the nav in the header (\`820-light-settings-tablet-editbar.png\`).
+- **Edit bar.** Only unsent fleet changes show the bar on Settings. It takes
+  one row above 1180 px and two rows from 961 to 1180 px. From 701 to 960 px
+  it floats at the bottom, clear of the safe area (\`820-light-settings-tablet-editbar.png\`).
   The note keeps two lines' room, so no state changes the bar.
 - **Saved line (P6 carry-over).** Under a changed control, always one line
   reserved before editing. Long kept lists and wake windows use counts;
@@ -1825,8 +1891,8 @@ Every screenshot was taken again. What changed, per fix:
   valid or the draft is discarded. Typing alone never marks a field. It is
   the one state that adds a line under a control (\`1024-light-settings-invalid.png\`).
 - **Stored, change log unfinished.** When the server writes the version but
-  cannot finish its change-log entry (a 500 naming the new version), the edit
-  bar reads "Sent version 13 · saved to the shared file, but the change log
+  cannot finish its change-log entry (a 500 naming the new version), the Settings
+  notice reads "Sent version 13 · saved to the shared file, but the change log
   could not record it. The desks’ reload is not confirmed." with the warning
   icon, the toast says the change log shows it as pending, and the change log
   does (\`1440-light-settings-stored.png\`). Only a 409 is a stale version.
@@ -1856,7 +1922,7 @@ Every screenshot was taken again. What changed, per fix:
 
 | AC | Browser (this gate) | Node |
 | --- | --- | --- |
-| AC-22 Mode, Account start, then Runtime state; all leaf keys as data-key with visible mono text, against the schema file | \`AC-22\` (clean, starter file, unavailable; six combos) | \`schema keys\`, \`Settings browser expectations\` (\`test/settings-model.mjs\`) |
+| AC-22 Settings starts with Mode and Account start, System with Runtime state; all leaf keys as data-key with visible mono text, against the schema file | \`AC-22\` (clean, starter file, unavailable; six combos) | \`schema keys\`, \`Settings browser expectations\` (\`test/settings-model.mjs\`) |
 | AC-23 today's editable/read-only split; phone fleet settings read-only with the note, no visible inputs before opening Account start | \`AC-23\` | \`editability\`, \`phone Settings note\` |
 | AC-24 Edit → Review changes (dialog + tick) → Confirm → Send; edit-bar states and toasts; a version saved meanwhile is named, the draft kept and reviewed against it; audited | \`AC-24\` (edited, draft, stale = 409 and newer version while editing, failure = plain 500 / no answer / unreadable, stored = 500 naming the version, malformed draft, long values, unavailable) | \`edit flow\`, \`stale version\`, \`stored, change log unfinished\`, \`review\`, \`load states\`, \`browser draft\`, \`candidate\`, \`validation\`, \`diff model\`; server: \`Fleet Config propagates one atomic paper revision…\` |
 | AC-25 seven rows; "Not reported"; no secrets, tokens, full account numbers or env content | \`AC-25\` (frozen clocks: the same on any runner) | — |

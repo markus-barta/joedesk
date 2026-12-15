@@ -150,6 +150,7 @@ try {
   const go = async screen => {
     await page.evaluate(`location.hash = '#${screen}'`);
     await waitFor(page, `document.body.dataset.screen === ${JSON.stringify(screen)}`);
+    if (screen === 'system') await page.evaluate("window.__joedesk.refresh('actions')");
     if (screen === 'desk') await page.evaluate(`for (const button of document.querySelectorAll('[data-desk-disclosure][aria-expanded="false"]')) button.click(); if (document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false') document.getElementById('acctDetailsBtn').click();`);
     await settle();
   };

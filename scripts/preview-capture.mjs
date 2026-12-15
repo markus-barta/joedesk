@@ -31,14 +31,14 @@ export const SECTIONS = Object.freeze([
   { id: 'results-calendar', route: 'results', screens: ['results'], selector: '#cal', content: '.cell:not(.out)' },
   { id: 'results-breakdown', route: 'results', screens: ['results'], selector: '#breakdown', content: '.track', graphic: true },
   { id: 'settings-mode', route: 'settings', screens: ['settings'], selector: '#set-mode', content: '#modeLede' },
-  { id: 'settings-runtime', route: 'settings', screens: ['settings'], selector: '#rtRows', content: '.rt-row' },
+  { id: 'settings-runtime', route: 'system', screens: ['settings'], selector: '#rtRows', content: '.rt-row' },
   ...['desks', 'quota', 'cadence', 'amy', 'mac', 'tools', 'secrets'].map(id => ({
-    id: `settings-${id}`, route: 'settings', screens: ['settings'], selector: `#grp-${id}`, content: '.field .f-l',
+    id: `settings-${id}`, route: ['mac', 'tools', 'secrets'].includes(id) ? 'system' : 'settings', screens: ['settings'], selector: `#grp-${id}`, content: '.field .f-l',
   })),
-  { id: 'settings-source', route: 'settings', screens: ['settings'], selector: '#srcFacts', content: 'dd' },
-  { id: 'settings-log', route: 'settings', screens: ['settings'], selector: '#log', content: 'li' },
+  { id: 'settings-source', route: 'system', screens: ['settings'], selector: '#srcFacts', content: 'dd' },
+  { id: 'settings-log', route: 'system', screens: ['settings'], selector: '#log', content: 'li' },
   { id: 'settings-appearance', route: 'settings', screens: ['settings'], selector: '#set-appearance', content: '[data-themeopt]' },
-  { id: 'settings-about', route: 'settings', screens: ['settings'], selector: '#set-about', content: '[data-product-version]' },
+  { id: 'settings-about', route: 'system', screens: ['settings'], selector: '#set-about', content: '[data-product-version]' },
 ]);
 const sectionsFor = screen => SECTIONS.filter(s => s.screens.includes(screen));
 

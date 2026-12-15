@@ -36,11 +36,12 @@ const elements = node => node.children.filter(child => typeof child !== 'string'
 const DESK = { screen: 'desk', anchor: null, query: '', known: false };
 
 test('routes: a screen, an anchor to scroll to and the screen’s own query; anything else is Desk', () => {
-  assert.deepEqual(SCREENS, ['desk', 'results', 'history', 'settings']);
+  assert.deepEqual(SCREENS, ['desk', 'results', 'history', 'settings', 'system']);
   assert.deepEqual(parseRoute('#desk'), { screen: 'desk', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#results?period=day&date=2026-10-28&desk=j'), { screen: 'results', anchor: null, query: 'period=day&date=2026-10-28&desk=j', known: true });
   assert.deepEqual(parseRoute('#history?range=week&mode=money'), { screen: 'history', anchor: null, query: 'range=week&mode=money', known: true });
   assert.deepEqual(parseRoute('#settings'), { screen: 'settings', anchor: null, query: '', known: true });
+  assert.deepEqual(parseRoute('#system'), { screen: 'system', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#settings/mode'), { screen: 'settings', anchor: 'mode', query: '', known: true });
   assert.deepEqual(parseRoute('#history/j-accounting?range=week'), { screen: 'history', anchor: 'j-accounting', query: 'range=week', known: true });
   assert.deepEqual(parseRoute('#results/'), { screen: 'results', anchor: null, query: '', known: true });
@@ -125,7 +126,7 @@ test('route readers: each screen gets its own parameters before it renders, poss
 function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   const entries = [...Array.from({ length: previousEntries }, (_, i) => ({ hash: `#desk?old=${i}`, state: null })), { hash: '#desk', state: null }];
   const timers = new Map(), rendered = new Set(), observers = new Set(), calls = [];
-  const tall = { desk: 3000, results: 2400, history: 2400, settings: 2400 };
+  const tall = { desk: 3000, results: 2400, history: 2400, settings: 2400, system: 2400 };
   let listeners = new Map(), index = previousEntries, clock = 0, timerId = 0, visible = 'desk', y = 0, data = true;
   const push = entry => {
     entries.splice(index + 1, Infinity, entry); index++;
@@ -193,6 +194,23 @@ function boot(source, b, extra = {}) {
   runInContext(code, ctx);
   return runInContext('go', ctx);
 }
+
+test('the gear links to System and a legacy Settings link opens the moved heading in one history step', () => {
+  const b = browser(), focused = [];
+  const go = boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'system', id: 'set-log' }], showSection: id => focused.push(id) });
+  assert.equal(doc.querySelector('#scr-settings .set-head a').getAttribute('href'), '#system');
+  assert.equal(doc.querySelector('#scr-system .set-head a').getAttribute('href'), '#settings');
+  go('settings', { push: true });
+  b.scroll(500);
+  b.typed('#settings/set-log?from=bookmark');
+  assert.equal(b.win.location.hash, '#system?from=bookmark');
+  assert.deepEqual(focused, ['set-log']);
+  b.scroll(730);
+  b.traverse(-1);
+  assert.deepEqual([b.win.location.hash, b.win.scrollY], ['#settings', 500]);
+  b.traverse(1);
+  assert.deepEqual([b.win.location.hash, b.win.scrollY], ['#system?from=bookmark', 730]);
+});
 
 test('routes: a full 50-entry browser history still pushes one place per arrival, canonical corrections replace it, and the active gear adds none', () => {
   const b = browser({ historyLimit: 50, previousEntries: 49 }), go = boot(app, b);
@@ -733,7 +751,7 @@ test('safe area: at tablet widths the Settings footer keeps 12 px above the floa
   assert.equal(height, 100);
   for (const inset of [0, 21]) {
     const bar = px(declared(css, '.editbar', 'bottom', 820), { inset }) + height;
-    const reserve = px(declared(css, 'body[data-screen="settings"] .foot', 'margin-bottom', 820), { inset });
+    const reserve = px(declared(css, 'body[data-screen="settings"]:has(.editbar:not([hidden])) .foot', 'margin-bottom', 820), { inset });
     assert.ok(reserve - bar >= 12, `inset ${inset}: the footer's reserve ${reserve} px, the edit bar's top ${bar} px up`);
   }
 });
