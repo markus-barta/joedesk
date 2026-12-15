@@ -1230,12 +1230,14 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 #scr-desk .scope-info::after { inset: -11px; }
 #scr-desk .scope-info .i { width: 16px; height: 16px; }
 #scr-desk .sub .scope-info, .mkt-s .scope-info { margin-left: 4px; }
-@media (max-width: 480px) {
-  /* The button itself is the touch target. Offset its padding so the 22 px
-     visual and the line around it stay in the same place. */
+@media (max-width: 700px) {
+  /* Match the phone Learn controls even above the 480px disclosure breakpoint.
+     Offset the touch padding to keep the 22px visual in its line. */
   #scr-desk .scope-info { width: 44px; height: 44px; padding: 11px; margin: -11px; background-clip: content-box; }
   #scr-desk .scope-info::after { inset: 0; }
-  #scr-desk .sub .scope-info { margin-left: -7px; }
+  #scr-desk .sub .scope-info, #scr-desk .mkt-s .scope-info { margin-left: -7px; }
+}
+@media (max-width: 480px) {
   /* A longer pre-open message can put the info button on its own line. */
   #scr-desk .mkt-s .scope-info { margin-inline: 0; }
   /* Section headings have just 8 px before the next row. */
@@ -1522,7 +1524,9 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
      rows on phones. The desktop layout still follows the source order. */
   #acctHero { order: 4; }
   .account-section { order: 5; }
-  #deskHero .hero-r { order: 6; display: block; }
+  /* The market has its own phone card. Reset the tablet divider and inset
+     on the wrapper so a collapsed card needs only the disclosure's 48px. */
+  #deskHero .hero-r { order: 6; display: block; padding-top: 0; border-top: 0; }
   .positions-section { order: 7; }
   .kept-section { order: 8; }
   .account-section, #deskHero .hero-r, .desk-section { display: block; margin-top: 12px; min-width: 0; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-card); }
@@ -1590,9 +1594,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   }
   .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning { height: 14px; }
   .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning:empty { display: none; }
-  /* Drop the tablet divider. The market title and state share 32px, leaving
-     room for a real warning without reserving an empty row. */
-  #deskHero .hero-r:has(> .desk-disclosure[aria-expanded="false"]) { padding-top: 0; border-top: 0; }
+  /* The market title and state share 32px, leaving room for one warning. */
   #deskHero .hero-r > .desk-disclosure[aria-expanded="false"] { padding-block: 1px; line-height: 16px; }
   [aria-expanded="false"] > #chartTitle .dis-sub { line-height: 14px; }
 }
