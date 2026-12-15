@@ -79,7 +79,7 @@ function start() {
     if (kind === 'history') dirtyHistory = true;
     schedule(kind);
   }, (reason, ms) => { timings.push({ reason, ms, at: performance.now() }); if (timings.length > 200) timings.shift(); }, globalThis.JoeVersion.APP_VERSION,
-  { actionsWanted: () => screen === 'settings', session: boardSession });
+  { actionsWanted: () => screen === 'system', session: boardSession });
   const tips = initTips({ now: () => feed.now(), since: () => sinceStarts(feed.feeds) });
   initBarTaps();
   // Read-only refresh hooks; a named read also allows transport isolation.
@@ -154,7 +154,7 @@ function start() {
     }
     // Results' address follows its view once a link is applied (a correction; README: Results deep links).
     if (screen === 'results') { const url = guard('results', () => renderResults(ctx)); if (url) writeRoute('results', parseRoute(url).query); }
-    if (screen === 'settings') guard('settings', () => renderSettings(ctx));
+    if (screen === 'settings' || screen === 'system') guard(screen, () => renderSettings(ctx, screen));
     window.__joedesk.renders++;
     if (reason !== 'tick') {
       timings.push({ reason, ms: performance.now() - started, at: started });
@@ -222,15 +222,16 @@ function start() {
     tips.hide();
     for (const s of SCREENS) $(`#scr-${s}`).classList.toggle('on', s === next);
     document.body.dataset.screen = next;
-    // The nav (both copies) and the gear: exactly the shown screen is current.
-    $$('.top-in [data-go], .bottom-nav [data-go]').forEach(b => { if (b.dataset.go === next) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+    // Both pages under the gear leave the reading nav unselected.
+    const current = next === 'system' ? 'settings' : next;
+    $$('.top-in [data-go], .bottom-nav [data-go]').forEach(b => { if (b.dataset.go === current) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     closePop();
     for (const dialog of $$('dialog[open]')) dialog.close();
     dirtyHistory = true; forgetCharts(); forgetResults();
-    if (next === 'settings') feed.refreshActions();
+    if (next === 'system') feed.refreshActions();
     if (!asIs) guard('route', () => applyRoute(target));
     const rendered = render('screen');
-    if (next === 'settings' && SETTINGS_SECTIONS.some(s => s.id === anchor)) { places.abandon(); showSection(anchor); }
+    if (SETTINGS_SECTIONS.some(s => s.screen === next && s.id === anchor)) { places.abandon(); showSection(anchor); }
     else if (anchor) { places.abandon(); document.getElementById(anchor)?.scrollIntoView({ block: 'start' }); } else places.arrive(scroll);
     return rendered;
   }

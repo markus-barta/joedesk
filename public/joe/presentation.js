@@ -2,7 +2,7 @@
 // Only transient controls close on expiry.
 const sections = ['acctHero', 'deskHero', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept',
   'rhero', 'tiles', 'breakdown', 'cal', 'daypanel', 'histChart', 'histCompare', 'jAcct', 'setMain',
-  'calSum'];
+  'systemMain', 'calSum'];
 const headers = '.sec-h, .sec-head, .scr-h, .desk-disclosure';
 const vienna = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Vienna', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 export function createBoardFreeze(document, session, { cancelInteractions = () => {} } = {}) {

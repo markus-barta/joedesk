@@ -8,7 +8,7 @@ export const authShapes = ['302 to SSO', '303 to SSO', 'opaqueredirect', '401', 
 // redirect:manual prevents the defensive followed-cross-origin shape natively.
 export const nativeAuthShapes = authShapes.filter(shape => shape !== 'followed cross-origin redirect');
 export const widths = [390, 1440];
-export const screens = ['desk', 'history', 'results', 'settings'];
+export const screens = ['desk', 'history', 'results', 'settings', 'system'];
 export const blame = 'Broker connection down — tell Amy to check the feed; stale; not exact';
 export const valid = JSON.parse(readFileSync(new URL('../../fixtures/valid.json', import.meta.url)));
 export function pageFixture() {
@@ -41,6 +41,7 @@ export function renderedSnapshot(document, visible) {
   const norm = text => String(text ?? '').replace(/\s+/g, ' ').trim();
   const copy = norm([document.body.innerText, ...elements.flatMap(n => [n.getAttribute('aria-label'), n.getAttribute('title')])].filter(Boolean).join(' '));
   const regions = ['acctHero', 'heroL', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept', 'histCompare', 'jAcct', 'rheroL', 'tiles', 'breakdown', 'cal', 'daypanel', 'rtRows', 'setMain', 'accountStartSummary'];
+  if (document.body.dataset.screen === 'system') regions.push('systemMain');
   const values = {};
   // Money, quantities, counts and symbol labels in every currently rendered
   // value container. Captions/ages and dates deliberately aren't value nodes.
@@ -93,7 +94,7 @@ export function assertSignedOutPage(after, before, tag) {
   assert.equal(after.inert, true, `${tag}: retained region is inert`);
   assert.equal(after.bannerInert, false, `${tag}: banner is outside inert region`);
   assert.equal(after.openDialogs, 0, `${tag}: no modal blocks Reload`);
-  assert.deepEqual(after.frozenSections.toSorted(), ['acctHero', 'deskHero', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept', 'rhero', 'tiles', 'breakdown', 'cal', 'daypanel', 'histChart', 'histCompare', 'jAcct', 'setMain', 'calSum', 'j-accounting'].toSorted(), `${tag}: every value section is marked stale`);
+  assert.deepEqual(after.frozenSections.toSorted(), ['acctHero', 'deskHero', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept', 'rhero', 'tiles', 'breakdown', 'cal', 'daypanel', 'histChart', 'histCompare', 'jAcct', 'setMain', 'systemMain', 'calSum', 'j-accounting'].toSorted(), `${tag}: every value section is marked stale`);
   assert.deepEqual(after.unmarkedHeaders, [], `${tag}: every section header is marked, including collapsed disclosures`);
   assert.equal(after.reload, true, `${tag}: Reload visible`);
   assert.equal(after.marked, true, `${tag}: main describes the entire board as last known`);

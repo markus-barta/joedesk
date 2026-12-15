@@ -79,8 +79,14 @@ export async function load(page, url, screen = 'desk') {
 }
 
 // The reading screens are in the header's nav (the bottom bar's on a phone);
-// Settings is the header's gear.
+// Settings is the header's gear. System is linked from Settings.
 export async function go(page, screen) {
+  if (screen === 'system') {
+    await page.evaluate(`document.querySelector('#scr-settings a[href="#system"]').click()`);
+    await waitFor(page, `document.body.dataset.screen === 'system' && document.querySelector('#log li') && !document.getElementById('log').textContent.includes('Loading the change log')`);
+    await settle(page);
+    return;
+  }
   await page.evaluate(`(document.querySelector('.top-in [data-go="${screen}"]') ?? document.querySelector('.bottom-nav [data-go="${screen}"]')).click()`);
   await settle(page);
 }

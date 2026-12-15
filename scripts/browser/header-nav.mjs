@@ -216,6 +216,8 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // bar by it, and the footer's reserve grows with it.
   await configure(page, { name: '820', width: 820, height: 900, mobile: false }, 'light');
   await load(page, b.url, 'settings');
+  check('bar', 'Settings has no edit bar before a change', await page.evaluate(`!__audit.visible(document.getElementById('editbar'))`));
+  await click('[data-switch="quota.behavior.amber"]');
   await page.evaluate(`document.documentElement.style.setProperty('--safe-bottom', '21px')`); await settle(page);
   const lifted = await page.evaluate(`(() => {
     scrollTo(0, document.documentElement.scrollHeight);
@@ -226,6 +228,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   await page.evaluate(`document.documentElement.style.removeProperty('--safe-bottom')`); await settle(page);
   check('bar', '820 light Settings, a simulated 21 px bottom inset: the floating edit bar rises by it (8 + 21 px) and, at the end of the page, the footer still ends 12 px above it',
     lifted.visible && Math.abs(lifted.inner - lifted.barBottom - 29) <= 0.5 && lifted.footBottom <= lifted.barTop - 12 + 0.5, lifted);
+  await click('#discardBtn');
 
   // 5 · Tablets and narrow windows, 481–820 px: the nav stays in the header.
   for (const [width, theme, font] of [[481, 'light', null], [481, 'light', WIDE_FONT], [600, 'dark', null], [820, 'light', null], [820, 'dark', WIDE_FONT]]) {

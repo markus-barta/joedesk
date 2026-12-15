@@ -28,11 +28,11 @@ function plan(mode, extra = []) {
   return JSON.parse(JSON.stringify(result));
 }
 
-test('JOED-179 (a): full reproduces all 2,496 signed-out DOM cases exactly', () => {
+test('JOED-179 (a): full covers all 3,120 signed-out DOM cases including System', () => {
   const full = plan('full');
-  assert.equal(full.caseCount, 2496);
-  assert.equal(full.matrixCases, 2432);
-  assert.equal(full.opaqueCases, 64);
+  assert.equal(full.caseCount, 3120);
+  assert.equal(full.matrixCases, 3040);
+  assert.equal(full.opaqueCases, 80);
   assert.equal(full.invariantCases, 0);
   assert.deepEqual(plan(), full, 'no CLI argument keeps the full audit');
   for (const view of full.views) {
@@ -43,10 +43,10 @@ test('JOED-179 (a): full reproduces all 2,496 signed-out DOM cases exactly', () 
 
 test('JOED-179 (b): subset including the cross-shape DOM invariant costs at most 25% of full', () => {
   const subset = plan('subset'), full = plan('full');
-  assert.equal(subset.caseCount, 544);
-  assert.equal(subset.matrixCases, 416);
-  assert.equal(subset.opaqueCases, 64);
-  assert.equal(subset.invariantCases, 64);
+  assert.equal(subset.caseCount, 680);
+  assert.equal(subset.matrixCases, 520);
+  assert.equal(subset.opaqueCases, 80);
+  assert.equal(subset.invariantCases, 80);
   assert.ok(subset.caseCount <= full.caseCount / 4);
   for (const view of subset.views) for (const entry of view.matrix) {
     assert.deepEqual(entry.reasons, entry.shape === view.fullShape ? [null, ...reasons] : [null, view.sampledReason]);
@@ -356,13 +356,13 @@ test('JOED-190 options: --parallel and --shard need the full matrix and well-for
     ['--shard', '0/4', '--report', 'r'], ['--shard', '1/1', '--report', 'r'], ['--report', 'r'], ['--parallel', '4', '--shard', '1/4', '--report', 'r']]) {
     assert.throws(() => parseSignedOutOptions(args), /use --full or --subset/, args.join(' '));
   }
-  assert.equal(plan('full', ['--parallel', '4']).caseCount, 2496, 'the parallel runner merges against the full plan');
+  assert.equal(plan('full', ['--parallel', '4']).caseCount, 3120, 'the parallel runner merges against the full plan');
   assert.throws(() => plan('subset', ['--parallel', '4']), /shards need the full matrix/);
 });
 
 test('JOED-190 shards: every full case lands in exactly one shard, in the unsharded order', () => {
   const full = plan('full'), expected = signedOutCaseTags(full);
-  assert.equal(expected.length, 2496);
+  assert.equal(expected.length, 3120);
   assert.equal(new Set(expected).size, expected.length);
   for (let count = 2; count <= 16; count++) {
     const shards = Array.from({ length: count }, (_, i) => shardSignedOutPlan(full, i + 1, count));
@@ -377,7 +377,7 @@ test('JOED-190 shards: every full case lands in exactly one shard, in the unshar
   }
   const four = Array.from({ length: 4 }, (_, i) => plan('full', ['--shard', `${i + 1}/4`, '--report', 'r']));
   assert.deepEqual(four.map(shard => shard.views.map(view => `${view.width}:${view.matrix.length}+${view.opaque.length}`)),
-    [['390:4+0'], ['390:4+32'], ['1440:4+0'], ['1440:4+32']], 'four shards: one width each, four auth shapes, opaque cases once per width');
+    [['390:4+0'], ['390:4+40'], ['1440:4+0'], ['1440:4+40']], 'four shards: one width each, four auth shapes, opaque cases once per width');
   assert.throws(() => shardSignedOutPlan(plan('subset'), 1, 2), /require the full matrix/);
   assert.throws(() => shardSignedOutPlan(full, 1, 17), /shard count/);
   assert.throws(() => shardSignedOutPlan(full, 3, 2), /shard index/);
@@ -392,7 +392,7 @@ test('JOED-190 merge: rejects a missing, duplicated, reordered or foreign shard 
       visited: visitedAll.filter((_, n) => n % count === i) };
   });
   const options = { shapes: nativeAuthShapes, endpoints };
-  assert.equal(mergeSignedOutShards(full, reports(), options), 2496);
+  assert.equal(mergeSignedOutShards(full, reports(), options), 3120);
   const cases = {
     'missing case': r => { r[1].tags.pop(); r[1].caseCount--; },
     'reordered cases': r => { r[2].tags.reverse(); },

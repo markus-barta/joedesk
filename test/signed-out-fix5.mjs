@@ -44,7 +44,7 @@ test('JOED-173 fix5 frozen timestamp is the last rendered server time in Vienna'
 });
 test('JOED-173 fix5 every value section is explicitly marked stale', t => {
   const p = shell(t); p.expire();
-  for (const id of ['acctHero', 'deskHero', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept', 'rhero', 'tiles', 'breakdown', 'cal', 'daypanel', 'histChart', 'histCompare', 'jAcct', 'setMain'])
+  for (const id of ['acctHero', 'deskHero', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept', 'rhero', 'tiles', 'breakdown', 'cal', 'daypanel', 'histChart', 'histCompare', 'jAcct', 'setMain', 'systemMain'])
     assert.equal(p.doc.getElementById(id).hasAttribute('data-frozen'), true, id);
 });
 test('JOED-173 fix15 validated responses cannot remove stale marking or inert state', t => {

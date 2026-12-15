@@ -108,7 +108,7 @@ export const ITEM_KEYS = Object.freeze({
 // An item key reads as its own name after its array's key ("id", "days").
 export const itemName = key => key.slice(key.lastIndexOf('[].') + 3);
 export const SOURCE_KEYS = Object.freeze(['$schema', 'schema', 'rev', 'updatedAt']);
-// Every key Settings shows, in page order.
+// Every key Settings and System show, in page order.
 export const SHOWN_KEYS = Object.freeze(['mode', ...FIELDS.flatMap(f => [f.key, ...(ITEM_KEYS[f.key] ?? [])]), ...SOURCE_KEYS]);
 
 // What Settings calls a key in its messages and its change log. The server
@@ -324,6 +324,9 @@ export function editState(config = null) {
 }
 export const changes = s => (s.base ? changedKeys(s.base, s.draft) : []);
 export const isDirty = s => changes(s).length > 0;
+// A draft from an older version may need Discard even when its changes
+// cannot be shown in the current fields. A browser save is still unsent.
+export const hasUnsentChanges = s => isDirty(s) || Boolean(s.stranded);
 const current = s => (s.base ? fingerprint(s.base, s.draft) : null);
 export const isConfirmed = s => isDirty(s) && s.confirmed !== null && s.confirmed === current(s);
 export const canSend = s => s.readAvailable && !s.latest && isConfirmed(s) && !s.busy;
@@ -490,7 +493,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
   if (!readable) {
     const lead = 'Fleet settings unavailable · showing last good';
     // Shorter beside a stranded draft's note: the bar's height is fixed.
-    const retry = !s.stranded ? 'Your local draft is kept; reopen Settings to retry before reviewing or sending.'
+    const retry = n && !s.stranded ? 'Your local draft is kept; reopen Settings to retry before reviewing or sending.'
       : n ? 'Your changes are kept; reopen Settings to retry.' : 'Reopen Settings to retry.';
     const rest = `version ${s.latest ? `${vnum(s.latest.rev)}, saved meanwhile,` : v} could not be revalidated${s.readReason ? `: ${s.readReason === 'auth_required' ? 'sign-in required' : s.readReason.replaceAll('_', ' ')}` : ''}. ${retry}`;
     // Keep the write's answer first, alongside the independent read failure.
