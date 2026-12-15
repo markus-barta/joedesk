@@ -231,20 +231,26 @@ function firstAt(xs, x, after = false) {
   return lo;
 }
 
+function estimatedHit(left, right, x) {
+  const v = right.x === left.x ? right.y : left.y + (right.y - left.y) * ((x - left.x) / (right.x - left.x));
+  return { x, v, estimated: true };
+}
+
 // Display-only hits use original observations, never the thinned SVG points.
 // An actual observation wins at its timestamp; inside a gap show its estimate.
-// Between observations joined by proven continuous reporting, the nearest
-// actual observation answers.
-function historyHit(observed, gaps, x) {
+// On a continuous line snap to the nearest visible observation. A zoom
+// wholly between two rows can only show the line's estimate at x.
+function historyHit(observed, gaps, x, x0, x1) {
   const i = pointAt(observed, x), a = observed[i - 1], b = observed[i];
-  const p = !a ? b : !b || x - a.x <= b.x - x ? a : b;
-  if (p?.x === x) return { x: p.x, v: p.y };
+  if (b?.x === x) return { x, v: b.y };
   const gap = gaps.find(g => g[0].x <= x && g[g.length - 1].x >= x);
   if (gap) {
-    const k = pointAt(gap, x), right = gap[k], left = gap[Math.max(0, k - 1)];
-    const v = right.x === left.x ? right.y : left.y + (right.y - left.y) * ((x - left.x) / (right.x - left.x));
-    return { x, v, estimated: true };
+    const k = pointAt(gap, x);
+    return estimatedHit(gap[Math.max(0, k - 1)], gap[k], x);
   }
+  const left = a?.x >= x0 ? a : null, right = b?.x <= x1 ? b : null;
+  if (!left && !right && a && b) return estimatedHit(a, b, x);
+  const p = !left ? right : !right || x - left.x <= right.x - x ? left : right;
   return p && ((a && b) || Math.abs(p.x - x) <= OBSERVATION_INTERVAL_MS) ? { x: p.x, v: p.y } : null;
 }
 
@@ -419,15 +425,20 @@ export function historyChart(ctx) {
   // of a few cents never fills the chart.
   const base = firsts.length ? firsts.reduce((a, b) => a + b, 0) / firsts.length : ASSUMED_BASELINE;
   const most = yAxis.mode === 'max' && HS.desks.length ? historyExtremes(m, gaps) : null;
-  const hitsAt = xv => m.models.map((d, i) => { const hit = historyHit(d.hits, gaps[i], xv); return hit && shifts[i] ? { ...hit, v: hit.v - shifts[i] } : hit; });
+  const hitsAt = xv => m.models.map((d, i) => {
+    const hit = historyHit(d.hits, gaps[i], xv, x0, x1);
+    return hit && shifts[i] ? { ...hit, v: hit.v - shifts[i] } : hit;
+  });
   // The crosshair snaps to a real observation whenever one answers. Re-read
   // every desk at that shared instant so the header, values and markers all
   // describe one time; a window containing estimates only stays at the
   // pointer's interpolated instant.
   const hitTest = xv => {
-    let near = hitsAt(xv);
+    // The chart accepts pointer events a few pixels beyond either edge.
+    const x = Math.max(x0, Math.min(x1, xv));
+    let near = hitsAt(x);
     const observed = near.find(p => p && !p.estimated);
-    if (observed && observed.x !== xv) near = hitsAt(observed.x);
+    if (observed && observed.x !== x) near = hitsAt(observed.x);
     return near;
   };
   const tipFmt = (near, xv) => {
