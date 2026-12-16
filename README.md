@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261215163345.0.0` (`inspr-calver-3`, stable sequence 61), reserved once at `2026-12-15T16:33:45Z`. JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). No release-61 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261216032215.0.0` (`inspr-calver-3`, stable sequence 62), reserved once at `2026-12-16T03:22:15Z`. JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240). No release-62 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261215112047.0.0` / sequence 60,
-published on `main` at `e1d909ffd1021edde76a87b4469d2819785056e6` by PR #235 and
-live on csb0 since 2026-12-15 15:52 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 60, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261215163345.0.0` / sequence 61,
+published on `main` at `1a03bd43b1dfa66742605f69ad83fc3a392cd85e` by PR #237 and
+live on csb0 since 2026-12-15 19:15 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 61, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 60 (`261215112047.0.0`) was published on `main` at `e1d909ffd1021edde76a87b4469d2819785056e6` by PR #235 and
+live on csb0 since 2026-12-15 15:52 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 59 (`261214071025.0.0`) was published on `main` at `c239d26f1aeba2c77c823d0196af254fa8b156df` by PR #220 and
 live on csb0 since 2026-12-15 09:59 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 58 (`261213220421.0.0`) was published on `main` at `269c18f8425a83c783ed2e2ab289e90ab5ca0ebb` by PR #215 and
@@ -108,14 +110,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-61 candidate has not been published. The candidate
+cutover**. The sequence-62 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -165,7 +167,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261215163345.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261216032215.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4096,5 +4098,21 @@ Sequence 60 (`261215112047.0.0`) was published on `main` at `e1d909ffd1021edde76
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 61: JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 62 candidate
+
+Reserved `261216032215.0.0` at `2026-12-16T03:22:15Z` using `inspr-calver-3`, stable sequence 62.
+The release ticket is `null`. The base is `db9ec872d98316a8492ef1318ac2ea362c1f7f51`.
+
+- #238 JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (`cc5c0a6e5c7ec04186b1531181868fadc9632a42`)
+- #239 JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (`bc433285ce9c94ce651e70d721669707a4b2fd24`)
+- #240 JoeDesk UX r62-c: Settings: section list follows scroll (`9506da06d21c99f1a5b27f7f4ed4a2138dc23fa7`)
+
+Sequence 61 (`261215163345.0.0`) was published on `main` at `1a03bd43b1dfa66742605f69ad83fc3a392cd85e` by PR #237 and live on csb0 since 2026-12-15 19:15 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 62: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240). The contract set is unchanged.
 
 Publication and deployment require separate approval.

@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261215163345.0.0",
+    APP_VERSION: "261216032215.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 61,
+    RELEASE_SEQUENCE: 62,
     VERSION_HISTORY: [
+      {
+        version: "261216032215.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-16",
+        title: "Release 62 · #238, #239, #240",
+        changes: [
+          "Release 62: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261215163345.0.0",
         versionScheme: "inspr-calver-3",

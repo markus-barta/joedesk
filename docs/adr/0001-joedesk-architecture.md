@@ -2593,3 +2593,19 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 61: JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 62 candidate
+
+Reserved `261216032215.0.0` at `2026-12-16T03:22:15Z` using `inspr-calver-3`, stable sequence 62.
+The release ticket is `null`. The base is `db9ec872d98316a8492ef1318ac2ea362c1f7f51`.
+
+- #238 JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (`cc5c0a6e5c7ec04186b1531181868fadc9632a42`)
+- #239 JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (`bc433285ce9c94ce651e70d721669707a4b2fd24`)
+- #240 JoeDesk UX r62-c: Settings: section list follows scroll (`9506da06d21c99f1a5b27f7f4ed4a2138dc23fa7`)
+
+Sequence 61 (`261215163345.0.0`) was published on `main` at `1a03bd43b1dfa66742605f69ad83fc3a392cd85e` by PR #237 and live on csb0 since 2026-12-15 19:15 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 62: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240). The contract set is unchanged.
+
+Publication and deployment require separate approval.
