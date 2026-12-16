@@ -2364,20 +2364,19 @@ test('JOED-154 fix 3: a corrected bound is valid again: invalid, corrected, then
   assert.deepEqual(state(), [['false', 'histAxisUnit'], ['false', 'histAxisUnit']]);
 });
 
-test('JOED-154 fix 4: the History tools take no CSS order, so Tab follows what the eye sees; a phone shows Follow between the desks and Change | Money, as in the page', () => {
+test('Results: Summary and Curve end with the range picker and keep visual order in the tab sequence', () => {
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => /hist-tools|hist-view|hist-follow|histDesks|histFollow|histMeasure|histRange/.test(selector));
   assert.ok(rules.length > 4);
   assert.deepEqual(rules.filter(([, , body]) => /(^|[\s;])order\s*:/.test(body)).map(([selector]) => selector.trim()), [], 'no rule reorders them');
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
-  const ids = [], walk = node => { for (const child of node.children) if (typeof child !== 'string') { if (['histDesks', 'histFollowPhone', 'histMeasure', 'histRange', 'histFollow'].includes(child.id)) ids.push(child.id); walk(child); } };
-  walk(doc.querySelector('.hist-tools'));
-  assert.deepEqual(ids, ['histDesks', 'histFollowPhone', 'histMeasure', 'histRange', 'histFollow'], 'page order: desks, Follow (phone), Change | Money, presets, Follow (wider)');
-  assert.ok(['#histFollowPhone', '#histFollow'].every(id => doc.querySelector(id).getAttribute('data-follow') !== null), 'both are the one Follow toggle');
-  // Follow shares the 700px breakpoint with the Summary controls.
-  assert.match(css, /\.hist-follow-phone \{ display: none; \}/);
-  const phone = css.slice(css.indexOf('@media (max-width: 700px) {\n  .hist-tools { gap: 8px; }'));
-  assert.match(phone.slice(0, phone.indexOf('\n}')), /\.hist-view > \.grow, #histFollow \{ display: none; \}[\s\S]*\.hist-follow-phone \{ display: inline-flex;/);
+  const groups = selector => doc.querySelector(selector).children.filter(child => child.tagName)
+    .map(child => child.id || child.getAttribute('class'));
+  assert.deepEqual(groups('.res-tools'), ['deskSeg', 'step', 'periodSeg']);
+  assert.deepEqual(groups('.hist-tools'), ['histDesks', 'hist-view', 'histRange']);
+  assert.deepEqual(doc.querySelectorAll('.hist-view button').map(b => b.id || b.dataset.measure), ['histFollow', 'change', 'money']);
+  assert.deepEqual(doc.querySelectorAll('[data-follow]').map(b => b.id), ['histFollow'], 'one toggle at every width');
+  assert.equal(doc.querySelector('#histFollow').getAttribute('aria-describedby'), 'histFollowHelp');
 });
 
 test('history: basis breaks exclude older records and compare stays on observed, compatible points', () => {

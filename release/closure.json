@@ -119,8 +119,8 @@
     },
     {
       "path": "public/joe/app.css",
-      "size": 140693,
-      "sha256": "e48ab5a9ca6263b9f2c122f6dea99d22c100905741bcf518236f67e3df8b476e"
+      "size": 140537,
+      "sha256": "41bb7caf0b1284be6216e6ad8ad5dbac63966e3b5e5a0cec3ffb232c3320155e"
     },
     {
       "path": "public/joe/app.js",
@@ -229,8 +229,8 @@
     },
     {
       "path": "public/joe/index.html",
-      "size": 47597,
-      "sha256": "542854cb0b01ec03171e1f07880de312c6ae2cd6b6dbe3cc44681b3ca0d7528c"
+      "size": 47360,
+      "sha256": "a113e8b87904c806ebbd5da0dbf0f8e85ddb1a614c7963b467b5d1536c229659"
     },
     {
       "path": "public/joe/joe-version.js",

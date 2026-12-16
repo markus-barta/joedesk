@@ -622,21 +622,35 @@ try {
     const after = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
     check('phone-first', `${viewport.name} ${theme}: collapsed boxes have exactly 0 px shift on a refresh/tick`, JSON.stringify(before) === JSON.stringify(after), { before, after });
   }
-  // Compare the actual buttons, including wrapping in either scope line.
-  for (const width of [320, 360, 390, 430, 480]) {
-    await configure(page, { ...VIEWPORTS[2], width }, 'light');
-    const buttons = selectors => page.evaluate(`[...document.querySelectorAll('${selectors}')].map(b => {
-      const { x, y, width, height } = b.getBoundingClientRect();
-      return { label: b.innerText.trim(), x, y, width, height };
-    })`);
-    await go(page, 'results');
-    const summary = await buttons('#deskSeg button, #periodSeg button');
-    await go(page, 'history');
-    const curve = await buttons('#histDesks button, #histRange button');
-    check('no-shift', `${width}: Summary and Curve have the same desk and range targets`,
-      summary.map(b => b.label).join('|') === 'All desks|J|Joe|Joel|Day|Week|Month|Year|All' &&
-      summary.every(b => b.width >= 44 && b.height >= 44) &&
-      JSON.stringify(summary) === JSON.stringify(curve), { summary, curve });
+  // Compare the actual view, desk and range buttons in both directions.
+  // Include the tablet wrap and the wide layout with all tools on one row.
+  const targets = async (rangeId, click) => {
+    if (click) {
+      await page.evaluate(`document.querySelector('${click}').click()`);
+      await settle(page);
+    }
+    return page.evaluate(`(() => {
+      const range = document.getElementById('${rangeId}'), tools = range.parentElement;
+      const buttons = [...document.querySelectorAll('#resultsViews button'), ...tools.querySelectorAll(':scope > .seg button')]
+        .filter(__audit.visible).map(b => {
+          const { x, y, width, height } = b.getBoundingClientRect();
+          return { label: b.innerText.trim(), x, y, width, height };
+        });
+      return { buttons, rightGap: tools.getBoundingClientRect().right - range.getBoundingClientRect().right };
+    })()`);
+  };
+  for (const width of [320, 360, 390, 430, 480, 768, 820, 960, 961, 1024, 1440]) for (const theme of THEMES) {
+    const mobile = width <= 700;
+    await configure(page, { ...VIEWPORTS[mobile ? 2 : 0], width }, theme);
+    await load(page, board.url, 'results');
+    const summary = await targets('periodSeg');
+    const curve = await targets('histRange', '#resultsViews [data-view=curve]');
+    const money = await targets('histRange', '#histMeasure [data-measure=money]');
+    const back = await targets('periodSeg', '#resultsViews [data-view=summary]');
+    check('no-shift', `${width} ${theme}: Summary → Curve → Money → Summary keeps every shared target fixed and the range right-aligned`,
+      summary.buttons.map(b => b.label).join('|') === `Summary|Curve|All desks|J|Joe|Joel|Day|Week|Month|${mobile ? 'Year' : 'This year'}|All` &&
+      (!mobile || summary.buttons.every(b => b.width >= 44 && b.height >= 44)) && summary.rightGap === 0 &&
+      [curve, money, back].every(layout => JSON.stringify(layout) === JSON.stringify(summary)), { summary, curve, money, back });
   }
   await go(page, 'desk');
   await setDeskDisclosures(page, false);
