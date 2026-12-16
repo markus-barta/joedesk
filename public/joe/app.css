@@ -292,7 +292,6 @@ code, .mono { font-family: var(--mono); font-size: 11.5px; }
 .keep-cap > .i { color: var(--ink-3); margin-top: 2px; }
 
 /* ---------- History ---------- */
-.hist-tools { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 14px 0 12px; }
 .hist-help { font-size: 12.5px; color: var(--ink-3); margin-top: 8px; }
 .hist-compare { font-size: 13.5px; color: var(--ink-2); margin-top: 4px; }
 .hcard { padding: 18px 20px 14px; margin-top: 12px; }
@@ -335,11 +334,6 @@ svg.capt { display: block; width: 100%; height: 96px; margin: 8px 0 4px; }
 .hist-mini[data-off] .mini-win, .hist-mini[data-off] .mini-h { visibility: hidden; }
 .hint-touch { display: none; }
 @media (pointer: coarse) { .hint-fine { display: none; } .hint-touch { display: inline; } }
-/* Desks and Change | Money on the left, the presets and Follow on the right.
-   Follow has a phone copy after the desks so Tab follows visual order. */
-.hist-view { display: contents; }
-.hist-view > .grow { flex: 1; }
-.hist-follow-phone { display: none; }
 /* The comparison keeps the height of the longest line its measure can write
    (an invisible copy under it), so presets, desks and the window move nothing. */
 .hist-compare { display: grid; }
@@ -373,13 +367,6 @@ svg.capt { display: block; width: 100%; height: 96px; margin: 8px 0 4px; }
 .ctl-custom .ctl-note, .ctl-custom .ctl-err { grid-column: 1 / -1; }
 .chart text.axis-note { font: 600 10.5px var(--font); fill: var(--ink-2); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
 @media (max-width: 700px) { .btn.hist-ctl { height: 44px; } .hist-foot { min-height: 44px; } }
-/* Follow and Change | Money share the middle row on a phone. */
-@media (max-width: 700px) {
-  .hist-tools { gap: 8px; }
-  .hist-view > .grow, #histFollow { display: none; }
-  .hist-follow-phone { display: inline-flex; padding: 0 10px; }
-  #histMeasure { flex: 1; }
-}
 @media (max-width: 480px) {
   .ctl-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .ctl-list dd { margin-bottom: 6px; }
@@ -631,9 +618,12 @@ dialog.dlg::backdrop { background: var(--scrim); }
    amount or sentence, moves nothing (exactly 0 px). Dialog chrome is shared
    and stays with the dialog rules just above. */
 
-/* Summary and Curve share a heading, with the desk picker first in each view. */
+/* Size the heading to both scopes so wrapping a longer subtitle cannot
+   move the controls when switching between Summary and Curve. */
 .results-heading { align-items: center; row-gap: 8px; }
-.results-scope { display: contents; }
+.results-scope { display: grid; }
+.results-scope .sub { grid-area: 1 / 1; }
+.results-scope .sub[hidden] { display: block !important; visibility: hidden; }
 #howCounted { margin-top: 24px; }
 #howCounted .sec-h { margin-top: 12px; }
 /* Desk's bookkeeping shortcut leaves the disclosure control below the sticky header. */
@@ -643,11 +633,16 @@ dialog.dlg::backdrop { background: var(--scrim); }
   #resultsViews .i { display: none; }
 }
 
-/* Controls: desk filter, the stepper, period tabs. The stepper label and
-   the month title keep one width: their widest forms sit invisibly in the
-   same grid cell, in whatever font the browser has. */
-.res-tools { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 14px 0 12px; }
-.res-tools .grow { flex: 1; }
+/* Pin desks and ranges to opposite edges. The stepper and Curve's
+   Follow and Change/Money controls share the flexible middle track. */
+.res-tools, .hist-tools { display: grid; grid-template-columns: max-content 1fr max-content; align-items: center; gap: 10px 14px; margin: 14px 0 12px; }
+.hist-view { display: flex; align-items: center; gap: inherit; }
+@media (max-width: 960px) {
+  .res-tools, .hist-tools { grid-template-columns: max-content 1fr; }
+  #periodSeg, #histRange { grid-column: 1 / -1; justify-self: end; }
+}
+/* The stepper label and the month title keep one width: their widest
+   forms sit invisibly in the same grid cell, in whatever font the browser has. */
 .step { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .step-label, .cal-head h3 { display: inline-grid; justify-items: center; text-align: center; white-space: nowrap; }
 .step-label > span, .cal-head h3 > span { grid-area: 1 / 1; }
@@ -835,6 +830,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .sheet .dp-sum { margin: 0 0 8px; }
 
 @media (max-width: 1180px) {
+  /* Leave room for the widest stepper label before the range wraps. */
+  .res-tools .seg button, .hist-tools .seg button { padding-inline: 8px; }
   .rhero { grid-template-columns: 280px minmax(0, 1fr); gap: 0 24px; }
   .rhero-r .legend { min-height: 44px; }
   .rchart { height: 234px; }
@@ -850,13 +847,10 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .rchart { height: 220px; }
 }
 @media (max-width: 700px) {
-  .res-tools { gap: 8px; }
-  .res-tools .grow { display: none; }
-  /* Size the heading to both scopes so a longer subtitle cannot shift
-     the two shared rows when the view changes. */
-  .results-scope { display: grid; flex-basis: 100%; }
-  .results-scope .sub { grid-area: 1 / 1; }
-  .results-scope .sub[hidden] { display: block !important; visibility: hidden; }
+  .res-tools, .hist-tools { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .results-scope { flex-basis: 100%; }
+  .hist-follow { padding: 0 10px; }
+  #histMeasure { flex: 1; }
   .res-tools .seg, #histDesks, #histRange { width: 100%; }
   .res-tools .seg button, .hist-tools .seg button { flex: 1; padding: 0 4px; }
   .res-tools .step { width: 100%; min-height: 50px; justify-content: space-between; }

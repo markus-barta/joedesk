@@ -90,7 +90,7 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
 
   // No layout shift within a measure (JOED-154: Change and Money each keep
   // their own heights): presets and desk switches move nothing around them.
-  const SHIFT = ['.hist-tools', '#histMeasure', '#histRange', '#histFollow', '#histFollowPhone', '.hcard', '#histChart', '#histCompare', '#histMini', '.hist-foot', '#histCtl', '.hist-help', '.hist-cols', 'footer.foot'];
+  const SHIFT = ['.hist-tools', '#histMeasure', '#histRange', '#histFollow', '.hcard', '#histChart', '#histCompare', '#histMini', '.hist-foot', '#histCtl', '.hist-help', '.hist-cols', 'footer.foot'];
   for (const measure of ['change', 'money']) {
     await page.evaluate(`document.querySelector('#histMeasure [data-measure="${measure}"]').click()`);
     await settle(page);
@@ -418,7 +418,7 @@ const LABELS = `(() => {
   const sorted = list => list.slice().sort((a, b) => a - b), apart = list => sorted(list).slice(1).map((v, i) => v - sorted(list)[i]);
   return { y: apart(y), x: apart(x), strip: apart(strip), counts: [y.length, x.length, strip.length] };
 })()`;
-const ROWS = `(() => { const r = id => document.getElementById(id).getBoundingClientRect(); return { desks: r('histDesks').top, follow: r('histFollowPhone').top, wideFollow: r('histFollow').width, measure: r('histMeasure').top, range: r('histRange').top, chart: r('histChart').top }; })()`;
+const ROWS = `(() => { const r = id => document.getElementById(id).getBoundingClientRect(); return { desks: r('histDesks').top, follow: r('histFollow').top, measure: r('histMeasure').top, range: r('histRange').top, chart: r('histChart').top }; })()`;
 // The History tools as the eye reads them (row by row, then left to right)
 // and the one Tab is on; the key names a control by what it does.
 const TOOL_KEY = `el => !el ? null : el.dataset.hdesk ? 'desk:' + el.dataset.hdesk : el.dataset.measure ? 'show:' + el.dataset.measure : el.dataset.range ? 'range:' + el.dataset.range : el.id`;
@@ -475,7 +475,7 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   if (viewport.mobile) {
     const rows = await page.evaluate(ROWS);
     check('JOED-154', `${tag}: Follow and Change | Money share the row between desks and ranges`,
-      rows.measure > rows.desks + 20 && Math.abs(rows.follow - rows.measure) <= 8 && rows.wideFollow === 0 &&
+      rows.measure > rows.desks + 20 && Math.abs(rows.follow - rows.measure) <= 8 &&
       rows.range > rows.measure + 20 && rows.chart > rows.range, rows);
   }
   // Tab walks the tools in the order the eye reads them, row by row.
@@ -484,7 +484,7 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   walked.push(await page.evaluate(FOCUSED_TOOL));
   for (let i = 1; i < tools.visual.length; i++) { await press(page, 'Tab'); walked.push(await page.evaluate(FOCUSED_TOOL)); }
   check('JOED-154', `${tag}: Tab walks Desks, Follow, Change | Money and the presets in the order they are seen`, walked.join() === tools.visual.join() &&
-    tools.visual.includes('show:change') && tools.visual.filter(k => /^histFollow/.test(k)).length === 1 && (!viewport.mobile || tools.visual.indexOf('histFollowPhone') < tools.visual.indexOf('show:change')), { walked, visual: tools.visual, rows: tools.rows });
+    tools.visual.join() === 'desk:all,desk:j,desk:joe,desk:joel,histFollow,show:change,show:money,range:1d,range:1w,range:1m,range:ytd,range:all', { walked, visual: tools.visual, rows: tools.rows });
   await page.evaluate('document.activeElement?.blur()');
 
   // Controls: the button opens the keys and the axis; Escape closes and
