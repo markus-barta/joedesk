@@ -85,6 +85,14 @@ async function go(page, screen) {
 async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
   const tag = `${viewport.name} ${theme} phone first screen`;
   const d = await phoneDeskSnapshot(page).then(copyText);
+  const chartButton = await page.evaluate(`(() => {
+    const b = document.querySelector('[data-desk-disclosure="whole"]'), label = b.firstElementChild;
+    const text = document.createRange(); text.selectNodeContents(label);
+    return { label: label.textContent, lines: text.getClientRects().length, width: b.offsetWidth,
+      fits: text.getBoundingClientRect().right <= b.querySelector('.disclosure-chevron').getBoundingClientRect().left };
+  })()`);
+  check('phone-first', `${tag}: the paper account Chart label fits on one line beside its chevron`,
+    chartButton.label === 'Chart' && chartButton.lines === 1 && chartButton.width >= 44 && chartButton.fits, chartButton);
   const today = await page.evaluate(`(() => {
     const card = document.querySelector('#heroL .hero-primary');
     const label = card.querySelector('.hero-k .cut-line');

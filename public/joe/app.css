@@ -1521,7 +1521,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 #acctIncludes { font-size: 13px; color: var(--ink-2); font-weight: 400; overflow-wrap: anywhere; }
 #acctIncludes:empty, #acctHero:has(#wholeDetail[hidden]) .acct-change:not(:has(.acct-state)) { display: none; }
 #wholeDetail { padding-bottom: 14px; }
-#acctHero .desk-disclosure { font-size: 13px; padding-inline: 4px; color: var(--accent-ink); }
+#acctHero .desk-disclosure { width: max-content; min-width: 44px; white-space: nowrap; grid-template-columns: max-content 16px; font-size: 13px; padding-inline: 4px; color: var(--accent-ink); }
 #chartTitle .dis-sub { margin-left: 12px; color: var(--ink-2); font-weight: 400; }
 .phone-primary-note { display: none; }
 .collapsed-summary { display: contents; }
@@ -1533,7 +1533,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #scr-desk .acct-eyebrow > .i { display: none; }
   #scr-desk .acct-value { font-size: 14px; line-height: 20px; }
   .account-line { padding-block: 2px; column-gap: 4px; }
-  #acctHero .desk-disclosure { width: 48px; grid-template-columns: minmax(0, 1fr) 12px; padding-inline: 0; column-gap: 2px; font-size: 12px; overflow-wrap: anywhere; }
+  #acctHero .desk-disclosure { grid-template-columns: max-content 12px; padding-inline: 0; column-gap: 2px; font-size: 12px; }
   #acctHero .disclosure-chevron { width: 12px; }
   #acctIncludes { font-size: 12px; }
   #chartDetail, #positionsDetail, #keptDetail { padding-inline: 12px; }
