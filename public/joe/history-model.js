@@ -4,7 +4,7 @@
 // comparisons, sparklines, totals or storage. The validated history arrives as
 // typed columns (one row per point, NaN for a missing value) so a 10,000-point
 // file never costs the page more than a few milliseconds.
-import { nyDay, marketSession, zonedInstant, viennaDay, NY, GAP_MS } from './time.mjs';
+import { nyDay, marketSession, zonedInstant, viennaDay, NY, VIENNA, GAP_MS } from './time.mjs';
 import { decimalUnits, unitsDecimal } from './contracts/decimal.mjs';
 import { continuityClaims } from './history-continuity.js';
 
@@ -18,7 +18,11 @@ export const ASSUMED_BASELINE = 5000;
 export { GAP_MS };
 export const OBSERVATION_INTERVAL_MS = 5 * 60 * 1000;
 const RANGE_MS = { '1d': 864e5, '1w': 7 * 864e5, '1m': 30 * 864e5 };
-export const rangeSpanMs = range => RANGE_MS[range] ?? null;
+export function rangeSpanMs(range, endAt) {
+  if (range !== 'ytd') return RANGE_MS[range] ?? null;
+  const year = viennaDay(new Date(endAt).toISOString()).split('-')[0];
+  return endAt - Date.parse(zonedInstant(`${year}-01-01`, '00:00:00', VIENNA));
+}
 
 const number = money => (money && typeof money.amount === 'string' ? Number(money.amount) : NaN);
 
@@ -112,13 +116,13 @@ export function rowAt(cols, at) {
   while (lo < hi) { const mid = (lo + hi) >> 1; if (cols.t[mid] < at) lo = mid + 1; else hi = mid; }
   return lo;
 }
-// The window a range shows, ending at the board's current time: Day, Week and
-// Month are fixed spans; All starts at the first kept observation. The chart
-// and the comparison both use exactly this window (or its zoom).
+// Day, Week and Month are fixed spans. The year starts at Vienna midnight
+// on January 1, bounded by the observations still available.
+export const keptRange = (cols, endAt) => [rowAt(cols, endAt + 1) ? cols.t[0] : endAt - 864e5, endAt];
 export function rangeWindow(cols, range, endAt) {
-  const span = rangeSpanMs(range);
-  if (span) return [endAt - span, endAt];
-  return [rowAt(cols, endAt + 1) ? cols.t[0] : endAt - 864e5, endAt];
+  if (range === 'ytd') return presetWindow(keptRange(cols, endAt), range);
+  const span = rangeSpanMs(range, endAt);
+  return span ? [endAt - span, endAt] : keptRange(cols, endAt);
 }
 const windowRows = (cols, [from, to]) => [rowAt(cols, from), rowAt(cols, to + 1)];
 
@@ -129,10 +133,9 @@ const windowRows = (cols, [from, to]) => [rowAt(cols, from), rowAt(cols, to + 1)
 // put unless it follows the newest time. Zooming never goes below five
 // minutes of data or beyond the range, and every result is clamped exactly,
 // so a window resting on an edge never jitters.
-export const VIEW_PRESETS = Object.freeze(['all', '1d', '1w', '1m']);
+export const VIEW_PRESETS = Object.freeze(['all', '1d', '1w', '1m', 'ytd']);
 export const MIN_VIEW_MS = 5 * 60 * 1000;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-export const keptRange = (cols, endAt) => rangeWindow(cols, 'all', endAt);
 export const minSpan = ([k0, k1]) => Math.min(MIN_VIEW_MS, k1 - k0);
 
 // A window `span` wide with `at` at fraction `frac` of it, inside the range.
@@ -161,13 +164,16 @@ export const atLiveEdge = (range, [a, b]) => range[1] - b <= Math.max(1000, (b -
 // single pixel into the past leaves Follow, and small pans add up.
 export const endsAtNewest = (range, [, b]) => b >= range[1];
 export const followWindow = (range, [a, b]) => placeWindow(range, b - a, range[1], 1);
-export const presetSpan = (range, preset) => Math.min(rangeSpanMs(preset) ?? Infinity, range[1] - range[0]);
+export const presetSpan = (range, preset) => Math.min(rangeSpanMs(preset, range[1]) ?? Infinity, range[1] - range[0]);
 export const presetWindow = (range, preset) => placeWindow(range, presetSpan(range, preset), range[1], 1);
 // The preset a window's width matches: the chosen one if it does (a Month
 // longer than the kept history shows all of it), otherwise the first.
 export function windowPreset(range, [a, b], chosen = null) {
   const near = span => Math.abs(span - (b - a)) <= Math.max(1000, span * 0.002);
-  const matches = VIEW_PRESETS.filter(p => near(presetSpan(range, p)));
+  // A panned window of the same width isn't the current calendar year.
+  const matches = VIEW_PRESETS.filter(p => p === 'ytd'
+    ? chosen === p && b === range[1] && near(Math.max(minSpan(range), presetSpan(range, p)))
+    : near(presetSpan(range, p)));
   return matches.includes(chosen) ? chosen : matches[0] ?? null;
 }
 // A window moved inside the range with its width kept (unless wider).
@@ -189,11 +195,11 @@ export function resolveView(range, { preset = 'all', view = null, follow = true 
 // ---------- What History shows, and its address ----------
 // Change draws each desk as its distance in euros from its own value at the
 // window's left edge, so every line starts at 0; Money draws the money as
-// observed. The address #results?view=curve&range=fit|day|week|month&desk=all|none|
+// observed. The address #results?view=curve&range=fit|day|week|month|ytd&desk=all|none|
 // j,joe,joel&mode=change|money names the chosen preset, desks and measure;
 // a part that is missing or unreadable keeps the current choice.
 export const HISTORY_MEASURES = Object.freeze(['change', 'money']);
-const RANGE_NAMES = Object.freeze({ all: 'fit', '1d': 'day', '1w': 'week', '1m': 'month' });
+const RANGE_NAMES = Object.freeze({ all: 'fit', '1d': 'day', '1w': 'week', '1m': 'month', ytd: 'ytd' });
 export function parseHistoryRoute(params) {
   const p = params instanceof URLSearchParams ? params : new URLSearchParams(String(params ?? '').replace(/^\?/, ''));
   const out = {}, range = p.get('range'), desk = p.get('desk'), measure = p.get('mode');

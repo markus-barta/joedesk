@@ -452,7 +452,7 @@ async function focusChecks(page, tag) {
 
 async function historyChecks(page, viewport, theme) {
   const tag = `${viewport.name} ${theme} history`;
-  for (const range of ['1d', '1w', '1m', 'all']) {
+  for (const range of ['1d', '1w', '1m', 'ytd', 'all']) {
     await page.evaluate(`document.querySelector('#histRange [data-range="${range}"]').click()`);
     await settle(page);
     const c = await page.evaluate(`(() => { const s = document.querySelector('#histChart > svg'); return { base: Number(s.dataset.base), lo: Number(s.dataset.ylo), hi: Number(s.dataset.yhi), est: s.querySelectorAll('[data-estimate]').length, gaps: s.querySelectorAll('[data-gap]').length, lines: s.querySelectorAll('path[stroke^="var(--desk-"]').length }; })()`);
@@ -622,6 +622,24 @@ try {
     const after = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
     check('phone-first', `${viewport.name} ${theme}: collapsed boxes have exactly 0 px shift on a refresh/tick`, JSON.stringify(before) === JSON.stringify(after), { before, after });
   }
+  // Compare the actual buttons, including wrapping in either scope line.
+  for (const width of [320, 360, 390, 430, 480]) {
+    await configure(page, { ...VIEWPORTS[2], width }, 'light');
+    const buttons = selectors => page.evaluate(`[...document.querySelectorAll('${selectors}')].map(b => {
+      const { x, y, width, height } = b.getBoundingClientRect();
+      return { label: b.innerText.trim(), x, y, width, height };
+    })`);
+    await go(page, 'results');
+    const summary = await buttons('#deskSeg button, #periodSeg button');
+    await go(page, 'history');
+    const curve = await buttons('#histDesks button, #histRange button');
+    check('no-shift', `${width}: Summary and Curve have the same desk and range targets`,
+      summary.map(b => b.label).join('|') === 'All desks|J|Joe|Joel|Day|Week|Month|Year|All' &&
+      summary.every(b => b.width >= 44 && b.height >= 44) &&
+      JSON.stringify(summary) === JSON.stringify(curve), { summary, curve });
+  }
+  await go(page, 'desk');
+  await setDeskDisclosures(page, false);
   // Measure the whole collapsed cards, including the market's wrapper and subtitle.
   for (const width of [390, 430]) {
     await configure(page, { ...VIEWPORTS[2], width }, 'light', { scale: 3 });

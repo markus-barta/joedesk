@@ -226,8 +226,10 @@
         <button type="button" data-view="summary" aria-controls="resultsSummary" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-results"/></svg>Summary</button>
         <button type="button" data-view="curve" aria-controls="resultsCurve" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg>Curve</button>
       </div>
-      <span class="sub" id="summarySub">Vienna days · EUR · closed trades after fees · kept holdings left out</span>
-      <span class="sub" id="histSub" hidden>Each desk’s change in € since the start of the view · paper · EUR · kept holdings left out</span>
+      <div class="results-scope">
+        <span class="sub" id="summarySub">Vienna days · EUR · closed trades after fees · kept holdings left out</span>
+        <span class="sub" id="histSub" hidden>Each desk’s change in € since the start of the view · paper · EUR · kept holdings left out</span>
+      </div>
     </div>
     <div id="resultsSummary">
     <div class="res-tools">
@@ -282,11 +284,10 @@
     </div>
 
     <div id="resultsCurve" hidden>
-    <!-- Tab order is the visual order at every width: on a phone the first
-         row is the desks and Follow (its phone copy), then Change | Money and
-         the presets; wider, Follow (the other copy) ends the one row. -->
+    <!-- Tab order follows the visible rows. Follow and Change | Money
+         occupy the stepper's row on phones. -->
     <div class="hist-tools">
-      <div class="seg" role="group" aria-label="Desks" id="histDesks"></div>
+      <div class="seg" role="group" aria-label="Desk" id="histDesks"></div>
       <button type="button" class="btn quiet hist-follow hist-follow-phone" id="histFollowPhone" data-follow aria-pressed="true" aria-describedby="histFollowHelp"><svg class="i" aria-hidden="true"><use href="#i-dot"/></svg>Follow</button>
       <div class="hist-view">
         <div class="seg" role="group" aria-label="Show" aria-describedby="histMeasureHelp" id="histMeasure">
@@ -299,6 +300,7 @@
           <button type="button" data-range="1d" aria-pressed="false">Day</button>
           <button type="button" data-range="1w" aria-pressed="true">Week</button>
           <button type="button" data-range="1m" aria-pressed="false">Month</button>
+          <button type="button" data-range="ytd" aria-pressed="false"><span class="t-long">This year</span><span class="t-short">Year</span></button>
           <button type="button" data-range="all" aria-pressed="false" aria-label="All kept history">All</button>
         </div>
         <button type="button" class="btn quiet hist-follow" id="histFollow" data-follow aria-pressed="true" aria-describedby="histFollowHelp"><svg class="i" aria-hidden="true"><use href="#i-dot"/></svg>Follow</button>

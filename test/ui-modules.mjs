@@ -2374,9 +2374,9 @@ test('JOED-154 fix 4: the History tools take no CSS order, so Tab follows what t
   walk(doc.querySelector('.hist-tools'));
   assert.deepEqual(ids, ['histDesks', 'histFollowPhone', 'histMeasure', 'histRange', 'histFollow'], 'page order: desks, Follow (phone), Change | Money, presets, Follow (wider)');
   assert.ok(['#histFollowPhone', '#histFollow'].every(id => doc.querySelector(id).getAttribute('data-follow') !== null), 'both are the one Follow toggle');
-  // Which copy shows: the phone one only at 480 px or less, the other above.
+  // Follow shares the 700px breakpoint with the Summary controls.
   assert.match(css, /\.hist-follow-phone \{ display: none; \}/);
-  const phone = css.slice(css.indexOf('@media (max-width: 480px) {\n  .hist-tools { gap: 8px; }'));
+  const phone = css.slice(css.indexOf('@media (max-width: 700px) {\n  .hist-tools { gap: 8px; }'));
   assert.match(phone.slice(0, phone.indexOf('\n}')), /\.hist-view > \.grow, #histFollow \{ display: none; \}[\s\S]*\.hist-follow-phone \{ display: inline-flex;/);
 });
 

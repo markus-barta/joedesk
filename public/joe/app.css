@@ -336,9 +336,7 @@ svg.capt { display: block; width: 100%; height: 96px; margin: 8px 0 4px; }
 .hint-touch { display: none; }
 @media (pointer: coarse) { .hint-fine { display: none; } .hint-touch { display: inline; } }
 /* Desks and Change | Money on the left, the presets and Follow on the right.
-   The view group is part of the one row (display: contents) until a phone
-   gives it a row of its own; Follow has a phone copy after the desks, so the
-   Tab order is the visual order at every width, with no CSS order. */
+   Follow has a phone copy after the desks so Tab follows visual order. */
 .hist-view { display: contents; }
 .hist-view > .grow { flex: 1; }
 .hist-follow-phone { display: none; }
@@ -375,19 +373,14 @@ svg.capt { display: block; width: 100%; height: 96px; margin: 8px 0 4px; }
 .ctl-custom .ctl-note, .ctl-custom .ctl-err { grid-column: 1 / -1; }
 .chart text.axis-note { font: 600 10.5px var(--font); fill: var(--ink-2); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; stroke-linejoin: round; }
 @media (max-width: 700px) { .btn.hist-ctl { height: 44px; } .hist-foot { min-height: 44px; } }
-/* Phones: the desks and Follow, then Change | Money and the presets in one
-   row, so the chart starts higher (the narrowest screens wrap instead). */
-@media (max-width: 480px) {
+/* Follow and Change | Money share the middle row on a phone. */
+@media (max-width: 700px) {
   .hist-tools { gap: 8px; }
-  /* At 390 px the row has 358 px: Change | Money (127 px), the gap and the
-     presets (209 px) fit in bold DejaVu Sans, wider than a phone's own face,
-     with 4 px label padding; targets keep 44 px (the .seg phone rule). */
-  .hist-view { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
   .hist-view > .grow, #histFollow { display: none; }
-  .hist-follow-phone { display: inline-flex; margin-left: auto; padding: 0 10px; }
-  #histRange { flex: 1 1 0; }
-  #histMeasure button { padding: 0 4px; }
-  #histRange button { flex: 1 1 auto; padding: 0 4px; }
+  .hist-follow-phone { display: inline-flex; padding: 0 10px; }
+  #histMeasure { flex: 1; }
+}
+@media (max-width: 480px) {
   .ctl-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .ctl-list dd { margin-bottom: 6px; }
   .ctl-custom { grid-template-columns: auto minmax(0, 1fr); }
@@ -640,6 +633,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 
 /* Summary and Curve share a heading, with the desk picker first in each view. */
 .results-heading { align-items: center; row-gap: 8px; }
+.results-scope { display: contents; }
 #howCounted { margin-top: 24px; }
 #howCounted .sec-h { margin-top: 12px; }
 /* Desk's bookkeeping shortcut leaves the disclosure control below the sticky header. */
@@ -858,9 +852,14 @@ dialog.dlg::backdrop { background: var(--scrim); }
 @media (max-width: 700px) {
   .res-tools { gap: 8px; }
   .res-tools .grow { display: none; }
-  .res-tools .seg { width: 100%; }
-  .res-tools .seg button { flex: 1; padding: 0 4px; }
-  .res-tools .step { width: 100%; justify-content: space-between; }
+  /* Size the heading to both scopes so a longer subtitle cannot shift
+     the two shared rows when the view changes. */
+  .results-scope { display: grid; flex-basis: 100%; }
+  .results-scope .sub { grid-area: 1 / 1; }
+  .results-scope .sub[hidden] { display: block !important; visibility: hidden; }
+  .res-tools .seg, #histDesks, #histRange { width: 100%; }
+  .res-tools .seg button, .hist-tools .seg button { flex: 1; padding: 0 4px; }
+  .res-tools .step { width: 100%; min-height: 50px; justify-content: space-between; }
   /* Preserve the arrow targets; let long period labels wrap in their track. */
   .res-tools .step-label { min-width: 0; grid-template-columns: minmax(0, 1fr); white-space: normal; overflow-wrap: anywhere; flex: 1; }
   .rhero { padding: 18px 16px; }

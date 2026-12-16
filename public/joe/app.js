@@ -10,7 +10,7 @@ import { createBoardFreeze } from './presentation.js';
 import { createObservedEvents } from './events.js';
 import { renderDesk, headerHealth, healthPop, forgetCharts, toggleDeskDisclosure, initBarTaps, cancelBarInteractions } from './desk.js';
 import { initAccount, renderAccount, pollAccountHistory, cancelInteractions as cancelAccountInteractions } from './account.js';
-import { renderHistory, historyChart, HS, historyPreset, toggleFollow, initHistoryInput, initHistoryControls, historyQuery, readHistoryRoute, cancelInteractions as cancelHistoryInteractions } from './history.js';
+import { renderHistory, historyChart, HS, chooseHistoryDesk, historyPreset, toggleFollow, initHistoryInput, initHistoryControls, historyQuery, readHistoryRoute, cancelInteractions as cancelHistoryInteractions } from './history.js';
 import { renderResults, showResultsView, RS, stepPeriod, choosePeriod, chooseDesk, selectDay, showMonth, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
 import { boardHealthPresentation } from './health.js';
 import { sinceStarts } from './performance.js';
@@ -312,8 +312,7 @@ function start() {
   $('#themeBtn').addEventListener('click', () => { toggleTheme(); schedule('theme'); });
   window.__joedesk.setTheme = setTheme;
 
-  // Summary uses calendar periods and a single desk filter. Curve keeps its
-  // rolling window and multi-desk selection, including across view switches.
+  // Summary's calendar and Curve's rolling window survive view switches.
   onRoute('results', (params, route) => {
     curve = params.get('view') === 'curve';
     showResultsView(curve);
@@ -325,15 +324,15 @@ function start() {
     if (b && b.getAttribute('aria-pressed') !== 'true') go('results', { query: `view=${b.dataset.view}`, push: true });
   });
 
-  // Curve controls: desk toggles, Change | Money, the window presets and
+  // Curve controls: desk filter, Change | Money, the window presets and
   // Follow; the chart and its overview strip take their own pointer, wheel
   // and keys. History reads its link (range, desk, mode) before it renders.
   $('#histDesks').addEventListener('click', e => {
     const b = e.target.closest('[data-hdesk]');
     if (!b) return;
-    const id = b.dataset.hdesk, all = ['j', 'joe', 'joel'];
-    if (id === 'all') HS.desks = HS.desks.length === 3 ? [] : all.slice();
-    else HS.desks = HS.desks.includes(id) ? HS.desks.filter(x => x !== id) : all.filter(x => x === id || HS.desks.includes(x));
+    // A tap selects the named desk just as it does on Summary. A modified
+    // click can still toggle individual lines for a Curve comparison.
+    chooseHistoryDesk(b.dataset.hdesk, e.ctrlKey || e.metaKey || e.shiftKey);
     dirtyHistory = true; render('history-desks');
   });
   $('#histRange').addEventListener('click', e => {

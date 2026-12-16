@@ -584,7 +584,11 @@ test('Results switches views in one step and old History shortcuts reveal the re
   assert.ok($('#resultsCurve #howCounted #jAcct'));
   assert.equal($('#howCounted summary').textContent, "How it's counted");
   assert.ok(!$('#howCounted').hasAttribute('open'));
-  assert.deepEqual(page.querySelectorAll('#histRange button').map(b => b.textContent), ['Day', 'Week', 'Month', 'All']);
+  for (const id of ['periodSeg', 'histRange']) {
+    const buttons = page.querySelectorAll(`#${id} button`);
+    assert.deepEqual(buttons.map(b => b.querySelector('.t-long')?.textContent ?? b.textContent), ['Day', 'Week', 'Month', 'This year', 'All']);
+    assert.equal(buttons[3].querySelector('.t-short').textContent, 'Year');
+  }
   select('curve');
   assert.equal(b.entries.length, 3);
   b.traverse(-1); checkView('summary');
