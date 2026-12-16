@@ -554,13 +554,7 @@ test('future account observations saved as last-good by an older server are with
   assert.equal(state.panels['today.equity'].state, 'fresh');
 });
 
-test('future account observations cannot make the served data exceed the byte limit', async t => {
-  const s = await setup(t);
-  const value = snapshot();
-  value.brokerAccount.observedAt = at(1);
-  value.brokerAccount.equity.amount = '0';
-  value.brokerAccount.cash = { amount: '0', currency: 'EUR' };
-  // Two short amounts need more bytes when replaced by nulls and their reasons.
+function fillDataLimit(value) {
   const money = { amount: '1', currency: 'EUR', fx: { base: 'USD', quote: 'EUR', rate: '1',
     source: 'F'.repeat(65), observedAt: at(0) } };
   value.positions.rows = Array.from({ length: 256 }, (_, i) => ({ ...value.positions.rows[0],
@@ -574,6 +568,16 @@ test('future account observations cannot make the served data exceed the byte li
   }
   assert.equal(Buffer.byteLength(JSON.stringify(stamped)), CONTRACTS.limits.data);
   assert.equal(validateContract('data', stamped).ok, true);
+}
+
+test('future account observations cannot make the served data exceed the byte limit', async t => {
+  const s = await setup(t);
+  const value = snapshot();
+  value.brokerAccount.observedAt = at(1);
+  value.brokerAccount.equity.amount = '0';
+  value.brokerAccount.cash = { amount: '0', currency: 'EUR' };
+  // Two short amounts need more bytes when replaced by nulls and their reasons.
+  fillDataLimit(value);
   assert.equal((await s.push(value)).status, 200);
   const check = async server => {
     const state = (await server.request('/joe/state.json')).body;
@@ -764,6 +768,50 @@ test('P2 health: anonymous exact allowlist, never-received null ages and failed-
   assert.equal((await get()).body.feeds.data.ageSeconds, 60);
   s.time.ms = -1000;
   assert.equal((await get()).body.feeds.data.reason, 'clock_regressed');
+});
+
+test('read clock rollback: future receipts cannot look fresh and recover independently without writes', async t => {
+  const s = await setup(t);
+  assert.equal((await s.push(snapshot())).status, 200);
+  s.time.ms = 1000;
+  assert.equal((await s.pushResults(resultsSnapshot(101, 1000))).status, 200);
+  const before = (await s.request('/joe/state.json')).body;
+  await s.close();
+  const cold = await setup(t, { dataDir: s.dataDir });
+  for (const ms of [-1, 0, 1000]) {
+    cold.time.ms = ms;
+    const health = (await cold.request('/joe/healthz')).body;
+    const state = (await cold.request('/joe/state.json')).body;
+    assert.ok(validateContract('healthz', health).ok);
+    for (const [kind, receipt] of [['data', 0], ['history', 0], ['results', 1000]]) {
+      const read = await cold.request(`/joe/${kind}.json`);
+      const reason = ms < receipt ? 'clock_regressed' : null;
+      assert.equal(read.status, 200);
+      assert.equal(read.headers.get('x-joe-received-at'), at(receipt));
+      assert.equal(read.headers.get('x-joe-feed-reason'), reason, kind);
+      assert.equal(state.feeds[kind].reason, reason, kind);
+      assert.deepEqual(health.feeds[kind], { state: reason ? 'broken' : 'fresh',
+        reason, ageSeconds: reason ? null : (ms - receipt) / 1000 });
+      if (kind === 'data') continue;
+      const panel = state.panels[kind];
+      assert.deepEqual({ state: panel.state, reason: panel.reason, ageSeconds: panel.ageSeconds }, health.feeds[kind]);
+      assert.equal(panel.retained, Boolean(reason));
+      assert.equal(read.body.receivedAt, at(receipt));
+    }
+    assert.equal(health.snapshotAgeSeconds, ms < 0 ? null : ms / 1000);
+    assert.equal(health.gateway.checkAgeSeconds, ms < 0 ? null : ms / 1000);
+    assert.equal(health.gateway.confirmed, ms >= 0);
+  }
+  assert.deepEqual((await cold.request('/joe/state.json')).body, before);
+  assert.equal(readdirSync(s.dataDir).includes('feed-rejections.json'), false);
+
+  // A transient read fault must not clear an earlier producer rejection.
+  assert.equal((await cold.pushResults({ schema: 'unknown' })).status, 422);
+  for (const [ms, reason] of [[999, 'clock_regressed'], [1000, 'schema_unsupported']]) {
+    cold.time.ms = ms;
+    assert.equal((await cold.request('/joe/results.json')).headers.get('x-joe-feed-reason'), reason);
+    assert.equal((await cold.request('/joe/state.json')).body.panels.results.reason, reason);
+  }
 });
 
 test('healthz v2: a 47-day-old valid Fleet Config is current, never fresh or stale', async t => {
@@ -1699,6 +1747,65 @@ test('P2 Fleet receipt: stored policy constrains first ingress; unchanged reads 
   assert.equal(restarted.model.panels()['fleet-config'].ageSeconds, 60);
 });
 
+test('partial desk retention: household sums require all current inputs on both data reads', async t => {
+  for (const scoped of [false, true]) await t.test(scoped ? 'desk sources' : 'shared sources', async t => {
+    const s = await setup(t);
+    assert.equal((await s.push(snapshot())).status, 200);
+    for (const [i, field] of MONEY_FIELDS.entries()) {
+      s.time.ms += 1000;
+      const value = snapshot(102 + i, s.time.ms);
+      if (scoped) for (const desk of value.desks) desk.pnlSources = structuredClone(value.pnlSources);
+      value.desks[0].money.reasons = { [field]: 'retained_values' };
+      assert.equal((await s.push(value)).status, 200);
+      const read = await s.request('/joe/data.json');
+      const state = (await s.request('/joe/state.json')).body;
+      assert.equal(read.status, 200);
+      assert.deepEqual(state.data, read.body);
+      assert.deepEqual(validateContract('data', read.body).errors, [], field);
+      assert.equal(read.body.desks[0].money[field], null);
+      assert.equal(read.body.totals[field], null);
+      assert.equal(read.body.totals.reasons[field], 'family_projection_unavailable');
+      assert.equal(state.panels[`today.${field}`].state, 'broken');
+      assert.equal(state.panels[`today.${field}`].reason, 'family_projection_unavailable');
+      assert.equal(state.panels[`desks.j.${field}`].retained, true);
+      for (const other of MONEY_FIELDS.filter(f => f !== field)) assert.deepEqual(read.body.totals[other], value.totals[other]);
+      const period = field === 'dayPnl' ? 'day' : field === 'openPnl' ? 'open' : null;
+      if (period) assert.equal(read.body.pnlSources[period].status, 'unavailable');
+      for (const desk of read.body.desks.slice(1)) {
+        assert.deepEqual(desk.money[field], period && !scoped ? null : value.desks.find(d => d.id === desk.id).money[field]);
+        assert.equal(state.panels[`desks.${desk.id}.${field}`].state, 'fresh');
+      }
+      assert.deepEqual(state.feeds.data.value, { ...value, receivedAt: at(s.time.ms) });
+      assert.equal(s.model.feeds().history.value.points.at(-1).totals[field], null);
+    }
+  });
+});
+
+test('partial desk retention: mixed P&L evidence at the byte limit survives restart, staleness and retry', async t => {
+  const s = await setup(t);
+  const value = snapshot();
+  value.desks[0].money.reasons = { dayPnl: 'retained_values', openPnl: 'retained_values' };
+  value.desks[1].pnlSources = structuredClone(value.pnlSources);
+  fillDataLimit(value);
+  assert.equal((await s.push(value)).status, 200);
+  await s.close();
+  const cold = await setup(t, { dataDir: s.dataDir });
+  cold.time.ms = 60000;
+  assert.equal((await cold.push(value)).body.reason, 'sequence_replayed');
+  const read = await cold.request('/joe/data.json');
+  assert.equal(read.status, 200);
+  assert.deepEqual(validateContract('data', read.body).errors, []);
+  assert.equal(read.headers.get('x-joe-feed-reason'), null);
+  for (const field of ['dayPnl', 'openPnl']) {
+    assert.equal(read.body.totals[field], null);
+    assert.equal(read.body.totals.reasons[field], 'family_projection_unavailable');
+    assert.equal(read.body.desks[0].money[field], null);
+    assert.deepEqual(read.body.desks[1].money[field], value.desks[1].money[field]);
+    assert.equal(read.body.desks[2].money[field], null);
+  }
+  assert.deepEqual(cold.model.feeds().data.value, { ...value, receivedAt: at(0) });
+});
+
 test('P2 isolation: single unavailable desk and coupled equity/total P&L keep sibling receipts', async t => {
   const s = await setup(t); await s.push(snapshot());
   s.time.ms = 30000;
@@ -1759,6 +1866,40 @@ test('P2 history: dedupe generation, null gaps and composite per-desk bases surv
   assert.equal(points[1].desks.j.historyBasis, 'j.changed.v2');
   assert.deepEqual(points[1].desks.j.accounting, gap.desks[0].accounting);
   assert.equal(points[1].desks.joe.historyBasis, 'joe.paper.v2');
+});
+
+test('account history headers: use the account receipt and reason across independent store failures', async t => {
+  let failing;
+  const s = await setup(t, { write: (file, ...args) => {
+    if (basename(file) === failing) throw new Error('synthetic write failure');
+    atomicWrite(file, ...args);
+  } });
+  const check = async (receipt, reason) => {
+    const read = await s.request('/joe/account-history.json');
+    assert.equal(read.status, 200);
+    assert.equal(read.body.receivedAt, receipt);
+    assert.equal(read.body.reason, reason);
+    assert.equal(read.headers.get('x-joe-server-now'), at(s.time.ms));
+    assert.equal(read.headers.get('x-joe-received-at'), receipt);
+    assert.equal(read.headers.get('x-joe-feed-reason'), reason);
+  };
+  await check(null, 'feed_not_received');
+  assert.equal((await s.push(snapshot())).status, 200);
+  failing = 'account-history-state.json';
+  s.time.ms = 30000;
+  assert.equal((await s.push(snapshot(102, s.time.ms))).status, 200);
+  assert.equal((await s.request('/joe/history.json')).body.receivedAt, at(30000));
+  await check(at(0), 'history_write_failed');
+  failing = 'history-state.json';
+  s.time.ms = 60000;
+  assert.equal((await s.push(snapshot(103, s.time.ms))).body.historyReason, 'history_write_failed');
+  await check(at(60000), null);
+  failing = 'account-closes-state.json';
+  s.time.ms = 90000;
+  const next = snapshot(104, s.time.ms);
+  next.brokerAccount.observedAt = next.generatedAt;
+  assert.equal((await s.push(next)).body.accountClosesReason, 'history_write_failed');
+  await check(at(90000), null);
 });
 
 test('P2 storage: data and history write failures are explicit and preserve independent last-good', async t => {

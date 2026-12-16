@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import release from "./release.json" with { type: "json" };
 import { CONTRACTS, validateContract } from "./contracts/index.mjs";
-import { createReadModel } from "./server/read-model.mjs";
+import { createReadModel, receiptAhead } from "./server/read-model.mjs";
 import { healthProjection } from "./server/health.mjs";
 import { nextFleetRevision, withNextFleetRevision } from "./fleet-config.mjs";
 import { normalizeFleetConfig, appendFleetNormalizationAudit, validateFleetActions, FLEET_ACTION_LOG_MAX } from "./server/fleet-normalization.mjs";
@@ -206,11 +206,11 @@ const CONTRACT_FILES = Object.freeze(Object.fromEntries([
   "manifest.json", "common.schema.json", "reason.schema.json", "data.schema.json", "history.schema.json", "results.schema.json", "fleet-config.schema.json", "healthz.schema.json",
 ].map(name => [`/joe/contracts/${name}`, name])));
 const SHARED_FILES = Object.freeze({ "/joe/time.mjs": "time.mjs", "/joe/market-calendar.json": "market-calendar.json" });
-function feedHeaders(kind) {
-  const feed = model.feeds()[kind];
+function feedHeaders(feed, now = clock()) {
   const receivedAt = feed.value?.receivedAt ?? feed.receivedAt;
-  return { "X-Joe-Server-Now": clock(),
-    ...(feed.reason ? { "X-Joe-Feed-Reason": feed.reason } : {}),
+  const reason = receiptAhead(feed, now) ? "clock_regressed" : feed.reason;
+  return { "X-Joe-Server-Now": now,
+    ...(reason ? { "X-Joe-Feed-Reason": reason } : {}),
     ...(feed.generatedAdvancedAt ? { "X-Joe-Generated-Advanced-At": feed.generatedAdvancedAt } : {}),
     ...(receivedAt ? { "X-Joe-Received-At": receivedAt } : {}) };
 }
@@ -603,7 +603,7 @@ function sendFleetConfig(req, res) {
   }
   const etag = `"${config.rev}"`;
   const headers = {
-    ...feedHeaders("fleet-config"),
+    ...feedHeaders(model.feeds()["fleet-config"]),
     ETag: etag,
     "Cache-Control": "private, no-cache",
     "X-Joe-Fleet-Source-Path": source.path,
@@ -874,27 +874,28 @@ function handleStatic(req, res, urlPath) {
   }
 
   if (urlPath === "/joe/data.json") {
-    const value = model.view().data;
-    sendJson(res, value ? 200 : 503, value ?? { ok: false, reason: model.feeds().data.reason }, feedHeaders("data"));
+    const { data, feeds, serverNow } = model.view();
+    sendJson(res, data ? 200 : 503, data ?? { ok: false, reason: feeds.data.reason }, feedHeaders(feeds.data, serverNow));
     return;
   }
   if (urlPath === "/joe/history.json") {
     const feed = model.feeds().history;
-    sendJson(res, feed.value ? 200 : 503, feed.value ?? { ok: false, schema: CONTRACTS.contracts.history, reason: feed.reason }, feedHeaders("history"));
+    sendJson(res, feed.value ? 200 : 503, feed.value ?? { ok: false, schema: CONTRACTS.contracts.history, reason: feed.reason }, feedHeaders(feed));
     return;
   }
   if (urlPath === "/joe/account-history.json") {
-    sendJson(res, 200, model.accountHistory(), feedHeaders("history"));
+    const account = model.accountHistory();
+    sendJson(res, 200, account, feedHeaders(account));
     return;
   }
   if (urlPath === "/joe/history-continuity.json") {
-    sendJson(res, 200, model.historyContinuity(), feedHeaders("history"));
+    sendJson(res, 200, model.historyContinuity(), feedHeaders(model.feeds().history));
     return;
   }
   if (urlPath === "/joe/results.json") {
     const feed = model.feeds().results;
     const value = projectResults(feed.value);
-    sendJson(res, value ? 200 : 503, value ?? { ok: false, schema: CONTRACTS.contracts.results, reason: feed.reason }, feedHeaders("results"));
+    sendJson(res, value ? 200 : 503, value ?? { ok: false, schema: CONTRACTS.contracts.results, reason: feed.reason }, feedHeaders(feed));
     return;
   }
   if (urlPath === "/joe/state.json") {
