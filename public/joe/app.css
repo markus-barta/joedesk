@@ -292,7 +292,7 @@ code, .mono { font-family: var(--mono); font-size: 11.5px; }
 .keep-cap > .i { color: var(--ink-3); margin-top: 2px; }
 
 /* ---------- History ---------- */
-.hist-tools { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; margin: 18px 0 12px; }
+.hist-tools { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 14px 0 12px; }
 .hist-help { font-size: 12.5px; color: var(--ink-3); margin-top: 8px; }
 .hist-compare { font-size: 13.5px; color: var(--ink-2); margin-top: 4px; }
 .hcard { padding: 18px 20px 14px; margin-top: 12px; }
@@ -638,7 +638,18 @@ dialog.dlg::backdrop { background: var(--scrim); }
    amount or sentence, moves nothing (exactly 0 px). Dialog chrome is shared
    and stays with the dialog rules just above. */
 
-/* Controls: period tabs, the stepper, the desk filter. The stepper label and
+/* Summary and Curve share a heading, with the desk picker first in each view. */
+.results-heading { align-items: center; row-gap: 8px; }
+#howCounted { margin-top: 24px; }
+#howCounted .sec-h { margin-top: 12px; }
+/* Desk's bookkeeping shortcut leaves the disclosure control below the sticky header. */
+#j-accounting, #jAcct { scroll-margin-top: 124px; }
+@media (max-width: 480px) {
+  #resultsViews { margin-left: auto; }
+  #resultsViews .i { display: none; }
+}
+
+/* Controls: desk filter, the stepper, period tabs. The stepper label and
    the month title keep one width: their widest forms sit invisibly in the
    same grid cell, in whatever font the browser has. */
 .res-tools { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin: 14px 0 12px; }
@@ -695,9 +706,9 @@ dialog.dlg::backdrop { background: var(--scrim); }
    that steps its size down to the tile's own width (never clips), what it means. */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 /* More stats stays in the document while closed, out of layout and tab order. */
-.more-stats > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
-.more-stats:not([open]) > :not(summary) { display: none; }
-.more-stats #periodResult { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.more-stats > summary, #howCounted > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.more-stats:not([open]) > :not(summary), #howCounted:not([open]) > :not(summary) { display: none; }
+.more-stats #tradeCount { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .tile { container-type: inline-size; display: grid; grid-template-rows: 26px 30px 18px; row-gap: 2px; min-width: 0; padding: 12px 14px 11px; }
 .tile-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-top h3 { flex: 1; min-width: 0; font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--ink-2); }
@@ -846,6 +857,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 }
 @media (max-width: 700px) {
   .res-tools { gap: 8px; }
+  .res-tools .grow { display: none; }
   .res-tools .seg { width: 100%; }
   .res-tools .seg button { flex: 1; padding: 0 4px; }
   .res-tools .step { width: 100%; justify-content: space-between; }
@@ -896,8 +908,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .cal .agenda-date { display: inline; }
   .cal .grid-date { display: none; }
   .tiles { grid-template-columns: minmax(0, 1fr); }
-  /* Keep the result and its scope together when the amount gains a digit. */
-  .more-stats #periodResult { font-size: 12px; letter-spacing: -.02em; }
+  /* Keep the trade count and split together on narrow screens. */
+  .more-stats #tradeCount { font-size: 12px; letter-spacing: -.02em; }
 }
 /* ==================== end of Results ==================== */
 
@@ -1600,7 +1612,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 }
 
 /* ---------- Header, nav and the phone's bottom bar ----------
-   One row at every width: the brand, PAPER, Desk · Results · History, the
+   One row at every width: the brand, PAPER, Desk · Results, the
    light (it opens Details), Settings as a gear and the theme button. Above
    480 px the nav stays in the header; up to 480 px it is a bottom bar: a
    solid surface with a hairline, padded clear of the safe area, and the

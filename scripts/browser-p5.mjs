@@ -1622,7 +1622,7 @@ try {
       const tag = `390 ${theme} day sheet`;
       await configure(page, PHONE, theme);
       await load(page, b.url, 'results');
-      await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
+      await waitFor(page, `/^[0-9]+$/.test(document.querySelector('#tradeCount .num')?.textContent)`);
       const day = await ev(`[...document.querySelectorAll('#cal [data-day]')].filter(c => /from\\s\\d+\\strade/.test(c.getAttribute('aria-label'))).at(-1).dataset.day`);
       await tap(`#cal [data-day="${day}"]`);
       const tapped = await ev(`(() => { const a = document.activeElement; return { open: document.getElementById('daySheet').open, active: a?.id, outline: getComputedStyle(a).outlineStyle, visible: a.matches(':focus-visible') }; })()`);

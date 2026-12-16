@@ -168,7 +168,6 @@
     <nav class="nav seg" aria-label="Screens">
       <button type="button" data-go="desk" aria-label="Desk"><svg class="i" aria-hidden="true"><use href="#i-desk"/></svg><span>Desk</span></button>
       <button type="button" data-go="results" aria-label="Results"><svg class="i" aria-hidden="true"><use href="#i-results"/></svg><span>Results</span></button>
-      <button type="button" data-go="history" aria-label="History"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg><span>History</span></button>
     </nav>
     <button type="button" class="hdr-health" id="hdrHealth" aria-expanded="false" aria-controls="healthPop" aria-haspopup="dialog" aria-label="Loading board status. Open status details."><svg class="i tone-none" aria-hidden="true"><use href="#i-ring"/></svg><span class="lbl"><b>Loading</b></span></button>
     <button type="button" class="icon-btn gear" id="settingsBtn" data-go="settings" aria-label="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></button>
@@ -221,8 +220,24 @@
   </section>
 
   <section class="screen" id="scr-results" aria-labelledby="resTitle">
-    <div class="scr-h"><h1 id="resTitle">Results</h1><span class="sub">Vienna days · EUR · closed trades after fees · kept holdings left out</span></div>
+    <div class="scr-h results-heading">
+      <h1 id="resTitle">Results</h1>
+      <div class="seg" role="group" aria-label="Results view" id="resultsViews">
+        <button type="button" data-view="summary" aria-controls="resultsSummary" aria-pressed="true"><svg class="i" aria-hidden="true"><use href="#i-results"/></svg>Summary</button>
+        <button type="button" data-view="curve" aria-controls="resultsCurve" aria-pressed="false"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg>Curve</button>
+      </div>
+      <span class="sub" id="summarySub">Vienna days · EUR · closed trades after fees · kept holdings left out</span>
+      <span class="sub" id="histSub" hidden>Each desk’s change in € since the start of the view · paper · EUR · kept holdings left out</span>
+    </div>
+    <div id="resultsSummary">
     <div class="res-tools">
+      <div class="seg" role="group" aria-label="Desk" id="deskSeg"></div>
+      <div class="step" role="group" aria-label="Move period">
+        <button type="button" class="icon-btn" id="prevPer" aria-label="Previous period"><svg class="i" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
+        <span class="step-label" id="perLabel" aria-live="polite"></span>
+        <button type="button" class="icon-btn" id="nextPer" aria-label="Next period"><svg class="i" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+      </div>
+      <span class="grow"></span>
       <div class="seg" role="group" aria-label="Period" id="periodSeg">
         <button type="button" data-period="day" aria-pressed="false">Day</button>
         <button type="button" data-period="week" aria-pressed="true">Week</button>
@@ -230,13 +245,6 @@
         <button type="button" data-period="ytd" aria-pressed="false"><span class="t-long">This year</span><span class="t-short">Year</span></button>
         <button type="button" data-period="all" aria-pressed="false">All</button>
       </div>
-      <div class="step" role="group" aria-label="Move period">
-        <button type="button" class="icon-btn" id="prevPer" aria-label="Previous period"><svg class="i" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
-        <span class="step-label" id="perLabel" aria-live="polite"></span>
-        <button type="button" class="icon-btn" id="nextPer" aria-label="Next period"><svg class="i" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
-      </div>
-      <span class="grow"></span>
-      <div class="seg" role="group" aria-label="Desk" id="deskSeg"></div>
     </div>
     <section class="card rhero" id="rhero" aria-label="Result for the period">
       <div class="rhero-l" id="rheroL"></div>
@@ -249,7 +257,7 @@
       <div class="tiles" id="headlineTiles" role="list" aria-label="Headline stats"></div>
       <details class="more-stats">
         <summary>More stats</summary>
-        <p id="periodResult"></p>
+        <p id="tradeCount"></p>
         <div class="tiles" id="moreTiles" role="list" aria-label="More stats"></div>
       </details>
     </div>
@@ -271,10 +279,9 @@
       </div>
       <div class="daypanel" id="daypanel" aria-live="polite"></div>
     </section>
-  </section>
+    </div>
 
-  <section class="screen" id="scr-history" aria-labelledby="histTitle">
-    <div class="scr-h"><h1 id="histTitle">History</h1><span class="sub" id="histSub">Each desk’s change in € since the start of the view · paper · EUR · kept holdings left out</span></div>
+    <div id="resultsCurve" hidden>
     <!-- Tab order is the visual order at every width: on a phone the first
          row is the desks and Follow (its phone copy), then Change | Money and
          the presets; wider, Follow (the other copy) ends the one row. -->
@@ -289,10 +296,10 @@
         <p class="vh" id="histMeasureHelp">Change starts every desk at zero at the left edge of the shown window; Money shows each desk’s money as observed.</p>
         <span class="grow" aria-hidden="true"></span>
         <div class="seg" role="group" aria-label="Range" id="histRange">
-          <button type="button" data-range="all" aria-pressed="false">Fit all</button>
           <button type="button" data-range="1d" aria-pressed="false">Day</button>
           <button type="button" data-range="1w" aria-pressed="true">Week</button>
           <button type="button" data-range="1m" aria-pressed="false">Month</button>
+          <button type="button" data-range="all" aria-pressed="false" aria-label="All kept history">All</button>
         </div>
         <button type="button" class="btn quiet hist-follow" id="histFollow" data-follow aria-pressed="true" aria-describedby="histFollowHelp"><svg class="i" aria-hidden="true"><use href="#i-dot"/></svg>Follow</button>
       </div>
@@ -353,14 +360,16 @@
       <p class="hist-help"><span id="histBasis"></span> <span id="histThin"></span> Vienna time · dashed lines mark midnight · JoeDesk keeps the last 14 days</p>
     </section>
     <div class="hist-cols">
-      <div>
+      <details id="howCounted">
+        <summary>How it's counted</summary>
         <div class="sec-h" id="j-accounting"><span class="ico-sq"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></span><h2>J’s bookkeeping</h2><span class="sub">J and its sub-desks J2 to J5</span></div>
         <div id="jAcct"></div>
-      </div>
+      </details>
       <div>
         <div class="sec-h"><span class="ico-sq"><svg class="i" aria-hidden="true"><use href="#i-log"/></svg></span><h2>Desk changes</h2><span class="sub">Seen by this browser while JoeDesk was open</span></div>
         <ul class="events" id="events"></ul>
       </div>
+    </div>
     </div>
   </section>
 
@@ -413,7 +422,6 @@
 <nav class="bottom-nav" aria-label="Screens">
   <button type="button" data-go="desk"><svg class="i" aria-hidden="true"><use href="#i-desk"/></svg>Desk</button>
   <button type="button" data-go="results"><svg class="i" aria-hidden="true"><use href="#i-results"/></svg>Results</button>
-  <button type="button" data-go="history"><svg class="i" aria-hidden="true"><use href="#i-history"/></svg>History</button>
 </nav>
 
 <!-- The LIVE gate: three fixed-size steps; it ends disabled and never sends anything -->

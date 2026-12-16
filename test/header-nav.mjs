@@ -24,8 +24,9 @@ if (nodeModule.registerHooks) {
   nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
 export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
 }
-const { SCREENS, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } = await import('../public/joe/route.js');
+const { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } = await import('../public/joe/route.js');
 const results = await import('../public/joe/results.js');
+const { HS, readHistoryRoute, historyQuery } = await import('../public/joe/history.js');
 const { moneyNoWrap } = await import('../public/joe/ui.js');
 const { MINUS, NB } = await import('../public/joe/format.js');
 const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
@@ -36,14 +37,14 @@ const elements = node => node.children.filter(child => typeof child !== 'string'
 const DESK = { screen: 'desk', anchor: null, query: '', known: false };
 
 test('routes: a screen, an anchor to scroll to and the screen’s own query; anything else is Desk', () => {
-  assert.deepEqual(SCREENS, ['desk', 'results', 'history', 'settings', 'system']);
+  assert.deepEqual(SCREENS, ['desk', 'results', 'settings', 'system']);
   assert.deepEqual(parseRoute('#desk'), { screen: 'desk', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#results?period=day&date=2026-10-28&desk=j'), { screen: 'results', anchor: null, query: 'period=day&date=2026-10-28&desk=j', known: true });
-  assert.deepEqual(parseRoute('#history?range=week&mode=money'), { screen: 'history', anchor: null, query: 'range=week&mode=money', known: true });
+  assert.deepEqual(parseRoute('#history?range=week&mode=money'), { screen: 'results', anchor: null, query: 'view=curve&range=week&mode=money', known: true });
   assert.deepEqual(parseRoute('#settings'), { screen: 'settings', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#system'), { screen: 'system', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('#settings/mode'), { screen: 'settings', anchor: 'mode', query: '', known: true });
-  assert.deepEqual(parseRoute('#history/j-accounting?range=week'), { screen: 'history', anchor: 'j-accounting', query: 'range=week', known: true });
+  assert.deepEqual(parseRoute('#history/j-accounting?range=week'), { screen: 'results', anchor: 'j-accounting', query: 'view=curve&range=week', known: true });
   assert.deepEqual(parseRoute('#results/'), { screen: 'results', anchor: null, query: '', known: true });
   assert.deepEqual(parseRoute('results?desk=joe'), { screen: 'results', anchor: null, query: 'desk=joe', known: true });
   for (const hash of ['', '#', '#nowhere', '#nowhere?period=day', '#Results', '#desk2', '#?period=day', null, undefined]) {
@@ -52,10 +53,12 @@ test('routes: a screen, an anchor to scroll to and the screen’s own query; any
 });
 
 test('routes: the address keeps the screen and its query; an anchor only scrolls', () => {
-  for (const hash of ['#desk', '#results?period=day&date=2026-10-28&desk=all', '#history?range=week&mode=money', '#settings']) {
+  for (const hash of ['#desk', '#results?period=day&date=2026-10-28&desk=all', '#results?view=curve&range=week&mode=money', '#settings']) {
     assert.equal(routeHash(parseRoute(hash)), hash);
   }
   assert.equal(routeHash({ screen: 'settings' }), '#settings');
+  assert.equal(routeHash(parseRoute('#history')), '#results?view=curve');
+  assert.equal(routeHash(parseRoute('#history/j-accounting?range=day&desk=j,joel&mode=money')), '#results?view=curve&range=day&desk=j,joel&mode=money');
   assert.equal(routeHash(parseRoute('#settings/mode')), '#settings');
   assert.ok(sameRoute(parseRoute('#settings/mode'), { screen: 'settings', query: '' }));
   assert.ok(sameRoute(parseRoute('#results?desk=j'), { screen: 'results', query: 'desk=j' }));
@@ -66,7 +69,7 @@ test('routes: the address keeps the screen and its query; an anchor only scrolls
 test('history steps: the reader’s own navigation pushes; every other arrival only corrects the address', () => {
   const results = { screen: 'results', query: '' };
   assert.equal(historyStep('#desk', results, true), 'push');
-  assert.equal(historyStep('#desk', { screen: 'history', query: 'range=week&mode=money' }, true), 'push');
+  assert.equal(historyStep('#desk', parseRoute('#history?range=week&mode=money'), true), 'push');
   assert.equal(historyStep('#results?period=day', results, true), 'push');
   assert.equal(historyStep('#results', results, true), null, 'the shown screen adds no entry');
   assert.equal(historyStep('#results?period=day', { screen: 'results', query: 'period=day' }, true), null);
@@ -100,19 +103,19 @@ test('route readers: each screen gets its own parameters before it renders, poss
   const seen = [];
   try {
     onRoute('results', (params, r) => seen.push(['results', params.get('period'), params.get('date'), params.get('desk'), r.screen]));
-    onRoute('history', params => seen.push(['history', [...params].map(([k, v]) => `${k}=${v}`).join('&')]));
+    onRoute('system', params => seen.push(['system', [...params].map(([k, v]) => `${k}=${v}`).join('&')]));
     applyRoute({ screen: 'results', query: 'period=day&date=2026-10-28&desk=j' });
     applyRoute({ screen: 'results', query: '' });
-    applyRoute({ screen: 'history', query: 'range=week&mode=money' });
+    applyRoute({ screen: 'system', query: 'from=bookmark' });
     applyRoute({ screen: 'desk', query: 'ignored=1' });
     applyRoute({ screen: 'settings' });
-    assert.deepEqual(seen, [['results', 'day', '2026-10-28', 'j', 'results'], ['results', null, null, null, 'results'], ['history', 'range=week&mode=money']]);
+    assert.deepEqual(seen, [['results', 'day', '2026-10-28', 'j', 'results'], ['results', null, null, null, 'results'], ['system', 'from=bookmark']]);
     onRoute('results', () => seen.push('replaced'));
     applyRoute({ screen: 'results', query: 'period=week' });
     assert.equal(seen.at(-1), 'replaced');
     assert.equal(seen.length, 4);
   } finally {
-    onRoute('results', undefined); onRoute('history', undefined);
+    onRoute('results', undefined); onRoute('system', undefined);
   }
 });
 
@@ -126,7 +129,7 @@ test('route readers: each screen gets its own parameters before it renders, poss
 function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   const entries = [...Array.from({ length: previousEntries }, (_, i) => ({ hash: `#desk?old=${i}`, state: null })), { hash: '#desk', state: null }];
   const timers = new Map(), rendered = new Set(), observers = new Set(), calls = [];
-  const tall = { desk: 3000, results: 2400, history: 2400, settings: 2400, system: 2400 };
+  const tall = { desk: 3000, results: 2400, settings: 2400, system: 2400 };
   let listeners = new Map(), index = previousEntries, clock = 0, timerId = 0, visible = 'desk', y = 0, data = true;
   const push = entry => {
     entries.splice(index + 1, Infinity, entry); index++;
@@ -183,7 +186,7 @@ const REGIONS = [/^  let shown = [\s\S]*?^  function go\(next[\s\S]*?^  \}$/m, /
   /^  try \{ history\.scrollRestoration[\s\S]*?^  go\(first\.screen[^\n]*$/m];
 function boot(source, b, extra = {}) {
   const code = REGIONS.map(re => { const m = re.exec(source); assert.ok(m, `app.js region ${re}`); return m[0]; }).join('\n');
-  const ctx = { SCREENS, parseRoute, routeHash, sameRoute, historyStep, linkRoute, applyRoute, onAddress, createPlaces,
+  const ctx = { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, applyRoute, onAddress, createPlaces,
     screen: 'desk', dirtyHistory: false, freeze: { frozen: () => false }, __joedesk: {}, tips: { hide() {} }, closePop() {}, forgetCharts() {}, forgetResults() {},
     feed: { refreshActions() {} }, guard: (_name, fn) => fn(), render: () => b.render(), SETTINGS_SECTIONS: [], showSection() {},
     $: selector => ({ classList: { toggle: (_name, on) => { if (on) b.show(selector.slice('#scr-'.length)); } } }), $$: () => [],
@@ -192,6 +195,7 @@ function boot(source, b, extra = {}) {
   ctx.window = ctx;
   createContext(ctx);
   runInContext(code, ctx);
+  if (extra.onRoute) runInContext(source.match(/^  onRoute\('results',[\s\S]*?^  \$\('#resultsViews'\)[\s\S]*?^  \}\);/m)[0], ctx);
   return runInContext('go', ctx);
 }
 
@@ -224,7 +228,7 @@ test('the gear links to System and a legacy Settings link opens the moved headin
 test('routes: a full 50-entry browser history still pushes one place per arrival, canonical corrections replace it, and the active gear adds none', () => {
   const b = browser({ historyLimit: 50, previousEntries: 49 }), go = boot(app, b);
   const home = '#results?period=week&date=2026-10-14&desk=all';
-  const linked = '#history?range=week&desk=all&mode=money';
+  const linked = '#results?view=curve&range=week&desk=all&mode=money';
   const deep = '#results?period=day&date=2026-10-28&desk=j';
   go('results', { push: true });
   assert.equal(writeRoute('results', home.split('?')[1]), true);
@@ -234,7 +238,7 @@ test('routes: a full 50-entry browser history still pushes one place per arrival
   assert.deepEqual(b.entries, before, 'the active gear repeats neither the entry nor its state');
   const link = linkRoute({ button: 0 }, { getAttribute: name => name === 'href' ? '#history?range=week&mode=money' : null });
   go(link.screen, { ...link, push: true });
-  assert.equal(writeRoute('history', linked.split('?')[1]), true);
+  assert.equal(writeRoute('results', linked.split('?')[1]), true);
   b.typed(deep);
   assert.equal(b.win.history.length, 50, 'a push evicts an old entry: length cannot count new arrivals here');
   assert.deepEqual(b.entries.slice(-5).map(e => e.hash), ['#desk', home, '#settings', linked, deep]);
@@ -332,9 +336,9 @@ test('places: a browser-made entry gets no save from the screen before it, opens
   b.scroll(1500);
   // The pending save runs after the browser made the entry, before the board takes it up.
   b.typed('#history?range=week&mode=money', () => b.tick(1000));
-  assert.equal(b.win.location.hash, '#history?range=week&mode=money');
+  assert.equal(b.win.location.hash, '#results?view=curve&range=week&mode=money');
   assert.equal(b.entries[b.index].state?.joeScrollY, undefined, 'no place written into the new entry');
-  assert.equal(b.win.scrollY, 0, 'History opens at its top');
+  assert.equal(b.win.scrollY, 0, 'Curve opens at its top');
   b.traverse(-1);
   assert.equal(b.win.scrollY, 1500, 'Back returns to Results where it was left');
 });
@@ -411,7 +415,7 @@ test('places: many short scrolls stay within the history budget, navigation goes
   // Straight from a minute of scrolling: the nav, then Back.
   const left = y;
   go('history', { push: true });
-  assert.equal(b.win.location.hash, '#history', 'navigation goes through');
+  assert.equal(b.win.location.hash, '#results?view=curve', 'navigation goes through');
   b.traverse(-1);
   assert.equal(b.win.location.hash, '#results');
   assert.equal(b.win.scrollY, left, 'Back returns to the place left on Results');
@@ -476,15 +480,13 @@ test('screen writer: fifty changes of the view in 30 s between scrolls stay with
   assert.equal(b.entries[b.index].state.joeScrollY, 1234, 'the last place is in the entry, for a reload');
 });
 
-test('active nav: the screen already shown adds no entry, whatever query it gave its address, and Back leaves it (Results, History, Settings)', () => {
-  // History's own query stands in for JOED-154's (#history?range=…&desk=…&mode=…).
-  for (const [name, own] of [['results', 'period=week&date=2026-10-14&desk=all'], ['history', 'range=fit&desk=all&mode=change'], ['settings', null]]) {
+test('active nav: the screen already shown adds no entry, whatever query it gave its address, and Back leaves it (Summary, Curve, Settings)', () => {
+  for (const [name, own] of [['results', 'period=week&date=2026-10-14&desk=all'], ['results', 'view=curve&range=fit&desk=all&mode=change'], ['settings', null]]) {
     const b = browser(), go = boot(app, b), reads = [];
     onRoute(name, (_params, route) => reads.push(route.query));
     try {
       go(name, { push: true });
-      // The screen names its view in its address, a correction of that entry
-      // (Results' render; History's own query once JOED-154 is in).
+      // The screen names its view in its address, a correction of that entry.
       if (own) assert.equal(writeRoute(name, own), true);
       const hash = own ? `#${name}?${own}` : `#${name}`, entries = b.entries.length;
       assert.deepEqual([b.win.location.hash, entries], [hash, 2], `${name}: Desk, then one entry for ${name}`);
@@ -510,7 +512,7 @@ test('active nav: the screen already shown adds no entry, whatever query it gave
   }
 });
 
-test('active nav: the screen already shown keeps its state; its reader does not run again for its own nav, the gear or an anchor (Results’ browsed month, History’s view)', () => {
+test('active nav: the screen already shown keeps its state; its reader does not run again for its own nav, the gear or an anchor (Results’ browsed month)', () => {
   // Results, through app.js's own reader and the real results.js.
   {
     const b = browser(), go = boot(app, b), reads = [];
@@ -547,22 +549,66 @@ test('active nav: the screen already shown keeps its state; its reader does not 
       Object.assign(results.RS, saved);
     }
   }
-  // History: a reader that resets its view, as one taking JOED-154's query would.
-  {
-    const b = browser(), go = boot(app, b);
-    let view = 'zoomed', reads = 0;
-    onRoute('history', () => { reads++; view = 'reset'; });
-    try {
-      go('history', { push: true });
-      assert.equal(writeRoute('history', 'range=fit&desk=all&mode=change'), true);
-      view = 'zoomed'; reads = 0;
-      go('history', { push: true });
-      go('history', { anchor: 'j-accounting', push: true });
-      assert.deepEqual([view, reads, b.win.location.hash], ['zoomed', 0, '#history?range=fit&desk=all&mode=change']);
-    } finally {
-      onRoute('history', undefined);
-    }
-  }
+});
+
+test('Results switches views in one step and old History shortcuts reveal the requested Curve detail', t => {
+  const before = globalThis.document, saved = { ...HS }, b = browser();
+  t.after(() => {
+    if (before === undefined) delete globalThis.document; else globalThis.document = before;
+    Object.assign(HS, saved);
+    onRoute('results', undefined);
+  });
+  const page = globalThis.document = htmlDocument(html), $ = selector => page.querySelector(selector);
+  page.body = $('body');
+  let click, reads = 0, scrolled = false;
+  $('#resultsViews').addEventListener = (_, fn) => { click = fn; };
+  $('#j-accounting').scrollIntoView = () => { scrolled = $('#howCounted').open; };
+  const go = boot(app, b, { $, $$: selector => page.querySelectorAll(selector), document: page,
+    onRoute, showResultsView: results.showResultsView, requestResultsRoute: results.requestResultsRoute,
+    readHistoryRoute: params => { reads++; readHistoryRoute(params); } });
+  const select = view => click({ target: $(`#resultsViews [data-view="${view}"]`) });
+  const checkView = view => {
+    assert.equal(page.body.dataset.screen, 'results');
+    assert.equal($('.nav [aria-current="page"]').dataset.go, 'results');
+    assert.equal($('.bottom-nav [aria-current="page"]').dataset.go, 'results');
+    assert.equal($('#resultsViews [aria-pressed="true"]').dataset.view, view);
+    assert.equal($('#resultsSummary').hidden, view === 'curve');
+    assert.equal($('#resultsCurve').hidden, view === 'summary');
+    assert.equal($('#histSub').hidden, view === 'summary');
+    assert.equal($('#summarySub').hidden, view === 'curve');
+  };
+  go('results', { push: true });
+  checkView('summary');
+  select('curve');
+  checkView('curve');
+  assert.ok($('#resultsCurve #howCounted #jAcct'));
+  assert.equal($('#howCounted summary').textContent, "How it's counted");
+  assert.ok(!$('#howCounted').hasAttribute('open'));
+  assert.deepEqual(page.querySelectorAll('#histRange button').map(b => b.textContent), ['Day', 'Week', 'Month', 'All']);
+  select('curve');
+  assert.equal(b.entries.length, 3);
+  b.traverse(-1); checkView('summary');
+  b.traverse(1); checkView('curve');
+  select('summary'); checkView('summary');
+  b.typed('#history?range=day&desk=j,joel&mode=money');
+  checkView('curve');
+  assert.equal(historyQuery(), 'range=day&desk=j,joel&mode=money');
+  assert.equal(b.win.location.hash, '#results?view=curve&range=day&desk=j,joel&mode=money');
+  HS.view = [100, 200];
+  reads = 0;
+  go('results', { push: true });
+  go('history', { anchor: 'j-accounting', push: true });
+  assert.deepEqual([HS.view, reads, b.entries.length, scrolled], [[100, 200], 0, 5, true]);
+  go('desk', { push: true });
+  $('#howCounted').open = scrolled = false;
+  go('history', { anchor: 'j-accounting', push: true });
+  checkView('curve');
+  assert.equal(scrolled, true, 'Desk opens the disclosure before scrolling to its heading');
+  $('#howCounted').open = scrolled = false;
+  $('#jAcct').scrollIntoView = () => { scrolled = $('#howCounted').open; };
+  b.typed('#history/jAcct?range=month');
+  checkView('curve');
+  assert.equal(scrolled, true, 'bookmarks inside the disclosure reveal the accounting figures too');
 });
 
 test('Results links through follow(): a link that arrives while Results is shown closes what is open, reaches Results before it renders, keeps its address while it waits, then applies once', () => {
@@ -573,7 +619,7 @@ test('Results links through follow(): a link that arrives while Results is shown
     render: () => { seen.push(['render', results.resultsRoutePending()]); b.render(); },
   });
   // app.js's own Results reader, here with a note of each call.
-  assert.match(app, /onRoute\('results', \(_params, route\) => requestResultsRoute\(route\.query\)\);/);
+  assert.match(app, /onRoute\('results',[\s\S]*?else requestResultsRoute\(route\.query\);/);
   onRoute('results', (_params, route) => { seen.push(['read', route.query]); return results.requestResultsRoute(route.query); });
   // The record and the server's date once they are in: what renderResults does
   // with a waiting link, and the address app.js then corrects to.
@@ -622,7 +668,7 @@ test('Results links through follow(): a link that arrives while Results is shown
   }
 });
 
-test('header markup: brand, PAPER, Desk · Results · History, the light, the Settings gear and the theme button, in that order', () => {
+test('header markup: brand, PAPER, Desk · Results, the light, the Settings gear and the theme button, in that order', () => {
   const header = doc.querySelector('header.top');
   assert.ok(header && doc.querySelector('main#main'), 'banner and main landmarks');
   const row = elements(doc.querySelector('.top-in'));
@@ -632,8 +678,8 @@ test('header markup: brand, PAPER, Desk · Results · History, the light, the Se
   const nav = doc.querySelector('.top-in nav');
   assert.equal(nav.getAttribute('aria-label'), 'Screens');
   const buttons = elements(nav);
-  assert.deepEqual(buttons.map(b => b.dataset.go), ['desk', 'results', 'history']);
-  for (const [i, label] of ['Desk', 'Results', 'History'].entries()) {
+  assert.deepEqual(buttons.map(b => b.dataset.go), ['desk', 'results']);
+  for (const [i, label] of ['Desk', 'Results'].entries()) {
     const b = buttons[i], [svg, span] = elements(b);
     assert.equal(b.tagName, 'button'); assert.equal(b.getAttribute('type'), 'button');
     // The visible label can give way to the icon alone; the name stays the label.
@@ -654,12 +700,12 @@ test('header markup: brand, PAPER, Desk · Results · History, the light, the Se
   assert.match(doc.querySelector('meta[name="viewport"]').getAttribute('content'), /\bviewport-fit=cover\b/);
 });
 
-test('bottom bar markup: the same three reading screens; Settings leaves the reading nav everywhere', () => {
+test('bottom bar markup: the same two reading screens; Settings leaves the reading nav everywhere', () => {
   const bar = doc.querySelector('nav.bottom-nav');
   assert.equal(bar.getAttribute('aria-label'), 'Screens');
   const buttons = elements(bar);
   assert.deepEqual(buttons.map(b => [b.dataset.go, b.textContent.trim(), elements(elements(b)[0])[0].getAttribute('href')]),
-    [['desk', 'Desk', '#i-desk'], ['results', 'Results', '#i-results'], ['history', 'History', '#i-history']]);
+    [['desk', 'Desk', '#i-desk'], ['results', 'Results', '#i-results']]);
   assert.ok(buttons.every(b => b.getAttribute('type') === 'button'));
   assert.equal(doc.querySelectorAll('nav [data-go="settings"]').length, 0);
   assert.equal(doc.querySelectorAll('[data-go="settings"]').length, 1, 'only the gear');

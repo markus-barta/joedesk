@@ -1,11 +1,14 @@
-// Hash routes: #desk, #results, #history, #settings and #system. A route may name an
+// Hash routes: #desk, #results, #settings and #system. A route may name an
 // anchor to scroll to (#settings/set-mode, #history/j-accounting) and carry a
 // query that belongs to its screen (#results?period=day&date=2026-10-28&desk=j,
-// #history?range=week&mode=money). The address keeps the screen and its query;
+// #results?view=curve&range=week&mode=money). The address keeps the screen and its query;
 // an anchor only scrolls. app.js keeps the board's own view switching; this
 // module reads and writes routes, decides each history step and hands every
 // screen its own detail parameters. No storage and no network.
-export const SCREENS = Object.freeze(['desk', 'results', 'history', 'settings', 'system']);
+export const SCREENS = Object.freeze(['desk', 'results', 'settings', 'system']);
+
+// Old bookmarks and Desk's History shortcuts use the same Curve address.
+export const curveQuery = (query = '') => query ? `view=curve&${query}` : 'view=curve';
 
 // Keep the original section ids for bookmarks. The section lists and old
 // #settings/... links both use this map to find each section's current page.
@@ -19,9 +22,11 @@ export function parseRoute(hash) {
   const mark = raw.indexOf('?');
   const path = mark < 0 ? raw : raw.slice(0, mark);
   const [name, ...rest] = (path === 'desk-limits' ? 'settings/set-desks' : path).split('/');
-  if (!SCREENS.includes(name)) return { screen: 'desk', anchor: null, query: '', known: false };
   const anchor = rest.join('/') || null;
-  return { screen: name === 'settings' ? settingsScreen(anchor) : name, anchor, query: mark < 0 ? '' : raw.slice(mark + 1), known: true };
+  const query = mark < 0 ? '' : raw.slice(mark + 1);
+  if (name === 'history') return { screen: 'results', anchor, query: curveQuery(query), known: true };
+  if (!SCREENS.includes(name)) return { screen: 'desk', anchor: null, query: '', known: false };
+  return { screen: name === 'settings' ? settingsScreen(anchor) : name, anchor, query, known: true };
 }
 export const routeHash = ({ screen, query = '' }) => `#${screen}${query ? `?${query}` : ''}`;
 // The same screen with the same query is the same place; anchors only scroll.

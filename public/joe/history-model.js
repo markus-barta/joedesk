@@ -189,7 +189,7 @@ export function resolveView(range, { preset = 'all', view = null, follow = true 
 // ---------- What History shows, and its address ----------
 // Change draws each desk as its distance in euros from its own value at the
 // window's left edge, so every line starts at 0; Money draws the money as
-// observed. The address #history?range=fit|day|week|month&desk=all|none|
+// observed. The address #results?view=curve&range=fit|day|week|month&desk=all|none|
 // j,joe,joel&mode=change|money names the chosen preset, desks and measure;
 // a part that is missing or unreadable keeps the current choice.
 export const HISTORY_MEASURES = Object.freeze(['change', 'money']);
