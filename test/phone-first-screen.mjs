@@ -9,7 +9,7 @@ import { cashSessionSnapshot, designSnapshot, switchSetSnapshot } from '../scrip
 import { preflightSnapshot } from '../scripts/browser/board.mjs';
 import { collapsedMoneySummariesOk } from '../scripts/browser/desk-disclosures.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
-const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft } = await import('../public/joe/desk.js');
+const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft, renderDesk } = await import('../public/joe/desk.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 // JOED-156: the whole-account block has its own slot in the page.
 const A = await import('../public/joe/account.js');
@@ -22,25 +22,67 @@ function context() {
 
 function phoneLayout() {
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
-  const phone = [...css.matchAll(/@media \(max-width: 480px\) \{[\s\S]*?\n\}/g)].find(([block]) => block.includes('#scr-desk.on'))[0];
+  const phone = [...css.matchAll(/@media \(max-width: 480px\) \{[\s\S]*?\n\}/g)].find(([block]) => block.includes('#heroL .hero-k'))[0];
   return { css, phone };
 }
 
-test('only the phone layout puts Today and the desk rows before the whole account, ranges and chart', () => {
-  const { css, phone } = phoneLayout();
-  assert.match(phone, /#scr-desk\.on \{ display: flex; flex-direction: column;/);
-  assert.match(phone, /#deskHero, #heroL \{ display: contents;/);
-  const order = new Map([...phone.matchAll(/^  (.+?) \{ order: (\d+);/gm)].map(([, selector, n]) => [selector, Number(n)]));
-  const sections = ['#heroL .hero-primary', '.desks-heading', '#desks', '#acctHero', '.account-section'];
-  assert.ok(sections.every((s, i) => !i || order.get(sections[i - 1]) < order.get(s)));
-  assert.doesNotMatch(css.replace(phone, ''), /(?:#acctHero|\.acct-hero)\s*\{[^}]*\border:/);
-
+function deskPage(t) {
+  const previous = globalThis.document;
+  t.after(() => { globalThis.document = previous; });
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
-  const ids = doc.querySelector('#scr-desk').children.map(el => el.id).filter(id => ['acctHero', 'deskHero', 'desks'].includes(id));
-  assert.deepEqual(ids, ['acctHero', 'deskHero', 'desks'], 'desktop source order');
+  globalThis.document = doc;
+  const grid = doc.querySelector('#desks');
+  grid.children = grid.children.filter(n => typeof n !== 'string');
   doc.querySelector('#acctHero').innerHTML = A.accountSkeleton();
-  assert.equal(doc.querySelectorAll('#acctHero #acctRanges [data-acct-range]').length, 7);
-  assert.ok(doc.querySelector('#acctHero #acctChart'));
+  return doc;
+}
+
+test('Desk uses one reading order, preserves the existing chart and shows positions by default', t => {
+  const doc = deskPage(t), chart = doc.querySelector('#acctChart');
+  const ctx = context();
+  ctx.states.kept = cell('fresh', null, ['TSLA', 'SXR8'].map(symbol => ({ symbol, quantity: '1' })));
+  renderDesk(ctx);
+  const sections = doc.querySelector('#scr-desk').children.filter(n => n.tagName && n.id !== 'deskTitle');
+  assert.deepEqual(sections, ['#deskHero', '#desks', '.hero-r', '.positions-section', '#acctHero', '.kept-section'].map(s => doc.querySelector(s)));
+  assert.equal(doc.querySelectorAll('.desk-row').length, 3);
+  assert.deepEqual(doc.querySelectorAll('#scr-desk .scope-info').map(el => el.dataset.term),
+    ['deskscope', 'session', 'positionscope', 'paperacct', 'keptscope']);
+  for (const info of doc.querySelectorAll('#scr-desk .scope-info')) {
+    assert.equal(info.closest('.disclosure-body'), null);
+    assert.equal(info.closest('.desk-disclosure'), null);
+  }
+  assert.equal(doc.querySelector('#acctTitle').textContent, 'Paper account');
+  assert.equal(doc.querySelector('#acctIncludes').textContent, '· incl. SXR8, TSLA');
+  assert.equal(doc.querySelector('#acctIncludes').closest('button'), null);
+  assert.equal(doc.querySelectorAll('#wholeDetail #acctRanges [data-acct-range]').length, 7);
+  assert.equal(doc.querySelectorAll('[data-desk-disclosure]').length, 8);
+  assert.match(doc.querySelector('#keptTitle').textContent, /Read-only/);
+  for (const control of doc.querySelectorAll('[data-desk-disclosure]')) {
+    const open = control.dataset.deskDisclosure === 'positions';
+    assert.equal(control.getAttribute('aria-expanded'), String(open));
+    assert.equal(doc.getElementById(control.getAttribute('aria-controls')).hidden, !open);
+  }
+  toggleDeskDisclosure('whole');
+  t.after(() => toggleDeskDisclosure('whole'));
+  ctx.states.kept = cell('stale', 'snapshot_stale', ctx.states.kept.value);
+  renderDesk(ctx);
+  assert.equal(doc.querySelector('#wholeDetail').hidden, false);
+  assert.equal(doc.querySelector('#wholeDetail #acctChart'), chart);
+  assert.equal(doc.querySelector('#keptDetail').hidden, true);
+  assert.equal(doc.querySelector('#acctIncludes').textContent, '', 'do not attribute stale holdings to a current total');
+  assert.equal(doc.querySelectorAll('#acctHero [data-desk-disclosure]').length, 1);
+});
+
+test('L1: empty captions have no sizing content or disabled phone placeholder', () => {
+  const doc = htmlDocument(heroLeft(context()));
+  assert.deepEqual(doc.querySelectorAll('.primary-caption').map(el => el.children.length), [0, 0]);
+  assert.equal(doc.querySelector('.phone-primary-note'), null);
+  assert.match(phoneLayout().css, /#heroL \.primary-caption:empty, #heroL \.board-caption:empty \{ display: none; \}/);
+  const ctx = context();
+  ctx.states['today.totalPnl'] = cell('broken', 'gateway_unconfirmed');
+  const note = htmlDocument(heroLeft(ctx)).querySelector('.phone-primary-note');
+  assert.match(note.textContent, /broker connection not confirmed/);
+  assert.equal(note.hasAttribute('disabled'), false);
 });
 
 test('the phone session label wraps and only an empty board warning collapses', () => {
@@ -130,7 +172,7 @@ test('one-line summaries expose every independent reason in the accessible butto
   assert.doesNotMatch(accessible.textContent, /Paper account|Cash/);
 });
 
-test('the whole account stays open on a phone and states its figures with their reasons', () => {
+test('the account summary and Cash detail state their figures with their reasons', () => {
   const ctx = context();
   ctx.states.paperAccount = cell('stale', 'snapshot_stale', { amount: '12.34', currency: 'EUR' });
   ctx.states.paperCash = cell('broken', 'gateway_unconfirmed');
@@ -148,8 +190,7 @@ test('the whole account stays open on a phone and states its figures with their 
     assert.equal(cash.getAttribute('aria-label'), 'Cash broker connection not confirmed');
     assert.equal(cash.dataset.state, 'broken');
   }
-  // Scrolling to the account needs no disclosure to see the problems.
-  assert.equal(htmlDocument(A.accountSkeleton()).querySelectorAll('[data-desk-disclosure]').length, 0);
+  assert.match(phoneLayout().css, /#acctHero:has\(#wholeDetail\[hidden\]\) \.acct-change:not\(:has\(\.acct-state\)\)/, 'the account value keeps its warning even when the chart is shut');
 });
 
 test('cash session fixture passes real ingress while preserving desk content and withholding current money', () => {
@@ -252,33 +293,22 @@ test('untrusted desk names stay escaped and absent values stay dashes', () => {
   assert.equal(htmlDocument(html).querySelector('[data-compact-value="dayPnl"] .bn').textContent, '—');
 });
 
-test('all phone sections default collapsed, toggle independently and remain expanded on desktop without storage', () => {
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
-  const hero = htmlDocument(heroLeft(context()));
-  const keys = ['account', 'chart', 'j', 'joe', 'joel', 'positions', 'kept'];
-  const bodies = new Map(), controls = keys.map(key => {
-    const body = { hidden: false }, attrs = { 'aria-controls': `test-${key}` };
-    bodies.set(`test-${key}`, body);
-    return { dataset: { deskDisclosure: key }, getAttribute: k => attrs[k], setAttribute: (k, v) => { attrs[k] = v; } };
-  });
-  assert.equal(doc.querySelectorAll('[data-desk-disclosure]').length, 3);
-  assert.equal(hero.querySelector('[data-desk-disclosure]').dataset.deskDisclosure, 'account');
-  const previous = globalThis.document;
-  globalThis.document = { querySelectorAll: () => controls, querySelector: selector => hero.querySelector(selector), getElementById: id => bodies.get(id) };
-  try {
-    syncDeskDisclosures(true);
-    assert.ok(controls.every(c => c.getAttribute('aria-expanded') === 'false'));
-    assert.ok([...bodies.values()].every(b => b.hidden));
-    toggleDeskDisclosure('j'); syncDeskDisclosures(true);
-    assert.equal(controls[2].getAttribute('aria-expanded'), 'true');
-    assert.ok(!bodies.get('test-j').hidden && bodies.get('test-joe').hidden);
-    syncDeskDisclosures(false);
-    assert.ok([...bodies.values()].every(b => !b.hidden));
-    syncDeskDisclosures(true);
-    assert.ok(!bodies.get('test-j').hidden && bodies.get('test-account').hidden);
-    toggleDeskDisclosure('j'); syncDeskDisclosures(true);
-    assert.ok([...bodies.values()].every(b => b.hidden));
-  } finally { globalThis.document = previous; }
+test('disclosures toggle independently without storage and survive a refresh', t => {
+  const doc = deskPage(t), ctx = context();
+  renderDesk(ctx);
+  const openKeys = () => doc.querySelectorAll('[data-desk-disclosure]').filter(button => {
+    const body = doc.getElementById(button.getAttribute('aria-controls'));
+    assert.equal(button.getAttribute('aria-expanded'), String(!body.hidden));
+    return !body.hidden;
+  }).map(button => button.dataset.deskDisclosure);
+  assert.deepEqual(openKeys(), ['positions']);
+  const keys = ['positions', 'j', 'kept'];
+  for (const key of keys) toggleDeskDisclosure(key);
+  t.after(() => { for (const key of keys) toggleDeskDisclosure(key); });
+  syncDeskDisclosures();
+  assert.deepEqual(openKeys(), ['j', 'kept']);
+  renderDesk(ctx);
+  assert.deepEqual(openKeys(), ['j', 'kept']);
 });
 
 test('native disclosure clicks use the real tooltip API and toggle the matching body without losing focus', async t => {
@@ -303,8 +333,8 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
   const tips = initTips(), listeners = [];
   let renders = 0;
   runInNewContext(click, { document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
-    render: () => { renders++; syncDeskDisclosures(true); } });
-  syncDeskDisclosures(true);
+    render: () => { renders++; syncDeskDisclosures(); } });
+  syncDeskDisclosures();
   for (const open of [true, false]) {
     // Enter, Space and pointer activation all dispatch this native click path.
     listeners[0]({ target: { closest: selector => selector === '[data-desk-disclosure]' ? control : null } });
@@ -360,12 +390,12 @@ test('real patches retain disclosure visibility and pin/focus on a rebuilt visib
     t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
   }
   const tips = initTips(), ctx = context();
-  patch(root, heroLeft(ctx)); syncDeskDisclosures(true);
+  patch(root, heroLeft(ctx)); syncDeskDisclosures();
   t.after(() => { if (!doc.getElementById('accountDetail').hidden) toggleDeskDisclosure('account'); });
   // A closed body must remain closed before the primary term is measured.
   // Then the same handoff must work for a visible term inside the open body.
   for (const open of [false, true]) {
-    if (open) { toggleDeskDisclosure('account'); syncDeskDisclosures(true); }
+    if (open) { toggleDeskDisclosure('account'); syncDeskDisclosures(); }
     const old = doc.querySelector(open ? '#accountDetail .term' : '.hero-primary .term');
     old.focus(); emit('click', old);
     assert.ok(classes.has('pinned'));
@@ -457,16 +487,15 @@ test('Today’s chart renders only with a line: no clock, a day without a sessio
   const page = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
   assert.notEqual(page.querySelector('#heroChart').getAttribute('hidden'), null);
   assert.equal(page.querySelector('#chartTitle').textContent, 'New York market');
-  // JOED-153 M3: the line's room exists only in the session and after the close.
-  assert.ok(page.querySelector('#sessSlot #heroChart'), 'the chart sits in its reserved slot');
+  // The slot only holds space when the session actually has a chart.
+  assert.ok(page.querySelector('#sessSlot #heroChart'), 'the chart sits in its session slot');
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /\n\.sess-slot \{ display: none; \}/);
-  assert.match(css, /#deskHero\[data-phase="live"\] \.sess-slot, #deskHero\[data-phase="closed"\] \.sess-slot \{ display: block; height: 46px;/);
+  assert.match(css, /\.sess-slot:has\(\.hero-chart:not\(\[hidden\]\)\) \{ display: block; height: 46px;/);
 });
 
-// JOED-205: the phone market section's state is its own line, never glued to
-// the title ("New York marketOpen"), and its text keeps a separator.
-test('JOED-205: the phone market title puts its state on a separate, separated line', async () => {
+// JOED-205: keep the market and its state separated even on one line.
+test('JOED-205: the market summary fits inline and can wrap without losing the separator', async () => {
   const { marketBlock, marketTitle } = await import('../public/joe/desk.js');
   for (const [now, expected] of [
     ['2026-10-14T17:42:31.000Z', /^Open · closes 22:00 · 2\sh\s17\smin left$/],
@@ -479,18 +508,18 @@ test('JOED-205: the phone market title puts its state on a separate, separated l
     assert.equal(title.textContent, `New York market · ${summary}`, `${now}: the text and accessible name keep a separator`);
     assert.doesNotMatch(title.textContent, /market[A-Z]/);
     const sub = doc.querySelector('#chartTitle > .dis-sub');
-    assert.equal(sub.querySelector('.vh').textContent, ' · ', 'the separator is visually hidden; the line break separates on screen');
+    assert.equal(sub.querySelector('.vh').textContent, ' · ', 'the accessible separator complements the visual gap');
     assert.equal(sub.textContent, ` · ${summary}`);
   }
   assert.equal(htmlDocument(`<span id="t">${marketTitle('<b>x</b>')}</span>`).querySelector('#t b'), null, 'the summary is escaped');
   const desk = readFileSync(new URL('../public/joe/desk.js', import.meta.url), 'utf8');
   assert.match(desk, /patch\(\$\('#chartTitle'\), marketTitle\(market\.summary\)\);/, 'the Desk renders the title through marketTitle');
-  // The phone block (≤ 480 px, the only width with the disclosure) gives the state a quiet line of its own.
+  // The summary wraps as a unit on narrower screens and for longer holiday messages.
   const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
-  const phone = css.slice(css.indexOf('/* JOED-79: wrappers keep the existing grid/flex items above 480 px. */'));
+  const phone = css.slice(css.indexOf('/* r63 P3:'));
   const rule = phone.match(/\n  #chartTitle \.dis-sub \{ ([^}]*) \}/);
   assert.ok(rule && phone.indexOf('@media (max-width: 480px) {') < rule.index, 'the rule sits in the phone block');
-  assert.match(rule[1], /display: block;/);
+  assert.match(rule[1], /display: inline-block; max-width: 100%; margin-left: 6px;/);
   assert.match(rule[1], /font-weight: 400;/);
   assert.match(rule[1], /color: var\(--ink-2\);/);
   // Signed out, the last-known mark still follows the state.

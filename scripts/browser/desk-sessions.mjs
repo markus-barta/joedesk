@@ -7,7 +7,7 @@
 import { scenario, NOW, at, ACTOR } from './board.mjs';
 import { designResults, withTradeSummaries } from './results.mjs';
 import { VIEWPORTS, THEMES, configure, load, settle, waitFor } from './shots.mjs';
-import { setDeskDisclosures } from './desk-disclosures.mjs';
+import { setDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
 import { sessionDayName } from '../../time.mjs';
 import { decimalUnits } from '../../contracts/decimal.mjs';
 import * as M from '../../public/joe/results-model.js';
@@ -102,8 +102,7 @@ const readDesk = page => page.evaluate(`(() => {
   return {
     width: innerWidth, phase: document.getElementById('deskHero')?.dataset.phase ?? null,
     hero: hero ? { phase: hero.dataset.phase, label: words(hero.querySelector('.hero-k')), value: words(hero.querySelector('.display .bn')),
-      href: hero.querySelector('.display a.fig-link')?.getAttribute('href') ?? null, pct: words(hero.querySelector('.pct-slot .performance-pct')),
-      basis: (hero.querySelector('.pct-slot .basis')?.textContent ?? '').replace(/\\s+/g, ' ').trim() } : null,
+      href: hero.querySelector('.display a.fig-link')?.getAttribute('href') ?? null, pct: words(hero.querySelector('.pct-slot .performance-pct')) } : null,
     slot: slot ? { display: getComputedStyle(slot).display, height: slot.getBoundingClientRect().height } : null,
     chartHidden: document.getElementById('heroChart')?.hidden ?? null,
     desks,
@@ -278,7 +277,7 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
         const hero = r.hero, last = want.last;
         check('A2', `${tag}: before the open the hero shows the last session from Results with its base`,
           r.phase === 'last' && hero?.phase === 'last' && hero.label === words(`Last session · ${sessionDayName(last.day)}`) && bare(hero.value) === bare(eur(last.units, true)) &&
-          hero.href === resultsHref('day', last.day, 'all') && hero.basis === words(`of ${eur(last.base)}`) && hero.pct === words(percentHtml(last.percent).replace(/<[^>]+>/g, '')),
+          hero.href === resultsHref('day', last.day, 'all') && (await deskScopeText(page)).includes(words(`Results day base of ${eur(last.base)}`)) && hero.pct === words(percentHtml(last.percent).replace(/<[^>]+>/g, '')),
           { hero, want: { units: String(last.units), base: String(last.base), percent: String(last.percent) } });
         check('A2', `${tag}: before the open each card’s first figure is its last session from Results`,
           DESKS.every(id => { const f = r.desks[id].first; return f && f.label.startsWith(words(sessionDayName(last.day))) && bare(f.value) === bare(eur(last.desks[id], true)) && f.href === resultsHref('day', last.day, id); }),
@@ -293,6 +292,7 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
     b.setNow(at(when, 75));
     await configure(page, VIEWPORTS[0], 'light');
     await load(page, b.url, 'desk');
+    await setDeskDisclosures(page, true);
     await waitFor(page, `document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale' && document.querySelectorAll('.dcard .bars a.b').length === 30`);
     await settle(page);
     const stale = await page.evaluate(`[...document.querySelectorAll('.dcard')].map(c => {

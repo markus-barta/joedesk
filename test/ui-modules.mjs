@@ -1424,7 +1424,7 @@ test('broker down: hero, Cash and each desk explain the reason once and keep mix
   const doc = htmlDocument(heroLeft(ctx));
   assert.equal(doc.querySelector('.board-caption').textContent, 'Numbers unavailable · broker connection down');
   assert.doesNotMatch(doc.querySelector('.say').textContent, /broker connection down/);
-  assert.match(doc.querySelector('[data-cell="hero.since"] .account-caption').children[0].textContent, /Last good value, 2\smin ago$/);
+  assert.match(doc.querySelector('[data-cell="hero.since"] .primary-caption').textContent, /Last good value, 2\smin ago$/);
   assert.match(doc.querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, /Last good value, 1\smin ago$/);
   for (const caption of doc.querySelectorAll('.account-caption')) assert.doesNotMatch(caption.children[0].textContent, /broker connection down/);
   assert.equal(doc.querySelector('.disclosure-warning .vh').textContent.match(/broker connection down/g).length, 1, 'collapsed Desks’ money retains one reason');

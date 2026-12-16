@@ -1233,8 +1233,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
    and the desk cards with their last-ten-sessions bars (M4, M5). Nothing here
    clips or ends in an ellipsis; boxes that carry a state keep their room.
    Phone overrides of the shared sections sit in the JOED-79 block below. */
-/* The slot above the hero is the whole-account block's (JOED-156, its own
-   block below); then the line saying whose money the desk figures are. */
+/* Shared scope line for the headline and ranked desks. */
 .desks-eyebrow { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; font-size: 12.5px; line-height: 20px; font-weight: 600; color: var(--ink-2); }
 .desks-eyebrow > .i { width: 15px; height: 15px; margin-top: 2px; color: var(--ink-3); }
 /* Desk scope lines reuse the board's info buttons with a 44 px hit area. */
@@ -1270,12 +1269,10 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 .performance .hero-k > .term > .cut-line { display: block; height: 22px; line-height: 22px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .live-dot { flex: none; width: 8px; height: 8px; margin: 0 2px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
 .pct-slot { white-space: nowrap; }
-.pct-slot .basis { margin-left: 2px; font-size: 13px; font-weight: 500; color: var(--ink-3); }
-.pct-slot .term.basis { text-decoration-color: color-mix(in srgb, var(--ink-3) 45%, transparent); }
-.performance .primary-caption { min-height: 32px; }
-/* Multi-desk faults keep the existing two-line reserve (three on phones).
-   The full caption stays accessible and is also the element's title. */
-.primary-caption.day-caption { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; max-height: 32px; overflow: hidden; }
+/* L1: an empty caption must not push the breakdown away from the percentages.
+   Real faults keep the two-line clamp (three on phones) and full title. */
+#heroL .primary-caption:empty, #heroL .board-caption:empty { display: none; }
+.primary-caption.day-caption { height: 32px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; max-height: 32px; overflow: hidden; }
 .primary-caption .st, .dnums .c .st { display: inline-flex; gap: 4px; vertical-align: top; white-space: nowrap; }
 .primary-caption .st .i, .dnums .c .st .i { width: 12px; height: 12px; margin-top: 2px; }
 /* M6: figures are links. The amount stays the link's text; hover and focus underline it. */
@@ -1329,10 +1326,9 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 .db-ticks > .s { transform: none; } .db-ticks > .e { transform: translateX(-100%); }
 .db-ticks > .nyl { font: 500 11px/14px var(--font); color: var(--ink-2); }
 @container (max-width: 359.98px) { .db-ticks > .e { display: none; } }
-/* The session line: only in the session and after the close, and only there
-   is its room kept, so it never moves the page within a phase. */
+/* Only make room for an observed session line. */
 .sess-slot { display: none; }
-#deskHero[data-phase="live"] .sess-slot, #deskHero[data-phase="closed"] .sess-slot { display: block; height: 46px; margin: 6px 0 14px; }
+.sess-slot:has(.hero-chart:not([hidden])) { display: block; height: 46px; margin: 6px 0 14px; }
 .sess-slot .hero-chart { height: 28px; margin: 0; }
 .sess-ax { position: relative; height: 14px; margin-top: 2px; font: 500 10px/14px var(--mono); color: var(--ink-3); }
 .sess-ax > span { position: absolute; top: 0; left: 0; white-space: nowrap; }
@@ -1482,9 +1478,8 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   @container (max-width: 349.98px) {
     .compact-count { position: absolute; width: 0; height: 0; overflow: hidden; }
   }
-  .compact-word > .cut-line { display: block; min-width: 0; height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .pct-slot .basis { display: none; }
 }
+.compact-word > .cut-line { display: block; min-width: 0; height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 700px) {
   .hero .kpis { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .drow { grid-template-columns: 28px minmax(0, 1fr) auto; }
@@ -1497,15 +1492,51 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 }
 /* ---------- end Desk hero and cards (JOED-153) ---------- */
 
-/* JOED-79: wrappers keep the existing grid/flex items above 480 px. */
-.account-section, .desk-section, .disclosure-body { display: contents; }
-.desk-disclosure, .compact-row, .phone-primary-note, .account-state, .desks-since { display: none; }
+/* r63 P3: one Desk layout in DOM order. The account and market charts,
+   full desk cards and read-only holdings open independently at every width. */
+#deskHero { display: block; padding: 4px 22px 0; }
+#deskHero .hero-l { display: block; }
+#desksEyebrow { align-items: center; margin: 0 0 12px; color: var(--ink); font-size: 16px; }
+#desksSub { margin-left: auto; font-weight: 400; text-align: right; }
+#heroL .board-caption { height: auto; margin: 0; }
+#accountSection { border-top: 1px solid var(--line); }
+#accountSection .desk-disclosure { padding-inline: 0; font-size: 13px; color: var(--ink-2); }
+#accountDetail .account-state:empty { display: none; }
+#heroL .kpis { margin: 0; padding-top: 0; border-top: none; }
+#desks { grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; }
+#desks .dcard { grid-column: 1; padding: 0; gap: 0; }
+#scr-desk .hero-r, #scr-desk .desk-section { display: block; padding: 0; margin-top: 12px; border: 0; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-card); }
+.scope-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px; align-items: center; }
+#scr-desk :is(.scope-row, .acct-eyebrow, .desks-eyebrow) .scope-info { width: 44px; height: 44px; margin: 0; padding: 0; }
+#scr-desk :is(.scope-row, .acct-eyebrow, .desks-eyebrow) .scope-info::after { inset: 0; }
+#chartDetail, #positionsDetail, #keptDetail { padding: 0 16px 12px; }
+#scr-desk .prow { padding-block: 7px; }
+#scr-desk .prow .name :is(.position-notes, .position-mobile, .position-summary), #scr-desk :is(.pstate, .keep-cap) { min-height: 0; }
+#scr-desk .position-notes:empty { display: none; }
+#scr-desk .acct-hero { margin: 12px 0 0; padding: 0 16px; }
+#scr-desk .acct-eyebrow { display: grid; grid-template-columns: auto minmax(0, 1fr) 44px auto; gap: 0 8px; min-height: 48px; color: var(--ink); font-size: 14px; }
+.account-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-block: 6px; }
+#scr-desk .acct-value .bn .u { line-height: 1; }
+#scr-desk .acct-value { height: auto; margin: 0; font-size: 18px; line-height: 24px; }
+#acctIncludes { font-size: 13px; color: var(--ink-2); font-weight: 400; overflow-wrap: anywhere; }
+#acctIncludes:empty, #acctHero:has(#wholeDetail[hidden]) .acct-change:not(:has(.acct-state)) { display: none; }
+#wholeDetail { padding-bottom: 14px; }
+#acctHero .desk-disclosure { font-size: 13px; padding-inline: 4px; color: var(--accent-ink); }
+#chartTitle .dis-sub { margin-left: 12px; color: var(--ink-2); font-weight: 400; }
+.phone-primary-note { display: none; }
 .collapsed-summary { display: contents; }
 .expanded-summary { display: none; }
 @media (max-width: 480px) {
-  #scr-desk.on { display: flex; flex-direction: column; reading-flow: flex-visual; }
-  #deskHero, #heroL { display: contents; }
-  #heroL .hero-primary { order: 1; padding: 14px 14px 4px; border-radius: 16px; background: var(--card); box-shadow: var(--shadow-card); }
+  #deskHero { padding: 4px 14px 0; }
+  #scr-desk .acct-hero { padding-inline: 8px; }
+  #scr-desk .acct-eyebrow { grid-template-columns: minmax(0, 1fr) 44px auto; gap: 0; font-size: 12.5px; }
+  #scr-desk .acct-eyebrow > .i { display: none; }
+  #scr-desk .acct-value { font-size: 14px; line-height: 20px; }
+  .account-line { padding-block: 2px; column-gap: 4px; }
+  #acctHero .desk-disclosure { width: 48px; grid-template-columns: minmax(0, 1fr) 12px; padding-inline: 0; column-gap: 2px; font-size: 12px; overflow-wrap: anywhere; }
+  #acctHero .disclosure-chevron { width: 12px; }
+  #acctIncludes { font-size: 12px; }
+  #chartDetail, #positionsDetail, #keptDetail { padding-inline: 12px; }
   #heroL .performance { gap: 12px; }
   /* Keep the amounts aligned when the session date wraps beside a state icon. */
   #heroL .hero-k { height: auto; min-height: 36px; gap: 4px; font-size: clamp(12.5px, 4cqw, 13.5px); line-height: 18px; }
@@ -1525,90 +1556,61 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   /* Only reserve the two warning lines when there's a warning to show. */
   #heroL .board-caption { height: auto; min-height: 36px; margin: 0; display: grid; align-content: center; }
   #heroL .board-caption:empty { display: none; }
-  .desks-heading { order: 2; margin: 16px 0 8px; gap: 0 8px; }
-  .desks-heading .sub { line-height: 18px; }
-  /* Rows say "Since"; the one start day for all desks stays on the heading's first line. */
-  .desks-heading .desks-since { display: inline; color: var(--ink-3); font-size: 13px; line-height: 22px; white-space: nowrap; }
-  #desks { order: 3; gap: 8px; }
-  #desks .dcard { padding: 0; gap: 0; }
-  .compact-row { display: contents; }
-  /* P4: keep the whole account, ranges and chart together after the ranked
-     rows on phones. The desktop layout still follows the source order. */
-  #acctHero { order: 4; }
-  .account-section { order: 5; }
-  /* The market has its own phone card. Reset the tablet divider and inset
-     on the wrapper so a collapsed card needs only the disclosure's 48px. */
-  #deskHero .hero-r { order: 6; display: block; padding-top: 0; border-top: 0; }
-  .positions-section { order: 7; }
-  .kept-section { order: 8; }
-  .account-section, #deskHero .hero-r, .desk-section { display: block; margin-top: 12px; min-width: 0; border-radius: 14px; background: var(--card); box-shadow: var(--shadow-card); }
-  .desk-disclosure { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 0 8px; width: 100%; min-height: 76px; padding: 10px 12px; border: 0; border-radius: 14px; background: none; text-align: left; font-weight: 600; }
-  .desk-disclosure > .disclosure-chevron { grid-column: 2; grid-row: 1; width: 14px; height: 14px; color: var(--ink-3); }
-  .desk-disclosure[aria-expanded="true"] > .disclosure-chevron { transform: rotate(180deg); }
-  /* JOED-205: the market's state is its own quiet line under the title. */
-  #chartTitle .dis-sub { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; font-weight: 400; color: var(--ink-2); }
-  .disclosure-warning { display: flex; align-items: flex-start; gap: 4px; grid-column: 1 / -1; height: 28px; min-width: 0; font-size: 11px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
-  .disclosure-warning .i { flex: none; width: 12px; height: 12px; margin-top: 1px; }
-  /* Reasons occupy one fixed line. */
-  .disclosure-warning .summary-text { display: block; flex: 1; min-width: 0; height: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-  /* Open sections explain their shared reason in the body. Keep the same
-     summary reserve; a collapsed section always exposes its icon and reason. */
-  .desk-disclosure[aria-expanded="true"] .collapsed-summary { display: none; }
-  .desk-disclosure[aria-expanded="true"] .expanded-summary { display: contents; }
-  /* 36 px identity/money + one 14 px warning line + 8 px at either end.
-     Explicit tracks remove the old empty second warning line and stretch. */
-  /* Today needs 48 px for the estimate plus 48 px for its text and state
-     icon, including the wide fallback font. Identity yields the extra 14 px. */
-  #desks .desk-row { height: 66px; min-height: 66px; padding: 8px 10px; grid-template-columns: 24px minmax(0, 1fr) 96px 82px 12px; grid-template-rows: 36px 14px; gap: 0 5px; font-variant-numeric: tabular-nums; }
-  #desks .desk-row .disclosure-warning { height: 14px; }
-  .desk-row > .disclosure-chevron { grid-column: 5; }
-  .desk-row .dmark { width: 24px; height: 28px; background: none; }
-  .desk-row .dmark svg { width: 22px; height: 22px; }
-  .compact-identity { min-width: 0; }
-  .compact-identity strong { display: block; font-size: 14px; line-height: 18px; }
-  .compact-word { display: flex; align-items: center; gap: 2px; white-space: nowrap; font-size: 10px; line-height: 16px; font-weight: 400; }
-  .compact-word .i { width: 10px; height: 10px; flex: none; }
-  .compact-figure { min-width: 0; text-align: right; container-type: inline-size; }
-  .compact-label { position: relative; display: flex; align-items: center; justify-content: flex-end; height: 16px; font-size: 10px; line-height: 16px; font-weight: 400; color: var(--ink-3); }
-  .compact-figure[data-compact-value="dayPnl"] .compact-label { padding-left: 48px; white-space: nowrap; }
-  .compact-label .estimate-mark { left: 0; right: auto; }
-  .compact-state { display: inline-flex; margin-left: 2px; }
-  .compact-state .i { width: 10px; height: 10px; }
-  /* A dash and a currency amount must use the same 20 px money track.
-     Inline-flex's baseline (including the half-size currency) otherwise
-     changes the figure's height and moves its centred label by 0.75 px. */
-  .compact-figure .bn { display: flex; justify-content: flex-end; height: 20px; font-size: min(13px, calc(100cqw / var(--digits) * 1.5)); line-height: 20px; letter-spacing: -.02em; }
-  .compact-figure .bn .ar { display: none; }
-  .disclosure-body { display: block; }
-  /* Header queries use the padded detail width, as the original card did. */
-  .desk-detail { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 14px; container-type: inline-size; }
-  /* The phone Today column cannot fit its label, icon and Estimated on one
-     line. Reserve a second label line in every state, keeping its padding. */
+  #chartTitle { font-size: 12.5px; }
+  #chartTitle .market-suffix { position: absolute; width: 0; height: 0; overflow: hidden; }
+  #chartTitle .dis-sub { display: inline-block; max-width: 100%; margin-left: 6px; font-size: 12px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
+  #scr-desk .hero-r .desk-disclosure { line-height: 16px; padding: 1px 6px 1px 12px; column-gap: 4px; }
+  /* The estimate sits below the label in a narrow detail column. */
   .desk-detail .dnums .k { height: 30px; }
   .desk-detail .dnums .estimate-mark { top: auto; bottom: 0; left: 0; right: auto; transform: none; }
-  #accountDetail { padding: 0 12px 12px; }
-  /* Two 18 px state lines plus the pstate's 12 px padding, even when empty.
-     Grid removes the inline-flex baseline's extra leading. */
-  .account-state { display: grid; align-content: start; height: 48px; }
-  #heroL .kpis { margin-top: 0; }
-  #chartDetail { padding: 0 12px 12px; }
-  /* Clear the 11px touch padding below the session info button. */
-  #heroSession .daybar { margin-top: 12px; }
-  .positions-section .sec-h, .kept-section .sec-h { margin: 0 0 8px; }
-  #positionsDetail, #keptDetail { padding: 0 12px 12px; }
 }
-
-/* Collapsed phone sections fit a title and one warning without moving the
-   next card. Center the title when there is no warning to show. */
-@media (max-width: 480px) {
-  .desk-disclosure:not(.desk-row)[aria-expanded="false"] {
-    min-height: 48px; padding-block: 6px; line-height: 22px; align-content: center;
-  }
-  .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning { height: 14px; }
-  .desk-disclosure:not(.desk-row)[aria-expanded="false"] > .disclosure-warning:empty { display: none; }
-  /* The market title and state share 32px, leaving room for one warning. */
-  #deskHero .hero-r > .desk-disclosure[aria-expanded="false"] { padding-block: 1px; line-height: 16px; }
-  [aria-expanded="false"] > #chartTitle .dis-sub { line-height: 14px; }
+.desk-disclosure { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 0 8px; width: 100%; min-height: 48px; padding: 6px 12px; line-height: 22px; align-content: center; border: 0; border-radius: 14px; background: none; text-align: left; font-weight: 600; }
+.desk-disclosure > .disclosure-chevron { grid-column: 2; grid-row: 1; width: 14px; height: 14px; color: var(--ink-3); }
+.desk-disclosure[aria-expanded="true"] > .disclosure-chevron { transform: rotate(180deg); }
+.disclosure-warning { display: flex; align-items: flex-start; gap: 4px; grid-column: 1 / -1; height: 14px; min-width: 0; font-size: 11px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
+.disclosure-warning:empty { display: none; }
+.disclosure-warning .i { flex: none; width: 12px; height: 12px; margin-top: 1px; }
+/* Reasons occupy one fixed line. */
+.disclosure-warning .summary-text { display: block; flex: 1; min-width: 0; height: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+/* Open sections explain their shared reason in the body. */
+.desk-disclosure[aria-expanded="true"] .collapsed-summary { display: none; }
+.desk-disclosure[aria-expanded="true"] .expanded-summary { display: contents; }
+/* 36 px identity/money + one 14 px warning line + 8 px at either end.
+   Explicit tracks remove the old empty second warning line and stretch. */
+/* Today needs 48 px for the estimate plus 48 px for its text and state
+   icon, including the wide fallback font. Identity yields the extra 14 px. */
+#desks .desk-row { height: 66px; min-height: 66px; padding: 8px 10px; grid-template-columns: 24px minmax(0, 1fr) 96px 82px 12px; grid-template-rows: 36px 14px; gap: 0 5px; font-variant-numeric: tabular-nums; }
+#desks .desk-row:not(:has(.summary-text)) { grid-template-rows: 36px; }
+.desk-row > .disclosure-chevron { grid-column: 5; }
+.desk-row .dmark { width: 24px; height: 28px; background: none; }
+.desk-row .dmark svg { width: 22px; height: 22px; }
+.compact-identity { min-width: 0; }
+.compact-identity strong { overflow-wrap: anywhere; display: block; font-size: 14px; line-height: 18px; }
+.compact-word { display: flex; align-items: center; gap: 2px; min-width: 0; white-space: nowrap; font-size: 10px; line-height: 16px; font-weight: 400; }
+.compact-word .i { width: 10px; height: 10px; flex: none; }
+.compact-figure { min-width: 0; text-align: right; container-type: inline-size; }
+.compact-label { position: relative; display: flex; align-items: center; justify-content: flex-end; height: 16px; font-size: 10px; line-height: 16px; font-weight: 400; color: var(--ink-3); }
+.compact-figure[data-compact-value="dayPnl"] .compact-label { padding-left: 48px; white-space: nowrap; }
+.compact-label .estimate-mark { left: 0; right: auto; }
+.compact-state { display: inline-flex; margin-left: 2px; }
+.compact-state .i { width: 10px; height: 10px; }
+/* A dash and a currency amount must use the same 20 px money track.
+   Inline-flex's baseline (including the half-size currency) otherwise
+   changes the figure's height and moves its centred label by 0.75 px. */
+.compact-figure .bn { display: flex; justify-content: flex-end; height: 20px; font-size: min(13px, calc(100cqw / var(--digits) * 1.5)); line-height: 20px; letter-spacing: -.02em; }
+.compact-figure .bn .ar { display: none; }
+.desk-detail { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 14px; container-type: inline-size; }
+@media (min-width: 701px) {
+  #scr-desk .prow { column-gap: clamp(8px, calc(5vw - 27px), 18px); }
+  #desks .desk-row { grid-template-columns: 32px minmax(0, 1fr) minmax(112px, 22%) minmax(112px, 22%) 16px; column-gap: 12px; padding-inline: 16px; }
+  .compact-identity { display: flex; align-items: center; flex-wrap: wrap; column-gap: 16px; }
+  .compact-identity strong { min-width: 40px; font-size: 15px; }
+  .compact-word, .compact-label { font-size: 12px; }
+  .compact-word .i { width: 14px; height: 14px; }
+  .compact-figure .bn { font-size: min(16px, calc(100cqw / var(--digits) * 1.5)); }
+}
+@media (hover: hover) {
+  #scr-desk .desk-disclosure:hover { background: var(--row-hover); }
 }
 
 /* ---------- Header, nav and the phone's bottom bar ----------

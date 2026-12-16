@@ -1,22 +1,25 @@
-// Shared P3/P5 phone mechanics. Exercise actual buttons before reading details.
+// Shared P3/P5 Desk mechanics. Exercise actual buttons before reading details.
 // No production test hooks or storage are needed.
 import { settle } from './shots.mjs';
 
-// Keep the conditional caption last, matching the order in withPhoneWarning.
-export const PHONE_WARNING_SELECTORS = ['.hero-primary', '#heroL .say', '#heroL .board-caption'];
-
-// Predict the phone layout with a two-line board warning from the same
-// screen without it. Only the card bottom and content below it can move.
-export function withPhoneWarning(boxes) {
-  const card = boxes.find(r => r.key === '.hero-primary#0');
-  const sentence = boxes.find(r => r.key === '#heroL .say#0');
-  const height = 36;
-  const expected = boxes.map(r => {
-    if (r === card) return { ...r, height: r.height + height };
-    return r.top >= card.top + card.height ? { ...r, top: r.top + height } : r;
-  });
-  expected.push({ key: '#heroL .board-caption#0', top: sentence.top + sentence.height, left: sentence.left, height, width: sentence.width });
-  return expected;
+// Empty captions take no space. Compare the rest of the layout across
+// state transitions after subtracting the lines of actual explanatory text.
+// The two primary captions share one grid row, so count only the taller one.
+export function deskRects(page, selectors) {
+  return page.evaluate(`(() => {
+    const boxes = __audit.rects(${JSON.stringify(selectors)});
+    const [caption] = __audit.rects(['#heroL .primary-caption', '#heroL .phone-primary-note']).sort((a, b) => b.height - a.height);
+    const lines = __audit.rects(['#heroL .board-caption', '#accountDetail .account-state',
+      '#scr-desk .position-notes', '#scr-desk .position-mobile', '#scr-desk .position-summary',
+      '#positions .pstate', '#kept .pstate', '#kept .keep-cap']);
+    if (caption) lines.push(caption);
+    const [warning] = __audit.rects(['#acctHero:has(#wholeDetail[hidden]) #acctChange']);
+    if (warning) lines.push({ top: warning.top - 2, height: warning.height + 2 });
+    const offset = y => lines.filter(line => line.top + line.height <= y).reduce((sum, line) => sum + line.height, 0);
+    return boxes.filter(r => r.key !== '#heroL .board-caption#0').map(r => ({
+      ...r, top: r.top - offset(r.top), height: r.height - offset(r.top + r.height) + offset(r.top),
+    }));
+  })()`);
 }
 
 // JOED-157: the household summary names its faulty desks. The complete
@@ -36,12 +39,21 @@ export function collapsedMoneySummariesOk(snapshot, neutral) {
 
 export async function setDeskDisclosures(page, open) {
   await page.evaluate(`(() => {
-    if (!matchMedia('(max-width: 480px)').matches) return;
     for (const b of document.querySelectorAll('[data-desk-disclosure]')) {
       if (b.getAttribute('aria-expanded') !== ${JSON.stringify(String(open))}) b.click();
     }
   })()`);
   await settle(page);
+}
+
+export async function deskScopeText(page) {
+  return page.evaluate(`(() => {
+    const button = document.querySelector('#desksEyebrow .scope-info');
+    button.click();
+    const text = document.querySelector('#tip.on.pinned')?.textContent ?? '';
+    button.click();
+    return text.replace(/\\s+/g, ' ');
+  })()`);
 }
 
 // Check the open account between the sticky header and phone navigation,
@@ -71,16 +83,18 @@ export async function phoneDeskSnapshot(page) {
       primary: [...document.querySelectorAll('#heroL .primary')].map(e => ({ ...rect(e), euros: e.querySelector('.display').innerText, pct: e.querySelector('.pct-slot').innerText })),
       sentence: rect(document.querySelector('#heroL .say')),
       desks: rect(document.querySelector('#desks')),
-      // The whole account stays open below the desk rows, with a gap above it.
+      market: rect(document.querySelector('.hero-r')),
+      positions: rect(document.querySelector('.positions-section')),
+      kept: rect(document.querySelector('.kept-section')),
       account: (() => { const e = document.getElementById('acctHero'); if (!e) return null;
         const cash = [...e.querySelectorAll('[data-cash]')].find(__audit.visible);
-        return { ...rect(e), gap: parseFloat(getComputedStyle(e).marginTop) || 0, value: e.querySelector('#acctValue').innerText,
+        return { ...rect(e), includes: e.querySelector('#acctIncludes').innerText, value: e.querySelector('#acctValue').innerText,
           line: e.querySelector('#acctChange [data-clamp]')?.innerText ?? null,
           ranges: rect(e.querySelector('#acctRanges')), chart: rect(e.querySelector('#acctChart')),
           cash: cash ? { ...rect(cash), text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state } : null }; })(),
       rows: rows.map(e => ({ ...rect(e), key: e.dataset.deskDisclosure, text: e.innerText, icon: Boolean(e.querySelector('.dmark svg')), state: e.querySelector('.compact-word').innerText,
         card: rect(e.closest('.dcard')),
-        warningLineBottom: (() => { const w = e.querySelector('.disclosure-warning'); return rect(w).top + parseFloat(getComputedStyle(w).lineHeight); })(),
+        contentBottom: (() => { const w = e.querySelector('.disclosure-warning'); return rect(__audit.visible(w) ? w : e.querySelector('.compact-figure')).bottom; })(),
         values: [...e.querySelectorAll('.compact-figure')].map(v => v.querySelector('.bn').innerText),
         detailValues: [...document.querySelectorAll('#detail-' + e.dataset.deskDisclosure + ' .dnums .v .bn')].filter((v, i) => i !== 1).map(v => v.textContent) })),
       controls: controls.map(e => { const body = document.getElementById(e.getAttribute('aria-controls')), summary = e.querySelector('.summary-text');
