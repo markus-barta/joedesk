@@ -1536,7 +1536,15 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #acctHero .desk-disclosure { grid-template-columns: max-content 12px; padding-inline: 0; column-gap: 2px; font-size: 12px; }
   #acctHero .disclosure-chevron { width: 12px; }
   #acctIncludes { font-size: 12px; }
+  /* At narrow widths the title, value and included symbols need three
+     lines. Keep their height when a stale account omits the symbols. */
+  @container (max-width: 300px) {
+    #scr-desk .acct-eyebrow { min-height: 60px; }
+  }
   #chartDetail, #positionsDetail, #keptDetail { padding-inline: 12px; }
+  /* A dash replacing the open result must not rewrap the holding's name
+     and desk attribution in the neighbouring column. */
+  #positions .prow .c-open { min-width: 5.5em; }
   #heroL .performance { gap: 12px; }
   /* Keep the amounts aligned when the session date wraps beside a state icon. */
   #heroL .hero-k { height: auto; min-height: 36px; gap: 4px; font-size: clamp(12.5px, 4cqw, 13.5px); line-height: 18px; }
@@ -1558,17 +1566,20 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #heroL .board-caption:empty { display: none; }
   #chartTitle { font-size: 12.5px; }
   #chartTitle .market-suffix { position: absolute; width: 0; height: 0; overflow: hidden; }
-  #chartTitle .dis-sub { display: inline-block; max-width: 100%; margin-left: 6px; font-size: 12px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
-  #scr-desk .hero-r .desk-disclosure { line-height: 16px; padding: 1px 6px 1px 12px; column-gap: 4px; }
+  #chartTitle .dis-sub { display: inline-block; max-width: 100%; margin-left: 6px; font-size: clamp(11px, 3.3vw, 12px); letter-spacing: -.02em; line-height: 14px; font-weight: 400; color: var(--ink-2); }
+  /* Two title lines and a 14px warning fit the same 48px tap target. */
+  #scr-desk .scope-row .desk-disclosure { line-height: 16px; padding: 1px 6px 1px 12px; column-gap: 4px; }
   /* The estimate sits below the label in a narrow detail column. */
   .desk-detail .dnums .k { height: 30px; }
+  .desk-detail .dnums .c { letter-spacing: -.02em; }
   .desk-detail .dnums .estimate-mark { top: auto; bottom: 0; left: 0; right: auto; transform: none; }
 }
 .desk-disclosure { display: grid; grid-template-columns: minmax(0, 1fr) 16px; align-items: center; gap: 0 8px; width: 100%; min-height: 48px; padding: 6px 12px; line-height: 22px; align-content: center; border: 0; border-radius: 14px; background: none; text-align: left; font-weight: 600; }
 .desk-disclosure > .disclosure-chevron { grid-column: 2; grid-row: 1; width: 14px; height: 14px; color: var(--ink-3); }
 .desk-disclosure[aria-expanded="true"] > .disclosure-chevron { transform: rotate(180deg); }
 .disclosure-warning { display: flex; align-items: flex-start; gap: 4px; grid-column: 1 / -1; height: 14px; min-width: 0; font-size: 11px; line-height: 14px; font-weight: 400; color: var(--ink-2); }
-.disclosure-warning:empty { display: none; }
+.disclosure-warning:empty,
+.desk-disclosure[aria-expanded="true"] .disclosure-warning:has(> .expanded-summary:empty) { display: none; }
 .disclosure-warning .i { flex: none; width: 12px; height: 12px; margin-top: 1px; }
 /* Reasons occupy one fixed line. */
 .disclosure-warning .summary-text { display: block; flex: 1; min-width: 0; height: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
