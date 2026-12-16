@@ -2609,3 +2609,18 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 62: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 63 candidate
+
+Reserved `261216102805.0.0` at `2026-12-16T10:28:05Z` using `inspr-calver-3`, stable sequence 63.
+The release ticket is `null`. The base is `8d86ea96b1e5d474e0518d82d705c51d3c47d257`.
+
+- #242 JoeDesk UX r63-a: Results absorbs History (Curve), Desk · Results nav (`66c630079f21244ee43a4d3001585d1656c86a24`)
+- #244 JoeDesk UX r63-b: Desk home order and scope lines (`a8b4a0ecbb046a81cca763c499d8226d546f2ffc`)
+
+Sequence 62 (`261216032215.0.0`) was published on `main` at `c1656e34516fec74e56bb6a935d97bfc3d2542ea` by PR #243 and live on csb0 since 2026-12-16 07:21 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 63: JoeDesk UX r63-a: Results absorbs History (Curve), Desk · Results nav (#242). JoeDesk UX r63-b: Desk home order and scope lines (#244). The contract set is unchanged.
+
+Publication and deployment require separate approval.
