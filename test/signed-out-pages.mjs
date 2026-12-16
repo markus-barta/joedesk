@@ -136,8 +136,10 @@ export function resetPreview() {
     if (freeze.sync()) return;
     currentScreen = screen;
     renders++;
-    for (const n of doc.querySelectorAll('.screen')) n.classList.toggle('on', n.id === `scr-${screen}`);
-    doc.body.dataset.screen = screen;
+    const page = screen === 'history' ? 'results' : screen;
+    for (const n of doc.querySelectorAll('.screen')) n.classList.toggle('on', n.id === `scr-${page}`);
+    doc.body.dataset.screen = page;
+    if (page === 'results') R.showResultsView(screen === 'history');
     const health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now), head = D.headerHealth(ctx, health);
     doc.getElementById('hdrHealth').innerHTML = head.html;
     doc.getElementById('hdrHealth').setAttribute('aria-label', head.label);

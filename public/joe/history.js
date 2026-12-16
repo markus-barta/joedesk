@@ -49,7 +49,7 @@ export function readHistoryRoute(params) {
 
 function toolsHtml() {
   return {
-    desks: `${DESK_IDS.map(id => `<button type="button" data-hdesk="${id}" aria-pressed="${HS.desks.includes(id)}">${inlineMark(id)}${LABEL[id]}</button>`).join('')}<button type="button" data-hdesk="all" aria-pressed="${HS.desks.length === 3}" aria-label="All desks"><span class="t-long">All desks</span><span class="t-short">All</span></button>`,
+    desks: `<button type="button" data-hdesk="all" aria-pressed="${HS.desks.length === 3}" aria-label="All desks"><span class="t-long">All desks</span><span class="t-short">All</span></button>${DESK_IDS.map(id => `<button type="button" data-hdesk="${id}" aria-pressed="${HS.desks.includes(id)}">${inlineMark(id)}${LABEL[id]}</button>`).join('')}`,
   };
 }
 

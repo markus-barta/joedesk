@@ -449,7 +449,11 @@ async function historyChecks(page, viewport, theme) {
   }
   await page.evaluate(`document.querySelector('#histRange [data-range="1w"]').click()`);
   await settle(page);
-  const parts = await page.evaluate(`({ compare: document.getElementById('histCompare').innerText, j: document.getElementById('jAcct').innerText, capt: Boolean(document.querySelector('#jAcct svg.capt')), events: document.querySelectorAll('#events li').length, legend: document.getElementById('histLegend').innerText })`);
+  check('AC-21', `${tag}: J’s bookkeeping starts collapsed under How it's counted`, await page.evaluate(`
+    !document.getElementById('howCounted').open && !__audit.visible(document.getElementById('jAcct'))`));
+  await page.evaluate("document.querySelector('#howCounted summary').click()");
+  await settle(page);
+  const parts = await page.evaluate(`({ compare: document.getElementById('histCompare').innerText, j: document.getElementById('jAcct').innerText, capt: __audit.visible(document.querySelector('#jAcct svg.capt')), events: document.querySelectorAll('#events li').length, legend: document.getElementById('histLegend').innerText })`);
   // History opens in Change (JOED-154): the comparison is each desk's change in euros.
   check('AC-21', `${tag}: compare, J's bookkeeping, captured results and desk changes`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(parts.compare) && /Counted from/.test(parts.j) && parts.capt && parts.events >= 1 && /Estimated gap/.test(parts.legend), parts);
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -574,7 +578,7 @@ const DESK_TEXT = copyExpression(`(() => ({
 const HIST_TEXT = copyExpression(`(() => ({ status: document.querySelector('#histStatus .st')?.innerText.trim() ?? '', state: document.querySelector('#histStatus .hist-state')?.dataset.state ?? 'fresh',
   retry: Boolean(document.getElementById('histRetry')), j: document.querySelector('#jAcct .facts-dl')?.innerText ?? '', lines: document.querySelectorAll('#histChart > svg path[stroke^="var(--desk-"]').length,
   estimates: document.querySelectorAll('#histChart > svg [data-estimate]').length, chart: document.querySelector('#histChart > svg')?.getAttribute('aria-label') }))()`);
-const RES_TEXT = copyExpression(`(() => ({ on: document.getElementById('scr-results').classList.contains('on'), hero: document.getElementById('rheroL').innerText,
+const RES_TEXT = copyExpression(`(() => ({ on: document.getElementById('scr-results').classList.contains('on') && !document.getElementById('resultsSummary').hidden, hero: document.getElementById('rheroL').innerText,
   tiles: [...document.querySelectorAll('#tiles .tile .tval')].map(t => t.textContent.trim()), label: document.getElementById('perLabel').innerText, days: document.querySelectorAll('#cal [data-day]').length,
   rows: document.querySelectorAll('#breakdown .brow').length, curve: document.querySelector('#curve > svg')?.getAttribute('aria-label') ?? null, day: document.getElementById('daypanel').innerText }))()`);
 // Results without a record because its own read failed: the reason, dashes, no zeros.
@@ -658,9 +662,9 @@ try {
     }
     if (viewport.name === '1440') { await go(page, 'desk'); await focusChecks(page, `${viewport.name} ${theme} desk`); }
     if (viewport.mobile) {
-      await page.evaluate(`document.querySelector('.bottom-nav [data-go="history"]').click()`);
+      await page.evaluate(`document.querySelector('.bottom-nav [data-go="results"]').click(); document.querySelector('#resultsViews [data-view="curve"]').click()`);
       await settle(page);
-      check('AC-21', `${viewport.name} ${theme}: History is reachable on a phone`, await page.evaluate(`document.getElementById('scr-history').classList.contains('on') && __audit.visible(document.getElementById('histChart'))`));
+      check('AC-21', `${viewport.name} ${theme}: Curve is reachable through Results on a phone`, await page.evaluate(`document.getElementById('scr-results').classList.contains('on') && document.getElementById('resultsSummary').hidden && __audit.visible(document.getElementById('histChart'))`));
     }
   }
 
@@ -1358,6 +1362,8 @@ try {
     boxes.push(['fresh', await rects(STATE_BOXES)]);
     const desk0 = await rects(DESK_SHIFT);
     await go(page, 'history');
+    await page.evaluate("document.getElementById('howCounted').open = true");
+    await settle(page);
     const hist0 = await rects(HIST_SHIFT);
     await go(page, 'desk');
 
@@ -1594,7 +1600,7 @@ try {
       check('AC-28', `sweep ${tag}: no horizontal page scroll at any of ${n}`, !fail.scroll.length, fail.scroll.slice(0, 8));
       check('AC-28', `sweep ${tag}: nothing reaches past the page's right edge at any of ${n}`, !fail.past.length, fail.past.slice(0, 4));
       check('header', `sweep ${tag}: the status is exactly one line box; header items stay in the row without overlap or a partial wordmark at any of ${n}`, !fail.header.length, fail.header.slice(0, 4));
-      check('header', `sweep ${tag}: one nav with Desk, Results and History at every width, the bottom bar up to ${COMPACT} px and the header's above, all in view; Settings is the header's gear; the shown screen is current`, !fail.nav.length, fail.nav.slice(0, 8));
+      check('header', `sweep ${tag}: one nav with Desk and Results at every width, the bottom bar up to ${COMPACT} px and the header's above, all in view; Settings is the header's gear; the shown screen is current`, !fail.nav.length, fail.nav.slice(0, 8));
       check('AC-30', `sweep ${tag}: every header control's real hit region (elementFromPoint) is whole, 44 px each way and shared with no neighbour at every width, and so is each bottom-bar button's up to ${COMPACT} px`, !fail.targets.length, fail.targets.slice(0, 4));
       check('header', `sweep ${tag}: icons are centred (the gear's too), with the phone light's icon aligned to its first line, at every width`, !fail.icons.length, fail.icons.slice(0, 4));
       check('AC-36', `sweep ${tag}: no text overlaps other text at any of ${n}`, !fail.overlaps.length, fail.overlaps.slice(0, 4));
@@ -1611,7 +1617,7 @@ try {
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
     await configure(page, viewport, theme);
     await load(page, b.url, screen);
-    await shot(page, viewport, `${width}-${theme}-${screen}-header`, `${screen[0].toUpperCase()}${screen.slice(1)} at ${width} px: the header (brand, PAPER, Desk · Results · History, the light, the Settings gear${screen === 'settings' ? ' marked current' : ''}, the theme button), fitted to one row; no bottom bar${screen === 'desk' && width > 700 && width < 840 ? '; the two-column desk cards put the check-in on the name row' : ''}`);
+    await shot(page, viewport, `${width}-${theme}-${screen}-header`, `${screen[0].toUpperCase()}${screen.slice(1)} at ${width} px: the header (brand, PAPER, Desk · Results, the light, the Settings gear${screen === 'settings' ? ' marked current' : ''}, the theme button), fitted to one row; no bottom bar${screen === 'desk' && width > 700 && width < 840 ? '; the two-column desk cards put the check-in on the name row' : ''}`);
   }
   const cards = { name: '1120', width: 1120, height: 900, mobile: false };
   await configure(page, cards, 'light');
@@ -1848,7 +1854,7 @@ separately checks the collapsed summaries for every non-green state.
 
 ## Header at every width (AC-28)
 
-The header is one row at every width: brand, PAPER, Desk · Results · History,
+The header is one row at every width: brand, PAPER, Desk · Results,
 the light, Settings as a gear and the theme button; every control is a 44 px
 target. Up to ${COMPACT} px the nav is a bottom bar (a solid surface with a
 hairline, padded clear of the safe area; the page ends above it). When the

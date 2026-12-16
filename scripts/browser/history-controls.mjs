@@ -444,11 +444,11 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     s.ylo <= 0 && s.yhi >= 0 && starts.zeroY !== null && starts.starts.length >= 3 && starts.starts.every(p => p.y !== null && Math.abs(p.y - starts.zeroY) <= 1) &&
     /^Each desk’s change in € since the start of the view/.test(s.sub), { s, starts });
   check('JOED-154', `${tag}: Change compares in signed euros and the address names the view`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(s.compare) && !s.arrows &&
-    s.hash === '#history?range=day&desk=all&mode=change', s);
+    s.hash === '#results?view=curve&range=day&desk=all&mode=change', s);
   // Money: the money as observed, no zero line, the comparison from one amount to the next.
   s = await click('#histMeasure [data-measure="money"]');
   check('JOED-154', `${tag}: Money draws the money, compares start and end with an arrow, and the address follows`, s.measure === 'money' && s.pressedMeasure.join() === 'money' && !s.zero &&
-    s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#history?range=day&desk=all&mode=money' &&
+    s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#results?view=curve&range=day&desk=all&mode=money' &&
     /^Each desk’s money as observed/.test(s.sub), s);
   s = await click('#histMeasure [data-measure="change"]');
 
@@ -529,12 +529,12 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     await load(page, base, 'history?range=day&desk=j,joel&mode=money');
     s = await state();
     check('JOED-154', `${tag}: #history?range=day&desk=j,joel&mode=money opens that view`, s.pressedRange.join() === '1d' && s.pressedDesks.join() === 'j,joel' && s.measure === 'money' &&
-      s.axis === 'auto' && s.hash === '#history?range=day&desk=j,joel&mode=money', s);
+      s.axis === 'auto' && s.hash === '#results?view=curve&range=day&desk=j,joel&mode=money', s);
     await page.evaluate(`location.hash = '#history?range=week&desk=all&mode=change'`);
     await waitFor(page, `document.querySelector('#histChart > svg')?.dataset.measure === 'change'`);
     await settle(page);
     s = await state();
-    check('JOED-154', `${tag}: a new address on History applies at once`, s.pressedRange.join() === '1w' && s.pressedDesks.join() === 'j,joe,joel,all' && s.measure === 'change' && s.axis === 'custom', s);
+    check('JOED-154', `${tag}: a new address on History applies at once`, s.pressedRange.join() === '1w' && s.pressedDesks.join() === 'all,j,joe,joel' && s.measure === 'change' && s.axis === 'custom', s);
     // The first-visit hint: shown until the first drag or swipe, then never again; its room stays.
     await page.evaluate(`localStorage.removeItem('${HINT_KEY}')`);
     await load(page, base, 'history');

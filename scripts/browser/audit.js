@@ -354,7 +354,7 @@
       // Both nav copies on a reading screen, the gear alone on Settings and System.
       const currentButton = here === 'system' ? 'settings' : here;
       const current = [...document.querySelectorAll('.top-in [data-go], .bottom-nav [data-go]')].filter(b => b.getAttribute('aria-current') === 'page');
-      const navOk = visible(shown) && !visible(hidden) && buttons.map(b => b.dataset.go).join() === 'desk,results,history' &&
+      const navOk = visible(shown) && !visible(hidden) && buttons.map(b => b.dataset.go).join() === 'desk,results' &&
         buttons.every(b => { const r = box(b); return visible(b) && r.left >= -0.5 && r.right <= innerWidth + 0.5 && r.top >= -0.5 && r.bottom <= innerHeight + 0.5; }) &&
         visible(gear) && top.contains(gear) && gear.dataset.go === 'settings' && gear.getAttribute('aria-label') === 'Settings' &&
         !document.querySelector('.top .nav [data-go="settings"], .bottom-nav [data-go="settings"]') &&

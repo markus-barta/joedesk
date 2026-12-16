@@ -24,6 +24,13 @@ const KEEP_FLOOR = ['SXR8', 'TSLA'];
 // (its clock can arrive after the first render) until the user moves them.
 export const RS = { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false };
 
+// Keep both panels mounted so switching views preserves their controls and disclosures.
+export function showResultsView(curve) {
+  $('#resultsSummary').hidden = $('#summarySub').hidden = curve;
+  $('#resultsCurve').hidden = $('#histSub').hidden = !curve;
+  for (const b of $$('#resultsViews button')) b.setAttribute('aria-pressed', String(b.dataset.view === (curve ? 'curve' : 'summary')));
+}
+
 // Before the server's clock is known Results labels its calendar by this
 // browser's date; no number is shown without a clock, so none depends on it.
 // All instant-derived keys use the index's padded, era-aware conversion.
@@ -362,11 +369,9 @@ function renderTiles(R) {
   const cards = keys => keys.map(k => values ? tile(k, ...values[k]) : tile(k, D, 'Unavailable')).join('');
   patch($('#headlineTiles'), cards(M.HEADLINE_TILES));
   patch($('#moreTiles'), cards(M.MORE_TILES));
-  // Explain the hero's scope or missing value without repeating its amount.
-  const reason = !R ? 'Unavailable' : R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
-    : R.net === null ? 'The desks’ money is not available' : null;
-  const note = reason ? `<span class="num">${D}</span> · ${reason}` : '· Open and closed, after fees';
-  patch($('#periodResult'), `${term('result')} ${note}`);
+  // A valid record can have zero closes even when open positions moved.
+  const split = !R ? 'Unavailable' : R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades';
+  patch($('#tradeCount'), `${term('trades')} <span class="num">${R ? R.trades : '—'}</span> · <span class="trade-split">${split}</span>`);
 }
 
 function tileValues(R) {
@@ -375,9 +380,8 @@ function tileValues(R) {
   const extremes = R.best || R.worst ? two(R.best ? bn(R.best.units.net) : '—', R.worst ? bn(R.worst.units.net) : '—') : D;
   const days = dayTile(R);
   return {
-    // A valid record can have zero closes even when open positions moved.
-    trades: [`<span class="num">${R.trades}</span>`,
-      R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
+    result: [R.empty || R.net === null ? D : bn(u.net), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
+      : R.net === null ? 'The desks’ money is not available' : 'Open and closed, after fees'],
     won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
     avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
       : isZero(u.expectancy) ? 'A typical trade breaks even' : u.expectancy > 0n ? 'A typical trade earns' : 'A typical trade loses, after fees'],

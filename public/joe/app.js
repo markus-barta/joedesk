@@ -2,7 +2,7 @@
 // render per animation frame. Settings saves reviewed paper fleet drafts and
 // board display values through separate authenticated routes.
 import { isCanonicalJoeHost } from './host.js';
-import { SCREENS, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } from './route.js';
+import { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } from './route.js';
 import { $, $$, icon, initTips, isPhone, trapDialogs, fromPointer, patch, fitStatusLine } from './ui.js';
 import { createFeed } from './feed.js';
 import { boardSession, startAuthProbe } from './transport.js';
@@ -11,7 +11,7 @@ import { createObservedEvents } from './events.js';
 import { renderDesk, headerHealth, healthPop, forgetCharts, toggleDeskDisclosure, initBarTaps, cancelBarInteractions } from './desk.js';
 import { initAccount, renderAccount, pollAccountHistory, cancelInteractions as cancelAccountInteractions } from './account.js';
 import { renderHistory, historyChart, HS, historyPreset, toggleFollow, initHistoryInput, initHistoryControls, historyQuery, readHistoryRoute, cancelInteractions as cancelHistoryInteractions } from './history.js';
-import { renderResults, RS, stepPeriod, choosePeriod, chooseDesk, selectDay, showMonth, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
+import { renderResults, showResultsView, RS, stepPeriod, choosePeriod, chooseDesk, selectDay, showMonth, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
 import { boardHealthPresentation } from './health.js';
 import { sinceStarts } from './performance.js';
 import { setTheme, toggleTheme, syncThemeButton } from './theme.js';
@@ -145,15 +145,16 @@ function start() {
     guard('header', () => renderHeader(ctx));
     // Desk's whole account (JOED-156) renders first, in the slot above the desk hero.
     if (screen === 'desk') { guard('account', () => renderAccount(ctx)); guard('desk', () => renderDesk(ctx)); }
-    // History's address names its preset, desks and measure: a correction in
+    // Curve's address names its preset, desks and measure: a correction in
     // place (no history entry), never over an address still waiting for follow().
-    if (screen === 'history') {
+    if (screen === 'results' && curve) {
       const moved = guard('history', () => renderHistory(ctx))?.redraw;
       if (moved || dirtyHistory || !['tick', 'results'].includes(reason)) { guard('history chart', () => historyChart(ctx)); dirtyHistory = false; }
-      writeRoute('history', historyQuery());
+      writeRoute('results', curveQuery(historyQuery()));
+    } else if (screen === 'results') {
+      const url = guard('results', () => renderResults(ctx));
+      if (url) writeRoute('results', parseRoute(url).query);
     }
-    // Results' address follows its view once a link is applied (a correction; README: Results deep links).
-    if (screen === 'results') { const url = guard('results', () => renderResults(ctx)); if (url) writeRoute('results', parseRoute(url).query); }
     if (screen === 'settings' || screen === 'system') guard(screen, () => renderSettings(ctx, screen));
     window.__joedesk.renders++;
     if (reason !== 'tick') {
@@ -177,7 +178,7 @@ function start() {
   // and on every departure, restored on return and after a reload. The
   // address keeps the screen and its query, which the screen's route reader
   // gets before it renders; an anchor only scrolls.
-  let shown = { screen, query: '' };
+  let shown = { screen, query: '' }, curve = false;
   window.__joedesk.route = () => ({ ...shown });
   const places = createPlaces(window);
   addEventListener('scroll', places.scrolled, { passive: true });
@@ -205,6 +206,7 @@ function start() {
   });
   function go(next, { anchor = null, query = '', push = false, scroll = 0 } = {}) {
     if (freeze.frozen()) return;
+    if (next === 'history') { next = 'results'; query = curveQuery(query); }
     if (!SCREENS.includes(next)) { next = 'desk'; anchor = null; query = ''; }
     // The reader's own way onto the screen already shown (its nav button, the
     // gear, a bare link or anchor) asks for that screen as it is: it keeps the
@@ -212,7 +214,7 @@ function start() {
     // Nothing in the address changed, so the screen's reader does not run
     // again and its state stays (Results' browsed month); only the scroll or
     // the anchor applies.
-    const asIs = push && !query && next === shown.screen;
+    const asIs = push && next === shown.screen && (!query || (next === 'results' && curve && query === curveQuery()));
     if (asIs) query = shown.query;
     const target = { screen: next, query };
     // The address first, while the page still shows the place being left:
@@ -232,7 +234,13 @@ function start() {
     if (!asIs) guard('route', () => applyRoute(target));
     const rendered = render('screen');
     if (SETTINGS_SECTIONS.some(s => s.screen === next && s.id === anchor)) { places.abandon(); showSection(anchor); }
-    else if (anchor) { places.abandon(); document.getElementById(anchor)?.scrollIntoView({ block: 'start' }); } else places.arrive(scroll);
+    else if (anchor) {
+      places.abandon();
+      const section = document.getElementById(anchor);
+      const counted = section?.closest('#howCounted');
+      if (counted) counted.open = true;
+      section?.scrollIntoView({ block: 'start' });
+    } else places.arrive(scroll);
     return rendered;
   }
 
@@ -304,10 +312,22 @@ function start() {
   $('#themeBtn').addEventListener('click', () => { toggleTheme(); schedule('theme'); });
   window.__joedesk.setTheme = setTheme;
 
-  // History controls: desk toggles, Change | Money, the window presets and
+  // Summary uses calendar periods and a single desk filter. Curve keeps its
+  // rolling window and multi-desk selection, including across view switches.
+  onRoute('results', (params, route) => {
+    curve = params.get('view') === 'curve';
+    showResultsView(curve);
+    if (curve) readHistoryRoute(params);
+    else requestResultsRoute(route.query);
+  });
+  $('#resultsViews').addEventListener('click', e => {
+    const b = e.target.closest('[data-view]');
+    if (b && b.getAttribute('aria-pressed') !== 'true') go('results', { query: `view=${b.dataset.view}`, push: true });
+  });
+
+  // Curve controls: desk toggles, Change | Money, the window presets and
   // Follow; the chart and its overview strip take their own pointer, wheel
   // and keys. History reads its link (range, desk, mode) before it renders.
-  onRoute('history', readHistoryRoute);
   $('#histDesks').addEventListener('click', e => {
     const b = e.target.closest('[data-hdesk]');
     if (!b) return;
@@ -339,7 +359,6 @@ function start() {
   // Results reads its link before it renders (route.js onRoute); a link that
   // waits for the record keeps its address until Results applies it once
   // (results.js). Each change of the view pushes its address (writeRoute).
-  onRoute('results', (_params, route) => requestResultsRoute(route.query));
   const commit = () => writeRoute('results', parseRoute(resultsUrl(view())).query, { push: true });
   $('#periodSeg').addEventListener('click', e => {
     const b = e.target.closest('[data-period]');

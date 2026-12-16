@@ -149,10 +149,13 @@ try {
   };
   const go = async screen => {
     await page.evaluate(`location.hash = '#${screen}'`);
-    await waitFor(page, `document.body.dataset.screen === ${JSON.stringify(screen)}`);
+    const target = screen === 'history' ? 'results' : screen;
+    await waitFor(page, `document.body.dataset.screen === ${JSON.stringify(target)}`);
+    if (target === 'results') await waitFor(page, `!document.getElementById('${screen === 'history' ? 'resultsCurve' : 'resultsSummary'}').hidden`);
     if (screen === 'system') await page.evaluate("window.__joedesk.refresh('actions')");
     // Disclosures persist in the frozen document. The shared term tip closes.
     if (screen === 'desk') await page.evaluate(`for (const button of document.querySelectorAll('[data-desk-disclosure][aria-expanded="false"]')) button.click();`);
+    if (screen === 'history') await page.evaluate("document.getElementById('howCounted').open = true");
     await settle();
   };
   const advance = async (ms = 125000) => {
@@ -332,6 +335,7 @@ try {
     await page.evaluate(`location.hash = '#results';`); await settle();
     await recover();
     assert.equal(await page.evaluate('document.body.dataset.screen'), 'results');
+    assert.equal(await page.evaluate("document.getElementById('resultsSummary').hidden"), false);
     if (width > 700) for (const auth of ['401', 'opaque redirect', 'HTML']) {
       stage = `fleet submission/${auth}`; await go('settings');
       await page.evaluate(`document.getElementById('reviewBtn').click(); document.getElementById('diffReviewed').click(); document.getElementById('diffConfirm').click();`);
