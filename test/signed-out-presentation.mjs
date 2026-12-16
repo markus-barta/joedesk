@@ -150,19 +150,19 @@ test('JOED-206 frozen label: a line of its own in every grid, never one more cel
   for (const id of ['deskHero', 'rhero', 'tiles', 'breakdown', 'cal']) assert.match(presentation, new RegExp(`'${id}'`), `${id} is frozen`);
   for (const selector of ['.hero', '.rhero', '.tiles', '.bdcard', '.cal']) assert.match(css, new RegExp(`\\n\\${selector} \\{[^}\\n]*display: grid;`), `${selector} is a grid`);
   assert.match(presentation, /const headers = '\.sec-h, \.sec-head, \.scr-h, \.desk-disclosure';/);
-  assert.match(css, /\n  \.desk-disclosure \{ display: grid; grid-template-columns: minmax\(0, 1fr\) 16px;/);
-  assert.match(css, /\n  #desks \.desk-row \{ [^}\n]*grid-template-columns: 24px minmax\(0, 1fr\) 96px 82px 12px; grid-template-rows: 36px 14px;/);
+  assert.match(css, /\n\.desk-disclosure \{ display: grid; grid-template-columns: minmax\(0, 1fr\) 16px;/);
+  assert.match(css, /\n#desks \.desk-row \{ [^}\n]*grid-template-columns: 24px minmax\(0, 1fr\) 96px 82px 12px; grid-template-rows: 36px 14px;/);
   // One label rule: a block that spans the row of any grid it is in.
   assert.deepEqual(frozen.filter(line => /\[data-frozen\]::before \{ content:/.test(line)),
     ['#app[data-last-known] [data-frozen]::before { content: "Stale · not updating"; display: block; grid-column: 1 / -1; color: var(--ink-2); font-size: 12px; font-weight: 600; line-height: 20px; }']);
   // A phone header keeps its label in the title's column, beside the chevron
   // (the chevron holds row 1 of column 2, so a spanning label would drop below it).
   assert.ok(frozen.includes('#app[data-last-known] .desk-disclosure[data-frozen]::before { grid-column: 1; text-align: left; }'));
-  assert.match(css, /\n  \.desk-disclosure > \.disclosure-chevron \{ grid-column: 2; grid-row: 1;/);
+  assert.match(css, /\n\.desk-disclosure > \.disclosure-chevron \{ grid-column: 2; grid-row: 1;/);
   // A phone desk row leaves the label to its card, which gets the row's inset.
   assert.ok(frozen.includes('#app[data-last-known] .desk-row[data-frozen]::before { display: none; }'));
   assert.match(css, /\n@media \(max-width: 480px\) \{\n  #app\[data-last-known\] #desks \.dcard\[data-frozen\]::before \{ padding: 8px 10px 0; \}\n\}/);
-  assert.match(css, /\n  #desks \.dcard \{ padding: 0; gap: 0; \}/, 'the phone card has no padding of its own');
+  assert.match(css, /\n#desks \.dcard \{ grid-column: 1; padding: 0; gap: 0; \}/, 'the phone card has no padding of its own');
   // The header was never a flex container: no flex rule pretends to place its label.
   for (const line of frozen.filter(line => line.includes('.desk-disclosure'))) assert.doesNotMatch(line, /flex/, line);
   // A Settings section head is a flex row of an icon and its words. The label

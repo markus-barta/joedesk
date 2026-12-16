@@ -1424,7 +1424,7 @@ test('broker down: hero, Cash and each desk explain the reason once and keep mix
   const doc = htmlDocument(heroLeft(ctx));
   assert.equal(doc.querySelector('.board-caption').textContent, 'Numbers unavailable · broker connection down');
   assert.doesNotMatch(doc.querySelector('.say').textContent, /broker connection down/);
-  assert.match(doc.querySelector('[data-cell="hero.since"] .account-caption').children[0].textContent, /Last good value, 2\smin ago$/);
+  assert.match(doc.querySelector('[data-cell="hero.since"] .primary-caption').textContent, /Last good value, 2\smin ago$/);
   assert.match(doc.querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, /Last good value, 1\smin ago$/);
   for (const caption of doc.querySelectorAll('.account-caption')) assert.doesNotMatch(caption.children[0].textContent, /broker connection down/);
   assert.equal(doc.querySelector('.disclosure-warning .vh').textContent.match(/broker connection down/g).length, 1, 'collapsed Desks’ money retains one reason');
@@ -2374,9 +2374,9 @@ test('JOED-154 fix 4: the History tools take no CSS order, so Tab follows what t
   walk(doc.querySelector('.hist-tools'));
   assert.deepEqual(ids, ['histDesks', 'histFollowPhone', 'histMeasure', 'histRange', 'histFollow'], 'page order: desks, Follow (phone), Change | Money, presets, Follow (wider)');
   assert.ok(['#histFollowPhone', '#histFollow'].every(id => doc.querySelector(id).getAttribute('data-follow') !== null), 'both are the one Follow toggle');
-  // Which copy shows: the phone one only at 480 px or less, the other above.
+  // Follow shares the 700px breakpoint with the Summary controls.
   assert.match(css, /\.hist-follow-phone \{ display: none; \}/);
-  const phone = css.slice(css.indexOf('@media (max-width: 480px) {\n  .hist-tools { gap: 8px; }'));
+  const phone = css.slice(css.indexOf('@media (max-width: 700px) {\n  .hist-tools { gap: 8px; }'));
   assert.match(phone.slice(0, phone.indexOf('\n}')), /\.hist-view > \.grow, #histFollow \{ display: none; \}[\s\S]*\.hist-follow-phone \{ display: inline-flex;/);
 });
 

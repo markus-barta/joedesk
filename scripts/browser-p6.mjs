@@ -39,7 +39,9 @@ try {
       const state = await page.evaluate(`({screen:document.body.dataset.screen, sentence:document.getElementById('hdrHealth').title, expanded:document.getElementById('hdrHealth').getAttribute('aria-expanded'), old:!!document.querySelector('#health,.hstrip,#footData')})`);
       test(`${tag} ${screen}: one freshness status, no old strip or footer age`, /^Updated \d+\ss ago$/.test(state.sentence) && state.expanded==='false' && !state.old);
       await page.evaluate(`document.getElementById('hdrHealth').focus(); document.getElementById('hdrHealth').click()`); await settle(page);
-      test(`${tag} ${screen}: Details opens without navigation or movement`, await page.evaluate(`document.body.dataset.screen===${JSON.stringify(screen)} && document.getElementById('healthPop').classList.contains('on') && document.getElementById('hdrHealth').getAttribute('aria-expanded')==='true'`) && JSON.stringify(before)===JSON.stringify(await page.evaluate(rectangles)));
+      const expectedScreen = screen === 'history' ? 'results' : screen;
+      const expectedView = screen === 'history' ? 'resultsCurve' : 'resultsSummary';
+      test(`${tag} ${screen}: Details opens without navigation or movement`, await page.evaluate(`document.body.dataset.screen===${JSON.stringify(expectedScreen)} && (document.body.dataset.screen !== 'results' || !document.getElementById('${expectedView}').hidden) && document.getElementById('healthPop').classList.contains('on') && document.getElementById('hdrHealth').getAttribute('aria-expanded')==='true'`) && JSON.stringify(before)===JSON.stringify(await page.evaluate(rectangles)));
       for (const term of ['broker','halt','datafrom','heartbeat']) {
         const tip = await page.evaluate(`(() => { const e=document.querySelector('#healthPop [data-term="${term}"]'); e.focus(); return {text:document.getElementById('tip').textContent,on:document.getElementById('tip').classList.contains('on'),described:e.getAttribute('aria-describedby')}; })()`);
         test(`${tag} ${screen}: ${term} still explains itself on focus in Details`, tip.on && tip.described==='tip' && tip.text.length>20);

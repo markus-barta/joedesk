@@ -1,7 +1,7 @@
 // Desk: health line and details, Today, the three desks, positions and the
 // kept holdings. Every number keeps its panel state; matching snapshot captions
 // are shared once, while different ages and reasons stay beside their values.
-import { $, icon, term, scopeInfo, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
+import { $, icon, term, scopeInfo, setTermDetails, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
 import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
@@ -35,12 +35,11 @@ const STATE = {
   stuck: { tone: 'bad', icon: 'stop', word: 'Stuck' },
 };
 
-// Phone disclosure choices last for this page visit only. No storage access,
-// account state or server write; desktop always exposes the complete content.
-const expanded = new Set();
-export function syncDeskDisclosures(phone = matchMedia('(max-width: 480px)').matches) {
+// The same reading order and disclosure choices at every width, for this visit only.
+const expanded = new Set(['positions']);
+export function syncDeskDisclosures() {
   for (const control of document.querySelectorAll('[data-desk-disclosure]')) {
-    const open = !phone || expanded.has(control.dataset.deskDisclosure);
+    const open = expanded.has(control.dataset.deskDisclosure);
     if (control.getAttribute('aria-expanded') !== String(open)) control.setAttribute('aria-expanded', String(open));
     const body = document.getElementById(control.getAttribute('aria-controls'));
     if (body.hidden !== !open) body.hidden = !open;
@@ -134,7 +133,7 @@ function disclosureButton(key, label, bodyId, problem = null) {
 // A row's not-exact Today's result is no warning of the closed section: no
 // column shows that figure and the feed sends it as a not-exact null on every
 // row, so it would lead the section's one line for good, ahead of a panel
-// that went stale. The open row still says it, with its reason.
+// that went stale. Shared nulls are explained once in the scope popover.
 export function rowProblems(cell) {
   return (cell?.value ?? []).flatMap(row => Object.entries(row.reasons ?? {})
     .filter(([field, reason]) => !(field === 'dayPnl' && NOT_EXACT_REASONS.has(reason)))
@@ -199,16 +198,14 @@ export function resultsFeedProblem(view) {
   if (!cell || cell.state === 'not reported') return { state: 'not reported', value: null, reason: view.reason ?? 'feed_not_received' };
   return { state: 'broken', value: null, reason: view.reason ?? cell.reason ?? null };
 }
-// The phone's one-line desk row (JOED-79): the desk, what it is doing, its
+// The compact desk row: the desk, what it is doing, its
 // first figure for the session the hero names (labelled "Today" or by the
 // session's weekday) and Since start; a tap opens the whole card.
 export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
   const desk = ctx.feeds.data?.value?.desks.find(d => d.id === id);
   const info = STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
   const shared = sharedSectionReason(['dayPnl', 'openPnl', 'totalPnl'].map(name => ctx.states[`desks.${id}.${name}`]));
-  // One start day for all desks sits once in the phone's Desks heading, read
-  // before the rows; each row then says "Since" (a dash keeps the whole label).
-  const starts = sinceStarts(ctx.feeds), since = sinceLabel(starts.days[id]);
+  const since = sinceLabel(sinceStarts(ctx.feeds).days[id]);
   const first = deskFirst(ctx, facts, id);
   const figure = (name, label, shown = label) => {
     const cell = ctx.states[`desks.${id}.${name}`], value = cellView(cell, `compact.${id}.${name}`, { label });
@@ -229,7 +226,7 @@ export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
   const count = counts?.[id] ? `${NB}· ${counts[id]}${NB}${held}` : '';
   return `<button type="button" class="desk-disclosure desk-row" data-desk-disclosure="${id}" aria-expanded="${expanded.has(id)}" aria-controls="detail-${id}">
     ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${esc(info.word + count)}">${esc(info.word)}${count ? `<span class="compact-count">${count}</span>` : ''}</span></span></span>
-    ${first.last ? lastFigure(first.last) : figure('dayPnl', first.label, first.short)}${figure('totalPnl', since, starts.common ? 'Since' : since)}${icon('chev-d', 'i disclosure-chevron')}
+    ${first.last ? lastFigure(first.last) : figure('dayPnl', first.label, first.short)}${figure('totalPnl', since)}${icon('chev-d', 'i disclosure-chevron')}
     <span class="disclosure-warning">${problemHtml(deskProblem(ctx, id, facts))}</span></button>`;
 }
 
@@ -452,7 +449,7 @@ export function marketBlock(now) {
   let html, summary;
   if (b.rth) {
     const left = age(Math.max(60, (Date.parse(b.closeAt) - t) / 1000)), early = b.close !== '16:00:00';
-    html = `${head('open', `closes ${timeHM(b.closeAt)} · ${left} left`)}<div class="mkt-s">${early ? 'Early close today · session' : 'Regular session'} <b>${timeHM(b.openAt)}–${timeHM(b.closeAt)}</b> Vienna${scopeInfo('session')}</div>`;
+    html = `${head('open', `closes ${timeHM(b.closeAt)} · ${left} left`)}<div class="mkt-s">${early ? 'Early close today · session' : 'Regular session'} <b>${timeHM(b.openAt)}–${timeHM(b.closeAt)}</b> Vienna</div>`;
     summary = `Open · closes ${timeHM(b.closeAt)} · ${left} left`;
   } else {
     const after = b.closeAt && t >= Date.parse(b.closeAt), none = !b.openAt;
@@ -460,16 +457,14 @@ export function marketBlock(now) {
     const rest = after ? `since ${timeHM(b.closeAt)}` : none ? `for the ${weekend ? 'weekend' : 'holiday'}` : '';
     const sub = !next ? 'Next session not known' : nextDay === 'today'
       ? `Next session today <b>${sessionSpan(next)}</b> · opens in <b>${nextIn}</b>` : `Next session <b>${nextDay}, ${sessionSpan(next)}</b> Vienna`;
-    html = `${head('closed', rest)}<div class="mkt-s">${sub}${scopeInfo('session')}</div>`;
+    html = `${head('closed', rest)}<div class="mkt-s">${sub}</div>`;
     summary = !next ? 'Closed' : nextDay === 'today' ? `Closed · opens ${timeHM(next)} · in ${nextIn}`
       : `${after ? `Closed at ${timeHM(b.closeAt)}` : none ? `Closed for the ${weekend ? 'weekend' : 'holiday'}` : 'Closed'} · next ${nextDay}, ${timeHM(next)}`;
   }
   return { summary, html: `${html}${dayBar(now)}<div class="mkt-ny">${nyLine(now)}</div>` };
 }
-// JOED-205: the phone section's title names the market and says its state in
-// a line below it. The hidden separator keeps text and accessible name apart
-// ("New York market · Open · …", never "marketOpen").
-export const marketTitle = summary => `New York market<span class="dis-sub"><span class="vh"> · </span>${esc(summary)}</span>`;
+// Keep the full accessible name, including a separator when the state wraps.
+export const marketTitle = summary => `New York<span class="market-suffix"> market</span><span class="dis-sub"><span class="vh"> · </span>${esc(summary)}</span>`;
 // Without the calendar there is no session to place; New York's time still is.
 const dayBarless = now => `<div class="mkt-ny">${nyLine(now)}</div>`;
 
@@ -763,8 +758,6 @@ export function heroSentence(ctx, facts = deskFacts(ctx)) {
   return [...shown, ...(open !== null ? [`open result ${signedMoney(open)}`] : []), ...extra].join(' · ');
 }
 
-// A percentage's base as its own term: the visible amount, the rule in the tip.
-const basisTerm = (key, units) => `<button type="button" class="term basis" data-term="${key}">of ${eur(units)}</button>`;
 // Results' marker beside a figure from the record: a short visible label, the
 // whole sentence for screen readers and as the pointer title.
 const markHtml = mark => mark ? ` <span class="st warn" title="${esc(mark.text)}">${icon('half')}<span>${esc(mark.label)}</span></span><span class="vh">: ${esc(mark.text)}</span>` : '';
@@ -815,7 +808,7 @@ function heroFirst(ctx, facts, shared, board) {
     const name = f.units === null ? lastDashName(label.text, f, marks) : `${label.text}: ${eur(f.units, true)}${marksText(marks)}`;
     const value = f.units === null ? `<span class="bn muted" role="img" title="${esc(name)}" aria-label="${esc(name)}">—</span>`
       : figureLink(bn(f.units), resultsHref('day', label.day, 'all'), `${name}. Opens Results for that day.`);
-    const pct = f.units === null ? '' : `${percentHtml(f.percent)}${f.percent !== null && f.base !== null ? ` ${basisTerm('result', f.base)}` : ''}`;
+    const pct = f.units === null ? '' : percentHtml(f.percent);
     const split = `closed ${signedMoney(f.closed)} · still open ${signedMoney(f.open)}`;
     const caption = f.units === null ? `${esc(capital(f.reason))}${marksHtml(marks)}`
       : `${split}${marksHtml(marks)}`;
@@ -832,10 +825,9 @@ function heroFirst(ctx, facts, shared, board) {
   const designed = estimated ?? '';
   const caption = day.units !== null ? onBoard ? designed : stateCaption(dayCell, 'hero.day', designed, undefined, shared)
     : household ?? (day.state === 'broken' && !onBoard && (!shared || why !== shared) ? day.caption : '');
-  const text = label?.text ?? 'Today', base = todayBase(states, source);
+  const text = label?.text ?? 'Today';
   const value = day.units === null ? day.html : figureLink(day.html, resultsHref('day', label?.day ?? today, 'all'), `${text}: ${eur(day.units, true)}. Opens Results for that day.`);
-  const percent = todayPercent(states, source);
-  const pct = `${percentHtml(percent)}${percent !== null && base !== null ? ` ${basisTerm('today', base)}` : ''}`;
+  const pct = percentHtml(todayPercent(states, source));
   const k = label?.phase === 'live' ? '<span class="live-dot" aria-hidden="true"></span>' : icon('clock');
   return { caption, html: `<div class="primary" data-cell="hero.day" data-phase="${label?.phase ?? 'today'}" data-state="${day.state}"><div class="hero-k">${k}${cutLabel(term(label?.phase === 'closed' ? 'closedday' : 'today', text))}${cellIcon(dayCell, shared)}</div>
         <div class="display">${value}</div><div class="pct-slot">${pct}</div>
@@ -890,9 +882,9 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
   return `<div class="hero-primary"><div class="performance">
       ${first.html}
       <div class="primary since-primary" data-cell="hero.since" data-state="${since.state}"><div class="hero-k">${term('since', sinceText)}${cellIcon(sinceCell, shared)}</div>
-        <div class="display">${sinceValue}</div><div class="pct-slot">${percentHtml(sincePct)}${sincePct !== null ? ` <span class="basis">of ${eur(STARTING_MONEY, false, 0)}</span>` : ''}</div>
-        <span class="c primary-caption">${reservedCaption(sinceCaption, [])}</span>
-        <button type="button" class="phone-primary-note" data-say="since" aria-label="About Since start" aria-expanded="false"${sinceCaption ? '' : ' disabled'}><span data-clamp="3">${sinceCaption ? stateCaption(sinceCell, 'hero.phone.since', '', undefined, shared) : '&#160;'}</span></button></div>
+        <div class="display">${sinceValue}</div><div class="pct-slot">${percentHtml(sincePct)}</div>
+        <span class="c primary-caption">${sinceCaption}</span>
+        ${sinceCaption ? `<button type="button" class="phone-primary-note" data-say="since" aria-label="About Since start" aria-expanded="false"><span data-clamp="3">${stateCaption(sinceCell, 'hero.phone.since', '', undefined, shared)}</span></button>` : ''}</div>
     </div>
     <button type="button" class="say" data-say="today" aria-expanded="false"><span data-clamp="2">${say}</span></button>
     <p class="board-caption">${boardText}</p></div>
@@ -904,8 +896,16 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
     </dl></div></div>`;
 }
 
-// The line above the hero: whose money the figures below are.
-export const desksEyebrow = () => `${icon('desk')}<span>Desks · ${eur(STARTING_MONEY, false, 0)} practice capital</span>${scopeInfo('deskscope')}`;
+// The percentages keep their exact denominators in the shared desk explanation.
+export function deskScopeDetails(ctx, facts = deskFacts(ctx)) {
+  const last = facts.label?.phase === 'last' ? facts.last.all : null;
+  const source = ctx.feeds.data?.value?.pnlSources?.day;
+  const base = last ? (last.units !== null && last.percent !== null ? last.base : null) : todayBase(ctx.states, source);
+  const day = base === null ? '' : ` ${last ? 'Last session uses the Results day base' : 'Today uses the start-of-day balance'} of ${eur(base)}.`;
+  return `<p>Since start uses ${eur(STARTING_MONEY, false, 0)} of practice capital.${day}</p><p>Past session bars come from the Results trade record. Prices and exchange rates can still move today’s result after the close.</p>`;
+}
+
+export const desksEyebrow = data => `${icon('desk')}<span>Desks</span>${scopeInfo('deskscope')}<span class="sub" id="desksSub">${data ? `${data.desks.filter(d => d.state === 'working').length} of 3 working` : 'Waiting for the first valid snapshot'}</span>`;
 
 // ---------- The desk cards (M5) and their last ten sessions (M4) ----------
 // A desk's first figure for the session the hero names: its Today cell in the
@@ -1237,8 +1237,7 @@ function positionProblems(cell, fields = null) {
 // The section's shared reason ("Prices unavailable · …") is the panel's own or
 // that of missing quantities, prices, worths and open results. Today's result
 // has no column, and the feed sends it as a not-exact null on every row: a
-// reason only those nulls share says nothing about the prices, so it stays in
-// each row ("Today’s result: not exact") and the section keeps its own state.
+// reason only those nulls share says nothing about the prices.
 const PRICE_FIELDS = ['quantity', 'mark', 'marketValue', 'openPnl'];
 export function positionSectionReason(cell) {
   return sharedSectionReason([cell, ...positionProblems(cell, PRICE_FIELDS)]);
@@ -1283,6 +1282,14 @@ function openResultFigure(row, cell, fallbackCurrency) {
 // Unknown quantity remains unknown; only an exact, confirmed zero is flat.
 const openPositionRows = cell => cell?.value?.filter(row => row.quantity == null || decimalUnits(row.quantity) !== 0n);
 
+// The v2 feed can withhold just the unlisted Today figure for every
+// holding. Explain that once. Mixed or incomplete rows keep local reasons.
+function sharedDayNote(cell, rows) {
+  return cell?.state === 'fresh' && rows?.length && rows.every(row =>
+    row.dayPnl === null && row.reasons?.dayPnl === 'not_exact_yet' && PRICE_FIELDS.every(field => row[field] != null))
+    ? '<p>Today’s result is not exact for any holding in this list.</p>' : '';
+}
+
 // Feed snapshots and their rows are immutable between accepted reads. A
 // History/account refresh changes neither the fresh positions nor their copy.
 // Faults and retained values keep the uncached path, including ticking ages.
@@ -1313,6 +1320,7 @@ export function positionsHtml(ctx) {
   const unmapped = row => row.scope === 'stage0' && row.desk === null;
   const deskOrder = row => unmapped(row) ? DESKS.length : DESKS.indexOf(row.desk);
   const sorted = [...rows].sort((a, b) => deskOrder(a) - deskOrder(b) || a.symbol.localeCompare(b.symbol));
+  const dayNote = sharedDayNote(cell, sorted);
   const maxByCurrency = new Map();
   for (const r of sorted) {
     if (!r.marketValue) continue;
@@ -1346,7 +1354,7 @@ export function positionsHtml(ctx) {
     const worth = value === null ? positionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
       ${symBadge(r.symbol, r.desk)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${r.side === 'long' ? 'Long' : 'Short'} ${quantity} · last price ${mark} · worth ${worth}</span>${positionReasons(r, cell, shared)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${r.side === 'long' ? 'Long' : 'Short'} ${quantity} · last price ${mark} · worth ${worth}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
@@ -1355,12 +1363,12 @@ export function positionsHtml(ctx) {
     </div>`;
   }).join('');
   const unmatched = rows.filter(unmapped).length;
-  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${header}${body}` };
+  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${header}${body}`, dayNote };
 }
 
 // Kept holdings: the read-only caption, then the section's own state line with
 // what they are worth (in the past tense of their age when not fresh).
-export function keptHtml(ctx) {
+export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.states.kept?.value)) {
   const { states } = ctx;
   const cell = states.kept;
   const rows = cell?.value;
@@ -1370,7 +1378,7 @@ export function keptHtml(ctx) {
   const worth = !outageValue(cell) && rows?.length ? sumByCurrency(rows.map(r => r.marketValue))?.map(s => money(s.units, s.currency)).join(' and ') : null;
   const worthReasons = [...new Set(incomplete.map(r => rowReason(r, 'marketValue', cell)))].filter(reason => reason !== shared);
   const unavailableWorth = `Worth not available${worthReasons.length ? ` · ${worthReasons.map(esc).join(' · ')}` : ''}`;
-  const caption = `<p class="keep-cap">${icon('keep')}<span>Read-only · paper account (${nav})</span>${scopeInfo('keptscope')}</p>`;
+  const caption = `<p class="keep-cap">${icon('keep')}<span>Read-only · paper account (${nav})</span></p>`;
   const p = statePhrase(cell, 'kept', 'last good values', shared);
   const fresh = incomplete.length ? unavailableWorth : worth ? `Worth ${worth} now.` : 'Up to date.';
   const state = shared
@@ -1386,7 +1394,7 @@ export function keptHtml(ctx) {
   return `${caption}${state}${[...rows].sort((a, b) => a.symbol.localeCompare(b.symbol)).map(r => {
     return `<div class="prow" data-keep="${esc(r.symbol)}">
       ${symBadge(r.symbol)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span class="position-summary">${r.side === 'long' ? 'Long' : 'Short'} ${positionValue(r, 'quantity', cell)} · last price ${positionValue(r, 'mark', cell)}</span><span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${positionReasons(r, cell, shared)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span class="position-summary">${r.side === 'long' ? 'Long' : 'Short'} ${positionValue(r, 'quantity', cell)} · last price ${positionValue(r, 'mark', cell)}</span><span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${positionValue(r, 'quantity', cell)}</div>
       <div class="r c-px num">${positionValue(r, 'mark', cell)}</div>
       <div class="c-worth num">${positionValue(r, 'marketValue', cell)}</div>
@@ -1439,23 +1447,68 @@ function drawHeroChart(ctx, history, label = ctx.now ? sessionLabel(ctx.now) : n
   return true;
 }
 
+// Arrange the existing page once, in reading and keyboard order. Move the
+// account nodes themselves to retain the chart listeners and resize observer.
+function arrangeDesk() {
+  const screen = $('#scr-desk'), hero = $('#deskHero'), market = $('.hero-r');
+  if (market.parentElement !== hero) return;
+  const positions = $('.positions-section'), kept = $('.kept-section'), account = $('#acctHero');
+  hero.insertBefore($('#desksEyebrow'), $('#heroL'));
+  $('.desks-heading').remove();
+  screen.insertBefore(market, positions);
+  screen.insertBefore(account, kept);
+
+  // Scope help remains reachable without opening a disclosure, outside
+  // both the toggle and the read-only rows.
+  for (const [section, key] of [[market, 'session'], [positions, 'positionscope'], [kept, 'keptscope']]) {
+    const toggle = section.querySelector('.desk-disclosure');
+    section.insertAdjacentHTML('afterbegin', `<div class="scope-row">${scopeInfo(key)}</div>`);
+    const row = section.firstElementChild;
+    row.insertBefore(toggle, row.firstElementChild);
+    section.querySelector('.sec-h')?.remove();
+  }
+  $('#positionsTitle').innerHTML = 'Positions · <span id="posSub"></span>';
+
+  const line = account.querySelector('.acct-eyebrow');
+  const keepIcon = line.firstElementChild, details = $('#acctDetailsBtn');
+  $('#acctTitle').textContent = 'Paper account';
+  line.querySelector('.acct-chip').remove();
+  line.insertAdjacentHTML('afterbegin', `<div class="account-line"><span id="acctIncludes"></span></div>${disclosureButton('whole', 'Chart', 'wholeDetail')}`);
+  const summary = line.firstElementChild;
+  summary.insertBefore($('#acctTitle'), $('#acctIncludes'));
+  summary.insertBefore($('#acctValue'), $('#acctIncludes'));
+  line.insertBefore(keepIcon, summary);
+  line.insertBefore(details, line.querySelector('[data-desk-disclosure="whole"]'));
+  account.insertAdjacentHTML('afterbegin', '<div id="wholeDetail" class="disclosure-body" hidden></div>');
+  const body = $('#wholeDetail');
+  // The account's own stale/unavailable line must stay beside the value.
+  const change = $('#acctChange');
+  for (const child of [...account.children]) {
+    if (child.tagName && child !== line && child !== change && child !== body) body.insertBefore(child, null);
+  }
+  account.insertBefore(body, null);
+}
+
+function accountIncludes(kept) {
+  if (kept?.state !== 'fresh' || !kept.value || outageValue(kept)) return '';
+  const symbols = kept.value.map(row => row.symbol).sort();
+  return symbols.length ? `· incl. ${symbols.join(', ')}` : '';
+}
+
 export function renderDesk(ctx) {
   const health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
   const facts = deskFacts(ctx), phase = facts.label?.phase ?? 'none';
-  // The slot above the desk hero is the whole-account block's (account.js,
-  // JOED-156): the paper account with the kept holdings, and Cash.
+  arrangeDesk();
+  const included = $('#acctIncludes'), symbols = accountIncludes(ctx.states.kept);
+  if (included.textContent !== symbols) included.textContent = symbols;
   const eyebrow = $('#desksEyebrow');
-  if (eyebrow) patch(eyebrow, desksEyebrow());
+  patch(eyebrow, desksEyebrow(ctx.feeds.data?.value));
+  setTermDetails(eyebrow.querySelector('.scope-info'), deskScopeDetails(ctx, facts));
   const hero = $('#deskHero');
   if (hero && hero.dataset.phase !== phase) hero.dataset.phase = phase;
   patch($('#heroL'), heroLeft(ctx, facts));
   const market = marketBlock(ctx.now);
   patch($('#heroSession'), market.html);
-  const data = ctx.feeds.data?.value;
-  const working = data ? data.desks.filter(d => d.state === 'working').length : 0;
-  patch($('#desksSub'), `${data ? `${working} of 3 working` : 'Waiting for the first valid snapshot'}${scopeInfo('deskresults')}`);
-  const desksSince = $('#desksSince'), common = sinceStarts(ctx.feeds).common, sinceHeading = common ? sinceLabel(common) : '';
-  if (desksSince && desksSince.textContent !== sinceHeading) desksSince.textContent = sinceHeading;
   let redraw = false;
   const rows = new Set();
   for (const id of DESKS) {
@@ -1475,13 +1528,14 @@ export function renderDesk(ctx) {
     ['History', ctx.states.history], ...(!ctx.now ? [['Clock', { state: 'not reported', value: null }]]
       : sessionBounds(ctx.now).reason === 'calendar_unavailable' ? [['Market hours', { state: 'broken', value: null, reason: 'calendar_unavailable' }]] : []),
   ])));
-  $('#positionsTitle').textContent = `Positions · ${openPositionRows(ctx.states.positions)?.length ?? '—'} open`;
-  $('#keptTitle').textContent = `Kept holdings · ${ctx.states.kept?.value?.length ?? '—'}`;
+  const pos = positionsFor(ctx);
+  patch($('#posSub'), ctx.states.positions?.value ? esc(pos.sub) : '— open');
+  $('#keptTitle').textContent = `Kept holdings · ${ctx.states.kept?.value?.length ?? '—'} · Read-only`;
   patch($('#positionsSummary'), problemHtml(disclosureProblem([['Positions', ctx.states.positions], ...rowProblems(ctx.states.positions)])));
   patch($('#keptSummary'), problemHtml(disclosureProblem([['Kept holdings', ctx.states.kept], ...rowProblems(ctx.states.kept)])));
   syncDeskDisclosures();
   const currentOrder = [...grid.children].map(card => card.id.slice(5));
-  // Re-ranking must not detach a focused phone row or a term's open tip.
+  // Re-ranking must not detach a focused row or a term's open tip.
   // Values still refresh; apply the latest ranking once the user leaves.
   // Full cards rank by Since start, best first; one-row cards come after them.
   if (!interactionWithin(grid)) {
@@ -1495,9 +1549,10 @@ export function renderDesk(ctx) {
   // update never forces a layout of the whole position list mid-render.
   const history = ctx.states.history?.value?.columns ? ctx.states.history.value : null;
   drawHeroChart(ctx, history, facts.label);
-  const pos = positionsFor(ctx);
-  patch($('#posSub'), `${esc(pos.sub)}${scopeInfo('positionscope')}`);
   patch($('#positions'), pos.html);
-  patch($('#kept'), keptHtml(ctx));
+  setTermDetails($('.positions-section .scope-info'), pos.dayNote ?? '');
+  const keptNote = sharedDayNote(ctx.states.kept, ctx.states.kept?.value);
+  setTermDetails($('.kept-section .scope-info'), keptNote);
+  patch($('#kept'), keptHtml(ctx, keptNote));
   return { health, redraw };
 }

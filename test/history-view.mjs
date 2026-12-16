@@ -118,6 +118,20 @@ test('JOED-145 view: presets end at the newest time; Month longer than the kept 
   assert.deepEqual(hm.presetWindow(short, '1d'), short, 'a Day longer than three hours of history shows all three');
 });
 
+test('Curve: This year follows Vienna midnight, available history and the chart zoom floor', () => {
+  const start = Date.parse('2026-12-31T23:00:00Z');
+  const range = [start - 3 * DAY, start + 2 * HOUR];
+  const year = hm.resolveView(range, { preset: 'ytd' });
+  assert.deepEqual(year, [start, range[1]], 'the new year has begun in Vienna');
+  assert.equal(hm.windowPreset(range, year, 'ytd'), 'ytd');
+  assert.equal(hm.windowPreset(range, hm.panWindow(range, year, -HOUR), 'ytd'), null);
+  assert.deepEqual(hm.presetWindow(RANGE, 'ytd'), RANGE, 'only retained observations');
+  assert.equal(hm.windowPreset(RANGE, RANGE, 'ytd'), 'ytd');
+  const midnight = [range[0], start + MIN];
+  assert.equal(span(hm.resolveView(midnight, { preset: 'ytd' })), hm.MIN_VIEW_MS);
+  assert.equal(hm.windowPreset(midnight, hm.presetWindow(midnight, 'ytd'), 'ytd'), 'ytd');
+});
+
 test('JOED-145 view: a manual view is kept inside the range with its own width', () => {
   assert.deepEqual(hm.resolveView(RANGE, { preset: '1w', view: null }), [K1 - 7 * DAY, K1]);
   const narrow = [K0 + 30e3, K0 + 114e3];
@@ -287,6 +301,7 @@ test('JOED-154 address: #history?range=…&desk=…&mode=… names the preset, d
   for (const [state, query] of [
     [{ preset: '1w', desks: hm.DESK_IDS, measure: 'change' }, 'range=week&desk=all&mode=change'],
     [{ preset: '1m', desks: ['joel', 'j'], measure: 'money' }, 'range=month&desk=j,joel&mode=money'],
+    [{ preset: 'ytd', desks: ['j'], measure: 'change' }, 'range=ytd&desk=j&mode=change'],
     [{ preset: 'all', desks: [], measure: 'change' }, 'range=fit&desk=none&mode=change'],
     [{ preset: '1d', desks: ['joe'], measure: 'money' }, 'range=day&desk=joe&mode=money'],
   ]) {

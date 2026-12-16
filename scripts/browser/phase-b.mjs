@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { configure, load, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
 import { WIDE_FONT } from './gate.mjs';
-import { setDeskDisclosures, PHONE_WARNING_SELECTORS, withPhoneWarning } from './desk-disclosures.mjs';
+import { setDeskDisclosures, deskRects } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../../fixtures/phase-b.json', import.meta.url)));
@@ -108,8 +108,7 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
     // JOED-153 wraps exact Today/Since figures in Results links. Dashes
     // remain direct children: measure every amount in both states.
     const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
-    if (viewport.mobile && mixed) selectors.push(...PHONE_WARNING_SELECTORS);
-    const geometry = () => page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
+    const geometry = () => deskRects(page, selectors);
     const before = await geometry();
     const moneyContained = async state => {
       const money = await page.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
@@ -166,10 +165,8 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
       result = await inspect();
       await moneyContained('recovered');
       const after = await geometry();
-      // Recovery removes the phone's board warning above all 27 money boxes.
-      const expected = viewport.mobile ? withPhoneWarning(after) : after;
-      check('no-shift', `${tag}: recovery moves detail money only by the removed phone warning`,
-        after.length === (viewport.mobile ? 29 : 27) && JSON.stringify(before) === JSON.stringify(expected), { before, expected });
+      check('no-shift', `${tag}: recovery moves detail money only by the removed warnings`,
+        after.length === 27 && JSON.stringify(before) === JSON.stringify(after), { before, after });
     }
     check('phase-b', `${tag}: exact totals render Today and Since start in euros and percent`,
       result.day === '+€50,00' && result.since === '+€150,00' && result.percentages.join() === '+0,33%,+1,00%', result);

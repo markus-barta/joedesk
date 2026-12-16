@@ -4,7 +4,7 @@
 // trades, laid out as the approved board design. Before a valid push arrives
 // Results shows its existing unavailable state: dashes, never a zero or an
 // estimate.
-import { $, $$, icon, term, deskMark, inlineMark, swatch, patch, bn, pl, st, symBadge, ageSpan, statePhrase, openDialog } from './ui.js';
+import { $, $$, icon, term, deskMark, deskPicker, inlineMark, swatch, patch, bn, pl, st, symBadge, ageSpan, statePhrase, openDialog } from './ui.js';
 import { TERMS } from './terms.js';
 import { esc, eur, digits, pct, money, isZero, MINUS, NB, viennaTimeHM, age, quantity, currencySymbol } from './format.js';
 import { cellReason, STALE_AFTER_S } from './health.js';
@@ -23,6 +23,13 @@ const KEEP_FLOOR = ['SXR8', 'TSLA'];
 // The anchor, the selected day and the shown month follow the board's today
 // (its clock can arrive after the first render) until the user moves them.
 export const RS = { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false };
+
+// Keep both panels mounted so switching views preserves their controls and disclosures.
+export function showResultsView(curve) {
+  $('#resultsSummary').hidden = $('#summarySub').hidden = curve;
+  $('#resultsCurve').hidden = $('#histSub').hidden = !curve;
+  for (const b of $$('#resultsViews button')) b.setAttribute('aria-pressed', String(b.dataset.view === (curve ? 'curve' : 'summary')));
+}
 
 // Before the server's clock is known Results labels its calendar by this
 // browser's date; no number is shown without a clock, so none depends on it.
@@ -255,7 +262,7 @@ export function renderResults(ctx) {
   const per = M.periodOf(RS.period, RS.anchor, today, view.trackingStart);
   const desks = deskSet();
   $$('#periodSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.period === RS.period)));
-  patch($('#deskSeg'), `<button type="button" data-desk="all" aria-pressed="${RS.desk === 'all'}">All desks</button>${DESKS.map(d => `<button type="button" data-desk="${d}" aria-pressed="${RS.desk === d}">${inlineMark(d)}${LABEL[d]}</button>`).join('')}`);
+  patch($('#deskSeg'), deskPicker(desks, 'desk'));
   // The stepper label keeps one width: its widest forms sit invisibly in the same cell.
   patch($('#perLabel'), `<span class="cur">${esc(per.lab)}</span>${['Last week · 28 Sep – 4 Oct', 'This week · 28 Sep – 4 Oct', 'Last month · September', 'Yesterday · Wed 30 Sep', 'All time · since 30 Sep'].map(t => `<span aria-hidden="true">${t}</span>`).join('')}`);
   const stepable = ['day', 'week', 'month'].includes(RS.period);

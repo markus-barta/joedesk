@@ -58,10 +58,10 @@ export function createGate(QA_DIR) {
     check('AC-36', `${tag}: nothing clips or ellipsises (the two clamped state lines aside)`, !clipping.length, clipping.slice(0, 6));
     // Desk adds Today's sentence and the phone's Since start caption to the
     // shared status/problem lines. Check every visible clamp, including that
-    // caption's three-line reserve and its full explanation on tap.
+    // caption's three-line limit and its full explanation on tap when present.
     const clamps = await page.evaluate('__audit.clamps()');
     const statusLine = Number(await page.evaluate(`document.getElementById('statusAlert').hasAttribute('data-visible')`));
-    const phoneCaption = Number(await page.evaluate(`matchMedia('(max-width: 480px)').matches`));
+    const phoneCaption = Number(await page.evaluate(`matchMedia('(max-width: 480px)').matches && Boolean(document.querySelector('#heroL .since-primary .primary-caption')?.textContent)`));
     // JOED-156: the whole account's own state line, shown while its value is not current and exact.
     const accountLine = Number(await page.evaluate(`[...document.querySelectorAll('#acctHero [data-clamp]')].filter(__audit.visible).length`));
     if (screen.startsWith('desk')) check('clamp', `${tag}: the status, problem line when present, Today's sentence, phone Since start caption and the whole account's state line when present show whole lines, end in an ellipsis and give their full text`, clamps.length === 2 + statusLine + phoneCaption + accountLine && accountLine <= 1 && clamps.every(c => c.ok), clamps);

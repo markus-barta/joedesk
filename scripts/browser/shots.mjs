@@ -87,7 +87,9 @@ export async function go(page, screen) {
     await settle(page);
     return;
   }
-  await page.evaluate(`(document.querySelector('.top-in [data-go="${screen}"]') ?? document.querySelector('.bottom-nav [data-go="${screen}"]')).click()`);
+  const nav = screen === 'history' ? 'results' : screen;
+  await page.evaluate(`(document.querySelector('.top-in [data-go="${nav}"]') ?? document.querySelector('.bottom-nav [data-go="${nav}"]')).click()`);
+  if (nav === 'results') await page.evaluate(`document.querySelector('#resultsViews [data-view="${screen === 'history' ? 'curve' : 'summary'}"]').click()`);
   await settle(page);
 }
 

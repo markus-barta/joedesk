@@ -95,9 +95,18 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     await page.evaluate(`document.querySelector('#histMeasure [data-measure="${measure}"]').click()`);
     await settle(page);
     const before = await rects(SHIFT), shifts = [];
-    for (const step of ['[data-range="1d"]', '[data-range="all"]', '[data-range="1m"]', '[data-hdesk="j"]', '[data-hdesk="joel"]', '[data-hdesk="all"]', '[data-hdesk="all"]', '[data-hdesk="all"]', '[data-range="1w"]']) {
-      await page.evaluate(`document.querySelector('.hist-tools ${step}').click()`);
+    for (const [step, expected, shiftKey = false] of [
+      ['[data-range="1d"]'], ['[data-range="all"]'], ['[data-range="1m"]'], ['[data-range="ytd"]'],
+      ['[data-hdesk="j"]', 'j'], ['[data-hdesk="joel"]', 'joel'], ['[data-hdesk="j"]', 'j,joel', true],
+      ['[data-hdesk="all"]', 'all'], ['[data-hdesk="joe"]', 'joe'], ['[data-hdesk="joe"]', 'none', true],
+      ['[data-hdesk="all"]', 'all'], ['[data-hdesk="all"]', 'all'], ['[data-range="1w"]'],
+    ]) {
+      await page.evaluate(`document.querySelector('.hist-tools ${step}').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shiftKey} }))`);
       await settle(page);
+      if (expected) {
+        const desk = await page.evaluate("new URLSearchParams(location.hash.split('?')[1]).get('desk')");
+        check('JOED-145', `${tag}: ${measure} ${shiftKey ? 'Shift+' : ''}${step} selects ${expected}`, desk === expected, desk);
+      }
       shifts.push(...moves(before, await rects(SHIFT)).map(m => ({ step, ...m })));
     }
     check('no-shift', `${tag}: in ${measure === 'change' ? 'Change' : 'Money'}, switching presets and desks moves nothing`, !shifts.length, shifts.slice(0, 6));
@@ -444,29 +453,30 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     s.ylo <= 0 && s.yhi >= 0 && starts.zeroY !== null && starts.starts.length >= 3 && starts.starts.every(p => p.y !== null && Math.abs(p.y - starts.zeroY) <= 1) &&
     /^Each desk’s change in € since the start of the view/.test(s.sub), { s, starts });
   check('JOED-154', `${tag}: Change compares in signed euros and the address names the view`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(s.compare) && !s.arrows &&
-    s.hash === '#history?range=day&desk=all&mode=change', s);
+    s.hash === '#results?view=curve&range=day&desk=all&mode=change', s);
   // Money: the money as observed, no zero line, the comparison from one amount to the next.
   s = await click('#histMeasure [data-measure="money"]');
   check('JOED-154', `${tag}: Money draws the money, compares start and end with an arrow, and the address follows`, s.measure === 'money' && s.pressedMeasure.join() === 'money' && !s.zero &&
-    s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#history?range=day&desk=all&mode=money' &&
+    s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#results?view=curve&range=day&desk=all&mode=money' &&
     /^Each desk’s money as observed/.test(s.sub), s);
   s = await click('#histMeasure [data-measure="change"]');
 
   // Labels keep at least 56 px apart on every axis, at this width, for every preset.
   const spacing = [];
-  for (const range of ['1d', '1w', 'all']) {
+  for (const range of ['1d', '1w', '1m', 'ytd', 'all']) {
     await click(`#histRange [data-range="${range}"]`);
     const l = await page.evaluate(LABELS);
     spacing.push({ range, ...l });
   }
-  check('JOED-154', `${tag}: money, time and strip labels stay at least 56 px apart (Day, Week, Fit all)`, spacing.every(l => l.counts[0] >= 2 && l.counts[1] >= 1 &&
+  check('JOED-154', `${tag}: money, time and strip labels stay at least 56 px apart across all five ranges`, spacing.every(l => l.counts[0] >= 2 && l.counts[1] >= 1 &&
     [...l.y, ...l.x, ...l.strip].every(d => d >= 55.8)), spacing);
 
-  // The phone: Change | Money and the presets share one row under the desks.
+  // The phone: Curve uses the same desk and range rows as Summary.
   if (viewport.mobile) {
     const rows = await page.evaluate(ROWS);
-    check('JOED-154', `${tag}: on a phone Change | Money and the presets share one row, under the desks and Follow`, Math.abs(rows.measure - rows.range) <= 0.5 &&
-      rows.measure > rows.desks + 20 && Math.abs(rows.follow - rows.desks) <= 8 && rows.wideFollow === 0 && rows.chart > rows.range, rows);
+    check('JOED-154', `${tag}: Follow and Change | Money share the row between desks and ranges`,
+      rows.measure > rows.desks + 20 && Math.abs(rows.follow - rows.measure) <= 8 && rows.wideFollow === 0 &&
+      rows.range > rows.measure + 20 && rows.chart > rows.range, rows);
   }
   // Tab walks the tools in the order the eye reads them, row by row.
   const tools = await page.evaluate(TOOLS), walked = [];
@@ -529,12 +539,12 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     await load(page, base, 'history?range=day&desk=j,joel&mode=money');
     s = await state();
     check('JOED-154', `${tag}: #history?range=day&desk=j,joel&mode=money opens that view`, s.pressedRange.join() === '1d' && s.pressedDesks.join() === 'j,joel' && s.measure === 'money' &&
-      s.axis === 'auto' && s.hash === '#history?range=day&desk=j,joel&mode=money', s);
+      s.axis === 'auto' && s.hash === '#results?view=curve&range=day&desk=j,joel&mode=money', s);
     await page.evaluate(`location.hash = '#history?range=week&desk=all&mode=change'`);
     await waitFor(page, `document.querySelector('#histChart > svg')?.dataset.measure === 'change'`);
     await settle(page);
     s = await state();
-    check('JOED-154', `${tag}: a new address on History applies at once`, s.pressedRange.join() === '1w' && s.pressedDesks.join() === 'j,joe,joel,all' && s.measure === 'change' && s.axis === 'custom', s);
+    check('JOED-154', `${tag}: a new address on History applies at once`, s.pressedRange.join() === '1w' && s.pressedDesks.join() === 'all' && s.measure === 'change' && s.axis === 'custom', s);
     // The first-visit hint: shown until the first drag or swipe, then never again; its room stays.
     await page.evaluate(`localStorage.removeItem('${HINT_KEY}')`);
     await load(page, base, 'history');

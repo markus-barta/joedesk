@@ -108,9 +108,9 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   await page.evaluate(`document.getElementById('routeProbe').remove()`);
   // History names its whole view in its address (JOED-154): the link's range and
   // measure, and the desks it keeps (all), corrected in place.
-  const historyLink = 'range=week&desk=all&mode=money';
-  check('routes', 'a plain same-page link shows History, keeps its query in History’s own form and pushes one entry', linked.screen === 'history' && linked.hash === `#history?${historyLink}` &&
-    linked.query === historyLink && linked.length === start.length + 3 && J(linked.current) === J(['history', 'history']), linked);
+  const historyLink = 'view=curve&range=week&desk=all&mode=money';
+  check('routes', 'a legacy History link opens Results Curve with its filters in one step', linked.screen === 'results' && linked.hash === `#results?${historyLink}` &&
+    linked.query === historyLink && linked.length === start.length + 3 && J(linked.current) === J(['results', 'results']), linked);
   const deep = await step(`location.hash = '#results?period=day&date=2026-10-28&desk=j'`, `window.__joedesk.route().query === 'period=day&date=2026-10-28&desk=j'`);
   check('routes', 'a typed #results?… shows Results and keeps its query in the address', deep.screen === 'results' && deep.hash === '#results?period=day&date=2026-10-28&desk=j' && deep.length === start.length + 4, deep);
   const walk = [];
@@ -119,8 +119,8 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   walk.push(await step('history.back()', `document.body.dataset.screen === 'results' && window.__joedesk.route().query === ${J(home.slice('#results?'.length))}`));
   walk.push(await step('history.back()', `document.body.dataset.screen === 'desk'`));
   walk.push(await step('history.forward()', `document.body.dataset.screen === 'results'`));
-  check('routes', 'Back walks History (with its query), Settings, Results and Desk; Forward returns to Results; the current marks follow',
-    J(walk.map(w => [w.screen, w.hash, w.current.join()])) === J([['history', `#history?${historyLink}`, 'history,history'], ['settings', '#settings', 'settings'],
+  check('routes', 'Back walks Curve (with its query), Settings, Results and Desk; Forward returns to Results; the current marks follow',
+    J(walk.map(w => [w.screen, w.hash, w.current.join()])) === J([['results', `#results?${historyLink}`, 'results,results'], ['settings', '#settings', 'settings'],
       ['results', home, 'results,results'], ['desk', '#desk', 'desk,desk'], ['results', home, 'results,results']]), walk);
 
   // 2 · Back returns to the place left on the page; a new screen opens at its top.
@@ -162,10 +162,10 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   const unknown = await step(`location.hash = '#nowhere?period=day'`, `location.hash === '#desk'`);
   check('routes', 'an unknown route shows Desk and the address is corrected to #desk', unknown.screen === 'desk' && unknown.query === '', unknown);
   // The anchor only scrolls; the address then names History's own view (its defaults after the reload above).
-  const historyView = 'range=week&desk=all&mode=change';
-  const anchored = await step(`location.hash = '#history/j-accounting'`, `document.body.dataset.screen === 'history' && location.hash === ${J(`#history?${historyView}`)}`);
-  const inView = await page.evaluate(`(() => { const r = document.getElementById('j-accounting').getBoundingClientRect(); return r.top >= -1 && r.top < innerHeight; })()`);
-  check('routes', '#history/j-accounting shows History with J’s bookkeeping in view; the address keeps History’s view, not the anchor', anchored.query === historyView && inView, anchored);
+  const historyView = 'view=curve&range=week&desk=all&mode=change';
+  const anchored = await step(`location.hash = '#history/j-accounting'`, `document.body.dataset.screen === 'results' && location.hash === ${J(`#results?${historyView}`)}`);
+  const inView = await page.evaluate(`(() => { const r = document.getElementById('j-accounting').getBoundingClientRect(); return document.getElementById('howCounted').open && r.height > 0 && r.top >= -1 && r.top < innerHeight; })()`);
+  check('routes', '#history/j-accounting opens J’s bookkeeping in Results Curve and scrolls it into view', anchored.query === historyView && inView, anchored);
 
   // 4 · Phones, 320–390 px: the bottom bar and the header, on every screen.
   for (const width of [320, 360, 390]) for (const theme of THEMES) {
@@ -174,16 +174,17 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     await load(page, b.url, 'desk');
     const seen = [];
     for (const screen of ['desk', 'results', 'history', 'settings']) {
-      if (screen !== 'desk') await click(screen === 'settings' ? '#settingsBtn' : `.bottom-nav [data-go="${screen}"]`);
+      if (screen === 'history') await click('#resultsViews [data-view="curve"]');
+      else if (screen !== 'desk') await click(screen === 'settings' ? '#settingsBtn' : `.bottom-nav [data-go="${screen}"]`);
       seen.push(await page.evaluate(LAYOUT));
-      if (width === 320 && theme === 'light' && screen === 'desk') await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results · History in the solid bottom bar');
-      if (width === 390 && theme === 'dark' && screen === 'settings') await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the three reading screens, none current');
+      if (width === 320 && theme === 'light' && screen === 'desk') await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
+      if (width === 390 && theme === 'dark' && screen === 'settings') await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
     }
     check('bar', `${tag}: the bottom bar is a solid surface docked to the bottom edge with a 1 px hairline; the header has the gear and no nav`, seen.every(s => s.bar.visible &&
       s.bar.display === 'flex' && s.bar.position === 'fixed' && Math.abs(s.bar.bottom - s.innerHeight) <= 0.5 && Math.abs(s.bar.left) <= 0.5 && Math.abs(s.bar.right - s.inner) <= 0.5 &&
       s.bar.alpha === 1 && s.bar.background === s.bar.surface && s.bar.filter === 'none' && s.bar.border === s.bar.hairline && !s.headerNav && s.gear), seen.map(s => ({ screen: s.screen, bar: { ...s.bar, buttons: undefined } })));
-    check('bar', `${tag}: Desk · Results · History, side by side inside the bar, each a 44 px target with its label on one line and its icon centred; the shown screen current, none on Settings`,
-      seen.every(s => J(s.bar.buttons.map(x => [x.go, x.label])) === J([['desk', 'Desk'], ['results', 'Results'], ['history', 'History']]) &&
+    check('bar', `${tag}: Desk · Results, side by side inside the bar, each a 44 px target with its label on one line and its icon centred; the shown screen current, none on Settings`,
+      seen.every(s => J(s.bar.buttons.map(x => [x.go, x.label])) === J([['desk', 'Desk'], ['results', 'Results']]) &&
         s.bar.buttons.every((x, i, all) => x.right - x.left >= 43.5 && x.bottom - x.top >= 43.5 && x.left >= s.bar.left - 0.5 && x.right <= s.bar.right + 0.5 &&
           x.top >= s.bar.top - 0.5 && x.bottom <= s.bar.bottom + 0.5 && (!i || x.left >= all[i - 1].right - 0.5) && x.lines === 1 && x.textInside && Math.abs(x.iconDx) <= 0.5) &&
         J(s.bar.buttons.filter(x => x.current === 'page').map(x => x.go)) === J(s.screen === 'settings' ? [] : [s.screen])), seen.map(s => ({ screen: s.screen, buttons: s.bar.buttons })));
@@ -241,7 +242,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
       if (screen === 'settings') await click('#settingsBtn');
       seen.push(await page.evaluate(LAYOUT));
     }
-    check('header', `${tag}: no bottom bar; the header row holds brand, PAPER, Desk · Results · History, the light, the gear and the theme button without overlap, every control a 44 px target, and the page keeps no bar reserve`,
+    check('header', `${tag}: no bottom bar; the header row holds brand, PAPER, Desk · Results, the light, the gear and the theme button without overlap, every control a 44 px target, and the page keeps no bar reserve`,
       seen.every(s => !s.bar.visible && s.headerNav && s.gear && rowOk(s.layout) && s.layout.items.some(i => i.selector === '.nav' && i.visible) && !s.targets.length && s.reserve === 0 && s.scroll <= s.inner),
       seen.map(s => ({ screen: s.screen, fit: s.fit, layout: s.layout, targets: s.targets, reserve: s.reserve })));
     if (width === 481 && font) await shot(page, viewport, '481-light-settings-header-wide', 'Settings at 481 px in the wide font: the narrowest header with the nav in it, after its fitted steps; the gear marked current');

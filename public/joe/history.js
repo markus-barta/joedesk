@@ -3,7 +3,7 @@
 // hatched where no numbers arrived, an overview strip of all kept history
 // with the shown window, its Controls, J's bookkeeping with its captured
 // results, and the desk changes this browser saw.
-import { $, $$, icon, term, st, pl, inlineMark, swatch, ageSpan, patch, statePhrase, stateCaption } from './ui.js';
+import { $, $$, icon, term, st, pl, deskPicker, swatch, ageSpan, patch, statePhrase, stateCaption } from './ui.js';
 import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, money, digits, MINUS, NB } from './format.js';
 import { decimalUnits } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
@@ -22,7 +22,7 @@ const EMPTY = toColumns([]);
 // lines measure ('change' since the window's start, or 'money'). full and
 // shown are the kept range and the window drawn last, for the input below.
 export const HS = { desks: DESK_IDS.slice(), preset: '1w', view: null, follow: true, measure: 'change', full: null, shown: null };
-const RANGE_WORD = { '1d': 'last day', '1w': 'last week', '1m': 'last month', all: 'all kept history' };
+const RANGE_WORD = { '1d': 'last day', '1w': 'last week', '1m': 'last month', ytd: 'this year', all: 'all kept history' };
 const DAY = 864e5, HOUR = 3600e3;
 const SUBTITLE = {
   change: 'Each desk’s change in € since the start of the view · paper · EUR · kept holdings left out',
@@ -47,10 +47,10 @@ export function readHistoryRoute(params) {
   return route;
 }
 
-function toolsHtml() {
-  return {
-    desks: `${DESK_IDS.map(id => `<button type="button" data-hdesk="${id}" aria-pressed="${HS.desks.includes(id)}">${inlineMark(id)}${LABEL[id]}</button>`).join('')}<button type="button" data-hdesk="all" aria-pressed="${HS.desks.length === 3}" aria-label="All desks"><span class="t-long">All desks</span><span class="t-short">All</span></button>`,
-  };
+export function chooseHistoryDesk(id, toggle = false) {
+  if (id === 'all') HS.desks = DESK_IDS.slice();
+  else if (!toggle) HS.desks = [id];
+  else HS.desks = DESK_IDS.filter(d => d === id ? !HS.desks.includes(d) : HS.desks.includes(d));
 }
 
 // History's own state, with its age and reason. It sits inside the chart's
@@ -338,7 +338,7 @@ function chartLabel(range, shown, yAxis = { mode: 'auto' }) {
   const axisWords = yAxis.mode === 'max' ? '; vertical axis fixed to all kept history'
     : yAxis.mode === 'custom' ? `; custom vertical axis from ${eur(yAxis.min, HS.measure === 'change')} to ${eur(yAxis.max, HS.measure === 'change')}` : '';
   const pressed = windowPreset(range, shown, HS.preset);
-  if (pressed === 'all' || (pressed && presetSpan(range, pressed) < rangeSpanMs(pressed))) return `${what}, ${RANGE_WORD.all}${axisWords}`;
+  if (pressed === 'all' || (pressed && presetSpan(range, pressed) < rangeSpanMs(pressed, range[1]))) return `${what}, ${RANGE_WORD.all}${axisWords}`;
   if (pressed && HS.follow && atLiveEdge(range, shown)) return `${what}, ${RANGE_WORD[pressed]}${axisWords}`;
   return `${what}, zoomed: ${when(shown[0])} to ${when(shown[1])} Vienna time${axisWords}`;
 }
@@ -949,8 +949,7 @@ function eventsHtml(ctx) {
 
 const hatch = '<svg viewBox="0 0 22 10" aria-hidden="true"><defs><pattern id="ht-lg" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="var(--ink-3)" stroke-width="1.2"/></pattern></defs><rect x="1" y="0.5" width="20" height="9" rx="2" fill="url(#ht-lg)"/></svg>';
 export function renderHistory(ctx) {
-  const tools = toolsHtml();
-  patch($('#histDesks'), tools.desks);
+  patch($('#histDesks'), deskPicker(HS.desks, 'hdesk'));
   for (const b of $$('#histMeasure [data-measure]')) setAttrs(b, { 'aria-pressed': b.dataset.measure === HS.measure });
   setText($('#histSub'), SUBTITLE[HS.measure]);
   patch($('#histLegend'), `${DESK_IDS.map(id => `<span class="lg">${swatch(`var(--desk-${id})`, '', 2.4)}${LABEL[id]}</span>`).join('')}<span class="lg">${swatch('var(--est)', '5 4', 1.6)}${term('estimate')} (drawn, not measured)</span><span class="lg">${hatch}${term('nodata')}</span>`);

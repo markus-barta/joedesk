@@ -14,7 +14,7 @@ const { cellReason } = await import('../public/joe/health.js');
 const { timeHMS } = await import('../public/joe/format.js');
 const { PUSHER_STATUS, diffDesk, createObservedEvents, withoutPusherStatus, OBSERVED_EVENTS_KEY } = await import('../public/joe/events.js');
 const { positionsHtml, keptHtml, positionSectionReason, disclosureProblem, rowProblems } = await import('../public/joe/desk.js');
-const { deskCard } = await builders('desk.js', ['deskCard']);
+const { deskCard, sharedDayNote } = await builders('desk.js', ['deskCard', 'sharedDayNote']);
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).data;
 
 // The sentences the producer writes into `action` (v2-exact-values.mjs
@@ -145,11 +145,13 @@ test('JOED-206 positions: priced rows whose only null is Today’s result keep t
     assert.equal(doc.querySelector('.pstate').dataset.state, 'fresh');
     assert.equal(doc.querySelector('.pstate .st').getAttribute('class'), 'st ok', 'the panel’s own tick');
   }
-  // Each row says its own Today's result and reason, as a single row always did.
+  const dayNote = positionsHtml(ctx).dayNote;
+  assert.match(dayNote, /Today’s result is not exact for any holding in this list/);
+  assert.equal(sharedDayNote(ctx.states.kept, ctx.states.kept.value), dayNote);
   const rows = [...positions.querySelectorAll('.prow[data-desk]'), ...kept.querySelectorAll('.prow[data-keep]')];
   assert.equal(rows.length, 5);
   for (const row of rows) {
-    assert.equal(words(row.querySelector('.position-reasons')), 'Today’s result: not exact');
+    assert.equal(row.querySelector('.position-reasons'), null, 'no repetition of the common caveat');
     assert.equal(row.querySelector('.position-day'), null);
     assert.equal(row.querySelectorAll('.position-value').length, 0, 'every shown figure is a value');
   }

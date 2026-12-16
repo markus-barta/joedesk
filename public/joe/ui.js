@@ -73,6 +73,13 @@ const DESK_BAR = { j: 0, joe: 1, joel: 2 };
 const bars = id => BARS.map((b, i) => `<rect x="${b[0]}" y="${b[1]}" width="7" height="${b[2]}" rx="1.6" fill="${i === DESK_BAR[id] ? `var(--desk-${id})` : 'var(--line-2)'}"/>`).join('');
 export const deskMark = id => `<span class="dmark" aria-hidden="true"><svg viewBox="0 0 28 28">${bars(id)}</svg></span>`;
 export const inlineMark = id => `<svg class="i im" viewBox="0 0 28 28" aria-hidden="true">${bars(id)}</svg>`;
+// Summary and Curve present the same segments, including on narrow screens.
+// Old Curve links can still name a subset of the desks.
+export function deskPicker(desks, attribute) {
+  const ids = Object.keys(DESK_BAR), all = desks.length === ids.length;
+  return `<button type="button" data-${attribute}="all" aria-pressed="${all}">All desks</button>` +
+    ids.map(id => `<button type="button" data-${attribute}="${id}" aria-pressed="${!all && desks.includes(id)}">${inlineMark(id)}${capital(id)}</button>`).join('');
+}
 export const symBadge = (symbol, desk) => `<span class="sym"${desk ? ` style="--c:var(--desk-${desk})"` : ''} aria-hidden="true">${esc(symbol)}</span>`;
 export const swatch = (stroke, dash = '', width = 2) => `<svg viewBox="0 0 22 10" aria-hidden="true"><line x1="1" y1="5" x2="21" y2="5" stroke="${stroke}" stroke-width="${width}" stroke-linecap="round"${dash ? ` stroke-dasharray="${dash}"` : ''}/></svg>`;
 export const isPhone = () => matchMedia('(max-width: 700px)').matches;
