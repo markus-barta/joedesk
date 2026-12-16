@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261216102805.0.0",
+  "version": "261216172247.0.0",
   "release_channel": "stable",
-  "release_sequence": 63,
+  "release_sequence": 64,
   "status": "candidate",
-  "note": "Release 63: JoeDesk UX r63-a: Results absorbs History (Curve), Desk · Results nav (#242). JoeDesk UX r63-b: Desk home order and scope lines (#244). The contract set is unchanged."
+  "note": "Release 64: r64: UX polish (Tick r63 L1 + remaining P-items) (#247). The contract set is unchanged."
 }
