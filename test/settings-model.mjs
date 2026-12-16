@@ -738,7 +738,8 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
   const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
   let spacing = 300, frame;
-  const top = id => 150 + ids.indexOf(id) * spacing;
+  const starts = new Map();
+  const top = id => starts.get(id) ?? 150 + ids.indexOf(id) * spacing;
   const added = { focus(options) { doc.activeElement = this; calls.push(['focus', this.id, options]); },
     scrollIntoView(options) {
       globalThis.scrollY = Math.min(top(this.id) - 74, doc.documentElement.scrollHeight - innerHeight);
@@ -791,7 +792,7 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
     page.showSection('set-nothing');
     assert.equal(doc.activeElement.id, target, 'an unknown section moves nothing');
     // A scroll can happen without any wheel, key or touch event. Even if the
-    // selected heading stays visible, the nearer one must take over.
+    // selected heading stays visible, the one at the header must take over.
     page.showSection(ids[2]);
     marked(ids[2]);
     globalThis.scrollY = top(ids[1]) - 74;
@@ -806,6 +807,28 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
     globalThis.scrollY = doc.documentElement.scrollHeight - innerHeight;
     fire('scroll');
     marked(ids.at(-1));
+    if (screen === 'settings') {
+      // A short Account start followed by a much longer Desk limits.
+      starts.set('set-account', 600);
+      starts.set('set-desks', 820);
+      starts.set('set-quota', 1420);
+      for (const height of [1000, 768]) {
+        globalThis.innerHeight = height;
+        page.showSection('set-mode');
+        marked('set-mode');
+        // Account start is closer to the header but its heading is offscreen.
+        globalThis.scrollY = top('set-desks') - 185;
+        fire('scroll');
+        marked('set-desks');
+        // AI capacity is closer now, but still well down the page.
+        globalThis.scrollY = top('set-quota') - 320;
+        fire('scroll');
+        marked('set-desks');
+        globalThis.scrollY = top('set-quota') - 74;
+        fire('scroll');
+        marked('set-quota');
+      }
+    }
   } finally {
     for (const name of Object.keys(added)) delete proto[name];
     for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];

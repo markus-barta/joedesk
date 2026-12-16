@@ -307,9 +307,6 @@ const SENTENCE_RESERVE = {
 export const sentenceReserve = (view, R) => (!view.ix || !R ? [] : R.cut ? SENTENCE_RESERVE.cut
   : !R.empty && R.net === null ? SENTENCE_RESERVE[missingBoundary(R) === view.today ? 'unknown' : 'missingClose'] : []);
 
-// The hero and More stats share the same exact result and missing-value rules.
-const resultValue = (R, format = bn) => !R || R.empty || R.net === null ? D : format(R.units.net);
-
 // The hero names what it shows (result, desks, period) above the figure, its
 // percentage with the base it divides by, the sentence and the split. Each row
 // keeps a fixed line box, so no sentence or amount moves another row.
@@ -328,7 +325,7 @@ export function renderHero(view, per, desks, R) {
   patch($('#rheroL'), `
     <div class="hero-k">${icon('results')}<span>${term('result')} · ${esc(whoOf(desks))} · ${esc(per.head)}</span></div>
     <div class="result-figure" role="group" aria-label="Period result" style="--result-digits:${resultDigits};--percent-digits:${percentDigits}">
-      <div class="display">${resultValue(R)}</div>
+      <div class="display">${none || R.net === null ? D : bn(R.units.net)}</div>
       <div class="period-percent-slot">${percentMarkup}${percent === null ? '' : ` <button type="button" class="term of" data-term="result">of <span class="nw">${esc(baseText)}</span></button><span class="vh">, the money at the period start</span>`}</div>
     </div>
     <p class="say">${esc(partialDays ? sentence.replace(/\.$/, '') : sentence)}${partialHint(partialDays)}</p>${reserve.length
@@ -365,8 +362,11 @@ function renderTiles(R) {
   const cards = keys => keys.map(k => values ? tile(k, ...values[k]) : tile(k, D, 'Unavailable')).join('');
   patch($('#headlineTiles'), cards(M.HEADLINE_TILES));
   patch($('#moreTiles'), cards(M.MORE_TILES));
-  const [result, note] = values?.result ?? [D, 'Unavailable'];
-  patch($('#periodResult'), `${term('result')} <span class="num">${result}</span> · ${note}`);
+  // Explain the hero's scope or missing value without repeating its amount.
+  const reason = !R ? 'Unavailable' : R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
+    : R.net === null ? 'The desks’ money is not available' : null;
+  const note = reason ? `<span class="num">${D}</span> · ${reason}` : '· Open and closed, after fees';
+  patch($('#periodResult'), `${term('result')} ${note}`);
 }
 
 function tileValues(R) {
@@ -375,9 +375,8 @@ function tileValues(R) {
   const extremes = R.best || R.worst ? two(R.best ? bn(R.best.units.net) : '—', R.worst ? bn(R.worst.units.net) : '—') : D;
   const days = dayTile(R);
   return {
-    result: [resultValue(R, signed), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
-      : R.net === null ? 'The desks’ money is not available' : 'Open and closed, after fees'],
-    trades: [R.trades ? `<span class="num">${R.trades}</span>` : D,
+    // A valid record can have zero closes even when open positions moved.
+    trades: [`<span class="num">${R.trades}</span>`,
       R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
     won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
     avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'

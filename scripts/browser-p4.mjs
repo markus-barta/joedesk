@@ -220,7 +220,7 @@ const DESK_CHOICES = ['all', 'j', 'joe', 'joel'];
 
 // Everything Results shows, read from the page.
 const RES = `(() => {
-  // Collapsed More stats still holds the four secondary values and the period result.
+  // Collapsed More stats still holds the four secondary values and the result explanation.
   const t = el => (el?.closest('details.more-stats:not([open])') ? el.textContent : el?.innerText ?? '').replaceAll('\u00ad', '').replace(/\u00a0(?=·)/g, ' ');
   const svg = document.querySelector('#curve > svg');
   return {
@@ -242,7 +242,7 @@ const RES = `(() => {
           euroGlyphs.left >= euroBox.left - 0.5 && euroGlyphs.right <= euroBox.right + 0.5 && euroBox.bottom <= bounds.top + 0.5 };
     })(),
     split: [...document.querySelectorAll('#rheroL .split dd')].map(t),
-    periodResult: t(document.querySelector('#periodResult .num')),
+    periodResult: t(document.querySelector('#periodResult')),
     tiles: [...document.querySelectorAll('#tiles .tile')].map(el => ({ k: el.dataset.tile, val: t(el.querySelector('.tval')), mean: t(el.querySelector('.tmean')), head: t(el.querySelector('h3')) })),
     rows: [...document.querySelectorAll('#breakdown .brow')].map(el => ({ row: el.dataset.row, sel: el.classList.contains('sel'), bg: getComputedStyle(el).backgroundColor, val: t(el.querySelector('.val')), facts: el.querySelector('.facts').textContent, bar: el.querySelector('.track .b') ? Number(el.querySelector('.track .b').dataset.v) : null })),
     cal: { title: t(document.querySelector('#calTitle .cur')), sum: document.getElementById('calSum').textContent, slots: document.querySelectorAll('#cal .cell').length, weeks: document.querySelectorAll('#cal .wk').length,
@@ -292,8 +292,9 @@ function compare(tag, r, e, requirePercent = false) {
   want('before fees', r.split[2], none ? '—' : money(R.gross));
   want('fees', r.split[3], none ? '—' : fmt.eur(R.fees ? -R.fees : 0));
   const tile = k => r.tiles.find(x => x.k === k);
-  want('result in More stats', r.periodResult, none || R.net === null ? '—' : money(R.net));
-  want('trades', tile('trades').val, R.trades || '—');
+  want('result explanation in More stats', r.periodResult, none ? 'Result — · No change in this period'
+    : R.cut ? 'Result — · Bookkeeping basis changed' : R.net === null ? 'Result — · The desks’ money is not available' : 'Result · Open and closed, after fees');
+  want('trades', tile('trades').val, R.trades);
   want('trades split', tile('trades').mean, R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades');
   want('win rate', tile('won').val, R.winRate === null ? '—' : `${R.winRate}%`);
   if (R.winRate !== null) want('win rate sample', tile('won').mean, `${R.won} of ${R.won + R.lost}${R.small ? ' · small sample' : ''}`);
@@ -943,8 +944,9 @@ try {
         const t = k => r.tiles.find(x => x.k === k);
         return N(t('dip').val) === N(money(-40)) && N(t('dip').mean) === N('0,27 % below the high point') && N(r.display) === N(money(40));
       }, 'A dip in September: 15.030 down to 14.990'],
-      ['empty', 'week', '2026-10-07', r => r.display === '—' && /^No trades last week\. Paper results start on 10.Sep 2026\.$/.test(r.say) && r.tiles.every(x => x.val.trim() === '—') &&
-        r.tiles.find(x => x.k === 'trades').mean === 'No finished trades' && r.periodResult === '—' && r.rows.every(x => x.val.trim() === '—' && x.facts === 'No trades') && r.curve?.aria === 'No change in this period' && r.curve.empty &&
+      ['empty', 'week', '2026-10-07', r => r.display === '—' && /^No trades last week\. Paper results start on 10.Sep 2026\.$/.test(r.say) &&
+        r.tiles.every(x => x.val.trim() === (x.k === 'trades' ? '0' : '—')) && r.tiles.find(x => x.k === 'trades').mean === 'No finished trades' &&
+        N(r.periodResult) === N('Result — · No change in this period') && r.rows.every(x => x.val.trim() === '—' && x.facts === 'No trades') && r.curve?.aria === 'No change in this period' && r.curve.empty &&
         r.cal.cells.filter(c => c.day >= '2026-10-05' && c.day <= '2026-10-09').every(c => c.n === 'no trades'), 'The empty record: last week reads as the designed empty state'],
       // Real files join the same model comparisons, complete-section/reason
       // assertions and craft audit. Their own clock keeps captured dates exact.
@@ -1019,7 +1021,7 @@ try {
         check('results-first-paint', `${tag}: first paint already says no data received yet`,
           (await page.evaluate('window.__resultsFirstSay')) === 'Results are unavailable: no data received yet.');
         check('AC-16', `${tag}: before the first push Results uses its existing unavailable state: reason, dashes, no zeros, dates kept`,
-          nw.say === 'Results are unavailable: no data received yet.' && nw.display === '—' && nw.periodResult === '—' && nw.split.every(x => x === '—') && nw.tiles.every(x => x.val.trim() === '—') &&
+          nw.say === 'Results are unavailable: no data received yet.' && nw.display === '—' && N(nw.periodResult) === N('Result — · Unavailable') && nw.split.every(x => x === '—') && nw.tiles.every(x => x.val.trim() === '—') &&
           nw.rows.every(x => x.val.trim() === '—') && nw.cal.cells.length >= 28 && !/€\s?0,00/.test(`${nw.say}${nw.split.join('')}`) && nw.curve?.aria === 'Results are unavailable' && nw.curve.empty, nw);
         const before = await shiftOf();
         await click(page, '#periodSeg [data-period="month"]'); await click(page, '#deskSeg [data-desk="joel"]'); await click(page, '#prevPer');

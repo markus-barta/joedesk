@@ -89,17 +89,20 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
   const today = await page.evaluate(`(() => {
     const card = document.querySelector('#heroL .hero-primary');
     const label = card.querySelector('.hero-k .cut-line');
-    const gap = card.getBoundingClientRect().bottom - card.querySelector('.say > span').getBoundingClientRect().bottom;
     const pnl = card.querySelector('.say > span');
+    const figures = pnl.querySelectorAll('.desk-pnl'), bottom = card.getBoundingClientRect().bottom;
+    // Include any blank lines inside the sentence box after Joel's amount.
+    const textGap = bottom - figures[figures.length - 1]?.getBoundingClientRect().bottom;
     const words = [...document.querySelectorAll('.compact-word .cut-line')];
     return { full: __audit.phoneSessionFits(label),
-      breakdown: pnl.querySelectorAll('.desk-pnl').length === 3 && pnl.scrollHeight <= pnl.clientHeight &&
+      breakdown: figures.length === 3 && pnl.scrollHeight <= pnl.clientHeight &&
         pnl.scrollWidth <= pnl.clientWidth && getComputedStyle(pnl).whiteSpace !== 'nowrap',
       statesFit: words.length === 3 && words.every(w => w.scrollWidth <= w.clientWidth && w.title === w.textContent),
-      warning: card.querySelector('.board-caption').getBoundingClientRect().height, gap };
+      warning: card.querySelector('.board-caption').getBoundingClientRect().height, gap: bottom - pnl.getBoundingClientRect().bottom, textGap };
   })()`);
   check('phone-first', `${tag}: the full session label fits and no empty warning space follows the breakdown`,
-    today.full && today.warning === 0 && today.gap >= 0 && today.gap <= 16 && d.sentence.height >= 44, today);
+    today.full && today.warning === 0 && today.gap >= 0 && today.gap <= 16 &&
+    today.textGap >= 0 && today.textGap < 22 && d.sentence.height >= 44, today);
   check('phone-first', `${tag}: all three P&Ls and desk statuses are visible without ellipses`, today.breakdown && today.statesFit, today);
   if (viewport.width === 360) {
     // The usual fixture also fits on one line in narrower system fonts.
@@ -619,6 +622,26 @@ try {
     check('phone-first', `${width} @3x: 48px collapsed cards keep the market subtitle and fit one warning line`,
       cards.every(c => c.collapsed && c.height === 48 && c.cardHeight === 48 && (c.key !== 'chart' || c.subtitleHeight > 0) &&
         (c.empty ? c.centered && !c.warningHeight : c.warningHeight === 14)), cards);
+
+    // Tap inside the extra 11px around the icon with all phone sections closed.
+    await page.evaluate("document.getElementById('acctHero').scrollIntoView({ block: 'center', behavior: 'instant' })");
+    await settle(page);
+    const layout = () => page.evaluate(`({ scrollY, boxes: __audit.rects(['#acctDetailsBtn', '#acctRanges button', '#acctChart']) })`);
+    const before = await layout(), [button] = before.boxes;
+    const point = { x: button.left + 5, y: button.top - before.scrollY + button.height / 2 };
+    await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await settle(page);
+    const pinned = await page.evaluate(`__audit.visible(document.querySelector('#tip.on.pinned .acct-details')) &&
+      getComputedStyle(document.getElementById('tip')).position === 'fixed' && !document.querySelector('#acctHero .acct-details')`);
+    const during = await layout();
+    await key(page, 'Escape');
+    await settle(page);
+    const after = await layout(), closed = await page.evaluate("!document.querySelector('#tip.on')");
+    check('no-shift', `${width} @3x: tapping account info padding opens the shared popover without moving the seven ranges or chart`,
+      button.width >= 44 && button.height >= 44 && pinned && closed && before.boxes.length === 9 &&
+      [during, after].every(state => JSON.stringify(state) === JSON.stringify(before)), { pinned, closed, before, during, after });
+    await page.evaluate('window.scrollTo(0, 0)');
   }
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
     await configure(page, viewport, theme);
@@ -1465,6 +1488,11 @@ try {
     await configure(page, viewport, 'light');
     await load(page, b.url, 'desk');
     if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
+    if (viewport.mobile) {
+      const info = await rects(['#scr-desk .scope-info']);
+      check('AC-43', `${tag}: all six Desk info buttons have 44px targets through the phone breakpoint`,
+        info.length === 6 && info.every(r => r.width >= 44 && r.height >= 44), info);
+    }
     const r = await page.evaluate(`(() => {
       const strip = document.getElementById('statusAlert'), why = document.querySelector('#hdrHealth b'), say = document.querySelector('#heroL .say [data-clamp]');
       const boxes = () => __audit.rects(${JSON.stringify(STATE_BOXES)});

@@ -259,8 +259,10 @@ test('Desk scope tips explain the figures outside phone toggles and read-only ho
   globalThis.matchMedia = () => ({ matches: true });
   const grid = doc.querySelector('#desks');
   grid.children = grid.children.filter(n => typeof n !== 'string');
+  doc.querySelector('#acctHero').innerHTML = accountSkeleton();
   renderDesk(context());
-  for (const [section, key, meaning] of [
+  for (const [section, key, meaning, label] of [
+    ['#acctHero', 'paperacct', /practice account, including the kept holdings\. Not real money\./, 'Account details'],
     ['#desksEyebrow', 'deskscope', /J, Joe and Joel.*Kept holdings.*midnight in New York.*after fees.*open positions.*until they close/],
     ['#heroSession', 'session', /New York.*early closes/],
     ['#desksSub', 'deskresults', /session bars.*euros after fees.*excluding kept holdings.*trade record/],
@@ -271,8 +273,9 @@ test('Desk scope tips explain the figures outside phone toggles and read-only ho
     assert.equal(buttons.length, 1, section);
     const [button] = buttons;
     assert.equal(button.dataset.term, key);
+    assert.equal(button.dataset.learn, '1');
     assert.equal(button.getAttribute('aria-expanded'), 'false');
-    assert.equal(button.getAttribute('aria-label'), `Learn about ${TERMS[key][0]}`);
+    assert.equal(button.getAttribute('aria-label'), label ?? `Learn about ${TERMS[key][0]}`);
     assert.equal(button.querySelector('use').getAttribute('href'), '#i-info');
     assert.match(TERMS[key][1], meaning);
   }

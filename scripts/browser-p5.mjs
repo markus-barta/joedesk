@@ -386,10 +386,19 @@ try {
         await page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: 48, y: 400, deltaX: 0, deltaY });
         await waitFor(page, `Math.abs(scrollY - ${deltaY}) <= 2`, 5000);
         await settle(page);
-        const wheel = await ev(`({ current: [...document.querySelectorAll('#${navId} a[aria-current="true"]')].map(a => a.dataset.sec),
+        const sectionMark = () => ev(`({ current: [...document.querySelectorAll('#${navId} a[aria-current="true"]')].map(a => a.dataset.sec),
           highlighted: [...document.querySelectorAll('#${navId} a.on')].map(a => a.dataset.sec), scrollY })`);
+        const wheel = await sectionMark();
         check('AC-26', `${tag} ${screen}: wheel scrolling to ${target} updates the highlight and aria-current`,
           wheel.scrollY > 0 && J(wheel.current) === J([target]) && J(wheel.highlighted) === J([target]), wheel);
+        if (screen === 'settings') {
+          // Keep reading Desk limits with AI capacity visible farther down.
+          await ev(`window.scrollBy(0, document.getElementById('set-quota').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().bottom - 220)`);
+          await settle(page);
+          const within = await sectionMark();
+          check('AC-26', `${tag}: Desk limits stays highlighted while scrolling through its fields`,
+            within.scrollY > wheel.scrollY && J(within.current) === J([target]) && J(within.highlighted) === J([target]), within);
+        }
         await ev('window.scrollTo(0, 0)'); await settle(page);
         // The sticky header and sub-nav are measured in the window, the rest on the page.
         const PAGE = SHIFT;
@@ -1874,7 +1883,8 @@ Every screenshot was taken again. What changed, per fix:
   AI capacity, Wake times, Amy’s check-ins and Appearance.
 - **System** shows Runtime state, Connections, Secret references, Old Mac
   paths, How fleet settings work, Where this is defined, Change log and About.
-  On both pages the sticky sub-nav marks the section nearest the header.
+  On both pages the sticky sub-nav follows the section under the header
+  until the next section reaches the top fifth of the space below it.
   At the bottom, where several links may share a scroll position, the
   selected link stays marked until the reader scrolls away.
   Phones have no sub-nav, as in the approved design.

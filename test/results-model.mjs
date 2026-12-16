@@ -2524,7 +2524,8 @@ test('Results: four headline tiles and four in More stats keep their values and 
     assert.deepEqual(doc.querySelectorAll('#headlineTiles h3').map(h => h.textContent), ['Trades', 'Trades won', 'Avg per trade', 'Biggest dip']);
     assert.deepEqual(details.querySelectorAll('.tile').map(t => t.dataset.tile), ['pf', 'typical', 'besttrade', 'bestday']);
     assert.equal(details.querySelector('[data-term="result"]').textContent, 'Result');
-    assert.equal(details.querySelector('#periodResult').textContent, value ? 'Result +€\u00a00,50 · Open and closed, after fees' : 'Result — · Unavailable');
+    assert.equal(details.querySelector('#periodResult').textContent, value ? 'Result · Open and closed, after fees' : 'Result — · Unavailable');
+    assert.doesNotMatch(details.textContent, /\d+ won · \d+ lost/, 'only the Trades headline shows the split');
     for (const tile of tiles) {
       const key = tile.dataset.tile, info = tile.querySelector('.metric-info');
       assert.equal(tile.querySelector('h3').textContent, TERMS[key][0]);
@@ -2541,11 +2542,17 @@ test('Results: four headline tiles and four in More stats keep their values and 
   const pair = details.querySelector('[data-tile="typical"] .tval');
   assert.equal(pair.querySelectorAll('.pair-value').length, 2, 'a pair keeps both values and each one’s own length');
   details.setAttribute('open', '');
+  tilesOf(roll(ix, 'week', today, ['j']));
+  assert.deepEqual(headline('trades'), ['1', '1 won · 0 lost'], 'desk filter still works without current money');
+  tilesOf(roll(ix, 'day', '2026-10-13'));
+  assert.deepEqual(headline('trades'), ['1', '0 won · 1 lost'], 'only trades closed on the selected day');
+  tilesOf(roll(ix, 'day', '2026-10-13', ['j']));
+  assert.deepEqual(headline('trades'), ['0', 'No finished trades'], 'a different desk closed the trade');
   tilesOf(roll(M.indexResults(fixture('scratches')), 'day', '2026-10-13'));
   assert.deepEqual(headline('trades'), ['8', '3 won · 2 lost · 3 flat']);
   assert.deepEqual(headline('won'), ['60%', '3 of 5 · small sample']);
   tilesOf(roll(M.indexResults(fixture('empty')), 'week', '2026-10-07'));
-  assert.deepEqual(headline('trades'), ['—', 'No finished trades']);
+  assert.deepEqual(headline('trades'), ['0', 'No finished trades']);
   assert.equal(details.querySelector('#periodResult').textContent, 'Result — · No change in this period');
   tilesOf(null);
   assert.equal(doc.querySelector('#tiles details[open]'), details, 'refresh keeps the open disclosure in place');
