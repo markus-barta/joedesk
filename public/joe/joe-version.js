@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261216032215.0.0",
+    APP_VERSION: "261216102805.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 62,
+    RELEASE_SEQUENCE: 63,
     VERSION_HISTORY: [
+      {
+        version: "261216102805.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-16",
+        title: "Release 63 · #242, #244",
+        changes: [
+          "Release 63: JoeDesk UX r63-a: Results absorbs History (Curve), Desk · Results nav (#242). JoeDesk UX r63-b: Desk home order and scope lines (#244). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261216032215.0.0",
         versionScheme: "inspr-calver-3",
