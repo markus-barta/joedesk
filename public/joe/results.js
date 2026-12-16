@@ -369,9 +369,11 @@ function renderTiles(R) {
   const cards = keys => keys.map(k => values ? tile(k, ...values[k]) : tile(k, D, 'Unavailable')).join('');
   patch($('#headlineTiles'), cards(M.HEADLINE_TILES));
   patch($('#moreTiles'), cards(M.MORE_TILES));
-  // A valid record can have zero closes even when open positions moved.
-  const split = !R ? 'Unavailable' : R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades';
-  patch($('#tradeCount'), `${term('trades')} <span class="num">${R ? R.trades : '—'}</span> · <span class="trade-split">${split}</span>`);
+  // Explain the hero's scope or missing value without repeating its amount.
+  const reason = !R ? 'Unavailable' : R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
+    : R.net === null ? 'The desks’ money is not available' : null;
+  const note = reason ? `<span class="num">${D}</span> · ${reason}` : '· Open and closed, after fees';
+  patch($('#periodResult'), `${term('result')} ${note}`);
 }
 
 function tileValues(R) {
@@ -380,8 +382,9 @@ function tileValues(R) {
   const extremes = R.best || R.worst ? two(R.best ? bn(R.best.units.net) : '—', R.worst ? bn(R.worst.units.net) : '—') : D;
   const days = dayTile(R);
   return {
-    result: [R.empty || R.net === null ? D : bn(u.net), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
-      : R.net === null ? 'The desks’ money is not available' : 'Open and closed, after fees'],
+    // A valid record can have zero closes even when open positions moved.
+    trades: [`<span class="num">${R.trades}</span>`,
+      R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
     won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
     avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
       : isZero(u.expectancy) ? 'A typical trade breaks even' : u.expectancy > 0n ? 'A typical trade earns' : 'A typical trade loses, after fees'],

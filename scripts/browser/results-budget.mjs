@@ -45,7 +45,7 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   const measure = async (viewport, timing) => {
     const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `window.__long = []; new PerformanceObserver(list => { for (const e of list.getEntries()) window.__long.push([e.startTime, Math.round(e.duration)]); }).observe({ type: 'longtask', buffered: true });` });
     await load(page, board.url, 'results');
-    await waitFor(page, `window.__joedesk.timings.some(t => t.reason === 'results-worker') && /^[0-9]+$/.test(document.querySelector('#tradeCount .num')?.textContent)`, 30000);
+    await waitFor(page, `window.__joedesk.timings.some(t => t.reason === 'results-worker') && document.querySelectorAll('#tiles .tile .tval .num').length > 0`, 30000);
     await settle(page);
     await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     const arrived = await page.evaluate(`window.__joedesk.timings.find(t => t.reason === 'results-worker')?.at ?? 0`);

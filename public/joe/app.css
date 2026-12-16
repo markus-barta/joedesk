@@ -708,7 +708,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
 /* More stats stays in the document while closed, out of layout and tab order. */
 .more-stats > summary, #howCounted > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
 .more-stats:not([open]) > :not(summary), #howCounted:not([open]) > :not(summary) { display: none; }
-.more-stats #tradeCount { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
+.more-stats #periodResult { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .tile { container-type: inline-size; display: grid; grid-template-rows: 26px 30px 18px; row-gap: 2px; min-width: 0; padding: 12px 14px 11px; }
 .tile-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-top h3 { flex: 1; min-width: 0; font-size: 12.5px; line-height: 18px; font-weight: 600; color: var(--ink-2); }
@@ -908,8 +908,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .cal .agenda-date { display: inline; }
   .cal .grid-date { display: none; }
   .tiles { grid-template-columns: minmax(0, 1fr); }
-  /* Keep the trade count and split together on narrow screens. */
-  .more-stats #tradeCount { font-size: 12px; letter-spacing: -.02em; }
+  /* Keep the result and its scope together when the amount gains a digit. */
+  .more-stats #periodResult { font-size: 12px; letter-spacing: -.02em; }
 }
 /* ==================== end of Results ==================== */
 

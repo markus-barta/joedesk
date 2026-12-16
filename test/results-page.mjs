@@ -79,7 +79,7 @@ for (const [date, now] of [['0000-01-01', '0000-01-01T12:00:00.000Z'], ['0999-06
     assert.equal(page.resultsToday(now), date);
     assert.equal(page.RS.sel, date);
     assert.equal(c.dom('#daypanel').querySelectorAll('.trow').length, 1);
-    const trades = replay ? c.dom('#tiles').querySelector('[data-tile="trades"] .tval') : c.dom('#tradeCount').querySelector('.num');
+    const trades = c.dom(replay ? '#tiles' : '#headlineTiles').querySelector('[data-tile="trades"] .tval');
     assert.equal(trades.textContent, '1');
     assert.match(c.cell(date).getAttribute('aria-label'), /1\u00a0trade/);
     assert.equal(c.cell(date).getAttribute('aria-pressed'), 'true');
@@ -226,10 +226,10 @@ test('JOED-168 page: modern output outside the regrouped stats remains byte-iden
     if (replay) {
       assert.deepEqual(values('#tiles'), ['1', '100%', '+€7,00', '—', '+€7,00/—', '+€7,00/—', '—', '+€7,00'], period);
     } else {
-      assert.deepEqual(values('#headlineTiles'), ['—', '100%', '+€7,00', '—'], period);
-      assert.equal(c.dom('#tradeCount').textContent, 'Trades 1 · 1 won · 0 lost', period);
+      assert.deepEqual(values('#headlineTiles'), ['1', '100%', '+€7,00', '—'], period);
+      assert.equal(c.dom('#headlineTiles').querySelector('[data-tile="trades"] .tmean').textContent, '1 won · 0 lost', period);
       assert.deepEqual(values('#moreTiles'), ['—', '+€7,00/—', '+€7,00/—', '+€7,00'], period);
-      assert.equal(c.dom('#headlineTiles').querySelector('[data-tile="result"] .tmean').textContent, 'The desks’ money is not available', period);
+      assert.equal(c.dom('#periodResult').textContent, 'Result — · The desks’ money is not available', period);
     }
     c.restore();
   }
