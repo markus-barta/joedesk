@@ -62,16 +62,16 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
     text: s => words($(s)?.textContent ?? '') };
 }
 
-test('JOED-156 hero: the slot sits above the desk hero and every module is on the release’s import map', () => {
+test('JOED-156 hero: the account has a dedicated Desk slot and every module is on the release’s import map', () => {
   const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-  assert.ok(html.indexOf('id="acctHero"') > 0 && html.indexOf('id="acctHero"') < html.indexOf('id="deskHero"'));
+  assert.equal(htmlDocument(html).querySelectorAll('#scr-desk #acctHero').length, 1);
   for (const name of ['account.js', 'account-model.js']) assert.match(html, new RegExp(`"/joe/${name}": "/joe/${name}\\?v=\\d{12}\\.0\\.0"`));
   for (const file of ['../server.mjs', '../scripts/check-package.mjs']) {
     assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /"desk\.js", "account\.js", "account-model\.js"/, file);
   }
 });
 
-test('JOED-156 hero: the whole account first, its change for the range, Cash and the kept holdings each in its own currency', async t => {
+test('JOED-156 hero: the whole account, its change for the range, Cash and the kept holdings each in its own currency', async t => {
   const p = page(t);
   await p.render();
   assert.deepEqual(p.reads, ['./account-history.json'], 'one read of the account history');

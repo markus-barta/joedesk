@@ -36,7 +36,9 @@ function visible(node, width) {
     if (c.contains('screen') && !c.contains('on') || c.contains('pop') && !c.contains('on')) return false;
     if (c.contains('cash-sizing') || c.contains('rt-sizing') || c.contains('vh') || c.contains('f-saved') && !c.contains('on')) return false;
     if (width <= 700 && c.contains('dsk') || width > 700 && c.contains('phone-only')) return false;
-    if (width > 480 && c.contains('compact-row') || width <= 480 && c.contains('c-px')) return false;
+    if (width <= 480 && (c.contains('c-px') || c.contains('market-suffix'))) return false;
+    if (width > 480 && c.contains('phone-primary-note')) return false;
+    if (width <= 480 && c.contains('primary-caption') && n.closest('.since-primary')) return false;
     if (['say-size', 'cmp-size', 'bt', 'ctip', 'tip'].some(name => c.contains(name))) return false;
     if (n.hasAttribute('aria-hidden') && (n.parentElement?.classList.contains('step-label') || n.parentElement?.id === 'calTitle')) return false;
     if (width <= 480 && c.contains('acct-wide') || width > 480 && c.contains('acct-narrow')) return false;
@@ -128,8 +130,8 @@ export function resetPreview() {
   for (const desk of prior.desks) { desk.action = 'Working'; desk.issues = []; desk.learning = null; }
   events.observe(prior);
   const observed = structuredClone(f.data); observed.desks[0].issues = [blame]; events.observe(observed);
-  // Open the phone disclosures so the oracle includes their full bodies.
-  for (const id of ['j', 'joe', 'joel', 'positions', 'kept', 'chart']) D.toggleDeskDisclosure(id);
+  // Positions start open. Include all the other disclosures at both widths.
+  for (const id of ['j', 'joe', 'joel', 'account', 'whole', 'kept', 'chart']) D.toggleDeskDisclosure(id);
   let renders = 0;
   let currentScreen = 'desk';
   const render = (ctx, screen) => {
@@ -171,7 +173,7 @@ export function resetPreview() {
     feed.stop(); freeze.stop(); restoreSession();
     A.forgetAccountHistory(); A.store.next = Infinity;
     Object.assign(R.RS, controls); R.forgetResults();
-    for (const id of ['j', 'joe', 'joel', 'positions', 'kept', 'chart']) D.toggleDeskDisclosure(id);
+    for (const id of ['j', 'joe', 'joel', 'account', 'whole', 'kept', 'chart']) D.toggleDeskDisclosure(id);
     for (const [key, descriptor] of Object.entries(old)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
     forgetChartMemory();
   };

@@ -12,7 +12,7 @@ import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, PHONE_WARNING_SELECTORS, withPhoneWarning } from './browser/desk-disclosures.mjs';
+import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, designSnapshot, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
 import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
@@ -489,7 +489,7 @@ try {
       b.setNow(at(base.generatedAt, 9));
       await configure(page, viewport, theme); await load(page, b.url, 'desk');
       await waitFor(page, `document.querySelectorAll('.card-status .st').length === 3`);
-      const baseline = await rects(boxes);
+      const baseline = await deskRects(page, boxes);
       for (const [i, reason] of ['not_exact_yet', 'source_unavailable', 'not_exact_yet'].entries()) {
         if (i) {
           const next = structuredClone(base);
@@ -530,8 +530,8 @@ try {
         check('not-exact', `${tag} ${i}: all three desk cards use the neutral info icon only for not-exact values`, seen.cards.length === 3 && seen.nulls && seen.cards.every(c =>
           c.text === caption && c.tone === `st ${neutral ? 'none' : 'bad'}` && c.icon === (neutral ? '#i-info' : '#i-stop') && c.colour === (neutral ? seen.neutral : seen.bad) && c.style === 'normal'), seen.cards);
         check('not-exact', `${tag} ${i}: no overflow, clipping, italics or coloured edge accents`, seen.horizontal.scroll <= seen.horizontal.inner && !seen.clipping.length && !seen.gui.italics.length && !seen.gui.borders.length, seen);
-        const after = await rects(boxes);
-        check('not-exact', `${tag} ${i}: header, hero and desk boxes have exactly 0 px shift`, J(baseline) === J(after), { before: baseline, after });
+        const after = await deskRects(page, boxes);
+        check('not-exact', `${tag} ${i}: header, hero and desk boxes stay fixed apart from their warnings`, J(baseline) === J(after), { before: baseline, after });
         await click('#hdrHealth');
         const details = await ev(`(() => {
           const pop = document.getElementById('healthPop');
@@ -595,16 +595,10 @@ try {
         // The boxes around Cash: on Desk the whole account's rows (the line's
         // text changes width inside its fixed box) and the desk hero;
         // in System the row, its reserve and the value.
-        // On phones #deskHero is display:contents. Measure its visible card
-        // and the account below it in document coordinates.
-        const phoneDesk = screen === 'desk' && viewport.mobile;
-        const phoneBoxes = ['#acctHero', '#acctHero .acct-sub', '#acctValue', '#acctChange', '#acctChart', ...PHONE_WARNING_SELECTORS];
-        const measure = () => phoneDesk ? ev(`__audit.rects(${J(phoneBoxes)})`) : ev(`(() => {
+        const deskBoxes = ['#acctHero', '#acctHero .acct-sub', '#acctHero .acct-eyebrow', '#acctChange', '#acctChart', '#deskHero', '#heroL .say'];
+        const measure = () => screen === 'desk' ? deskRects(page, deskBoxes) : ev(`(() => {
           const parent = document.querySelector(${J(selector)}), p = parent.getBoundingClientRect();
-          const nodes = ${J(screen)} === 'desk'
-            ? [['whole account', parent], ['Since start · Cash line', [...parent.querySelectorAll('.acct-sub')].find(__audit.visible)], ['value', document.getElementById('acctValue')],
-              ['change line', document.getElementById('acctChange')], ['chart', document.getElementById('acctChart')], ['desk hero', document.getElementById('deskHero')]]
-            : [['row', parent], ['reserve', parent.querySelector('.cash-reserve')], ['cash', parent.querySelector('[data-cash]')]];
+          const nodes = [['row', parent], ['reserve', parent.querySelector('.cash-reserve')], ['cash', parent.querySelector('[data-cash]')]];
           return nodes.map(([key, e]) => { const r = e.getBoundingClientRect(); return { key, top: r.top - p.top, left: r.left - p.left, width: r.width, height: r.height }; });
         })()`);
         const baseline = await measure();
@@ -647,18 +641,19 @@ try {
           check('paper-cash', `${tag}: Cash's text is whole: no italics, overflow or clipping`, seen.fits && !seen.clipped && seen.style === 'normal', seen);
           check('paper-cash', `${tag}: nothing on the screen scrolls sideways or clips`, seen.horizontal.scroll <= seen.horizontal.inner && !seen.clipping.length, { horizontal: seen.horizontal, clipping: seen.clipping });
           const after = await measure();
-          const expectedBoxes = phoneDesk && shared ? withPhoneWarning(baseline) : baseline;
+          const expectedBoxes = baseline;
           const moved = expectedBoxes.flatMap((r, i) => ['top', 'left', 'width', 'height'].filter(k => r[k] !== after[i]?.[k]).map(k => ({ key: r.key, k, from: r[k], to: after[i]?.[k] })));
-          check('paper-cash', `${tag}: only the phone warning changes the layout of the hero and Cash`,
-            (!phoneDesk || baseline.length === 7) && expectedBoxes.length === after.length && !moved.length, { moved, expectedBoxes, after });
+          check('paper-cash', `${tag}: only visible warnings change the layout of the hero and Cash`,
+            (screen !== 'desk' || baseline.length === deskBoxes.length) && expectedBoxes.length === after.length && !moved.length, { moved, expectedBoxes, after });
           if (screen === 'desk' && viewport.width <= 480) {
-            // The whole account is open on a phone, never a collapsed section:
-            // every non-green cash reason is in view, beside Cash or once in the change line.
+            // Opening just the account shows the full Cash reason even when every other section is closed.
             await setDeskDisclosures(page, false);
+            await ev(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
+            await settle(page);
             const collapsed = await phoneDeskSnapshot(page).then(copyText);
             const account = collapsed.account;
             check('phone-first', `${tag}: scrolling to the open whole account shows every non-green cash reason`,
-              !collapsed.controls.some(c => c.key === 'whole') && N(account?.cash?.text) === expected &&
+              collapsed.controls.filter(c => !c.hidden).map(c => c.key).join() === 'whole' && N(account?.cash?.text) === expected &&
               account.cash.top >= account.top && account.cash.bottom <= account.bottom && await phoneAccountInView(page) &&
               (phase === 'value' || phase === 'recovered' || N(`${account.cash.text} ${account.line ?? ''}`).includes(why)) && collapsed.horizontal.scroll <= collapsed.horizontal.inner, account);
             await setDeskDisclosures(page, true);
@@ -693,7 +688,12 @@ try {
         await setDeskDisclosures(page, true);
       }
       const figureSelectors = ['#acctHero', '#acctValue', '#acctChange', '#deskHero', '#heroL .kpi', '#desks', '.dcard'];
-      const figureBoxes = await rects(figureSelectors);
+      // A new position moves only the account below the list by the list's growth.
+      const measureFigures = async () => {
+        const [positions, ...figures] = await rects(['.positions-section', ...figureSelectors]);
+        return figures.map(r => r.key.startsWith('#acct') ? { ...r, top: r.top - positions.height } : r);
+      };
+      const figureBoxes = await measureFigures();
       const figures = () => ev(`({ values: [...document.querySelectorAll('#heroL .display, #heroL .kpi dd .bn, #heroL .kpi .c, #acctValue, #acctHero [data-cash], .dcard .dnums .v')].map(e => e.innerText), count: document.getElementById('posSub').innerText })`);
       const before = await figures();
       snapshot.seq++;
@@ -707,7 +707,7 @@ try {
       check('desk-unmapped', `${tag}: open count includes every listed row and names the unmatched row`,
         N(before.count) === '1 open' &&
         N(after.count) === '2 open · 1 not matched to a desk', { before: before.count, after: after.count });
-      const afterBoxes = await rects(figureSelectors);
+      const afterBoxes = await measureFigures();
       const figureMovement = figureBoxes.flatMap((r, i) => ['top', 'left', 'width', 'height'].filter(k => r[k] !== afterBoxes[i]?.[k]).map(k => ({ key: r.key, k, from: r[k], to: afterBoxes[i]?.[k] })));
       if (figureBoxes.length !== afterBoxes.length) figureMovement.push({ count: [figureBoxes.length, afterBoxes.length] });
       check('desk-unmapped', `${tag}: cash, KPI reserves and desk cards have exactly 0 px shift`, !figureMovement.length, figureMovement);

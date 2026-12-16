@@ -7,6 +7,7 @@ import { validateContract } from '../contracts/index.mjs';
 
 const { boardStates } = await import('../public/joe/board-state.js');
 const { positionsHtml, keptHtml, renderDesk } = await import('../public/joe/desk.js');
+const { accountSkeleton } = await import('../public/joe/account.js');
 const { resultsView } = await import('../public/joe/results.js');
 const { indexResults } = await import('../public/joe/results-model.js');
 const { quantity } = await import('../public/joe/format.js');
@@ -40,26 +41,17 @@ const notes = ctx => {
   return [false, true].map(phone => htmlDocument(dayNote(day, phone)).textContent);
 };
 
-// Run the real markup updates through the title, stopping at the later viewport
-// disclosure pass. Chart/geometry work is outside this browser-free regression.
+// Read the actual disclosure title, including the open count.
 function deskTitle(ctx) {
-  const before = { document: globalThis.document, matchMedia: globalThis.matchMedia };
-  const nodes = new Map(), stop = new Error('markup captured');
-  const sink = key => {
-    if (!nodes.has(key)) nodes.set(key, { innerHTML: '', textContent: '', dataset: {},
-      querySelectorAll: () => [], querySelector: selector => sink(`${key} ${selector}`) });
-    return nodes.get(key);
-  };
-  globalThis.document = { querySelector: sink, activeElement: null };
-  globalThis.matchMedia = () => { throw stop; };
-  try { assert.throws(() => renderDesk(ctx), error => error === stop); }
-  finally {
-    for (const [key, value] of Object.entries(before)) {
-      if (value === undefined) delete globalThis[key];
-      else globalThis[key] = value;
-    }
-  }
-  return sink('#positionsTitle').textContent;
+  const previous = globalThis.document;
+  const doc = globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  try {
+    const grid = doc.querySelector('#desks');
+    grid.children = grid.children.filter(n => n.tagName);
+    doc.querySelector('#acctHero').innerHTML = accountSkeleton();
+    renderDesk(ctx);
+    return doc.querySelector('#positionsTitle').textContent;
+  } finally { globalThis.document = previous; }
 }
 
 test('JOED-132 zero: actual Desk title follows the same open eligibility as its list', () => {

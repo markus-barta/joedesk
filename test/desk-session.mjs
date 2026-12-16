@@ -211,8 +211,8 @@ test('JOED-153 A2: before the open the hero shows the last session’s Results �
   assert.equal(R.units.net, decimalUnits('12'));
   assert.equal(base, decimalUnits('14931'), '€ 15.000 plus the after-fee result before that day');
   assert.equal(first.querySelector('.display .bn').textContent, '+€12,00');
-  assert.equal(first.querySelector('.pct-slot').textContent, `+0,08${NB}% of ${eur(base)}`);
-  assert.equal(first.querySelector('.pct-slot .basis').dataset.term, 'result', 'the tip gives Results’ day base, nothing invented');
+  assert.equal(first.querySelector('.pct-slot').textContent, `+0,08${NB}%`);
+  assert.ok(desk.deskScopeDetails(ctx).includes(`Last session uses the Results day base of ${eur(base)}`));
   assert.equal(percentOf(R.units.net, base), 8n);
   // The split and any warning stay visible at every width.
   assert.equal(first.querySelector('.primary-caption').textContent, `closed €${NB}0,00 · still open +€${NB}12,00 Partial`);
@@ -242,8 +242,8 @@ test('JOED-153: Today keeps the classifier in the session; its basis is the boar
   const base = todayBase(ctx.states, ctx.feeds.data.value.pnlSources.day);
   assert.equal(base, exactCell(ctx.states['today.equity']) - exactCell(ctx.states['today.dayPnl']), 'their money now minus today’s result');
   assert.equal(todayPercent(ctx.states, ctx.feeds.data.value.pnlSources.day), percentOf(exactCell(ctx.states['today.dayPnl']), base));
-  assert.equal(first.querySelector('.pct-slot .basis').textContent, `of ${eur(base)}`);
-  assert.equal(first.querySelector('.pct-slot .basis').dataset.term, 'today');
+  assert.equal(first.querySelector('.pct-slot .basis'), null);
+  assert.ok(desk.deskScopeDetails(ctx).includes(`Today uses the start-of-day balance of ${eur(base)}`));
   assert.equal(first.querySelector('.primary-caption').textContent, '');
   assert.equal(hero.querySelector('.say').textContent, `J −€${NB}1,00 · Joe flat · Joel flat`, 'the per-desk breakdown, one line');
   // An estimate's percentage and base stay omitted, as before.
@@ -414,10 +414,10 @@ test('JOED-153 M5: one row only when the record proves no trades for the whole p
 });
 
 test('JOED-153: the phone row labels its first figure per phase and counts what is held', () => {
-  assert.deepEqual(htmlDocument(desk.compactDesk(context(), 'j')).querySelectorAll('.compact-label').map(l => l.textContent), ['Today', 'Since']);
+  assert.deepEqual(htmlDocument(desk.compactDesk(context(), 'j')).querySelectorAll('.compact-label').map(l => l.textContent), ['Today', 'Since 10 Sep']);
   assert.equal(htmlDocument(desk.compactDesk(context(), 'j')).querySelector('.compact-word').textContent, `Working${NB}· 1${NB}open`);
   const last = htmlDocument(desk.compactDesk(context('2026-10-15T12:00:00.000Z'), 'j'));
-  assert.deepEqual(last.querySelectorAll('.compact-label').map(l => l.textContent), ['Wed', 'Since']);
+  assert.deepEqual(last.querySelectorAll('.compact-label').map(l => l.textContent), ['Wed', 'Since 10 Sep']);
   assert.equal(last.querySelector('[data-compact-value="dayPnl"] .bn').textContent, '+€10,00');
   assert.equal(last.querySelector('.compact-word').textContent, `Working${NB}· 1${NB}held`);
   // Only the count may disappear visually on a narrow phone.
@@ -496,11 +496,9 @@ test('JOED-153 M3: the day bar places New York’s day, the session (early close
   assert.ok(weekend.textContent.includes('no session today'));
 });
 
-test('JOED-153 slot, filled by JOED-156: the whole-account block above the hero, with the paper account and Cash once', () => {
+test('Desk keeps one account and Cash renderer separate from practice money', () => {
   const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-  const desk0 = html.indexOf('id="scr-desk"'), slot = html.indexOf('id="acctHero"'), eyebrow = html.indexOf('id="desksEyebrow"'), hero = html.indexOf('id="deskHero"');
-  assert.ok(desk0 < slot && slot < eyebrow && eyebrow < hero, 'the whole account, the desks’ eyebrow, then the desk hero');
-  assert.match(html.slice(desk0, slot), /<!-- JOED-156 fills JOED-153's slot: the whole-account block/);
+  assert.equal(htmlDocument(html).querySelectorAll('#scr-desk #acctHero').length, 1);
   assert.ok(!html.includes('id="accountSlot"'), 'the interim figures are retired');
   assert.equal(desk.accountSlot, undefined, 'desk.js renders no second copy');
   const ctx = context();
@@ -694,16 +692,23 @@ test('JOED-153 M4 touch: first tap shows the tip, a second tap or its link opens
 // design scenario the page's own render passes AC-9 (the paper account is the
 // whole-account block's value above the hero, JOED-156) and writes its
 // percentages exactly as the check expects them (with the no-break space).
-test('JOED-153 browser checks: AC-9 and the percent text hold on the page’s own render of the P3 design scenario', async () => {
+test('JOED-153 browser checks: AC-9 and the percent text hold on the page’s own render of the P3 design scenario', async t => {
   const { keptOnlyInAccount, percentText } = await import('../scripts/browser/desk-checks.mjs');
   const { scenario, NOW: P3_NOW, at, preflightSnapshot } = await import('../scripts/browser/board.mjs');
   const { snapshot } = scenario(P3_NOW);
   const now = at(P3_NOW, 9), feeds = { data: { value: preflightSnapshot('data', snapshot, null, P3_NOW).value }, results: { value: null, reason: 'feed_not_received' } };
   const ctx = { feeds, now, states: boardStates(feeds, now) };
-  const hero = htmlDocument(desk.heroLeft(ctx)), whole = htmlDocument(account.valueHtml(ctx.states.paperAccount)), kept = htmlDocument(desk.keptHtml(ctx));
+  const previous = globalThis.document;
+  t.after(() => { globalThis.document = previous; });
+  const doc = globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const grid = doc.querySelector('#desks');
+  grid.children = grid.children.filter(n => n.tagName);
+  doc.querySelector('#acctHero').innerHTML = account.accountSkeleton();
+  desk.renderDesk(ctx);
+  const hero = doc.querySelector('#heroL'), whole = htmlDocument(account.valueHtml(ctx.states.paperAccount)), kept = doc.querySelector('.kept-section');
   const value = k => (k.querySelector('dd .bn') ?? k.querySelector('.cash-amount'))?.textContent;
   const d = { kpis: hero.querySelectorAll('.kpi').map(k => ({ value: value(k) })), account: { value: whole.querySelector('.bn').textContent },
-    keptCap: text(kept.querySelector('.keep-cap')), keptTerm: kept.querySelector('.keep-cap .scope-info').dataset.term, keptState: text(kept.querySelector('.pstate')) };
+    keptCap: text(kept.querySelector('.keep-cap')), keptTerm: kept.querySelector('.scope-row .scope-info').dataset.term, keptState: text(kept.querySelector('.pstate')) };
   assert.equal(d.kpis.length, 2, 'the hero keeps Open result and Desks’ money only');
   assert.equal(keptOnlyInAccount(d), true, JSON.stringify(d));
   const day = decimalUnits(snapshot.totals.dayPnl.amount), equity = decimalUnits(snapshot.totals.equity.amount), since = decimalUnits(snapshot.totals.totalPnl.amount);
@@ -1023,7 +1028,7 @@ test('JOED-153 browser fixture: the session checks expect what Desk renders from
       const first = htmlDocument(desk.heroLeft(ctx)).querySelector('[data-cell="hero.day"]');
       assert.equal(first.querySelector('.fig-link').getAttribute('href'), '#results?period=day&date=2026-10-14&desk=all');
       assert.equal(first.querySelector('.fig-link').getAttribute('aria-label'), `Last session · Wed 14${NB}Oct: ${eur(want.last.units, true)}. Opens Results for that day.`);
-      assert.equal(first.querySelector('.pct-slot .basis').textContent, `of ${eur(want.last.base)}`);
+      assert.ok(desk.deskScopeDetails(ctx).includes(`Results day base of ${eur(want.last.base)}`));
       assert.equal(first.querySelector('.pct-slot .performance-pct').textContent, desk.percentHtml(want.last.percent).replace(/<[^>]+>/g, ''));
       for (const id of DESK_IDS) {
         const link = htmlDocument(deskCard(ctx, id)).querySelector('.dnums .fig-link');

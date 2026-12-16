@@ -54,16 +54,16 @@ async function press(page, key, modifiers = 0) {
 
 export async function accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url }) {
   const tag = `${viewport.name} ${theme} whole account`;
-  const state = async () => page.evaluate(`(() => { window.scrollTo(0, 0); return ${STATE}; })()`);
+  const state = async () => page.evaluate(`(() => { document.getElementById('acctHero').scrollIntoView({ block: 'center', behavior: 'instant' }); return ${STATE}; })()`);
   const range = async r => { await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="${r}"]').click()`); await settle(page); return state(); };
   await page.evaluate(`new Promise(r => { const t = Date.now(); (function wait() { if (document.getElementById('acctHero').dataset.history === 'ok' || Date.now() - t > 5000) r(); else setTimeout(wait, 50); })(); })`);
   await settle(page);
   let s = await state();
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
-  check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks on phones and leads on wider screens, with its value from the feed`,
-    s.history === 'ok' && (viewport.mobile ? s.hero.top >= s.desks.bottom : s.hero.top < s.desk.top) && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
-    s.eyebrow === 'Whole paper account EUR' && await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !document.querySelector('#acctHero .acct-details')`), s);
-  if (!viewport.mobile) check('JOED-156', `${tag}: the largest number on Desk`, s.others.every(size => s.valueSize > size), { valueSize: s.valueSize, others: s.others });
+  check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks at every width, with its value from the feed`,
+    s.history === 'ok' && s.hero.top > s.desks.bottom && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
+    s.eyebrow.startsWith('Paper account') && s.eyebrow.includes('· incl. SXR8, TSLA') && await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !document.querySelector('#acctHero .acct-details')`), s);
+  if (!viewport.mobile) check('JOED-156', `${tag}: Today is more prominent than the paper account`, s.others[0] > s.valueSize, { valueSize: s.valueSize, others: s.others });
   else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
   check('JOED-156', `${tag}: 1M shows the daily closes and the change for the month, ending now`,
@@ -185,12 +185,11 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     // Natural input as on History: a plain wheel scrolls the page, ⌘/Ctrl zooms at the pointer,
     // a sideways wheel pans, double-click fits; the hint goes after the first move, remembered.
     s = await range('5D');
-    const at = { x: s.chart.left + 58 + (s.chart.width - 72) * 0.5, y: s.chart.top + s.chart.height / 2 };
-    await page.evaluate(`window.scrollTo(0, 0)`);
-    await wheel(page, at, { deltaY: 120 });
+    const at = { x: s.chart.left + 58 + (s.chart.width - 72) * 0.5, y: s.chart.top + s.chart.height / 2 - s.scrollY };
+    await wheel(page, at, { deltaY: -120 });
     await settle(page);
     const paged = await page.evaluate(STATE);
-    check('JOED-156', `${tag}: a plain vertical wheel scrolls the page, the window stays`, paged.scrollY > 0 && paged.x0 === s.x0 && paged.x1 === s.x1, { scrollY: paged.scrollY });
+    check('JOED-156', `${tag}: a plain vertical wheel scrolls the page, the window stays`, paged.scrollY < s.scrollY && paged.x0 === s.x0 && paged.x1 === s.x1, { scrollY: paged.scrollY });
     s = await state();
     const centre = s.chart.left + 58 + (s.chart.width - 72) * 0.5;
     await wheel(page, { x: centre, y: s.chart.top + s.chart.height / 2 - s.scrollY }, { deltaY: -100, modifiers: MOD.Ctrl });
@@ -200,7 +199,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     check('JOED-156', `${tag}: Ctrl-wheel zooms in around the pointer; a zoomed window is no range`,
       zoomed.x1 - zoomed.x0 < (s.x1 - s.x0) * 0.9 && near((anchor - zoomed.x0) / (zoomed.x1 - zoomed.x0), 0.5, 0.03) && !zoomed.pressed.length && zoomed.noteKind !== 'hint' &&
       await page.evaluate(`(() => { try { return localStorage.getItem('joe-board-chart-hint-v1') === '1'; } catch { return true; } })()`), { s, zoomed });
-    await wheel(page, { x: centre, y: zoomed.chart.top + zoomed.chart.height / 2 }, { deltaX: -60 });
+    await wheel(page, { x: centre, y: zoomed.chart.top + zoomed.chart.height / 2 - zoomed.scrollY }, { deltaX: -60 });
     await settle(page);
     const panned = await state();
     check('JOED-156', `${tag}: a sideways wheel moves back in time, same width`, panned.x1 < zoomed.x1 && near(panned.x1 - panned.x0, zoomed.x1 - zoomed.x0, 1000), { zoomed, panned });
@@ -219,20 +218,20 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     const end = await state();
     check('JOED-156', `${tag}: End on the strip's window returns to the newest value`, near(end.x1, end.k1, 1000), end);
     await page.evaluate('document.activeElement?.blur()');
-    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 });
+    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
     await settle(page);
     const tip = await page.evaluate(`(() => { const t = document.getElementById('acctTip'); return { on: t.classList.contains('on'), ...__audit.opaque(t), text: t.innerText }; })()`);
     check('AC-41', `${tag}: the account chart's tip is opaque and names the time and value`, tip.on && tip.bgAlpha === 1 && tip.opacity === 1 && /Vienna time/.test(tip.text) && /€/.test(tip.text), tip);
-    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 });
-    await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: centre, y: end.chart.top + end.chart.height / 2, button: 'left', clickCount: 2 });
-    await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: centre, y: end.chart.top + end.chart.height / 2, button: 'left', clickCount: 2 });
+    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
+    await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
+    await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
     await settle(page);
     const fit = await state();
     check('JOED-156', `${tag}: double-click shows everything loaded`, near(fit.x0, fit.k0, 1000) && near(fit.x1, fit.k1, 1000), fit);
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
     // The strip's end edge dragged far left on 1M: the closes keep three days.
     s = await range('1M');
-    await drag(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 }, 10);
+    await drag(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 - s.scrollY }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 - s.scrollY }, 10);
     await settle(page);
     const narrow = await state();
     check('JOED-156', `${tag}: dragging the strip's end edge keeps the closes' three days`, narrow.source === 'daily' && near(narrow.x1 - narrow.x0, 3 * DAY, 60e3) && !narrow.pressed.length, narrow);

@@ -11,7 +11,7 @@ import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, load as loadPage, go as goPage, screenshot, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, withPhoneWarning } from './browser/desk-disclosures.mjs';
+import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
 import { runBudget, budgetTable, CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
@@ -60,8 +60,7 @@ const { boardCaptionCell, sharesBoardCaption, sharedSectionReason, disclosurePro
 // checks (both read the page's model, so after the hooks).
 const { deskSessionChecks } = await import('./browser/desk-sessions.mjs');
 const { percentText, keptOnlyInAccount, brokenJourneyTotalsOk, heroProblemCaption } = await import('./browser/desk-checks.mjs');
-// JOED-156: the whole-account block fills JOED-153's slot above the hero; its
-// value states its own panel state in its change line (account.js stateLine).
+// The account's change line keeps the value's panel state even with the chart closed.
 const { stateLine } = await import('../public/joe/account.js');
 const HEALTH_LINES = Object.keys(REASON_COPY).map(reason => statusSentence({ reason, tone: reason === 'board_ok' ? 'green' : 'red' }, { receipt: 9, gatewayAge: 179 }));
 
@@ -73,7 +72,7 @@ const timing = createGroupTiming({ results, shots });
 const SHIFT_SELECTORS = ['header.top', '#statusAlert', '#acctHero', '#deskHero', '.hero-primary', '#accountSection', '.hero-r', '.desk-row', '#heroL .primary', '#heroL .pct-slot', '#heroL .board-caption', '#heroL .kpi', '#heroL .display', '.dcard', '.dcard .dnums > div', '.dcard .spark', '#positions', '.prow', '#kept', 'footer.foot'];
 
 // Original checks read complete cards, charts and rows. Open their actual
-// phone controls first; initial/collapsed checks opt out explicitly below.
+// disclosure controls first. Initial and collapsed checks opt out below.
 async function load(page, url, screen = 'desk', { details = true } = {}) {
   await loadPage(page, url, screen);
   if (screen === 'desk' && details) await setDeskDisclosures(page, true);
@@ -94,14 +93,16 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
     // Include any blank lines inside the sentence box after Joel's amount.
     const textGap = bottom - figures[figures.length - 1]?.getBoundingClientRect().bottom;
     const words = [...document.querySelectorAll('.compact-word .cut-line')];
-    return { full: __audit.phoneSessionFits(label),
+    const percentBottom = Math.max(...[...card.querySelectorAll('.pct-slot')].map(e => e.getBoundingClientRect().bottom));
+    return { full: __audit.phoneSessionFits(label), pctGap: pnl.getBoundingClientRect().top - percentBottom,
+      noReserves: [...card.querySelectorAll('.primary-caption:empty, .phone-primary-note:disabled')].every(e => !e.getClientRects().length),
       breakdown: figures.length === 3 && pnl.scrollHeight <= pnl.clientHeight &&
         pnl.scrollWidth <= pnl.clientWidth && getComputedStyle(pnl).whiteSpace !== 'nowrap',
       statesFit: words.length === 3 && words.every(w => w.scrollWidth <= w.clientWidth && w.title === w.textContent),
       warning: card.querySelector('.board-caption').getBoundingClientRect().height, gap: bottom - pnl.getBoundingClientRect().bottom, textGap };
   })()`);
-  check('phone-first', `${tag}: the full session label fits and no empty warning space follows the breakdown`,
-    today.full && today.warning === 0 && today.gap >= 0 && today.gap <= 16 &&
+  check('phone-first', `${tag}: the full session label fits and empty captions leave no gap above or below the breakdown`,
+    today.noReserves && today.pctGap >= 0 && today.pctGap <= 16 && today.full && today.warning === 0 && today.gap >= 0 && today.gap <= 16 &&
     today.textGap >= 0 && today.textGap < 22 && d.sentence.height >= 44, today);
   check('phone-first', `${tag}: all three P&Ls and desk statuses are visible without ellipses`, today.breakdown && today.statesFit, today);
   if (viewport.width === 360) {
@@ -122,9 +123,9 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
     d.primary.length === 2 && d.primary.every(p => /€/.test(p.euros) && /%/.test(p.pct) && p.top >= d.header.bottom - 0.5 && p.bottom <= d.sentence.top) &&
     d.rows.length === 3 && d.rows.every(r => r.icon && r.state && r.top >= d.sentence.bottom && r.bottom <= Math.min(844, d.bottomBar.top) - 8) &&
     d.account && d.desks.bottom < d.account.top && await page.evaluate('scrollY === 0'), d);
-  check('phone-first', `${tag}: the open whole account, range controls and chart fit together after scrolling`,
-    d.account && /€/.test(d.account.value) && d.account.ranges.top >= d.account.top && d.account.ranges.height > 0 &&
-    d.account.ranges.bottom <= d.account.chart.top && d.account.chart.height > 0 && d.account.chart.bottom <= d.account.bottom && await phoneAccountInView(page), d.account);
+  check('phone-first', `${tag}: desks, market, open positions, paper account and kept holdings appear in order with the chart closed`,
+    d.desks.bottom < d.market.top && d.market.bottom < d.positions.top && d.positions.bottom < d.account.top && d.account.bottom < d.kept.top &&
+    /€/.test(d.account.value) && d.account.includes === '· incl. SXR8, TSLA' && !d.account.ranges.height && !d.account.chart.height, d);
   const ranked = snapshot.desks.slice().sort((a, b) => {
     const x = decimalUnits(a.money.totalPnl.amount), y = decimalUnits(b.money.totalPnl.amount);
     return x === y ? 0 : x > y ? -1 : 1;
@@ -132,16 +133,14 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
   const compactMoney = text => text.replace(/\s/g, '');
   check('phone-first', `${tag}: every compact row preserves the ranked card's Today and Since start values`,
     d.rows.map(r => r.key).join() === ranked.join() && d.rows.every(r => r.values.length === 2 && r.values.every((v, i) => compactMoney(v) === compactMoney(r.detailValues[i]))), d.rows);
-  check('phone-first', `${tag}: compact rows and their section end within 12 px of the reserved warning line, without a trailing detail gap`,
-    d.rows.length === 3 && d.rows.every(r => r.card.bottom - r.warningLineBottom >= 0 && r.card.bottom - r.warningLineBottom <= 12 && r.card.bottom === r.bottom) &&
-    d.desks.bottom - d.rows.at(-1).warningLineBottom <= 12 && d.desks.bottom === d.rows.at(-1).bottom, { desks: d.desks, rows: d.rows });
-  // The open account and its gap have their own allowance in the page budget.
-  check('phone-first', `${tag}: all seven disclosures start collapsed with 44 px targets, no horizontal scroll and a collapsed page ≤1600 px plus the whole account`,
-    d.controls.length === 7 && !d.controls.some(c => c.key === 'whole') && d.controls.every(c => c.expanded === 'false' && c.hidden && !c.visible && c.height >= 44) && d.horizontal.scroll <= d.horizontal.inner &&
-    d.account && d.account.height <= 440 && d.pageHeight <= 1600 + d.account.height + d.account.gap, d);
-  check('phone-first', `${tag}: missing Cash stays visible with its reason and accessible name above the account ranges`,
-    d.account?.cash?.text === 'Cash — · no data received yet' && d.account.cash.name === 'Cash no data received yet' &&
-    d.account.cash.top >= d.account.top && d.account.cash.bottom <= d.account.ranges.top, d.account);
+  check('phone-first', `${tag}: compact rows end within 16 px of their values or warnings, without a trailing detail gap`,
+    d.rows.length === 3 && d.rows.every(r => r.card.bottom - r.contentBottom >= 0 && r.card.bottom - r.contentBottom <= 16 && r.card.bottom === r.bottom) &&
+    d.desks.bottom === d.rows.at(-1).bottom, { desks: d.desks, rows: d.rows });
+  check('phone-first', `${tag}: only positions start open, with 44 px targets, no horizontal scroll and a compact page`,
+    d.controls.length === 8 && d.controls.every(c => {
+      const open = c.key === 'positions';
+      return c.expanded === String(open) && c.hidden !== open && c.visible === open && c.height >= 44;
+    }) && d.horizontal.scroll <= d.horizontal.inner && d.account.height <= 90 && d.pageHeight <= 1600 + d.positions.height, d);
   await shot(page, viewport, `${viewport.name}-${theme}-desk-first-screen`, 'Phone Desk, default collapsed: status, Today, Since start and three ranked desk rows');
   // Enter and Space use the native button, retain focus, and expose the body.
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -159,7 +158,13 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
     })()`));
   }
   await setDeskDisclosures(page, true);
-  const open = await phoneDeskSnapshot(page);
+  const open = await phoneDeskSnapshot(page).then(copyText);
+  check('phone-first', `${tag}: the open whole account, range controls and chart fit together after scrolling`,
+    open.account && open.account.height <= 440 && /€/.test(open.account.value) && open.account.ranges.top >= open.account.top && open.account.ranges.height > 0 &&
+    open.account.ranges.bottom <= open.account.chart.top && open.account.chart.height > 0 && open.account.chart.bottom <= open.account.bottom && await phoneAccountInView(page), open.account);
+  check('phone-first', `${tag}: missing Cash stays visible with its reason and accessible name above the account ranges`,
+    open.account?.cash?.text === 'Cash — · no data received yet' && open.account.cash.name === 'Cash no data received yet' &&
+    open.account.cash.top >= open.account.top && open.account.cash.bottom <= open.account.ranges.top, open.account);
   check('phone-first', `${tag}: one tap per section exposes every retained detail, including charts`, open.controls.every(c => c.expanded === 'true' && !c.hidden && c.visible) &&
     await page.evaluate(`document.querySelectorAll('.dcard .spark').length === 3 && [...document.querySelectorAll('.dcard .spark')].every(__audit.visible) && document.querySelector('#heroChart > svg')`), open.controls);
   // Probe the edges, including the first desk row just below its scope line.
@@ -179,7 +184,7 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
     window.scrollTo(0, 0);
     return { failures, scopes: buttons.filter(b => b.matches('.scope-info')).length };
   })()`);
-  check('AC-43', `${tag}: 44 px info buttons leave range pills and desk rows tappable`, targets.scopes === 6 && !targets.failures.length, targets);
+  check('AC-43', `${tag}: 44 px info buttons leave range pills and desk rows tappable`, targets.scopes === 5 && !targets.failures.length, targets);
 }
 
 async function deskChecks(page, viewport, theme, snapshot) {
@@ -195,20 +200,21 @@ async function deskChecks(page, viewport, theme, snapshot) {
       header, deskLive: /\\blive\\b/i.test(t('#scr-desk')), boardOkElsewhere: /Board OK/.test(rest), strip: t('#healthPop .health-facts'), freshCheckins: [...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim()),
       display: t('#heroL .display'), kpis: [...document.querySelectorAll('#heroL .kpi')].map(kpi),
       account: (() => { const cash = [...document.querySelectorAll('#acctHero [data-cash]')].find(__audit.visible);
-        return { title: t('#acctTitle'), base: t('#acctHero .acct-chip.mono'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
+        return { title: t('#acctTitle'), includes: t('#acctIncludes'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
           cash: cash ? { text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state, muted: Boolean(cash.querySelector('b.muted')) } : null }; })(),
-      eyebrow: t('#desksEyebrow'), scopes: [...document.querySelectorAll('#scr-desk .scope-info')].filter(__audit.visible).map(b => b.dataset.term),
+      eyebrow: t('#desksEyebrow > span:first-of-type'), scopes: [...document.querySelectorAll('#scr-desk .scope-info')].filter(__audit.visible).map(b => b.dataset.term),
       say: { text: say.innerText, lines: Math.round(say.scrollHeight / parseFloat(getComputedStyle(say).lineHeight)) },
       market: { title: t('#heroSession .mkt-t'), sub: t('#heroSession .mkt-s'), ny: t('#heroSession .mkt-ny'), bar: document.querySelector('#heroSession .daybar')?.getAttribute('aria-label'),
         slot: document.getElementById('sessSlot').getBoundingClientRect().height, line: Boolean(document.querySelector('#heroChart > svg')) },
       heroLayout: (() => {
         const rect = e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height }; };
         return { hero: rect(document.getElementById('deskHero')), primary: rect(document.querySelector('.hero-primary')), right: rect(document.querySelector('.hero-r')), row: rect(document.querySelector('#heroL .kpis')),
-          slot: rect(document.getElementById('acctHero')), eyebrow: rect(document.getElementById('desksEyebrow')),
+          desks: rect(document.getElementById('desks')), positions: rect(document.querySelector('.positions-section')),
+          kept: rect(document.querySelector('.kept-section')), slot: rect(document.getElementById('acctHero')), eyebrow: rect(document.getElementById('desksEyebrow')),
           figures: [...document.querySelectorAll('#heroL .kpi')].map(rect) };
       })(),
       primary: [...document.querySelectorAll('#heroL .primary')].map(k => ({ cell: k.dataset.cell, phase: k.dataset.phase, label: k.querySelector('.term').textContent, value: k.querySelector('.bn').innerText, pct: k.querySelector('.performance-pct')?.textContent,
-        basis: k.querySelector('.pct-slot .basis')?.textContent, dot: Boolean(k.querySelector('.live-dot')), link: k.querySelector('.fig-link')?.getAttribute('href') ?? null,
+        dot: Boolean(k.querySelector('.live-dot')), link: k.querySelector('.fig-link')?.getAttribute('href') ?? null,
         top: k.getBoundingClientRect().top, left: k.getBoundingClientRect().left, width: k.getBoundingClientRect().width, size: parseFloat(getComputedStyle(k.querySelector('.display')).fontSize) })),
       order: [...document.querySelectorAll('.dcard')].map(c => c.id.slice(5)),
       states: [...document.querySelectorAll('.dcard .state')].map(s => ({ icon: Boolean(s.querySelector('svg use')), text: s.innerText.trim() })),
@@ -218,39 +224,37 @@ async function deskChecks(page, viewport, theme, snapshot) {
       positions: [...document.querySelectorAll('#positions .prow:not(.hd) .name b')].map(b => b.textContent),
       kept: [...document.querySelectorAll('#kept [data-keep]')].map(r => ({ sym: r.dataset.keep, label: __audit.visible(r.querySelector('.kept-label')) && /Kept\\s· not traded by any desk/.test(r.querySelector('.kept-label').textContent), interactive: r.querySelectorAll('a, button, input, select, textarea, summary, details, label, [tabindex], [onclick], [role=button], [role=link], [title], [href]:not(use)').length,
         pointer: [r, ...r.querySelectorAll('*')].some(n => getComputedStyle(n).cursor === 'pointer'), hover: r.matches(':hover') })),
-      keptCap: t('#kept .keep-cap'), keptTerm: document.querySelector('#kept .keep-cap .scope-info')?.dataset.term, keptState: t('#kept .pstate'), notJoe: document.body.innerText.includes('not traded by Joe'),
+      keptCap: t('#kept .keep-cap'), keptTerm: document.querySelector('.kept-section .scope-row .scope-info')?.dataset.term, keptState: t('#kept .pstate'), notJoe: document.body.innerText.includes('not traded by Joe'),
     }; })()`).then(copyText);
   check('AC-18', `${tag}: one freshness control and no fresh card check-ins or visible status strip`, /Updated \d+\ss/.test(d.header) && !/\blive\b/i.test(d.header) &&
     !d.deskLive && !d.boardOkElsewhere && !d.freshCheckins && !await page.evaluate(`Boolean(document.querySelector('#health, .hstrip, #footData'))`), d);
   // JOED-153: the desks' summary row is Open result and Desks' money; the
   // whole account (incl. kept holdings) and Cash are the whole-account block's,
-  // which fills the slot above the hero (JOED-156).
+  // below the open positions.
+  const scope = await deskScopeText(page);
   const held = snapshot.positions.rows.filter(r => r.scope === 'stage0' && r.desk && decimalUnits(r.quantity) !== 0n).length;
   const sinceCaption = copyText(await page.evaluate(`__audit.deskCaption(document.querySelector('[data-cell="hero.since"]'))`));
   check('AC-19', `${tag}: Today and Since start remain primary and name their session; the summary row and the whole-account block keep their captions`, Boolean(d.display) && d.primary.length === 2 &&
     d.primary.map(p => p.label).join() === 'Today · Wed 14 Oct,Since 10 Sep' && d.primary[0].phase === 'live' && d.primary[0].dot && !d.primary[1].dot &&
     d.kpis.map(k => k.dt).join() === 'Open result,Desks’ money' && d.kpis[0].cap === `${held} position${held === 1 ? '' : 's'}` && /^started with €\s15\.000 on 10\sSep$/.test(d.kpis[1].cap) &&
-    d.account.title === 'Whole paper account' && d.account.base === 'EUR' && Boolean(d.account.cash) &&
-    sinceCaption === '' && d.primary[1].basis === `of ${fmt.eur(STARTING_MONEY, false, 0)}` &&
-    d.scopes.join() === 'paperacct,deskscope,session,deskresults,positionscope,keptscope' &&
-    /^Desks · €\s15\.000 practice capital$/.test(d.eyebrow), { primary: d.primary, kpis: d.kpis, account: d.account, sinceCaption, scopes: d.scopes, eyebrow: d.eyebrow });
+    d.account.title === 'Paper account' && d.account.includes === '· incl. SXR8, TSLA' && Boolean(d.account.cash) &&
+    sinceCaption === '' && scope.includes(norm(`${fmt.eur(STARTING_MONEY, false, 0)} of practice capital`)) &&
+    d.scopes.join() === 'deskscope,session,positionscope,paperacct,keptscope' &&
+    d.eyebrow === 'Desks', { primary: d.primary, kpis: d.kpis, account: d.account, sinceCaption, scopes: d.scopes, eyebrow: d.eyebrow });
   check('AC-19', `${tag}: unreported Cash is a muted dash with its reason beside it, in the whole account`, d.account.cash?.muted && d.account.cash.state === 'not reported' &&
     d.account.cash.text === 'Cash — · no data received yet' && d.account.cash.name === 'Cash no data received yet', d.account);
   const day = decimalUnits(snapshot.totals.dayPnl.amount), equity = decimalUnits(snapshot.totals.equity.amount), since = decimalUnits(snapshot.totals.totalPnl.amount);
   const percent = percentText;
   check('AC-19', `${tag}: primary euros and percentages use the exact start-of-day and since-start bases, and Today names its base`, d.primary[0].value.replace(/\s/g, '') === fmt.eur(day, true).replace(/\s/g, '') && d.primary[1].value.replace(/\s/g, '') === fmt.eur(since, true).replace(/\s/g, '') &&
-    d.primary[0].pct === percent(day, equity - day) && d.primary[1].pct === percent(since, decimalUnits('15000')) && copyText(d.primary[0].basis) === copyText(`of ${fmt.eur(equity - day)}`), d.primary);
+    d.primary[0].pct === percent(day, equity - day) && d.primary[1].pct === percent(since, decimalUnits('15000')) && scope.includes(norm(`start-of-day balance of ${fmt.eur(equity - day)}`)), d.primary);
   check('M6', `${tag}: the primary figures open Results for their day and for all time`, d.primary[0].link === '#results?period=day&date=2026-10-14&desk=all' && d.primary[1].link === '#results?period=all&date=2026-10-14&desk=all' &&
     await page.evaluate(`document.querySelector('[data-cell="hero.equity"] .fig-link')?.getAttribute('href') === '#history?range=week&mode=money'`), d.primary);
   const layout = d.heroLayout, close = (a, b) => Math.abs(a - b) <= 0.5;
-  const desksBottom = await page.evaluate(`document.getElementById('desks').getBoundingClientRect().bottom`);
-  const supportingLayout = viewport.mobile
-    ? layout.primary.bottom <= desksBottom && desksBottom < layout.slot.top && layout.slot.bottom <= layout.row.top && layout.row.bottom <= layout.right.top && layout.figures[1].top > layout.figures[0].top
-    : layout.slot.bottom <= layout.eyebrow.top && layout.eyebrow.bottom <= layout.hero.top && close(layout.row.left, layout.primary.left) && close(layout.hero.bottom, layout.row.bottom) &&
-      close(layout.figures[0].top, layout.figures[1].top) && (viewport.name === '1440'
-        ? close(layout.primary.top, layout.right.top) && layout.primary.right < layout.right.left && layout.row.top >= Math.max(layout.primary.bottom, layout.right.bottom) - 0.5 && close(layout.row.right, layout.right.right)
-        : layout.right.top >= layout.primary.bottom - 0.5 && layout.row.top >= layout.right.bottom - 0.5 && close(layout.row.right, layout.primary.right));
-  check('AC-19', `${tag}: the whole account follows the desks on phones and leads on wider screens, with Today larger beside Since and the market beside them at 1440`,
+  const supportingLayout = layout.hero.top <= layout.eyebrow.top && layout.eyebrow.bottom <= layout.primary.top &&
+    layout.primary.bottom <= layout.row.top && layout.row.bottom <= layout.hero.bottom && layout.hero.bottom <= layout.desks.top &&
+    layout.desks.bottom < layout.right.top && layout.right.bottom < layout.positions.top &&
+    layout.positions.bottom < layout.slot.top && layout.slot.bottom < layout.kept.top;
+  check('AC-19', `${tag}: Today leads beside Since, then ranked desks, market, positions, account and kept holdings at every width`,
     d.primary[0].top === d.primary[1].top && d.primary[0].left + d.primary[0].width <= d.primary[1].left && d.primary[0].size > d.primary[1].size && supportingLayout, { primary: d.primary, layout });
   check('P1-2', `${tag}: the sentence is the per-desk breakdown in sign colours, wrapping on phones`,
     /^J ([+−]€\s[\d.]+,\d\d|flat) · Joe ([+−]€\s[\d.]+,\d\d|flat) · Joel ([+−]€\s[\d.]+,\d\d|flat)$/.test(copyText(d.say.text)) && (viewport.mobile ? d.say.lines >= 1 : d.say.lines === 1) &&
@@ -268,7 +272,7 @@ async function deskChecks(page, viewport, theme, snapshot) {
   check('M4', `${tag}: J's identity colour is plum`, d.plum === (theme === 'dark' ? '#c0a2e8' : '#7b51a8'), d.plum);
   const worth = await page.evaluate(`__audit.bars('.vbar i[data-v]')`);
   check('AC-42', `${tag}: worth bars proportional within each currency`, viewport.mobile || (worth.length >= 2 && !proportional(worth, 'worth')), worth);
-  check('AC-7', `${tag}: kept symbols only under Kept holdings`, !d.positions.some(s => ['SXR8', 'TSLA'].includes(s)) && d.kept.map(k => k.sym).join() === 'SXR8,TSLA' && d.kept.every(k => k.label) && !d.notJoe, { positions: d.positions, kept: d.kept });
+  check('AC-7', `${tag}: kept holdings appear in their own list and never in desk positions`, !d.positions.some(s => ['SXR8', 'TSLA'].includes(s)) && d.kept.map(k => k.sym).join() === 'SXR8,TSLA' && d.kept.every(k => k.label) && !d.notJoe, { positions: d.positions, kept: d.kept });
   check('AC-8', `${tag}: kept rows are inert`, d.kept.every(k => k.interactive === 0 && !k.pointer), d.kept);
   // JOED-153: the paper account (with the kept holdings) is the whole-account block's value (JOED-156).
   check('AC-9', `${tag}: kept values counted only in the paper account`, keptOnlyInAccount(d), { cap: d.keptCap, state: d.keptState, equity: d.kpis[1]?.value, account: d.account?.value });
@@ -620,10 +624,11 @@ try {
         empty: warning.matches(':empty'), warningHeight: warning.getBoundingClientRect().height };
     })`);
     check('phone-first', `${width} @3x: 48px collapsed cards keep the market subtitle and fit one warning line`,
-      cards.every(c => c.collapsed && c.height === 48 && c.cardHeight === 48 && (c.key !== 'chart' || c.subtitleHeight > 0) &&
+      cards.every(c => c.collapsed && c.height === 48 && c.cardHeight === (c.key === 'account' ? 49 : 48) && (c.key !== 'chart' || c.subtitleHeight > 0) &&
         (c.empty ? c.centered && !c.warningHeight : c.warningHeight === 14)), cards);
 
-    // Tap inside the extra 11px around the icon with all phone sections closed.
+    // Open only the account chart before checking its independent info target.
+    await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"][aria-expanded="false"]')?.click()`);
     await page.evaluate("document.getElementById('acctHero').scrollIntoView({ block: 'center', behavior: 'instant' })");
     await settle(page);
     const layout = () => page.evaluate(`({ scrollY, boxes: __audit.rects(['#acctDetailsBtn', '#acctRanges button', '#acctChart']) })`);
@@ -687,8 +692,7 @@ try {
     await configure(page, viewport, theme);
     await load(page, board.url, 'desk');
     const tag = `${viewport.name} ${theme}`;
-    // load() opens Account's phone disclosure. Scroll before the baseline so
-    // the pin click reaches its visible term below the expanded desk cards.
+    // Scroll to the open Desks’ money section before measuring the pinned term.
     await page.evaluate(`document.querySelector('#heroL .kpi .term').scrollIntoView({ block: 'center' })`);
     await settle(page);
     const before = await page.evaluate(`__audit.rects(${JSON.stringify(SHIFT_SELECTORS)})`);
@@ -839,10 +843,12 @@ try {
           const warnings = collapsed.controls.filter(c => ['account', 'positions', 'kept', 'j', 'joe', 'joel'].includes(c.key));
           check('fixtures', `${viewport.name} ${theme}: every collapsed outage section retains its icon and one broker-down reason in both short and accessible copy`, warnings.length === 6 &&
             warnings.every(c => c.icon && (c.warning.match(/broker connection down/g) ?? []).length === 1 && (c.detail.match(/broker connection down/g) ?? []).length === 1), warnings);
-          // The whole account above stays open on a phone and says the outage once, in its change line; Cash shows a dash.
+          await setDeskDisclosures(page, true);
+          const { account } = await phoneDeskSnapshot(page).then(copyText);
           check('fixtures', `${viewport.name} ${theme}: the open whole account states the broker-down reason once, Cash without repeating it`,
-            (collapsed.account?.line?.match(/broker connection down/g) ?? []).length === 1 && collapsed.account.cash?.text === 'Cash —' &&
-            collapsed.account.cash.name === 'Cash broker connection down', collapsed.account);
+            (collapsed.account?.line?.match(/broker connection down/g) ?? []).length === 1 && !collapsed.account.cash &&
+            (account.line?.match(/broker connection down/g) ?? []).length === 1 && account.cash?.text === 'Cash —' &&
+            account.cash.name === 'Cash broker connection down', { collapsed: collapsed.account, account });
         }
         check('phone-first', `${viewport.name} ${theme} ${id}: collapsed panels do not scroll horizontally`, collapsed.horizontal.scroll <= collapsed.horizontal.inner, collapsed.horizontal);
         await setDeskDisclosures(page, true);
@@ -983,18 +989,18 @@ try {
       await configure(page, viewport, theme); await load(page, b.url, 'desk');
       if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
       const selectors = [...DESK_SHIFT, '.dnums .k', '.dnums .v', '.compact-label', '.compact-figure .bn'];
-      const before = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
+      const before = await deskRects(page, selectors);
       // A changed method is a new observation. Frozen generations deliberately
       // preserve the earlier last-good source through a later outage (JOED-120).
       estimate.seq = ++seq; estimate.generatedAt = at(valid.data.receivedAt, 1); b.setNow(estimate.generatedAt);
       check('fixtures', 'JOED-95 estimate accepted', (await b.push(estimate)).status === 200);
       b.setNow(at(valid.data.receivedAt, 9)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-      const after = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
+      const after = await deskRects(page, selectors);
       const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''}`;
       const checkMarks = async state => {
         const marks = await page.evaluate(estimateMarks);
         check('fixtures', `${tag}: ${state} estimated Today cells say Estimated visibly, accessibly, without overlapping the complete label and state icon`,
-          marks.length === (viewport.mobile ? 6 : 3) && marks.every(m => m.text === 'Estimated' && m.role === 'img' && m.label.startsWith('Estimated from the session open') && m.size >= 10 && !m.title && m.contained && m.separate), marks);
+          marks.length === 6 && marks.every(m => m.text === 'Estimated' && m.role === 'img' && m.label.startsWith('Estimated from the session open') && m.size >= 10 && !m.title && m.contained && m.separate), marks);
         // M6: a value is its figure's link, a dash is bare; both are the amount.
         const money = await page.evaluate(`Array.from(document.querySelectorAll('.dnums .v > .bn, .dnums .v > .fig-link > .bn'), el => {
           const range = document.createRange(); range.selectNodeContents(el);
@@ -1005,11 +1011,11 @@ try {
           money.every(m => m.left >= 0 && m.right >= 0 && m.height === 26), money);
       };
       await checkMarks('fresh');
-      check('no-shift', `${tag}: exact → estimate has exactly 0 px layout shift`, JSON.stringify(before) === JSON.stringify(after), shifted(before, after));
+      check('no-shift', `${tag}: exact → estimate adds only the estimate caption`, JSON.stringify(before) === JSON.stringify(after), shifted(before, after));
       recovery.seq = ++seq; recovery.generatedAt = at(valid.data.receivedAt, 2); b.setNow(recovery.generatedAt); await b.push(recovery);
       b.setNow(at(valid.data.receivedAt, 9)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-      check('no-shift', `${tag}: estimate → exact has exactly 0 px layout shift and removes all estimate marks`,
-        JSON.stringify(before) === JSON.stringify(await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`)) &&
+      check('no-shift', `${tag}: estimate → exact restores the layout and removes all estimate marks`,
+        JSON.stringify(before) === JSON.stringify(await deskRects(page, selectors)) &&
         await page.evaluate(`document.querySelectorAll('.estimate-mark').length === 0`));
       if (viewport.mobile) {
         estimate.seq = ++seq; estimate.generatedAt = at(valid.data.receivedAt, 3); b.setNow(estimate.generatedAt); await b.push(estimate);
@@ -1017,7 +1023,7 @@ try {
         check('fixtures', `${tag}: stale estimate really has a stale Today icon`,
           await page.evaluate(`document.querySelector('#desk-j .dnums > div').dataset.state === 'stale' && document.querySelector('#desk-j .compact-state[aria-label^="Stale"]') !== null`));
         await checkMarks('stale');
-        const stale = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
+        const stale = await deskRects(page, selectors);
         const outage = structuredClone(estimate); outage.seq = ++seq;
         outage.generatedAt = outage.safety.gateway.checkedAt = at(valid.data.receivedAt, 80);
         for (const bag of [outage.totals, ...outage.desks.map(d => d.money)]) {
@@ -1032,16 +1038,15 @@ try {
         check('fixtures', `${tag}: outage really keeps the estimate with a broken Today icon`,
           await page.evaluate(`document.querySelector('#desk-j .dnums > div').dataset.state === 'broken' && document.querySelector('#desk-j .compact-state[aria-label^="Broken"]') !== null && document.querySelector('#desk-j .compact-figure .bn').textContent !== '—'`));
         await checkMarks('kept during outage');
-        const kept = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
-        const warned = withPhoneWarning(kept);
+        const kept = await deskRects(page, selectors);
         const byKey = boxes => JSON.stringify(boxes.toSorted((a, b) => a.key.localeCompare(b.key)));
-        check('no-shift', `${tag}: stale → kept estimate removes only the board warning`, byKey(stale) === byKey(warned), shifted(warned, stale));
+        check('no-shift', `${tag}: stale → kept estimate removes only the board warning`, byKey(stale) === byKey(kept), shifted(kept, stale));
         const restoredEstimate = structuredClone(estimate); restoredEstimate.seq = ++seq;
         restoredEstimate.generatedAt = restoredEstimate.safety.gateway.checkedAt = at(valid.data.receivedAt, 90);
         b.setNow(at(valid.data.receivedAt, 90));
         check('fixtures', `${tag}: estimate recovery accepted`, (await b.push(restoredEstimate)).status === 200);
         b.setNow(at(valid.data.receivedAt, 160)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-        const restored = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
+        const restored = await deskRects(page, selectors);
         check('no-shift', `${tag}: kept → stale estimate restores exactly the earlier layout`, JSON.stringify(stale) === JSON.stringify(restored), shifted(stale, restored));
       }
       if (viewport.mobile) check('fixtures', `${tag}: estimate marks preserve the 44 px phone disclosure targets`,
@@ -1049,7 +1054,7 @@ try {
     }
   }
   // JOED-81: reuse the accepted broker-down fixture for a live transition.
-  // The phone adds a board warning. All other geometry stays fixed.
+  // Warnings appear in the sections they affect. All other geometry stays fixed.
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
     const f = fixture('a-gateway-up-but-dead'), b = await newBoard();
     b.setNow(valid.data.receivedAt);
@@ -1057,10 +1062,10 @@ try {
     b.setNow(at(valid.data.receivedAt, 9));
     await configure(page, viewport, theme);
     await load(page, b.url, 'desk');
-    const before = await rects(DESK_SHIFT);
+    const before = await deskRects(page, DESK_SHIFT);
     const phone = viewport.width <= 480;
     if (phone) await setDeskDisclosures(page, false);
-    const collapsedBefore = phone ? await rects(DESK_SHIFT) : null;
+    const collapsedBefore = phone ? await deskRects(page, DESK_SHIFT) : null;
     b.setNow(f.receivedAt);
     check('fixtures', 'broker-down transition fixture accepted', (await b.push(f.payload)).status === 200);
     b.setNow(f.now);
@@ -1082,7 +1087,7 @@ try {
       check('fixtures', `${tag}: each collapsed Desks’ money, desk, Positions and Kept summary visibly retains its icon and one shared reason`,
         collapsed.controls.length === 6 && collapsed.controls.every(c => c.expanded === 'false' && c.hidden && !c.bodyVisible && c.visible &&
           c.height === (['account', 'positions', 'kept'].includes(c.key) ? 48 : 66) && c.icon && c.reason === 1 && c.detail === 1), collapsed);
-      const changed = moves(withPhoneWarning(collapsedBefore), await rects(DESK_SHIFT));
+      const changed = moves(collapsedBefore, await deskRects(page, DESK_SHIFT));
       check('no-shift', `${tag}: only the warning expands the collapsed layout, without horizontal scroll`,
         !changed.length && collapsed.horizontal.scroll <= collapsed.horizontal.inner, { changed, horizontal: collapsed.horizontal });
       await setDeskDisclosures(page, true);
@@ -1114,7 +1119,7 @@ try {
         /^(Last price|Worth|Today’s result|Open result): broker connection down$/.test(dash.label) && dash.title === dash.label))), d);
     if (phone) check('fixtures', `${tag}: opened Desks’ money, each desk, Positions and Kept visibly state the shared reason once in the body without repeating it in their summaries`,
       d.account === 1 && d.opened.length === 6 && d.opened.every(c => c.expanded === 'true' && c.visible && c.reason === 1 && c.summary === 0), d.opened);
-    const changed = moves(phone ? withPhoneWarning(before) : before, await rects(DESK_SHIFT));
+    const changed = moves(before, await deskRects(page, DESK_SHIFT));
     check('no-shift', `${tag}: broker down keeps the expected layout without horizontal scroll`, !changed.length && d.horizontal.scroll <= d.horizontal.inner, { changed, horizontal: d.horizontal });
   }
   }
@@ -1146,7 +1151,7 @@ try {
         const market = await page.evaluate(`(() => {
           const warning = document.querySelector('#chartSummary .summary-text');
           const subtitle = document.querySelector('#chartTitle .dis-sub').getBoundingClientRect();
-          const card = document.querySelector('#deskHero .hero-r').getBoundingClientRect();
+          const card = document.querySelector('#scr-desk .hero-r').getBoundingClientRect();
           const line = warning.getBoundingClientRect();
           return { height: card.height, text: warning.innerText, line: line.height,
             fits: subtitle.bottom <= line.top && line.bottom <= card.bottom };
@@ -1351,12 +1356,12 @@ try {
     let ui = await page.evaluate(DESK_TEXT);
     check('journey', `${tag} not reported: the health line and Today say that no data has arrived`, ui.label === 'No board data' && ui.cells['hero.day'].state === 'not reported' &&
       ui.strip.includes('No board data — reload; if still empty, tell Amy') && ui.strip.includes('Broker connection not reported') && ui.strip.includes('Emergency stop not reported') && ui.alert.startsWith('No board data') && ui.say === 'No numbers yet: no board data has arrived.', ui);
-    const boxes = [['not reported', await rects(STATE_BOXES)]];
+    const boxes = [['not reported', await deskRects(page, STATE_BOXES)]];
     check('journey', `${tag}: fresh snapshot accepted`, (await b.push(base)).status === 200);
     b.setNow(at(NOW, 9));
     await refresh(`document.querySelector('#hdrHealth').dataset.reason === 'board_ok' && [...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`);
-    boxes.push(['fresh', await rects(STATE_BOXES)]);
-    const desk0 = await rects(DESK_SHIFT);
+    boxes.push(['fresh', await deskRects(page, STATE_BOXES)]);
+    const desk0 = await deskRects(page, DESK_SHIFT);
     await go(page, 'history');
     const hist0 = await rects(HIST_SHIFT);
     await go(page, 'desk');
@@ -1367,7 +1372,7 @@ try {
     await refresh(`document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale'`);
     ui = await page.evaluate(DESK_TEXT);
     const late = /^As of 1\smin ago · updates are late\.?$/;
-    // The whole account, its own block above the hero, says its value's state in its own change line.
+    // The whole account states its value's condition in its own change line.
     check('journey', `${tag} stale: one board caption gives the matching age/reason; every number retains its state and icon`, Object.values(ui.cells).every(c => c.state === 'stale') && Object.entries(ui.cells).filter(([k]) => k !== 'hero.day').every(([, c]) => c.cap === '') && late.test(ui.boardCaption) &&
       ui.account.state === 'stale' && late.test(norm(ui.account.line ?? '')) &&
       ui.say === 'Today’s result is not available.' && ui.cards.every(c => c.label === 'Last sessions' && !c.status && c.icons === 3) && /^As of 1\smin ago · updates are late$/.test(ui.positions) &&
@@ -1378,11 +1383,11 @@ try {
       percentages: document.querySelectorAll('#heroL .performance-pct').length,
       bars: document.querySelectorAll('.dcard .bars .b.today i.live, #positions .vbar i').length
     }))()`);
-    const staleMoves = moves(viewport.mobile ? withPhoneWarning(desk0) : desk0, await rects(DESK_SHIFT));
+    const staleMoves = moves(desk0, await deskRects(page, DESK_SHIFT));
     check('no-shift', `${tag}: fresh → stale hides derived amounts and keeps the expected warning layout`,
       staleDerived.totals.length === 4 && staleDerived.totals.every(v => v === '—') && staleDerived.since.length === 3 && staleDerived.since.every(v => v === '—') && staleDerived.percentages === 0 && staleDerived.bars === 0 &&
       !staleMoves.length, { derived: staleDerived, moves: staleMoves.slice(0, 5) });
-    boxes.push(['stale', await rects(STATE_BOXES)]);
+    boxes.push(['stale', await deskRects(page, STATE_BOXES)]);
     if (!font && viewport.name !== '1024') await shot(page, viewport, `${viewport.name}-${theme}-desk-state-stale`, 'Desk, stale: every panel with its age and reason');
     await go(page, 'history');
     let h = await page.evaluate(HIST_TEXT);
@@ -1426,12 +1431,9 @@ try {
     if (!font && viewport.name === '390' && theme === 'light') await shot(page, viewport, '390-light-desk-say-tip', `Desk, broken: Today's phone sentence${rebuiltSay.clamped ? ' with its ellipsis' : ''}, a tap shows it whole in the explanation tip`);
     await key(page, 'Escape');
     await leaveSay(page);
-    // Measured as fresh and stale were, at the top of the page: clickSay
-    // scrolled the sentence (below the whole account since JOED-153's slot)
-    // to the window's middle, and the sticky header's page position is that
-    // scroll, not a shift.
-    check('no-shift', `${tag}: per-field warnings keep the fresh Desk layout`, !moves(desk0, await rects(DESK_SHIFT)).length, moves(desk0, await rects(DESK_SHIFT)).slice(0, 5));
-    boxes.push(['broken', await rects(STATE_BOXES)]);
+    // Measure from the top again so scrolling to the sentence cannot move the sticky header.
+    check('no-shift', `${tag}: per-field warnings keep the fresh Desk layout`, !moves(desk0, await deskRects(page, DESK_SHIFT)).length, moves(desk0, await deskRects(page, DESK_SHIFT)).slice(0, 5));
+    boxes.push(['broken', await deskRects(page, STATE_BOXES)]);
     await auditScreen(page, viewport, theme, 'desk (broken numbers)');
     if (!font && (viewport.name !== '1024' || theme === 'light')) await shot(page, viewport, `${viewport.name}-${theme}-desk-state-per-field`, 'Desk, numbers broken field by field: each with its own age and reason');
     await go(page, 'history');
@@ -1458,8 +1460,8 @@ try {
     ui = await page.evaluate(DESK_TEXT);
     check('journey', `${tag} recovered: every panel is fresh again`, /^Updated \d+\ss ago$/.test(ui.label) && ui.cards.every(c => !c.lines.length && c.nums.every(x => x === 'fresh')) && ui.posState === 'fresh' &&
       /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(ui.kept), ui);
-    check('no-shift', `${tag}: broken → recovered moves nothing on Desk`, !moves(desk0, await rects(DESK_SHIFT)).length, moves(desk0, await rects(DESK_SHIFT)).slice(0, 5));
-    boxes.push(['recovered', await rects(STATE_BOXES)]);
+    check('no-shift', `${tag}: broken → recovered moves nothing on Desk`, !moves(desk0, await deskRects(page, DESK_SHIFT)).length, moves(desk0, await deskRects(page, DESK_SHIFT)).slice(0, 5));
+    boxes.push(['recovered', await deskRects(page, STATE_BOXES)]);
     // The same boxes, compared directly: position and size, never a pixel value.
     const changed = boxes.slice(1).flatMap(([state, r]) => shifted(boxes[0][1], r).map(m => ({ state, ...m })));
     check('no-shift', `${tag}: the health line and Today's sentence keep one box through not reported, fresh, stale, broken and recovered`, boxes[0][1].length === STATE_BOXES.length && !changed.length, changed.slice(0, 6));
@@ -1490,8 +1492,8 @@ try {
     if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
     if (viewport.mobile) {
       const info = await rects(['#scr-desk .scope-info']);
-      check('AC-43', `${tag}: all six Desk info buttons have 44px targets through the phone breakpoint`,
-        info.length === 6 && info.every(r => r.width >= 44 && r.height >= 44), info);
+      check('AC-43', `${tag}: all five Desk info buttons have 44px targets through the phone breakpoint`,
+        info.length === 5 && info.every(r => r.width >= 44 && r.height >= 44), info);
     }
     const r = await page.evaluate(`(() => {
       const strip = document.getElementById('statusAlert'), why = document.querySelector('#hdrHealth b'), say = document.querySelector('#heroL .say [data-clamp]');
@@ -1511,7 +1513,7 @@ try {
     const bad = r.out.flatMap(o => o.clamps.filter(c => !c.ok).map(c => ({ what: o.what, ...c })));
     const cut = r.out.map(o => o.clamps.filter(c => c.truncated).length).reduce((a, n) => a + n, 0);
     check('lines', `${tag}: ${HEALTH_LINES.length} health reasons and ${sentences.length} sentences keep the design boxes of the health line and Today's sentence`, r.base.length === STATE_BOXES.length && r.out.length === HEALTH_LINES.length + sentences.length && !moved.length, moved.slice(0, 6));
-    check('lines', `${tag}: each shows whole lines with an ellipsis and gives its full text (${cut} clamped)`, r.out.every(o => o.clamps.length === (width <= 480 ? 3 : 2)) && !bad.length, bad.slice(0, 4));
+    check('lines', `${tag}: each shows whole lines with an ellipsis and gives its full text (${cut} clamped)`, r.out.every(o => o.clamps.length === 2) && !bad.length, bad.slice(0, 4));
     check('lines', `${tag}: nothing overflows the health line`, !r.out.some(o => o.over), r.out.filter(o => o.over).map(o => o.what).slice(0, 4));
   }
   // For the visual check: the longest health reason and Today's longest
@@ -1526,8 +1528,8 @@ try {
     document.querySelector('#heroL .say').title = ${JSON.stringify(longSay)}; })()`);
   const clamped = await page.evaluate('__audit.clamps()');
   const longTip = await clickSay(page);
-  check('lines', '390: the longest reason and sentence end in an ellipsis, and a tap shows the sentence whole', clamped.length === 3 && clamped.every(c => c.ok) && clamped.filter(c => c.lines === 1).every(c => c.truncated) && sayWhole(longTip) && longTip.say === norm(longSay), { clamped, longTip });
-  await shot(page, VIEWPORTS[2], '390-light-desk-clamps', 'Desk on a phone with the longest health reason and Today’s longest sentence put in: one line for health and two for Today, with the complete sentence on tap; Since start retains its own three-line caption and explanation');
+  check('lines', '390: the longest reason and sentence end in an ellipsis, and a tap shows the sentence whole', clamped.length === 2 && clamped.every(c => c.ok) && clamped.filter(c => c.lines === 1).every(c => c.truncated) && sayWhole(longTip) && longTip.say === norm(longSay), { clamped, longTip });
+  await shot(page, VIEWPORTS[2], '390-light-desk-clamps', 'Desk on a phone with the longest health reason and Today’s longest sentence put in: one line for health and two for Today, with the complete sentence on tap');
   await leaveSay(page);
   }
 
