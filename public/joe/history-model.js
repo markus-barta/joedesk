@@ -410,11 +410,18 @@ export function sessionCloses(cols, id, field, limit) {
   return out.reverse();
 }
 
-// Today's family result through the session, observed rows only.
-export function intraday(cols, field, fromAt, toAt) {
-  const out = [], values = cols.totals[field];
-  for (let i = rowAt(cols, Date.parse(fromAt)); i < cols.n && cols.t[i] <= Date.parse(toAt); i++) {
-    if (!Number.isNaN(values[i])) out.push({ x: cols.t[i], v: values[i] });
+// Today's family result through the session. A null lifts the pen between
+// observations, never before the first or after the last (the labelled point).
+export function intraday(cols, field, fromAt, toAt, nowMs = Infinity) {
+  const out = [], values = cols.totals[field], end = Math.min(Date.parse(toAt), nowMs);
+  let prev = -1;
+  for (let i = rowAt(cols, Date.parse(fromAt)); i < cols.n && cols.t[i] <= end; i++) {
+    if (!Number.isFinite(values[i])) continue;
+    if (prev >= 0 && (i !== prev + 1 || !observedInterval(cols, i))) {
+      out.push({ x: (cols.t[prev] + cols.t[i]) / 2, v: null });
+    }
+    out.push({ x: cols.t[i], v: values[i] });
+    prev = i;
   }
   return out;
 }

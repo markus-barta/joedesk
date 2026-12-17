@@ -1058,11 +1058,16 @@ function barsHtml(ctx, facts, id) {
   const iMax = known.length ? vals.indexOf(Math.max(...known)) : -1, iMin = known.length ? vals.indexOf(Math.min(...known)) : -1;
   // The label beside zero: below it for a gain, above it for a loss or flat.
   const zly = (v, flat) => (flat || v < 0 ? z - LABEL_LINE - 2 : z + 2);
+  // Results keys are calendar dates. Count whole dates in UTC so weekends
+  // and holidays keep their width even across a daylight-saving transition.
+  const start = Date.parse(items[0].day);
+  const columns = items.map(b => 1 + (Date.parse(b.day) - start) / 864e5);
+  const days = columns.at(-1);
   const bars = items.map((b, i) => {
     const href = resultsHref('day', b.day, id), when = b.today ? `Today · ${sessionDayName(b.day)}` : sessionDayName(b.day);
     if (b.units === null) {
       const why = `${b.reason}${b.warning ? ` · ${b.warning.text}` : ''}${b.today ? '' : feedNote}`;
-      return `<a class="b${b.today ? ' today' : ''}" data-day="${b.day}" href="${href}" aria-label="${esc(`${when}: ${why}`)}"><i class="nx" style="top:${(z - 9).toFixed(1)}px;height:18px"></i><span class="bt" aria-hidden="true"><b>${esc(when)}</b><span>${esc(why)}</span></span></a>`;
+      return `<a class="b${b.today ? ' today' : ''}" data-day="${b.day}" style="grid-column:${columns[i]}" href="${href}" aria-label="${esc(`${when}: ${why}`)}"><i class="nx" style="top:${(z - 9).toFixed(1)}px;height:18px"></i><span class="bt" aria-hidden="true"><b>${esc(when)}</b><span>${esc(why)}</span></span></a>`;
     }
     const v = vals[i], flat = isZero(b.units), h = flat ? (b.today ? 3 : 2) : Math.max(3, Math.abs(v) / span * plot);
     // Today's 60 % fill cannot carry a small label at 4.5:1 in the dark theme,
@@ -1072,15 +1077,15 @@ function barsHtml(ctx, facts, id) {
     const note = b.today ? b.estimated ? 'estimated from the session open' : 'so far · after fees' : `after fees · from Results${b.warning ? ` · ${b.warning.text}` : ''}${feedNote}`;
     const keep = i === iMax || i === iMin || b.today ? ' keep' : '', c = labels[i].length;
     const own = inside ? `<span class="bl in" data-c="${c}" style="${v > 0 ? 'top' : 'bottom'}:2px" aria-hidden="true">${labels[i]}</span>` : '';
-    return `<a class="b${b.today ? ' today' : ''}${inside ? ' has-in' : ''}" data-c="${c}" data-day="${b.day}" href="${href}" aria-label="${esc(`${when}: ${amount}, ${note}`)}"><i class="${tone}${b.today ? ' live' : ''}${b.estimated ? ' est' : ''}" style="top:${top.toFixed(1)}px;height:${h.toFixed(1)}px">${own}</i><span class="bl out ${tone}${keep}" style="top:${zly(v, flat).toFixed(1)}px" aria-hidden="true">${labels[i]}</span><span class="bt" aria-hidden="true"><b>${esc(when)}</b> · ${amount}<span>${esc(note)}</span></span></a>`;
+    return `<a class="b${b.today ? ' today' : ''}${inside ? ' has-in' : ''}" data-c="${c}" data-day="${b.day}" style="grid-column:${columns[i]}" href="${href}" aria-label="${esc(`${when}: ${amount}, ${note}`)}"><i class="${tone}${b.today ? ' live' : ''}${b.estimated ? ' est' : ''}" style="top:${top.toFixed(1)}px;height:${h.toFixed(1)}px">${own}</i><span class="bl out ${tone}${keep}" style="top:${zly(v, flat).toFixed(1)}px" aria-hidden="true">${labels[i]}</span><span class="bt" aria-hidden="true"><b>${esc(when)}</b> · ${amount}<span>${esc(note)}</span></span></a>`;
   }).join('');
   // The width the labels need side by side (at most 5.8 px a character in
   // 9.5 px mono, 4 px between labels; in tenths of a pixel), in 20 px steps:
   // below it only the extremes and today keep theirs (app.css, @container spark).
-  const need = Math.min(400, Math.max(100, Math.ceil((items.length * (58 * chars + 40) - 40) / 200) * 20));
+  const need = Math.min(400, Math.max(100, Math.ceil((days * (58 * chars + 40) - 40) / 200) * 20));
   const last = items.at(-1);
   return { head: `Last ${items.length} session${items.length === 1 ? '' : 's'}`, feed,
-    html: `<div class="bars" role="group" aria-label="${esc(`${LABEL[id]}: last ${items.length} sessions, each session’s result after fees${feedNote}`)}" data-lc="${chars}" data-need="${need}"><span class="bz" style="top:${z.toFixed(1)}px"></span>${bars}</div>
+    html: `<div class="bars" style="--days:${days}" role="group" aria-label="${esc(`${LABEL[id]}: last ${items.length} sessions, each session’s result after fees${feedNote}`)}" data-lc="${chars}" data-need="${need}"><span class="bz" style="top:${z.toFixed(1)}px"></span>${bars}</div>
       <div class="bars-ax"><span>${sessionDayName(items[0].day)}</span><span>${last.today ? 'today' : sessionDayName(last.day)}</span></div>` };
 }
 
@@ -1523,7 +1528,8 @@ function drawHeroChart(ctx, history, label = ctx.now ? sessionLabel(ctx.now) : n
   const el = $('#heroChart'), axis = $('#sessAxis');
   if (!el) return false;
   const on = label && label.phase !== 'last';
-  const series = on && history ? intraday(history.columns, 'dayPnl', label.openAt, label.closeAt) : [];
+  const nowMs = Date.parse(ctx.now);
+  const series = on && history ? intraday(history.columns, 'dayPnl', label.openAt, label.closeAt, nowMs) : [];
   if (!series.length) {
     el.hidden = true;
     el.querySelector(':scope > svg')?.remove();
@@ -1532,18 +1538,25 @@ function drawHeroChart(ctx, history, label = ctx.now ? sessionLabel(ctx.now) : n
     return false;
   }
   el.hidden = false;
-  const open = Date.parse(label.openAt), close = Date.parse(label.closeAt), nowMs = Date.parse(ctx.now), last = series.at(-1);
+  const open = Date.parse(label.openAt), close = Date.parse(label.closeAt), last = series.at(-1);
   const live = label.phase === 'live', colour = last.v < 0 ? 'var(--loss)' : 'var(--gain)';
+  const current = live && ctx.states.history?.state === 'fresh' && !ctx.states.history.retained &&
+    last.x === history.columns.t.at(-1) && nowMs - last.x < STALE_AFTER_S * 1000;
+  const bands = [];
+  for (let i = 1; i < series.length - 1; i++) {
+    if (series[i].v === null) bands.push([series[i - 1].x, series[i + 1].x]);
+  }
   const end = `${eur(last.v, true)} at ${timeHM(new Date(last.x).toISOString())}`;
-  if (axis) patch(axis, `<span>${timeHM(label.openAt)}</span><span class="sl-v ${last.v < 0 ? 'loss' : last.v > 0 ? 'gain' : ''}" style="--at:${Math.max(0, Math.min(1, (last.x - open) / (close - open))).toFixed(4)}">${end}</span><span class="e">${timeHM(label.closeAt)}</span>`);
-  const key = JSON.stringify([label.openAt, Math.floor(nowMs / 60000), history?.seq, history?.receivedAt, el.clientWidth, el.clientHeight]);
+  if (axis) patch(axis, `<span>${timeHM(label.openAt)}</span><span class="sl-v ${last.v < 0 ? 'loss' : last.v > 0 ? 'gain' : ''}">${end}</span><span class="e">${timeHM(label.closeAt)}</span>`);
+  // Continuity evidence may arrive independently of the history sequence.
+  const key = JSON.stringify([label.openAt, Math.floor(nowMs / 60000), history.seq, history.receivedAt, last.x, current, bands, el.clientWidth, el.clientHeight]);
   if (chartKeys.get(el.id) === key && el.querySelector(':scope > svg')) return true;
   chartOnce(el, key, () => {
     drawChart(el, {
-      series: [{ pts: series, color: colour, live, w: 1.75 }], xDomain: [open, close], zero: true, ticks: 1, noY: true, pad: { l: 1, r: 4, t: 3, b: 3 },
+      series: [{ pts: series, color: colour, live: current, w: 1.75 }], xDomain: [open, close], bands, zero: true, ticks: 1, noY: true, pad: { l: 1, r: 4, t: 3, b: 3 },
       future: live ? [nowMs, close] : null,
-      label: `Today’s result through the regular session: ${end}`,
-      tipFmt: near => `<b>${timeHM(new Date(near[0].x).toISOString())}</b> · ${eur(near[0].v, true)}`,
+      label: `Today’s result through the regular session: ${end}${bands.length ? '. Shading marks gaps in the observations.' : ''}`,
+      tipFmt: (near, x) => `${bands.some(([a, b]) => a < x && x < b) ? 'Gap · nearest result<br>' : ''}<b>${timeHM(new Date(near[0].x).toISOString())}</b> · ${eur(near[0].v, true)}`,
     });
   });
   return true;
