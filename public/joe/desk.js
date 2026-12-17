@@ -143,6 +143,12 @@ export function rowProblems(cell) {
 // Only a feed that sends check-ins can show one as missing; the v2 feed sends
 // none, so its desks never warn about a check-in that does not exist.
 export const carriesCheckIns = data => Boolean(data?.desks?.some(desk => desk.heartbeatAt != null));
+function heartbeatAge({ feeds, now }, desk) {
+  const feed = feeds.data;
+  if (!desk?.heartbeatAt || feed.value.receivedAt > now) return null;
+  const elapsed = feed.generatedAdvancedAt ? Math.max(0, Date.parse(now) - Date.parse(feed.generatedAdvancedAt)) : 0;
+  return gatewayCheckAgeMs({ checkedAt: desk.heartbeatAt }, feed.value.generatedAt, elapsed);
+}
 // The paper pusher's own valuation sentences (PUSHER_STATUS, events.js) say
 // nothing about what a desk is doing; the card's header says that from the
 // desk's state instead (M5).
@@ -164,8 +170,7 @@ function deskProblem(ctx, id, facts = null) {
   const cells = [...first, [termLabel('open'), ctx.states[`desks.${id}.openPnl`]], [sinceLabel(sinceStarts(ctx.feeds).days[id]), ctx.states[`desks.${id}.totalPnl`]]];
   if (desk?.state === 'stuck') cells.unshift(['Desk stuck', { state: 'broken', value: null }]);
   if (desk?.learning?.status === 'blocked') cells.push(['Learning blocked', { state: 'broken', value: null }]);
-  const elapsed = ctx.feeds.data?.generatedAdvancedAt ? Math.max(0, Date.parse(ctx.now) - Date.parse(ctx.feeds.data.generatedAdvancedAt)) : 0;
-  const heartbeat = desk?.heartbeatAt ? gatewayCheckAgeMs({ checkedAt: desk.heartbeatAt }, ctx.feeds.data.value.generatedAt, elapsed) : null;
+  const heartbeat = heartbeatAge(ctx, desk);
   if (desk && carriesCheckIns(ctx.feeds.data.value) && (heartbeat == null || heartbeat / 1000 >= STALE_AFTER_S)) cells.unshift(['Check-in', { state: heartbeat == null ? 'not reported' : 'stale', value: heartbeat }]);
   if (sayFeed) cells.push(['Results', feed]);
   return disclosureProblem(cells);
@@ -268,6 +273,7 @@ export function boardCaptionCell(ctx) {
   const data = ctx.feeds.data?.value;
   if (!data || !ctx.now) return null;
   const cell = withGenerationAge(panelState(ctx.feeds.data, data, null, ctx.now), ctx.feeds.data, ctx.now);
+  if (data.receivedAt > ctx.now) return { ...cell, state: 'broken', reason: 'clock_regressed', value: null, retained: false };
   return cell.state === 'fresh' ? null : cell;
 }
 export function sharesBoardCaption(cell, board) {
@@ -340,20 +346,21 @@ export function healthPop(ctx, health) {
     const { receipt } = dataAge(feeds, now);
     const gateway = data.safety.gateway;
     const broker = brokerState(states, data);
-    rows.push(['Data', `${dateTimeFull(data.generatedAt)} · ${ageSpan('pop.data', `${age(receipt)} old`)} · refreshes every 15${NB}s`]);
+    rows.push(['Data', `${dateTimeFull(data.generatedAt)} · ${ageSpan('pop.data', receipt == null ? 'age unknown' : `${age(receipt)} old`)} · refreshes every 15${NB}s`]);
     rows.push(['Broker connection', `${broker.word === 'OK' ? 'Answering' : broker.word === 'down' ? 'Down' : broker.word === 'degraded' ? 'Unstable' : 'Not confirmed'}${gateway?.reason ? ` · ${esc(cellReason(gateway.reason))}` : ''}${gateway?.checkedAt ? ` · checked ${timeHMS(gateway.checkedAt)}` : ' · no check reported'}`]);
     rows.push(['Emergency stop', data.safety.halt ? `On: ${esc(cellReason(data.safety.haltReason))}` : 'Off']);
     if (carriesCheckIns(data)) rows.push([term('heartbeat'), data.desks.map(desk => {
-      const elapsed = feeds.data.generatedAdvancedAt ? Math.max(0, Date.parse(now) - Date.parse(feeds.data.generatedAdvancedAt)) : 0;
-      const ms = gatewayCheckAgeMs({ checkedAt: desk.heartbeatAt }, data.generatedAt, elapsed);
-      return `${esc(desk.label)}: ${ms == null ? 'not reported' : `${ageSpan(`pop.hb.${desk.id}`, `${age(ms / 1000)} ago`)}`}`;
+      const ms = heartbeatAge(ctx, desk);
+      const missing = desk.heartbeatAt && receipt == null ? 'age unknown' : 'not reported';
+      return `${esc(desk.label)}: ${ms == null ? missing : ageSpan(`pop.hb.${desk.id}`, `${age(ms / 1000)} ago`)}`;
     }).join(' · ')]);
     const days = classifyDays(states, data), ownDay = dayChannels(data, 'today');
     const ownDayReasons = [ownDay.moneyReason, ownDay.source?.reason].filter(Boolean);
     // A fault inherited from a desk changes the household caption, while the
     // existing per-desk row still explains its original not-exact total.
     const inheritedDayFault = DESKS.some(id => days[id].kind === 'fault') && ownDayReasons.length > 0 && ownDayReasons.every(reason => NOT_EXACT_REASONS.has(reason));
-    rows.push(['Today’s result', esc(days.today.kind === 'notExact' || inheritedDayFault ? dayBreakdown(states, data)
+    rows.push(['Today’s result', esc(days.today.reason === 'family_projection_unavailable' ? `Not available · ${cellReason(days.today.reason)}`
+      : days.today.kind === 'notExact' || inheritedDayFault ? dayBreakdown(states, data)
       : dayMethodLabel(data.pnlSources?.day) ?? `Not available · ${cellReason(data.pnlSources?.day?.reason ?? states['today.dayPnl']?.reason ?? 'feed_not_received')}`)]);
     for (const id of DESKS) {
       const fx = dayChannels(data, id).source?.fx;
@@ -1115,8 +1122,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   const desk = data?.desks.find(d => d.id === id);
   const info = STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
   const since = desk?.stateSince && desk.state !== 'working' ? ` since ${timeHM(desk.stateSince)}` : '';
-  const elapsed = feeds.data?.generatedAdvancedAt ? Math.max(0, Date.parse(now) - Date.parse(feeds.data.generatedAdvancedAt)) : 0;
-  const hbMs = desk?.heartbeatAt ? gatewayCheckAgeMs({ checkedAt: desk.heartbeatAt }, data.generatedAt, elapsed) : null;
+  const hbMs = heartbeatAge(ctx, desk);
   const snapshotAge = dataAge(feeds, now).receipt;
   const hb = hbMs != null ? hbMs / 1000 >= STALE_AFTER_S
     ? `${term('heartbeat')} ${ageSpan(`hb.${id}`, `${age(hbMs / 1000)} ago`)}` : ''

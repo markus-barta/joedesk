@@ -121,6 +121,7 @@ export function brokerCheckAge(states, data) {
 export function dataAge(feeds, now) {
   const value = feeds.data?.value;
   if (!value) return { receipt: null, frozen: null };
+  if (value.receivedAt > now) return { receipt: null, frozen: null, state: 'broken', reason: 'clock_regressed' };
   const cell = panelState({ ...feeds.data, reason: null }, value.generatedAt, null, now);
   return { receipt: feedAge(feeds.data, now), frozen: cell.ageSeconds, state: cell.state, reason: cell.reason };
 }
@@ -254,11 +255,16 @@ export function boardDiagnostics(states, feeds, now) {
       : `The broker connection last checked in ${age(gatewayAge)} ago; the current connection is unconfirmed.`);
   }
   if (feeds.data.reason === 'auth_required') problems.push('The sign-in has expired; reload the page to sign in again. The board shows the last good numbers.');
+  else if (data.receivedAt > now) problems.push(`${capital(cellReason('clock_regressed'))} · age unknown.`);
   else if (feeds.data.reason === 'refresh_failed' || feeds.data.reason === 'route_not_found') problems.push(`The board could not load new numbers (${cellReason(feeds.data.reason, states)}); it shows the last good numbers.`);
   else if (feeds.data.reason) problems.push(`The last update was not used (${cellReason(feeds.data.reason, states)}); the board shows the last good numbers.`);
   if (frozen > receipt && frozen >= STALE_AFTER_S) problems.push(`The numbers have not changed for ${age(frozen)}, although updates arrive.`);
   else if (receipt >= STALE_AFTER_S) problems.push(`The data is ${age(receipt)} old.`);
   if (states.paperAccount?.state === 'broken') problems.push(`The paper account total is unavailable (${cellReason(states.paperAccount.reason, states)})${states.paperAccount.value ? '; the value shown is the last good one' : ''}.`);
+  for (const [field, label] of [['equity', 'Desks’ money'], ['totalPnl', 'Since start']]) {
+    const reason = states[`today.${field}`]?.reason;
+    if (reason === 'family_projection_unavailable') problems.push(`${label} unavailable · ${cellReason(reason)}.`);
+  }
   for (const id of DESKS) {
     const cell = states[`desks.${id}.equity`];
     if (cell?.retained && cell.value) problems.push(`${LABEL[id]}’s money is carried from ${age(cell.ageSeconds)} ago (${cellReason(cell.reason, states)}).`);

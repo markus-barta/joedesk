@@ -4,6 +4,7 @@
 // The clock is the server's, anchored to a monotonic timer, so a
 // wrong browser clock cannot make old data look fresh.
 import { acceptRead } from './contracts/read.mjs';
+import { REASONS } from './contracts/index.mjs';
 import { boardStates } from './board-state.js';
 import { toColumns, sessionCloses, DESK_IDS } from './history-model.js';
 import { indexResults } from './results-model.js';
@@ -21,7 +22,7 @@ export { serverClock } from './transport.js';
 import { readJSON, createBoardSession, documentRegressed, AUTH_FAILURE } from './transport.js';
 
 export function createFeed(onChange, measure = () => {}, version = '', { actionsWanted = () => false, session = createBoardSession() } = {}) {
-  let anchor = null, serverPanels = {}, fleetTag = null;
+  let anchor = null, serverPanels = {}, clockWarnings = [], fleetTag = null;
   let frozen = null, selected = null;
   const unsubscribe = session.subscribe(() => {
     frozen = session.signedOut() ? selected ?? select() : null;
@@ -56,7 +57,13 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       anchor = { serverMs: ms, perf, source };
     }
   }
-  const anchorFrom = res => { if (res.clock) anchorTo(res.clock.at, res.clock.precise ? 'stamp' : 'date', res.at); };
+  // An independent read can report rollback before the next state poll.
+  // Its stamp can invalidate its own receipt without rewinding the board.
+  const readAt = {};
+  function anchorFrom(res, kind) {
+    if (kind) readAt[kind] = res.clock?.precise ? res.clock.at : null;
+    if (res.clock) anchorTo(res.clock.at, res.clock.precise ? 'stamp' : 'date', res.at);
+  }
 
   function pollState() { return poll('state', async () => {
     const res = await read('./state.json');
@@ -76,6 +83,9 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     // History and results have their own worker-fed reads; only the data panels carry over.
     const { history: _history, results: _results, ...panels } = res.payload.panels ?? {};
     serverPanels = panels;
+    // State polls twice as often as the other feeds. A rollback can
+    // invalidate their cached receipts before their next read.
+    clockWarnings = ['history', 'results', 'fleet-config'].filter(key => res.payload.feeds[key]?.reason === 'clock_regressed');
     measure('data-accept', performance.now() - started);
     onChange('data');
   }); }
@@ -116,7 +126,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
         const prior = feeds[kind]?.value;
         const reason = status?.reason ?? data.reason ?? null;
         if (!session.accepting() || evidence.some(([, s]) => s?.auth === true)) return;
-        if (data.clock) anchorTo(data.clock.at, data.clock.precise ? 'stamp' : 'date');
+        anchorFrom(data, kind);
         measure(`${kind}-worker`, data.ms);
         // An unchanged hint still carries the attempt's reason and receipt.
         // It can confirm only the document already held by this page.
@@ -149,7 +159,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     if (worker) return readInWorker('history', 'poll');
     const [res, sidecar] = await Promise.all([read('./history.json'), read('./history-continuity.json')]);
     if (!res || !sidecar || !session.accepting()) return;
-    anchorFrom(res);
+    anchorFrom(res, 'history');
     const reason = res.headers?.get('X-Joe-Feed-Reason') ?? undefined;
     const started = performance.now();
     const accepted = acceptRead('history', res.status === 200 ? { status: 200, payload: res.payload, reason }
@@ -175,7 +185,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     if (worker) return readInWorker('results', 'results');
     const res = await read('./results.json');
     if (!res || !session.accepting()) return;
-    anchorFrom(res);
+    anchorFrom(res, 'results');
     const reason = res.headers?.get('X-Joe-Feed-Reason') ?? undefined;
     const started = performance.now();
     const previous = resultsFallback;
@@ -197,20 +207,22 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   function pollFleet() { return poll('fleet', async () => {
     const res = await read('./fleet-config.json', fleetTag ? { headers: { 'If-None-Match': fleetTag } } : {});
     if (!res || !session.accepting()) return;
-    anchorFrom(res);
+    anchorFrom(res, 'fleet-config');
+    const header = res.headers?.get('X-Joe-Feed-Reason') ?? null;
     // Only a conditional response for the validated saved document can clear
     // a rejection. Its receipt still belongs to the original read.
     if (res.status === 304 && fleetTag && feeds['fleet-config']?.value && res.headers?.get('ETag') === fleetTag) {
-      if (feeds['fleet-config'].reason != null) {
-        settle('fleet-config', { ...feeds['fleet-config'], reason: null });
+      const reason = header && !REASONS.includes(header) ? 'contract_invalid' : header;
+      if (feeds['fleet-config'].reason !== reason) {
+        settle('fleet-config', { ...feeds['fleet-config'], reason });
         onChange('fleet');
       }
       return;
     }
     const accepted = acceptRead('fleet-config', res.status === 200
-      ? { status: 200, payload: res.payload, receivedAt: res.headers.get('X-Joe-Received-At') ?? undefined }
+      ? { status: 200, payload: res.payload, reason: header, receivedAt: res.headers.get('X-Joe-Received-At') ?? undefined }
       : { status: res.status, redirected: res.redirected, payload: res.payload }, feeds['fleet-config']);
-    if (res.status === 200 && !accepted.reason) {
+    if (res.status === 200 && accepted.value && accepted.value === res.payload) {
       fleetTag = res.headers.get('ETag');
       const path = res.headers.get('X-Joe-Fleet-Source-Path'), kind = res.headers.get('X-Joe-Fleet-Source-Kind');
       fleetSource = { path: path && /^\/[\x20-\x7e]{1,200}$/.test(path) ? path : null, kind: ['stored', 'example'].includes(kind) ? kind : null };
@@ -238,7 +250,11 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     if (frozen) return frozen;
     const at = now();
     const input = Object.fromEntries(Object.entries(feeds).filter(([, feed]) => feed));
-    if (at) return (selected = { now: at, feeds: input, states: boardStates(input, at, serverPanels), fleetSource, actions });
+    for (const key of clockWarnings) {
+      const feed = input[key];
+      if (at && (feed?.value?.receivedAt ?? feed?.receivedAt) > at) input[key] = { ...feed, reason: 'clock_regressed' };
+    }
+    if (at) return (selected = { now: at, feeds: input, states: boardStates(input, at, serverPanels, readAt), fleetSource, actions });
     const undated = Object.fromEntries(Object.entries(input).map(([key, feed]) => [key, feed.value == null ? feed : { value: null, reason: feed.reason ?? null }]));
     return (selected = { now: null, feeds: undated, states: boardStates(undated, NO_CLOCK, {}), fleetSource, actions });
   }
