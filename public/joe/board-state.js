@@ -86,6 +86,9 @@ const withheld = (cell, reason = cell.reason) => ({ ...unavailable(cell, reason)
   health: cell.health ?? { available: cell.value != null, retained: cell.retained, ageSeconds: cell.ageSeconds } });
 
 export function withGenerationAge(cell, feed, now) {
+  // The shared selector floors negative ages at zero. A receipt ahead of
+  // the server clock cannot establish recency or start a retention window.
+  if (cell.valueReceivedAt > now) return { ...cell, ageSeconds: null };
   const generationAge = validInstant(feed?.generatedAdvancedAt)
     ? Math.max(0, (Date.parse(now) - Date.parse(feed.generatedAdvancedAt)) / 1000) : null;
   // Rejection takes precedence over producer_frozen in the selector. It
@@ -97,8 +100,15 @@ export function withGenerationAge(cell, feed, now) {
     : cell;
 }
 
-export function boardStates(feeds, now, previous = {}) {
+export function boardStates(feeds, now, previous = {}, readAt = {}) {
   const states = panelStates(feeds, now, previous);
+  for (const name of ['gateway', 'halt', 'executor', 'history', 'results', 'fleet-config']) {
+    const cell = states[name];
+    // A producer rejection can also say clock_regressed. Keep the known
+    // age of an older receipt unless the read itself predates it.
+    if (cell.valueReceivedAt > now || (cell.reason === 'clock_regressed' && cell.valueReceivedAt > readAt[name]))
+      cell.ageSeconds = null;
+  }
   const data = feeds.data?.value;
   const fieldReason = (name, field) => {
     const desk = name.startsWith('desks.') ? data?.desks.find(d => d.id === name.split('.')[1]) : null;
@@ -203,6 +213,14 @@ export function boardStates(feeds, now, previous = {}) {
     const faulty = ['dayPnl', 'openPnl'].includes(field) && absentPnl(states, data, field)
       ? undefined : inputs.find(input => input.result?.kind === 'fault');
     const blocked = faulty ?? inputs.find(({ cell: c }) => outageValue(c) || c.value == null);
+    // state.json keeps the producer's raw sum beside the server's decision
+    // to withhold it. The desk can carry a value, but the sum cannot.
+    const panel = previous[name];
+    if (blocked && !cell.reason && panel?.reason === 'family_projection_unavailable' &&
+        panel.valueReceivedAt === cell.valueReceivedAt) {
+      states[name] = withheld(cell, panel.reason);
+      continue;
+    }
     const own = faulty ? classifyCell(cell, pnlChannels(data, 'today', field), field) : null;
     // A stale envelope cannot replace the producer's scoped price-wait copy.
     // Keep that reason only for transport-aged desks whose own sources are
