@@ -99,8 +99,8 @@
     },
     {
       "path": "package.json",
-      "size": 1771,
-      "sha256": "853020a82406956b1be9ce08b12b0b0af5b44565759668abb5725491d54f0eb2"
+      "size": 1798,
+      "sha256": "6937288c39a809b98a834def699fa689a48753fe6a271c10077dd10870c4759b"
     },
     {
       "path": "public/joe/account-model.js",
@@ -109,13 +109,13 @@
     },
     {
       "path": "public/joe/account-worker.js",
-      "size": 3370,
-      "sha256": "734822091162827a8d35ad7f1600918fca5370049e0352b348dd05dc6f2d6354"
+      "size": 3496,
+      "sha256": "3053282ae7504bf18b62fb27cbb06613241334d31872fe3a6dc1aeb9d06fc50b"
     },
     {
       "path": "public/joe/account.js",
-      "size": 67069,
-      "sha256": "a3c9dc6d9dae60a7e30800a332a33fb73d5a9e9c75e9ada4e431fd5384389cfc"
+      "size": 68042,
+      "sha256": "26c9efaa7b6f6ed5b94bb9ca5ef0389042a83514d010d14db7b95485930bb5cc"
     },
     {
       "path": "public/joe/app.css",
@@ -144,8 +144,8 @@
     },
     {
       "path": "public/joe/board-state.js",
-      "size": 15640,
-      "sha256": "f221acee22a53f7f180eb509b1cea057f89db9879fc8d18224337db6596c13e6"
+      "size": 16688,
+      "sha256": "23de3b6e632b26178911e682650c9201dd68f0f660046aa0169fce5960c18a22"
     },
     {
       "path": "public/joe/chart.js",
@@ -159,8 +159,8 @@
     },
     {
       "path": "public/joe/desk.js",
-      "size": 114842,
-      "sha256": "93860f8886fad152c7e266c676bf3fd02d59f13063228bb69d3bcc836e1556c3"
+      "size": 114916,
+      "sha256": "83a5e00ea46d9c504dcf06af6c3f588a4f9b754e27a684c1a23a7d06e8cd9ae3"
     },
     {
       "path": "public/joe/events.js",
@@ -169,8 +169,8 @@
     },
     {
       "path": "public/joe/feed.js",
-      "size": 15456,
-      "sha256": "24910cc9d631a49d3d35766d54ccd20f158d7b6201f12e82b4c34628f2f762cc"
+      "size": 16422,
+      "sha256": "ba99d9c28ecd8a5485e895f10bd799a6cf84a164585b1037ec0cb934cf426e96"
     },
     {
       "path": "public/joe/fleet-config-actions.schema.json",
@@ -199,8 +199,8 @@
     },
     {
       "path": "public/joe/health.js",
-      "size": 19242,
-      "sha256": "93686a5854caca4e5554379bd7b81ce2ea1a9ee10eb32243c7120af8b7f6d0d7"
+      "size": 19734,
+      "sha256": "b58e051162d2a6cf07dfce507d0ec7d3bfd9013a0f9a9272d05598a95de41e29"
     },
     {
       "path": "public/joe/history-continuity.js",
@@ -269,8 +269,8 @@
     },
     {
       "path": "public/joe/settings.js",
-      "size": 62783,
-      "sha256": "a154295cf50fd05bd357adae98abff4261f4c3066b9cf83bf5ec99636b769d5b"
+      "size": 62817,
+      "sha256": "1728350e6192aa801572baead568cfd5551c089ad7db82e59355784d0a3c593c"
     },
     {
       "path": "public/joe/terms.js",
