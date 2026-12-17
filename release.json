@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261217032824.0.0",
+  "version": "261217102040.0.0",
   "release_channel": "stable",
-  "release_sequence": 65,
+  "release_sequence": 66,
   "status": "candidate",
-  "note": "Release 65: Withhold incomplete desk totals and correct feed ages and Account History headers (#249). The contract set is unchanged."
+  "note": "Release 66: Explain incomplete desk totals and surface rollback and Account History failures (#251). Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (#253). Speed up package tests, OCI builds and release-set verification (#252). The contract set is unchanged."
 }

@@ -2652,3 +2652,19 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 65: Withhold incomplete desk totals and correct feed ages and Account History headers (#249). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 66 candidate
+
+Reserved `261217102040.0.0` at `2026-12-17T10:20:40Z` using `inspr-calver-3`, stable sequence 66.
+The release ticket is `null`. The base is `ec4d1561f3c9e7ad8fb9910e74a734de99eb5ca7`.
+
+- #251 Explain incomplete desk totals and surface rollback and Account History failures (`a0e08aa3de80194c1c9e236a197818a07ad8a2c5`)
+- #253 Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (`438dd5f05c571cead198fa7899ebe986b4c83176`)
+- #252 Speed up package tests, OCI builds and release-set verification (`a7216363ef95da9e0d5eafc4385f792b5fd605e5`)
+
+Sequence 65 (`261217032824.0.0`) was published on `main` at `3cb755c6f25e4ffbb6aebd81f80ccff776f76c12` by PR #250 and live on csb0 since 2026-12-17 06:33 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 66: Explain incomplete desk totals and surface rollback and Account History failures (#251). Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (#253). Speed up package tests, OCI builds and release-set verification (#252). The contract set is unchanged.
+
+Publication and deployment require separate approval.
