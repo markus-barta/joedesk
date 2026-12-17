@@ -1604,6 +1604,27 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 .compact-figure .bn { display: flex; justify-content: flex-end; height: 20px; font-size: min(13px, calc(100cqw / var(--digits) * 1.5)); line-height: 20px; letter-spacing: -.02em; }
 .compact-figure .bn .ar { display: none; }
 .desk-detail { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 14px; container-type: inline-size; }
+.recent-trades { padding-top: 10px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 12px; line-height: 17px; }
+.trade-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; color: var(--ink-3); }
+.recent-trades h4 { color: var(--ink); font-size: 13px; font-weight: 650; }
+.recent-trades p, .recent-trades ol { margin: 4px 0 0; padding: 0; }
+.trade-note .st { align-items: flex-start; white-space: normal; }
+.recent-trades li { position: relative; list-style: none; }
+.recent-trades li:not(:last-child)::before { content: ""; position: absolute; top: 50%; left: 5px; height: 100%; width: 1px; background: var(--line-2); pointer-events: none; }
+.recent-trades a { position: relative; display: grid; grid-template-columns: 196px minmax(0, 1fr) fit-content(45%) 14px; align-items: center; column-gap: 10px; min-height: 44px; padding: 5px 0 5px 22px; border-radius: 8px; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.recent-trades a::before { content: ""; position: absolute; left: 2px; width: 7px; height: 7px; border-radius: 50%; background: var(--desk); box-shadow: 0 0 0 3px var(--card); }
+.recent-trades time { color: var(--ink-3); }
+.trade-symbol b { font-size: 13px; color: var(--ink); margin-right: 4px; }
+.recent-trades .num { font-size: 13px; font-weight: 600; text-align: right; white-space: normal; }
+.recent-trades a .i { width: 14px; height: 14px; color: var(--accent-ink); }
+.recent-trades a:focus-visible { background: var(--row-hover); }
+@media (hover: hover) { .recent-trades a:hover { background: var(--row-hover); } }
+@container (max-width: 520px) {
+  .recent-trades a { grid-template-columns: minmax(0, 1fr) fit-content(48%) 14px; column-gap: 6px; padding-left: 18px; }
+  .recent-trades time { grid-column: 1; grid-row: 2; }
+  .recent-trades .num { grid-column: 2; grid-row: 1 / 3; }
+  .recent-trades a .i { grid-column: 3; grid-row: 1 / 3; }
+}
 @media (min-width: 701px) {
   #scr-desk .prow { column-gap: clamp(8px, calc(5vw - 27px), 18px); }
   #desks .desk-row { grid-template-columns: 32px minmax(0, 1fr) minmax(112px, 22%) minmax(112px, 22%) 16px; column-gap: 12px; padding-inline: 16px; }
