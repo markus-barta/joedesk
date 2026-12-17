@@ -26,6 +26,11 @@ const RESULTS_CAP = CONTRACTS.limits.results + 4096;
 const ROLLOVER_RESEND_MAX_SKEW_MS = 5 * 60 * 1000;
 const isMissing = error => error.code === 'ENOENT';
 const failed = (status, reason) => ({ ok: false, status, reason });
+
+// Receipts and serverNow are canonical UTC instants on the same clock.
+// A read during a rollback must not persist a rejection or renew the feed.
+export const receiptAhead = (feed, now) => (feed.value?.receivedAt ?? feed.receivedAt) > now;
+
 // Board retention policy, independent of the immutable rev-10 selector.
 // Keep aligned with public/joe/board-state.js, including rev-9 missing SOD.
 const NOT_EXACT_REASONS = new Set(['not_exact_yet', 'sod_missing', 'ledger_unreconciled', 'position_stale', 'baseline_pending', 'day_pnl_unavailable']);
@@ -77,6 +82,15 @@ function policyPanels(feeds, now, previous = {}) {
     const prior = previous[name];
     selected[name] = panelState(feeds.data, null, selected[name].reason ?? 'retained_values', now,
       prior?.value, prior?.valueReceivedAt);
+    // A legacy producer can include this carried amount in an apparently
+    // current household sum. It cannot establish a new last-good total.
+    if (name.startsWith('desks.')) {
+      const total = `today.${name.split('.').at(-1)}`;
+      if (selected[total].value != null && !selected[total].retained) {
+        const reason = fieldReasons(feeds.data.value, total).find(Boolean) ?? 'family_projection_unavailable';
+        selected[total] = panelState(feeds.data, null, reason, now);
+      }
+    }
   }
   return selected;
 }
@@ -229,8 +243,14 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     history: { value: history, reason: rejections.history ?? (history ? null : 'feed_not_received') },
     results: { ...results?.feed, reason: rejections.results ?? (results ? null : 'feed_not_received') },
     'fleet-config': { value: fleet?.value, receivedAt: fleet?.receivedAt, reason: rejections['fleet-config'] ?? (fleet ? null : 'feed_not_received') } });
-  const panels = (now = clock()) => {
-    const selected = policyPanels(feeds(), now, state?.cells ?? {});
+  const readFeeds = now => {
+    const source = feeds();
+    for (const feed of Object.values(source)) if (receiptAhead(feed, now)) feed.reason = 'clock_regressed';
+    return source;
+  };
+  const panels = (now = clock(), source = readFeeds(now)) => {
+    const selected = policyPanels(source, now, state?.cells ?? {});
+    for (const cell of Object.values(selected)) if (cell.valueReceivedAt > now) cell.ageSeconds = null;
     for (const name of DATA_PANELS.filter(n => n.endsWith('.dayPnl'))) {
       const cell = selected[name];
       cell.valueObservedAt = cell.retained ? state?.cells[name]?.valueObservedAt ?? cell.valueReceivedAt
@@ -418,8 +438,8 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     fleetReceiptPending = false; delete rejections['fleet-config']; return { ok: true };
   }
   function view(now = clock()) {
-    const selected = panels(now);
-    const source = feeds();
+    const source = readFeeds(now);
+    const selected = panels(now, source);
     // Feed rejection is a separate header/state diagnostic. Apply session
     // and policy constraints to the same observations the board receives.
     const projection = policyPanels({ ...source, data: { ...source.data, reason: null } }, now, state?.cells ?? {});
@@ -432,7 +452,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
         }
       };
       setBag(value.totals, 'today');
-      for (const desk of value.desks) { setBag(desk.money, `desks.${desk.id}`); if (MONEY_FIELDS.every(f => desk.money[f] == null)) delete desk.moneyEvidence; }
+      for (const desk of value.desks) setBag(desk.money, `desks.${desk.id}`);
       if (value.brokerAccount && projection.paperAccount.state === 'broken' &&
           (projection.paperAccount.retained || projection.paperAccount.value == null)) {
         value.brokerAccount.equity = null; value.brokerAccount.reason = projection.paperAccount.reason;
@@ -441,15 +461,24 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
           (projection.paperCash.retained || projection.paperCash.value == null)) {
         value.brokerAccount.cash = null; (value.brokerAccount.reasons ??= {}).cash = projection.paperCash.reason;
       }
+      const withheld = MONEY_FIELDS.filter(field => state.feed.value.totals[field] != null && value.totals[field] == null);
       for (const [period, field] of [['day', 'dayPnl'], ['open', 'openPnl']]) {
-        if (value.pnlSources?.[period] && state.feed.value.totals[field] != null && value.totals[field] == null)
+        if (withheld.includes(field)) {
           value.pnlSources[period] = unavailableSource(value.pnlSources[period], value.totals.reasons?.[field]);
+          // A shared source is all-or-nothing. Only a desk with its own
+          // evidence can still report this field in the served document.
+          for (const desk of value.desks) if (!desk.pnlSources?.[period] && desk.money[field] != null) {
+            desk.money[field] = null;
+            (desk.money.reasons ??= {})[field] ??= value.pnlSources[period].reason;
+          }
+        }
         for (const desk of value.desks) {
           const original = state.feed.value.desks.find(d => d.id === desk.id);
           if (desk.pnlSources?.[period] && original.money[field] != null && desk.money[field] == null)
             desk.pnlSources[period] = unavailableSource(desk.pnlSources[period], desk.money.reasons?.[field]);
         }
       }
+      for (const desk of value.desks) if (MONEY_FIELDS.every(f => desk.money[f] == null)) delete desk.moneyEvidence;
       if (value.positions && projection.positions.state === 'broken' &&
           (projection.positions.retained || projection.positions.value == null || projection.positions.reason === 'source_not_authoritative')) {
         value.positions.reason = projection.positions.reason;
@@ -460,8 +489,18 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
               row[f] == null && row.reasons?.[f] ? row.reasons[f] : projection.positions.reason])) } };
         });
       }
+      // Replacing short amounts with reasons can grow a full snapshot.
+      // At the cap omit only redundant unavailable sources or optional
+      // nulls. The field reasons and independently evidenced amounts stay.
+      if (withheld.length && Buffer.byteLength(JSON.stringify(value)) > CONTRACTS.limits.data) {
+        for (const field of withheld) {
+          if (field === 'dayPnl') delete value.pnlSources.day;
+          else if (field === 'openPnl') delete value.pnlSources.open;
+          else delete value.totals[field];
+        }
+      }
     }
-    return { serverNow: now, feeds: feeds(), panels: selected, data: value };
+    return { serverNow: now, feeds: source, panels: selected, data: value };
   }
   const accountHistory = () => ({ ...accountShort.view(), schema: 'inspr.joe.account-history.v1',
     dailyCloses: accountDaily.view() });

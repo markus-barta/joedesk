@@ -1,6 +1,7 @@
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { feedAge, panelState } from '../contracts/panel-state.mjs';
 import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
+import { receiptAhead } from './read-model.mjs';
 
 export function healthProjection(model, release, now) {
   const source = model.feeds();
@@ -15,17 +16,18 @@ export function healthProjection(model, release, now) {
     // not call an arbitrarily old revision "fresh".
     if (name === 'fleet-config' && feed.value && !feed.reason && validateContract(name, feed.value).ok) state = {
       state: 'current', ageSeconds: feedAge(feed, now), reason: null };
-    if (feed.value && Date.parse(now) < Date.parse(feed.value.receivedAt ?? feed.receivedAt)) state = {
+    if (receiptAhead(feed, now)) state = {
       state: 'broken', ageSeconds: null, reason: 'clock_regressed' };
     feeds[name] = { state: state.state, ageSeconds: state.ageSeconds, reason: state.reason };
   }
   const gateway = model.panels(now).gateway;
   const data = source.data.value;
-  const age = gatewayCheckAgeMs(data?.safety.gateway, data?.generatedAt) === null ? null : gateway.ageSeconds;
+  const snapshotAgeSeconds = receiptAhead(source.data, now) ? null : feedAge(source.data, now);
+  const age = snapshotAgeSeconds === null || gatewayCheckAgeMs(data?.safety.gateway, data?.generatedAt) === null ? null : gateway.ageSeconds;
   const confirmed = Boolean(source.data.value?.safety.gateway?.apiSessionReady &&
     !gateway.reason && age !== null && age < 60);
   const result = { schema: CONTRACTS.contracts.healthz, version: release.version, versionScheme: release.version_scheme,
-    schemaVersion: CONTRACTS.schema, serverNow: now, snapshotAgeSeconds: feedAge(source.data, now), feeds,
+    schemaVersion: CONTRACTS.schema, serverNow: now, snapshotAgeSeconds, feeds,
     gateway: { confirmed, checkAgeSeconds: age, reason: confirmed ? null : !data ? 'gateway_unconfirmed' : gateway.reason ?? 'gateway_unconfirmed' } };
   if (!validateContract('healthz', result).ok) throw new Error('contract_invalid');
   return result;
