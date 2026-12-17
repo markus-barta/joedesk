@@ -99,8 +99,8 @@
     },
     {
       "path": "package.json",
-      "size": 1798,
-      "sha256": "6937288c39a809b98a834def699fa689a48753fe6a271c10077dd10870c4759b"
+      "size": 1810,
+      "sha256": "cb456a43db8ed2c48f360f2ed2578e115ba166b1f672f1ac7ec7e1ef1f097644"
     },
     {
       "path": "public/joe/account-model.js",

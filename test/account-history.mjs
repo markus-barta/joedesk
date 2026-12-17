@@ -189,19 +189,23 @@ test('desk compaction timing and size count only the original v2 desk envelope',
     while (value.sizeBytes !== bytes);
     return bytes;
   };
-  let low = 1, high = 10000;
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2);
-    if (originalBytes(make(mid)) >= HISTORY_WARNING) high = mid; else low = mid + 1;
-  }
-  const before = make(low - 1), after = make(low);
+  // Only the fixed-width ISO timestamp varies. Count one comma per point
+  // after the first and reserve the warning's digit count for sizeBytes.
+  const empty = make(0);
+  empty.sizeBytes = HISTORY_WARNING;
+  const overhead = Buffer.byteLength(JSON.stringify({ format: 'joedesk.history-store.v2', value: empty }));
+  const row = Buffer.byteLength(JSON.stringify(p));
+  const trigger = Math.ceil((HISTORY_WARNING - overhead + 1) / (row + 1));
+  const before = make(trigger - 1), after = make(trigger);
   const expectedBytes = originalBytes(before);
+  assert.ok(expectedBytes < HISTORY_WARNING);
+  assert.ok(originalBytes({ ...after }) >= HISTORY_WARNING);
   boundHistory(before); boundHistory(after);
-  assert.equal(before.points.length, low - 1);
+  assert.equal(before.points.length, trigger - 1);
   assert.equal(before.compactedThrough, undefined);
   assert.equal(before.sizeBytes, expectedBytes);
-  assert.deepEqual(after.points, compactPoints(make(low).points));
-  assert.equal(after.compactedThrough, at(low - 1));
+  assert.deepEqual(after.points, compactPoints(make(trigger).points));
+  assert.equal(after.compactedThrough, at(trigger - 1));
   const abovePointCap = make(10001); boundHistory(abovePointCap);
   assert.ok(abovePointCap.points.length < 10001);
 });

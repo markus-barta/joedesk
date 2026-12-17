@@ -18,11 +18,6 @@ import { atomicWrite } from '../server/storage.mjs';
 import { createJoeServer } from '../server.mjs';
 import { smokeRelease, PROTECTED_READS, APP_ORIGIN_HEADER } from '../scripts/smoke-release.mjs';
 import { validateContract } from '../contracts/index.mjs';
-// Private capture tooling stays outside the runtime/package closure while its
-// Node-only tests run in the existing npm test / CI release suite.
-import './preview-capture.mjs';
-import './adoption.mjs';
-import './fleet-migration.mjs';
 
 const read = file => JSON.parse(fs.readFileSync(new URL('../' + file, import.meta.url)));
 const samples = read('fixtures/valid.json'), active = read('release.json'), prep = read('release/preparation.json');
