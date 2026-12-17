@@ -28,6 +28,33 @@ function plan(mode, extra = []) {
   return JSON.parse(JSON.stringify(result));
 }
 
+test('signed-out capture reuses only an exact body in the same document, preserving current metadata', async () => {
+  const block = browser.slice(browser.indexOf('  // A case reads the whole body'), browser.indexOf('  const recover ='));
+  let source, context;
+  const wire = [];
+  const page = {
+    s: async (method, params) => { assert.equal(method, 'Page.addScriptToEvaluateOnNewDocument'); source = params.source; },
+    evaluate: async expression => {
+      const current = structuredClone(runInNewContext(expression, context));
+      wire.push(current.dom);
+      return current;
+    },
+  };
+  const capture = await runInNewContext(`(async () => { ${block} return capture; })()`,
+    { page, retainedDocument: document => ({ ...document }) });
+  const a = 'x'.repeat(200000) + '€', b = a + ' ';
+  for (const body of [a, b]) {
+    context = { window: {}, document: { dom: body, marked: false } };
+    runInNewContext(source, context);
+    assert.deepEqual(await capture(), { dom: body, marked: false });
+    context.document.marked = true;
+    assert.deepEqual(await capture(), { dom: body, marked: true });
+    context.document.dom = b;
+    assert.deepEqual(await capture(), { dom: b, marked: true });
+  }
+  assert.deepEqual(wire, [a, null, b, b, null, null]);
+});
+
 test('JOED-179 (a): full covers all 3,120 signed-out DOM cases including System', () => {
   const full = plan('full');
   assert.equal(full.caseCount, 3120);

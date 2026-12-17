@@ -8,7 +8,7 @@
 // JOED-32 adds period-hint: the hero sentence, stable hero children and tiles,
 // plus a 768 viewport and full-hero crops for this scenario only.
 // JOED-31 adds trade-amount: full amounts beside long prices in panel/sheet.
-// One headless browser, one page, run sequentially; screenshots go to the QA folder.
+// One browser per worker; screenshots go to the QA folder.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { homedir, cpus, hostname } from 'node:os';
@@ -16,10 +16,11 @@ import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, NOW, at, ACTOR, valid, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, load, go, settle, waitFor } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, load, go, settle, waitFor, functionalWaits } from './browser/shots.mjs';
 import { setDeskDisclosures } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, proportional, WIDE_FONT } from './browser/gate.mjs';
-import { createGroupTiming, groupTimingTable } from './browser/group-timing.mjs';
+import { createGroupTiming } from './browser/group-timing.mjs';
+import { startGroupWorkers } from './browser/group-workers.mjs';
 import { CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
 import { runResultsBudget, resultsBudgetTable } from './browser/results-budget.mjs';
 import { designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } from './browser/results.mjs';
@@ -95,7 +96,7 @@ const auditScreen = async (...args) => {
 const fixture = name => JSON.parse(readFileSync(new URL(`../fixtures/results/${name}.json`, import.meta.url)));
 const run = name => {
   if (!P4_SCENARIOS.some(s => s.name === name)) throw new Error(`Undeclared P4 scenario: ${name}`);
-  const selected = selectedNames.has(name);
+  const selected = workers.owns(name) && selectedNames.has(name);
   if (selected) timing.enter(name);
   return selected;
 };
@@ -678,6 +679,7 @@ const reference = `${engine.product} (headless, ${process.platform} ${process.ar
 const probeSource = { runId: process.env.GITHUB_RUN_ID ?? `local-${Date.now()}`, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
   host: hostname(), chrome: engine.product };
 const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+functionalWaits(page);
 const hostTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const expectedTimeZone = new Intl.DateTimeFormat('en', { timeZone: process.env.TZ ?? hostTimeZone }).resolvedOptions().timeZone;
 await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
@@ -726,6 +728,10 @@ async function designBoard(now = NOW, fleetConfig = null, edit = null) {
 }
 const reset = async () => { for (const s of ['#periodSeg [data-period="week"]', '#deskSeg [data-desk="all"]']) await click(page, s); };
 
+const workers = startGroupWorkers(import.meta.url, process.env.JOED_P4_ONLY ? [] : [
+  ['partial-days', 'fixtures'],
+  ['design', 'states', 'vienna', 'missing-days'],
+].map(batch => batch.filter(name => selectedNames.has(name))).filter(batch => batch.length), { timing, results, shots });
 try {
   timing.enter('host-timezone');
   requireView('host-timezone', 'hosts');
@@ -2891,7 +2897,9 @@ try {
     }
   }
 
+  await workers.join();
   if (run('budget')) {
+    functionalWaits(page, false);
     // 7 · The Results render budget's CI guard (ADR §9; the reference budget is
     // measured on a reference device by scripts/budget-reference.mjs).
     if (!view('budget', 'render')) throw new Error('Budget view must run in full mode');
@@ -2909,10 +2917,24 @@ try {
     { workerTimeZones: page.workerTimeZones, expectedTimeZone });
 } finally {
   timing.enter('cleanup');
-  await browser.close();
-  for (const b of boards) await b.close();
+  try {
+    await browser.close();
+    for (const b of boards) await b.close();
+  } finally { await workers.join(); }
 }
-const timePerGroup = groupTimingTable(timing.finish());
+const timePerGroup = workers.finish(viewRecorder.counts(), counts => {
+  // All browsers check their own server, page and workers. Every other
+  // selected view belongs to exactly one browser and reconciles below.
+  const host = p4ViewKey('host-timezone', 'hosts');
+  if (counts[host] !== (process.env.TZ ? 3 : 2)) throw new Error('Incomplete worker timezone checks');
+  const recorded = viewRecorder.counts();
+  for (const [name, count] of Object.entries(counts)) {
+    if (name === host) continue;
+    if (Object.hasOwn(recorded, name)) throw new Error(`Duplicate P4 view: ${name}`);
+    viewRecorder.enter(name);
+    viewRecorder.record(count);
+  }
+});
 
 const failed = results.filter(r => !r.ok);
 const inventoryErrors = viewRecorder.errors();
@@ -2958,8 +2980,8 @@ settings, and the closed-trade record served in the results v2 contract's
 served form: a deterministic test-only design record and the reviewed
 fixtures in \`fixtures/results/\`. JOED-27's ingress cases use real machine
 pushes and protected reads, then advance the injected clock to stale at 60 s;
-before the first push the feed says no data received yet. One
-headless browser, run sequentially; reduced motion for stable geometry.
+before the first push the feed says no data received yet. Each worker uses a
+separate browser with reduced motion for stable geometry.
 Host and browser time zone: ${expectedTimeZone}; dedicated worker zones are checked too.
 Run mode: **${zoneSubset ? 'subset' : 'full'}**${process.env.JOED_P4_ONLY ? ' (focused by JOED_P4_ONLY)' : ''}.
 Selected views: ${selectedViews.length}/${allViews.length}; static checks: ${viewSummary.checks}/${viewSummary.fullChecks} (${(100 * viewSummary.share).toFixed(2)}% of P4).

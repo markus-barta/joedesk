@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// P3 browser gate: the real board server, P1 fixtures and one headless browser
+// P3 browser gate: the real board server, P1 fixtures and headless Chrome
 // at 390/1024/1440 in light and dark (AC-1, 2, 5–9, 18–21, 28–34, 36, 38–47).
-// One browser, one page, run sequentially; screenshots go to the QA folder.
+// One browser per worker; screenshots go to the QA folder.
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir, cpus, hostname } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +10,7 @@ import { retainedDocument, assertSignedOutPage } from '../test/fixtures/signed-o
 import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, load as loadPage, go as goPage, screenshot, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, load as loadPage, go as goPage, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
@@ -19,7 +19,8 @@ import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs'
 import { TERMS } from '../public/joe/terms.js';
 import { createGate, proportional, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { phaseBChecks, deskRankingFocusChecks } from './browser/phase-b.mjs';
-import { createGroupTiming, groupTimingTable } from './browser/group-timing.mjs';
+import { createGroupTiming } from './browser/group-timing.mjs';
+import { startGroupWorkers } from './browser/group-workers.mjs';
 import { historyControlChecks, historyFollowGrowthChecks, historyDesignChecks } from './browser/history-controls.mjs';
 import { headerNavChecks } from './browser/header-nav.mjs';
 import { accountHeroChecks } from './browser/account-hero.mjs';
@@ -529,12 +530,11 @@ async function resultsChecks(page, viewport, theme) {
   await settle(page);
 }
 
-// CI runs the budget separately under the exclusive host lock. Every other
-// group, including newly added ones, stays in the functional shard.
+// Focused runs stay sequential. The budget always runs on the original thread.
 const ONLY = (process.env.JOED_P3_ONLY ?? '').split(',').filter(Boolean);
 const run = name => {
   if (name === 'budget' && process.env.JOED_DEFER_BUDGET === '1') return false;
-  const selected = !ONLY.length || ONLY.includes(name);
+  const selected = workers.owns(name) && (!ONLY.length || ONLY.includes(name));
   if (selected) timing.enter(name);
   return selected;
 };
@@ -546,6 +546,7 @@ const reference = `${engine.product} (headless, ${process.platform} ${process.ar
 const probeSource = { runId: process.env.GITHUB_RUN_ID ?? `local-${Date.now()}`, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
   host: hostname(), chrome: engine.product };
 const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+functionalWaits(page);
 await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
 let board = null, current = null, budgetTrace = null;
 const deferredLight = [];
@@ -598,6 +599,10 @@ const unavailable = (r, words) => r.on && r.hero.includes(`Results are unavailab
   /^This week · /.test(r.label) && r.days >= 28 && r.rows === 4 && r.curve === 'Results are unavailable' && r.day.trim().endsWith(`${words}.`);
 const norm = text => text?.replace(/\s+/g, ' ').trim();
 const moves = (a, b) => shifted(a, b, ['top', 'left', 'height']);
+const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : [
+  ['sweep'],
+  ['sessions', 'fixtures', 'journey', 'lines', 'nav', 'history', 'basis'],
+], { timing, results, shots });
 try {
   if (run('phase-b')) {
     await phaseBChecks({ page, newBoard, check, shot, auditScreen });
@@ -1822,7 +1827,9 @@ try {
   }
   }
 
+  await workers.join();
   if (run('budget')) {
+  functionalWaits(page, false);
   // 10 · Render budget (ADR §9) on the required workload at every width. CI
   // runners are slower than the reference device and vary from run to run,
   // so this gate holds the 2.5 × regression guard; the budget itself (16 ms
@@ -1847,17 +1854,23 @@ try {
     const r = await fetch(`http://127.0.0.1:${board.port}${path}`, { headers: { 'x-auth-request-user': ACTOR } });
     check('AC-34', `${path} is not served`, r.status === 404, r.status);
   }
-  } else if (budgetTrace) {
-    // The isolated budget uses a separate page, outside the design audit.
+  } else if (budgetTrace || workers.worker) {
+    timing.enter('network');
+    // Every page outside the design audit must also be read-only.
     const writes = page.requests.filter(r => r.method !== 'GET');
-    check('AC-5', 'the isolated render budget sent only reads', page.requests.length > 0 && !writes.length, writes);
+    check('AC-5', budgetTrace ? 'the isolated render budget sent only reads' : 'the functional worker sent only reads', page.requests.length > 0 && !writes.length, writes);
   }
 } finally {
   timing.enter('cleanup');
-  await browser.close();
-  for (const b of boards) await b.close();
+  try {
+    await browser.close();
+    for (const b of boards) await b.close();
+  } finally { await workers.join(); }
 }
-const timePerGroup = groupTimingTable(timing.finish());
+const timePerGroup = workers.finish({ sweepRan, sweepErrors }, report => {
+  sweepRan ||= report.sweepRan;
+  sweepErrors.push(...report.sweepErrors);
+});
 const sweepCoverage = boardSweepTable(sweepPlan, sweepRan);
 for (const error of sweepErrors) console.error(`P3 sweep inventory: ${error}`);
 
@@ -1870,7 +1883,7 @@ writeFileSync(join(QA_DIR, 'index.md'), `# JoeDesk P3 · browser gate screenshot
 Generated by \`node scripts/browser-p3.mjs\` against the real board server with
 an injected clock (Wed 14 Oct 2026, 19:42:31 Vienna), a synthetic test-only
 scenario for the design views and the P1 failure fixtures for the panel
-states. One headless browser, run sequentially; reduced motion for stable
+states. Each worker uses a separate browser with reduced motion for stable
 geometry. Compare with \`joed-19-joedesk-approved.html\`.
 
 ${sweepCoverage}

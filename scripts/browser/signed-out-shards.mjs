@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { mergeSignedOutShards } from '../signed-out-plan.mjs';
 
 const pagesScript = fileURLToPath(new URL('./signed-out-pages.mjs', import.meta.url));
-const minutes = since => ((Date.now() - since) / 60000).toFixed(1);
+const minutes = since => ((performance.now() - since) / 60000).toFixed(1);
 
 function prefixLines(input, output, label) {
   if (input) createInterface({ input, crlfDelay: Infinity }).on('line', line => output.write(`[${label}] ${line}\n`));
@@ -29,10 +29,10 @@ const signalGroup = (pgid, signal) => {
   try { process.kill(-pgid, signal); } catch {}
 };
 const waitGroupGone = (pgid, ms) => new Promise(resolve => {
-  const end = Date.now() + ms;
+  const end = performance.now() + ms;
   const poll = setInterval(() => {
     if (!groupAlive(pgid)) { clearInterval(poll); resolve(true); }
-    else if (Date.now() >= end) { clearInterval(poll); resolve(false); }
+    else if (performance.now() >= end) { clearInterval(poll); resolve(false); }
   }, 50);
 });
 async function drainGroup(pgid, killAfterMs) {
@@ -46,7 +46,7 @@ async function drainGroup(pgid, killAfterMs) {
 // Never rejects: a shard that cannot start resolves as failed and calls
 // onStartFailure, so the runner stops and awaits the shards already running.
 function runShard(spawnShard, script, index, count, report, children, onStartFailure, killAfterMs) {
-  const label = `shard ${index}/${count}`, started = Date.now();
+  const label = `shard ${index}/${count}`, started = performance.now();
   return new Promise(resolve => {
     let child, settled = false;
     const done = result => {
@@ -88,7 +88,7 @@ function runShard(spawnShard, script, index, count, report, children, onStartFai
 // run when the next CI phase starts.
 export async function runSignedOutShards({ count, plan, shapes, endpoints, script = pagesScript, signal, spawnShard = spawn, killAfterMs = KILL_AFTER_MS }) {
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'joedesk-signed-out-shards-'));
-  const started = Date.now(), children = new Set();
+  const started = performance.now(), children = new Set();
   let peak = loadavg()[0], cancelled = null, killTimer = null;
   const sampler = setInterval(() => { peak = Math.max(peak, loadavg()[0]); }, 5000);
   sampler.unref();
