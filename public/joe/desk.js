@@ -2,7 +2,7 @@
 // kept holdings. Every number keeps its panel state; matching snapshot captions
 // are shared once, while different ages and reasons stay beside their values.
 import { $, icon, term, scopeInfo, setTermDetails, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
-import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
+import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, viennaTimeHM, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
@@ -649,16 +649,42 @@ export function resultsDay(view, k, desks) {
   return { units: day.units.net, closed: day.units.realised, open: day.units.unreal, trades: day.trades, base, percent: percentOf(day.units.net, base), warning };
 }
 
-// Each desk's closed trades in the whole record (null without a record).
-const tradeCounts = new WeakMap();
+// Keep the full counts for the quiet-desk proof. The index is already in
+// close order, so decode only the last few trades per desk, once per record.
+const RECENT_LIMIT = 3;
+const tradeSummaries = new WeakMap();
 function closedTrades(ix) {
-  if (!ix) return null;
-  if (!tradeCounts.has(ix)) {
-    const counts = [0, 0, 0];
-    for (let c = 0; c < ix.agg.count.length; c++) counts[c % 3] += ix.agg.count[c];
-    tradeCounts.set(ix, Object.fromEntries(DESKS.map((id, i) => [id, counts[i]])));
+  if (!ix) return { trades: null, recent: null };
+  if (tradeSummaries.has(ix)) return tradeSummaries.get(ix);
+  const trades = Object.fromEntries(DESKS.map(id => [id, 0]));
+  for (let c = 0; c < ix.agg.count.length; c++) trades[DESKS[c % 3]] += ix.agg.count[c];
+  const recent = Object.fromEntries(DESKS.map(id => [id, []]));
+  // The trade contract checks open <= close, but a close can still be
+  // dated after the report or outside its tracking period.
+  const cutoff = Math.min(Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
+  let remaining = DESKS.reduce((sum, id) => sum + Math.min(trades[id], RECENT_LIMIT), 0);
+  for (let k = ix.trades.n - 1; k >= 0 && remaining; k--) {
+    const list = recent[DESKS[ix.trades.desk[k]]];
+    if (list.length === RECENT_LIMIT || ix.trades.closedAt[k] > cutoff) continue;
+    if (RM.compareDates(ix.dates[ix.trades.date[k]], ix.meta.trackingStart) < 0) break;
+    list.push(RM.trade(ix, k));
+    remaining--;
   }
-  return tradeCounts.get(ix);
+  const summary = { trades, recent };
+  tradeSummaries.set(ix, summary);
+  return summary;
+}
+
+// A gap can hide a newer trade even on a day with no listed fills. Check
+// coverage back to the oldest shown close, or to the start for a short list.
+function recentGap(view, list) {
+  const { ix, today } = view;
+  const from = list.length === RECENT_LIMIT ? list.at(-1).date : view.trackingStart;
+  for (const k of ix.missingDays) if (k >= from && k <= today) return true;
+  for (const k of ix.partialDays) {
+    if (k >= from && (k < today || (k === today && ix.partialDetails.get(k)?.partialReasons?.length))) return true;
+  }
+  return false;
 }
 
 // One render's session facts: the label, Results' view and, from the record,
@@ -677,14 +703,15 @@ export function deskFacts(ctx) {
   const key = [view.ix, view.cols, view.reason, view.today, view.trackingStart, label?.phase, label?.day, cuts, JSON.stringify(starts)];
   let memo = factsMemos.find(m => m.key.every((v, i) => v === key[i]));
   if (!memo) {
-    const ts = view.trackingStart, trades = closedTrades(view.ix);
+    const ts = view.trackingStart, { trades, recent } = closedTrades(view.ix);
     const last = label?.phase === 'last'
       ? Object.fromEntries([['all', DESKS], ...DESKS.map(id => [id, [id]])].map(([k, ids]) => [k, resultsDay(view, label.day, ids)])) : null;
     const days = !label ? [] : label.phase === 'last' ? sessionDays(label.day, 10, ts) : [...sessionDays(RM.addDays(label.day, -1), 9, ts), label.day];
     const bars = Object.fromEntries(DESKS.map(id => [id, days.map(k => label.phase !== 'last' && k === label.day
       ? { day: k, today: true } : { day: k, ...resultsDay(view, k, [id]) })]));
     const quiet = Object.fromEntries(DESKS.map(id => [id, recordedQuiet(view, starts[id], id, trades)]));
-    memo = { key, value: { last, days, bars, trades, quiet } };
+    const gaps = recent && Object.fromEntries(DESKS.map(id => [id, recentGap(view, recent[id])]));
+    memo = { key, value: { last, days, bars, trades, recent, gaps, quiet } };
     factsMemos.unshift(memo);
     if (factsMemos.length > 4) factsMemos.pop();
   }
@@ -1116,6 +1143,35 @@ export function initBarTaps() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && tapped) closeBarTip(); });
 }
 
+// Read the same accepted Results view as the bars. A row is one recorded
+// close, so its outcome is that trade's own net, never the session change.
+function recentTradesHtml(facts, id, feed) {
+  const { view, recent, gaps } = facts;
+  const title = '<h4>Recent paper trades</h4>';
+  const unavailable = !view.ix ? cellReason(view.reason ?? 'feed_not_received')
+    : !view.clock ? 'waiting for the board clock'
+      : Date.parse(view.ix.meta.receivedAt) > view.nowMs ? 'the report is ahead of the board clock' : null;
+  if (unavailable) {
+    return `<section class="recent-trades">${title}<p>Closed trades unavailable · ${esc(unavailable)}</p></section>`;
+  }
+  const notes = [feed?.text, gaps[id] && 'Some trades may be missing.'].filter(Boolean).join(' · ');
+  const warning = notes ? `<p class="trade-note" id="trade-note-${id}">${st('warn', esc(notes), 'half')}</p>` : '';
+  const rows = recent[id].map(t => {
+    const iso = new Date(t.closedAt).toISOString();
+    const when = `${RM.fmtDay(t.date)}, ${viennaTimeHM(iso)}`;
+    const side = t.side === 'short' ? 'Short' : 'Long';
+    const name = `${LABEL[id]} · ${t.symbol} ${side} closed ${when} Vienna time · ${eur(t.units.net, true)} after fees. Open day in Results.`;
+    return `<li><a id="close-${id}-${esc(t.id)}" href="${esc(resultsHref('day', t.date, id))}" aria-label="${esc(name)}"${notes ? ` aria-describedby="trade-note-${id}"` : ''}>
+      <time datetime="${iso}">${when}</time><span class="trade-symbol"><b>${esc(t.symbol)}</b> ${side}</span>
+      ${signedMoney(t.units.net)}${icon('chev-r')}</a></li>`;
+  }).join('');
+  const empty = facts.trades[id] ? 'No closes within the reporting period.' : 'No closed trades recorded.';
+  return `<section class="recent-trades" style="--desk:var(--desk-${id})">
+    <div class="trade-head">${title}${rows ? '<span>Close time in Vienna · after fees</span>' : ''}</div>
+    ${warning}${rows ? `<ol role="list">${rows}</ol>` : `<p>${empty}</p>`}
+  </section>`;
+}
+
 function deskCard(ctx, id, facts = deskFacts(ctx)) {
   const { states, feeds, now } = ctx;
   const data = feeds.data?.value;
@@ -1187,6 +1243,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
         ${sinceNum}
       </div>
       <div class="spark desk-sessions${status ? ' off' : ''}"><div class="spark-h"><span><b>${bars.head}</b>${bars.feed ? ` · ${st('warn', esc(bars.feed.text), 'half')}` : ''}</span></div>${bars.html}<div class="bars-tap" hidden></div>${status ? `<div class="card-status">${status}</div>` : ''}</div>
+      ${recentTradesHtml(facts, id, feed)}
       ${learning ? `<footer>${icon('learning')}<span>${term('learning')}: ${esc(learning)}${desk.learning.status === 'blocked' ? ' · blocked' : ''}</span></footer>` : ''}`;
 }
 
