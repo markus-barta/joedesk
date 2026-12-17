@@ -8,13 +8,13 @@
     "node": ">=22"
   },
   "scripts": {
-    "check": "node scripts/check-release.mjs && node scripts/check-package.mjs && node scripts/check-joe-ui.mjs && node scripts/check-fleet-config.mjs && node scripts/check-position-contract.mjs",
+    "check": "node scripts/check-release.mjs && node scripts/check-static.mjs",
     "test": "npm run test:contracts && npm run test:ui && npm run test:board-settings && npm run test:release && node scripts/run-server-contract.mjs",
     "test:board-settings": "node --test --test-concurrency=2 test/board-settings.mjs test/board-settings-route.mjs test/board-settings-guard.mjs",
-    "test:release": "node --test --test-concurrency=2 test/release.mjs test/release-set.mjs",
+    "test:release": "node --test --test-concurrency=4 test/release.mjs test/release-set.mjs test/preview-capture.mjs test/adoption.mjs test/fleet-migration.mjs",
     "smoke:release": "node scripts/smoke-release.mjs",
     "release:evidence": "node scripts/release-evidence.mjs",
-    "test:contracts": "node --test --test-concurrency=2 test/contracts.mjs test/phase-b.mjs test/failure-fixtures.mjs test/time-vectors.mjs test/account-history.mjs test/account-history-endpoint.mjs test/fleet-audit.mjs",
+    "test:contracts": "node --test --test-concurrency=4 test/contracts.mjs test/phase-b.mjs test/failure-fixtures.mjs test/time-vectors.mjs test/account-history.mjs test/account-history-endpoint.mjs test/fleet-audit.mjs test/results-fixtures.mjs test/workflows.mjs test/day-fx.mjs",
     "test:ui": "node --test --test-concurrency=2 test/ui-modules.mjs test/status-line.mjs test/performance-glance.mjs test/board-state.mjs test/open-result.mjs test/phone-first-screen.mjs test/desk-session.mjs test/results-model.mjs test/settings-model.mjs",
     "test:contracts:browser": "node scripts/smoke-contracts-browser.mjs",
     "test:results": "node scripts/run-results-gate.mjs",

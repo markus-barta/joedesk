@@ -1,22 +1,28 @@
 #!/usr/bin/env node
 // BuildKit OCI evidence -> a stable, commit-bound CI release-set record. No deps.
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, lstatSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JOBS, SBOM_FORMAT, PROVENANCE_FORMATS, sha256, requireThat, readCommitMetadata, verifyReleaseSet } from './verify-release-set.mjs';
+import { JOBS, SBOM_FORMAT, PROVENANCE_FORMATS, sha256, requireThat, verifyReleaseSet } from './verify-release-set.mjs';
 
 const INDEX = 'application/vnd.oci.image.index.v1+json';
 const MANIFEST = 'application/vnd.oci.image.manifest.v1+json';
 const ATTESTATION = 'application/vnd.docker.attestation.manifest.v1+json';
 export function readOCI(root) {
-  const read = file => {
-    requireThat(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink(), 'OCI: regular file required');
-    return readFileSync(file);
+  const regularFile = file => {
+    const stat = lstatSync(file);
+    requireThat(stat.isFile() && !stat.isSymbolicLink(), 'OCI: regular file required');
+    return file;
   };
-  function blob(d) {
+  const read = file => readFileSync(regularFile(file));
+  function blobPath(d) {
     requireThat(d && /^sha256:[a-f0-9]{64}$/.test(d.digest) && Number.isSafeInteger(d.size) && d.size >= 0, 'OCI: invalid descriptor');
-    const bytes = read(join(root, 'blobs/sha256', d.digest.slice(7)));
+    return regularFile(join(root, 'blobs/sha256', d.digest.slice(7)));
+  }
+  function blob(d) {
+    const bytes = readFileSync(blobPath(d));
     requireThat(bytes.length === d.size && `sha256:${sha256(bytes)}` === d.digest, 'OCI: blob digest/size mismatch');
     return bytes;
   }
@@ -34,7 +40,20 @@ export function readOCI(root) {
   requireThat(image.schemaVersion === 2 && image.mediaType === MANIFEST && Array.isArray(image.layers), 'OCI: invalid image manifest');
   const config = JSON.parse(blob(image.config));
   requireThat(config.os === 'linux' && config.architecture === 'amd64', 'OCI: image config platform mismatch');
-  for (const layer of image.layers) blob(layer);
+  // Image layers only need verification. Hash every byte of both exports
+  // without allocating a fresh, potentially very large buffer for each layer.
+  const chunk = Buffer.allocUnsafe(1024 * 1024);
+  for (const layer of image.layers) {
+    const hash = createHash('sha256'), fd = openSync(blobPath(layer), 'r');
+    let size = 0;
+    try {
+      for (let n; (n = readSync(fd, chunk)) > 0;) {
+        hash.update(chunk.subarray(0, n));
+        size += n;
+      }
+    } finally { closeSync(fd); }
+    requireThat(size === layer.size && `sha256:${hash.digest('hex')}` === layer.digest, 'OCI: blob digest/size mismatch');
+  }
   const attestations = new Map();
   for (const descriptor of index.manifests.filter(d => d.mediaType === MANIFEST &&
     (d.annotations?.['vnd.docker.reference.type'] === 'attestation-manifest' || d.artifactType === ATTESTATION))) {
@@ -76,14 +95,24 @@ export function createImageEvidence(first, second, commit) {
 
 export function createReleaseSet(evidence, context, root = process.cwd()) {
   requireThat(evidence.source_commit === context.commit, 'image evidence: source commit mismatch');
-  const metadata = readCommitMetadata(root, context.commit);
+  requireThat(typeof context.commit === 'string' && /^[a-f0-9]{40}$/.test(context.commit), 'source.commit: full Git SHA required');
+  // Assemble the candidate from the committed declarations. The independent
+  // verifier below recomputes the contract set, reservation and closure pin
+  // before returning anything, so we only walk contracts/ once per manifest.
+  const git = (...args) => execFileSync('git', args, { cwd: root, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  const blob = name => git('show', `${context.commit}:${name}`);
+  const release = JSON.parse(blob('release.json')), prep = JSON.parse(blob('release/preparation.json'));
+  const contractBytes = blob('release/contracts.json'), contracts = JSON.parse(contractBytes);
+  const tree = git('rev-parse', `${context.commit}^{tree}`).toString().trim();
   const manifest = {
     schema: 'joedesk.release-set.v1',
-    version: metadata.release.version, version_scheme: metadata.release.version_scheme,
-    release_channel: metadata.release.release_channel, release_sequence: metadata.release.release_sequence,
-    source: { repository: context.repository, commit: context.commit, tree: metadata.tree, ref: context.ref, event: context.event },
-    contracts: metadata.contracts, closure_sha256: metadata.closure_sha256,
-    image: { ...evidence.image, base_image: metadata.base_image }, sbom: evidence.sbom, provenance: evidence.provenance,
+    version: release.version, version_scheme: release.version_scheme,
+    release_channel: release.release_channel, release_sequence: release.release_sequence,
+    source: { repository: context.repository, commit: context.commit, tree, ref: context.ref, event: context.event },
+    contracts: { manifest_revision: contracts.manifest_revision, contract_set_sha256: contracts.contract_set_sha256,
+      contracts_json_sha256: sha256(contractBytes) },
+    closure_sha256: sha256(blob('release/closure.json')),
+    image: { ...evidence.image, base_image: prep.runtime.image }, sbom: evidence.sbom, provenance: evidence.provenance,
     reproducible: evidence.reproducible,
     validation_run: { id: context.run_id, attempt: context.run_attempt, workflow: context.workflow,
       url: `${context.server_url}/${context.repository}/actions/runs/${context.run_id}`, jobs: [...JOBS] },

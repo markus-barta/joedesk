@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
@@ -119,27 +119,26 @@ test('release-set represents an unchecked comparison without claiming identity',
   m.reproducible.identical = true; assert.throws(() => validateReleaseSet(m), /reproducible/);
 });
 
-// Make isolated Git objects as test data, without changing any source branch or
-// running commit hooks. Each fixture has only the files read by the verifier.
+// Read the immutable source blobs once. Each mutation gets its own bytes and
+// an isolated repository containing only the files read by the verifier.
+const fixturePaths = ['release.json', 'release/preparation.json', 'release/contracts.json', 'release/closure.json', 'scripts/check-release.mjs',
+  ...git(['ls-tree', '-r', '-z', '--name-only', commit, '--', 'contracts/']).toString().split('\0').filter(Boolean)];
+const fixtureBlobs = fixturePaths.map(name => [name, git(['show', `${commit}:${name}`])]);
 function committedFixture(t, mutate = () => {}) {
-  const dir = temporary(t);
+  const inputs = temporary(t), dir = join(inputs, 'repo');
   git(['init', '-q', dir]);
-  const paths = ['release.json', 'release/preparation.json', 'release/contracts.json', 'release/closure.json', 'scripts/check-release.mjs',
-    ...git(['ls-tree', '-r', '--name-only', commit, '--', 'contracts/']).toString().trim().split('\n')];
-  const files = new Map(paths.map(name => [name, git(['show', `${commit}:${name}`])]));
+  const files = new Map(fixtureBlobs.map(([name, bytes]) => [name, Buffer.from(bytes)]));
   mutate(files);
-  const tree = {};
-  for (const [name, bytes] of files) {
-    const parts = name.split('/'), leaf = parts.pop(); let parent = tree;
-    for (const part of parts) parent = parent[part] ??= {};
-    parent[leaf] = git(['hash-object', '-w', '--stdin'], dir, bytes).toString().trim();
-  }
-  function makeTree(node) {
-    const lines = Object.entries(node).map(([name, value]) => typeof value === 'string' ?
-      `100644 blob ${value}\t${name}\n` : `040000 tree ${makeTree(value)}\t${name}\n`).join('');
-    return git(['mktree'], dir, lines).toString().trim();
-  }
-  const treeSHA = makeTree(tree);
+  // Batch exact bytes without checkout filters or any source-branch hooks.
+  const paths = [...files.values()].map((bytes, i) => {
+    writeFileSync(join(inputs, String(i)), bytes);
+    return join('..', String(i));
+  });
+  const ids = git(['hash-object', '-w', '--no-filters', '--stdin-paths'], dir, paths.join('\n') + '\n').toString().trim().split('\n');
+  assert.equal(ids.length, files.size);
+  const index = [...files.keys()].map((name, i) => `100644 ${ids[i]}\t${name}\0`).join('');
+  git(['update-index', '-z', '--index-info'], dir, index);
+  const treeSHA = git(['write-tree'], dir).toString().trim();
   const fixtureCommit = git(['-c', 'user.name=Markus Barta', '-c', 'user.email=markus@barta.com', 'commit-tree', treeSHA], dir, 'JOED-37 test fixture\n').toString().trim();
   const m = good(); m.source.commit = fixtureCommit; m.source.tree = treeSHA;
   return { dir, manifest: m };
@@ -149,6 +148,8 @@ test('release-set reads the recorded commit even in a dirty unrelated checkout',
   const { dir, manifest } = committedFixture(t);
   writeFileSync(join(dir, 'release.json'), '{"version":"tampered checkout"}');
   assert.equal(verifyReleaseSet(manifest, { root: dir }), manifest);
+  const { commit } = manifest.source;
+  assert.deepEqual(createReleaseSet({ ...evidence, source_commit: commit }, { ...context, commit }, dir), manifest);
 });
 
 for (const [name, mutate, reason] of [
@@ -164,6 +165,8 @@ for (const [name, mutate, reason] of [
 ]) test(`release-set rejects inconsistent committed ${name}`, t => {
   const { dir, manifest } = committedFixture(t, mutate);
   assert.throws(() => verifyReleaseSet(manifest, { root: dir }), reason);
+  const { commit } = manifest.source;
+  assert.throws(() => createReleaseSet({ ...evidence, source_commit: commit }, { ...context, commit }, dir), reason);
 });
 
 test('release-set contracts_json_sha256 covers exact bytes beyond the contract-set pin', t => {
@@ -180,7 +183,8 @@ function ociFixture(dir, options = {}) {
     return { mediaType, digest: `sha256:${hash}`, size: bytes.length, ...extra };
   };
   const config = write({ os: 'linux', architecture: 'amd64', created: options.created ?? '2026-10-16T15:12:18Z' }, 'application/vnd.oci.image.config.v1+json');
-  const image = write({ schemaVersion: 2, mediaType: MANIFEST, config, layers: [write('fixture layer', 'application/vnd.oci.image.layer.v1.tar+gzip')] }, MANIFEST,
+  const layer = write(options.layer ?? 'fixture layer', 'application/vnd.oci.image.layer.v1.tar+gzip');
+  const image = write({ schemaVersion: 2, mediaType: MANIFEST, config, layers: [layer] }, MANIFEST,
     { platform: { os: 'linux', architecture: options.platform ?? 'amd64' } });
   const statement = format => write({ _type: options.emptySubject ? 'https://in-toto.io/Statement/v1' : 'https://in-toto.io/Statement/v0.1', predicateType: format,
     subject: options.emptySubject ? [] : [{ name: '_', digest: { sha256: options.subject ?? image.digest.slice(7) } }],
@@ -197,7 +201,7 @@ function ociFixture(dir, options = {}) {
   const index = { schemaVersion: 2, mediaType: INDEX, manifests: [image, att] }, descriptor = write(index, INDEX);
   writeFileSync(join(dir, 'oci-layout'), '{"imageLayoutVersion":"1.0.0"}');
   writeFileSync(join(dir, 'index.json'), JSON.stringify(options.direct ? index : { schemaVersion: 2, mediaType: INDEX, manifests: [descriptor] }));
-  return { image, config, index: descriptor, layers };
+  return { image, config, index: descriptor, layers, layer };
 }
 
 test('OCI fixture extracts the platform image and exported index, not the wrapper or attestation manifest', t => {
@@ -230,12 +234,26 @@ for (const [options, reason] of [
 });
 
 test('OCI hashes referenced blobs instead of trusting their digest filenames', t => {
-  for (const field of ['image', 'config', 'index', 'sbom', 'provenance']) {
+  for (const field of ['image', 'config', 'index', 'sbom', 'provenance', 'layer']) {
     const dir = join(temporary(t), 'oci'), d = ociFixture(dir);
     const descriptor = field === 'sbom' ? d.layers[1] : field === 'provenance' ? d.layers[0] : d[field];
     writeFileSync(join(dir, 'blobs/sha256', descriptor.digest.slice(7)), '{}');
     assert.throws(() => readOCI(dir), /blob digest\/size mismatch/);
   }
+});
+
+test('OCI checks the last partial chunk of both builds and refuses symlinked layers', t => {
+  const first = temporary(t), repeat = temporary(t), data = 'x'.repeat(1024 * 1024 + 1);
+  ociFixture(first, { layer: data });
+  const { layer } = ociFixture(repeat, { layer: data });
+  const file = join(repeat, 'blobs/sha256', layer.digest.slice(7));
+  assert.equal(createImageEvidence(first, repeat, commit).reproducible.identical, true);
+  writeFileSync(file, data.slice(0, -1) + 'y');
+  assert.throws(() => createImageEvidence(first, repeat, commit), /blob digest\/size mismatch/);
+  writeFileSync(file, data);
+  renameSync(file, file + '.original');
+  symlinkSync(file + '.original', file);
+  assert.throws(() => readOCI(repeat), /regular file required/);
 });
 
 test('reproducibility compares platform image bytes; attestation timestamps may differ and mismatches are recorded', t => {
