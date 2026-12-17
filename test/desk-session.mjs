@@ -12,6 +12,7 @@ import { decimalUnits } from '../contracts/decimal.mjs';
 import { zonedInstant, nyDay, NY, sessionDayName, sessionLabel } from '../time.mjs';
 import './desk-recent-trades.mjs';
 import './desk-summary.mjs';
+import './desk-sparklines.mjs';
 const { boardStates } = await import('../public/joe/board-state.js');
 const { indexResults, rollup, moneyContext, periodOf, periodBase, DESK_IDS } = await import('../public/joe/results-model.js');
 const { resultsView } = await import('../public/joe/results.js');
@@ -317,7 +318,7 @@ test('JOED-153 M4: last ten sessions from Results’ per-desk Day figures, today
   // Collisions: the extremes and today keep their labels; the width rule lives in CSS.
   assert.deepEqual(bars.map(b => /\bkeep\b/.test(b.querySelector('.bl.out').getAttribute('class'))), [false, true, false, false, false, true, false, false, false, true]);
   assert.equal(card.querySelector('.bars').dataset.lc, '3');
-  assert.equal(card.querySelector('.bars').dataset.need, '220');
+  assert.equal(card.querySelector('.bars').dataset.need, '300', 'ten sessions span fourteen calendar days');
   // Hover or focus shows the date and the exact amount; Results' markers come along.
   assert.equal(bars[0].querySelector('.bt').textContent, `Thu 1${NB}Oct · +€${NB}12,00after fees · from Results`);
   assert.equal(bars[0].querySelector('.bt').getAttribute('aria-hidden'), 'true', 'the link’s own name says it');
