@@ -2638,3 +2638,17 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 64: r64: UX polish (Tick r63 L1 + remaining P-items) (#247). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 65 candidate
+
+Reserved `261217032824.0.0` at `2026-12-17T03:28:24Z` using `inspr-calver-3`, stable sequence 65.
+The release ticket is `null`. The base is `61970d223c917ccb20abf047488d1104863fc596`.
+
+- #249 Withhold incomplete desk totals and correct feed ages and Account History headers (`42f9c4c78a6ce1304ccffbc9d8b87b07c5207396`)
+
+Sequence 64 (`261216172247.0.0`) was published on `main` at `3d5448ce41b933767939da410408754896c93ec3` by PR #248 and live on csb0 since 2026-12-16 20:26 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 65: Withhold incomplete desk totals and correct feed ages and Account History headers (#249). The contract set is unchanged.
+
+Publication and deployment require separate approval.

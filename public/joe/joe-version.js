@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261216172247.0.0",
+    APP_VERSION: "261217032824.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 64,
+    RELEASE_SEQUENCE: 65,
     VERSION_HISTORY: [
+      {
+        version: "261217032824.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-17",
+        title: "Withhold incomplete desk totals and correct feed ages and Account History headers",
+        changes: [
+          "Release 65: Withhold incomplete desk totals and correct feed ages and Account History headers (#249). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261216172247.0.0",
         versionScheme: "inspr-calver-3",
