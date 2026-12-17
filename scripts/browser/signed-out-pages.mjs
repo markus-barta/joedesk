@@ -6,7 +6,7 @@ import { nativeAuthPaths, parseSignedOutOptions, planSignedOutMatrix, shardSigne
 import { runSignedOutShards } from './signed-out-shards.mjs';
 import { history as accountHistory } from '../../test/fixtures/account-fixtures.mjs';
 import { launch, openPage } from './cdp.mjs';
-import { configure, waitFor } from './shots.mjs';
+import { configure, waitFor, functionalWaits } from './shots.mjs';
 import { startBoard, ACTOR } from './board.mjs';
 
 const nativeShapes = nativeAuthShapes;
@@ -24,6 +24,7 @@ const failures = [], visited = new Set(), tags = [];
 try {
   browser = await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
   let expired = false, fail503 = false, shape = '401', reason = null, only = null, fleetPaused = null, settingsPaused = null, nonAuthOnly = null;
   let settingsValue = { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null };
   const panels = () => Object.fromEntries(f.data.desks.flatMap(desk => ['equity', 'dayPnl', 'openPnl', 'totalPnl'].map(key =>
@@ -136,7 +137,27 @@ try {
     document.getElementById('healthPop').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
     document.getElementById('acctCtl').dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.querySelector('[data-sign-in-reload]') }));
   })()`);
-  const capture = () => page.evaluate(`(${retainedDocument.toString()})(document)`);
+  // A case reads the whole body repeatedly. Compare the complete strings in
+  // Chrome and transfer a changed body in full (including the first one after
+  // each reload). Node still gets the original snapshot for every assertion,
+  // including cross-document comparisons and the first differing byte.
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const snapshot = ${retainedDocument.toString()};
+    let previous;
+    window.__captureRetained = () => {
+      const current = snapshot(document);
+      if (current.dom === previous) current.dom = null;
+      else previous = current.dom;
+      return current;
+    };
+  })()` });
+  let lastBody;
+  const capture = async () => {
+    const current = await page.evaluate('window.__captureRetained()');
+    if (current.dom === null) current.dom = lastBody;
+    else lastBody = current.dom;
+    return current;
+  };
   const recover = async () => {
     expired = fail503 = false;
     const before = await capture(), generation = await page.evaluate('window.__pageGeneration');

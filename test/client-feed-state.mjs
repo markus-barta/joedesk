@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { basename, join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+import { createJoeServer } from '../server.mjs';
+import { atomicWrite } from '../server/storage.mjs';
+import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { htmlDocument } from './fixtures/preview-dom.mjs';
+import sample from '../fixtures/valid.json' with { type: 'json' };
+
+const { createFeed } = await import('../public/joe/feed.js');
+const { boardHealthPresentation, dataAge } = await import('../public/joe/health.js');
+const { heroLeft, healthPop } = await import('../public/joe/desk.js');
+const { statePhrase } = await import('../public/joe/ui.js');
+const words = html => htmlDocument(html).textContent.replace(/\s+/g, ' ');
+const details = ctx => words(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
+
+function globalForTest(t, name, value) {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, name);
+  Object.defineProperty(globalThis, name, { configurable: true, value });
+  t.after(() => { if (prior) Object.defineProperty(globalThis, name, prior); else delete globalThis[name]; });
+}
+
+// Use real HTTP responses, including conditional reads. Only the fixture
+// clock and the choice of which account store can write are controlled here.
+async function board(t, { newerAccountStore = false } = {}) {
+  const dir = scratch('joed-client-feed-');
+  t.after(() => discard(dir, 'client feed fixture'));
+  if (newerAccountStore) writeFileSync(join(dir, 'account-history-state.json'), JSON.stringify({ format: 'joedesk.account-history.v2' }));
+  const time = { ms: 0, fail: null };
+  const clock = () => new Date(Date.parse(sample.data.receivedAt) + time.ms).toISOString();
+  const server = createJoeServer({ dataDir: dir, clock, write(file, ...args) {
+    if (basename(file) === time.fail) throw new Error('fixture write failure');
+    atomicWrite(file, ...args);
+  } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}/joe/`, request = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (url, init) => request(new URL(url, base), {
+    ...init, headers: { 'x-auth-request-user': 'synthetic-reader', ...init?.headers },
+  }));
+  let seq = 100;
+  const snapshot = field => {
+    const data = structuredClone(sample.data);
+    delete data.receivedAt;
+    data.seq = ++seq;
+    data.generatedAt = data.safety.gateway.checkedAt = data.brokerAccount.observedAt = clock();
+    if (field) data.desks[0].money.reasons = { [field]: 'retained_values' };
+    assert.equal(server.readModel.accept(data).status, 200);
+  };
+  snapshot();
+  const { receivedAt, ...results } = sample.results;
+  assert.equal(server.readModel.acceptResults(structuredClone(results)).status, 200);
+  const feed = createFeed(() => {});
+  t.after(feed.stop);
+  await feed.refresh();
+  return { feed, time, snapshot };
+}
+
+for (const field of ['equity', 'dayPnl', 'openPnl', 'totalPnl']) {
+  test(`Desk explains a withheld ${field} total without losing a sibling observation`, async t => {
+    const { feed, time, snapshot } = await board(t);
+    const key = `today.${field}`;
+    time.ms = 1000;
+    snapshot(field);
+    const wire = await (await fetch('state.json')).json();
+    assert.equal(wire.panels[key].reason, 'family_projection_unavailable');
+    assert.equal(wire.data.totals[field], null);
+    assert.ok(wire.feeds.data.value.totals[field]);
+    await feed.refreshState();
+    const ctx = feed.select(), total = ctx.states[key];
+    assert.deepEqual([total.value, total.retained, total.reason], [null, false, wire.panels[key].reason]);
+    assert.equal(ctx.states[`desks.joe.${field}`].state, 'fresh');
+    assert.match(words(heroLeft(ctx)), /desk total incomplete/);
+    assert.match(details(ctx), /desk total incomplete/);
+    time.ms += 1000;
+    snapshot();
+    await feed.refreshState();
+    assert.equal(feed.select().states[key].state, 'fresh');
+    assert.doesNotMatch(details(feed.select()), /desk total incomplete/);
+  });
+}
+
+test('Clock rollback never dates future board, gateway, history or results receipts as zero seconds old', async t => {
+  const { feed, time } = await board(t);
+  time.ms = -80000;
+  // The state clock moves on a 15 s poll. Cached records have a 30 s
+  // cadence and may not have received their own failure headers yet.
+  await feed.refreshState();
+  for (const key of ['history', 'results', 'fleet-config']) {
+    assert.equal(feed.select().states[key].reason, 'clock_regressed', key);
+  }
+  await feed.refresh();
+  const ctx = feed.select();
+  assert.equal(ctx.feeds.data.reason, 'clock_regressed');
+  assert.equal(dataAge(ctx.feeds, ctx.now).receipt, null);
+  for (const key of ['gateway', 'paperAccount', 'desks.j.equity', 'history', 'results']) {
+    const cell = ctx.states[key];
+    assert.deepEqual([cell.state, cell.reason, cell.ageSeconds], ['broken', 'clock_regressed', null], key);
+    assert.doesNotMatch(words(statePhrase(cell, key).text), /0 s ago/);
+  }
+  assert.match(details(ctx), /clock behind/);
+  assert.doesNotMatch(details(ctx), /0 s (old|ago)/);
+  const caption = htmlDocument(heroLeft(ctx)).querySelector('.board-caption').textContent;
+  assert.match(caption, /unavailable.*clock behind/i);
+  assert.doesNotMatch(caption, /last good/i);
+  time.ms = 0;
+  await feed.refresh();
+  for (const key of ['gateway', 'paperAccount', 'desks.j.equity', 'history', 'results']) {
+    assert.equal(feed.select().states[key].state, 'fresh', key);
+  }
+});
+
+test('A feed that sees rollback before state uses its own clock to reject a future age', async t => {
+  const { feed, time } = await board(t);
+  time.ms = -80000;
+  await Promise.all([feed.refreshHistory(), feed.refreshResults(), feed.refreshFleet()]);
+  const { states } = feed.select();
+  for (const key of ['history', 'results', 'fleet-config']) {
+    assert.equal(states[key].reason, 'clock_regressed', key);
+    assert.equal(states[key].ageSeconds, null, key);
+  }
+  assert.equal(states.paperAccount.state, 'fresh', 'the other reads cannot move the state clock');
+});
+
+test('Clock rollback survives both cached and cold fleet settings reads until a clean confirmation', async t => {
+  const { feed, time } = await board(t);
+  time.ms = -80000;
+  const cold = createFeed(() => {});
+  t.after(cold.stop);
+  for (const page of [feed, cold]) {
+    await page.refreshFleet();
+    const config = page.feeds['fleet-config'];
+    assert.equal(config.reason, 'clock_regressed');
+    assert.equal(config.receivedAt, sample.data.receivedAt);
+    assert.ok(config.value);
+  }
+  time.ms = 0;
+  for (const page of [feed, cold]) {
+    await page.refreshFleet();
+    assert.equal(page.feeds['fleet-config'].reason, null);
+  }
+});
+
+async function renderHistory(t, feed, worker) {
+  const account = await import(`../public/joe/account.js?client-feed-${t.name}`);
+  const doc = htmlDocument(`<section id="acctHero">${account.accountSkeleton()}</section>`);
+  globalForTest(t, 'document', doc);
+  globalForTest(t, 'matchMedia', query => ({ matches: /reduce/.test(query) }));
+  Object.assign(doc.querySelector('#acctChart'), { clientWidth: 900, clientHeight: 230 });
+  const replies = [];
+  if (worker) {
+    globalForTest(t, 'self', {});
+    const { readAccount } = await import('../public/joe/account-worker.js?client-feed');
+    globalForTest(t, 'JoeVersion', { APP_VERSION: 'fixture' });
+    globalForTest(t, 'Worker', class {
+      async postMessage({ have }) {
+        const { message, transfer } = await readAccount(have);
+        replies.push(message.kind);
+        this.onmessage({ data: structuredClone(message, { transfer }) });
+      }
+    });
+  }
+  const note = () => doc.querySelector('#acctNote').textContent;
+  account.renderAccount(feed.select());
+  await account.accountHistoryIdle();
+  return { account, doc, note, replies };
+}
+
+test('Account History identifies an unreadable 1D / 5D store while showing healthy daily closes', async t => {
+  const { feed } = await board(t, { newerAccountStore: true });
+  const { doc, note } = await renderHistory(t, feed, false);
+  assert.match(note(), /1D.*5D.*newer format/);
+  assert.equal(doc.querySelector('#acctChart svg').dataset.source, 'daily');
+});
+
+for (const worker of [false, true]) {
+  const path = worker ? 'worker' : 'page';
+  test(`Account History scopes write failures to the affected ranges on the ${path} path`, async t => {
+    const { feed, time, snapshot } = await board(t);
+    const { account, doc, note } = await renderHistory(t, feed, worker);
+    const update = async fail => {
+      time.ms += 30000;
+      time.fail = fail;
+      snapshot();
+      await feed.refreshState();
+      account.renderAccount(feed.select());
+      await account.refreshAccountHistory();
+    };
+    await update('account-history-state.json');
+    const failed = await fetch('account-history.json');
+    assert.equal(failed.headers.get('X-Joe-Feed-Reason'), 'history_write_failed');
+    assert.equal(failed.headers.get('X-Joe-Received-At'), sample.data.receivedAt);
+    assert.equal((await failed.json()).dailyCloses.reason, null);
+    assert.match(note(), /1D.*5D.*could not be saved/i);
+    assert.equal(doc.querySelector('#acctChart svg').dataset.source, 'daily');
+    account.AS.range = '1D';
+    account.renderAccount(feed.select());
+    assert.match(note(), /could not be saved/);
+    await update(null);
+    assert.doesNotMatch(note(), /saved|failed/);
+    await update('account-closes-state.json');
+    assert.doesNotMatch(note(), /saved|failed/);
+    account.AS.range = '1M';
+    account.renderAccount(feed.select());
+    assert.match(note(), /could not be saved/);
+    assert.equal(doc.querySelector('#acctHero').dataset.history, 'history_write_failed');
+  });
+
+  test(`Account History shows and clears a header-only rollback on the ${path} path`, async t => {
+    const { feed, time } = await board(t);
+    const { account, doc, note, replies } = await renderHistory(t, feed, worker);
+    const healthy = await (await fetch('account-history.json')).text();
+    time.ms = -80000;
+    const rolled = await fetch('account-history.json');
+    assert.equal(rolled.headers.get('X-Joe-Feed-Reason'), 'clock_regressed');
+    assert.equal(await rolled.text(), healthy);
+    await account.refreshAccountHistory();
+    assert.match(note(), /clock behind/);
+    assert.equal(doc.querySelector('#acctHero').dataset.history, 'clock_regressed');
+    time.ms = 0;
+    await account.refreshAccountHistory();
+    assert.doesNotMatch(note(), /clock behind/);
+    assert.equal(doc.querySelector('#acctHero').dataset.history, 'ok');
+    if (worker) assert.deepEqual(replies, ['account', 'unchanged', 'unchanged']);
+  });
+}

@@ -4,14 +4,14 @@
 // through the real board server, at 390/1024/1440 in light and dark (AC-22 to
 // AC-29 and the Part A craft rules), plus the LIVE gate asserted at the
 // network layer, Appearance (System follows the OS live), Tick's P4 focus
-// carry-over and a width sweep. One headless browser, one page, sequential.
+// carry-over and a width sweep. One browser per worker.
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, statSync } from 'node:fs';
 import { homedir, cpus } from 'node:os';
 import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, designSnapshot, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
@@ -21,7 +21,8 @@ import { pngColours } from './browser/pixels.mjs';
 import { captureHeaderCrop } from './browser/header-crop.mjs';
 import { afterStableLayout } from './browser/settled-layout.mjs';
 import { phaseBChecks } from './browser/phase-b.mjs';
-import { createGroupTiming, groupTimingTable } from './browser/group-timing.mjs';
+import { createGroupTiming } from './browser/group-timing.mjs';
+import { startGroupWorkers } from './browser/group-workers.mjs';
 
 // The page's own model, for the words and keys Settings must show.
 const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
@@ -45,7 +46,7 @@ const { results, shots, check, shot, auditScreen } = createGate(QA_DIR);
 const timing = createGroupTiming({ results, shots });
 const ONLY = (process.env.JOED_P5_ONLY ?? '').split(',').filter(Boolean);
 const run = name => {
-  const selected = !ONLY.length || ONLY.includes(name);
+  const selected = workers.owns(name) && (!ONLY.length || ONLY.includes(name));
   if (selected) timing.enter(name);
   return selected;
 };
@@ -67,6 +68,7 @@ const browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' }
 const engine = await browser.send('Browser.getVersion');
 const reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, Node ${process.version}`;
 const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+functionalWaits(page);
 await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
 // The same page on every runner. The page's clock is the server's, anchored to
 // its own monotonic timer (feed.js), so between a read and a check its ages
@@ -302,6 +304,10 @@ async function settingFormChecks(tag, viewport, theme, fleet) {
 }
 
 // ---------- 1 · Clean: the design settings at every viewport and theme ----------
+const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : [
+  ['sweep', 'edit', 'stale'],
+  ['executor', 'cash', 'not-exact', 'positions', 'focus'],
+], { timing, results, shots });
 try {
   if (run('design')) {
     const fleet = designFleet();
@@ -1720,10 +1726,12 @@ try {
   }
 } finally {
   timing.enter('cleanup');
-  await browser.close();
-  for (const b of boards) await b.close();
+  try {
+    await browser.close();
+    for (const b of boards) await b.close();
+  } finally { await workers.join(); }
 }
-const timePerGroup = groupTimingTable(timing.finish());
+const timePerGroup = workers.finish();
 
 const failed = results.filter(r => !r.ok);
 const byAc = new Map();
@@ -1745,8 +1753,8 @@ server writes version 13, its change-log entry stays pending, and it answers
 unreadable stored file: values hidden with the SXR8/TSLA floor), the longest
 values the format accepts (64 kept holdings of 16 characters: a 1.133-character
 Saved line; 64-character routine names; 80-character check-in names), and
-malformed browser drafts. One headless browser,
-run sequentially; reduced motion for stable geometry. The board's clock and
+malformed browser drafts. Each worker uses a separate browser with
+reduced motion for stable geometry. The board's clock and
 the page's timer are both frozen, the browser runs in UTC with the en-US
 locale, so every age and time reads the same on any runner. The pointer is
 fixed too: desktop widths have a mouse that hovers, phones are touch screens,

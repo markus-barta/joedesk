@@ -75,8 +75,10 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
   };
   proc.on('error', disconnected);
   proc.on('exit', disconnected);
-  proc.stdio[4].on('data', chunk => {
-    buffer += chunk.toString('utf8');
+  // A full retained body can span many pipe reads, including a split
+  // multi-byte character. Decode across chunk boundaries before comparing.
+  proc.stdio[4].setEncoding('utf8').on('data', chunk => {
+    buffer += chunk;
     let end;
     while ((end = buffer.indexOf('\0')) >= 0) {
       const message = JSON.parse(buffer.slice(0, end));

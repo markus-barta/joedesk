@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { startGroupWorkers, workerPlan } from '../scripts/browser/group-workers.mjs';
 import { createGroupTiming, groupTimingTable } from '../scripts/browser/group-timing.mjs';
 
 test('group timing: sums separated blocks, including audit checks and direct screenshots', () => {
@@ -111,4 +112,76 @@ test('group timing: zero wall time is finite and finish fixes the reporting boun
   clock = 9999;
   assert.strictEqual(timing.finish(), report);
   assert.throws(() => timing.enter('late'), /already finished/);
+});
+
+test('functional browser concurrency gives each browser two CPUs, caps at three and never delegates budgets', () => {
+  const batches = [['sweep'], ['design', 'lines'], ['other']];
+  for (const [cpus, expected] of [[1, 0], [3, 0], [4, 1], [5, 1], [6, 2], [64, 2]]) {
+    assert.deepEqual(workerPlan(batches, cpus), batches.slice(0, expected));
+  }
+  assert.throws(() => workerPlan([['design'], ['design']]), /Invalid/);
+  assert.throws(() => workerPlan([['budget']]), /Invalid/);
+});
+
+// Use real Node workers with a synthetic gate, including their exit events.
+const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
+  import { workerData } from 'node:worker_threads';
+  import { createGroupTiming } from '${new URL('../scripts/browser/group-timing.mjs', import.meta.url)}';
+  import { startGroupWorkers } from '${new URL('../scripts/browser/group-workers.mjs', import.meta.url)}';
+  const results = [], shots = [], timing = createGroupTiming({ results, shots });
+  const workers = startGroupWorkers(import.meta.url, [['never-recurse']], { results, shots, timing, cpus: 6 });
+  if (workers.owns('budget') || workers.owns('new')) throw Error('worker owns another group');
+  for (const name of workerData.groups) {
+    if (!workers.owns(name)) throw Error('lost assignment');
+    if (name === 'crash') throw Error('fixture crash');
+    if (name === 'missing') continue;
+    if (name === 'empty') process.exit(0);
+    timing.enter(name);
+    results.push({ ac: 'check', name, ok: name !== 'fail', detail: 'evidence' });
+    shots.push({ file: name + '.png' });
+  }
+  await workers.join();
+  timing.enter('cleanup');
+  workers.finish(process.argv.slice(2));
+`));
+
+function gate(batches, cpus = 6) {
+  const results = [], shots = [], timing = createGroupTiming({ results, shots });
+  const workers = startGroupWorkers(workerScript, batches, { results, shots, timing, cpus });
+  return { results, shots, timing, workers };
+}
+
+test('browser workers preserve CLI, failures and screenshots, leaving new groups and measurement to the parent', async () => {
+  const { results, shots, timing, workers } = gate([['a', 'fail'], ['b']]);
+  assert.ok(workers.owns('new') && workers.owns('budget'));
+  assert.ok(!workers.owns('a') && !workers.owns('b') && !workers.owns('fail'));
+  await workers.join();
+  timing.enter('budget');
+  results.push({ name: 'measured', ok: true });
+  await workers.join();
+  const args = [];
+  const table = workers.finish(null, extra => args.push(extra));
+  assert.deepEqual(args, [process.argv.slice(2), process.argv.slice(2)]);
+  assert.deepEqual(results.map(r => r.name), ['measured', 'a', 'fail', 'b']);
+  assert.deepEqual(results.filter(r => !r.ok), [{ ac: 'check', name: 'fail', ok: false, detail: 'evidence' }]);
+  assert.deepEqual(shots.map(s => s.file), ['a.png', 'fail.png', 'b.png']);
+  assert.match(table, /Gate wall time/);
+  assert.equal(table.match(/Time per group/g).length, 3);
+  assert.doesNotMatch(table, /evidence/);
+  const serial = gate([['a']], 2);
+  assert.ok(serial.workers.owns('a'));
+  await serial.workers.join();
+  assert.equal(serial.workers.finish(), groupTimingTable(serial.timing.finish()));
+});
+
+test('worker crashes, lost groups, missing reports and conflicting screenshot names fail the gate', async () => {
+  for (const [name, reason] of [['crash', /fixture crash/], ['missing', /Missing browser group/], ['empty', /without a complete report/]]) {
+    const { workers } = gate([[name], ['b']]);
+    await assert.rejects(workers.join(), reason);
+    await assert.rejects(workers.join(), reason);
+  }
+  const { workers, shots } = gate([['a']]);
+  shots.push({ file: 'a.png' });
+  await workers.join();
+  assert.throws(() => workers.finish(), /Duplicate browser screenshot/);
 });

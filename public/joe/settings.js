@@ -547,7 +547,7 @@ function runtimeHtml(ctx) {
     const failed = feeds.data.reason ? ` · ${esc(cellReason(feeds.data.reason))}` : '';
     const stuck = frozen !== null && frozen >= STALE_AFTER_S && frozen > (receipt ?? 0) ? ` · unchanged for ${ageSpan('rt.frozen', age(frozen))}` : '';
     const tone = failed || stuck || receipt >= STALE_AFTER_S ? 'warn' : 'ok';
-    board = st(tone, `Last numbers ${timeHMS(data.generatedAt)} · ${ageSpan('rt.data', `${age(receipt)} old`)} · refreshes every 15${NB}s${stuck}${failed}`);
+    board = st(tone, `Last numbers ${timeHMS(data.generatedAt)} · ${ageSpan('rt.data', receipt == null ? 'age unknown' : `${age(receipt)} old`)} · refreshes every 15${NB}s${stuck}${failed}`);
   }
   rows.push(rtRow('feed', 'Board data', board, 'generatedAt'));
   const health = boardHealthPresentation(states, feeds, now);

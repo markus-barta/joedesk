@@ -3697,20 +3697,25 @@ test('JOED-187 L3: both runners retain the first over-cap attempt when the re-me
 test('JOED-187 L3: production budget collection reports on errors and skipped budgets write nothing', async () => {
   for (const phase of ['P3', 'P4']) {
     const caller = readFileSync(new URL(`../scripts/browser-${phase.toLowerCase()}.mjs`, import.meta.url), 'utf8');
-    const start = caller.indexOf("  if (run('budget')) {");
+    // Include the worker barrier so a budget cannot silently start under
+    // load or inherit the shorter waits used by functional checks.
+    const start = caller.indexOf("  await workers.join();");
     assert.ok(start >= 0);
     const end = phase === 'P3' ? caller.indexOf("\n\n\n  if (run('design'))", start)
       : caller.indexOf("\n  timing.enter('host-timezone');", start);
     assert.ok(end > start);
     const collection = caller.slice(start, end);
     for (const enabled of [false, true]) {
-      const summaries = [];
+      const summaries = [], events = [];
       const error = new Error('runner failed');
       const runner = async ({ traces }) => {
+        events.push('measure');
         traces.push({ viewport: '1024', kind: phase === 'P3' ? 'board-live' : 'results', hostTooSlowToJudge: true, k: 3.5, cap: 3 });
         throw error;
       };
       const promise = runInNewContext(`(async () => { ${collection} })()`, {
+        workers: { async join() { await Promise.resolve(); events.push('joined'); } },
+        functionalWaits: (_, enabled) => events.push(['functional', enabled]),
         run: () => enabled, view: () => true, page: {}, newBoard() {}, check() {}, CI_GUARD,
         probeSource: {}, budgetTrace: null, runBudget: runner, runResultsBudget: runner,
         PROBE_CALIBRATION: ratioCalibration(), process: { env: { TZ: 'Europe/Vienna' } }, expectedTimeZone: 'Europe/Vienna',
@@ -3727,6 +3732,7 @@ test('JOED-187 L3: production budget collection reports on errors and skipped bu
         await promise;
         assert.equal(summaries.length, 0);
       }
+      assert.deepEqual(events, enabled ? ['joined', ['functional', false], 'measure'] : ['joined']);
     }
   }
 });

@@ -23,9 +23,9 @@ const MIN = 60e3;
 // a range shows) and whether it follows the newest value. full and shown are
 // the loaded range and the window drawn last, for the input below.
 export const AS = { range: '1M', view: null, follow: true, full: null, shown: null };
-// The account history as last read: the accepted series (kept through failed
-// reads), why the last read failed, and when to read again.
-const store = { value: null, reason: 'loading', loadedAt: null, key: null, version: 0, busy: false, next: 0 };
+// The accepted series survive failed reads. Keep read errors separate
+// from a valid response's account feed diagnostic.
+const store = { value: null, reason: 'loading', feedReason: null, loadedAt: null, key: null, version: 0, busy: false, next: 0 };
 const READ_MS = 60000, RETRY_MS = 15000, TIMEOUT_MS = 15000;
 const phone = () => matchMedia('(max-width: 480px)').matches;
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -167,20 +167,25 @@ const read = readJSON;
 export function useAccountHistory(body, at = performance.now()) {
   try {
     store.value = M.acceptAccountHistory(body);
-    store.reason = null; store.loadedAt = at; store.key = null; store.version++;
+    store.reason = null; store.feedReason = store.value.short.reason; store.loadedAt = at; store.key = null; store.version++;
     return true;
   } catch { store.reason = 'contract_invalid'; return false; }
 }
 // A worker's or the page's reply; returns whether the history is current.
 function useReply(reply) {
   if (!boardSession.accept('/joe/account-history.json', reply)) return false;
-  if (reply?.kind === 'unchanged' && store.value) { store.reason = null; store.loadedAt = performance.now(); return true; }
   if (reply?.kind === 'account' && reply.value) {
-    Object.assign(store, { value: reply.value, reason: null, loadedAt: performance.now(), key: reply.key ?? null, version: store.version + 1 });
-    return true;
+    Object.assign(store, { value: reply.value, key: reply.key ?? null, version: store.version + 1 });
+  } else if (reply?.kind !== 'unchanged' || !store.value || reply.key !== store.key) {
+    store.reason = reply?.reason ?? 'refresh_failed';
+    return false;
   }
-  store.reason = reply?.reason ?? 'refresh_failed';
-  return false;
+  // A valid document can still report a store failure. A header-only
+  // clock warning (or its recovery) must also reach an unchanged chart.
+  store.reason = null;
+  store.feedReason = reply.reason ?? store.value.short.reason;
+  store.loadedAt = performance.now();
+  return !['clock_regressed', 'history_write_failed'].includes(store.feedReason);
 }
 // The read worker's life. It starts on the first read. One that times out or
 // fails is terminated, never posted to again, and that read goes to the page
@@ -215,7 +220,7 @@ async function readOnPage() {
   try {
     const value = M.acceptAccountHistory(res.payload);
     timing('account-accept', performance.now() - started);
-    return { evidence: res.evidence, kind: 'account', status: 200, reason: null, value };
+    return { evidence: res.evidence, kind: 'account', status: 200, reason: res.headers?.get('X-Joe-Feed-Reason') ?? null, value };
   } catch { return { evidence: res.evidence, kind: 'account', status: 200, reason: 'contract_invalid', value: null }; }
 }
 // One read at a time: a read asked for while one runs is that read, so no
@@ -253,7 +258,7 @@ async function readHistory() {
   if (last.ctx && !boardSession.signedOut()) renderAccount(last.ctx);
   return ok;
 }
-export const forgetAccountHistory = () => Object.assign(store, { value: null, reason: 'loading', loadedAt: null, key: null, version: store.version + 1, busy: false, next: 0 });
+export const forgetAccountHistory = () => Object.assign(store, { value: null, reason: 'loading', feedReason: null, loadedAt: null, key: null, version: store.version + 1, busy: false, next: 0 });
 // Read now (a retry, the budget run, a test), whatever the schedule says.
 export const refreshAccountHistory = () => refresh();
 export const accountHistoryIdle = () => reader.reading ?? Promise.resolve();
@@ -280,7 +285,15 @@ function noteText(series, source, now) {
     const why = store.reason === 'contract_invalid' ? 'the history could not be checked' : cellReason(store.reason);
     return store.value ? `Update failed · showing what loaded ${age((performance.now() - store.loadedAt) / 1000)} ago` : `History unavailable · ${why}`;
   }
-  return M.storeNote(series) || M.recordingText(M.coverage(series, AS.range, now), source, now);
+  if (store.feedReason === 'clock_regressed') return `History · ${cellReason(store.feedReason)}`;
+  // The endpoint's diagnostic belongs to 1D and 5D. Keep longer ranges
+  // usable and give any independent daily-store problem its own priority.
+  const own = M.storeNote(series);
+  if (own) return own;
+  if (store.feedReason === 'history_write_failed') return `1D / 5D · ${cellReason(store.feedReason)}`;
+  if (['contract_invalid', 'store_version_unsupported'].includes(store.feedReason) && !store.value.short.loss)
+    return `1D / 5D · ${M.storeNote({ reason: store.feedReason })}`;
+  return M.recordingText(M.coverage(series, AS.range, now), source, now);
 }
 function emptyText(series) {
   if (store.reason === 'loading' && !store.value) return 'Loading the account history';
@@ -596,7 +609,7 @@ export function renderAccount(ctx) {
   patch($('#acctSub'), parts.wide);
   patch($('#acctSubN'), parts.narrow);
   setTermDetails($('#acctDetailsBtn'), parts.details);
-  root.dataset.history = store.value ? 'ok' : store.reason ?? 'ok';
+  root.dataset.history = store.reason ?? store.feedReason ?? store.value?.[M.sourceOf(AS.range)].reason ?? 'ok';
   // The chart and the strip are drawn again only for what drawKey names; a
   // new live value inside the minute moves in place (moveLive).
   const live = M.liveObservation(ctx.states.paperAccount, ctx.feeds.data?.value);
