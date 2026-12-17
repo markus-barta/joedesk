@@ -11,6 +11,7 @@ import { validateContract } from '../contracts/index.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { zonedInstant, nyDay, NY, sessionDayName, sessionLabel } from '../time.mjs';
 import './desk-recent-trades.mjs';
+import './desk-summary.mjs';
 const { boardStates } = await import('../public/joe/board-state.js');
 const { indexResults, rollup, moneyContext, periodOf, periodBase, DESK_IDS } = await import('../public/joe/results-model.js');
 const { resultsView } = await import('../public/joe/results.js');
