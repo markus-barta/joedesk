@@ -1604,6 +1604,11 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 .compact-figure .bn { display: flex; justify-content: flex-end; height: 20px; font-size: min(13px, calc(100cqw / var(--digits) * 1.5)); line-height: 20px; letter-spacing: -.02em; }
 .compact-figure .bn .ar { display: none; }
 .desk-detail { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 14px; container-type: inline-size; }
+.desk-summary { min-width: 0; padding: 8px 12px; border-radius: 8px; background: var(--sunken); color: var(--ink); font-size: 13px; line-height: 19px; white-space: normal; overflow-wrap: anywhere; }
+.drow .desk-summary { grid-column: 1 / -1; margin-top: 8px; }
+/* Allow longer summaries to grow while keeping room for feed changes. */
+@container (max-width: 639px) { .desk-summary { min-height: calc(2lh + 16px); } }
+@container (max-width: 349px) { .desk-summary { min-height: calc(3lh + 16px); } }
 .recent-trades { padding-top: 10px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 12px; line-height: 17px; }
 .trade-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; color: var(--ink-3); }
 .recent-trades h4 { color: var(--ink); font-size: 13px; font-weight: 650; }
@@ -1631,6 +1636,8 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   .compact-identity { display: flex; align-items: center; flex-wrap: wrap; column-gap: 16px; }
   .compact-identity strong { min-width: 40px; font-size: 15px; }
   .compact-word, .compact-label { font-size: 12px; }
+  /* At 12px Noto Sans needs 17px. Keep the label centred in its 16px track. */
+  .compact-label { height: 18px; margin-block: -1px; }
   .compact-word .i { width: 14px; height: 14px; }
   .compact-figure .bn { font-size: min(16px, calc(100cqw / var(--digits) * 1.5)); }
 }

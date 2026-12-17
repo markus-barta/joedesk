@@ -13,7 +13,7 @@ import { learningLine, PUSHER_STATUS } from './events.js';
 import { panelState } from './contracts/panel-state.mjs';
 import { decimalUnits, divRound, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { STARTING_MONEY, sinceStarts, exactCell, todayPercent, todayBase, sincePercent, percentOf, rankDesks } from './performance.js';
-import { NOT_EXACT_REASONS, notExactDash, waitingOnPrices, classifyDay, classifyDays, classifyCells, dayChannels, absentPnl, outageValue, withGenerationAge } from './board-state.js';
+import { NOT_EXACT_REASONS, notExactDash, waitingOnPrices, classifyDay, classifyDays, classifyCells, dayChannels, absentPnl, outageValue, trustedCurrent, withGenerationAge } from './board-state.js';
 // Results' own view of the record (keep policy, money now, bookkeeping
 // cuts). results.js imports percentHtml from here; both modules only call
 // each other's functions at render time, so the cycle is safe.
@@ -1143,14 +1143,51 @@ export function initBarTaps() {
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && tapped) closeBarTip(); });
 }
 
+function tradesUnavailable(view) {
+  return !view.ix ? cellReason(view.reason ?? 'feed_not_received')
+    : !view.clock ? 'waiting for the board clock'
+      : Date.parse(view.ix.meta.receivedAt) > view.nowMs ? 'the report is ahead of the board clock' : null;
+}
+
+const emptyTrades = (facts, id) => facts.trades[id] ? 'No closes within the reporting period.' : 'No closed trades recorded.';
+
+function summaryIssue(cell) {
+  if (cell?.state === 'stale' || outageValue(cell) || cell?.reason === 'position_stale') return 'stale';
+  return trustedCurrent(cell) ? null : 'unavailable';
+}
+
+function lastTradeText(facts, id) {
+  const last = facts.recent[id][0];
+  const text = last
+    ? `Last recorded trade · ${last.symbol} closed on ${RM.fmtDay(last.date)} (${eur(last.units.net, true)} after fees).`
+    : emptyTrades(facts, id);
+  return facts.gaps[id] ? `${text} Some trades may be missing.` : text;
+}
+
+// Results and positions refresh independently. Use Desk's own open rows,
+// never a past close, to decide what the reader can check next.
+function deskSummary(facts, id) {
+  const { view } = facts;
+  const history = tradesUnavailable(view) ? 'unavailable' : summaryIssue(view.cell);
+  const positions = view.clock ? summaryIssue(view.positionsCell) : 'unavailable';
+  if (history && history === positions) return `Trade history and positions are ${history}. Check for an update.`;
+
+  const happened = history ? `Trade history is ${history}.` : lastTradeText(facts, id);
+  if (positions) return `${happened} Positions are ${positions}. Check for an update.`;
+  const open = openPositionRows(view.positionsCell).filter(row => row.desk === id);
+  if (open.some(row => row.reasons?.quantity === 'position_stale')) return `${happened} Position sizes are stale. Check for an update.`;
+  if (open.some(row => row.quantity == null)) return `${happened} Position sizes are incomplete. Check for an update.`;
+  if (!open.length) return `${happened} No open positions. ${history ? 'Check for an update.' : 'Watch for new trades in Results.'}`;
+  const what = open.length === 1 ? `open ${open[0].symbol} position` : `${open.length} open positions`;
+  return `${happened} Next, check the ${what}.`;
+}
+
 // Read the same accepted Results view as the bars. A row is one recorded
 // close, so its outcome is that trade's own net, never the session change.
 function recentTradesHtml(facts, id, feed) {
   const { view, recent, gaps } = facts;
   const title = '<h4>Recent paper trades</h4>';
-  const unavailable = !view.ix ? cellReason(view.reason ?? 'feed_not_received')
-    : !view.clock ? 'waiting for the board clock'
-      : Date.parse(view.ix.meta.receivedAt) > view.nowMs ? 'the report is ahead of the board clock' : null;
+  const unavailable = tradesUnavailable(view);
   if (unavailable) {
     return `<section class="recent-trades">${title}<p>Closed trades unavailable · ${esc(unavailable)}</p></section>`;
   }
@@ -1165,10 +1202,9 @@ function recentTradesHtml(facts, id, feed) {
       <time datetime="${iso}">${when}</time><span class="trade-symbol"><b>${esc(t.symbol)}</b> ${side}</span>
       ${signedMoney(t.units.net)}${icon('chev-r')}</a></li>`;
   }).join('');
-  const empty = facts.trades[id] ? 'No closes within the reporting period.' : 'No closed trades recorded.';
   return `<section class="recent-trades" style="--desk:var(--desk-${id})">
     <div class="trade-head">${title}${rows ? '<span>Close time in Vienna · after fees</span>' : ''}</div>
-    ${warning}${rows ? `<ol role="list">${rows}</ol>` : `<p>${empty}</p>`}
+    ${warning}${rows ? `<ol role="list">${rows}</ol>` : `<p>${emptyTrades(facts, id)}</p>`}
   </section>`;
 }
 
@@ -1213,6 +1249,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   const go = `<a class="card-go" href="${resultsHref('week', today, id)}" aria-label="${esc(`Results for ${LABEL[id]}`)}">Results${icon('chev-r')}</a>`;
   const name = esc(desk?.label ?? LABEL[id]);
   const quietSince = noTradesSinceStart(ctx, facts, id), feed = feedMark(facts.view);
+  const summary = `<p class="desk-summary">${esc(deskSummary(facts, id))}</p>`;
   // Every number that is not fresh gets its own line, age and reason; numbers
   // that share all three share a line, and a reason the whole snapshot shares
   // is on the hero's line instead. A not-exact Today that is the card's only
@@ -1225,7 +1262,8 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
     // (it shows no Open figure), on its own reserved line.
     // The claim comes from the record: an old record says so beside it.
     return `<div class="drow">${deskMark(id)}<div class="who"><h3>${name}</h3><span class="sep" aria-hidden="true"> · </span><span class="state st ${info.tone}">${icon(info.icon)}<span>${info.word.toLowerCase()}${since} · no trades since ${dayText(quietSince)}${marksHtml(feed ? [feed] : [])} · ${positionsWord(states, id, held)}</span></span></div>
-      <div class="dnums">${firstNum}${sinceNum}</div><span class="hb warn">${hb}</span>${go}<div class="drow-status"${cellStatus ? '' : ' aria-hidden="true"'}>${cellStatus}</div></div>`;
+      <div class="dnums">${firstNum}${sinceNum}</div><span class="hb warn">${hb}</span>${go}
+      ${summary}<div class="drow-status"${cellStatus ? '' : ' aria-hidden="true"'}>${cellStatus}</div></div>`;
   }
   const detail = desk?.state === 'stuck' ? STUCK_REASON : desk ? positionsWord(states, id, held) : '';
   // Only a real activity sentence is shown; the pusher's valuation status
@@ -1236,6 +1274,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   // record's state is one of the lines, as it is the bars' caption otherwise.
   const status = cellStatus && bars.feed ? `${cellStatus}${st('warn', esc(bars.feed.text), 'half')}` : cellStatus;
   return `<header>${deskMark(id)}<div class="who"><h3>${name}</h3><div class="state st ${info.tone}">${icon(info.icon)}<span title="${esc(`${info.word}${since}${detail ? `${NB}· ${plainText(detail)}` : ''}`)}">${info.word}${since}${detail ? `<span class="detail">${NB}· ${detail}</span>` : ''}</span></div></div><span class="hb warn">${hb}</span>${go}</header>
+      ${summary}
       ${activity ? `<p class="now">${activity}</p>` : ''}
       <div class="dnums">
         ${firstNum}
