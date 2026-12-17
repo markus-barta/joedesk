@@ -2682,3 +2682,17 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 67: Show each desk’s latest paper trades and after-fee outcomes (#254). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 68 candidate
+
+Reserved `261217172825.0.0` at `2026-12-17T17:28:25Z` using `inspr-calver-3`, stable sequence 68.
+The release ticket is `null`. The base is `b1336e97426ed42f960573e94377cb9132bb3f96`.
+
+- #257 Show what happened and what to check next on each paper desk (`047d0ebebe0359cb4b8e03024429f54bedcd5d14`)
+
+Sequence 67 (`261217135658.0.0`) was published on `main` at `1550507c164ca99a440e2cc4e3533e27b1ec9c5b` by PR #256 and live on csb0 since 2026-12-17 17:37 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 68: Show what happened and what to check next on each paper desk (#257). The contract set is unchanged.
+
+Publication and deployment require separate approval.
