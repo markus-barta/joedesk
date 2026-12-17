@@ -68,13 +68,30 @@ export function retainedDocument(document) {
     if (typeof node === 'string') return node;
     if (node.nodeType === 3 || node.nodeType === 8) return [node.nodeType, node.nodeValue];
     if (node.id === 'signedOutBanner') return null;
-    const attrs = node.attributes?.[Symbol.iterator] ? Array.from(node.attributes, a => [a.name, a.value]) : Object.entries(node.attributes ?? {});
-    const originalClass = node.getAttribute?.('data-frozen-motion');
-    const pausedClass = originalClass?.split(/\s+/).filter(c => !['dot-live', 'live-dot', 'draw-in', 'fade-in'].includes(c)).join(' ');
-    const attributes = attrs.filter(([key]) => !(['data-last-known', 'inert'].includes(key) && node.id === 'app') && !['data-frozen', 'data-frozen-motion'].includes(key)).map(([key, value]) =>
-      [key, key === 'class' && originalClass !== null && value === pausedClass ? originalClass : node.id === 'main' && key === 'aria-describedby' ? value.split(/\s+/).filter(v => v !== 'lastKnownLabel').join(' ') : value])
-      .filter(([key, value]) => !(node.id === 'main' && key === 'aria-describedby' && !value));
-    const children = Array.from(node.childNodes ?? node.children ?? []).map(serialize).filter(v => v !== null);
+    // Walk live collections once. Avoid several temporary arrays per node on
+    // every capture, preserving attribute order and the preview DOM fallback.
+    const attrs = node.attributes?.[Symbol.iterator] ? node.attributes : Object.entries(node.attributes ?? {}).map(([name, value]) => ({ name, value }));
+    const attributes = [];
+    for (let i = 0; i < attrs.length; i++) {
+      const { name } = attrs[i];
+      if (name === 'data-frozen' || name === 'data-frozen-motion' ||
+          ((name === 'data-last-known' || name === 'inert') && node.id === 'app')) continue;
+      let value = attrs[i].value;
+      if (name === 'class') {
+        const original = node.getAttribute('data-frozen-motion');
+        if (original !== null && value === original.split(/\s+/).filter(c => !['dot-live', 'live-dot', 'draw-in', 'fade-in'].includes(c)).join(' ')) value = original;
+      }
+      if (name === 'aria-describedby' && node.id === 'main') {
+        value = value.split(/\s+/).filter(v => v !== 'lastKnownLabel').join(' ');
+        if (!value) continue;
+      }
+      attributes.push([name, value]);
+    }
+    const children = [], nodes = node.childNodes ?? node.children ?? [];
+    for (let i = 0; i < nodes.length; i++) {
+      const child = serialize(nodes[i]);
+      if (child !== null) children.push(child);
+    }
     return [node.tagName, attributes, node.value, node.checked, node.selected, children];
   };
   const app = document.getElementById('app'), banner = document.getElementById('signedOutBanner');

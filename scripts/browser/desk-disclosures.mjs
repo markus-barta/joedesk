@@ -38,12 +38,16 @@ export function collapsedMoneySummariesOk(snapshot, neutral) {
 }
 
 export async function setDeskDisclosures(page, open) {
-  await page.evaluate(`(() => {
+  const changed = await page.evaluate(`(() => {
+    let clicked = false;
     for (const b of document.querySelectorAll('[data-desk-disclosure]')) {
-      if (b.getAttribute('aria-expanded') !== ${JSON.stringify(String(open))}) b.click();
+      if (b.getAttribute('aria-expanded') !== ${JSON.stringify(String(open))}) { b.click(); clicked = true; }
     }
+    return clicked;
   })()`);
-  await settle(page);
+  // The width sweep already settled the resize. Only a click can schedule
+  // another render here.
+  if (changed) await settle(page);
 }
 
 export async function deskScopeText(page) {

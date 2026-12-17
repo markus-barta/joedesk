@@ -4,6 +4,35 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { focusTermTips } from '../scripts/browser/term-focus.mjs';
 import { afterStableLayout } from '../scripts/browser/settled-layout.mjs';
+import { functionalWaits, settle, waitFor } from '../scripts/browser/shots.mjs';
+
+test('functional waits keep both frames and yield a task, with the original budget delay restored', async () => {
+  const events = [];
+  const page = { evaluate: source => runInNewContext(source, {
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, ms) { events.push(ms); fn(); },
+  }) };
+  await settle(page);
+  functionalWaits(page);
+  await settle(page);
+  functionalWaits(page, false);
+  await settle(page);
+  assert.deepEqual(events, ['frame', 'frame', 30, 'frame', 'frame', 0, 'frame', 'frame', 30]);
+});
+
+test('a forward wall clock step during navigation does not expire the monotonic readiness deadline', async t => {
+  let ready = false, clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  const page = { evaluate() {
+    if (ready) return true;
+    ready = true;
+    clock += 3600000;
+    throw new Error('document replaced');
+  } };
+  functionalWaits(page);
+  await waitFor(page, 'ready');
+  await assert.rejects(waitFor({ evaluate: () => false }, 'never', 0), /timed out waiting for never/);
+});
 
 // Run the exact serialized page helper with scripted frames; no browser or
 // real sleeps. Focus itself leaves the previous tip visible until a frame.

@@ -57,16 +57,30 @@ export const MOUSE = 'hover, fine', TOUCH = 'no hover, coarse';
 export const pointerMedia = page => page.evaluate(`[matchMedia('(hover: hover)').matches ? 'hover' : matchMedia('(hover: none)').matches ? 'no hover' : 'hover unknown',
   matchMedia('(pointer: fine)').matches ? 'fine' : matchMedia('(pointer: coarse)').matches ? 'coarse' : 'no pointer'].join(', ')`);
 
+// Only the functional suites opt in. Keep the original poll and post-paint
+// delays for the calibrated workloads, reference runs and preview capture.
+const functional = new WeakSet();
+export function functionalWaits(page, enabled = true) {
+  if (enabled) functional.add(page);
+  else functional.delete(page);
+}
+
 export async function waitFor(page, expression, timeout = 15000) {
-  const until = Date.now() + timeout;
+  // Measure the deadline on the host's monotonic clock. A wall clock step
+  // during navigation must not consume (or extend) the timeout.
+  const until = performance.now() + timeout;
+  let delay = functional.has(page) ? 10 : 100;
   for (;;) {
     try { if (await page.evaluate(`Boolean(${expression})`)) return; } catch { /* the document is still navigating */ }
-    if (Date.now() > until) throw new Error(`timed out waiting for ${expression}`);
-    await new Promise(r => setTimeout(r, 100));
+    if (performance.now() > until) throw new Error(`timed out waiting for ${expression}`);
+    await new Promise(r => setTimeout(r, delay));
+    delay = Math.min(100, delay * 2);
   }
 }
 
-export const settle = page => page.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30))))');
+// Let both animation frames finish, then yield to the task queue. The app
+// schedules renders and header fitting on frames, not a 30 ms timer.
+export const settle = page => page.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${functional.has(page) ? 0 : 30}))))`);
 
 export async function load(page, url, screen = 'desk') {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });

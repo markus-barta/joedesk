@@ -566,17 +566,17 @@ browser suite. So do checkout or diff failures, pushes and manual dispatches.
 An intentional skip still passes the `browser` check. Package and Docker
 start independently on every run.
 
-Signed-out CI runs the invariant-enforced `--subset` on PRs (544 cases) and
-the complete `--full` matrix on main pushes and workflow dispatches (2,496 cases).
+Signed-out CI runs the invariant-enforced `--subset` on PRs (680 cases) and
+the complete `--full` matrix on main pushes and workflow dispatches (3,120 cases).
 
 JOED-169: CI keeps every PR run; it has no workflow concurrency group. GitHub's
 default concurrency queue replaces older pending runs even with
 `cancel-in-progress: false`; `queue: max` still cancels overflow beyond 100
 pending runs ([GitHub concurrency semantics](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)).
 Instead, one combined browser step uses `scripts/with-browser-lock.sh`.
-On agm2, `flock` acquires `/run/joedesk-browser/browser.lock` once for all six
-browser phases: Board, Results (all zones), Settings, both preview checks and
-release carry-overs, including browser teardown. There is no mid-job release
+On agm2, `flock` acquires `/run/joedesk-browser/browser.lock` once for Board,
+signed-out, Results (all zones), Settings, both preview checks and release
+carry-overs, including browser teardown. There is no mid-job release
 or reacquisition. Setup and artifact uploads stay outside the lock. Results
 and Settings still execute after an earlier gate failure; preview checks and
 carry-overs require the preceding gates to pass. The three runner users belong
@@ -602,10 +602,11 @@ work at typical load, at most 5 minutes of quiet-host waits shared across the jo
 minutes for setup/uploads. The 60-minute lock bound covers one PR-sized run
 ahead (about 45 minutes plus its quiet waits). A push-sized run ahead can hold
 the lock for up to 75 minutes, which exceeds the bound: the waiting job then
-fails with exit 75 before any browser phase starts. At typical load, PR work is about 45 minutes
+fails with exit 75 before any browser phase starts. The original timeout
+estimates used about 45 minutes for PR work
 ([41272183028](https://github.com/markus-barta/joedesk/actions/runs/41272183028),
-[41211304715](https://github.com/markus-barta/joedesk/actions/runs/41211304715));
-push and dispatch work is 55–70 minutes at typical load
+[41211304715](https://github.com/markus-barta/joedesk/actions/runs/41211304715))
+and 55–70 minutes for push and dispatch work
 ([41276169961](https://github.com/markus-barta/joedesk/actions/runs/41276169961),
 [41215247109](https://github.com/markus-barta/joedesk/actions/runs/41215247109),
 [41602540403](https://github.com/markus-barta/joedesk/actions/runs/41602540403),
@@ -806,15 +807,29 @@ docker run --rm --network none --tmpfs /var/lib/joe-board \
 ```
 
 The board UI gate (`scripts/browser-p3.mjs`, JOED-23) runs the real board
-server with an injected clock, the P1 failure fixtures and one headless
-browser at 390, 1024 and 1440 px in light and dark. It checks the approved
+server with an injected clock, the P1 failure fixtures and headless Chrome
+at 390, 1024 and 1440 px in light and dark. It checks the approved
 design's acceptance criteria (mode label, KEEP inertness, health light and
 copy, panel states, honest chart scales, contrast, 44 px targets, clipping
 and the two clamped state lines, layout shift in this machine's font and a
 wide one, terms, privacy stub) and writes screenshots plus an
 `index.md` to `~/.local/share/joedesk-qa/p3` (`JOED_QA_DIR` overrides it).
-P3, P4 and P5 print a **Time per group** table after their summary and include
-the same table in their QA `index.md`, in full and subset modes. It reports
+
+Within each P3, P4 or P5 gate, independent functional groups can run together
+under the existing browser lock. Each browser gets its own profile, page,
+fixture servers and request log. With 1–3 available logical CPUs the gate runs
+sequentially, with 4–5 it uses two browsers and with 6 or more it uses three.
+Focused `JOED_P3_ONLY`, `JOED_P4_ONLY` and `JOED_P5_ONLY` runs stay sequential.
+The original thread owns every group outside the explicit worker batches.
+It waits for worker teardown before measuring a budget, even if a worker fails.
+Functional checks poll readiness starting at 10 ms and yield to the task queue
+after two animation frames. Budget and reference measurements keep their
+100 ms polling and 30 ms post-frame delay.
+
+P3, P4 and P5 print a **Time per group** table per browser after their summary
+and include the same tables in their QA `index.md`, in full and subset modes.
+Use the gate wall time for parallel runs. Browser times overlap and each
+browser repeats the relevant network or host-zone checks. Each table reports
 wall seconds, checks, screenshots and share of total time, slowest group first.
 Repeated blocks (such as P3's `design`) are summed; only selected blocks enter
 the timing helper. The window starts before browser launch and ends after
@@ -2844,8 +2859,8 @@ re-serving one fixed record and refreshing its independent money input; it
 does not manufacture an older receipt on the second read. P3's signed-out fixture
 now checks that successful feed responses leave the old page frozen and a fresh
 page load resumes rendering. CI runs `scripts/browser/signed-out-pages.mjs --subset`
-on PRs (544 cases, including cross-shape DOM invariants) and `--full --parallel 4` on main pushes
-and workflow dispatches (all 2,496 cases, JOED-190). The parallel runner starts four
+on PRs (680 cases, including cross-shape DOM invariants) and `--full --parallel 4` on main pushes
+and workflow dispatches (all 3,120 cases, JOED-190). The parallel runner starts four
 `--full --shard K/4` processes, each with its own fixture server and headless browser
 and one contiguous quarter of the (width, auth shape) blocks; every shard repeats its
 width's preamble regressions. Each shard checks that it ran exactly its planned case
@@ -2853,6 +2868,9 @@ tags in order and writes a value-free report; the runner then requires every cas
 the full plan exactly once across shards and every native auth shape on every
 transport, and prints each shard's minutes, the wall time and the peak load1. The
 subset stays in one process because its invariant compares captures across shapes.
+Every capture still serializes the whole retained body. Chrome sends the body
+on the first capture of each document and whenever the string changes. On an
+exact match Node reuses the previous string and receives fresh freeze metadata.
 A single unsharded `--full` run remains available locally. Each resume assertion observes a probe-triggered
 page reload and a live new document, including the Results-503 case with its cold
 unavailable state. It also exercises the real manual Reload control. All
