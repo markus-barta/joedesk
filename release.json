@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261217135658.0.0",
+  "version": "261217172825.0.0",
   "release_channel": "stable",
-  "release_sequence": 67,
+  "release_sequence": 68,
   "status": "candidate",
-  "note": "Release 67: Show each desk’s latest paper trades and after-fee outcomes (#254). The contract set is unchanged."
+  "note": "Release 68: Show what happened and what to check next on each paper desk (#257). The contract set is unchanged."
 }
