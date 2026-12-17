@@ -509,6 +509,11 @@ export function periodPercent(ix, inputs, per, desks, result) {
   return periodQuote(ix, inputs, per, desks, result).percent;
 }
 
+// Desk and Results share the same denominators and single rounding step.
+// Flat closes count in the average, but have no bearing on the win rate.
+export const meanTrade = (units, count) => count ? divRound(units, BigInt(count) * CENT) * CENT : null;
+export const winRate = (won, lost) => won + lost ? Number(divRound(BigInt(won) * 100n, BigInt(won + lost))) : null;
+
 // Every §4.2 number for one period and desk set. Display values are rounded
 // once from exact sums; the exact sums ride along as units. Day uses the
 // observed intraday points; every other period (also a Week on its Monday,
@@ -564,15 +569,13 @@ export function rollup(ix, per, desks, ctx) {
   const drawn = known && path.length > 1;
   const decided = won + lost;
   const empty = trades === 0 && net !== null && (net < SCRATCH && net > -SCRATCH);
-  // Means are rounded once, to the cent, and kept in units for exact display.
-  const mean = (units, count) => (count ? divRound(units, BigInt(count) * CENT) * CENT : null);
   return {
     start: per.start, end, empty, days, trades, won, lost, flat: trades - won - lost, cut,
     units: { net, realised, gross, fees, winSum, lossSum, startE, endE, dd: drawn ? dd : null, unreal: net === null ? null : net - realised,
-      expectancy: mean(realised, trades), avgWin: mean(winSum, won), avgLoss: mean(lossSum, lost) },
+      expectancy: meanTrade(realised, trades), avgWin: meanTrade(winSum, won), avgLoss: meanTrade(lossSum, lost) },
     net: net === null ? null : cents(net), realised: cents(realised), unreal: net === null ? null : cents(net - realised),
     gross: cents(gross), fees: cents(fees),
-    winRate: decided ? Number(divRound(BigInt(won) * 100n, BigInt(decided))) : null, small: decided > 0 && decided < SMALL_SAMPLE,
+    winRate: winRate(won, lost), small: decided > 0 && decided < SMALL_SAMPLE,
     expectancy: trades ? centsOf(realised, trades) : null,
     pf: lost ? hundredths(winSum, -lossSum) : null, wonEur: cents(winSum), lostEur: cents(-lossSum),
     avgWin: won ? centsOf(winSum, won) : null, avgLoss: lost ? centsOf(lossSum, lost) : null,

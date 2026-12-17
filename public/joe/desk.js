@@ -649,37 +649,54 @@ export function resultsDay(view, k, desks) {
   return { units: day.units.net, closed: day.units.realised, open: day.units.unreal, trades: day.trades, base, percent: percentOf(day.units.net, base), warning };
 }
 
-// Keep the full counts for the quiet-desk proof. The index is already in
-// close order, so decode only the last few trades per desk, once per record.
+// Keep the full counts for the quiet-desk proof. Use the indexed net amounts
+// for this week's totals and decode only the last few trades per desk.
 const RECENT_LIMIT = 3;
 const tradeSummaries = new WeakMap();
+const emptyTally = () => ({ count: 0, won: 0, lost: 0, net: 0n });
+function tallyClose(tally, net) {
+  tally.count++;
+  tally.net += net;
+  if (net >= RM.SCRATCH) tally.won++;
+  else if (net <= -RM.SCRATCH) tally.lost++;
+}
+
 function closedTrades(ix) {
-  if (!ix) return { trades: null, recent: null };
+  if (!ix) return { trades: null, recent: null, comparison: null };
   if (tradeSummaries.has(ix)) return tradeSummaries.get(ix);
   const trades = Object.fromEntries(DESKS.map(id => [id, 0]));
   for (let c = 0; c < ix.agg.count.length; c++) trades[DESKS[c % 3]] += ix.agg.count[c];
   const recent = Object.fromEntries(DESKS.map(id => [id, []]));
   // The trade contract checks open <= close, but a close can still be
-  // dated after the report or outside its tracking period.
+  // dated after the report or outside its tracking period. A daily aggregate
+  // can include such a close, so use the same cutoff as the recent list.
   const cutoff = Math.min(Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
+  const day = RM.viennaDate(cutoff), monday = RM.monday(day);
+  const start = RM.compareDates(ix.meta.trackingStart, monday) > 0 ? ix.meta.trackingStart : monday;
+  const desks = Object.fromEntries(DESKS.map(id => [id, { today: emptyTally(), week: emptyTally() }]));
   let remaining = DESKS.reduce((sum, id) => sum + Math.min(trades[id], RECENT_LIMIT), 0);
-  for (let k = ix.trades.n - 1; k >= 0 && remaining; k--) {
-    const list = recent[DESKS[ix.trades.desk[k]]];
-    if (list.length === RECENT_LIMIT || ix.trades.closedAt[k] > cutoff) continue;
-    if (RM.compareDates(ix.dates[ix.trades.date[k]], ix.meta.trackingStart) < 0) break;
+  for (let k = ix.trades.n - 1; k >= 0; k--) {
+    if (ix.trades.closedAt[k] > cutoff) continue;
+    const date = ix.dates[ix.trades.date[k]], id = DESKS[ix.trades.desk[k]];
+    if (RM.compareDates(date, ix.meta.trackingStart) < 0) break;
+    if (RM.compareDates(date, start) >= 0) {
+      tallyClose(desks[id].week, ix.trades.net[k]);
+      if (date === day) tallyClose(desks[id].today, ix.trades.net[k]);
+    } else if (!remaining) break;
+    const list = recent[id];
+    if (list.length === RECENT_LIMIT) continue;
     list.push(RM.trade(ix, k));
     remaining--;
   }
-  const summary = { trades, recent };
+  const summary = { trades, recent, comparison: { day, start, monday, desks } };
   tradeSummaries.set(ix, summary);
   return summary;
 }
 
-// A gap can hide a newer trade even on a day with no listed fills. Check
-// coverage back to the oldest shown close, or to the start for a short list.
-function recentGap(view, list) {
+// A gap can hide trades even on a day with no listed fills. The open day
+// normally starts partial and only indicates a gap with an explicit reason.
+function tradeGap(view, from) {
   const { ix, today } = view;
-  const from = list.length === RECENT_LIMIT ? list.at(-1).date : view.trackingStart;
   for (const k of ix.missingDays) if (k >= from && k <= today) return true;
   for (const k of ix.partialDays) {
     if (k >= from && (k < today || (k === today && ix.partialDetails.get(k)?.partialReasons?.length))) return true;
@@ -703,15 +720,19 @@ export function deskFacts(ctx) {
   const key = [view.ix, view.cols, view.reason, view.today, view.trackingStart, label?.phase, label?.day, cuts, JSON.stringify(starts)];
   let memo = factsMemos.find(m => m.key.every((v, i) => v === key[i]));
   if (!memo) {
-    const ts = view.trackingStart, { trades, recent } = closedTrades(view.ix);
+    const ts = view.trackingStart, { trades, recent, comparison } = closedTrades(view.ix);
     const last = label?.phase === 'last'
       ? Object.fromEntries([['all', DESKS], ...DESKS.map(id => [id, [id]])].map(([k, ids]) => [k, resultsDay(view, label.day, ids)])) : null;
     const days = !label ? [] : label.phase === 'last' ? sessionDays(label.day, 10, ts) : [...sessionDays(RM.addDays(label.day, -1), 9, ts), label.day];
     const bars = Object.fromEntries(DESKS.map(id => [id, days.map(k => label.phase !== 'last' && k === label.day
       ? { day: k, today: true } : { day: k, ...resultsDay(view, k, [id]) })]));
     const quiet = Object.fromEntries(DESKS.map(id => [id, recordedQuiet(view, starts[id], id, trades)]));
-    const gaps = recent && Object.fromEntries(DESKS.map(id => [id, recentGap(view, recent[id])]));
-    memo = { key, value: { last, days, bars, trades, recent, gaps, quiet } };
+    const gaps = recent && Object.fromEntries(DESKS.map(id => {
+      const from = recent[id].length === RECENT_LIMIT ? recent[id].at(-1).date : ts;
+      return [id, tradeGap(view, from)];
+    }));
+    const periods = comparison && { ...comparison, todayGap: tradeGap(view, view.today), weekGap: tradeGap(view, comparison.start) };
+    memo = { key, value: { last, days, bars, trades, recent, gaps, quiet, periods } };
     factsMemos.unshift(memo);
     if (factsMemos.length > 4) factsMemos.pop();
   }
@@ -1187,6 +1208,37 @@ function deskSummary(facts, id) {
   return `${happened} Next, check the ${what}.`;
 }
 
+function tradePeriodRow(label, { count, won, lost, net }) {
+  const heading = `<th scope="row">${label}</th>`;
+  if (!count) return `<tr>${heading}<td colspan="3" class="muted">No trades recorded</td></tr>`;
+  const rate = RM.winRate(won, lost);
+  const wins = rate === null ? 'All flat'
+    : `${rate}${NB}% <span class="win-count">${digits(won, 0)} of ${digits(won + lost, 0)}</span>`;
+  return `<tr>${heading}<td>${digits(count, 0)}</td><td>${wins}</td><td>${signedMoney(RM.meanTrade(net, count))}</td></tr>`;
+}
+
+function tradeComparisonHtml({ view, periods }, id) {
+  // The summary and recent list already explain an unavailable or old feed.
+  // Recheck freshness on each render, even when the index hasn't changed.
+  if (tradesUnavailable(view) || !trustedCurrent(view.cell)) return '';
+  const { day, start, monday, desks, todayGap, weekGap } = periods;
+  if (day !== view.today) return '<p class="trade-comparison">Waiting for today’s first trade report.</p>';
+  if (RM.compareDates(start, day) > 0) return `<p class="trade-comparison">Trade tracking starts on ${RM.fmtDay(start)}.</p>`;
+  const { today, week } = desks[id];
+  const basis = start === monday ? 'week starts' : 'tracking from';
+  const gap = todayGap ? 'Today and this week may be incomplete.' : weekGap ? 'This week may be incomplete.' : '';
+  const flats = week.count > week.won + week.lost;
+  return `<section class="trade-comparison">
+    <div class="trade-head" id="trade-title-${id}"><h4><span class="vh">${LABEL[id]} · </span>Closed paper trades</h4><span>Vienna time · ${basis} ${RM.fmtDDM(start)}</span></div>
+    ${gap ? `<p class="trade-note" id="trade-gap-${id}">${st('warn', `${gap} Only recorded trades are shown.`, 'half')}</p>` : ''}
+    <table aria-labelledby="trade-title-${id}"${gap ? ` aria-describedby="trade-gap-${id}"` : ''}>
+      <thead><tr><th scope="col">Period</th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Avg after fees</th></tr></thead>
+      <tbody>${tradePeriodRow('Today', today)}${tradePeriodRow('This week', week)}</tbody>
+    </table>
+    ${flats ? '<p class="muted">Win rate excludes flat trades. The average includes them.</p>' : ''}
+  </section>`;
+}
+
 // Read the same accepted Results view as the bars. A row is one recorded
 // close, so its outcome is that trade's own net, never the session change.
 function recentTradesHtml(facts, id, feed) {
@@ -1278,6 +1330,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   // The status lines cover the bars; when those come from an old record, the
   // record's state is one of the lines, as it is the bars' caption otherwise.
   const status = cellStatus && bars.feed ? `${cellStatus}${st('warn', esc(bars.feed.text), 'half')}` : cellStatus;
+  const comparison = tradeComparisonHtml(facts, id), recent = recentTradesHtml(facts, id, feed);
   return `<header>${deskMark(id)}<div class="who"><h3>${name}</h3><div class="state st ${info.tone}">${icon(info.icon)}<span title="${esc(`${info.word}${since}${detail ? `${NB}· ${plainText(detail)}` : ''}`)}">${info.word}${since}${detail ? `<span class="detail">${NB}· ${detail}</span>` : ''}</span></div></div><span class="hb warn">${hb}</span>${go}</header>
       ${summary}
       ${activity ? `<p class="now">${activity}</p>` : ''}
@@ -1287,7 +1340,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
         ${sinceNum}
       </div>
       <div class="spark desk-sessions${status ? ' off' : ''}"><div class="spark-h"><span><b>${bars.head}</b>${bars.feed ? ` · ${st('warn', esc(bars.feed.text), 'half')}` : ''}</span></div>${bars.html}<div class="bars-tap" hidden></div>${status ? `<div class="card-status">${status}</div>` : ''}</div>
-      ${recentTradesHtml(facts, id, feed)}
+      ${comparison ? `<div class="desk-trades">${comparison}${recent}</div>` : recent}
       ${learning ? `<footer>${icon('learning')}<span>${term('learning')}: ${esc(learning)}${desk.learning.status === 'blocked' ? ' · blocked' : ''}</span></footer>` : ''}`;
 }
 
