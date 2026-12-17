@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261217102040.0.0",
+    APP_VERSION: "261217135658.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 66,
+    RELEASE_SEQUENCE: 67,
     VERSION_HISTORY: [
+      {
+        version: "261217135658.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-17",
+        title: "Show each desk’s latest paper trades and after-fee outcomes",
+        changes: [
+          "Release 67: Show each desk’s latest paper trades and after-fee outcomes (#254). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261217102040.0.0",
         versionScheme: "inspr-calver-3",

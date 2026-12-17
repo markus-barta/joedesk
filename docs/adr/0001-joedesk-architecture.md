@@ -2668,3 +2668,17 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 66: Explain incomplete desk totals and surface rollback and Account History failures (#251). Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (#253). Speed up package tests, OCI builds and release-set verification (#252). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 67 candidate
+
+Reserved `261217135658.0.0` at `2026-12-17T13:56:58Z` using `inspr-calver-3`, stable sequence 67.
+The release ticket is `null`. The base is `be3dcaf5ca2bcd8e68723fb5ce1b6e7c9700e032`.
+
+- #254 Show each desk’s latest paper trades and after-fee outcomes (`b81f9eee990a693cbab951e61b83428d966d7e09`)
+
+Sequence 66 (`261217102040.0.0`) was published on `main` at `b1841d3dfe75df4e3d55aa9152c59ec4fd785881` by PR #255 and live on csb0 since 2026-12-17 13:44 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 67: Show each desk’s latest paper trades and after-fee outcomes (#254). The contract set is unchanged.
+
+Publication and deployment require separate approval.
