@@ -1611,9 +1611,29 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 /* Allow longer summaries to grow while keeping room for feed changes. */
 @container (max-width: 639px) { .desk-summary { min-height: calc(2lh + 16px); } }
 @container (max-width: 349px) { .desk-summary { min-height: calc(3lh + 16px); } }
-.recent-trades { padding-top: 10px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 12px; line-height: 17px; }
+.desk-trades { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+@container (min-width: 960px) {
+  .desk-trades { grid-template-columns: 43% minmax(0, 1fr); gap: 36px; }
+}
+.recent-trades, .trade-comparison { padding-top: 10px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 12px; line-height: 17px; }
 .trade-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 12px; color: var(--ink-3); }
-.recent-trades h4 { color: var(--ink); font-size: 13px; font-weight: 650; }
+.recent-trades h4, .trade-comparison h4 { color: var(--ink); font-size: 13px; font-weight: 650; }
+.trade-comparison { overflow-wrap: anywhere; }
+.trade-comparison table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.trade-comparison :is(table, p) { margin-top: 4px; }
+.trade-comparison :is(th, td) { padding: 5px 0 5px 4px; text-align: right; font-weight: 500; }
+.trade-comparison th:first-child { padding-left: 0; text-align: left; }
+.trade-comparison thead { color: var(--ink-3); }
+.trade-comparison tbody { color: var(--ink); font-size: 13px; }
+.trade-comparison tbody tr + tr { border-top: 1px solid var(--line); }
+.trade-comparison .num { font-weight: 600; white-space: normal; }
+.trade-comparison .win-count { color: var(--ink-3); font-size: 12px; font-weight: 400; margin-left: 6px; }
+@container (max-width: 520px) {
+  .trade-comparison th:nth-child(2) { width: 18%; }
+  .trade-comparison th:nth-child(3) { width: 24%; }
+  .trade-comparison th:nth-child(4) { width: 32%; }
+  .trade-comparison .win-count { display: block; margin-left: 0; }
+}
 .recent-trades p, .recent-trades ol { margin: 4px 0 0; padding: 0; }
 .trade-note .st { align-items: flex-start; white-space: normal; }
 .recent-trades li { position: relative; list-style: none; }
