@@ -280,25 +280,34 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
 
   // Phone: a sideways swipe pans, a vertical one scrolls the page, a pinch
   // zooms; the strip and presets fit 320 to 390 px with 44 px targets.
-  let s = await preset('1d');
-  await page.evaluate('window.scrollTo(0, 0)');
+  // Centre before reading coordinates. At scrollY=0 the lower pinch
+  // contact can land on the phone nav and lift outside the viewport.
+  const centred = async range => {
+    await page.evaluate(`document.getElementById('histChart').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    return preset(range);
+  };
+  let s = await centred('1d');
   const mid = plot(s, 0.5);
   await swipe(page, { x: mid.x - 60, y: mid.y }, { x: mid.x + 60, y: mid.y });
   await settle(page);
   let t = await state();
   check('JOED-145', `${tag}: a sideways swipe on the chart pans earlier, same width`, t.x0 < s.x0 - (s.x1 - s.x0) * 0.05 && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t });
   s = t;
+  // touchEnd can start a compositor fling. Two frames (or scrollTo)
+  // don't stop it: the chart was still moving under CDP's fixed contacts.
+  // Arm before the swipe so even a short scroll cannot finish unnoticed.
+  await page.evaluate(`window.__historySwipeEnded = false;
+    document.addEventListener('scrollend', () => { window.__historySwipeEnded = true; }, { once: true })`);
   await swipe(page, { x: mid.x, y: mid.y + 60 }, { x: mid.x + 4, y: mid.y - 120 });
+  await waitFor(page, 'window.__historySwipeEnded');
   await settle(page);
   t = await state();
   check('JOED-145', `${tag}: a vertical swipe on the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
-  await page.evaluate('window.scrollTo(0, 0)');
-  await settle(page);
-  s = await preset('1w');
-  await page.s('Input.synthesizePinchGesture', { x: plot(s, 0.5).x, y: plot(s, 0.5).y, scaleFactor: 2, relativeSpeed: 600, gestureSourceType: 'touch' });
+  s = await centred('1w');
+  await page.s('Input.synthesizePinchGesture', { ...plot(s, 0.5), scaleFactor: 2, relativeSpeed: 600, gestureSourceType: 'touch' });
   await settle(page);
   t = await state();
-  check('JOED-145', `${tag}: a pinch zooms the chart in`, t.x1 - t.x0 < (s.x1 - s.x0) * 0.8 && t.lines >= 3, { s, t });
+  check('JOED-145', `${tag}: a pinch zooms the chart in`, t.x1 - t.x0 < (s.x1 - s.x0) * 0.8 && t.lines >= 3 && t.scrollY === s.scrollY, { s, t });
   // The pinch's fingers lift beyond the chart (they spread past its top and
   // bottom): the chart still ends that gesture, so the next swipe pans.
   s = t;
