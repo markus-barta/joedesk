@@ -297,6 +297,30 @@ code, .mono { font-family: var(--mono); font-size: 11.5px; }
 .hcard { padding: 18px 20px 14px; margin-top: 12px; }
 .hcard .lg { white-space: normal; }
 .hist-chart { height: 340px; margin-top: 8px; }
+/* Reserve the measured rows during selection and feed changes. Longer
+   amounts and repeated-hour time zones can always wrap onto another line. */
+.hist-drawdown {
+  display: grid; grid-template-columns: 1.3fr 1fr 1fr 1.75fr auto; column-gap: 14px;
+  grid-template-areas: "figure peak trough recovery notes"; align-items: center;
+  margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); min-height: calc(2lh + 11px);
+  font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere;
+}
+.dd-label, .dd-notes { color: var(--ink-3); font-size: 12.5px; }
+.dd-figure { grid-area: figure; }
+.dd-figure strong { display: block; font-size: 15px; font-weight: 600; }
+.dd-peak { grid-area: peak; }
+.dd-trough { grid-area: trough; }
+.dd-recovery { grid-area: recovery; }
+.dd-notes { grid-area: notes; text-align: right; color: var(--warn); }
+.dd-empty { grid-column: peak-start / recovery-end; grid-row: 1; color: var(--ink-2); }
+@media (max-width: 900px) {
+  .hist-drawdown {
+    grid-template-columns: 1.25fr 1fr; row-gap: 4px; min-height: calc(5lh + 19px); align-content: center;
+    grid-template-areas: "figure notes" "peak trough" "recovery recovery";
+  }
+  .dd-recovery .dd-label { display: none; }
+  .dd-empty { grid-column: 1 / -1; grid-row: 2 / 4; }
+}
 .hist-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 44px; }
 .facts-dl { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 0; margin: 0; }
 .facts-dl dt, .facts-dl dd { padding: 9px 0; border-top: 1px solid var(--line); margin: 0; }

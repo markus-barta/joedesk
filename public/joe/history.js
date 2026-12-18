@@ -4,12 +4,12 @@
 // with the shown window, its Controls, J's bookkeeping with its captured
 // results, and the desk changes this browser saw.
 import { $, $$, icon, term, st, pl, deskPicker, swatch, ageSpan, patch, statePhrase, stateCaption } from './ui.js';
-import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, money, digits, MINUS, NB } from './format.js';
-import { decimalUnits } from './contracts/decimal.mjs';
+import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, digits, isZero, MINUS, NB } from './format.js';
+import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
-import { exactCell } from './performance.js';
+import { exactCell, percentOf } from './performance.js';
 import { drawChart, eurAxis, changeAxis, axis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
-import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -120,6 +120,49 @@ const sizing = {};
 function compareSizing(measure) {
   return (sizing[measure] ??= compareWords({ after: 'incompatible-basis', startAt: new Date(SIZING_AT - 86340e3).toISOString(), endAt: new Date(SIZING_AT).toISOString(),
     desks: DESK_IDS.map(id => (measure === 'change' ? { id, start: 0, end: -8888.88 } : { id, start: 88888.88, end: 88888.88 })) }, measure).html);
+}
+
+// Both chart modes describe the same observed equity. Change's shifted
+// baseline and the chart's estimated edges never enter the percentage.
+function drawdownHtml(cell, bounds, endAt) {
+  const ids = HS.desks, scope = ids.length === DESK_IDS.length ? 'Total' : ids.map(id => LABEL[id]).join(' + ');
+  const label = `<p class="dd-label">${term('dip', 'Max drawdown')}${scope ? ` · ${esc(scope)}` : ''}</p>`;
+  const result = bounds ? windowDrawdown(cell?.value?.columns ?? EMPTY, ids, bounds, endAt) : { state: 'waiting' };
+  const notes = [
+    cell?.state === 'stale' ? 'Stale history' : cell?.retained ? 'Last good history' : cell?.state === 'broken' ? 'History unavailable' : '',
+    result.reset ? 'Since basis reset' : '', result.gaps ? 'Gaps excluded' : '',
+  ].filter(Boolean);
+  const coverage = `<div class="dd-notes">${notes.map(note => `<p>${note}</p>`).join('')}</div>`;
+  if (result.state !== 'drop') {
+    const message = result.state === 'waiting' ? 'Waiting for the board clock.'
+      : result.state === 'unselected' ? 'Choose a desk to see its biggest dip.'
+        : result.state === 'no-drop' ? 'No drop observed in this window.'
+          : result.reset ? 'Need two consecutive values after the bookkeeping reset.'
+            : 'Need two consecutive values in this window.';
+    return `<div class="dd-figure">${label}</div><p class="dd-empty">${message}</p>${coverage}`;
+  }
+  // Distinguish a fall or recovery within one minute, keeping the offset
+  // that identifies the repeated hour when summer time ends.
+  const sameMinute = (a, b) => Math.floor(a / 60000) === Math.floor(b / 60000);
+  const seconds = sameMinute(result.peakAt, result.troughAt) ||
+    (result.recoveredAt !== null && sameMinute(result.troughAt, result.recoveredAt));
+  const time = ms => {
+    const iso = new Date(ms).toISOString();
+    const hm = viennaTimeHM(iso);
+    const clock = seconds ? timeHMS(iso) + hm.slice(5) : hm;
+    return `<time datetime="${iso}">${dayDM(iso)} ${clock}</time>`;
+  };
+  const amount = isZero(result.dropUnits) ? `&lt; €${NB}0,01` : eur(result.dropUnits);
+  const pct = percentOf(result.dropUnits, result.peakUnits);
+  const percent = pct === null ? '% unavailable' : pct === 0n ? `&lt; 0,01${NB}%` : `${MINUS}${digits(pct * UNIT / 100n)}${NB}%`;
+  const recovery = result.recovery === 'unknown' ? 'Recovery unknown after a gap'
+    : result.recovery === 'below' ? `Still below peak at ${time(result.lastAt)}`
+      : `Recovered ${time(result.recoveredAt)}${result.belowAgain ? ' · Below again' : ''}`;
+  return `<div class="dd-figure">${label}<strong class="loss">${amount} (${percent})</strong></div>
+    <div class="dd-peak"><p class="dd-label">Peak</p>${time(result.peakAt)}</div>
+    <div class="dd-trough"><p class="dd-label">Trough</p>${time(result.troughAt)}</div>
+    <div class="dd-recovery"><p class="dd-label">After the trough</p>${recovery}</div>
+    ${coverage}`;
 }
 
 // Display-only thinning: per pixel bucket keep the first, lowest, highest and
@@ -965,6 +1008,7 @@ export function renderHistory(ctx) {
     const endAt = Date.parse(ctx.now), range = keptRange(cols, endAt), bounds = resolveView(range, HS);
     pressed = windowPreset(range, bounds, HS.preset);
     patch($('#histCompare'), compareLine(cols, bounds, endAt).html);
+    patch($('#histDrawdown'), drawdownHtml(cell, bounds, endAt));
     // Named over everything kept and every desk, so switching desks or the
     // window never moves the lines below.
     const excluded = basisNotice(cols, DESK_IDS, range, endAt);
@@ -973,6 +1017,7 @@ export function renderHistory(ctx) {
     setText($('#histThin'), thin !== null && thin > range[0] ? `Before ${when(Math.min(thin, endAt))} the history is thinned to fit its size limit: the line joins kept observations where continuous reporting is recorded. Other stretches are hatched; where coverage cannot be proved, the tooltip says coverage unknown.` : '');
   } else {
     patch($('#histCompare'), esc('Comparing waits for the board server’s clock.'));
+    patch($('#histDrawdown'), drawdownHtml(cell));
     setText($('#histBasis'), '');
     setText($('#histThin'), '');
   }
