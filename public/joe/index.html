@@ -263,6 +263,15 @@
         <p id="periodResult"></p>
         <div class="tiles" id="moreTiles" role="list" aria-label="More stats"></div>
       </details>
+      <details id="symbolFees">
+        <summary>Gross, fees and net by symbol</summary>
+        <div id="feeReport"></div>
+        <div id="feePages" hidden>
+          <button type="button" class="btn" id="prevFees" aria-label="Previous symbols">Previous</button>
+          <span id="feeRange" aria-live="polite"></span>
+          <button type="button" class="btn" id="nextFees" aria-label="Next symbols">Next</button>
+        </div>
+      </details>
     </div>
     <div class="sec-h"><h2 id="bdTitle">By desk</h2><span class="sub">Every desk and the total, on one scale</span></div>
     <div class="card bdcard" id="breakdown"></div>

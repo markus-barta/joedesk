@@ -6,14 +6,14 @@
 // estimate.
 import { $, $$, icon, term, deskMark, deskPicker, inlineMark, swatch, patch, bn, pl, st, symBadge, ageSpan, statePhrase, openDialog } from './ui.js';
 import { TERMS } from './terms.js';
-import { esc, eur, digits, pct, money, isZero, MINUS, NB, viennaTimeHM, age, quantity, currencySymbol } from './format.js';
+import { esc, eur, digits, pct, money, isZero, tone, MINUS, NB, viennaTimeHM, age, quantity, currencySymbol } from './format.js';
 import { cellReason, STALE_AFTER_S } from './health.js';
 import { drawChart, eurAxis } from './chart.js';
 import { decimalUnits, divRound, UNIT } from './contracts/decimal.mjs';
 import { basisKey } from './history-model.js';
 import { percentHtml } from './desk.js';
 import { exactCell } from './performance.js';
-import { outageValue } from './board-state.js';
+import { outageValue, trustedCurrent } from './board-state.js';
 import * as M from './results-model.js';
 
 export { periodOf } from './results-model.js';
@@ -245,7 +245,10 @@ const numbers = (view, per, desks) => M.moneyContext(view.ix, view, per, desks);
 // The 1 s tick changes nothing here but ages: Results is rebuilt only when
 // its inputs change (record, snapshot money, History, the controls, the width).
 let last = null;
-export const forgetResults = () => { last = null; };
+let feeTable = null;
+// Keep the page across a resize, but release the old index with the chart.
+const feePage = { key: null, number: 0 };
+export const forgetResults = () => { last = feeTable = null; };
 
 export function renderResults(ctx) {
   const view = resultsView(ctx);
@@ -253,7 +256,8 @@ export function renderResults(ctx) {
   if (!RS.moved || !RS.anchor) { RS.anchor = RS.sel = today; RS.cal = M.ymOf(today); }
   // A waiting link applies against the authoritative today and tracking start.
   settleResultsRoute(view);
-  const sig = [ix, view.cols, view.reason, view.cell?.state, today, view.todayUnits.join(), view.moneyCells.map(c => c?.reason).join(), view.basis, view.positions.map(p => `${p.desk}|${p.symbol}|${p.company}|${p.openedAt}`).join(),
+  const feeStatus = $('#symbolFees')?.open ? feeProblem(view) : null;
+  const sig = [ix, view.cols, view.reason, view.cell?.state, today, feeStatus, view.todayUnits.join(), view.moneyCells.map(c => c?.reason).join(), view.basis, view.positions.map(p => `${p.desk}|${p.symbol}|${p.company}|${p.openedAt}`).join(),
     JSON.stringify(RS), $('#curve').clientWidth, $('#daySheet')?.open];
   // While a link waits, the address keeps it (app.js writes nothing).
   const address = () => (pendingRoute === null ? resultsUrl(view) : '');
@@ -273,6 +277,7 @@ export function renderResults(ctx) {
   const R = ix ? M.rollup(ix, per, desks, mctx) : null;
   renderHero(view, per, desks, R);
   renderTiles(R);
+  renderSymbolFees(view, per, desks, feeStatus);
   renderBreakdown(view, per, desks, ix ? DESKS.map(d => M.rollup(ix, per, [d], numbers(view, per, [d]))).concat(desks.length === 3 ? [R] : [M.rollup(ix, per, DESKS, numbers(view, per, DESKS))]) : null);
   renderCalendar(view, per, desks);
   renderStatus(view);
@@ -395,6 +400,79 @@ function tileValues(R) {
     besttrade: [extremes, R.best && R.worst ? `${tradeName(R.best)} · ${tradeName(R.worst)}` : R.best ? `${tradeName(R.best)} · no losing trade` : R.worst ? `No winning trade · ${tradeName(R.worst)}` : 'No finished trades'],
     bestday: [days.val, days.mean],
   };
+}
+
+// The fee table needs only the closed-trade record, even when the period
+// result is unknown because a desk's equity close is missing.
+function feeProblem(view) {
+  if (!view.ix) return `Closed trades unavailable · ${cellReason(view.reason)}.`;
+  if (!view.clock) return 'Waiting for the board clock.';
+  if (Date.parse(view.ix.meta.receivedAt) > view.nowMs) return 'The trade report is ahead of the board clock.';
+  if (view.cell.state === 'stale' || view.nowMs - M.reportCutoff(view.ix) >= STALE_AFTER_S * 1000)
+    return 'Results are stale. Waiting for an updated trade report.';
+  if (!trustedCurrent(view.cell)) return `Closed trades unavailable · ${cellReason(view.reason)}.`;
+  return '';
+}
+
+const FEE_PAGE_SIZE = 8;
+function renderSymbolFees(view, per, desks, problem) {
+  if (problem === null && !feePage.key) return;
+  if (problem === '' && (M.compareDates(view.trackingStart, per.end) > 0 || M.compareDates(view.trackingStart, view.today) > 0))
+    problem = `Trade tracking starts on ${M.fmtDay(view.trackingStart)}.`;
+  if (problem === '' && M.compareDates(per.end, view.today) >= 0 && M.viennaDate(M.reportCutoff(view.ix)) !== view.today)
+    problem = 'Waiting for today’s first trade report.';
+  if (problem !== '') {
+    feeTable = null;
+    feePage.key = null;
+    $('#feePages').hidden = true;
+    patch($('#feeReport'), problem ? `<p>${esc(problem)}</p>` : '');
+    return;
+  }
+  // Only group the selected closes on demand. A quote refresh or paging
+  // through symbols never needs to scan the record again.
+  const key = [per.p, per.start, per.end, view.today, ...desks].join('|');
+  if (feePage.key === key && feeTable?.ix === view.ix) return;
+  if (feePage.key !== key) { feePage.key = key; feePage.number = 0; }
+  const report = M.feesBySymbol(view.ix, per, desks, view.today);
+  const from = report.start === per.start ? '' : ` · tracking from ${M.fmtDay(report.start)}`;
+  feeTable = { ix: view.ix, scope: `${whoOf(desks)} · ${per.lab}${from}`, report };
+  stepFeePage(0);
+}
+
+function feeRow(row) {
+  return `<tr>
+    <th scope="row">${esc(row.symbol ?? 'Total')} <span>${plural(row.count, 'trade')}</span></th>
+    <td class="${tone(row.gross)}">${eur(row.gross, true)}</td>
+    <td>${eur(-row.fees)}</td>
+    <td class="${tone(row.net)}">${eur(row.net, true)}</td>
+  </tr>`;
+}
+
+function feeReportHtml({ rows, total, incomplete }, scope, offset) {
+  const notice = incomplete ? `<p id="feeGap">${st('warn', 'Some trades may be missing. Only recorded trades are shown.', 'half')}</p>` : '';
+  const heading = `<p id="feeScope">Closed paper trades <span>${esc(scope)}</span></p>${notice}`;
+  if (!rows.length) return `${heading}<p>No closed trades recorded.</p>`;
+  return `${heading}
+    <p id="feeOrder">Highest fees first. Totals use unrounded amounts for all symbols.</p>
+    <table aria-labelledby="feeScope" aria-describedby="feeOrder${incomplete ? ' feeGap' : ''}">
+      <thead><tr><th scope="col">Symbol</th><th scope="col">Gross</th><th scope="col">Fees</th><th scope="col">Net</th></tr></thead>
+      <tbody>${rows.slice(offset, offset + FEE_PAGE_SIZE).map(feeRow).join('')}</tbody>
+      <tfoot>${feeRow(total)}</tfoot>
+    </table>`;
+}
+
+export function stepFeePage(dir) {
+  if (!feeTable) return;
+  const { report, scope } = feeTable, count = report.rows.length;
+  const lastPage = Math.ceil(count / FEE_PAGE_SIZE) - 1;
+  feePage.number = Math.max(0, Math.min(lastPage, feePage.number + dir));
+  const offset = feePage.number * FEE_PAGE_SIZE;
+  patch($('#feeReport'), feeReportHtml(report, scope, offset));
+  $('#feePages').hidden = lastPage < 1;
+  if (lastPage < 1) return;
+  $('#prevFees').disabled = feePage.number === 0;
+  $('#nextFees').disabled = feePage.number === lastPage;
+  $('#feeRange').textContent = `${offset + 1}–${Math.min(offset + FEE_PAGE_SIZE, count)} of ${count}`;
 }
 
 // Every desk and All desks on one scale; the row of the chosen desks is tinted.

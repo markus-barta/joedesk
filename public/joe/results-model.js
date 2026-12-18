@@ -596,16 +596,54 @@ export function trade(ix, k) {
     net: cents(t.net[k]), gross: cents(t.gross[k]), fees: cents(t.fees[k]), units: { net: t.net[k], gross: t.gross[k], fees: t.fees[k] } };
 }
 
+// The first trade on or after an indexed Vienna date.
+function firstTrade(ix, i) {
+  let lo = 0, hi = ix.trades.n;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (ix.trades.date[mid] < i) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+
 // A day's closed trades of the selected desks, oldest first.
 export function tradesOn(ix, k, desks) {
   const i = upper(ix.dates, k) - 1;
   if (i < 0 || ix.dates[i] !== k) return [];
   const sel = new Set(deskIdx(desks)), out = [];
-  // Trades are sorted by closedAt, so one date's trades are one run.
-  let lo = 0, hi = ix.trades.n;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (ix.trades.date[mid] < i) lo = mid + 1; else hi = mid; }
-  for (let k2 = lo; k2 < ix.trades.n && ix.trades.date[k2] === i; k2++) if (sel.has(ix.trades.desk[k2])) out.push(trade(ix, k2));
+  for (let k2 = firstTrade(ix, i); k2 < ix.trades.n && ix.trades.date[k2] === i; k2++) if (sel.has(ix.trades.desk[k2])) out.push(trade(ix, k2));
   return out;
+}
+
+// Like Desk's recent trades, stop at the earlier of generation and receipt,
+// even if a later close shares that Vienna day.
+export const reportCutoff = ix => Math.min(Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
+
+export function feesBySymbol(ix, per, desks, today) {
+  const t = ix.trades, sel = new Set(deskIdx(desks)), symbols = new Map();
+  const start = compareDates(per.start, ix.meta.trackingStart) < 0 ? ix.meta.trackingStart : per.start;
+  const end = compareDates(per.end, today) > 0 ? today : per.end;
+  const cutoff = reportCutoff(ix);
+  const from = firstTrade(ix, upper(ix.dates, addDays(start, -1))), until = upper(ix.dates, end);
+  const amounts = () => ({ count: 0, gross: 0n, fees: 0n, net: 0n });
+  const total = amounts();
+  for (let k = from; k < t.n && t.date[k] < until && t.closedAt[k] <= cutoff; k++) {
+    if (!sel.has(t.desk[k])) continue;
+    // Read only the symbol, without decoding prices, company or FX.
+    const offset = t.blob.indexOf(FIELD, t.offsets[k]) + 1;
+    const symbol = t.blob.slice(offset, t.blob.indexOf(FIELD, offset));
+    if (!symbols.has(symbol)) symbols.set(symbol, { symbol, ...amounts() });
+    const row = symbols.get(symbol);
+    row.count++; row.gross += t.gross[k]; row.fees += t.fees[k]; row.net += t.net[k];
+  }
+  const rows = [...symbols.values()];
+  for (const row of rows) {
+    total.count += row.count; total.gross += row.gross; total.fees += row.fees; total.net += row.net;
+  }
+  rows.sort((a, b) => a.fees === b.fees ? a.symbol.localeCompare(b.symbol, 'en') : a.fees > b.fees ? -1 : 1);
+  // An open day normally starts partial. An explicit gap can hide trades
+  // even when a particular desk has no recorded closes at all.
+  const inRange = k => compareDates(k, start) >= 0 && compareDates(k, end) <= 0;
+  const incomplete = [...ix.missingDays].some(inRange) || [...ix.partialDays].some(k =>
+    inRange(k) && (k !== today || ix.partialDetails.get(k)?.partialReasons?.length));
+  return { rows, total, start, incomplete };
 }
 
 // One Vienna date's closed-trade result for the selected desks.
