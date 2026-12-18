@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261217172825.0.0",
+    APP_VERSION: "261217222823.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 68,
+    RELEASE_SEQUENCE: 69,
     VERSION_HISTORY: [
+      {
+        version: "261217222823.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-17",
+        title: "Show elapsed time and gaps in Desk sparklines",
+        changes: [
+          "Release 69: Show elapsed time and gaps in Desk sparklines (#259). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261217172825.0.0",
         versionScheme: "inspr-calver-3",
