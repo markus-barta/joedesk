@@ -2772,3 +2772,24 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 73: Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 74 candidate
+
+Reserved `261218211634.0.0` at `2026-12-18T21:16:34Z` using `inspr-calver-3`, stable sequence 74.
+The release ticket is `null`. The base is `1a94612e8edfe903203c2fe1e86d1ed0a8a157a2`.
+
+- #275 Cut CI preview time by 39.5% locally with parallel proxy and actor captures (`e589acbe96f3ea253e5206c88033c4663cbdb459`)
+- #276 Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (`844fdb9ee8e56aac764b1947a1df9504fa0469e5`)
+- #284 r78-b · Speed up the P5 Settings browser gate (`1e9edb3601d4fd320de885f4ca3485d6b94a992d`)
+- #277 Show best and worst days in the visible Account window (`40ec4f982354ee8dcb12009bd963559d5d18fa1c`)
+- #278 History: summarize daily moves in the visible window (`160f8080200b43ff88fd0880dbc115a4f92e729f`)
+- #279 Results: summarize active trading days in Trade profile (r76-b) (`3cc761e057600cf7d185f8ea8a567758415475c5`)
+- #280 r77-b · Show paper desk check-ins and runtime status in Settings (`60a24a88abb3ceade9583f69b862df96ffdb8980`)
+- #281 Desk: Show unrealized P&L movers for open paper positions (`532f6b996cffa2540eecd0fbc4adf10685543bed`)
+
+Sequence 73 (`261218154345.0.0`) was published on `main` at `27ed6957b816fae0690416de4497406472453efc` by PR #282 and live on csb0 since 2026-12-18 19:27 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 74: Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281). The contract set is unchanged.
+
+Publication and deployment require separate approval.

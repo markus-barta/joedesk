@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261218154345.0.0",
+    APP_VERSION: "261218211634.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 73,
+    RELEASE_SEQUENCE: 74,
     VERSION_HISTORY: [
+      {
+        version: "261218211634.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-18",
+        title: "Release 74 · #275, #276, #284, #277, #278, #279, #280, #281",
+        changes: [
+          "Release 74: Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261218154345.0.0",
         versionScheme: "inspr-calver-3",
