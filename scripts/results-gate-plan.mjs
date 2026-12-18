@@ -240,6 +240,26 @@ export function selectP4Scenarios(options = {}, views = P4_VIEWS) {
   return P4_SCENARIOS.filter(s => groups.has(s.name));
 }
 
+// Balance whole groups by observed browser time in each mode.
+// The subset keeps much more of ingress and r1 than of period-hint. With
+// only two browsers, simply truncating the three-browser plan would leave
+// two thirds of the work on the parent. Keep phone measurements there, and
+// leave host checks, future groups and the post-join budget to the gate.
+export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
+  if (focused || cpus < 4) return [];
+  let batches;
+  if (cpus < 6) {
+    batches = zoneSubset
+      ? [['design', 'states', 'partial-days', 'missing-days']]
+      : [['design', 'partial-days', 'missing-days']];
+  } else {
+    batches = zoneSubset
+      ? [['states', 'vienna', 'partial-days'], ['design', 'ingress']]
+      : [['states', 'partial-days'], ['design', 'fixtures', 'vienna', 'missing-days']];
+  }
+  return batches.map(batch => batch.filter(name => selectedNames.has(name))).filter(batch => batch.length);
+}
+
 export function summarizeP4Views(views, full = P4_VIEWS) {
   const checks = views.reduce((n, v) => n + v.checks, 0);
   const fullChecks = full.reduce((n, v) => n + v.checks, 0);

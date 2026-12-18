@@ -11,7 +11,7 @@
 // One browser per worker; screenshots go to the QA folder.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import assert from 'node:assert/strict';
-import { homedir, cpus, hostname } from 'node:os';
+import { availableParallelism, homedir, cpus, hostname } from 'node:os';
 import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
@@ -25,7 +25,7 @@ import { CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
 import { runResultsBudget, resultsBudgetTable } from './browser/results-budget.mjs';
 import { designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } from './browser/results.mjs';
 import { realResultsFixtures } from './results-fixtures.mjs';
-import { P4_SCENARIOS, createP4Views, createP4ViewRecorder, p4ViewKey, selectP4Views, summarizeP4Views } from './results-gate-plan.mjs';
+import { P4_SCENARIOS, createP4Views, createP4ViewRecorder, p4ViewKey, p4WorkerBatches, selectP4Views, summarizeP4Views } from './results-gate-plan.mjs';
 import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs';
 import { TERMS } from '../public/joe/terms.js';
 
@@ -372,9 +372,11 @@ async function checkMetricGeometry(page, tag) {
   check('AC-36', `${tag}: both metric values fit inside their card and reserved rows without clipping or horizontal scroll`, geometry.length === 8 && geometry.every(g => g.ok), geometry.filter(g => !g.ok));
 }
 const click = async (page, selector) => { await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`); await settle(page); };
-// The window as the phone shows it (a sheet sits at the bottom of the window, not of the page).
-const viewShot = async (page, name, what) => {
-  const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
+// Use the same fast lossless PNG encoding as functional full-page shots.
+// Without a crop, keep the phone sheet at the bottom of the visible window.
+const viewShot = async (page, name, what, clip) => {
+  const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true,
+    ...(clip ? { clip, captureBeyondViewport: true } : {}) });
   writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
   shots.push({ file: `${name}.png`, what });
 };
@@ -728,10 +730,9 @@ async function designBoard(now = NOW, fleetConfig = null, edit = null) {
 }
 const reset = async () => { for (const s of ['#periodSeg [data-period="week"]', '#deskSeg [data-desk="all"]']) await click(page, s); };
 
-const workers = startGroupWorkers(import.meta.url, process.env.JOED_P4_ONLY ? [] : [
-  ['partial-days', 'fixtures'],
-  ['design', 'states', 'vienna', 'missing-days'],
-].map(batch => batch.filter(name => selectedNames.has(name))).filter(batch => batch.length), { timing, results, shots });
+const parallelism = availableParallelism();
+const batches = p4WorkerBatches({ cpus: parallelism, zoneSubset, focused: Boolean(process.env.JOED_P4_ONLY) }, selectedNames);
+const workers = startGroupWorkers(import.meta.url, batches, { timing, results, shots, cpus: parallelism });
 try {
   timing.enter('host-timezone');
   requireView('host-timezone', 'hosts');
@@ -1180,9 +1181,8 @@ try {
       check('P3-follow-up', `${tag}: the longest state and heartbeat keep each card header in one box, nothing overlaps`, !sweep.cards.length && !sweep.overlaps.length && sweep.scroll <= sweep.inner, { cards: sweep.cards, overlaps: sweep.overlaps.slice(0, 3) });
       if (!font) {
         const r = await page.evaluate(`(() => { const b = document.querySelector('.desk-grid').getBoundingClientRect(); return { y: b.top + scrollY - 8, h: b.height + 16 }; })()`);
-        const { data } = await page.s('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: r.y, width: 390, height: r.h, scale: 1 }, captureBeyondViewport: true });
-        writeFileSync(join(QA_DIR, `390-${theme}-desk-cards.png`), Buffer.from(data, 'base64'));
-        shots.push({ file: `390-${theme}-desk-cards.png`, what: 'Desk cards at 390: "Checked in … ago" right-aligned on the name row' });
+        await viewShot(page, `390-${theme}-desk-cards`, 'Desk cards at 390: "Checked in … ago" right-aligned on the name row',
+          { x: 0, y: r.y, width: 390, height: r.h, scale: 1 });
       }
     }
   }
@@ -1644,9 +1644,7 @@ try {
         }
         if (!viewport.mobile || viewport.name === '360') {
           const name = `${viewport.name}-${theme}-results-trade-amount-${viewport.mobile ? 'sheet' : 'panel'}-full-crop`;
-          const { data } = await page.s('Page.captureScreenshot', { format: 'png', clip: crop.clip, captureBeyondViewport: true });
-          writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-          shots.push({ file: `${name}.png`, what: `Full list at the tested width, height expanded only for capture: every symbol/name first line, manual company hyphens, amount, price and fee${viewport.mobile ? '' : '; 16 px right margin'}` });
+          await viewShot(page, name, `Full list at the tested width, height expanded only for capture: every symbol/name first line, manual company hyphens, amount, price and fee${viewport.mobile ? '' : '; 16 px right margin'}`, crop.clip);
         }
       } finally {
         await page.evaluate(`(() => {
@@ -1671,9 +1669,7 @@ try {
         return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
       })()`);
       const name = `${viewport.name}-${theme}-results-trade-amount-${viewport.mobile ? 'sheet' : 'panel'}-crop`;
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true });
-      writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-      shots.push({ file: `${name}.png`, what: 'Full −€ 1.000.000,12 result; eight-decimal prices and company name yield first' });
+      await viewShot(page, name, 'Full −€ 1.000.000,12 result; eight-decimal prices and company name yield first', clip);
       if (viewport.mobile) await key(page, 'Escape');
       else await click(page, `#cal [data-day="${initialDay}"]`);
       const closed = await rects(page, SHIFT);
@@ -1746,9 +1742,7 @@ try {
     const crop = async (name, what) => {
       const clip = await page.evaluate(`(() => { const r = document.querySelector('.calcard').getBoundingClientRect();
         return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-      writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-      shots.push({ file: `${name}.png`, what });
+      await viewShot(page, name, what, clip);
     };
     const inspectMonth = async (viewport, theme, month) => {
       const tag = `${viewport.name} ${theme} ${month}`;
@@ -1997,10 +1991,10 @@ try {
     const crop = async (viewport, theme, suffix) => {
       const clip = await page.evaluate(`(() => { const r = document.getElementById('rhero').getBoundingClientRect();
         return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const file = `${viewport.name}-${theme}-results-period-${suffix}-hero.png`;
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true });
-      writeFileSync(join(QA_DIR, file), Buffer.from(data, 'base64'));
-      shots.push({ file, what: suffix === 'hint' ? 'Full hero and unchanged chart: the design\'s 300/280 px desktop columns (the whole hero at 768), incl. 2 partial days, including one escalated date' : 'Full hero and chart: no partial hint, with the same two-line phone reserve' });
+      const what = suffix === 'hint'
+        ? 'Full hero and unchanged chart: the design\'s 300/280 px desktop columns (the whole hero at 768), incl. 2 partial days, including one escalated date'
+        : 'Full hero and chart: no partial hint, with the same two-line phone reserve';
+      await viewShot(page, `${viewport.name}-${theme}-results-period-${suffix}-hero`, what, clip);
     };
     const viewports = [...VIEWPORTS, { name: '360', width: 360, height: 800, mobile: true },
       { name: '768', width: 768, height: 1024, mobile: false }];
@@ -2244,9 +2238,7 @@ try {
     const cropNoteView = async (selector, name, what, scale = 1) => {
       const clip = await page.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
         return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: ${scale} }; })()`);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-      writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-      shots.push({ file: `${name}.png`, what });
+      await viewShot(page, name, what, clip);
     };
     const viewports = [...VIEWPORTS, { name: '360', width: 360, height: 800, mobile: true }];
     for (const viewport of viewports) for (const theme of THEMES) {
@@ -2639,9 +2631,7 @@ try {
         const cropSheet = async (name, what) => {
           const clip = await page.evaluate(`(() => { const r = document.getElementById('daySheet').getBoundingClientRect();
             return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-          const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-          writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-          shots.push({ file: `${name}.png`, what });
+          await viewShot(page, name, what, clip);
         };
         const expected = M.partialReasons(growingReasons.days.find(d => d.date === growingDay)).map(r => r.text);
         const growingName = `${viewport.name}-${theme}-results-partial-growing-reasons`;

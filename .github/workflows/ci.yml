@@ -36,7 +36,7 @@ jobs:
       - name: Rebuild contracts, incident fixtures and time vectors
         run: npm run test:contracts
       - name: Browser scheduling and readiness regressions
-        run: node --test test/browser-ci-speed.mjs test/browser-signed-out-workers.mjs test/browser-screenshots.mjs
+        run: node --test test/browser-ci-speed.mjs test/browser-signed-out-workers.mjs test/browser-screenshots.mjs test/browser-p4-speed.mjs
       - name: Board UI modules (health, history continuity, formatting, host gate)
         run: npm run test:ui
       - name: Server contract tests (disposable tmpfs container)
