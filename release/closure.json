@@ -264,13 +264,13 @@
     },
     {
       "path": "public/joe/settings-model.js",
-      "size": 49246,
-      "sha256": "dd5fbab29ed1e92b5ec1bb15c856aff44ffb3cb3623f514e91bb904b507b2845"
+      "size": 52505,
+      "sha256": "23a3bd2dcf5f2ec31d00fbb20c0ea262cca9064780e3ad0ae4152837e95eb2df"
     },
     {
       "path": "public/joe/settings.js",
-      "size": 63594,
-      "sha256": "10931ee9165c597f9fe6f52bbd19f7b814864313b5c95e025d0ccb58ce7920c3"
+      "size": 64619,
+      "sha256": "eb2b4bc57e55347781fc6fe4b3419ff29bba59f27c01eba050989d606a07f659"
     },
     {
       "path": "public/joe/terms.js",
