@@ -14,7 +14,8 @@ import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
-import { designFleet, designActions, designSnapshot, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
+import { designFleet, designActions, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
+import { controlCentre, createSettingsFixtures, settingsBatches } from './browser/settings-run.mjs';
 import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
 import { designResults } from './browser/results.mjs';
 import { pngColours } from './browser/pixels.mjs';
@@ -98,8 +99,9 @@ browser.on(m => {
 });
 const intercept = async next => { route = next; await page.setFetch(next ? [{ urlPattern: `*${next.match}*` }] : null); };
 
-async function designBoard({ fleet = designFleet(), actions = designActions(), raw = null, noFleet = false, snapshot: snap = {} } = {}) {
-  const { snapshot, history } = designSnapshot(NOW, snap);
+const fixtures = createSettingsFixtures();
+async function designBoard({ fleet = designFleet(), actions = designActions(), raw = null, noFleet = false, snapshot: snap } = {}) {
+  const { snapshot, history } = fixtures.board(snap);
   const b = await startBoard({ history, fleetConfig: noFleet || raw !== null ? null : fleet, fleetConfigRaw: raw, fleetActions: actions });
   boards.push(b);
   b.setNow(NOW);
@@ -113,19 +115,15 @@ const served = async b => (await fetch(`${b.url}fleet-config.json`, { headers: {
 // ---------- Page helpers ----------
 const ev = expr => page.evaluate(expr).then(copyText);
 const click = async sel => { await ev(`document.querySelector(${J(sel)}).click()`); await settle(page); };
-async function centre(sel, scroll = true) {
-  if (scroll) { await ev(`(() => { const e = document.querySelector(${J(sel)}); const r = e.getBoundingClientRect(); if (r.top < 120 || r.bottom > innerHeight - 140) e.scrollIntoView({ block: 'center' }); })()`); await settle(page); }
-  return ev(`(() => { const r = document.querySelector(${J(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-}
 async function mouseAt(p) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: p.x, y: p.y, button: 'left', clickCount: 1 });
   await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: p.x, y: p.y, button: 'left', clickCount: 1 });
   await settle(page);
 }
-const mouse = async (sel, scroll = true) => mouseAt(await centre(sel, scroll));
+const mouse = async (sel, scroll = true) => mouseAt(await controlCentre(page, sel, scroll));
 async function tap(sel) {
-  const p = await centre(sel);
+  const p = await controlCentre(page, sel);
   await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p.x, y: p.y }] });
   await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await settle(page);
@@ -304,10 +302,7 @@ async function settingFormChecks(tag, viewport, theme, fleet) {
 }
 
 // ---------- 1 · Clean: the design settings at every viewport and theme ----------
-const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : [
-  ['sweep', 'edit', 'stale'],
-  ['executor', 'cash', 'not-exact', 'positions', 'focus'],
-], { timing, results, shots });
+const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : settingsBatches(), { timing, results, shots });
 try {
   if (run('design')) {
     const fleet = designFleet();
@@ -572,7 +567,7 @@ try {
       shots.push({ file: `${name}.png`, what: `Paper-account cash: ${name}` });
     };
     for (const viewport of viewports) for (const theme of THEMES) {
-      const { snapshot: base } = designSnapshot(NOW);
+      const base = fixtures.snapshot();
       const b = await startBoard({ fleetConfig: designFleet() }); boards.push(b);
       let seq = base.seq, offset = 0;
       const push = async (phase, seconds) => {
@@ -676,7 +671,7 @@ try {
     const nulls = JSON.parse(readFileSync(new URL('../fixtures/positions-null.json', import.meta.url)));
     const unmapped = JSON.parse(readFileSync(new URL('../fixtures/positions-unmapped.json', import.meta.url)));
     for (const viewport of [...VIEWPORTS, { ...PHONE, name: '360', width: 360 }]) for (const theme of THEMES) {
-      const { snapshot } = designSnapshot(NOW);
+      const snapshot = fixtures.snapshot();
       snapshot.positions.rows = structuredClone(nulls.positions.rows);
       for (const row of snapshot.positions.rows) row.updatedAt = NOW;
       const b = await startBoard({ fleetConfig: designFleet() }); boards.push(b); b.setNow(NOW);
@@ -819,7 +814,7 @@ try {
       const baseline = await geometry();
       const headerClass = await ev(`document.getElementById('hdrHealth').className`);
       const brokerWord = await ev(`document.querySelector('#healthPop [data-term="broker"]').parentElement.textContent`);
-      const { snapshot } = designSnapshot(NOW);
+      const snapshot = fixtures.snapshot();
       const healthy = structuredClone(snapshot.safety.executor);
       const cases = [
         { name: 'degraded-no-reason', fields: { status: 'degraded' }, tone: 'warn', label: 'Board OK', headerTone: 'ok', start: 'Degraded · broker reachable', ledger: null, problem: null },
@@ -1583,7 +1578,7 @@ try {
       if (!viewport.mobile) {
         // With a mouse the hover style is live: the option under the pointer
         // is tinted while the pointer is there, and only then.
-        await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await centre('[data-themeopt="system"]', false) }); await settle(page);
+        await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await controlCentre(page, '[data-themeopt="system"]', false) }); await settle(page);
         const over = await tints();
         await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 }); await settle(page);
         const away = await tints(), system = over.find(t => t.opt === 'system');
