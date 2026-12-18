@@ -270,13 +270,17 @@ export const forgetAccountWorker = () => {
   try { reader.worker?.terminate?.(); } catch { /* already gone */ }
   Object.assign(reader, { worker: null, failures: 0, waiting: null, reading: null });
 };
-// The live value at the end of the chosen source, kept per series and value.
-const merged = { key: null, series: null };
+// Keep both sources: even when the chart draws snapshots, daily changes
+// use the broker's last observation of each Vienna day in the same window.
+const merged = { short: {}, daily: {} };
+const liveKey = live => (live ? `${live.t}|${live.observedAt}|${live.amount}` : '');
 function seriesFor(source, live) {
-  const base = store.value?.[source] ?? M.emptySeries(source);
-  const key = `${store.version}|${source}|${live?.t ?? ''}|${live?.amount ?? ''}`;
-  if (merged.key !== key) { merged.key = key; merged.series = M.withLive(base, live); }
-  return merged.series;
+  const cached = merged[source], key = `${store.version}|${liveKey(live)}`;
+  if (cached.key !== key) {
+    cached.key = key;
+    cached.series = M.withLive(store.value?.[source] ?? M.emptySeries(source), live);
+  }
+  return cached.series;
 }
 // One plain line under the chart about the history shown, or ''. A failed
 // read leads, then the store's own state, then a range longer than the record.
@@ -326,7 +330,6 @@ const chartDraw = (el, o) => { counts.chart++; return drawChart(el, o); };
 // shows; drawn: what moveLive needs to move a new one in place; fine: the
 // window ends at "now" itself (zoomed in, a minute is more than a pixel).
 const last = { ctx: null, key: null, scale: null, series: null, live: null, frame: 0, moved: null, drawn: null, fine: false };
-const liveKey = live => (live ? `${live.t}|${live.amount}` : '');
 const motion = { from: null, start: 0 };
 // The automatic fits' margin: a share of the values' range on each side.
 const AXIS_MARGIN = 0.08;
@@ -554,25 +557,52 @@ function drawStrip(series, full, [a, b], settled) {
 // ---------- Parts that follow the window ----------
 // Keep cents and any extra recorded precision. Even a sub-cent fall must
 // remain distinguishable from a window with no drawdown.
-const windowMoney = n => money(n, 'EUR', false, Math.max(2, unitsDecimal(n).split('.')[1]?.length ?? 0));
-function windowHtml(series, shown) {
+const windowMoney = (n, signed = false) => money(n, 'EUR', signed, Math.max(2, unitsDecimal(n).split('.')[1]?.length ?? 0));
+const windowDate = at => `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
+const windowPct = ({ change, pct }) => change !== 0n && pct === 0n ? `<0,01${NB}%` : M.pctText(pct);
+function dailyHtml({ best, worst, up, down, flat }) {
+  const counts = `${up} up · ${down} down${flat ? ` · ${flat} flat` : ''}`;
+  const item = (label, point) => {
+    const tone = point.change > 0n ? ' gain' : point.change < 0n ? ' loss' : '';
+    const date = windowDate(new Date(point.t).toISOString());
+    return `<p style="flex:auto;overflow-wrap:anywhere">
+      <span class="ink2">${label}</span> <span class="muted">· ${esc(date)}</span><br>
+      <b class="acct-fig${tone}">${esc(windowMoney(point.change, true))}</b> <span class="muted">${esc(windowPct(point))}</span></p>`;
+  };
+  const days = best.t === worst.t ? item('Best and worst day', best) : item('Best day', best) + item('Worst day', worst);
+  return `<div id="acctDaily" style="flex:2 1 320px;min-width:0">
+    <div class="account-line"><b id="acctDailyTitle" title="Changes in euros between the last values of consecutive Vienna days in this window">Daily changes</b><span class="muted">· ${counts}</span></div>
+    <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}</div></div>`;
+}
+function windowHtml(series, shown, daily, narrow) {
   const { count, high, low, drawdown } = M.windowSummary(series, shown);
   const short = series.source === 'short';
   const observations = `${count} ${short ? 'snapshot' : 'daily value'}${count === 1 ? '' : 's'}`;
-  const item = (label, amount, detail, tone = '') => `<p class="acct-item" style="flex:auto;overflow-wrap:anywhere">
-    <span class="ink2">${label}</span><br><b class="acct-fig${tone}">${esc(amount)}</b><br><span class="muted">${esc(detail)}</span></p>`;
+  const item = (label, amount, detail, tone = '') => `<span class="acct-item" style="flex:auto;overflow-wrap:anywhere">
+    <span class="ink2">${label}</span><br><b class="acct-fig${tone}">${esc(amount)}</b><br><span class="muted">${esc(detail)}</span></span>`;
   const extreme = (label, point) => {
     if (!point) return item(label, '—', '');
     const at = new Date(point.t).toISOString();
-    const when = short ? `${dayDM(at)}, ${viennaTimeHM(at)}` : `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
+    const when = short ? `${dayDM(at)}, ${viennaTimeHM(at)}` : windowDate(at);
     return item(label, windowMoney(point.u), when);
   };
   const label = '<span title="Maximum drawdown from a preceding high in this window, measured in euros">Biggest drop</span>';
   const dip = !drawdown ? item(label, '—', 'Need 2 points')
     : drawdown.change === 0n ? item(label, 'None', `0${NB}%`)
-    : item(label, windowMoney(drawdown.change), drawdown.pct === 0n ? `<0,01${NB}%` : M.pctText(drawdown.pct), ' loss');
-  return `<div class="account-line"><b id="acctWindowTitle">Visible window</b><span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span></div>
-    <div class="account-line" role="group" aria-labelledby="acctWindowTitle">${extreme('High', high)}${extreme('Low', low)}${dip}</div>`;
+    : item(label, windowMoney(drawdown.change), windowPct(drawdown), ' loss');
+  const title = `<b id="acctWindowTitle">Visible window</b> <span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span>`;
+  const figures = `<span class="account-line" role="group" aria-labelledby="acctWindowTitle">${extreme('High', high)}${extreme('Low', low)}${dip}</span>`;
+  const changes = count < 2 ? null : M.dailyChanges(daily, shown);
+  // On phones the existing facts make one large tap target. Keep the
+  // chart and its controls together until the viewer asks for more.
+  if (changes && narrow) return `<details id="acctDays">
+    <summary id="acctDaysToggle" style="cursor:pointer;text-align:right;color:var(--accent-ink);padding-top:2px">
+      <span style="float:left;color:var(--ink)">${title}</span><b>${short ? 'Days' : 'Daily changes'}</b>
+      <span style="display:block;clear:both;padding-top:2px;text-align:left;color:var(--ink)">${figures}</span>
+    </summary>${dailyHtml(changes)}</details>`;
+  const facts = `<div class="account-line">${title}</div>${figures}`;
+  return changes ? `<div class="account-line" style="padding:0;column-gap:24px">
+    <div style="flex:3 1 320px;min-width:0">${facts}</div>${dailyHtml(changes)}</div>` : facts;
 }
 
 // The change line (or the value's state), the pressed range and the line
@@ -583,7 +613,12 @@ function syncWindowParts() {
   if (!ctx) return;
   const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
   const series = last.series ?? seriesFor(source, null), now = ctx.now ? Date.parse(ctx.now) : null;
-  patch($('#acctWindow'), AS.shown ? windowHtml(series, AS.shown) : '');
+  // Keep the phone disclosure open across range changes and live updates.
+  const open = $('#acctDays')?.open, daily = source === 'daily' ? series : seriesFor('daily', last.live);
+  if (patch($('#acctWindow'), AS.shown ? windowHtml(series, AS.shown, daily, phone()) : '') && open) {
+    const days = $('#acctDays');
+    if (days) days.open = true;
+  }
   const range = AS.full && AS.shown ? M.windowRange(AS.full, AS.shown, source, AS.range) : AS.view ? null : AS.range;
   for (const b of $$('#acctRanges [data-acct-range]')) setAttrs(b, { 'aria-pressed': b.dataset.acctRange === range });
   const box = $('#acctChange');
