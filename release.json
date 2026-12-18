@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261218031828.0.0",
+  "version": "261218074104.0.0",
   "release_channel": "stable",
-  "release_sequence": 70,
+  "release_sequence": 71,
   "status": "candidate",
-  "note": "Release 70: Compare today’s closed paper trades with the week on each desk (#261). The contract set is unchanged."
+  "note": "Release 71: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). The contract set is unchanged."
 }

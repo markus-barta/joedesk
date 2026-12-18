@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261218031828.0.0",
+    APP_VERSION: "261218074104.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 70,
+    RELEASE_SEQUENCE: 71,
     VERSION_HISTORY: [
+      {
+        version: "261218074104.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-18",
+        title: "Release 71 · #262, #264",
+        changes: [
+          "Release 71: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261218031828.0.0",
         versionScheme: "inspr-calver-3",
