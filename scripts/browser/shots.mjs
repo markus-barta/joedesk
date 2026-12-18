@@ -68,13 +68,17 @@ export function functionalWaits(page, enabled = true) {
 export async function waitFor(page, expression, timeout = 15000) {
   // Measure the deadline on the host's monotonic clock. A wall clock step
   // during navigation must not consume (or extend) the timeout.
-  const until = performance.now() + timeout;
-  let delay = functional.has(page) ? 10 : 100;
+  const start = performance.now(), until = start + timeout;
+  const fast = functional.has(page);
+  let delay = fast ? 10 : 100;
   for (;;) {
     try { if (await page.evaluate(`Boolean(${expression})`)) return; } catch { /* the document is still navigating */ }
     if (performance.now() > until) throw new Error(`timed out waiting for ${expression}`);
     await new Promise(r => setTimeout(r, delay));
-    delay = Math.min(100, delay * 2);
+    // Functional reloads usually settle in a few hundred ms. Check roughly
+    // once per frame in that window instead of sleeping up to 100 ms past
+    // readiness. Back off as before for long waits and calibrated workloads.
+    delay = fast && performance.now() - start < 500 ? 16 : Math.min(100, delay * 2);
   }
 }
 

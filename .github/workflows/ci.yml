@@ -35,6 +35,8 @@ jobs:
       - run: npm run check
       - name: Rebuild contracts, incident fixtures and time vectors
         run: npm run test:contracts
+      - name: Browser scheduling and readiness regressions
+        run: node --test test/browser-ci-speed.mjs
       - name: Board UI modules (health, history continuity, formatting, host gate)
         run: npm run test:ui
       - name: Server contract tests (disposable tmpfs container)
@@ -140,8 +142,9 @@ jobs:
           board_mode=--full
           if [ "$GITHUB_EVENT_NAME" = 'pull_request' ]; then board_mode=--subset; fi
           JOED_QA_DIR="$JOED_QA_ROOT/p3" node scripts/browser-p3.mjs "$board_mode" || status=$?
-          # JOED-190: the full signed-out matrix runs as 4 parallel shards; the
-          # runner proves every planned case ran exactly once across them.
+          # The PR subset keeps all auth shapes together per width (up to
+          # two browsers). Full runs retain four shards and never nest workers.
+          # Both check executed cases against the original plan before Results.
           if [ "$board_mode" = --subset ]; then
             TZ=UTC node scripts/browser/signed-out-pages.mjs --subset || status=$?
           else

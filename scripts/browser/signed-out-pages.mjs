@@ -1,8 +1,10 @@
-// The actual app, native page/worker transports, one owned headless browser.
+// The actual app, native page/worker transports, one owned headless browser per worker.
 import assert from 'node:assert/strict';
+import { parentPort, workerData } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
 import { nativeAuthShapes, reasons, widths, screens, pageFixture, dirtyPreview, retainedDocument, assertSignedOutPage, blame } from '../../test/fixtures/signed-out-cases.mjs';
 import { nativeAuthPaths, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags, assertSignedOutTransportCoverage } from '../signed-out-plan.mjs';
+import { parallelWidths, runSignedOutWidths, widthPlan } from './signed-out-widths.mjs';
 import { runSignedOutShards } from './signed-out-shards.mjs';
 import { history as accountHistory } from '../../test/fixtures/account-fixtures.mjs';
 import { launch, openPage } from './cdp.mjs';
@@ -13,10 +15,17 @@ const nativeShapes = nativeAuthShapes;
 const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'results.json', 'fleet-config.json', 'fleet-config/actions.json', 'board-settings.json', 'account-history.json'];
 const options = parseSignedOutOptions(process.argv.slice(2));
 const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativeShapes, reasons, screens, endpoints });
-const plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
-if (!options.parallel) console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
+let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
 const f = pageFixture(), account = accountHistory();
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
+if (parentPort) plan = widthPlan(plan, workerData.width);
+console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
+if (parallelWidths(plan)) {
+  const started = performance.now();
+  const total = await runSignedOutWidths(plan);
+  console.log(`${total} signed-out browser cases passed across both widths in ${((performance.now() - started) / 1000).toFixed(1)} s; all native auth shapes exercised on every transport per width`);
+  process.exit(0);
+}
 const board = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
 board.setNow(f.data.receivedAt);
 let browser, checked = 0, stage = 'launch';
@@ -416,7 +425,7 @@ try {
 } catch (error) {
   console.error(`Failed at ${stage}`); throw error;
 } finally {
-  if (browser) await browser.close();
-  await board.close();
+  try { if (browser) await browser.close(); } finally { await board.close(); }
   console.log('Owned browser and synthetic fixture server closed');
 }
+if (parentPort) parentPort.postMessage(tags);
