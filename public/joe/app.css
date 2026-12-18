@@ -297,6 +297,30 @@ code, .mono { font-family: var(--mono); font-size: 11.5px; }
 .hcard { padding: 18px 20px 14px; margin-top: 12px; }
 .hcard .lg { white-space: normal; }
 .hist-chart { height: 340px; margin-top: 8px; }
+/* Reserve the measured rows during selection and feed changes. Longer
+   amounts and repeated-hour time zones can always wrap onto another line. */
+.hist-drawdown {
+  display: grid; grid-template-columns: 1.3fr 1fr 1fr 1.75fr auto; column-gap: 14px;
+  grid-template-areas: "figure peak trough recovery notes"; align-items: center;
+  margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); min-height: calc(2lh + 11px);
+  font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere;
+}
+.dd-label, .dd-notes { color: var(--ink-3); font-size: 12.5px; }
+.dd-figure { grid-area: figure; }
+.dd-figure strong { display: block; font-size: 15px; font-weight: 600; }
+.dd-peak { grid-area: peak; }
+.dd-trough { grid-area: trough; }
+.dd-recovery { grid-area: recovery; }
+.dd-notes { grid-area: notes; text-align: right; color: var(--warn); }
+.dd-empty { grid-column: peak-start / recovery-end; grid-row: 1; color: var(--ink-2); }
+@media (max-width: 900px) {
+  .hist-drawdown {
+    grid-template-columns: 1.25fr 1fr; row-gap: 4px; min-height: calc(5lh + 19px); align-content: center;
+    grid-template-areas: "figure notes" "peak trough" "recovery recovery";
+  }
+  .dd-recovery .dd-label { display: none; }
+  .dd-empty { grid-column: 1 / -1; grid-row: 2 / 4; }
+}
 .hist-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 44px; }
 .facts-dl { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 0; margin: 0; }
 .facts-dl dt, .facts-dl dd { padding: 9px 0; border-top: 1px solid var(--line); margin: 0; }
@@ -695,8 +719,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
    that steps its size down to the tile's own width (never clips), what it means. */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 /* More stats stays in the document while closed, out of layout and tab order. */
-.more-stats > summary, #symbolFees > summary, #howCounted > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
-.more-stats:not([open]) > :not(summary), #howCounted:not([open]) > :not(summary) { display: none; }
+.more-stats > summary, #symbolFees > summary, #tradeProfile > summary, #howCounted > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.more-stats:not([open]) > :not(summary), #tradeProfile:not([open]) > :not(summary), #howCounted:not([open]) > :not(summary) { display: none; }
 .more-stats #periodResult { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .tile { container-type: inline-size; display: grid; grid-template-rows: 26px 30px 18px; row-gap: 2px; min-width: 0; padding: 12px 14px 11px; }
 .tile-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -712,11 +736,16 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .tmean { font-size: 12px; line-height: 18px; color: var(--ink-3); white-space: nowrap; }
 
 /* Recorded trades only. Allow long symbols and every digit to wrap in place. */
-#symbolFees { font-size: 13px; line-height: 19px; overflow-wrap: anywhere; scroll-margin-top: 76px; }
+#symbolFees, #tradeProfile { font-size: 13px; line-height: 19px; overflow-wrap: anywhere; scroll-margin-top: 76px; }
+#tradeProfile .card { padding: 14px; color: var(--ink-2); }
+#tradeProfile dl { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin: 10px 0; }
+#tradeProfile dd { margin: 2px 0 0; color: var(--ink); font-size: 17px; line-height: 23px; font-weight: 650; }
+#tradeProfile small { display: block; color: var(--ink-2); font-size: 13px; line-height: 19px; font-weight: 500; }
+@media (max-width: 960px) { #tradeProfile dl { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 #feeReport { color: var(--ink-2); padding-bottom: 12px; }
 #feeScope { display: flex; flex-wrap: wrap; column-gap: 12px; color: var(--ink); font-weight: 600; }
-#feeGap .st { white-space: normal; align-items: flex-start; margin: 4px 0; }
-#feeGap .i { margin-top: 2px; }
+#feeGap .st, #tradeProfile .st { white-space: normal; align-items: flex-start; margin: 4px 0; }
+#feeGap .i, #tradeProfile .i { margin-top: 2px; }
 #feeReport table { margin-top: 8px; width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 #feeReport :is(th, td) { text-align: right; padding: 8px 0 8px 6px; font-weight: 500; }
 #feeReport th:first-child { padding-left: 0; text-align: left; }
@@ -884,7 +913,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .tile-top h3 { line-height: 17px; }
   .tval { height: 52px; }
   /* Phones put a pair's two values on their own lines, each sized to the tile. */
-  .tval .pair-value { display: block; font-size: min(22px, calc((100cqw - 18px) / var(--characters) * 1.45)); line-height: 26px; }
+  .tval .pair-value { display: block; font-size: min(19px, calc((100cqw - 18px) / var(--characters) * 1.45)); line-height: 26px; }
   .tval .pair-value .sl { margin: 0 5px 0 0; }
   .tmean { line-height: 16px; white-space: normal; }
   .brow { grid-template-columns: 96px minmax(0, 1fr) 92px; height: 48px; }
@@ -908,6 +937,12 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .trow .name { min-width: 0; }
   /* The sheet ends above the home indicator once the page may cover it. */
   .sheet .dlg-b { padding-bottom: 20px; padding-bottom: calc(20px + var(--safe-bottom)); }
+}
+@media (max-width: 480px) {
+  #tradeProfile dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* Keep the same rows when a partial period has no recorded trades. */
+  .rhero .say { min-height: 3lh; }
+  .cal-legend > span:last-child { flex-basis: 100%; }
 }
 /* Seven 44 px days plus gutters/gaps do not fit on small phones. Keep
    full dates in a three-column agenda; the 42 slots retain a stable height.

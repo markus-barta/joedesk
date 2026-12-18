@@ -246,9 +246,10 @@ const numbers = (view, per, desks) => M.moneyContext(view.ix, view, per, desks);
 // its inputs change (record, snapshot money, History, the controls, the width).
 let last = null;
 let feeTable = null;
+let profileRequest = null;
 // Keep the page across a resize, but release the old index with the chart.
 const feePage = { key: null, number: 0 };
-export const forgetResults = () => { last = feeTable = null; };
+export const forgetResults = () => { last = feeTable = profileRequest = null; };
 
 export function renderResults(ctx) {
   const view = resultsView(ctx);
@@ -256,8 +257,8 @@ export function renderResults(ctx) {
   if (!RS.moved || !RS.anchor) { RS.anchor = RS.sel = today; RS.cal = M.ymOf(today); }
   // A waiting link applies against the authoritative today and tracking start.
   settleResultsRoute(view);
-  const feeStatus = $('#symbolFees')?.open ? feeProblem(view) : null;
-  const sig = [ix, view.cols, view.reason, view.cell?.state, today, feeStatus, view.todayUnits.join(), view.moneyCells.map(c => c?.reason).join(), view.basis, view.positions.map(p => `${p.desk}|${p.symbol}|${p.company}|${p.openedAt}`).join(),
+  const tradeStatus = feeProblem(view), feesOpen = $('#symbolFees')?.open;
+  const sig = [ix, view.cols, view.reason, view.cell?.state, today, tradeStatus, feesOpen, view.todayUnits.join(), view.moneyCells.map(c => c?.reason).join(), view.basis, view.positions.map(p => `${p.desk}|${p.symbol}|${p.company}|${p.openedAt}`).join(),
     JSON.stringify(RS), $('#curve').clientWidth, $('#daySheet')?.open];
   // While a link waits, the address keeps it (app.js writes nothing).
   const address = () => (pendingRoute === null ? resultsUrl(view) : '');
@@ -277,7 +278,9 @@ export function renderResults(ctx) {
   const R = ix ? M.rollup(ix, per, desks, mctx) : null;
   renderHero(view, per, desks, R);
   renderTiles(R);
-  renderSymbolFees(view, per, desks, feeStatus);
+  const problem = tradeStatus || tradePeriodProblem(view, per);
+  renderTradeProfile(view, per, desks, problem);
+  renderSymbolFees(view, per, desks, feesOpen ? problem : null);
   renderBreakdown(view, per, desks, ix ? DESKS.map(d => M.rollup(ix, per, [d], numbers(view, per, [d]))).concat(desks.length === 3 ? [R] : [M.rollup(ix, per, DESKS, numbers(view, per, DESKS))]) : null);
   renderCalendar(view, per, desks);
   renderStatus(view);
@@ -402,8 +405,8 @@ function tileValues(R) {
   };
 }
 
-// The fee table needs only the closed-trade record, even when the period
-// result is unknown because a desk's equity close is missing.
+// Both trade reports need only the closed-trade record, even when the period
+// result is unknown because a desk's equity close is missing or its basis changed.
 function feeProblem(view) {
   if (!view.ix) return `Closed trades unavailable · ${cellReason(view.reason)}.`;
   if (!view.clock) return 'Waiting for the board clock.';
@@ -414,13 +417,81 @@ function feeProblem(view) {
   return '';
 }
 
+function tradePeriodProblem(view, per) {
+  if (M.compareDates(view.trackingStart, per.end) > 0 || M.compareDates(view.trackingStart, view.today) > 0)
+    return `Trade tracking starts on ${M.fmtDay(view.trackingStart)}.`;
+  if (M.compareDates(per.end, view.today) >= 0 && M.viennaDate(M.reportCutoff(view.ix)) !== view.today)
+    return 'Waiting for today’s first trade report.';
+  return '';
+}
+
+function tradeScope(desks, per, start) {
+  const from = start === per.start ? '' : ` · tracking from ${M.fmtDay(start)}`;
+  return `${whoOf(desks)} · ${per.lab}${from}`;
+}
+
+const tradeGap = () => st('warn', 'Some trades may be missing. Only recorded trades are shown.', 'half');
+const tradeReportKey = (per, desks, today) => [per.p, per.start, per.end, today, ...desks].join('|');
+
+function renderTradeProfile({ ix, today }, per, desks, problem) {
+  // Offer the disclosure with the first usable report. Keep it mounted
+  // through filter changes and outages, including the user's open state.
+  if (!$('#tradeProfile')) {
+    const fees = $('#symbolFees');
+    if (!fees || problem) return;
+    fees.insertAdjacentHTML('afterend',
+      '<details id="tradeProfile"><summary>Trade profile</summary><div class="card bdcard"></div></details>');
+    $('#tradeProfile').ontoggle = drawTradeProfile;
+  }
+  if (problem) {
+    profileRequest = null;
+    patch($('#tradeProfile .card'), `<p>${esc(problem)}</p>`);
+    return;
+  }
+  const key = tradeReportKey(per, desks, today);
+  if (profileRequest?.ix === ix && profileRequest.key === key) return;
+  profileRequest = { ix, per, desks, today, key };
+  drawTradeProfile();
+}
+
+// Defer the scan and median sort until opened. A scope change while closed
+// clears the previous values before the reader can see them again.
+function drawTradeProfile() {
+  if (!profileRequest) return;
+  const panel = $('#tradeProfile'), body = $('.card', panel);
+  if (!panel.open) { patch(body, ''); return; }
+  const { ix, per, desks, today } = profileRequest;
+  const report = M.tradeProfile(ix, per, desks, today);
+  patch(body, tradeProfileHtml(report, tradeScope(desks, per, report.start)));
+}
+
+function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak }, scope) {
+  const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
+  const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
+  if (!count) return `${header}<p>No closed trades recorded.</p>`;
+  const ratio = factor === null ? (best ? 'No losses' : worst ? 'No wins' : '—')
+    : factor === 0n ? '&lt;0,01×' : `${digits(factor)}×`;
+  const extreme = t => {
+    if (!t) return '—';
+    // Let long amounts wrap between thousands groups, keeping the sign.
+    const amount = eur(t.units.net, true).replaceAll('.', '.<wbr>');
+    return `<span class="${tone(t.units.net)}">${amount}</span> <small>${tradeName(t)}</small>`;
+  };
+  return `${header}
+    <dl>
+      <div><dt>${term('pf', 'Profit factor')}</dt><dd>${ratio}</dd></div>
+      <div><dt>Median hold</dt><dd>${medianHoldMs === null ? '—' : holdDuration(medianHoldMs)}</dd></div>
+      <div><dt>Largest win</dt><dd>${extreme(best)}</dd></div>
+      <div><dt>Largest loss</dt><dd>${extreme(worst)}</dd></div>
+      <div><dt>Longest win streak</dt><dd>${winStreak || '—'}</dd></div>
+      <div><dt>Longest loss streak</dt><dd>${lossStreak || '—'}</dd></div>
+    </dl>
+    <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>`;
+}
+
 const FEE_PAGE_SIZE = 8;
 function renderSymbolFees(view, per, desks, problem) {
   if (problem === null && !feePage.key) return;
-  if (problem === '' && (M.compareDates(view.trackingStart, per.end) > 0 || M.compareDates(view.trackingStart, view.today) > 0))
-    problem = `Trade tracking starts on ${M.fmtDay(view.trackingStart)}.`;
-  if (problem === '' && M.compareDates(per.end, view.today) >= 0 && M.viennaDate(M.reportCutoff(view.ix)) !== view.today)
-    problem = 'Waiting for today’s first trade report.';
   if (problem !== '') {
     feeTable = null;
     feePage.key = null;
@@ -430,12 +501,11 @@ function renderSymbolFees(view, per, desks, problem) {
   }
   // Only group the selected closes on demand. A quote refresh or paging
   // through symbols never needs to scan the record again.
-  const key = [per.p, per.start, per.end, view.today, ...desks].join('|');
+  const key = tradeReportKey(per, desks, view.today);
   if (feePage.key === key && feeTable?.ix === view.ix) return;
   if (feePage.key !== key) { feePage.key = key; feePage.number = 0; }
   const report = M.feesBySymbol(view.ix, per, desks, view.today);
-  const from = report.start === per.start ? '' : ` · tracking from ${M.fmtDay(report.start)}`;
-  feeTable = { ix: view.ix, scope: `${whoOf(desks)} · ${per.lab}${from}`, report };
+  feeTable = { ix: view.ix, scope: tradeScope(desks, per, report.start), report };
   stepFeePage(0);
 }
 
@@ -449,7 +519,7 @@ function feeRow(row) {
 }
 
 function feeReportHtml({ rows, total, incomplete }, scope, offset) {
-  const notice = incomplete ? `<p id="feeGap">${st('warn', 'Some trades may be missing. Only recorded trades are shown.', 'half')}</p>` : '';
+  const notice = incomplete ? `<p id="feeGap">${tradeGap()}</p>` : '';
   const heading = `<p id="feeScope">Closed paper trades <span>${esc(scope)}</span></p>${notice}`;
   if (!rows.length) return `${heading}<p>No closed trades recorded.</p>`;
   return `${heading}
@@ -628,11 +698,14 @@ export function copyDayText(event) {
   event.preventDefault();
 }
 
+function holdDuration(ms) {
+  const min = Math.max(0, Math.round(ms / 60000));
+  return min >= 60 ? `${Math.floor(min / 60)}${NB}h ${min % 60}${NB}min` : `${min}${NB}min`;
+}
 function held(t) {
   const opened = M.viennaDate(t.openedAt);
   if (opened !== t.date) return `held since ${M.fmtDM(opened)}`;
-  const min = Math.max(0, Math.round((t.closedAt - t.openedAt) / 60000));
-  return `held ${min >= 60 ? `${Math.floor(min / 60)}${NB}h ${min % 60}${NB}min` : `${min}${NB}min`}`;
+  return `held ${holdDuration(t.closedAt - t.openedAt)}`;
 }
 // A price in full, exactly as recorded (at least two decimals).
 const price = p => money(decimalUnits(p.amount), p.currency, false, Math.max(2, (p.amount.split('.')[1] ?? '').length));

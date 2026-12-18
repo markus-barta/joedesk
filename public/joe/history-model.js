@@ -25,6 +25,8 @@ export function rangeSpanMs(range, endAt) {
 }
 
 const number = money => (money && typeof money.amount === 'string' ? Number(money.amount) : NaN);
+const exactEquity = money => typeof money?.equity?.amount === 'string' && !money.reasons?.equity
+  ? decimalUnits(money.equity.amount) : null;
 
 // A desk's bookkeeping basis identity (contract: an explicit historyBasis adds
 // to, never replaces, its accounting period and method). History rows and the
@@ -33,25 +35,25 @@ export const basisKey = d => JSON.stringify([d?.historyBasis ?? null, d?.account
 
 // One pass over the validated points: times, every money field per desk and
 // for the family, and each desk's bookkeeping basis as an index into a table.
-// Each desk's equity also rides along exactly (BigInt units, null when not
-// observed) for Results, which never takes money from a Number.
+// Desk and total equity also ride along exactly (BigInt units, null when
+// not observed) for Results and History's peak-to-trough comparison.
 export function toColumns(points, continuity = null, historySeq = continuity?.historySeq) {
   const n = points.length, basisKeys = [], basisIndex = new Map();
   const t = new Float64Array(n), continuous = new Uint8Array(n);
   const claims = continuityClaims(continuity, historySeq);
-  const col = () => Object.fromEntries(FIELDS.map(f => [f, new Float64Array(n)]));
-  const desks = Object.fromEntries(DESK_IDS.map(id => [id, { ...col(), equityUnits: new Array(n).fill(null), basis: new Int32Array(n), identified: new Uint8Array(n) }]));
+  const col = () => ({ ...Object.fromEntries(FIELDS.map(f => [f, new Float64Array(n)])), equityUnits: new Array(n) });
+  const desks = Object.fromEntries(DESK_IDS.map(id => [id, { ...col(), basis: new Int32Array(n), identified: new Uint8Array(n) }]));
   const totals = col();
   for (let i = 0; i < n; i++) {
     const p = points[i];
     t[i] = Date.parse(p.t);
     if (i && claims.has(`${points[i - 1].t}/${p.t}`)) continuous[i] = 1;
     for (const f of FIELDS) totals[f][i] = number(p.totals?.[f]);
+    totals.equityUnits[i] = exactEquity(p.totals);
     for (const id of DESK_IDS) {
       const d = p.desks?.[id], c = desks[id];
       for (const f of FIELDS) c[f][i] = number(d?.money?.[f]);
-      if (typeof d?.money?.equity?.amount === 'string' && !d.money.reasons?.equity)
-        c.equityUnits[i] = decimalUnits(d.money.equity.amount);
+      c.equityUnits[i] = exactEquity(d?.money);
       const key = basisKey(d);
       if (!basisIndex.has(key)) { basisIndex.set(key, basisKeys.length); basisKeys.push(key); }
       c.basis[i] = basisIndex.get(key);
@@ -84,7 +86,7 @@ export function dailyEquityCloses(cols) {
   return [...days.values()];
 }
 
-export const transferables = cols => [cols.t.buffer, cols.continuous.buffer, ...Object.values(cols.totals).map(a => a.buffer),
+export const transferables = cols => [cols.t.buffer, cols.continuous.buffer, ...FIELDS.map(f => cols.totals[f].buffer),
   ...DESK_IDS.flatMap(id => [...FIELDS.map(f => cols.desks[id][f].buffer), cols.desks[id].basis.buffer, cols.desks[id].identified.buffer])];
 
 // A row that says something about a desk: an identified basis or a value.
@@ -347,6 +349,63 @@ export function continuitySeries(cols, id, range, endAt) {
     if (cols.t[lastSeen] < endAt) groups.push([gapPoint(cols.t[lastSeen], eq[lastSeen], 'last-value-carry', { observedBoundary: true }), gapPoint(endAt, eq[lastSeen], 'last-value-carry')]);
   }
   return { observed: observed.filter(p => p.x <= endAt), gaps: groups.map(g => clipGap(g, startAt, endAt)).filter(g => g.length > 1), startAt, endAt };
+}
+
+// The largest observed euro fall in the shown window. Use the same current
+// basis as the chart, even when panned into older history. A gap starts a
+// new peak search and ends any pending recovery. Equal falls keep the first
+// trough, equal highs use the last observation before the fall.
+export function windowDrawdown(cols, ids, [left, right], endAt) {
+  if (!ids.length) return { state: 'unselected' };
+  const end = Math.floor(Math.min(right, endAt));
+  const [from, to] = windowRows(cols, [left, end]);
+  const desks = ids.map(id => cols.desks[id]);
+  const all = ids.length === DESK_IDS.length;
+  let start = from, reset = false, gaps = false;
+  for (const id of ids) {
+    const kept = chartRows(cols, id, endAt);
+    start = Math.max(start, kept.start);
+    for (let i = from; i < Math.min(to, kept.start); i++) {
+      if (meaningful(cols, id, i)) { reset = true; break; }
+      gaps = true;
+    }
+  }
+
+  // A panned edge can fall inside an outage. Only the rows inside the
+  // window can contribute money, even when both outside neighbours exist.
+  if (from > 0 && from < to && cols.t[from] > left && !observedInterval(cols, from)) gaps = true;
+  let runStart = null, peakAt = null, high = null, value = null, comparable = false, best = null;
+  for (let i = start; i < to; i++) {
+    // The contract checks that a reported family total equals its parts.
+    // Never reconstruct a withheld total or silently drop a missing desk.
+    if (desks.some(d => d.equityUnits[i] === null) || (all && cols.totals.equityUnits[i] === null)) {
+      gaps = true; runStart = null; continue;
+    }
+    value = all ? cols.totals.equityUnits[i] : desks.reduce((sum, d) => sum + d.equityUnits[i], 0n);
+    if (runStart !== null && !observedInterval(cols, i)) { gaps = true; runStart = null; }
+    if (runStart === null) {
+      runStart = peakAt = cols.t[i]; high = value; continue;
+    }
+    comparable = true;
+    if (best && best.troughAt >= runStart && best.recoveredAt === null && value >= best.peakUnits)
+      best.recoveredAt = cols.t[i];
+    if (value >= high) { high = value; peakAt = cols.t[i]; continue; }
+    const dropUnits = value - high;
+    if (!best || dropUnits < best.dropUnits)
+      best = { peakUnits: high, dropUnits, peakAt, troughAt: cols.t[i], recoveredAt: null };
+  }
+  // A held value at the right edge cannot prove a recovery or an ongoing
+  // loss through an outage. A proven thinned interval is still continuous.
+  if (runStart !== null && end > cols.t[to - 1]) {
+    const gap = to < cols.n && cols.t[to] <= endAt ? !observedInterval(cols, to) : end - cols.t[to - 1] > GAP_MS;
+    if (gap) { gaps = true; runStart = null; }
+  }
+  if (!best) return { state: comparable ? 'no-drop' : 'sparse', reset, gaps };
+  const throughEnd = runStart !== null && best.troughAt >= runStart;
+  return { state: 'drop', reset, gaps, ...best,
+    recovery: best.recoveredAt !== null ? 'recovered' : throughEnd ? 'below' : 'unknown',
+    belowAgain: throughEnd && best.recoveredAt !== null && value < best.peakUnits,
+    lastAt: throughEnd ? cols.t[to - 1] : null };
 }
 
 // Same-timestamp comparison of the selected desks on the rows the chart draws

@@ -3,8 +3,68 @@
 // Pure functions over plain data; settings.js draws them, fleet-write.js is
 // the only place a reviewed draft leaves the browser. Paper is fixed: no
 // function here can produce anything but mode "paper".
-import { digits, money, NB } from './format.js';
+import { age, digits, money, NB } from './format.js';
+import { brokerCheckAge, brokerState, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
+import { validInstant } from './contracts/schema-validator.mjs';
 import { validateBoardSettings } from './board-settings-validation.js';
+
+const FRESHNESS_LABELS = {
+  data: 'Board data', history: 'History', results: 'Results', 'fleet-config': 'Fleet config', gateway: 'Broker check',
+};
+
+function freshnessRow(key, state, tone, seconds, reason = '') {
+  const ago = Number.isFinite(seconds) && seconds >= 0 ? `${age(seconds)} ago` : '—';
+  return { key, label: FRESHNESS_LABELS[key], state, tone, age: ago, reason };
+}
+
+function feedRow(key, feed, cell) {
+  const reason = feed?.reason ?? cell?.reason;
+  if (!feed?.value) return reason
+    ? freshnessRow(key, 'Missing', 'bad', null, cellReason(reason))
+    : freshnessRow(key, 'Not loaded', 'none', null);
+
+  const seconds = cell?.ageSeconds;
+  if (!Number.isFinite(seconds) || seconds < 0)
+    return freshnessRow(key, 'Unsure', 'warn', null, reason ? cellReason(reason) : 'update time unknown');
+
+  // The stored revision stays current across unchanged reads, however old.
+  const config = key === 'fleet-config';
+  if (config && !feed.reason && (!reason || reason === 'snapshot_stale'))
+    return freshnessRow(key, 'Current', 'ok', seconds);
+
+  if (!config && seconds >= STALE_AFTER_S) {
+    const stopped = seconds >= FEED_STOPPED_S;
+    const why = reason && reason !== 'snapshot_stale' ? cellReason(reason) : 'no recent update';
+    return freshnessRow(key, stopped ? 'Stopped' : 'Late', stopped ? 'bad' : 'warn', seconds, why);
+  }
+  if (reason || cell.state !== 'fresh') return freshnessRow(key, 'Degraded', 'warn', seconds, cellReason(reason));
+  return freshnessRow(key, 'Fresh', 'ok', seconds);
+}
+
+function brokerRow(states, data) {
+  if (!data) return freshnessRow('gateway', 'Not loaded', 'none', null);
+  if (!data.safety?.gateway) return freshnessRow('gateway', 'Unsure', 'warn', null, 'no check reported');
+  const check = brokerCheckAge(states, data);
+  const { word, tone } = brokerState(states, data);
+  if (word === 'down' || word === 'degraded')
+    return freshnessRow('gateway', word === 'down' ? 'Down' : 'Unstable', tone, check);
+  if (check === null) return freshnessRow('gateway', 'Unsure', 'warn', null, 'check time unknown');
+  return freshnessRow('gateway', word === 'OK' ? 'OK' : 'Unsure', tone, check);
+}
+
+// Use the feed's own progress clock for Board data, independent of any
+// money cell or broker failure. The other feeds already have panel states.
+export function freshnessRows({ feeds = {}, states = {}, now } = {}) {
+  if (states.session === 'signed-out' || Object.values(feeds).some(feed => feed?.reason === 'auth_required'))
+    return Object.keys(FRESHNESS_LABELS).map(key => freshnessRow(key, 'Signed out', 'none', null));
+
+  const board = validInstant(now) ? dataAge(feeds, now) : {};
+  return [
+    feedRow('data', feeds.data, { ...board, ageSeconds: board.frozen }),
+    ...['history', 'results', 'fleet-config'].map(key => feedRow(key, feeds[key], states[key])),
+    brokerRow(states, feeds.data?.value),
+  ];
+}
 
 // Display settings have their own save; never add them to the fleet draft.
 const ACCOUNT_START_UNSET = "Not set: the whole account's 'Since start' stays hidden until you set it.";

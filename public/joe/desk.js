@@ -2,7 +2,7 @@
 // kept holdings. Every number keeps its panel state; matching snapshot captions
 // are shared once, while different ages and reasons stay beside their values.
 import { $, icon, term, scopeInfo, setTermDetails, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
-import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, viennaTimeHM, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
+import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, viennaTimeHM, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, arrowOf, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
@@ -1442,6 +1442,74 @@ function openResultFigure(row, cell, fallbackCurrency) {
 // Unknown quantity remains unknown; only an exact, confirmed zero is flat.
 const openPositionRows = cell => cell?.value?.filter(row => row.quantity == null || decimalUnits(row.quantity) !== 0n);
 
+function reportedPositionUnits(row, field) {
+  const value = row[field];
+  if (!value || row.reasons?.[field] || !/^[A-Z]{3}$/.test(value.currency)) return null;
+  try { return decimalUnits(value.amount); } catch { return null; }
+}
+
+// Use the policy-filtered Positions panel. Its values are native amounts;
+// the feed supplies no conversion rate for a non-euro position.
+export function openExposure(cell) {
+  if (!trustedCurrent(cell)) return null;
+  const rows = openPositionRows(cell).filter(row => row.scope !== 'keep');
+  if (!rows.length) return null;
+
+  // Count each row's open result at the same precision as its displayed arrow.
+  const breadth = { up: 0, down: 0, flat: 0, unknown: 0 };
+  for (const row of rows) {
+    const pnl = reportedPositionUnits(row, 'openPnl');
+    breadth[pnl === null ? 'unknown' : arrowOf(pnl)]++;
+  }
+  const summary = { count: rows.length, symbols: new Set(rows.map(row => row.symbol)).size, breadth };
+  const values = rows.map(row => reportedPositionUnits(row, 'marketValue'));
+  const currency = rows[0].marketValue?.currency;
+  const issue = rows.some(row => row.quantity == null || row.reasons?.quantity) ? 'size'
+    : values.includes(null) ? 'value'
+      : rows.some(row => row.marketValue.currency !== currency) ? 'currency' : null;
+  if (issue) return { ...summary, issue, total: null, largest: null };
+
+  // Gross exposure, like the worth bars, counts both long and short sizes.
+  // Group before ranking, and compare the exact share before rounding it.
+  const bySymbol = new Map();
+  let total = 0n, largest = null;
+  for (const [i, units] of values.entries()) {
+    const size = units < 0n ? -units : units, symbol = rows[i].symbol;
+    bySymbol.set(symbol, (bySymbol.get(symbol) ?? 0n) + size);
+    total += size;
+  }
+  for (const [symbol, value] of bySymbol) {
+    if (!largest || value > largest.value || (value === largest.value && symbol < largest.symbol)) {
+      largest = { symbol, value, share: percentOf(value, total), concentrated: value * 100n > total * 35n };
+    }
+  }
+  return { ...summary, currency, total, largest: total > 0n ? largest : null };
+}
+
+function openExposureHtml(summary) {
+  if (!summary) return '';
+  const { count, symbols, issue, total, currency, largest, breadth } = summary;
+  const parts = ['<b>Open exposure</b>',
+    `<span>${count} ${issue === 'size' ? 'listed' : 'open'} across ${symbols} symbol${symbols === 1 ? '' : 's'}</span>`];
+  if (issue) {
+    const reason = { size: 'sizes incomplete', value: 'missing values', currency: 'mixed currencies' }[issue];
+    parts.push(`<span>Total unavailable · ${reason}</span>`);
+  } else {
+    parts.push(`<span>Gross value <b>${money(total, currency)}</b>${currency === 'EUR' ? '' : ' · EUR unavailable'}</span>`);
+  }
+  if (largest) {
+    const { symbol, value, share, concentrated } = largest;
+    const percent = concentrated && share === 3500n ? '&gt;35' : share === 10000n && value < total ? '&gt;99,99'
+      : digits(share * UNIT / 100n).replace(/,00$/, '');
+    parts.push(`<span>Largest <b>${esc(symbol)}</b> ${money(value, currency)} (${percent}${NB}%)</span>`);
+    if (concentrated) parts.push(`<strong class="tone-warn" title="More than 35${NB}% in one symbol">Concentrated</strong>`);
+  }
+  const results = breadth.unknown === count ? 'unavailable' : Object.entries(breadth)
+    .filter(([, n]) => n).map(([word, n]) => `${n}${NB}${word}`).join(' · ');
+  parts.push(`<span>${OPEN} ${results}</span>`);
+  return `<p class="position-summary desk-summary legend" data-open-exposure>${parts.join(' ')}</p>`;
+}
+
 // The v2 feed can withhold just the unlisted Today figure for every
 // holding. Explain that once. Mixed or incomplete rows keep local reasons.
 function sharedDayNote(cell, rows) {
@@ -1523,7 +1591,8 @@ export function positionsHtml(ctx) {
     </div>`;
   }).join('');
   const unmatched = rows.filter(unmapped).length;
-  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${header}${body}`, dayNote };
+  const exposure = ctx.now && data?.mode === 'PAPER' ? openExposureHtml(openExposure(cell)) : '';
+  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${exposure}${header}${body}`, dayNote };
 }
 
 // Kept holdings: the read-only caption, then the section's own state line with

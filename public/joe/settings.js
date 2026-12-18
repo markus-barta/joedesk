@@ -99,7 +99,24 @@ function modeSection() {
         <p class="mode-key">${keyCode('mode')} = "paper" · fixed by the settings format</p>
       </div>
     </div>
+    ${feed ? freshnessSection() : ''}
   </section>`;
+}
+
+// Only the live board has a feed driving the one-second updates.
+function freshnessSection() {
+  return `<section class="card hcard" aria-labelledby="h-freshness">
+    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', 'Fleet config stays current until replaced.')}
+    <dl class="facts-dl src-dl" id="freshnessRows"></dl>
+  </section>`;
+}
+
+function freshnessHtml(ctx) {
+  return M.freshnessRows(ctx).map(row => {
+    const when = ageSpan(`freshness.${row.key}`, row.age);
+    const why = row.reason ? ` · <span class="ink2">${esc(row.reason)}</span>` : '';
+    return `<dt>${esc(row.label)}</dt><dd>${st(row.tone, esc(row.state))} · ${when}${why}</dd>`;
+  }).join('');
 }
 
 function runtimeSection() {
@@ -689,6 +706,7 @@ export function renderSettings(ctx, screen = document.body.dataset.screen) {
     return;
   }
   renderAccountStart();
+  patch($('#freshnessRows'), freshnessHtml(ctx));
   const hint = ctx.feeds.data?.value?.brokerAccount?.accountHint;
   patch($('#modeLede'), `Every order goes to the practice account${hint ? ` ${term('account', hint)}` : ' on Interactive Brokers'}. No real money moves, and nothing on JoeDesk can change that.`);
   const sub = state.config ? `${term('fleet', 'Fleet settings')} ${state.readAvailable ? '' : 'unavailable · last good '}version ${M.vnum(state.config.rev)} · paper only` : `${term('fleet', 'Fleet settings')} ${ctx.feeds['fleet-config']?.reason ? 'unavailable' : 'loading'} · paper only`;
