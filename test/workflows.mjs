@@ -381,7 +381,9 @@ if [ "$1" = "-u" ] && [ "$2" = "-d" ] && [ "$4" = "+%s" ] && [ $# -eq 4 ]; then
 fi
 echo "unexpected date $*" >&2; exit 2
 `, { mode: 0o700 });
-  writeFileSync(join(bin, 'stat'), `#!/bin/sh
+  // Use the runner's real stat on Linux. Only other hosts need a Node
+  // process for each GNU stat call to read the fixture's size and mtime.
+  if (process.platform !== 'linux') writeFileSync(join(bin, 'stat'), `#!/bin/sh
 if [ "$1" = "-c" ] && [ $# -eq 3 ]; then
   exec ${node} -e 'const s = require("fs").statSync(process.argv[2]); console.log(process.argv[1] === "%s" ? s.size : process.argv[1] === "%Y" ? Math.floor(s.mtimeMs / 1000) : (process.exit(2), 0))' "$2" "$3"
 fi

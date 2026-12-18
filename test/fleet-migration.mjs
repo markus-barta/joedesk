@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { backupStore, migrateToV2, checkFleet } from '../release/data-migration.mjs';
 import { createReadModel } from '../server/read-model.mjs';
@@ -526,7 +526,18 @@ for (const outcome of ['pending', 'failure']) test(`JOED-58 board load: reuse th
   assertAudit(log);
 });
 
-test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; no files, bytes or timestamps written', t => {
+// The store and its backup are separate read-only inputs. Snapshot both
+// before either CLI runs and join both processes before checking the files.
+function checkBoth({ source, backup }) {
+  const stores = [source, backup].map(path => ({ source: path, before: contents(path) }));
+  return Promise.all(stores.map(store => new Promise(resolve => {
+    execFile(process.execPath, ['scripts/prepare-data.mjs', 'check-fleet', store.source], (error, stdout, stderr) => {
+      resolve({ ...store, result: { status: error ? error.code : 0, stdout, stderr } });
+    });
+  })));
+}
+
+test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; no files, bytes or timestamps written', async t => {
   for (const [config, output, status] of [
     [fleet(), 'fleet ok', 0],
     [fleet([]), 'fleet normalizable (keep: +SXR8 +TSLA)', 0],
@@ -536,8 +547,7 @@ test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; 
     ['{"private-json-sentinel":', 'fleet invalid: $/json', 1],
   ]) {
     const paths = legacy(temporary(t), config);
-    for (const source of [paths.source, paths.backup]) {
-      const before = contents(source), result = cli(['check-fleet', source]);
+    for (const { source, before, result } of await checkBoth(paths)) {
       assert.equal(result.status, status, result.stderr);
       assert.equal(result.stdout.trim(), output + '\nactions ok');
       assert.equal(result.stderr, '');
@@ -555,7 +565,7 @@ test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; 
   assert.equal(cli(['check-fleet', root]).status, 1);
 });
 
-test('JOED-58 check-fleet: actions ok for absent/full logs; actions invalid for bad JSON, schema or entries; read-only', t => {
+test('JOED-58 check-fleet: actions ok for absent/full logs; actions invalid for bad JSON, schema or entries; read-only', async t => {
   const invalidOldest = history(200); invalidOldest.entries[0] = {};
   for (const config of [fleet(), fleet([])]) for (const [log, actionsOk] of [
     [null, true], [history(199), true], [history(200), true], [history(201), false],
@@ -563,8 +573,7 @@ test('JOED-58 check-fleet: actions ok for absent/full logs; actions invalid for 
     ['{"private-actions-sentinel":', false],
   ]) {
     const paths = legacy(temporary(t), config, log);
-    for (const source of [paths.source, paths.backup]) {
-      const before = contents(source), result = cli(['check-fleet', source]);
+    for (const { source, before, result } of await checkBoth(paths)) {
       assert.equal(result.status, actionsOk ? 0 : 1, result.stderr);
       const fleetLine = config.desks.keep.length ? 'fleet ok' : 'fleet normalizable (keep: +SXR8 +TSLA)';
       assert.equal(result.stdout.trim(), fleetLine + '\nactions ' + (actionsOk ? 'ok' : 'invalid'));

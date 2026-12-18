@@ -260,11 +260,38 @@ test('JOED-157 fix2: not-exact household Open retains its Details problem line',
   assert.equal(detailsRow(pop, 'Open positions'), 'Household not exact; each desk exact');
 });
 
+// The same card appears beside many different sibling and household states.
+// Render every combination, but parse byte-identical markup just once per
+// surface. Only the text read by this test is retained, never a DOM or view.
+function readMarkup(read) {
+  const seen = new Map();
+  return html => {
+    if (!seen.has(html)) seen.set(html, read(htmlDocument(html)));
+    return seen.get(html);
+  };
+}
+
 test('JOED-157: every desk and household Open combination matches the plain-words oracle through light and renderers (10368 cases)', async t => {
   const mismatches = {}, examples = [];
   // JOED-153 merge gate: the cards' Open caption and the one-row card. A
   // complete record without trades makes every desk one row.
   const quiet = await quietResults(viennaDay(now), now);
+  const readHero = readMarkup(doc => ({
+    amount: doc.querySelector('[data-cell="hero.open"] .bn').textContent,
+    summary: doc.querySelector('.account-section .summary-text')?.textContent ?? '',
+    caption: doc.querySelector('[data-cell="hero.open"] .account-caption')?.children[0]?.textContent,
+  }));
+  const readDetails = readMarkup(doc => ({ row: detailsRow(doc, 'Open positions'), text: doc.textContent }));
+  const readCard = readMarkup(doc => ({
+    amount: doc.querySelectorAll('.dnums .bn')[1].textContent,
+    line: doc.querySelector('.card-status')?.textContent ?? '',
+    caption: doc.querySelectorAll('.dnums .c')[1]?.textContent ?? '',
+  }));
+  const readRow = readMarkup(doc => doc.querySelector('.drow .drow-status')?.textContent);
+  const readPhone = readMarkup(doc => ({
+    line: doc.querySelector('.summary-text')?.textContent ?? '',
+    today: doc.querySelector('[data-compact-value="dayPnl"] .bn').textContent,
+  }));
   const STATE_CAPTION = /^(Waiting on prices|Not exact|Unavailable|Not reported|Last good)$/, captionOf = word => word[0].toUpperCase() + word.slice(1);
   let count = 0, greens = 0, wrongGreens = 0, wrongGreensCurrent = 0;
   const check = (ok, category, label) => {
@@ -284,16 +311,14 @@ test('JOED-157: every desk and household Open combination matches the plain-word
       if (expected.green) greens++;
       check((view.states['today.openPnl'].value != null) === expected.shown, 'household amount', label);
 
-      const hero = htmlDocument(heroLeft(view));
-      check((hero.querySelector('[data-cell="hero.open"] .bn').textContent !== '—') === expected.shown, 'hero amount', label);
-      const summary = hero.querySelector('.account-section .summary-text')?.textContent ?? '';
+      const { amount, summary, caption } = readHero(heroLeft(view));
+      check((amount !== '—') === expected.shown, 'hero amount', label);
       check(expected.word === 'exact' ? !summary.includes('Open result:') : summary.includes(`Open result: ${expected.word}`), 'hero summary', label);
       const deskFault = expected.inputs.some(input => !input.fine);
       if (!deskFault && HOUSEHOLD_OPEN[household].reason && !HOUSEHOLD_OPEN[household].fine)
         check(summary.includes(HOUSEHOLD_OPEN[household].reason), 'own household fault reason', label);
       if (expected.fault) check(!summary.includes('Open result: not exact'), 'fault wins household caption', label);
       if (deskFault) {
-        const caption = hero.querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent;
         for (const text of [caption, summary]) {
           const groups = text.split('; ');
           check(new RegExp(`^(${expected.inputs.filter(input => !input.fine).map(input => input.word).join('|')}) for `, 'i').test(groups[0].replace('Open result: ', '')), 'fault caption first', label);
@@ -309,8 +334,7 @@ test('JOED-157: every desk and household Open combination matches the plain-word
         }
       }
 
-      const pop = htmlDocument(healthPop(view, boardHealthPresentation(view.states, view.feeds, now)));
-      const row = detailsRow(pop, 'Open positions');
+      const { row, text } = readDetails(healthPop(view, boardHealthPresentation(view.states, view.feeds, now)));
       check(Boolean(row), 'Details row exists', label);
       if (expected.fault) check(row.includes('Household unavailable'), 'household fault Details', label);
       if (expected.inputs.every(input => input.word === 'exact') && expected.word !== 'exact') {
@@ -321,35 +345,35 @@ test('JOED-157: every desk and household Open combination matches the plain-word
       const groups = (row ?? '').split('; ').map(text => text.match(/^(.*?): (exact|not exact|waiting on prices|unavailable|last good|not reported)(?: · (.*))?$/i)).filter(Boolean);
       DESKS.forEach((id, i) => {
         const input = expected.inputs[i], name = NAMES[i];
-        check(pop.textContent.includes(`${name}’s Open result is`) === !input.fine, 'Details diagnostic', `${label}: ${name}`);
+        check(text.includes(`${name}’s Open result is`) === !input.fine, 'Details diagnostic', `${label}: ${name}`);
         if (groups.length) {
           const group = groups.find(match => new RegExp(`\\b${name}\\b`).test(match[1]));
           check(group?.[2].toLowerCase() === input.word, 'Details desk classification', `${label}: ${name}`);
           if (input.reason && input.reason !== input.word) check(group?.[3] === input.reason, 'Details desk reason', `${label}: ${name}`);
         } else check(expected.inputs.every(input => input.word === 'exact'), 'Details names desk gaps', label);
 
-        const card = htmlDocument(deskCard(view, id));
-        check((card.querySelectorAll('.dnums .bn')[1].textContent !== '—') === input.amount, 'card amount', `${label}: ${name}`);
-        const cardLine = (card.querySelector('.card-status')?.textContent ?? '');
+        const card = readCard(deskCard(view, id));
+        check((card.amount !== '—') === input.amount, 'card amount', `${label}: ${name}`);
+        const cardLine = card.line;
         check(cardLine.includes('Open result:') === (input.word !== 'exact'), 'card status', `${label}: ${name}`);
         if (input.word !== 'exact') check(cardLine.includes(`Open result: ${input.word}`), 'card agrees with desk word', `${label}: ${name}`);
         if (input.reason) check(cardLine.includes(input.reason), 'card reason', `${label}: ${name}`);
         // The Open caption says what the status line says (JOED-157's words).
-        const openCaption = card.querySelectorAll('.dnums .c')[1]?.textContent ?? '';
+        const openCaption = card.caption;
         check(input.word === 'exact' ? !STATE_CAPTION.test(openCaption) : openCaption === captionOf(input.word), 'card Open caption', `${label}: ${name}: ${openCaption}`);
         // One row keeps the same lines: Open's state, age and reason.
-        const row = htmlDocument(deskCard(withQuietRecord(view, quiet), id)), rowLine = row.querySelector('.drow .drow-status')?.textContent;
+        const rowLine = readRow(deskCard(withQuietRecord(view, quiet), id));
         check(rowLine !== undefined, 'one row', `${label}: ${name}`);
         check((rowLine ?? '').includes('Open result:') === (input.word !== 'exact'), 'one-row status', `${label}: ${name}`);
         if (input.word !== 'exact') check((rowLine ?? '').includes(`Open result: ${input.word}`), 'one-row agrees with desk word', `${label}: ${name}`);
         if (input.reason) check((rowLine ?? '').includes(input.reason), 'one-row reason', `${label}: ${name}`);
 
-        const phone = htmlDocument(compactDesk(view, id));
-        const phoneLine = phone.querySelector('.summary-text')?.textContent ?? '';
+        const phone = readPhone(compactDesk(view, id));
+        const phoneLine = phone.line;
         check(input.word === 'exact' ? !phoneLine.includes('Open result:') : phoneLine.includes(`Open result: ${input.word}`), 'phone summary', `${label}: ${name}`);
         if (input.reason) check(phoneLine.includes(input.reason), 'phone reason', `${label}: ${name}`);
         // Changing Open must never change the phone's Today amount.
-        check(phone.querySelector('[data-compact-value="dayPnl"] .bn').textContent !== '—', 'Today unchanged', `${label}: ${name}`);
+        check(phone.today !== '—', 'Today unchanged', `${label}: ${name}`);
       });
       count++;
     }

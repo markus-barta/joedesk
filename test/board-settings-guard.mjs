@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { Script } from 'node:vm';
 import { test } from 'node:test';
 import './register-browser-contracts.mjs';
 import { resolve as resolveBrowserContract } from './browser-contract-loader.mjs';
@@ -9,11 +9,12 @@ const root = new URL('../public/joe/', import.meta.url);
 const files = Object.fromEntries(readdirSync(root).filter(name => name.endsWith('.js'))
   .map(name => [name, readFileSync(new URL(name, root), 'utf8')]));
 const source = readFileSync(new URL('../scripts/check-joe-ui.mjs', import.meta.url), 'utf8');
-// Execute the actual writer guard in isolation, without the other UI/release checks.
-const guard = source.slice(source.indexOf("const WRITER ="), source.indexOf('for (const [name, text] of modules) {\n  required(!/\\bmode'));
+// Compile the actual writer guard once. Each candidate gets a fresh context.
+const guard = new Script(source.slice(source.indexOf("const WRITER ="),
+  source.indexOf('for (const [name, text] of modules) {\n  required(!/\\bmode')));
 function failures(extra = {}) {
   const candidate = { ...files, ...extra }, errors = [];
-  runInNewContext(guard, { files: candidate, modules: Object.entries(candidate),
+  guard.runInNewContext({ files: candidate, modules: Object.entries(candidate),
     required: (ok, message) => { if (!ok) errors.push(message); } });
   return errors;
 }
