@@ -7,26 +7,45 @@ import assert from 'node:assert/strict';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, NOW, at } from './browser/board.mjs';
 import { designSnapshot, longFleet } from './browser/settings-fixtures.mjs';
-import { VIEWPORTS, THEMES, configure, load, go, settle, waitFor, screenshot } from './browser/shots.mjs';
+import { configure, load, go, settle, waitFor, screenshot } from './browser/shots.mjs';
+import { runP6Viewports } from './browser/p6-viewports.mjs';
 
 const output = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p6a');
 mkdirSync(output, { recursive: true });
-const browser = await launch();
-const boards = [], shots = [], checks = [];
-const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `window.__copies=[]; Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copies.push(text);}},configurable:true});` });
 const active = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
 const preparation = JSON.parse(readFileSync(new URL('../release/preparation.json', import.meta.url)));
 const coordinate = active.version.split('.')[0];
 const expectedUTC = `20${coordinate.slice(0, 2)}-${coordinate.slice(2, 4)}-${coordinate.slice(4, 6)} ${coordinate.slice(6, 8)}:${coordinate.slice(8, 10)}:${coordinate.slice(10, 12)} UTC`;
-const test = (name, condition) => { assert.ok(condition, name); checks.push(name); };
-try {
-  const fleet = longFleet();
-  const { snapshot, history } = designSnapshot(NOW);
-  const board = await startBoard({ fleetConfig: fleet, history, fleetActions: [] }); boards.push(board);
-  board.setNow(NOW); assert.equal((await board.push(snapshot)).status, 200); board.setNow(at(NOW, 9));
-  let statusSeconds=9;
-  for (const viewport of VIEWPORTS.filter(v => v.name !== '1024')) for (const theme of THEMES) {
+const { snapshot: initial, history } = designSnapshot(NOW);
+
+async function runBatch(views, offset) {
+  const browser = await launch();
+  let board;
+  try {
+    const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+    await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `window.__copies=[]; Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copies.push(text);}},configurable:true});` });
+    board = await startBoard({ fleetConfig: longFleet(), history, fleetActions: [] });
+    return await checkViews(page, board, views, offset);
+  } finally {
+    try { await browser.close(); } finally { await board?.close(); }
+  }
+}
+
+async function checkViews(page, board, views, offset) {
+  const shots = [], checks = [];
+  const test = (name, condition) => { assert.ok(condition, name); checks.push(name); };
+  const snapshot = structuredClone(initial);
+  board.setNow(NOW);
+  assert.equal((await board.push(snapshot)).status, 200);
+  // Each earlier view advanced the clock once and pushed a halt and recovery.
+  // Seed the second board with that same last recovery before loading the page.
+  let statusSeconds = 9 + offset;
+  board.setNow(at(NOW, statusSeconds));
+  if (offset) {
+    snapshot.seq += 2 * offset;
+    assert.equal((await board.push(snapshot)).status, 200);
+  }
+  for (const { viewport, theme } of views) {
     const tag = `${viewport.name}-${theme}`;
     await configure(page, viewport, theme); await load(page, board.url, 'settings');
     await waitFor(page, `document.querySelector('#grp-amy [data-row]')`);
@@ -155,10 +174,10 @@ try {
     test(`${tag}: no horizontal overflow`, await page.evaluate('document.documentElement.scrollWidth <= innerWidth'));
     test(`${tag}: no service worker`, !(await page.evaluate(`navigator.serviceWorker?.controller != null`)));
   }
-  test('no browser errors', !page.errors.length);
-  writeFileSync(join(output, 'results.json'), JSON.stringify({ checks, shots, presentation: 'integrated', candidate: active.version }, null, 2) + '\n');
-  writeFileSync(join(output, 'index.md'), `# JOED-26 P6a local screenshots\n\nSynthetic fixtures; one headless browser, no production connection. ${checks.length} regression checks passed.\n\nCandidate ${active.version}, sequence ${active.release_sequence}. Shared global presentation pinned to INSPR-486's reviewed 01b3080948c21899cbbacbfa3447da6799af1b56 bundle. Pretty draws six segments; canonical copy/UTC accessibility, SemVer, reduced motion and keyboard/touch are tested. Tick/coordinator review, producer/OPS compatibility and Markus's cutover remain outstanding.\n\n${shots.map(s => `- [${s}](./${s})`).join('\n')}\n`);
-  console.log(JSON.stringify({ checks: checks.length, screenshots: shots.length, presentation: 'integrated' }));
-} finally {
-  await browser.close(); for (const board of boards) await board.close();
+  return { checks, shots, errors: page.errors };
 }
+
+const { checks, shots, browsers } = await runP6Viewports(runBatch);
+writeFileSync(join(output, 'results.json'), JSON.stringify({ checks, shots, presentation: 'integrated', candidate: active.version }, null, 2) + '\n');
+writeFileSync(join(output, 'index.md'), `# JOED-26 P6a local screenshots\n\nSynthetic fixtures; ${browsers === 1 ? 'one headless browser' : 'two headless browsers'}, no production connection. ${checks.length} regression checks passed.\n\nCandidate ${active.version}, sequence ${active.release_sequence}. Shared global presentation pinned to INSPR-486's reviewed 01b3080948c21899cbbacbfa3447da6799af1b56 bundle. Pretty draws six segments; canonical copy/UTC accessibility, SemVer, reduced motion and keyboard/touch are tested. Tick/coordinator review, producer/OPS compatibility and Markus's cutover remain outstanding.\n\n${shots.map(s => `- [${s}](./${s})`).join('\n')}\n`);
+console.log(JSON.stringify({ checks: checks.length, screenshots: shots.length, presentation: 'integrated' }));
