@@ -249,13 +249,13 @@
     },
     {
       "path": "public/joe/results-model.js",
-      "size": 44470,
-      "sha256": "71d84e529144b00905e5aceeb9254d82e256aa8f667801c17288ee8b78005452"
+      "size": 45303,
+      "sha256": "5a335447706c3181c388d08a98fb7e213067b61e18f5575af7d11890bd9087ce"
     },
     {
       "path": "public/joe/results.js",
-      "size": 68136,
-      "sha256": "b25c3d75ca683fda1c4142c8a55c6d2bcc6f2ce8b22e12ee81347ba2819f4521"
+      "size": 68850,
+      "sha256": "e156e5303cf6f51ac5fb40c56f20ae60545888889af6d09e1a90aba999d1105d"
     },
     {
       "path": "public/joe/route.js",
