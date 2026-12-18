@@ -2739,3 +2739,18 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 71: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 72 candidate
+
+Reserved `261218113405.0.0` at `2026-12-18T11:34:05Z` using `inspr-calver-3`, stable sequence 72.
+The release ticket is `null`. The base is `f7bc31d628f271e4708f2cff2b8c30f17e5ab177`.
+
+- #266 Stabilize the History pinch check and speed up functional PNG captures (`c27345d6d04c19aad222aba7af51571c00788ab5`)
+- #269 Show highs, lows and the biggest drop in the visible Account window (`5f79a7c70ca655e4e465d142d4fdd1f439c79765`)
+
+Sequence 71 (`261218074104.0.0`) was published on `main` at `7f8cdf166a733c5177bca97eee896cae9dafa0c2` by PR #267 and live on csb0 since 2026-12-18 10:34 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 72: Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269). The contract set is unchanged.
+
+Publication and deployment require separate approval.
