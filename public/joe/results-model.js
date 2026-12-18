@@ -616,34 +616,77 @@ export function tradesOn(ix, k, desks) {
 // even if a later close shares that Vienna day.
 export const reportCutoff = ix => Math.min(Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
 
-export function feesBySymbol(ix, per, desks, today) {
-  const t = ix.trades, sel = new Set(deskIdx(desks)), symbols = new Map();
+// The two closed-trade reports share their coverage and the exact same
+// chronological slice (Vienna close date, then report cutoff and desk).
+function visitCloses(ix, per, desks, today, visit) {
+  const t = ix.trades, sel = new Set(deskIdx(desks));
   const start = compareDates(per.start, ix.meta.trackingStart) < 0 ? ix.meta.trackingStart : per.start;
   const end = compareDates(per.end, today) > 0 ? today : per.end;
   const cutoff = reportCutoff(ix);
   const from = firstTrade(ix, upper(ix.dates, addDays(start, -1))), until = upper(ix.dates, end);
+  for (let k = from; k < t.n && t.date[k] < until && t.closedAt[k] <= cutoff; k++) {
+    if (sel.has(t.desk[k])) visit(k);
+  }
+  // An open day normally starts partial. An explicit gap can hide trades
+  // even when a particular desk has no recorded closes at all.
+  const inRange = k => compareDates(k, start) >= 0 && compareDates(k, end) <= 0;
+  const incomplete = [...ix.missingDays].some(inRange) || [...ix.partialDays].some(k =>
+    inRange(k) && (k !== today || ix.partialDetails.get(k)?.partialReasons?.length));
+  return { start, incomplete };
+}
+
+export function tradeProfile(ix, per, desks, today) {
+  const t = ix.trades, holds = [];
+  let count = 0, decided = 0, wins = 0n, losses = 0n, best = -1, worst = -1;
+  let winRun = 0, lossRun = 0, winStreak = 0, lossStreak = 0;
+  const coverage = visitCloses(ix, per, desks, today, k => {
+    count++;
+    const elapsed = t.closedAt[k] - t.openedAt[k];
+    if (Number.isFinite(elapsed) && elapsed >= 0) holds.push(elapsed);
+
+    // The index orders closes by time, then ID. Flat trades (including zero
+    // net) count for hold time but neither break nor extend either streak.
+    const net = t.net[k];
+    if (net >= SCRATCH) {
+      decided++; wins += net;
+      if (best < 0 || net > t.net[best]) best = k;
+      lossRun = 0;
+      winStreak = Math.max(winStreak, ++winRun);
+    } else if (net <= -SCRATCH) {
+      decided++; losses -= net;
+      if (worst < 0 || net < t.net[worst]) worst = k;
+      winRun = 0;
+      lossStreak = Math.max(lossStreak, ++lossRun);
+    }
+  });
+  holds.sort((a, b) => a - b);
+  const mid = Math.floor(holds.length / 2);
+  const medianHoldMs = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
+  return { ...coverage, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak,
+    // As in rollup, divide total gains by absolute losses after fees. Keep
+    // the rounded factor in exact units for digits(), even for large ratios.
+    factor: wins && losses ? divRound(wins * 100n, losses) * CENT : null,
+    best: best < 0 ? null : trade(ix, best), worst: worst < 0 ? null : trade(ix, worst) };
+}
+
+export function feesBySymbol(ix, per, desks, today) {
+  const t = ix.trades, symbols = new Map();
   const amounts = () => ({ count: 0, gross: 0n, fees: 0n, net: 0n });
   const total = amounts();
-  for (let k = from; k < t.n && t.date[k] < until && t.closedAt[k] <= cutoff; k++) {
-    if (!sel.has(t.desk[k])) continue;
+  const coverage = visitCloses(ix, per, desks, today, k => {
     // Read only the symbol, without decoding prices, company or FX.
     const offset = t.blob.indexOf(FIELD, t.offsets[k]) + 1;
     const symbol = t.blob.slice(offset, t.blob.indexOf(FIELD, offset));
     if (!symbols.has(symbol)) symbols.set(symbol, { symbol, ...amounts() });
     const row = symbols.get(symbol);
     row.count++; row.gross += t.gross[k]; row.fees += t.fees[k]; row.net += t.net[k];
-  }
+  });
   const rows = [...symbols.values()];
   for (const row of rows) {
     total.count += row.count; total.gross += row.gross; total.fees += row.fees; total.net += row.net;
   }
   rows.sort((a, b) => a.fees === b.fees ? a.symbol.localeCompare(b.symbol, 'en') : a.fees > b.fees ? -1 : 1);
-  // An open day normally starts partial. An explicit gap can hide trades
-  // even when a particular desk has no recorded closes at all.
-  const inRange = k => compareDates(k, start) >= 0 && compareDates(k, end) <= 0;
-  const incomplete = [...ix.missingDays].some(inRange) || [...ix.partialDays].some(k =>
-    inRange(k) && (k !== today || ix.partialDetails.get(k)?.partialReasons?.length));
-  return { rows, total, start, incomplete };
+  return { rows, total, ...coverage };
 }
 
 // One Vienna date's closed-trade result for the selected desks.
