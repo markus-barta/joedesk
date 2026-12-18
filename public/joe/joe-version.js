@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261218113405.0.0",
+    APP_VERSION: "261218154345.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 72,
+    RELEASE_SEQUENCE: 73,
     VERSION_HISTORY: [
+      {
+        version: "261218154345.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-18",
+        title: "Release 73 · #273, #265, #268, #270, #271",
+        changes: [
+          "Release 73: Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261218113405.0.0",
         versionScheme: "inspr-calver-3",
