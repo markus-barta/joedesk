@@ -2,13 +2,14 @@
 // CI only: synthetic rev 9 data through a trusted proxy and a direct tunnel.
 // Never point this helper at an OPS store or use its fixture identity on a host.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { startBoard, ACTOR, NOW, at, read } from './browser/board.mjs';
 import { designFleet, designActions, designSnapshot } from './browser/settings-fixtures.mjs';
+import { runPreviewPair } from './browser/preview-pair.mjs';
 import { scratch, discard } from './browser/scratch.mjs';
 import { assertValueFree, passed } from './preview-capture.mjs';
 
@@ -16,6 +17,7 @@ if (process.env.CI !== 'true') throw new Error('Synthetic preview browser smoke 
 if (process.argv.length !== 4) throw new Error('Usage: node scripts/preview-capture-ci.mjs EXISTING_PRIVATE_PROXY_OUTPUT EXISTING_PRIVATE_ACTOR_OUTPUT');
 const out = resolve(process.argv[2]);
 const actorOut = resolve(process.argv[3]);
+assert.ok(realpathSync(out) !== realpathSync(actorOut), 'Preview captures require separate output directories');
 const { snapshot, history } = designSnapshot();
 snapshot.positions.rows.push(read('fixtures/positions-unmapped.json'));
 assert.ok(snapshot.positions.rows.some(row => row.scope === 'keep'));
@@ -60,14 +62,17 @@ const proxy = createServer((req, res) => {
 });
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const close = server => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
-async function run(dir, extra = [], baseUrl = `http://127.0.0.1:${proxy.address().port}/joe/`) {
+async function run(dir, extra = [], {
+  baseUrl = `http://127.0.0.1:${proxy.address().port}/joe/`,
+  write = text => process.stdout.write(text),
+} = {}) {
   const cli = fileURLToPath(new URL('./preview-capture.mjs', import.meta.url));
   const child = spawn(process.execPath, [cli, '--base-url', baseUrl, '--out', dir, ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
-  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
   assert.ok(!output.includes('SYNTHETIC_PRIVATE'), 'page/console/URL data must not reach CLI output');
-  process.stdout.write(output);
+  write(output);
   return code;
 }
 function checkCapture(dir, actor) {
@@ -95,15 +100,18 @@ try {
   assert.equal((await board.push(snapshot)).status, 200);
   board.setNow(at(NOW, 9));
   // No results push: feed_not_received is the sole allowed empty record.
-  assert.equal(await run(out), 0);
-  checkCapture(out, null);
-  console.log('synthetic preview: 16 PNGs, Results not received, value-free summary and 0600 files: ok');
-  assert.equal(await run(actorOut, ['--actor', 'joedesk-qa'], board.url), 0);
-  checkCapture(actorOut, 'joedesk-qa');
-  console.log('synthetic actor tunnel: direct board, every section including worker History, Results not received: ok');
+  await runPreviewPair(async write => {
+    assert.equal(await run(out, [], { write }), 0);
+    checkCapture(out, null);
+    write('synthetic preview: 16 PNGs, Results not received, value-free summary and 0600 files: ok\n');
+  }, async write => {
+    assert.equal(await run(actorOut, ['--actor', 'joedesk-qa'], { baseUrl: board.url, write }), 0);
+    checkCapture(actorOut, 'joedesk-qa');
+    write('synthetic actor tunnel: direct board, every section including worker History, Results not received: ok\n');
+  });
 
   const nonLoopback = scratch('joed-preview-non-loopback-'); scratchDirs.push(nonLoopback);
-  assert.equal(await run(nonLoopback, ['--actor', 'joedesk-qa'], 'http://example.invalid/joe/'), 2);
+  assert.equal(await run(nonLoopback, ['--actor', 'joedesk-qa'], { baseUrl: 'http://example.invalid/joe/' }), 2);
   assert.deepEqual(readdirSync(nonLoopback), []);
 
   // Real CDP negatives on the runner; these files are never uploaded.
