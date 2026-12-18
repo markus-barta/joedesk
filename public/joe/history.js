@@ -4,12 +4,12 @@
 // with the shown window, its Controls, J's bookkeeping with its captured
 // results, and the desk changes this browser saw.
 import { $, $$, icon, term, st, pl, deskPicker, swatch, ageSpan, patch, statePhrase, stateCaption } from './ui.js';
-import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, digits, isZero, MINUS, NB } from './format.js';
+import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, digits, isZero, tone, MINUS, NB } from './format.js';
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
 import { drawChart, eurAxis, changeAxis, axis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
-import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -124,8 +124,17 @@ function compareSizing(measure) {
 
 // Both chart modes describe the same observed equity. Change's shifted
 // baseline and the chart's estimated edges never enter the percentage.
+const windowScope = ids => ids.length === DESK_IDS.length ? 'Total' : ids.map(id => LABEL[id]).join(' + ');
+function changePercent(units, base) {
+  const pct = percentOf(units, base);
+  if (pct === null) return '% unavailable';
+  if (pct === 0n && units !== 0n) return `&lt; 0,01${NB}%`;
+  const sign = pct < 0n ? MINUS : pct > 0n ? '+' : '';
+  return `${sign}${digits(pct * UNIT / 100n)}${NB}%`;
+}
+
 function drawdownHtml(cell, bounds, endAt) {
-  const ids = HS.desks, scope = ids.length === DESK_IDS.length ? 'Total' : ids.map(id => LABEL[id]).join(' + ');
+  const ids = HS.desks, scope = windowScope(ids);
   const label = `<p class="dd-label">${term('dip', 'Max drawdown')}${scope ? ` · ${esc(scope)}` : ''}</p>`;
   const result = bounds ? windowDrawdown(cell?.value?.columns ?? EMPTY, ids, bounds, endAt) : { state: 'waiting' };
   const notes = [
@@ -153,8 +162,7 @@ function drawdownHtml(cell, bounds, endAt) {
     return `<time datetime="${iso}">${dayDM(iso)} ${clock}</time>`;
   };
   const amount = isZero(result.dropUnits) ? `&lt; €${NB}0,01` : eur(result.dropUnits);
-  const pct = percentOf(result.dropUnits, result.peakUnits);
-  const percent = pct === null ? '% unavailable' : pct === 0n ? `&lt; 0,01${NB}%` : `${MINUS}${digits(pct * UNIT / 100n)}${NB}%`;
+  const percent = changePercent(result.dropUnits, result.peakUnits);
   const recovery = result.recovery === 'unknown' ? 'Recovery unknown after a gap'
     : result.recovery === 'below' ? `Still below peak at ${time(result.lastAt)}`
       : `Recovered ${time(result.recoveredAt)}${result.belowAgain ? ' · Below again' : ''}`;
@@ -163,6 +171,38 @@ function drawdownHtml(cell, bounds, endAt) {
     <div class="dd-trough"><p class="dd-label">Trough</p>${time(result.troughAt)}</div>
     <div class="dd-recovery"><p class="dd-label">After the trough</p>${recovery}</div>
     ${coverage}`;
+}
+
+function dailyMovesHtml(result) {
+  if (!result) return '';
+  const { best, worst, up, down, flat, averageUnits } = result;
+  const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
+  const day = (label, { at, changeUnits, baseUnits }) => {
+    const iso = new Date(at).toISOString();
+    const amount = changeUnits !== 0n && isZero(changeUnits)
+      ? `${changeUnits > 0n ? 'Up' : 'Down'} &lt; €${NB}0,01` : eur(changeUnits, true);
+    return `<div><p class="dd-label">${label} · <time datetime="${iso}">${dayDM(iso)}</time></p>
+      <span class="${tone(changeUnits)}">${amount} (${changePercent(changeUnits, baseUnits)})</span></div>`;
+  };
+  return `<div><p class="dd-label">Daily moves · ${esc(windowScope(HS.desks))}</p>${counts}</div>
+    <div><p class="dd-label">Average daily move</p><span class="${tone(averageUnits)}">${eur(averageUnits, true)}</span></div>
+    ${day('Best day', best)}${day('Worst day', worst)}`;
+}
+
+function renderDailyMoves(cols, bounds, endAt) {
+  const result = bounds && windowDailyMoves(cols, HS.desks, bounds, endAt);
+  let el = $('#histDailyMoves');
+  if (!result && (!bounds || HS.desks.length)) { el?.remove(); return; }
+  if (!el && result) {
+    $('#histDrawdown').insertAdjacentHTML('afterend',
+      '<div class="hist-drawdown" id="histDailyMoves" role="group" aria-label="Daily moves from the last observed value on each Vienna day in the shown window"></div>');
+    el = $('#histDailyMoves');
+  }
+  // Like the overview, keep its place while the last desk is toggled off.
+  if (el) {
+    el.style.visibility = result ? '' : 'hidden';
+    patch(el, dailyMovesHtml(result));
+  }
 }
 
 // Display-only thinning: per pixel bucket keep the first, lowest, highest and
@@ -1009,6 +1049,7 @@ export function renderHistory(ctx) {
     pressed = windowPreset(range, bounds, HS.preset);
     patch($('#histCompare'), compareLine(cols, bounds, endAt).html);
     patch($('#histDrawdown'), drawdownHtml(cell, bounds, endAt));
+    renderDailyMoves(cols, bounds, endAt);
     // Named over everything kept and every desk, so switching desks or the
     // window never moves the lines below.
     const excluded = basisNotice(cols, DESK_IDS, range, endAt);
@@ -1018,6 +1059,7 @@ export function renderHistory(ctx) {
   } else {
     patch($('#histCompare'), esc('Comparing waits for the board server’s clock.'));
     patch($('#histDrawdown'), drawdownHtml(cell));
+    renderDailyMoves();
     setText($('#histBasis'), '');
     setText($('#histThin'), '');
   }

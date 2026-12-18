@@ -5,7 +5,7 @@
 // typed columns (one row per point, NaN for a missing value) so a 10,000-point
 // file never costs the page more than a few milliseconds.
 import { nyDay, marketSession, zonedInstant, viennaDay, NY, VIENNA, GAP_MS } from './time.mjs';
-import { decimalUnits, unitsDecimal } from './contracts/decimal.mjs';
+import { decimalUnits, unitsDecimal, divRound, UNIT } from './contracts/decimal.mjs';
 import { continuityClaims } from './history-continuity.js';
 
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
@@ -351,6 +351,46 @@ export function continuitySeries(cols, id, range, endAt) {
   return { observed: observed.filter(p => p.x <= endAt), gaps: groups.map(g => clipGap(g, startAt, endAt)).filter(g => g.length > 1), startAt, endAt };
 }
 
+// Both window summaries use exact equity at a shared instant. Never
+// reconstruct a withheld family total or silently drop a missing desk.
+function selectedEquity(cols, ids) {
+  const desks = ids.map(id => cols.desks[id]), all = ids.length === DESK_IDS.length;
+  return i => {
+    if (desks.some(d => d.equityUnits[i] === null)) return null;
+    return all ? cols.totals.equityUnits[i] : desks.reduce((sum, d) => sum + d.equityUnits[i], 0n);
+  };
+}
+
+// Compare the last exact values on successive observed Vienna dates. Skip
+// back to midnight after each one, so even a dense day costs one date lookup.
+// The later date owns the move. Walking backwards, ties keep the earlier day.
+export function windowDailyMoves(cols, ids, [left, right], endAt) {
+  if (!cols?.n || !ids.length) return null;
+  const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
+  const start = Math.max(from, ...ids.map(id => chartRows(cols, id, endAt).start));
+  const equity = selectedEquity(cols, ids);
+  let later = null, best = null, worst = null, up = 0, down = 0, flat = 0, totalUnits = 0n;
+  for (let i = to - 1; i >= start; i--) {
+    const baseUnits = equity(i);
+    if (baseUnits === null) continue;
+    if (later) {
+      const changeUnits = later.units - baseUnits;
+      const move = { at: later.at, changeUnits, baseUnits };
+      if (!best || changeUnits >= best.changeUnits) best = move;
+      if (!worst || changeUnits <= worst.changeUnits) worst = move;
+      if (changeUnits > 0n) up++; else if (changeUnits < 0n) down++; else flat++;
+      totalUnits += changeUnits;
+    }
+    later = { at: cols.t[i], units: baseUnits };
+    const day = viennaDay(new Date(later.at).toISOString());
+    i = rowAt(cols, Date.parse(zonedInstant(day, '00:00:00', VIENNA)));
+  }
+  if (!best) return null;
+  // Round the mean directly to cents, once, including flat days.
+  const cent = UNIT / 100n;
+  return { best, worst, up, down, flat, averageUnits: divRound(totalUnits, BigInt(up + down + flat) * cent) * cent };
+}
+
 // The largest observed euro fall in the shown window. Use the same current
 // basis as the chart, even when panned into older history. A gap starts a
 // new peak search and ends any pending recovery. Equal falls keep the first
@@ -359,8 +399,7 @@ export function windowDrawdown(cols, ids, [left, right], endAt) {
   if (!ids.length) return { state: 'unselected' };
   const end = Math.floor(Math.min(right, endAt));
   const [from, to] = windowRows(cols, [left, end]);
-  const desks = ids.map(id => cols.desks[id]);
-  const all = ids.length === DESK_IDS.length;
+  const equity = selectedEquity(cols, ids);
   let start = from, reset = false, gaps = false;
   for (const id of ids) {
     const kept = chartRows(cols, id, endAt);
@@ -376,12 +415,8 @@ export function windowDrawdown(cols, ids, [left, right], endAt) {
   if (from > 0 && from < to && cols.t[from] > left && !observedInterval(cols, from)) gaps = true;
   let runStart = null, peakAt = null, high = null, value = null, comparable = false, best = null;
   for (let i = start; i < to; i++) {
-    // The contract checks that a reported family total equals its parts.
-    // Never reconstruct a withheld total or silently drop a missing desk.
-    if (desks.some(d => d.equityUnits[i] === null) || (all && cols.totals.equityUnits[i] === null)) {
-      gaps = true; runStart = null; continue;
-    }
-    value = all ? cols.totals.equityUnits[i] : desks.reduce((sum, d) => sum + d.equityUnits[i], 0n);
+    value = equity(i);
+    if (value === null) { gaps = true; runStart = null; continue; }
     if (runStart !== null && !observedInterval(cols, i)) { gaps = true; runStart = null; }
     if (runStart === null) {
       runStart = peakAt = cols.t[i]; high = value; continue;
