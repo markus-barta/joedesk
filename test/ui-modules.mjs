@@ -23,6 +23,7 @@ import { createGate } from '../scripts/browser/gate.mjs';
 import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
 import './browser-settled.mjs';
 import './browser-group-timing.mjs';
+import './browser-p6-viewports.mjs';
 import './browser-machine-load.mjs';
 import './browser-reference-probe.mjs';
 import './browser-ratio-guard.mjs';
