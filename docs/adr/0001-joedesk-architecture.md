@@ -2724,3 +2724,18 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 70: Compare today’s closed paper trades with the week on each desk (#261). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 71 candidate
+
+Reserved `261218074104.0.0` at `2026-12-18T07:41:04Z` using `inspr-calver-3`, stable sequence 71.
+The release ticket is `null`. The base is `9c81626e6198592433eca6fd275ef577d317e58f`.
+
+- #262 Speed up browser CI with parallel signed-out widths under one lock (`1cb3c52b488e2a65e6edd236133de19e91cf9341`)
+- #264 Show gross, fees and net by symbol in paper Results (`8df97258bb71cc27bf2e7a32a4f10e9130b06be1`)
+
+Sequence 70 (`261218031828.0.0`) was published on `main` at `d9ec3f785fa990e9c7c4dc9bb1f46fdce5189412` by PR #263 and live on csb0 since 2026-12-18 06:54 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 71: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). The contract set is unchanged.
+
+Publication and deployment require separate approval.
