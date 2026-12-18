@@ -762,7 +762,7 @@ export const positionsText = (count, held = '') => count == null ? '' : count ==
   : `${count}${NB}position${count === 1 ? '' : 's'}${held ? ` held ${held}` : ''}`;
 
 // A signed amount in its sign's colour; the sign never parts from it.
-const signedMoney = units => `<span class="num${isZero(units) ? '' : units > 0n ? ' gain' : ' loss'}">${eur(units, true)}</span>`;
+const signedMoney = (units, currency = 'EUR') => `<span class="num${isZero(units) ? '' : units > 0n ? ' gain' : ' loss'}">${money(units, currency, true)}</span>`;
 const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const weekdayOf = day => WEEKDAY[new Date(`${day}T12:00:00.000Z`).getUTCDay()];
 
@@ -1450,17 +1450,35 @@ function reportedPositionUnits(row, field) {
 
 // Use the policy-filtered Positions panel. Its values are native amounts;
 // the feed supplies no conversion rate for a non-euro position.
-export function openExposure(cell) {
+function openSummary(cell) {
   if (!trustedCurrent(cell)) return null;
   const rows = openPositionRows(cell).filter(row => row.scope !== 'keep');
   if (!rows.length) return null;
 
-  // Count each row's open result at the same precision as its displayed arrow.
+  // Count at the precision of the displayed arrow, but rank exact results
+  // per position, even when two desks hold the same symbol.
   const breadth = { up: 0, down: 0, flat: 0, unknown: 0 };
+  const currency = rows[0].openPnl?.currency;
+  let best = null, worst = null;
   for (const row of rows) {
     const pnl = reportedPositionUnits(row, 'openPnl');
     breadth[pnl === null ? 'unknown' : arrowOf(pnl)]++;
+    if (pnl === null) continue;
+    const { symbol } = row;
+    if (!best || pnl > best.pnl || (pnl === best.pnl && symbol < best.symbol)) best = { symbol, pnl };
+    if (!worst || pnl < worst.pnl || (pnl === worst.pnl && symbol < worst.symbol)) worst = { symbol, pnl };
   }
+  const exposure = exposureFor(rows, breadth);
+  // An unreported result could be either extreme. Missing worth alone
+  // doesn't invalidate a position's own reported result.
+  const movers = breadth.unknown || exposure.issue === 'size' || rows.some(row => row.openPnl?.currency !== currency)
+    ? null : { best, worst, currency };
+  return { exposure, movers };
+}
+
+export const openExposure = cell => openSummary(cell)?.exposure ?? null;
+
+function exposureFor(rows, breadth) {
   const summary = { count: rows.length, symbols: new Set(rows.map(row => row.symbol)).size, breadth };
   const values = rows.map(row => reportedPositionUnits(row, 'marketValue'));
   const currency = rows[0].marketValue?.currency;
@@ -1486,9 +1504,19 @@ export function openExposure(cell) {
   return { ...summary, currency, total, largest: total > 0n ? largest : null };
 }
 
-function openExposureHtml(summary) {
+function openMoversHtml(movers, count) {
+  if (!movers) return '';
+  const { best, worst, currency } = movers;
+  const result = ({ symbol, pnl }) => `<b>${esc(symbol)}</b> ${signedMoney(pnl, currency)}`;
+  const text = count === 1 ? `<span>${result(best)}</span>`
+    : best.pnl === worst.pnl || (isZero(best.pnl) && isZero(worst.pnl)) ? `<span>Each ${signedMoney(best.pnl, currency)}</span>`
+      : `<span>Best ${result(best)}</span> <span>Worst ${result(worst)}</span>`;
+  return `<span class="legend" data-open-pnl>${text}</span>`;
+}
+
+function openSummaryHtml(summary) {
   if (!summary) return '';
-  const { count, symbols, issue, total, currency, largest, breadth } = summary;
+  const { count, symbols, issue, total, currency, largest, breadth } = summary.exposure;
   const parts = ['<b>Open exposure</b>',
     `<span>${count} ${issue === 'size' ? 'listed' : 'open'} across ${symbols} symbol${symbols === 1 ? '' : 's'}</span>`];
   if (issue) {
@@ -1504,10 +1532,12 @@ function openExposureHtml(summary) {
     parts.push(`<span>Largest <b>${esc(symbol)}</b> ${money(value, currency)} (${percent}${NB}%)</span>`);
     if (concentrated) parts.push(`<strong class="tone-warn" title="More than 35${NB}% in one symbol">Concentrated</strong>`);
   }
+  const bothSides = count > 1 && !breadth.unknown;
   const results = breadth.unknown === count ? 'unavailable' : Object.entries(breadth)
-    .filter(([, n]) => n).map(([word, n]) => `${n}${NB}${word}`).join(' · ');
-  parts.push(`<span>${OPEN} ${results}</span>`);
-  return `<p class="position-summary desk-summary legend" data-open-exposure>${parts.join(' ')}</p>`;
+    .filter(([word, n]) => n || (bothSides && (word === 'up' || word === 'down')))
+    .map(([word, n]) => `${n}${NB}${word}`).join(' · ');
+  parts.push(`<span><b>${OPEN}</b> ${results}</span>`);
+  return `<p class="position-summary desk-summary legend"><span class="legend" data-open-exposure>${parts.join(' ')}</span> ${openMoversHtml(summary.movers, count)}</p>`;
 }
 
 // The v2 feed can withhold just the unlisted Today figure for every
@@ -1580,8 +1610,11 @@ export function positionsHtml(ctx) {
     const deskLabel = unmapped(r) ? `No desk · ${cellReason(r.reasons.desk)}` : null;
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
     const worth = value === null ? positionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
+    // Keep long symbols out of the neighbouring text in the 38 px badge.
+    // The holding and its open result always use the full symbol.
+    const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
-      ${symBadge(r.symbol, r.desk)}
+      ${symBadge(badge, r.desk)}
       <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${r.side === 'long' ? 'Long' : 'Short'} ${quantity} · last price ${mark} · worth ${worth}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
       <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
@@ -1591,8 +1624,8 @@ export function positionsHtml(ctx) {
     </div>`;
   }).join('');
   const unmatched = rows.filter(unmapped).length;
-  const exposure = ctx.now && data?.mode === 'PAPER' ? openExposureHtml(openExposure(cell)) : '';
-  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${exposure}${header}${body}`, dayNote };
+  const summary = ctx.now && data?.mode === 'PAPER' ? openSummaryHtml(openSummary(cell)) : '';
+  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${summary}${header}${body}`, dayNote };
 }
 
 // Kept holdings: the read-only caption, then the section's own state line with
