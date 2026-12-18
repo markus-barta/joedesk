@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261218074104.0.0",
+    APP_VERSION: "261218113405.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 71,
+    RELEASE_SEQUENCE: 72,
     VERSION_HISTORY: [
+      {
+        version: "261218113405.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-18",
+        title: "Release 72 · #266, #269",
+        changes: [
+          "Release 72: Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261218074104.0.0",
         versionScheme: "inspr-calver-3",
