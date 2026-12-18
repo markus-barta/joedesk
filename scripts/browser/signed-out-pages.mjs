@@ -1,10 +1,11 @@
 // The actual app, native page/worker transports, one owned headless browser per worker.
 import assert from 'node:assert/strict';
+import { availableParallelism } from 'node:os';
 import { parentPort, workerData } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
 import { nativeAuthShapes, reasons, widths, screens, pageFixture, dirtyPreview, retainedDocument, assertSignedOutPage, blame } from '../../test/fixtures/signed-out-cases.mjs';
 import { nativeAuthPaths, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags, assertSignedOutTransportCoverage } from '../signed-out-plan.mjs';
-import { parallelWidths, runSignedOutWidths, widthPlan } from './signed-out-widths.mjs';
+import { parallelWidths, runSignedOutWidths, runWidth, widthPlan } from './signed-out-widths.mjs';
 import { runSignedOutShards } from './signed-out-shards.mjs';
 import { history as accountHistory } from '../../test/fixtures/account-fixtures.mjs';
 import { launch, openPage } from './cdp.mjs';
@@ -18,11 +19,11 @@ const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativ
 let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
 const f = pageFixture(), account = accountHistory();
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
-if (parentPort) plan = widthPlan(plan, workerData.width);
+if (parentPort) plan = widthPlan(plan, workerData.width, workerData.part);
 console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
 if (parallelWidths(plan)) {
   const started = performance.now();
-  const total = await runSignedOutWidths(plan);
+  const total = await runSignedOutWidths(plan, runWidth, availableParallelism());
   console.log(`${total} signed-out browser cases passed across both widths in ${((performance.now() - started) / 1000).toFixed(1)} s; all native auth shapes exercised on every transport per width`);
   process.exit(0);
 }
@@ -227,7 +228,7 @@ try {
     checked++; tags.push(tag);
     if (checked % 100 === 0) console.log(`${checked} complete DOM comparisons passed`);
   };
-  for (const view of plan.views) {
+  const prepareWidth = async view => {
     const { width } = view;
     // The preceding width's invariant leaves its sampled reason/auth shape
     // behind. Start each width with neutral responses, including no reason
@@ -239,6 +240,9 @@ try {
     await waitFor(page, "document.documentElement.dataset.ready === '1'");
     await refresh(); await settle();
     await page.evaluate('document.fonts.ready.then(() => true)');
+    // Matrix rows start with an explicit refresh. The comparisons worker
+    // owns this width's standalone regressions when the subset is split.
+    if (view.preamble === false) return;
     stage = `${width}: every feed gates recovery`;
     await go('desk');
     if (width === 390) {
@@ -387,6 +391,10 @@ try {
     await page.evaluate(`setTimeout(() => document.querySelector('[data-sign-in-reload]').click(), 0)`);
     await waitFor(page, `window.__pageGeneration > ${manualGeneration} && document.documentElement.dataset.ready === '1' && document.getElementById('app').hasAttribute('data-last-known')`);
     await recover();
+  };
+  for (const view of plan.views) {
+    const { width } = view;
+    await prepareWidth(view);
     for (const { shape: auth, reasons: plannedReasons } of view.matrix) {
       shape = auth; only = null;
       for (const failureReason of plannedReasons) {
@@ -423,7 +431,7 @@ try {
   if (options.shard) writeFileSync(options.report, JSON.stringify({ schema: 'joedesk.signed-out-shard.v1',
     shard: `${options.shard.index}/${options.shard.count}`, caseCount: checked, tags, visited: [...visited].sort() }), { mode: 0o600, flag: 'wx' });
 } catch (error) {
-  console.error(`Failed at ${stage}`); throw error;
+  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}`); throw error;
 } finally {
   try { if (browser) await browser.close(); } finally { await board.close(); }
   console.log('Owned browser and synthetic fixture server closed');
