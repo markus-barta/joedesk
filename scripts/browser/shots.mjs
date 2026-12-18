@@ -112,6 +112,9 @@ export async function go(page, screen) {
 }
 
 export async function screenshot(page, viewport, file, { selector = null } = {}) {
+  // Chrome can spend less time compressing each lossless functional PNG.
+  // Keep the normal encoding for preview assets and reference captures.
+  const png = functional.has(page) ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
   let data;
   if (selector) {
     await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
@@ -121,13 +124,13 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
       return r && { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
     })()`);
     if (!clip || clip.width <= 0 || clip.height <= 0) throw new Error('Screenshot section is missing or empty');
-    ({ data } = await page.s('Page.captureScreenshot', { format: 'png', clip, captureBeyondViewport: true }));
+    ({ data } = await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true }));
   } else {
     const height = await page.evaluate('Math.ceil(document.documentElement.scrollHeight)');
     try {
       await page.s('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: Math.max(viewport.height, height), deviceScaleFactor: 1, mobile: viewport.mobile });
       await settle(page);
-      ({ data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }));
+      ({ data } = await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false }));
     } finally {
       await page.s('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.mobile });
       await settle(page);
