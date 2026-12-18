@@ -2696,3 +2696,17 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 68: Show what happened and what to check next on each paper desk (#257). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 69 candidate
+
+Reserved `261217222823.0.0` at `2026-12-17T22:28:23Z` using `inspr-calver-3`, stable sequence 69.
+The release ticket is `null`. The base is `02281b09cd868116cb410edb4c77491ec3e74b3a`.
+
+- #259 Show elapsed time and gaps in Desk sparklines (`c11044007492fa531be0ddcc2132f5273692b492`)
+
+Sequence 68 (`261217172825.0.0`) was published on `main` at `33f9cb2764e2f9bd1b99d87631978d1aef41c0a5` by PR #258 and live on csb0 since 2026-12-17 23:26 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 69: Show elapsed time and gaps in Desk sparklines (#259). The contract set is unchanged.
+
+Publication and deployment require separate approval.
