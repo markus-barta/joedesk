@@ -12,6 +12,7 @@ import { parseArgs, privateOutput, SECTIONS, inspectSections, serializeSummary, 
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { designSnapshot, designFleet, designActions, NOW, at } from '../scripts/browser/settings-fixtures.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
+import './preview-capture-ci.mjs';
 
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
 globalThis.document ??= { documentElement: { dataset: {} } };
