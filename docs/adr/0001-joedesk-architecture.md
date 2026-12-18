@@ -2754,3 +2754,21 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 72: Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 73 candidate
+
+Reserved `261218154345.0.0` at `2026-12-18T15:43:45Z` using `inspr-calver-3`, stable sequence 73.
+The release ticket is `null`. The base is `d0610c7757e79bd98a69aa018313e98c629704df`.
+
+- #273 Cut signed-out PR browser time by 16.5% with a third browser slot (`9dd727bd56907fc5a4779a855e9ab2c4cf809410`)
+- #265 Show maximum drawdown and recovery for the visible History window (`5b7beada9700d92c517501296087b2bc567c5e60`)
+- #268 Show a Trade profile for the selected Results period and desks (`692c6cfe9db5bed0625882b595e2a820513a3985`)
+- #270 Show open paper exposure and concentration in Desk positions (`d2817cba2a170b38e9d2c040118a4c8183d8ad00`)
+- #271 Show feed and broker freshness in Settings (`3042da06e4139d27c6c887fc0d5fe8c607ae2d93`)
+
+Sequence 72 (`261218113405.0.0`) was published on `main` at `5100bbf1c4d9571426eeb9cd9baeb815ee305b0a` by PR #272 and live on csb0 since 2026-12-18 15:10 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 73: Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271). The contract set is unchanged.
+
+Publication and deployment require separate approval.

@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261218113405.0.0` (`inspr-calver-3`, stable sequence 72), reserved once at `2026-12-18T11:34:05Z`. Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269). No release-72 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261218154345.0.0` (`inspr-calver-3`, stable sequence 73), reserved once at `2026-12-18T15:43:45Z`. Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271). No release-73 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261218074104.0.0` / sequence 71,
-published on `main` at `7f8cdf166a733c5177bca97eee896cae9dafa0c2` by PR #267 and
-live on csb0 since 2026-12-18 10:34 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 71, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261218113405.0.0` / sequence 72,
+published on `main` at `5100bbf1c4d9571426eeb9cd9baeb815ee305b0a` by PR #272 and
+live on csb0 since 2026-12-18 15:10 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 72, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 71 (`261218074104.0.0`) was published on `main` at `7f8cdf166a733c5177bca97eee896cae9dafa0c2` by PR #267 and
+live on csb0 since 2026-12-18 10:34 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 70 (`261218031828.0.0`) was published on `main` at `d9ec3f785fa990e9c7c4dc9bb1f46fdce5189412` by PR #263 and
 live on csb0 since 2026-12-18 06:54 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 69 (`261217222823.0.0`) was published on `main` at `6f65926c77f388f6ef50ec1af616190f30a96ea7` by PR #260 and
@@ -130,14 +132,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-72 candidate has not been published. The candidate
+cutover**. The sequence-73 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -187,7 +189,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261218113405.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261218154345.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4297,5 +4299,23 @@ Sequence 71 (`261218074104.0.0`) was published on `main` at `7f8cdf166a733c5177b
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 72: Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 73 candidate
+
+Reserved `261218154345.0.0` at `2026-12-18T15:43:45Z` using `inspr-calver-3`, stable sequence 73.
+The release ticket is `null`. The base is `d0610c7757e79bd98a69aa018313e98c629704df`.
+
+- #273 Cut signed-out PR browser time by 16.5% with a third browser slot (`9dd727bd56907fc5a4779a855e9ab2c4cf809410`)
+- #265 Show maximum drawdown and recovery for the visible History window (`5b7beada9700d92c517501296087b2bc567c5e60`)
+- #268 Show a Trade profile for the selected Results period and desks (`692c6cfe9db5bed0625882b595e2a820513a3985`)
+- #270 Show open paper exposure and concentration in Desk positions (`d2817cba2a170b38e9d2c040118a4c8183d8ad00`)
+- #271 Show feed and broker freshness in Settings (`3042da06e4139d27c6c887fc0d5fe8c607ae2d93`)
+
+Sequence 72 (`261218113405.0.0`) was published on `main` at `5100bbf1c4d9571426eeb9cd9baeb815ee305b0a` by PR #272 and live on csb0 since 2026-12-18 15:10 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 73: Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271). The contract set is unchanged.
 
 Publication and deployment require separate approval.
