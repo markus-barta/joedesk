@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { workerPlan } from '../scripts/browser/group-workers.mjs';
+import { designSnapshot, NOW } from '../scripts/browser/settings-fixtures.mjs';
+import { controlCentre, createSettingsFixtures, settingsBatches } from '../scripts/browser/settings-run.mjs';
+import { functionalWaits } from '../scripts/browser/shots.mjs';
+
+test('P5 reads a visible control once and remeasures after both frames when scrolling', async () => {
+  const events = [];
+  let top = 200;
+  const control = {
+    getBoundingClientRect() {
+      events.push('read');
+      return { top, bottom: top + 40, height: 40, left: 10, width: 60 };
+    },
+    scrollIntoView({ block }) { events.push(block); },
+  };
+  const page = { evaluate: source => runInNewContext(source, {
+    document: { querySelector: () => control }, innerHeight: 800,
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, ms) { events.push(ms); top = 380; fn(); },
+  }) };
+  functionalWaits(page);
+  assert.deepEqual({ ...await controlCentre(page, '#button') }, { x: 40, y: 220 });
+  assert.deepEqual(events.splice(0), ['read']);
+  top = 700;
+  assert.equal((await controlCentre(page, '#button', false)).y, 720);
+  assert.deepEqual(events.splice(0), ['read']);
+  assert.equal((await controlCentre(page, '#button')).y, 400);
+  assert.deepEqual(events, ['read', 'center', 'frame', 'frame', 0, 'read']);
+});
+
+test('P5 builds the default design once and isolates each board and mutable snapshot', () => {
+  const builds = [];
+  const fixtures = createSettingsFixtures((now, options) => {
+    builds.push([now, options]);
+    return designSnapshot(now, options);
+  });
+  assert.equal(builds.length, 0);
+  const original = structuredClone(fixtures.snapshot());
+  const first = fixtures.board();
+  assert.deepEqual(first.snapshot, original);
+  const firstPoint = structuredClone(first.history.points[0]);
+  first.snapshot.safety.executor.status = 'degraded';
+  first.history.points[0].totals.equity.amount = '0.00';
+  fixtures.snapshot().desks.pop();
+
+  const second = fixtures.board();
+  assert.deepEqual(second.snapshot, original);
+  assert.deepEqual(second.history.points[0], firstPoint);
+  assert.deepEqual(fixtures.snapshot(), original);
+  assert.deepEqual(builds, [[NOW, undefined]]);
+
+  const options = { hint: null, executor: false };
+  const bare = fixtures.board(options);
+  assert.equal(bare.snapshot.safety.executor, undefined);
+  assert.equal(bare.snapshot.brokerAccount.accountHint, undefined);
+  assert.deepEqual(fixtures.snapshot(), original);
+  assert.deepEqual(builds, [[NOW, undefined], [NOW, options]]);
+});
+
+test('P5 keeps the serial fallback and balances whole groups across two or three browsers', () => {
+  // Rounded baseline group seconds. Exercise the schedule without timing CI.
+  const seconds = {
+    design: 28, 'phase-b': 18, 'not-exact': 11, cash: 27, positions: 8, executor: 58,
+    'review-focus': 2, edit: 22, stale: 18, failure: 16, long: 8, draft: 9, missing: 10,
+    gate: 12, appearance: 5, focus: 3, sweep: 57,
+  };
+  for (const [cpus, browsers] of [[1, 1], [3, 1], [4, 2], [5, 2], [6, 3], [64, 3]]) {
+    const workers = workerPlan(settingsBatches(cpus), cpus);
+    const assigned = new Set(workers.flat());
+    const local = Object.keys(seconds).filter(name => !assigned.has(name));
+    const batches = [local, ...workers];
+    assert.equal(batches.length, browsers);
+    assert.deepEqual(batches.flat().sort(), Object.keys(seconds).sort());
+    if (browsers === 1) continue;
+    assert.ok(batches.every(batch => !batch.includes('sweep') || !batch.includes('executor')));
+    const loads = batches.map(batch => batch.reduce((sum, name) => sum + seconds[name], 0));
+    assert.ok(Math.max(...loads) <= 1.15 * Math.min(...loads), `${cpus} CPUs: ${loads}`);
+  }
+});
