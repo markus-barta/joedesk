@@ -5,6 +5,7 @@
 import { $, $$, icon, term, learnBtn, st, ageSpan, patch, statePhrase, addTerms, openDialog, fromPointer, isPhone, cashCaption } from './ui.js';
 import { esc, age, money, amountOf, timeHMS, dayDM, dateTimeFull, ledgerSize, NB } from './format.js';
 import { boardHealthPresentation, brokerState, brokerCheckAge, dataAge, cellReason, executorPresentation, STALE_AFTER_S } from './health.js';
+import { positionCounts } from './desk.js';
 import { panelState } from './contracts/panel-state.mjs';
 import { setTheme, storedTheme } from './theme.js';
 import { validateContract } from './contracts/index.mjs';
@@ -108,6 +109,10 @@ function freshnessSection() {
   return `<section class="card hcard" aria-labelledby="h-freshness">
     ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', 'Fleet config stays current until replaced.')}
     <dl class="facts-dl src-dl" id="freshnessRows"></dl>
+  </section>
+  <section class="card hcard" aria-labelledby="h-desk-status">
+    ${secHead('desk', 'h-desk-status', 'Paper desks', '<span id="deskStatusSummary"></span>')}
+    <dl class="facts-dl src-dl" id="deskStatusRows"></dl>
   </section>`;
 }
 
@@ -117,6 +122,19 @@ function freshnessHtml(ctx) {
     const why = row.reason ? ` · <span class="ink2">${esc(row.reason)}</span>` : '';
     return `<dt>${esc(row.label)}</dt><dd>${st(row.tone, esc(row.state))} · ${when}${why}</dd>`;
   }).join('');
+}
+
+function renderDeskStatus(ctx) {
+  const counts = Array.isArray(ctx.states.positions?.value) ? positionCounts(ctx.states) : null;
+  const { summary, rows } = M.deskStatusSummary(ctx, counts);
+  patch($('#deskStatusSummary'), esc(summary));
+  patch($('#deskStatusRows'), rows.map(row => {
+    const check = row.checkIn;
+    const when = check?.age ? ` ${ageSpan(`checkIn.${row.key}`, check.age)}` : '';
+    const status = check ? `${st(check.tone, esc(check.state))}${when}${NB}· ` : '';
+    return `<dt style="overflow-wrap:anywhere"><strong class="ink2">${esc(row.label)}</strong>${NB}· ${st(row.tone, esc(row.state))}</dt>
+      <dd>${status}<span class="ink2 nowrap">${esc(row.positions)}</span></dd>`;
+  }).join(''));
 }
 
 function runtimeSection() {
@@ -707,6 +725,7 @@ export function renderSettings(ctx, screen = document.body.dataset.screen) {
   }
   renderAccountStart();
   patch($('#freshnessRows'), freshnessHtml(ctx));
+  renderDeskStatus(ctx);
   const hint = ctx.feeds.data?.value?.brokerAccount?.accountHint;
   patch($('#modeLede'), `Every order goes to the practice account${hint ? ` ${term('account', hint)}` : ' on Interactive Brokers'}. No real money moves, and nothing on JoeDesk can change that.`);
   const sub = state.config ? `${term('fleet', 'Fleet settings')} ${state.readAvailable ? '' : 'unavailable · last good '}version ${M.vnum(state.config.rev)} · paper only` : `${term('fleet', 'Fleet settings')} ${ctx.feeds['fleet-config']?.reason ? 'unavailable' : 'loading'} · paper only`;

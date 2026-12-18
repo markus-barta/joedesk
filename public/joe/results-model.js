@@ -635,8 +635,23 @@ function visitCloses(ix, per, desks, today, visit) {
   return { start, incomplete };
 }
 
+// Classify the combined net of each active Vienna day before rounding.
+// In close order, ties match rollup: first best day, last worst day.
+function dailyCadence(days) {
+  if (days.size < 2) return null;
+  let best = null, worst = null, up = 0, down = 0, net = 0n;
+  for (const day of days.values()) {
+    net += day.net;
+    if (day.net >= SCRATCH) up++;
+    else if (day.net <= -SCRATCH) down++;
+    if (!best || day.net > best.net) best = day;
+    if (!worst || day.net <= worst.net) worst = day;
+  }
+  return { days: days.size, up, down, flat: days.size - up - down, best, worst, average: meanTrade(net, days.size) };
+}
+
 export function tradeProfile(ix, per, desks, today) {
-  const t = ix.trades, holds = [];
+  const t = ix.trades, holds = [], days = new Map();
   let count = 0, decided = 0, wins = 0n, losses = 0n, best = -1, worst = -1;
   let winRun = 0, lossRun = 0, winStreak = 0, lossStreak = 0;
   const coverage = visitCloses(ix, per, desks, today, k => {
@@ -644,9 +659,13 @@ export function tradeProfile(ix, per, desks, today) {
     const elapsed = t.closedAt[k] - t.openedAt[k];
     if (Number.isFinite(elapsed) && elapsed >= 0) holds.push(elapsed);
 
-    // The index orders closes by time, then ID. Flat trades (including zero
-    // net) count for hold time but neither break nor extend either streak.
-    const net = t.net[k];
+    // Include flat trades in their day's net and count, even when they
+    // neither break nor extend a streak. Only closes in this report count.
+    const net = t.net[k], date = ix.dates[t.date[k]];
+    if (!days.has(date)) days.set(date, { date, count: 0, net: 0n });
+    const day = days.get(date);
+    day.count++; day.net += net;
+
     if (net >= SCRATCH) {
       decided++; wins += net;
       if (best < 0 || net > t.net[best]) best = k;
@@ -662,7 +681,7 @@ export function tradeProfile(ix, per, desks, today) {
   holds.sort((a, b) => a - b);
   const mid = Math.floor(holds.length / 2);
   const medianHoldMs = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
-  return { ...coverage, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak,
+  return { ...coverage, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak, cadence: dailyCadence(days),
     // As in rollup, divide total gains by absolute losses after fees. Keep
     // the rounded factor in exact units for digits(), even for large ratios.
     factor: wins && losses ? divRound(wins * 100n, losses) * CENT : null,

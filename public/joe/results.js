@@ -465,18 +465,26 @@ function drawTradeProfile() {
   patch(body, tradeProfileHtml(report, tradeScope(desks, per, report.start)));
 }
 
-function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak }, scope) {
+// Let long amounts wrap between thousands groups, keeping the sign.
+const profileAmount = net => `<span class="${tone(net)}">${eur(net, true).replaceAll('.', '.<wbr>')}</span>`;
+
+function dailyCadenceHtml({ days, up, down, flat, best, worst, average }) {
+  const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
+  const day = (label, d) => `<p><strong>${label}</strong> · ${M.fmtDay(d.date)} · ${profileAmount(d.net)} · ${plural(d.count, 'trade')}</p>`;
+  return `<section class="trade-comparison" id="dailyCadence" aria-label="Trading days">
+    <div class="trade-head"><h4>${plural(days, 'trading day')} · ${counts}</h4>
+      <p>Average net per active day <strong>${profileAmount(average)}</strong></p></div>
+    <div class="trade-head">${day('Best day', best)}${day('Worst day', worst)}</div>
+  </section>`;
+}
+
+function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, cadence }, scope) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
   const ratio = factor === null ? (best ? 'No losses' : worst ? 'No wins' : '—')
     : factor === 0n ? '&lt;0,01×' : `${digits(factor)}×`;
-  const extreme = t => {
-    if (!t) return '—';
-    // Let long amounts wrap between thousands groups, keeping the sign.
-    const amount = eur(t.units.net, true).replaceAll('.', '.<wbr>');
-    return `<span class="${tone(t.units.net)}">${amount}</span> <small>${tradeName(t)}</small>`;
-  };
+  const extreme = t => t ? `${profileAmount(t.units.net)} <small>${tradeName(t)}</small>` : '—';
   return `${header}
     <dl>
       <div><dt>${term('pf', 'Profit factor')}</dt><dd>${ratio}</dd></div>
@@ -486,7 +494,8 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
       <div><dt>Longest win streak</dt><dd>${winStreak || '—'}</dd></div>
       <div><dt>Longest loss streak</dt><dd>${lossStreak || '—'}</dd></div>
     </dl>
-    <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>`;
+    <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
+    ${cadence ? dailyCadenceHtml(cadence) : ''}`;
 }
 
 const FEE_PAGE_SIZE = 8;

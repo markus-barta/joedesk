@@ -4,7 +4,8 @@
 // the only place a reviewed draft leaves the browser. Paper is fixed: no
 // function here can produce anything but mode "paper".
 import { age, digits, money, NB } from './format.js';
-import { brokerCheckAge, brokerState, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
+import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
+import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { validateBoardSettings } from './board-settings-validation.js';
 
@@ -52,10 +53,12 @@ function brokerRow(states, data) {
   return freshnessRow('gateway', word === 'OK' ? 'OK' : 'Unsure', tone, check);
 }
 
+const signedOut = (feeds, states) => states.session === 'signed-out' || Object.values(feeds).some(feed => feed?.reason === 'auth_required');
+
 // Use the feed's own progress clock for Board data, independent of any
 // money cell or broker failure. The other feeds already have panel states.
 export function freshnessRows({ feeds = {}, states = {}, now } = {}) {
-  if (states.session === 'signed-out' || Object.values(feeds).some(feed => feed?.reason === 'auth_required'))
+  if (signedOut(feeds, states))
     return Object.keys(FRESHNESS_LABELS).map(key => freshnessRow(key, 'Signed out', 'none', null));
 
   const board = validInstant(now) ? dataAge(feeds, now) : {};
@@ -64,6 +67,57 @@ export function freshnessRows({ feeds = {}, states = {}, now } = {}) {
     ...['history', 'results', 'fleet-config'].map(key => feedRow(key, feeds[key], states[key])),
     brokerRow(states, feeds.data?.value),
   ];
+}
+
+const DESK_STATE = {
+  working: { state: 'Working', tone: 'ok' },
+  'sit-out': { state: 'Sitting out', tone: 'none' },
+  stuck: { state: 'Stuck', tone: 'bad' },
+};
+
+function deskCheckIn(heartbeatAt, generatedAt, elapsed) {
+  if (heartbeatAt == null) return { state: 'Check-in missing', tone: 'bad' };
+  const ms = gatewayCheckAgeMs({ checkedAt: heartbeatAt }, generatedAt, elapsed);
+  if (ms === null) return { state: 'Check-in time unknown', tone: 'warn' };
+  const seconds = ms / 1000, ago = `${age(seconds)} ago`;
+  if (seconds >= FEED_STOPPED_S) return { state: 'Stale check-in', tone: 'bad', age: ago };
+  if (seconds >= STALE_AFTER_S) return { state: 'Late check-in', tone: 'warn', age: ago };
+  return { state: 'Checked in', tone: 'ok', age: ago };
+}
+
+// Desk's open counts come from the fresh positions panel, independently
+// of the desks' check-ins. An unavailable panel never means zero positions.
+function deskPositions(count, cell) {
+  if (Number.isSafeInteger(count) && count >= 0)
+    return count ? `${count}${NB}open position${count === 1 ? '' : 's'}` : 'No open positions';
+  if (!cell || cell.state === 'not reported') return 'Positions not reported';
+  return cell.state === 'stale' ? 'Positions not current' : 'Positions unavailable';
+}
+
+export function deskStatusSummary({ feeds = {}, states = {}, now } = {}, counts) {
+  if (signedOut(feeds, states)) return { summary: 'Signed out', rows: [] };
+  const feed = feeds.data, data = feed?.value;
+  if (!data) return { summary: feed?.reason ? capital(cellReason(feed.reason)) : 'Not loaded', rows: [] };
+  const desks = data.mode === 'PAPER' && Array.isArray(data.desks) ? data.desks.filter(d => DESK_IDS.includes(d?.id)) : [];
+  if (!desks.length) return { summary: 'No paper desks reported', rows: [] };
+
+  // Measure the initial age on the producer's clock, then advance it from
+  // the last change of generation. A repeated snapshot cannot reset it.
+  const anchor = feed.generatedAdvancedAt === undefined ? data.receivedAt : feed.generatedAdvancedAt;
+  const elapsed = validInstant(now) && validInstant(data.receivedAt) && validInstant(anchor) && anchor <= data.receivedAt && data.receivedAt <= now
+    ? Date.parse(now) - Date.parse(anchor) : null;
+  // Some snapshots omit check-ins altogether. Explain that once, without
+  // marking every desk as having missed a check-in.
+  const checkIns = desks.some(d => d.heartbeatAt != null);
+  const rows = desks.map(d => {
+    const label = typeof d.label === 'string' && d.label.trim() ? d.label.trim() : DESK_NAME[d.id];
+    const status = typeof d.state === 'string' && Object.hasOwn(DESK_STATE, d.state) ? DESK_STATE[d.state] : { state: 'Not reported', tone: 'none' };
+    return { key: d.id, label, ...status, positions: deskPositions(counts?.[d.id], states.positions),
+      checkIn: checkIns ? deskCheckIn(d.heartbeatAt, data.generatedAt, elapsed) : null };
+  });
+  const recent = rows.filter(row => row.checkIn?.tone === 'ok').length;
+  const summary = checkIns ? `${recent} of ${rows.length} checked in within the last minute.` : 'Desk check-ins are not reported.';
+  return { summary, rows };
 }
 
 // Display settings have their own save; never add them to the fleet draft.
