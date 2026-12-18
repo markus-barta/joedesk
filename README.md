@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261218031828.0.0` (`inspr-calver-3`, stable sequence 70), reserved once at `2026-12-18T03:18:28Z`. Compare today’s closed paper trades with the week on each desk (#261). No release-70 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261218074104.0.0` (`inspr-calver-3`, stable sequence 71), reserved once at `2026-12-18T07:41:04Z`. Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). No release-71 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261217222823.0.0` / sequence 69,
-published on `main` at `6f65926c77f388f6ef50ec1af616190f30a96ea7` by PR #260 and
-live on csb0 since 2026-12-18 02:30 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 69, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261218031828.0.0` / sequence 70,
+published on `main` at `d9ec3f785fa990e9c7c4dc9bb1f46fdce5189412` by PR #263 and
+live on csb0 since 2026-12-18 06:54 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 70, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 69 (`261217222823.0.0`) was published on `main` at `6f65926c77f388f6ef50ec1af616190f30a96ea7` by PR #260 and
+live on csb0 since 2026-12-18 02:30 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 68 (`261217172825.0.0`) was published on `main` at `33f9cb2764e2f9bd1b99d87631978d1aef41c0a5` by PR #258 and
 live on csb0 since 2026-12-17 23:26 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 67 (`261217135658.0.0`) was published on `main` at `1550507c164ca99a440e2cc4e3533e27b1ec9c5b` by PR #256 and
@@ -126,14 +128,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-70 candidate has not been published. The candidate
+cutover**. The sequence-71 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -183,7 +185,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261218031828.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261218074104.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4263,5 +4265,20 @@ Sequence 69 (`261217222823.0.0`) was published on `main` at `6f65926c77f388f6ef5
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 70: Compare today’s closed paper trades with the week on each desk (#261). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 71 candidate
+
+Reserved `261218074104.0.0` at `2026-12-18T07:41:04Z` using `inspr-calver-3`, stable sequence 71.
+The release ticket is `null`. The base is `9c81626e6198592433eca6fd275ef577d317e58f`.
+
+- #262 Speed up browser CI with parallel signed-out widths under one lock (`1cb3c52b488e2a65e6edd236133de19e91cf9341`)
+- #264 Show gross, fees and net by symbol in paper Results (`8df97258bb71cc27bf2e7a32a4f10e9130b06be1`)
+
+Sequence 70 (`261218031828.0.0`) was published on `main` at `d9ec3f785fa990e9c7c4dc9bb1f46fdce5189412` by PR #263 and live on csb0 since 2026-12-18 06:54 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 71: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). The contract set is unchanged.
 
 Publication and deployment require separate approval.
