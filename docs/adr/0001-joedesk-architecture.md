@@ -2710,3 +2710,17 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 69: Show elapsed time and gaps in Desk sparklines (#259). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 70 candidate
+
+Reserved `261218031828.0.0` at `2026-12-18T03:18:28Z` using `inspr-calver-3`, stable sequence 70.
+The release ticket is `null`. The base is `94a86bd3a18dff9ab9423f155439dc211a1fe354`.
+
+- #261 Compare today’s closed paper trades with the week on each desk (`9d561745fec1a2e30b823b295d910edf726116fc`)
+
+Sequence 69 (`261217222823.0.0`) was published on `main` at `6f65926c77f388f6ef50ec1af616190f30a96ea7` by PR #260 and live on csb0 since 2026-12-18 02:30 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 70: Compare today’s closed paper trades with the week on each desk (#261). The contract set is unchanged.
+
+Publication and deployment require separate approval.

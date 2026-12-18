@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261217222823.0.0",
+  "version": "261218031828.0.0",
   "release_channel": "stable",
-  "release_sequence": 69,
+  "release_sequence": 70,
   "status": "candidate",
-  "note": "Release 69: Show elapsed time and gaps in Desk sparklines (#259). The contract set is unchanged."
+  "note": "Release 70: Compare today’s closed paper trades with the week on each desk (#261). The contract set is unchanged."
 }
