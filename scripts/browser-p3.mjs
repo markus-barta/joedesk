@@ -3,14 +3,14 @@
 // at 390/1024/1440 in light and dark (AC-1, 2, 5–9, 18–21, 28–34, 36, 38–47).
 // One browser per worker; screenshots go to the QA folder.
 import { readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
-import { homedir, cpus, hostname } from 'node:os';
+import { availableParallelism, homedir, cpus, hostname } from 'node:os';
 import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { retainedDocument, assertSignedOutPage } from '../test/fixtures/signed-out-cases.mjs';
 import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, load as loadPage, go as goPage, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, load as loadPage, go as goPage, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
@@ -21,6 +21,7 @@ import { createGate, proportional, shifted, WIDE_FONT } from './browser/gate.mjs
 import { phaseBChecks, deskRankingFocusChecks } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
+import { boardBatches, configure } from './browser/board-run.mjs';
 import { historyControlChecks, historyFollowGrowthChecks, historyDesignChecks } from './browser/history-controls.mjs';
 import { headerNavChecks } from './browser/header-nav.mjs';
 import { accountHeroChecks } from './browser/account-hero.mjs';
@@ -599,10 +600,9 @@ const unavailable = (r, words) => r.on && r.hero.includes(`Results are unavailab
   /^This week · /.test(r.label) && r.days >= 28 && r.rows === 4 && r.curve === 'Results are unavailable' && r.day.trim().endsWith(`${words}.`);
 const norm = text => text?.replace(/\s+/g, ' ').trim();
 const moves = (a, b) => shifted(a, b, ['top', 'left', 'height']);
-const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : [
-  ['sweep'],
-  ['sessions', 'fixtures', 'journey', 'lines', 'nav', 'history', 'basis'],
-], { timing, results, shots });
+const parallelism = availableParallelism();
+const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : boardBatches(sweepPlan.mode, parallelism),
+  { timing, results, shots, cpus: parallelism });
 try {
   if (run('phase-b')) {
     await phaseBChecks({ page, newBoard, check, shot, auditScreen });
@@ -1621,8 +1621,11 @@ try {
       await go(page, screen);
       const tag = `${theme}${font ? ' wide font' : ''} ${screen}`;
       const fail = { scroll: [], past: [], header: [], nav: [], targets: [], icons: [], overlaps: [], labels: [], cards: [], pointer: [] };
+      let previous;
       for (const width of widths) {
-        await configure(page, { name: String(width), width, height: 900, mobile: width <= 700 }, theme);
+        const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
+        await configure(page, viewport, theme, { sweepFrom: previous });
+        previous = viewport;
         // The pointer right after the resize, the phone↔desktop changes included.
         const media = await pointerMedia(page);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });

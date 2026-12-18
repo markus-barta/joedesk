@@ -1,0 +1,26 @@
+import { configure as configurePage, pointerMedia, MOUSE, TOUCH } from './shots.mjs';
+
+// The sweep took ~105 s on PRs and ~163 s in full, against ~315 s for the
+// remaining groups. Keep design on the parent and give the sweep more work
+// when there are only two browsers. workerPlan still enforces the CPU cap.
+export function boardBatches(mode, cpus) {
+  const subset = mode === 'subset';
+  if (cpus < 6) {
+    const sweep = ['fixtures', 'journey', 'sweep'];
+    return [subset ? ['sessions', ...sweep] : sweep];
+  }
+  const cases = ['sessions', 'fixtures', 'journey', 'lines', 'nav'];
+  return subset
+    ? [['phase-b', 'sweep', 'history', 'basis'], cases]
+    : [['sweep'], [...cases, 'passthrough', 'history', 'basis']];
+}
+
+// Within a live sweep, touch and media emulation persist across width
+// changes. Keep configure's immediate pointer guard even on those resizes.
+export async function configure(page, viewport, theme, options) {
+  const { width, height, mobile } = viewport;
+  if (!options?.sweepFrom || options.sweepFrom.mobile !== mobile) return configurePage(page, viewport, theme, options);
+  await page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  const media = await pointerMedia(page), want = mobile ? TOUCH : MOUSE;
+  if (media !== want) throw new Error(`configure ${width}×${height} ${theme}: the page's pointer is "${media}", not "${want}"`);
+}
