@@ -137,7 +137,12 @@ test('JOED-180: exhausted budgets skip without sleeping, and local calls share a
 
 for (const code of ['EEXIST', 'EACCES', 'ENOSPC', 'EISDIR']) {
   test(`JOED-180 budget I/O ${code}: reservation and refund failures are recorded without rejecting`, async t => {
+    // Keep the real lock, retry and deadline checks. Advance the monotonic
+    // clock by one second per inspection instead of waiting two seconds.
+    let elapsed = 0;
+    if (code === 'EEXIST') t.mock.method(performance, 'now', () => elapsed);
     for (const failingTransaction of [1, 2]) {
+      const start = elapsed;
       const root = scratch(`joed-budget-${code.toLowerCase()}-`);
       t.after(() => discard(root, `JOED-180 ${code} budget test`));
       const file = join(root, 'joedesk-quiet-wait-budget.json');
@@ -145,6 +150,11 @@ for (const code of ['EEXIST', 'EACCES', 'ENOSPC', 'EISDIR']) {
       // Permission/disk-full failures are injected at the real I/O boundary,
       // independent of host privileges or the workstation's free disk space.
       const io = { ...filesystem,
+        stat: async (...args) => {
+          const info = await filesystem.stat(...args);
+          elapsed += 1000;
+          return info;
+        },
         readFile: async (...args) => {
           if (code === 'EACCES' && transactions === failingTransaction) throw Object.assign(new Error(code), { code });
           return filesystem.readFile(...args);
@@ -167,6 +177,7 @@ for (const code of ['EEXIST', 'EACCES', 'ENOSPC', 'EISDIR']) {
       };
       const h = host([43, 2]);
       const result = await waitForQuietHost({ ...h.options, budget });
+      if (code === 'EEXIST') assert.equal(elapsed - start, 2000, 'the fresh lock is retried up to the deadline');
       assert.equal(result.budgetState, failingTransaction === 1 ? `unavailable (${code})` : 'created');
       assert.equal(result.budgetAfterSeconds, null, 'failed persistence leaves the allowance unknown');
       assert.ok(quietWaitCells(result).includes(`unavailable (${code})`));

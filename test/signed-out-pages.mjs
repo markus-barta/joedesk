@@ -1,7 +1,10 @@
 // Render complete page entry points into the real index.html preview DOM.
 // Assertions consume only the resulting document, never presentation helpers.
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
+import { once } from 'node:events';
+import { availableParallelism } from 'node:os';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -57,7 +60,9 @@ function snapshot(doc, width) {
   for (const n of [doc, ...doc.querySelectorAll('*')]) Object.defineProperty(n, 'innerText', { configurable: true, get: () => text(n) });
   return renderedSnapshot(doc, shown);
 }
-async function preview(t, width, shape = '401', populated = true, { html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'), cleanup = true } = {}) {
+const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+let settings;
+async function preview(t, width, shape = '401', populated = true, { html = indexHtml } = {}) {
   // Thousands of in-memory page cases otherwise chain only microtasks. Give
   // the test runner's reporter and pipe backpressure a turn between cases.
   await nextTurn();
@@ -102,9 +107,9 @@ async function preview(t, width, shape = '401', populated = true, { html = readF
       : path.includes('fleet-config') ? f['fleet-config'] : path.includes('account-history') ? accountHistory() : path.includes('history') ? f.history : f.results;
     return new Response(JSON.stringify(payload), { headers: { 'X-Joe-Received-At': f.data.receivedAt } });
   };
-  // Reset the test module's state for each document without retaining thousands
-  // of ESM module instances (each holds its last rendered context).
-  const S = await builders('settings.js', ['buildSkeleton', 'reviewAccountStart', 'saveAccountStart'], 'signed-out-pages', `
+  // Load Settings after the first document is installed. Reuse the same
+  // module without rebuilding its data URL, resetting it for each document.
+  const S = settings ??= await builders('settings.js', ['buildSkeleton', 'reviewAccountStart', 'saveAccountStart'], 'signed-out-pages', `
 export function resetPreview() {
   state = M.editState(); restored = false; fieldsKey = lastCtx = pinnedSec = lastNote = null;
   gateStep = 1; accountReview = null; accountBusy = false;
@@ -179,214 +184,231 @@ export function resetPreview() {
     for (const [key, descriptor] of Object.entries(old)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
     forgetChartMemory();
   };
-  if (cleanup) t.after(close);
+  t?.after(close);
   return { doc, render, context, close, settings: S, deferPost() { let resolve; pendingPost = new Promise(done => { resolve = done; }); return resolve; }, capture: () => retainedDocument(doc), renders: () => renders,
     async signOut() { refused = true; await feed.refresh(); await refreshBoardSettings(); },
     async fail503() { failed503 = true; await feed.refresh(); await refreshBoardSettings(); },
     async recover() { refused = failed503 = false; await feed.refresh(); await refreshBoardSettings(); }, f };
 }
 
-test('JOED-181: signed-out matrix loop gives progress callbacks a turn for every case', async t => {
-  // Execute a small slice of the actual exhaustive loop, including all of its
-  // retained-document assertions. Check between cases, not just in preview().
-  let turns = 0, previous = 0, cases = 0, report;
-  const progress = () => { turns++; report = setImmediate(progress); };
-  report = setImmediate(progress);
-  t.after(() => clearImmediate(report));
-  const afterCase = () => {
-    cases++;
-    assert.ok(turns > previous, `matrix case ${cases}: matrix must yield to the event loop, not just to promises`);
-    previous = turns;
-  };
-  await runPageMatrix(t, 390, '401', [null], ['desk', 'settings'], afterCase);
-  await runPageMatrix(t, 1440, 'followed cross-origin redirect', [null], ['desk', 'settings'], afterCase);
-  assert.equal(cases, 4, 'both matrix branches must execute their two-case slice');
-});
-
-// Every earlier reproducer now exercises the same structural invariant; these
-// names retain the review history, with populated account history and dirty fields.
-const reproducers = [
-  ['fix1 hero caption age', 'desk'], ['fix1 missing cells and shared hero copy', 'desk'],
-  ['fix1 retained card captions', 'desk'], ['fix2 Positions and kept gateway-dead', 'desk'],
-  ['fix2 Check-in and Results compact warnings', 'desk'], ['fix2 account-start auth failure', 'settings'],
-  ['fix2 whole-account and Cash accessible names', 'desk'], ['fix2 row-only diagnostics', 'desk'],
-  ['fix2 cold History size-limit before 401', 'history'], ['fix2 memoized views', 'results'],
-  ['fix3 displayed Cash amount', 'desk'], ['fix3 derived Desk amounts and Since start', 'desk'],
-  ['fix3 retained holdings in account strip', 'desk'], ['fix3 System Cash', 'system'],
-  ['fix3 dirty Settings caption and saved control descriptions', 'settings'],
-  ['fix3 desk action', 'desk'], ['fix3 desk learning', 'desk'], ['fix3 observed History issues', 'history'],
-  ['fix3 review retained session bars including amounts and CSS off state', 'desk'],
-  ['fix3 review retained position count', 'desk'], ['fix3 review populated account range amount percentage and 1M', 'desk'],
-  ['fix3 review 503 after 401 retains account-start comparison', 'desk'],
-  ['fix3 review phone blocked-learning disclosure retains content', 'desk'],
-  ['fix3 review kept-holdings aggregate worth', 'desk'],
-  ['fix3 review Vienna minute and market countdown boundary', 'desk'],
-  ['fix3 review independent opaque redirects on all transports', 'history'],
-];
-for (const [name, screen] of reproducers) test(`JOED-173 fix4 reproducer: ${name}`, async t => {
-  const p = await preview(t, name.includes('phone') ? 390 : 1440, name.includes('opaque') ? 'opaqueredirect' : '401');
-  const ctx = p.context(name.includes('cold') ? 'history_size_limit' : name.includes('gateway-dead') ? 'gateway_down' : null);
-  if (name.includes('cold')) { ctx.states.history.value = null; ctx.feeds.history.value = null; }
-  ctx.now = '2026-10-14T17:43:59.000Z';
-  p.render(ctx, screen);
-  const before = p.capture(), count = p.renders();
-  if (name.includes('range')) {
-    const text = p.doc.getElementById('acctChange').textContent;
-    assert.match(text, /1M/); assert.match(text, /1.800,00/); assert.match(text, /6,87.*%/);
-  }
-  if (name.includes('session bars')) {
-    assert.ok(p.doc.querySelector('#desk-j .bars .today .bl'), 'the retained Today bar starts with its amount');
-    assert.ok(!p.doc.querySelector('#desk-j .sessions')?.classList.contains('off'), 'session bars start visible');
-  }
-  if (name.includes('position count')) assert.match(p.doc.getElementById('desk-j').textContent, /1\sposition/);
-  if (name.includes('aggregate worth')) assert.match(p.doc.getElementById('kept').textContent, /600,00.*200,00/);
-  if (name.includes('account-start comparison')) assert.match(p.doc.getElementById('acctSub').textContent, /72.000,00.*72,00/);
-  await p.signOut();
-  p.render({ ...ctx, now: '2026-10-14T17:44:01.000Z' }, screen);
-  assertSignedOutPage(p.capture(), before, name);
-  await p.fail503();
-  p.render(p.context('refresh_failed'), screen);
-  assertSignedOutPage(p.capture(), before, `${name}/503 after 401`);
-  assert.equal(p.renders(), count, 'no renderer runs on auth failure or subsequent 503');
-});
-
-async function runPageMatrix(t, width, shape, reasonCases = [null, ...reasons], pageScreens = screens, afterCase = () => {}) {
-  let p; t.after(() => p?.close());
-  if (shape === 'followed cross-origin redirect') {
-    // A followed response is outside the requested origin. Fix14 requires
-    // NO_EVIDENCE: it neither expires a signed-in board nor proves re-sign-in.
-    for (const reason of reasonCases) for (const screen of pageScreens) {
-      p = await preview(t, width, shape, true, { cleanup: false });
-      p.render(p.context(reason), screen);
-      const before = p.capture(), tag = `${width}/${shape}/${reason}/${screen}`;
-      await p.signOut();
-      assert.equal(boardSession.signedOut(), false, `${tag}: an untrusted origin supplies no auth refusal`);
-      assert.equal(p.capture().marked, false);
-      boardSession.observe('/joe/state.json', { auth: true });
-      await p.signOut();
-      assertSignedOutPage(p.capture(), before, `${tag}: redirects alone cannot prove sign-in`);
-      await p.fail503();
-      assertSignedOutPage(p.capture(), before, `${tag}: 503 alone cannot prove sign-in`);
-      await p.recover();
-      assertSignedOutPage(p.capture(), before, `${tag}: even valid responses cannot reopen this document`);
-      p.close();
-      afterCase();
-    }
-    return;
-  }
+async function runPageMatrix(width, shape, reasonCases = [null, ...reasons], pageScreens = screens, afterCase = () => {}) {
+  let completed = 0;
   for (const reason of reasonCases) for (const screen of pageScreens) {
-    p = await preview(t, width, shape, true, { cleanup: false });
-    p.render(p.context(reason), screen);
-    const before = p.capture(), count = p.renders(), tag = `${width}/${shape}/${reason}/${screen}`;
-    await p.signOut();
-    const after = p.capture();
-    assertSignedOutPage(after, before, tag);
-    const changed = p.context('refresh_failed');
-    changed.now = new Date(Date.parse(changed.now) + 125000).toISOString();
-    p.render(changed, screen);
-    assert.deepEqual(p.capture(), after, `${tag}: time and changed state cannot re-render`);
-    await p.fail503();
-    assertSignedOutPage(p.capture(), before, `${tag}/503`);
-    assert.equal(p.renders(), count, `${tag}: no failed render`);
-    await p.recover();
-    assertSignedOutPage(p.capture(), before, `${tag}: all-200 never unfreezes`);
-    assert.equal(p.renders(), count, `${tag}: successful responses cannot render in place`);
-    p.close();
+    const p = await preview(null, width, shape);
+    try {
+      p.render(p.context(reason), screen);
+      const before = p.capture(), count = p.renders(), tag = `${width}/${shape}/${reason}/${screen}`;
+      if (shape === 'followed cross-origin redirect') {
+        // A followed response is outside the requested origin. Fix14 requires
+        // NO_EVIDENCE: it neither expires a signed-in board nor proves re-sign-in.
+        await p.signOut();
+        assert.equal(boardSession.signedOut(), false, `${tag}: an untrusted origin supplies no auth refusal`);
+        assert.equal(p.capture().marked, false);
+        boardSession.observe('/joe/state.json', { auth: true });
+        await p.signOut();
+        assertSignedOutPage(p.capture(), before, `${tag}: redirects alone cannot prove sign-in`);
+        await p.fail503();
+        assertSignedOutPage(p.capture(), before, `${tag}: 503 alone cannot prove sign-in`);
+        await p.recover();
+        assertSignedOutPage(p.capture(), before, `${tag}: even valid responses cannot reopen this document`);
+      } else {
+        await p.signOut();
+        const after = p.capture();
+        assertSignedOutPage(after, before, tag);
+        const changed = p.context('refresh_failed');
+        changed.now = new Date(Date.parse(changed.now) + 125000).toISOString();
+        p.render(changed, screen);
+        assert.deepEqual(p.capture(), after, `${tag}: time and changed state cannot re-render`);
+        await p.fail503();
+        assertSignedOutPage(p.capture(), before, `${tag}/503`);
+        assert.equal(p.renders(), count, `${tag}: no failed render`);
+        await p.recover();
+        assertSignedOutPage(p.capture(), before, `${tag}: all-200 never unfreezes`);
+        assert.equal(p.renders(), count, `${tag}: successful responses cannot render in place`);
+      }
+    } finally { p.close(); }
     afterCase();
+    completed++;
   }
+  return completed;
 }
-for (const width of widths) for (const shape of authShapes) test(`JOED-173 fix4 entire document: ${width}px / ${shape} / every reason and page`, async t => {
-  await runPageMatrix(t, width, shape);
-});
 
-test('JOED-173 fix4 pending account-start save cannot change the frozen draft or comparison', async t => {
-  const p = await preview(t, 1440);
-  p.render(p.context(null), 'settings');
-  p.doc.getElementById('accountStartAmount').value = '100001';
-  p.doc.getElementById('accountStartDate').value = '2026-01-01';
-  p.doc.getElementById('accountStartClear').checked = false;
-  p.doc.getElementById('accountStartConfirmed').focus = () => {};
-  p.settings.reviewAccountStart();
-  p.doc.getElementById('accountStartConfirmed').checked = true;
-  const complete = p.deferPost();
-  const save = p.settings.saveAccountStart({ preventDefault() {} });
-  const before = p.capture();
-  await p.signOut(); complete(authResponse('401')); await save;
-  assertSignedOutPage(p.capture(), before, 'pending save receives auth failure');
-});
+// Each group mutates browser globals and module singletons. Give it its own
+// isolate when running concurrently, leaving a CPU for the other UI file.
+const concurrency = Math.max(1, Math.min(4, availableParallelism() - 1));
+async function runGroup(width, shape) {
+  if (concurrency === 1) return runPageMatrix(width, shape);
+  const worker = new Worker(new URL(import.meta.url), { workerData: { pageMatrix: { width, shape } } });
+  let completed;
+  worker.once('message', count => { completed = count; });
+  const [code] = await once(worker, 'exit');
+  assert.equal(code, 0, 'page matrix worker failed');
+  return completed;
+}
 
-test('JOED-173 fix4 a toast timeout cannot erase retained visible text while signed out', async t => {
-  const p = await preview(t, 1440);
-  p.render(p.context(null), 'settings');
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  p.settings.toast('Synthetic saved draft notice'); const before = p.capture();
-  await p.signOut(); t.mock.timers.tick(10000);
-  assertSignedOutPage(p.capture(), before, 'toast timer');
-  await p.recover();
-  assertSignedOutPage(p.capture(), before, 'successful feed responses cannot dismiss the frozen toast');
-});
+if (workerData?.pageMatrix) {
+  const { width, shape } = workerData.pageMatrix;
+  parentPort.postMessage(await runPageMatrix(width, shape));
+} else {
+  test('JOED-181: signed-out matrix loop gives progress callbacks a turn for every case', async t => {
+    // Execute a small slice of the actual exhaustive loop, including all of its
+    // retained-document assertions. Check between cases, not just in preview().
+    let turns = 0, previous = 0, cases = 0, report;
+    const progress = () => { turns++; report = setImmediate(progress); };
+    report = setImmediate(progress);
+    t.after(() => clearImmediate(report));
+    const afterCase = () => {
+      cases++;
+      assert.ok(turns > previous, `matrix case ${cases}: matrix must yield to the event loop, not just to promises`);
+      previous = turns;
+    };
+    await runPageMatrix(390, '401', [null], ['desk', 'settings'], afterCase);
+    await runPageMatrix(1440, 'followed cross-origin redirect', [null], ['desk', 'settings'], afterCase);
+    assert.equal(cases, 4, 'both matrix branches must execute their two-case slice');
+  });
 
-test('JOED-173 fix4 oracle rejects arbitrary added copy and every dropped element or form value', async t => {
-  const p = await preview(t, 1440);
-  p.render(p.context(null), 'settings'); const before = p.capture(); await p.signOut();
-  for (const copy of ['not exact', 'updates are stuck', 'Learning blocked', 'totally new leak']) {
-    const node = p.doc.getElementById('setSub'), children = node.children;
-    node.textContent += copy;
-    assert.throws(() => assertSignedOutPage(p.capture(), before, copy));
-    node.children = children;
-  }
-  const input = p.doc.querySelector('input'), value = input.value;
-  input.value = 'changed'; assert.throws(() => assertSignedOutPage(p.capture(), before, 'input value')); input.value = value;
-  const valueNode = p.doc.getElementById('accountStartSummary'), children = valueNode.children;
-  valueNode.textContent = ''; assert.throws(() => assertSignedOutPage(p.capture(), before, 'lost comparison')); valueNode.children = children;
-  assertSignedOutPage(p.capture(), before, 'restored');
-});
-
-test('JOED-173 fix11 snapshot: release coordinates are fixed inputs, with footer copy still compared', async t => {
-  const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-  const version = htmlDocument(html).getElementById('appVersion').getAttribute('data-product-version');
-  const before = await preview(t, 390, '401', false);
-  const expected = before.render(before.context('gateway_down'), 'desk');
-  before.close();
-  const released = await preview(t, 390, '401', false, { html: html.replaceAll(version, '261031052151.0.0') });
-  const actual = released.render(released.context('gateway_down'), 'desk');
-  assert.deepEqual(actual, expected, 'a release coordinate cannot change the historical page oracle');
-  assert.match(actual.copy, /Version 261030154842\.0\.0/);
-  const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
-  assert.equal(createHash('sha256').update(JSON.stringify(actual)).digest('hex'), hashes['390/gateway_down/desk']);
-  released.doc.getElementById('versionMode').setAttribute('aria-label', 'Changed footer copy');
-  assert.notDeepEqual(snapshot(released.doc, 390), expected, 'footer labels remain part of the exact comparison');
-});
-
-test('JOED-173 fix12 snapshot: host platform is a fixed input, with chart modifier copy still compared', async t => {
-  const old = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  t.after(() => { if (old) Object.defineProperty(globalThis, 'navigator', old); else delete globalThis.navigator; });
-  const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
-  for (const platform of ['Linux x86_64', 'MacIntel']) {
-    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
-    const p = await preview(t, 390, '401', false);
-    const rendered = p.render(p.context('gateway_down'), 'desk');
-    assert.match(rendered.regions.acctHero, /⌘ -scroll/);
-    const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-    assert.equal(hash(rendered), hashes['390/gateway_down/desk'], platform);
-    p.doc.querySelector('#acctNote .mod-key').textContent = 'Ctrl';
-    assert.notEqual(hash(snapshot(p.doc, 390)), hash(rendered), 'the chart modifier remains part of the oracle');
-    p.close();
-    assert.equal(globalThis.navigator.platform, platform, 'the historical fixture restores its host input');
-  }
-});
-
-test('JOED-173 fix3 snapshot: complete non-auth pages keep exact text, labels and titles', async t => {
-  const output = {};
-  for (const width of widths) {
-    const p = await preview(t, width, '401', false);
-    for (const reason of reasons.filter(r => r !== 'auth_required')) for (const screen of screens) {
-      const rendered = p.render(p.context(reason), screen);
-      output[`${width}/${reason}/${screen}`] = createHash('sha256').update(JSON.stringify(rendered)).digest('hex');
+  // Every earlier reproducer now exercises the same structural invariant; these
+  // names retain the review history, with populated account history and dirty fields.
+  const reproducers = [
+    ['fix1 hero caption age', 'desk'], ['fix1 missing cells and shared hero copy', 'desk'],
+    ['fix1 retained card captions', 'desk'], ['fix2 Positions and kept gateway-dead', 'desk'],
+    ['fix2 Check-in and Results compact warnings', 'desk'], ['fix2 account-start auth failure', 'settings'],
+    ['fix2 whole-account and Cash accessible names', 'desk'], ['fix2 row-only diagnostics', 'desk'],
+    ['fix2 cold History size-limit before 401', 'history'], ['fix2 memoized views', 'results'],
+    ['fix3 displayed Cash amount', 'desk'], ['fix3 derived Desk amounts and Since start', 'desk'],
+    ['fix3 retained holdings in account strip', 'desk'], ['fix3 System Cash', 'system'],
+    ['fix3 dirty Settings caption and saved control descriptions', 'settings'],
+    ['fix3 desk action', 'desk'], ['fix3 desk learning', 'desk'], ['fix3 observed History issues', 'history'],
+    ['fix3 review retained session bars including amounts and CSS off state', 'desk'],
+    ['fix3 review retained position count', 'desk'], ['fix3 review populated account range amount percentage and 1M', 'desk'],
+    ['fix3 review 503 after 401 retains account-start comparison', 'desk'],
+    ['fix3 review phone blocked-learning disclosure retains content', 'desk'],
+    ['fix3 review kept-holdings aggregate worth', 'desk'],
+    ['fix3 review Vienna minute and market countdown boundary', 'desk'],
+    ['fix3 review independent opaque redirects on all transports', 'history'],
+  ];
+  for (const [name, screen] of reproducers) test(`JOED-173 fix4 reproducer: ${name}`, async t => {
+    const p = await preview(t, name.includes('phone') ? 390 : 1440, name.includes('opaque') ? 'opaqueredirect' : '401');
+    const ctx = p.context(name.includes('cold') ? 'history_size_limit' : name.includes('gateway-dead') ? 'gateway_down' : null);
+    if (name.includes('cold')) { ctx.states.history.value = null; ctx.feeds.history.value = null; }
+    ctx.now = '2026-10-14T17:43:59.000Z';
+    p.render(ctx, screen);
+    const before = p.capture(), count = p.renders();
+    if (name.includes('range')) {
+      const text = p.doc.getElementById('acctChange').textContent;
+      assert.match(text, /1M/); assert.match(text, /1.800,00/); assert.match(text, /6,87.*%/);
     }
-    p.close();
-  }
-  const url = new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url);
-  if (process.argv.includes('--capture-pages-non-auth')) writeFileSync(url, JSON.stringify(output, null, 2) + '\n');
-  else assert.deepEqual(output, JSON.parse(readFileSync(url)), 'exact rendered pages including the Settings and System split');
-});
+    if (name.includes('session bars')) {
+      assert.ok(p.doc.querySelector('#desk-j .bars .today .bl'), 'the retained Today bar starts with its amount');
+      assert.ok(!p.doc.querySelector('#desk-j .sessions')?.classList.contains('off'), 'session bars start visible');
+    }
+    if (name.includes('position count')) assert.match(p.doc.getElementById('desk-j').textContent, /1\sposition/);
+    if (name.includes('aggregate worth')) assert.match(p.doc.getElementById('kept').textContent, /600,00.*200,00/);
+    if (name.includes('account-start comparison')) assert.match(p.doc.getElementById('acctSub').textContent, /72.000,00.*72,00/);
+    await p.signOut();
+    p.render({ ...ctx, now: '2026-10-14T17:44:01.000Z' }, screen);
+    assertSignedOutPage(p.capture(), before, name);
+    await p.fail503();
+    p.render(p.context('refresh_failed'), screen);
+    assertSignedOutPage(p.capture(), before, `${name}/503 after 401`);
+    assert.equal(p.renders(), count, 'no renderer runs on auth failure or subsequent 503');
+  });
+
+  describe('Signed-out pages', { concurrency }, () => {
+    for (const width of widths) for (const shape of authShapes) test(`JOED-173 fix4 entire document: ${width}px / ${shape} / every reason and page`, async () => {
+      assert.equal(await runGroup(width, shape), (1 + reasons.length) * screens.length, 'every reason and screen completed');
+    });
+  });
+
+  test('JOED-173 fix4 pending account-start save cannot change the frozen draft or comparison', async t => {
+    const p = await preview(t, 1440);
+    p.render(p.context(null), 'settings');
+    p.doc.getElementById('accountStartAmount').value = '100001';
+    p.doc.getElementById('accountStartDate').value = '2026-01-01';
+    p.doc.getElementById('accountStartClear').checked = false;
+    p.doc.getElementById('accountStartConfirmed').focus = () => {};
+    p.settings.reviewAccountStart();
+    p.doc.getElementById('accountStartConfirmed').checked = true;
+    const complete = p.deferPost();
+    const save = p.settings.saveAccountStart({ preventDefault() {} });
+    const before = p.capture();
+    await p.signOut(); complete(authResponse('401')); await save;
+    assertSignedOutPage(p.capture(), before, 'pending save receives auth failure');
+  });
+
+  test('JOED-173 fix4 a toast timeout cannot erase retained visible text while signed out', async t => {
+    const p = await preview(t, 1440);
+    p.render(p.context(null), 'settings');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    p.settings.toast('Synthetic saved draft notice'); const before = p.capture();
+    await p.signOut(); t.mock.timers.tick(10000);
+    assertSignedOutPage(p.capture(), before, 'toast timer');
+    await p.recover();
+    assertSignedOutPage(p.capture(), before, 'successful feed responses cannot dismiss the frozen toast');
+  });
+
+  test('JOED-173 fix4 oracle rejects arbitrary added copy and every dropped element or form value', async t => {
+    const p = await preview(t, 1440);
+    p.render(p.context(null), 'settings'); const before = p.capture(); await p.signOut();
+    for (const copy of ['not exact', 'updates are stuck', 'Learning blocked', 'totally new leak']) {
+      const node = p.doc.getElementById('setSub'), children = node.children;
+      node.textContent += copy;
+      assert.throws(() => assertSignedOutPage(p.capture(), before, copy));
+      node.children = children;
+    }
+    const input = p.doc.querySelector('input'), value = input.value;
+    input.value = 'changed'; assert.throws(() => assertSignedOutPage(p.capture(), before, 'input value')); input.value = value;
+    const valueNode = p.doc.getElementById('accountStartSummary'), children = valueNode.children;
+    valueNode.textContent = ''; assert.throws(() => assertSignedOutPage(p.capture(), before, 'lost comparison')); valueNode.children = children;
+    assertSignedOutPage(p.capture(), before, 'restored');
+  });
+
+  test('JOED-173 fix11 snapshot: release coordinates are fixed inputs, with footer copy still compared', async t => {
+    const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+    const version = htmlDocument(html).getElementById('appVersion').getAttribute('data-product-version');
+    const before = await preview(t, 390, '401', false);
+    const expected = before.render(before.context('gateway_down'), 'desk');
+    before.close();
+    const released = await preview(t, 390, '401', false, { html: html.replaceAll(version, '261031052151.0.0') });
+    const actual = released.render(released.context('gateway_down'), 'desk');
+    assert.deepEqual(actual, expected, 'a release coordinate cannot change the historical page oracle');
+    assert.match(actual.copy, /Version 261030154842\.0\.0/);
+    const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
+    assert.equal(createHash('sha256').update(JSON.stringify(actual)).digest('hex'), hashes['390/gateway_down/desk']);
+    released.doc.getElementById('versionMode').setAttribute('aria-label', 'Changed footer copy');
+    assert.notDeepEqual(snapshot(released.doc, 390), expected, 'footer labels remain part of the exact comparison');
+  });
+
+  test('JOED-173 fix12 snapshot: host platform is a fixed input, with chart modifier copy still compared', async t => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    t.after(() => { if (old) Object.defineProperty(globalThis, 'navigator', old); else delete globalThis.navigator; });
+    const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
+    for (const platform of ['Linux x86_64', 'MacIntel']) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
+      const p = await preview(t, 390, '401', false);
+      const rendered = p.render(p.context('gateway_down'), 'desk');
+      assert.match(rendered.regions.acctHero, /⌘ -scroll/);
+      const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+      assert.equal(hash(rendered), hashes['390/gateway_down/desk'], platform);
+      p.doc.querySelector('#acctNote .mod-key').textContent = 'Ctrl';
+      assert.notEqual(hash(snapshot(p.doc, 390)), hash(rendered), 'the chart modifier remains part of the oracle');
+      p.close();
+      assert.equal(globalThis.navigator.platform, platform, 'the historical fixture restores its host input');
+    }
+  });
+
+  test('JOED-173 fix3 snapshot: complete non-auth pages keep exact text, labels and titles', async t => {
+    const output = {};
+    for (const width of widths) {
+      const p = await preview(t, width, '401', false);
+      for (const reason of reasons.filter(r => r !== 'auth_required')) for (const screen of screens) {
+        const rendered = p.render(p.context(reason), screen);
+        output[`${width}/${reason}/${screen}`] = createHash('sha256').update(JSON.stringify(rendered)).digest('hex');
+      }
+      p.close();
+    }
+    const url = new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url);
+    if (process.argv.includes('--capture-pages-non-auth')) writeFileSync(url, JSON.stringify(output, null, 2) + '\n');
+    else assert.deepEqual(output, JSON.parse(readFileSync(url)), 'exact rendered pages including the Settings and System split');
+  });
+}
