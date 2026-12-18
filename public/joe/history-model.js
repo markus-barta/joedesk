@@ -351,7 +351,7 @@ export function continuitySeries(cols, id, range, endAt) {
   return { observed: observed.filter(p => p.x <= endAt), gaps: groups.map(g => clipGap(g, startAt, endAt)).filter(g => g.length > 1), startAt, endAt };
 }
 
-// Both window summaries use exact equity at a shared instant. Never
+// Daily moves and drawdown use exact equity at a shared instant. Never
 // reconstruct a withheld family total or silently drop a missing desk.
 function selectedEquity(cols, ids) {
   const desks = ids.map(id => cols.desks[id]), all = ids.length === DESK_IDS.length;
@@ -473,6 +473,38 @@ export function sharedWindowCompare(cols, ids, bounds, endAt) {
     const start = cols.desks[id].equity[runStart], end = cols.desks[id].equity[runEnd], units = cols.desks[id].equityUnits;
     return { id, start, end, startUnits: units?.[runStart] ?? null, endUnits: units?.[runEnd] ?? null, pct: start === 0 ? null : (end - start) / start * 100 };
   }) };
+}
+
+// Rank the desks over the same last continuous stretch as the comparison.
+// A desk without two exact values at the end sits out. Of the remaining
+// desks, the last to start sets the baseline for everyone.
+export function windowDeskBreakdown(cols, ids, bounds, endAt) {
+  if (!cols?.n || ids.length < 2 || !bounds) return null;
+  const [left, right] = bounds;
+  const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
+  if (to - from < 2) return null;
+  const comparable = [], skipped = [];
+  let start = from;
+  for (const id of DESK_IDS) {
+    if (!ids.includes(id)) continue;
+    const units = cols.desks[id].equityUnits;
+    const first = Math.max(from, chartRows(cols, id, endAt).start);
+    let i = to - 1;
+    if (units[i] !== null) {
+      while (i > first && units[i - 1] !== null && observedInterval(cols, i)) i--;
+    }
+    if (i === to - 1) { skipped.push(id); continue; }
+    start = Math.max(start, i);
+    comparable.push(id);
+  }
+  if (comparable.length < 2) return null;
+  const desks = comparable.map(id => {
+    const units = cols.desks[id].equityUnits, baseUnits = units[start];
+    return { id, changeUnits: units[to - 1] - baseUnits, baseUnits };
+  });
+  // Stable sort keeps DESK_IDS order for equal euro changes.
+  desks.sort((a, b) => a.changeUnits === b.changeUnits ? 0 : a.changeUnits > b.changeUnits ? -1 : 1);
+  return { desks, skipped };
 }
 
 // The desks with observations inside the window that the chart leaves out

@@ -9,7 +9,7 @@ import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
 import { drawChart, eurAxis, changeAxis, axis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
-import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -173,36 +173,58 @@ function drawdownHtml(cell, bounds, endAt) {
     ${coverage}`;
 }
 
+function changeFigure(label, { changeUnits, baseUnits }) {
+  const amount = changeUnits !== 0n && isZero(changeUnits)
+    ? `${changeUnits > 0n ? 'Up' : 'Down'} &lt; €${NB}0,01` : eur(changeUnits, true);
+  return `<div><p class="dd-label">${label}</p>
+    <span class="${tone(changeUnits)}">${amount} (${changePercent(changeUnits, baseUnits)})</span></div>`;
+}
+
 function dailyMovesHtml(result) {
   if (!result) return '';
   const { best, worst, up, down, flat, averageUnits } = result;
   const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
-  const day = (label, { at, changeUnits, baseUnits }) => {
-    const iso = new Date(at).toISOString();
-    const amount = changeUnits !== 0n && isZero(changeUnits)
-      ? `${changeUnits > 0n ? 'Up' : 'Down'} &lt; €${NB}0,01` : eur(changeUnits, true);
-    return `<div><p class="dd-label">${label} · <time datetime="${iso}">${dayDM(iso)}</time></p>
-      <span class="${tone(changeUnits)}">${amount} (${changePercent(changeUnits, baseUnits)})</span></div>`;
+  const day = (label, move) => {
+    const iso = new Date(move.at).toISOString();
+    return changeFigure(`${label} · <time datetime="${iso}">${dayDM(iso)}</time>`, move);
   };
   return `<div><p class="dd-label">Daily moves · ${esc(windowScope(HS.desks))}</p>${counts}</div>
     <div><p class="dd-label">Average daily move</p><span class="${tone(averageUnits)}">${eur(averageUnits, true)}</span></div>
     ${day('Best day', best)}${day('Worst day', worst)}`;
 }
 
-function renderDailyMoves(cols, bounds, endAt) {
-  const result = bounds && windowDailyMoves(cols, HS.desks, bounds, endAt);
-  let el = $('#histDailyMoves');
-  if (!result && (!bounds || HS.desks.length)) { el?.remove(); return; }
-  if (!el && result) {
-    $('#histDrawdown').insertAdjacentHTML('afterend',
-      '<div class="hist-drawdown" id="histDailyMoves" role="group" aria-label="Daily moves from the last observed value on each Vienna day in the shown window"></div>');
-    el = $('#histDailyMoves');
-  }
-  // Like the overview, keep its place while the last desk is toggled off.
-  if (el) {
-    el.style.visibility = result ? '' : 'hidden';
-    patch(el, dailyMovesHtml(result));
-  }
+function deskBreakdownHtml(result) {
+  if (!result) return '';
+  return `<div><p class="dd-label">Change by desk</p>Best to worst in €</div>
+    ${result.desks.map(d => changeFigure(LABEL[d.id], d)).join('')}
+    ${result.skipped.map(id => `<div><p class="dd-label">${LABEL[id]}</p>Not enough data</div>`).join('')}`;
+}
+
+function renderWindowSummaries(cell, bounds, endAt) {
+  const cols = cell?.value?.columns;
+  const card = $('#histDrawdown').parentElement, help = $('.hist-help', card);
+  const show = (id, before, minDesks, label, html) => {
+    let el = $(`#${id}`);
+    if (!html && (!bounds || HS.desks.length >= minDesks)) { el?.remove(); return; }
+    if (!el && html) {
+      card.insertAdjacentHTML('afterbegin',
+        `<div class="hist-drawdown" id="${id}" role="group" aria-label="${label}"></div>`);
+      el = card.firstElementChild;
+      card.insertBefore(el, before);
+    }
+    // Keep the chart card steady when too few desks are selected.
+    if (el) {
+      el.style.visibility = html ? '' : 'hidden';
+      patch(el, html);
+    }
+    return el;
+  };
+  // Only rank a failed refresh if History kept its last good observations.
+  const ranked = cell?.state === 'broken' && !cell.retained ? null : windowDeskBreakdown(cols, HS.desks, bounds, endAt);
+  const breakdown = show('histDeskBreakdown', help, 2, 'Desk changes over the last continuous stretch in the shown window, best to worst in euros',
+    deskBreakdownHtml(ranked));
+  show('histDailyMoves', breakdown ?? help, 1, 'Daily moves from the last observed value on each Vienna day in the shown window',
+    dailyMovesHtml(bounds && windowDailyMoves(cols, HS.desks, bounds, endAt)));
 }
 
 // Display-only thinning: per pixel bucket keep the first, lowest, highest and
@@ -1049,7 +1071,7 @@ export function renderHistory(ctx) {
     pressed = windowPreset(range, bounds, HS.preset);
     patch($('#histCompare'), compareLine(cols, bounds, endAt).html);
     patch($('#histDrawdown'), drawdownHtml(cell, bounds, endAt));
-    renderDailyMoves(cols, bounds, endAt);
+    renderWindowSummaries(cell, bounds, endAt);
     // Named over everything kept and every desk, so switching desks or the
     // window never moves the lines below.
     const excluded = basisNotice(cols, DESK_IDS, range, endAt);
@@ -1059,7 +1081,7 @@ export function renderHistory(ctx) {
   } else {
     patch($('#histCompare'), esc('Comparing waits for the board server’s clock.'));
     patch($('#histDrawdown'), drawdownHtml(cell));
-    renderDailyMoves();
+    renderWindowSummaries();
     setText($('#histBasis'), '');
     setText($('#histThin'), '');
   }
