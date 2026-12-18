@@ -695,7 +695,7 @@ dialog.dlg::backdrop { background: var(--scrim); }
    that steps its size down to the tile's own width (never clips), what it means. */
 .tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
 /* More stats stays in the document while closed, out of layout and tab order. */
-.more-stats > summary, #howCounted > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
+.more-stats > summary, #symbolFees > summary, #howCounted > summary { width: fit-content; min-height: 44px; padding: 12px 0; color: var(--accent-ink); font-size: 13px; font-weight: 600; cursor: pointer; }
 .more-stats:not([open]) > :not(summary), #howCounted:not([open]) > :not(summary) { display: none; }
 .more-stats #periodResult { padding-top: 12px; font-size: 13px; line-height: 20px; color: var(--ink-2); }
 .tile { container-type: inline-size; display: grid; grid-template-rows: 26px 30px 18px; row-gap: 2px; min-width: 0; padding: 12px 14px 11px; }
@@ -710,6 +710,26 @@ dialog.dlg::backdrop { background: var(--scrim); }
 .tval .sl { font-size: .7em; font-weight: 500; color: var(--ink-3); margin: 0 6px; }
 .tval small { font-size: .64em; font-weight: 500; color: var(--ink-2); margin-left: 3px; letter-spacing: 0; }
 .tmean { font-size: 12px; line-height: 18px; color: var(--ink-3); white-space: nowrap; }
+
+/* Recorded trades only. Allow long symbols and every digit to wrap in place. */
+#symbolFees { font-size: 13px; line-height: 19px; overflow-wrap: anywhere; scroll-margin-top: 76px; }
+#feeReport { color: var(--ink-2); padding-bottom: 12px; }
+#feeScope { display: flex; flex-wrap: wrap; column-gap: 12px; color: var(--ink); font-weight: 600; }
+#feeGap .st { white-space: normal; align-items: flex-start; margin: 4px 0; }
+#feeGap .i { margin-top: 2px; }
+#feeReport table { margin-top: 8px; width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#feeReport :is(th, td) { text-align: right; padding: 8px 0 8px 6px; font-weight: 500; }
+#feeReport th:first-child { padding-left: 0; text-align: left; }
+#feeReport :is(tbody, tfoot) tr { border-top: 1px solid var(--line); color: var(--ink); }
+#feeReport :is(tbody, tfoot) th, #feeReport td:last-child, #feeReport tfoot td { font-weight: 650; }
+#feeReport th span { color: var(--ink-3); font-weight: 400; font-size: 12px; margin-left: 6px; }
+#feeReport tfoot tr { border-color: var(--line-2); }
+#feePages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; padding-bottom: 12px; }
+#feePages .btn { height: 44px; }
+@media (max-width: 700px) {
+  #feeReport th span { display: block; margin: 0; }
+  #feeReport :is(th, td) { padding-left: 4px; }
+}
 
 /* By desk: every desk and All desks on one scale, in one card. */
 .bdcard { display: grid; gap: 4px; padding: 8px; }

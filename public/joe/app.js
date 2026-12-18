@@ -11,7 +11,7 @@ import { createObservedEvents } from './events.js';
 import { renderDesk, headerHealth, healthPop, forgetCharts, toggleDeskDisclosure, initBarTaps, cancelBarInteractions } from './desk.js';
 import { initAccount, renderAccount, pollAccountHistory, cancelInteractions as cancelAccountInteractions } from './account.js';
 import { renderHistory, historyChart, HS, chooseHistoryDesk, historyPreset, toggleFollow, initHistoryInput, initHistoryControls, historyQuery, readHistoryRoute, cancelInteractions as cancelHistoryInteractions } from './history.js';
-import { renderResults, showResultsView, RS, stepPeriod, choosePeriod, chooseDesk, selectDay, showMonth, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
+import { renderResults, showResultsView, RS, stepPeriod, stepFeePage, choosePeriod, chooseDesk, selectDay, showMonth, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
 import { boardHealthPresentation } from './health.js';
 import { sinceStarts } from './performance.js';
 import { setTheme, toggleTheme, syncThemeButton } from './theme.js';
@@ -369,6 +369,9 @@ function start() {
   $('#deskSeg').addEventListener('click', e => { const b = e.target.closest('[data-desk]'); if (b) { chooseDesk(b.dataset.desk); commit(); render('results-desk'); } });
   $('#prevPer').addEventListener('click', () => { stepPeriod(-1, view()); commit(); render('results-step'); });
   $('#nextPer').addEventListener('click', () => { stepPeriod(1, view()); commit(); render('results-step'); });
+  $('#symbolFees').addEventListener('toggle', () => render('results-fees'));
+  $('#prevFees').addEventListener('click', () => stepFeePage(-1));
+  $('#nextFees').addEventListener('click', () => stepFeePage(1));
   // The month on show is not part of the link: a day selects, a month only browses.
   $('#prevMonth').addEventListener('click', () => { showMonth(-1); render('results-month'); });
   $('#nextMonth').addEventListener('click', () => { showMonth(1); render('results-month'); });
