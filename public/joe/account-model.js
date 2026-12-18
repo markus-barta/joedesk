@@ -191,6 +191,27 @@ export function recordingText(cov, source, now) {
 // ---------- The change over a window ----------
 const lower = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] < x) lo = m + 1; else hi = m; } return lo; };
 const upper = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] <= x) lo = m + 1; else hi = m; } return lo; };
+// Only exact observations inside both edges count. The chart can draw a
+// line through an edge and rangeChange can look back before it. Neither
+// supplies a peak here. Keep the first occurrence of equal extremes.
+export function windowSummary({ t, v, u }, [x0, x1]) {
+  let count = 0, high = -1, low = -1, drop = 0n, peak = 0n;
+  const end = upper(t, x1);
+  for (let i = lower(t, x0); i < end; i++) {
+    if (!Number.isFinite(v[i]) || typeof u?.[i] !== 'bigint') continue;
+    count++;
+    if (low < 0 || u[i] < u[low]) low = i;
+    if (high < 0 || u[i] > u[high]) high = i;
+    // Measure the largest EUR fall, retaining its own preceding peak for
+    // the percentage even if a higher value is recorded later.
+    const change = u[i] - u[high];
+    if (change < drop) { drop = change; peak = u[high]; }
+  }
+  const point = i => i < 0 ? null : { t: t[i], u: u[i] };
+  const pct = drop === 0n ? 0n : peak > 0n ? divRound(drop * 10000n, peak) : null;
+  return { count, high: point(high), low: point(low), drawdown: count < 2 ? null : { change: drop, pct } };
+}
+
 // Exact: from the value standing at the window's start to the last value
 // inside it. A value stands at the start when it is the last observation at
 // or before it, close enough, and the line runs on from it there: no

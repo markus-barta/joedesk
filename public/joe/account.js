@@ -6,8 +6,8 @@
 // History's natural input and, on wider screens, an overview strip.
 // Read-only: nothing here can trade, and kept holdings are never actionable.
 import { $, $$, icon, scopeInfo, setTermDetails, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
-import { esc, money, digits, dayDM, dayDDM, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
-import { decimalUnits, UNIT } from './contracts/decimal.mjs';
+import { esc, money, digits, dayDM, dayDDM, localDay, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
+import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
 import { accountStart, boardSettingsState } from './board-settings.js';
@@ -552,6 +552,29 @@ function drawStrip(series, full, [a, b], settled) {
 }
 
 // ---------- Parts that follow the window ----------
+// Keep cents and any extra recorded precision. Even a sub-cent fall must
+// remain distinguishable from a window with no drawdown.
+const windowMoney = n => money(n, 'EUR', false, Math.max(2, unitsDecimal(n).split('.')[1]?.length ?? 0));
+function windowHtml(series, shown) {
+  const { count, high, low, drawdown } = M.windowSummary(series, shown);
+  const short = series.source === 'short';
+  const observations = `${count} ${short ? 'snapshot' : 'daily value'}${count === 1 ? '' : 's'}`;
+  const item = (label, amount, detail, tone = '') => `<p class="acct-item" style="flex:auto;overflow-wrap:anywhere">
+    <span class="ink2">${label}</span><br><b class="acct-fig${tone}">${esc(amount)}</b><br><span class="muted">${esc(detail)}</span></p>`;
+  const extreme = (label, point) => {
+    if (!point) return item(label, '—', '');
+    const at = new Date(point.t).toISOString();
+    const when = short ? `${dayDM(at)}, ${viennaTimeHM(at)}` : `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
+    return item(label, windowMoney(point.u), when);
+  };
+  const label = '<span title="Maximum drawdown from a preceding high in this window, measured in euros">Biggest drop</span>';
+  const dip = !drawdown ? item(label, '—', 'Need 2 points')
+    : drawdown.change === 0n ? item(label, 'None', `0${NB}%`)
+    : item(label, windowMoney(drawdown.change), drawdown.pct === 0n ? `<0,01${NB}%` : M.pctText(drawdown.pct), ' loss');
+  return `<div class="account-line"><b id="acctWindowTitle">Visible window</b><span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span></div>
+    <div class="account-line" role="group" aria-labelledby="acctWindowTitle">${extreme('High', high)}${extreme('Low', low)}${dip}</div>`;
+}
+
 // The change line (or the value's state), the pressed range and the line
 // under the chart, kept in step with the window drawn.
 function syncWindowParts() {
@@ -560,6 +583,7 @@ function syncWindowParts() {
   if (!ctx) return;
   const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
   const series = last.series ?? seriesFor(source, null), now = ctx.now ? Date.parse(ctx.now) : null;
+  patch($('#acctWindow'), AS.shown ? windowHtml(series, AS.shown) : '');
   const range = AS.full && AS.shown ? M.windowRange(AS.full, AS.shown, source, AS.range) : AS.view ? null : AS.range;
   for (const b of $$('#acctRanges [data-acct-range]')) setAttrs(b, { 'aria-pressed': b.dataset.acctRange === range });
   const box = $('#acctChange');
@@ -1049,6 +1073,7 @@ export function accountSkeleton() {
       </div>
     </div>
     <p class="vh" id="acctMiniHelp">Left and Right move the shown window by a tenth, Page Up and Page Down by its width, Home and End to the oldest and newest values; Shift with Left and Right makes it narrower or wider. On an edge, Left and Right move that edge.</p>
+    <div class="acct-keys" id="acctWindow"></div>
     <div class="acct-foot"><p class="acct-note" id="acctNote"></p><button type="button" class="acct-ctl" id="acctCtl" aria-expanded="false" aria-controls="acctPop">${icon('sliders')}Controls</button>
       <div class="acct-pop" id="acctPop" role="group" aria-label="Chart controls" hidden></div></div>`;
 }
