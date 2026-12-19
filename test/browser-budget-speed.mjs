@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { NOW, at } from '../scripts/browser/board.mjs';
+import { CI_GUARD, TIMING_GUARDS, decideTaskGuard, runBudget } from '../scripts/browser/budget.mjs';
+import { loadBudget, observeBudgetTasks, attributeBudgetTasks } from '../scripts/browser/budget-tasks.mjs';
+import { runResultsBudget } from '../scripts/browser/results-budget.mjs';
+import { assessBudgetCheck, budgetAttemptLine, waitForQuietHost } from '../scripts/browser/machine-load.mjs';
+import * as guards from '../scripts/browser/ratio-guard.mjs';
+import { VIEWPORTS } from '../scripts/browser/shots.mjs';
+
+test('budget loads reuse only a ready blank, wait for the board and fonts, then settle once', async () => {
+  for (const state of ['loading', 'ready', 'timeout']) {
+    const blank = state !== 'ready';
+    const events = [], location = { href: blank ? 'about:blank' : 'http://old/' };
+    const root = { dataset: { ready: state === 'ready' ? '1' : '0' } };
+    const context = {
+      location, document: { readyState: 'complete', documentElement: root, fonts: { get ready() { events.push('fonts'); } } },
+      MutationObserver: class {
+        constructor(callback) { this.callback = callback; }
+        observe(node, options) {
+          assert.equal(node, root);
+          assert.deepEqual([...options.attributeFilter], ['data-ready']);
+          if (state === 'loading') queueMicrotask(() => { events.push('ready'); root.dataset.ready = '1'; this.callback(); });
+        }
+        disconnect() { events.push('disconnect'); }
+      },
+      setTimeout(fn, ms) {
+        if (ms === 30) { events.push(ms); fn(); }
+        else {
+          assert.ok(ms > 0 && ms <= 15000);
+          if (state === 'timeout') fn();
+        }
+      },
+      clearTimeout() {}, requestAnimationFrame(fn) { events.push('frame'); fn(); },
+      rows() { events.push('rows'); return 254; },
+    };
+    const page = {
+      async s(method, params) {
+        if (method === 'Page.navigate') events.push(location.href = params.url);
+        else assert.equal(method, 'Input.dispatchMouseEvent');
+      },
+      async evaluate(source) { return runInNewContext(source, context); },
+    };
+    const loaded = loadBudget(page, 'http://board/', 'desk', 'rows() === 254');
+    if (state === 'timeout') {
+      await assert.rejects(loaded, /timed out/);
+      assert.deepEqual(events, ['http://board/#desk', 'disconnect']);
+      continue;
+    }
+    await loaded;
+    assert.deepEqual(events, [...(blank ? [] : ['about:blank']), 'http://board/#desk',
+      ...(blank ? ['ready', 'disconnect'] : []), 'fonts', 'rows', 'frame', 'frame', 30]);
+  }
+});
+
+// Run the production loops with small fixtures and the real serialized page
+// code. Each viewport must still get its own measured document.
+async function exercise(runner, page, overrides) {
+  const views = [], checks = [];
+  const execute = runInNewContext(`(${runner})`, {
+    ...guards, CI_GUARD, TIMING_GUARDS, decideTaskGuard, assessBudgetCheck, budgetAttemptLine, waitForQuietHost,
+    observeBudgetTasks, attributeBudgetTasks, VIEWPORTS, NOW, at, TextEncoder, console: { log() {} },
+    max: list => Math.max(...list), captureReferenceProbe: async () => ({ probeMs: null }),
+    configure: async (_, viewport, theme) => views.push([viewport.name, theme]),
+    waitFor: async (_, expression) => assert.ok(await page.evaluate(expression), expression),
+    ...overrides,
+  });
+  const traces = await execute({ page, limits: CI_GUARD, probe: async () => {}, sampleLoad: () => ({}),
+    check: (_, name, ok) => { assert.ok(ok, name); checks.push(name); }, ...overrides });
+  const sweep = ['1440', '1024', '390'].map(width => [width, 'light']);
+  assert.deepEqual(views, runner === runBudget ? [...sweep, ...sweep] : sweep);
+  assert.equal(checks.length, runner === runBudget ? 27 : 9);
+  return traces;
+}
+
+test('Results batches all 11 switches per document with independent paints and the worker arrival boundary', async () => {
+  const clicks = ['#periodSeg [data-period="all"]', '#deskSeg [data-desk="j"]', '#periodSeg [data-period="ytd"]',
+    '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]', '#prevPer', '#periodSeg [data-period="day"]',
+    '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
+  const events = [], timings = [], window = { __joedesk: { timings, worker: () => true } };
+  let batches = 0;
+  const page = {
+    async s(method, params) {
+      if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+        runInNewContext(params.source, { window, PerformanceObserver: class {
+          constructor(callback) { this.callback = callback; }
+          observe() { this.callback({ getEntries: () => [{ startTime: 1, duration: 50 }] }); }
+          takeRecords() { return [{ startTime: 40, duration: 60 }]; }
+        } });
+      }
+      return { identifier: 'observer' };
+    },
+    async evaluate(source) {
+      if (source.includes('.click()')) batches++;
+      return runInNewContext(source, {
+        window,
+        document: { querySelector: selector => ({ click() {
+          events.push(selector);
+          timings.push({ reason: 'results-period', ms: timings.length + 1 });
+        } }) },
+        requestAnimationFrame(fn) { events.push('frame'); fn(); },
+        setTimeout(fn, ms) { events.push(ms); fn(); },
+      });
+    },
+  };
+  const rows = await exercise(runResultsBudget, page, {
+    scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }),
+    newBoard: async () => ({ setNow() {}, push: async () => ({ status: 200 }) }), serve: async () => () => {},
+    load: async (_, url, screen, ready, timeout) => {
+      assert.equal(screen, 'results');
+      assert.match(ready, /results-worker[\s\S]*#tiles \.tile \.tval \.num/);
+      assert.equal(timeout, 30000);
+      timings.splice(0, timings.length, { reason: 'results-worker', at: 100 }, { reason: 'results-period', ms: 99 });
+    },
+  });
+  assert.equal(batches, 3);
+  assert.deepEqual(events, VIEWPORTS.flatMap(() => clicks.flatMap(selector => [selector, 'frame', 'frame', 30])));
+  for (const row of rows) assert.deepEqual([row.switches, row.switchWorst, ...row.longTasks], [11, 11, 60]);
+});
+
+test('Board builds nine inputs once and observes five Desk and three History updates per fresh live board', async () => {
+  const built = [], boards = [], refreshes = [], marks = [], timings = [];
+  let screen, mark, settles = 0;
+  const hooks = {
+    timings, worker: () => true, accountWorker: () => true,
+    async refresh() {
+      refreshes.push(screen);
+      timings.push({ reason: 'history-worker', ms: 1 }, { reason: screen, ms: 1 });
+    },
+    async refreshAccount() { timings.push({ reason: 'account-worker', ms: 1 }); },
+  };
+  const page = {
+    async s() { return { identifier: 'observer' }; },
+    async evaluate(source) {
+      if (source.includes('.refresh()')) assert.match(source, /timings\.filter[\s\S]*\.refresh\(\)/);
+      return runInNewContext(source, {
+        window: { __joedesk: hooks, __budgetTasks: { snapshot: () => ({ tasks: [], frames: [] }) } },
+        performance, document: {
+          querySelectorAll: () => Array(3),
+          querySelector(selector) {
+            if (selector.includes('.c-px')) { marks.push(mark); return { textContent: mark }; }
+            return { click() {} };
+          },
+        },
+      });
+    },
+  };
+  await exercise(runBudget, page, {
+    ACTOR: 'fixture', largeScenario: (_, count = 9000) => ({ history: { points: Array(count), receivedAt: NOW }, snapshot: { seq: 1001 } }),
+    accountScenario: () => ({ short: { points: [] }, daily: { days: [] } }),
+    wideSnapshot(_, when, seq, shift) { built.push([when, seq, shift]); return { seq, shift }; },
+    newBoard: async ({ accountHistory }) => {
+      const pushed = [];
+      if (accountHistory) boards.push(pushed);
+      return { setNow() {}, async push({ seq, shift }) {
+        pushed.push(seq);
+        mark = `$${20 + shift},00`;
+        return { status: 200 };
+      } };
+    },
+    load: async (_, url, panel, ready) => {
+      screen = panel;
+      timings.length = 0;
+      if (screen === 'history') await hooks.refresh();
+      else assert.match(ready, /#positions .*length === 254/);
+    },
+    go: async (_, panel) => { screen = panel; },
+    settle: async () => { settles++; },
+    fetch: async () => ({ json: async () => ({ points: Array(7209) }) }),
+  });
+  const seq = Array.from({ length: 9 }, (_, i) => 1002 + i);
+  assert.deepEqual(built, seq.map((n, i) => [at(NOW, 30 * (i + 1)), n, 30 * (i + 1)]));
+  assert.deepEqual(boards, [seq, seq, seq]);
+  assert.deepEqual(marks, VIEWPORTS.flatMap(() => ['$80,00', '$110,00', '$140,00', '$170,00', '$200,00']));
+  assert.deepEqual(refreshes.slice(3), VIEWPORTS.flatMap(() => [...Array(5).fill('desk'), ...Array(3).fill('history')]));
+  assert.equal(settles, 3 * (1 + 5 + 1 + 3));
+});
