@@ -1453,6 +1453,12 @@ function positionUnits(value) {
   try { return decimalUnits(value.amount); } catch { return null; }
 }
 const reportedPositionUnits = (row, field) => row.reasons?.[field] ? null : positionUnits(row[field]);
+const unknownQuantity = row => row.quantity == null || row.reasons?.quantity;
+const emptyBreadth = () => ({ up: 0, down: 0, flat: 0, unknown: 0 });
+function positionSize(row) {
+  const units = reportedPositionUnits(row, 'marketValue');
+  return units !== null && units < 0n ? -units : units;
+}
 
 // Use the policy-filtered Positions panel. Its values are native amounts;
 // the feed supplies no conversion rate for a non-euro position.
@@ -1463,23 +1469,34 @@ function openSummary(cell) {
 
   // Count at the precision of the displayed arrow, but rank exact results
   // per position, even when two desks hold the same symbol.
-  const breadth = { up: 0, down: 0, flat: 0, unknown: 0 };
+  const breadth = emptyBreadth(), sizes = rows.map(positionSize);
+  const desks = Object.fromEntries(DESKS.map(id => [id, { count: 0, breadth: emptyBreadth(), total: 0n }]));
   const currency = rows[0].openPnl?.currency;
   let best = null, worst = null;
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     const pnl = reportedPositionUnits(row, 'openPnl');
-    breadth[pnl === null ? 'unknown' : arrowOf(pnl)]++;
+    const outcome = pnl === null ? 'unknown' : arrowOf(pnl);
+    breadth[outcome]++;
+    // A missing price on one desk leaves the other desks' averages intact.
+    const desk = desks[row.desk];
+    if (desk) {
+      desk.count++;
+      desk.breadth[outcome]++;
+      if (unknownQuantity(row)) desk.incomplete = true;
+      if (sizes[i] === null || row.marketValue.currency !== 'EUR') desk.total = null;
+      else if (desk.total !== null) desk.total += sizes[i];
+    }
     if (pnl === null) continue;
     const { symbol } = row;
     if (!best || pnl > best.pnl || (pnl === best.pnl && symbol < best.symbol)) best = { symbol, pnl };
     if (!worst || pnl < worst.pnl || (pnl === worst.pnl && symbol < worst.symbol)) worst = { symbol, pnl };
   }
-  const { exposure, direction } = exposureFor(rows, breadth);
+  const { exposure, direction } = exposureFor(rows, breadth, sizes);
   // An unreported result could be either extreme. Missing worth alone
   // doesn't invalidate a position's own reported result.
   const movers = breadth.unknown || exposure.issue === 'size' || rows.some(row => row.openPnl?.currency !== currency)
     ? null : { best, worst, currency };
-  return { exposure, direction, movers, stage: stageExposure(rows, exposure) };
+  return { exposure, direction, desks, movers, stage: stageExposure(rows, exposure) };
 }
 
 export const openExposure = cell => openSummary(cell)?.exposure ?? null;
@@ -1518,12 +1535,11 @@ export function openConcentration(positions, nowMs) {
   return concentrationAt(stage, nowMs);
 }
 
-function exposureFor(rows, breadth) {
+function exposureFor(rows, breadth, sizes = rows.map(positionSize)) {
   const summary = { count: rows.length, symbols: new Set(rows.map(row => row.symbol)).size, breadth };
-  const values = rows.map(row => reportedPositionUnits(row, 'marketValue'));
   const currency = rows[0].marketValue?.currency;
-  const issue = rows.some(row => row.quantity == null || row.reasons?.quantity) ? 'size'
-    : values.includes(null) ? 'value'
+  const issue = rows.some(unknownQuantity) ? 'size'
+    : sizes.includes(null) ? 'value'
       : rows.some(row => row.marketValue.currency !== currency) ? 'currency' : null;
 
   // Use the reported side and absolute worth. A short may have a negative
@@ -1531,12 +1547,11 @@ function exposureFor(rows, breadth) {
   const long = { count: 0, value: 0n }, short = { count: 0, value: 0n };
   const bySymbol = new Map();
   let total = 0n, largest = null;
-  for (const [i, units] of values.entries()) {
+  for (const [i, size] of sizes.entries()) {
     const { symbol, side } = rows[i];
     const group = side === 'long' ? long : side === 'short' ? short : null;
     if (group) group.count++;
     if (issue) continue;
-    const size = units < 0n ? -units : units;
     if (group) group.value += size;
     bySymbol.set(symbol, (bySymbol.get(symbol) ?? 0n) + size);
     total += size;
@@ -1563,6 +1578,20 @@ function openDirectionHtml({ long, short, unknown, net }, currency) {
   if (unknown) parts.push(`<span>${unknown}${NB}unknown side${unknown === 1 ? '' : 's'}</span>`);
   parts.push(`<span>Net exposure ${net === null ? 'unavailable' : `<b>${money(net, currency, true)}</b>`}</span>`);
   return `<span class="legend" data-open-direction>${parts.join(' ')}</span>`;
+}
+
+function openBreadthHtml(desks) {
+  const labels = { up: 'ahead', down: 'behind', flat: 'flat', unknown: 'unknown' };
+  const parts = [];
+  for (const id of DESKS) {
+    const { count, breadth, total, incomplete } = desks[id];
+    if (!count || incomplete) continue;
+    const results = Object.entries(breadth).filter(([, n]) => n)
+      .map(([word, n]) => `${n}${NB}${labels[word]}`).join(' · ');
+    const average = total === null ? 'unavailable' : eur(RM.meanTrade(total, count));
+    parts.push(`<span class="legend" data-open-breadth="${id}"><span><b>${LABEL[id]}</b>${NB}${results}</span> <span>Average size ${average}</span></span>`);
+  }
+  return parts.join(' ');
 }
 
 function openMoversHtml(movers, count) {
@@ -1626,7 +1655,7 @@ function openSummaryHtml(summary, concentration) {
     .filter(([word, n]) => n || (bothSides && (word === 'up' || word === 'down')))
     .map(([word, n]) => `${n}${NB}${word}`).join(' · ');
   parts.push(`<span><b>${OPEN}</b> ${results}</span>`);
-  return `<p class="position-summary desk-summary legend">${openDirectionHtml(summary.direction, currency)} <span class="legend" data-open-exposure>${parts.join(' ')}</span> ${openMoversHtml(summary.movers, count)}</p>`;
+  return `<p class="position-summary desk-summary legend">${openDirectionHtml(summary.direction, currency)} ${openBreadthHtml(summary.desks)} <span class="legend" data-open-exposure>${parts.join(' ')}</span> ${openMoversHtml(summary.movers, count)}</p>`;
 }
 
 // The v2 feed can withhold just the unlisted Today figure for every
