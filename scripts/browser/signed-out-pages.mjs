@@ -153,6 +153,9 @@ try {
   // including cross-document comparisons and the first differing byte.
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     const snapshot = ${retainedDocument.toString()};
+    // Recovery needs only the mark and render count. Leave previous untouched
+    // so the next full comparison still sends this document's first body.
+    window.__recoveryState = () => ({ marked: snapshot(document).marked, renders: window.__joedesk.renders });
     let previous;
     window.__captureRetained = () => {
       const current = snapshot(document);
@@ -169,14 +172,20 @@ try {
     return current;
   };
   const recover = async () => {
+    // Standalone regressions need their own baseline and a settled page for
+    // the next interaction. Matrix cases already have the frozen snapshot.
+    await probeReload(await capture());
+    await settle();
+  };
+  const probeReload = async before => {
     expired = fail503 = false;
-    const before = await capture(), generation = await page.evaluate('window.__pageGeneration');
+    const generation = await page.evaluate('window.__pageGeneration');
     await refresh(); await settle();
     assert.deepEqual(await capture(), before, 'all successful feed responses leave the old page frozen');
     await page.evaluate(`setTimeout(() => { for (const tick of [...window.__probeTimers.values()]) tick(); }, 0)`);
     await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
     assert.equal(await page.evaluate('window.__pageGeneration'), generation + 1, 'validated probe causes exactly one fresh page load');
-    await refresh(); await settle();
+    await refresh();
   };
   const go = async screen => {
     await page.evaluate(`location.hash = '#${screen}'`);
@@ -214,15 +223,19 @@ try {
     assertSignedOutPage(await capture(), before, `${tag}/interactions`);
     fail503 = true; stage = `${tag}: 503 and timers`;
     await advance();
-    assertSignedOutPage(await capture(), before, `${tag}/503 and paused timers`);
+    const paused = await capture();
+    assertSignedOutPage(paused, before, `${tag}/503 and paused timers`);
     const timers = await page.evaluate(`Array.from(document.querySelectorAll('[data-age]')).filter(n => n.getClientRects().length).every(n => getComputedStyle(n, '::after').content.includes('last known'))`);
     assert.equal(timers, true, `${tag}: paused ages show their frozen value plus last known`);
     stage = `${tag}: recovery`;
-    await recover();
-    assert.equal((await capture()).marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
-    const count = await page.evaluate('window.__joedesk.renders');
-    await refresh(); await settle();
-    assert.ok(await page.evaluate(`window.__joedesk.renders > ${count}`), `${tag}: recovery resumes renders`);
+    // The timer inspection is read-only. Compare across it and the successful
+    // reads, then verify the new document using the app's own render barrier:
+    // __joedesk.refresh() waits for the scheduled render before it resolves.
+    await probeReload(paused);
+    const { marked, renders } = await page.evaluate('window.__recoveryState()');
+    assert.equal(marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
+    await refresh();
+    assert.ok(await page.evaluate(`window.__joedesk.renders > ${renders}`), `${tag}: recovery resumes renders`);
     assert.deepEqual(page.errors, [], `${tag}: no render errors`);
     assert.deepEqual(failures, [], 'no routing errors');
     checked++; tags.push(tag);
@@ -398,7 +411,8 @@ try {
     for (const { shape: auth, reasons: plannedReasons } of view.matrix) {
       shape = auth; only = null;
       for (const failureReason of plannedReasons) {
-        reason = failureReason; await refresh(); await settle();
+        // check() goes to the target screen and settles before its baseline.
+        reason = failureReason; await refresh();
         for (const screen of plan.screens) await check(screen, `${width}/${auth}/${failureReason}/${screen}`);
       }
       console.log(`signed-out DOM: ${width}px / ${auth}: ${plannedReasons.length} reason/warm variants, all pages, 503, timer freeze, minute-boundary checks and recovery`);
