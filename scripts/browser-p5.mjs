@@ -11,11 +11,11 @@ import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects } from './browser/desk-disclosures.mjs';
 import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
-import { controlCentre, createSettingsFixtures, settingsBatches } from './browser/settings-run.mjs';
+import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from './browser/settings-run.mjs';
 import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
 import { designResults } from './browser/results.mjs';
 import { pngColours } from './browser/pixels.mjs';
@@ -142,9 +142,8 @@ async function type(sel, text) {
   await page.s('Input.insertText', { text });
   await settle(page);
 }
-const viewShot = async (name, what) => {
-  const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
+const viewShot = async (name, what, selector) => {
+  writeFileSync(join(QA_DIR, `${name}.png`), await settingsPng(page, selector));
   shots.push({ file: `${name}.png`, what });
 };
 // Absolute boxes of the page (scroll-independent) and viewport boxes of the fixed bar.
@@ -201,8 +200,11 @@ async function openSettings(b, viewport, theme, { font = null } = {}) {
   await load(page, b.url, 'settings');
   await waitFor(page, `document.querySelector('#grp-amy [data-row]') && document.getElementById('editNote').dataset.state !== 'loading'`);
   if (font) await setFont(font);
-  await ev('window.scrollTo(0, 0)');
-  await settle(page);
+  // Both load and setFont already settled. Only scrolling needs new frames.
+  if (await ev('scrollX !== 0 || scrollY !== 0')) {
+    await ev('window.scrollTo(0, 0)');
+    await settle(page);
+  }
 }
 
 // Read the actual visible page, including its layout and accessible controls.
@@ -443,7 +445,9 @@ try {
         for (const id of ids) {
           const r = await ev(`(() => { const s = document.getElementById(${J(id)}); const want = s.getBoundingClientRect().top + scrollY - document.querySelector('header.top').getBoundingClientRect().bottom - 12;
             const max = document.documentElement.scrollHeight - innerHeight; window.scrollTo(0, want); return { capped: want >= max - 2 }; })()`);
-          await settle(page); await settle(page);
+          // The scroll listener queues markSection on the next frame.
+          // settle waits two frames and yields back to the task queue.
+          await settle(page);
           const marked = await ev(`[...document.querySelectorAll('#${navId} a[aria-current="true"]')].map(a => a.dataset.sec)`);
           const expected = r.capped ? ids.at(-1) : id;
           if (J(marked) !== J([expected])) spy.push({ id, marked, expected });
@@ -474,12 +478,7 @@ try {
   // Browser execution and crops belong to PR CI; never launch locally on Mac.
   if (run('not-exact')) {
     const base = switchSetSnapshot();
-    const crop = async (selector, name) => {
-      const clip = await ev(`(() => { const r = document.querySelector(${J(selector)}).getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-      writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-      shots.push({ file: `${name}.png`, what: `Rev-9 desk values not exact: ${name}` });
-    };
+    const crop = (selector, name) => viewShot(name, `Rev-9 desk values not exact: ${name}`, selector);
     const boxes = ['header.top', '.top-in > :not(nav)', '#hdrHealth .lbl', '#hdrHealth b', '#statusAlert', '#acctHero', '#deskHero', '#desks', '.dcard', '.dcard .dnums', '.dcard .spark'];
     for (const viewport of [...VIEWPORTS, { ...PHONE, name: '360', width: 360 }]) for (const theme of THEMES) {
       const b = await startBoard({ fleetConfig: designFleet() }); boards.push(b);
@@ -560,12 +559,7 @@ try {
     // Desk's Cash also at 320 px, the narrowest phone its line is held for (JOED-156).
     const viewports = [...VIEWPORTS, { ...PHONE, name: '360', width: 360 }, { ...PHONE, name: '320', width: 320 }];
     const amount = '12345.67890123';
-    const crop = async (selector, name) => {
-      const clip = await ev(`(() => { const r = document.querySelector(${J(selector)}).getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-      writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-      shots.push({ file: `${name}.png`, what: `Paper-account cash: ${name}` });
-    };
+    const crop = (selector, name) => viewShot(name, `Paper-account cash: ${name}`, selector);
     for (const viewport of viewports) for (const theme of THEMES) {
       const base = fixtures.snapshot();
       const b = await startBoard({ fleetConfig: designFleet() }); boards.push(b);
@@ -754,16 +748,8 @@ try {
         ['not exact', 'not reported by the broker'].every(why => seen.worth.includes(why) || seen.kept.some(row => row.reasons?.includes(why))) &&
         !/worth [€$]/i.test(N(seen.worth)), seen.worth);
       check('positions', `${tag}: no overflow or clipping`, seen.horizontal.scroll <= seen.horizontal.inner && !seen.clipping.length, seen);
-      const clip = await ev(`(() => { const r = document.getElementById('kept').getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-      const file = `${viewport.name}-${theme}-desk-kept-null.png`;
-      writeFileSync(join(QA_DIR, file), Buffer.from(data, 'base64'));
-      shots.push({ file, what: `Nullable KEEP rows and unavailable worth: ${tag}` });
-      const deskClip = await ev(`(() => { const r = document.querySelector('#positions [data-desk=""]').getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const deskCrop = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: deskClip });
-      const deskFile = `${viewport.name}-${theme}-desk-unmapped.png`;
-      writeFileSync(join(QA_DIR, deskFile), Buffer.from(deskCrop.data, 'base64'));
-      shots.push({ file: deskFile, what: `Unmapped desk position with its visible reason: ${tag}` });
+      await viewShot(`${viewport.name}-${theme}-desk-kept-null`, `Nullable KEEP rows and unavailable worth: ${tag}`, '#kept');
+      await viewShot(`${viewport.name}-${theme}-desk-unmapped`, `Unmapped desk position with its visible reason: ${tag}`, '#positions [data-desk=""]');
     }
   }
 
@@ -772,12 +758,11 @@ try {
   if (run('executor')) {
     await page.s('DOM.enable');
     await page.s('CSS.enable');
-    const crop = async (selector, name) => {
-      const clip = await ev(`(() => { const r = document.querySelector(${J(selector)}).getBoundingClientRect(); return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip });
-      writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
-      shots.push({ file: `${name}.png`, what: `Executor health: ${name}` });
-    };
+    // Only the executor in state.json changes between pushes. Keep the
+    // full initial load and post-crop refresh, but don't refetch the whole
+    // week of history for every executor transition.
+    const refreshExecutor = () => ev(`window.__joedesk.refresh('state').then(() => true)`);
+    const crop = (selector, name) => viewShot(name, `Executor health: ${name}`, selector);
     // The longest label reserves the status width; every header component and
     // the reserved System rows keep their boxes across state changes.
     const geometrySelectors = ['header.top', '.top-in', '.top-in > *', '#hdrHealth .lbl', '#hdrHealth b', '#systemMain > .set-sec', '#rtRows .rt-row'];
@@ -830,7 +815,7 @@ try {
         snapshot.safety.executor = { ...healthy, ...c.fields };
         const pushed = await b.push(snapshot);
         check('executor-health', `${tag}: the real inbox accepts the state`, pushed.status === 200, pushed);
-        await ev('window.__joedesk.refresh().then(() => true)');
+        await refreshExecutor();
         await waitFor(page, `document.getElementById('hdrHealth').dataset.tone === ${J(c.headerTone)} && document.querySelector('#rtRows .rt-row:nth-child(4) .val').innerText.includes(${J(c.start.split(' · ')[0])})`);
         await settle(page);
         const seen = await ev(`(() => {
@@ -934,7 +919,7 @@ try {
       snapshot.safety.executor = { ...healthy, status: 'degraded', reason: 'results_capture_failed', ledgerBytes: Number.MAX_SAFE_INTEGER, ledgerCapBytes: Number.MAX_SAFE_INTEGER };
       const large = await b.push(snapshot);
       check('executor-health', `${viewport.name} ${theme}: very large ledger is accepted`, large.status === 200, large);
-      await ev('window.__joedesk.refresh().then(() => true)');
+      await refreshExecutor();
       // refresh finishes the reads; System still renders on its next frame.
       // Wait for this ledger's exact bytes, rather than a frame or an old row.
       const exactLedger = 'Ledger: 9007199254740991 bytes of 9007199254740991 bytes';
@@ -1362,12 +1347,17 @@ try {
     const b = await designBoard();
     const bad = { 'wake windows "null"': { 'desks.maxBusyDesks': '7', 'cadence.wakeWindows': 'null' }, 'a window without desks': { 'cadence.wakeWindows': J([{ id: 'a', days: ['mon'], from: '09:00', until: '17:00' }]) }, 'a key that is not editable': { mode: 'live' } };
     const cases = [[VIEWPORTS[0], 'light', 'wake windows "null"'], [VIEWPORTS[1], 'dark', 'a window without desks'], [PHONE, 'light', 'wake windows "null"'], [PHONE, 'dark', 'a key that is not editable']];
+    // Enter this board's origin once. Each case seeds its draft from the
+    // preceding document and still gets a fresh Settings load to read it.
+    await openSettings(b, VIEWPORTS[0], 'light');
+    const reopen = async (viewport, theme, text) => {
+      await ev(`localStorage.setItem('joe-fleet-config-preview-v1', ${J(text)})`);
+      await openSettings(b, viewport, theme);
+      await waitFor(page, `document.querySelector('#grp-mac [data-row]') && document.querySelector('#grp-amy [data-field]')`);
+    };
     for (const [viewport, theme, which] of cases) {
       const tag = `${viewport.name} ${theme} draft with ${which}`;
-      await openSettings(b, viewport, theme);
-      await ev(`localStorage.setItem('joe-fleet-config-preview-v1', ${J(J({ baseRev: 'fc-000012', values: bad[which] }))})`);
-      await load(page, b.url, 'settings');
-      await waitFor(page, `document.querySelector('#grp-mac [data-row]') && document.querySelector('#grp-amy [data-field]')`);
+      await reopen(viewport, theme, J({ baseRev: 'fc-000012', values: bad[which] }));
       const s = await ev(`({ groups: Object.fromEntries([...document.querySelectorAll('.set-main .fields')].map(g => [g.id, g.querySelectorAll('[data-row]').length])), toast: document.getElementById('toast').classList.contains('on') ? document.getElementById('toast').innerText.trim() : null,
         stored: localStorage.getItem('joe-fleet-config-preview-v1'), note: document.getElementById('editNote').innerText.trim(), windows: document.querySelectorAll('#setMain [data-wrow]').length, busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}')?.value ?? null })`);
       const want = Object.fromEntries(M.GROUPS.map(g => [`grp-${g.id}`, g.fields.length + (g.id === 'cadence' ? 1 : 0)]));
@@ -1380,18 +1370,12 @@ try {
     for (const [viewport, theme] of [[VIEWPORTS[0], 'light'], [VIEWPORTS[1], 'dark']]) {
       const tag = `${viewport.name} ${theme} release 56 draft`, stored = () => ev(`localStorage.getItem('joe-fleet-config-preview-v1')`);
       const legacy = baseRev => J({ baseRev, values: { ...M.valuesOf(designFleet()), 'desks.maxBusyDesks': '7' } });
-      const reopen = async text => {
-        await ev(`localStorage.setItem('joe-fleet-config-preview-v1', ${J(text)})`);
-        await load(page, b.url, 'settings');
-        await waitFor(page, `document.querySelector('#grp-mac [data-row]') && document.querySelector('#grp-amy [data-field]')`);
-      };
       const busy = () => ev(`document.querySelector('${fieldSel('desks.maxBusyDesks')}').value`);
-      await openSettings(b, viewport, theme);
-      await reopen(legacy('fc-000012'));
+      await reopen(viewport, theme, legacy('fc-000012'));
       const completed = JSON.parse(await stored());
       check('AC-24', `${tag}: on its own version it comes back and is stored again with the values it was made on`, (await busy()) === '7' && J(completed.base) === J(M.valuesOf(designFleet())) && completed.values['desks.maxBusyDesks'] === '7', completed);
       await resetToast();
-      await reopen(legacy('fc-000011'));
+      await reopen(viewport, theme, legacy('fc-000011'));
       const kept = await note(), said = await toastText();
       check('AC-24', `${tag}: on another version it is kept, not shown, and the edit bar and the toast say so`, (await busy()) === '5' && (await stored()) === legacy('fc-000011') && kept.bar && kept.state === 'stranded' && J(kept.buttons) === J([true, false, false, false]) &&
         N(kept.text) === 'Saved draft not shown · made on version 11 without a record of its changes, so it cannot move to version 12. Kept in this browser until you discard or replace it.' &&
@@ -1660,10 +1644,10 @@ try {
       if (screen === 'system') await go(page, 'system');
       else await click('[data-switch="quota.behavior.amber"]');
       const fail = { scroll: [], past: [], header: [], nav: [], targets: [], overlaps: [], bar: [], pointer: [] };
+      const resize = createSettingsSweep(page, theme);
       for (const width of widths) {
-        await configure(page, { name: String(width), width, height: 900, mobile: width <= 700 }, theme);
         // The pointer right after the resize, the phone↔desktop changes included.
-        const media = await pointerMedia(page);
+        const media = await resize(width);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
         await settle(page);
         const r = await ev(`__audit.sweep(480, null)`);

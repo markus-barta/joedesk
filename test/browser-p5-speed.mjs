@@ -3,8 +3,62 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { designSnapshot, NOW } from '../scripts/browser/settings-fixtures.mjs';
-import { controlCentre, createSettingsFixtures, settingsBatches } from '../scripts/browser/settings-run.mjs';
-import { functionalWaits } from '../scripts/browser/shots.mjs';
+import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
+import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+
+test('P5 configures each sweep and pointer change, then verifies the pointer twice at every width', async () => {
+  const widths = [], themes = [], touch = [], reads = [];
+  let pointer = MOUSE;
+  const page = {
+    async s(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') widths.push(params.width);
+      if (method === 'Emulation.setEmulatedMedia') themes.push(params.features[0].value);
+      if (method === 'Emulation.setTouchEmulationEnabled') {
+        touch.push(params.enabled);
+        pointer = params.enabled ? TOUCH : MOUSE;
+      }
+    },
+    async evaluate() { reads.push(widths.at(-1)); return pointer; },
+  };
+  const sample = [390, 400, 700, 710, 720, 1440];
+  for (const theme of ['light', 'dark']) {
+    const resize = createSettingsSweep(page, theme);
+    for (const width of sample) assert.equal(await resize(width), width <= 700 ? TOUCH : MOUSE);
+    pointer = TOUCH;
+    await assert.rejects(resize(1430), /pointer/);
+  }
+  const pass = [...sample, 1430];
+  assert.deepEqual(widths, [...pass, ...pass]);
+  assert.deepEqual(themes, ['light', 'light', 'dark', 'dark']);
+  assert.deepEqual(touch, [true, false, true, false]);
+  assert.deepEqual(reads, widths.flatMap(width => width === 1430 ? [width] : [width, width]));
+});
+
+test('P5 uses fast lossless PNGs for both the current viewport and unscrolled document crops', async () => {
+  const captures = [], selectors = [];
+  const page = {
+    evaluate: source => runInNewContext(source, {
+      scrollX: 20, scrollY: 400,
+      document: { querySelector(selector) {
+        selectors.push(selector);
+        return { getBoundingClientRect: () => ({ left: 12.5, top: -40, width: 360, height: 44.25 }) };
+      } },
+    }),
+    s(method, options) {
+      assert.equal(method, 'Page.captureScreenshot');
+      captures.push(structuredClone(options));
+      return { data: 'AQID' };
+    },
+  };
+  const selector = '#positions [data-desk=""]';
+  assert.deepEqual(await settingsPng(page), Buffer.from([1, 2, 3]));
+  assert.deepEqual(await settingsPng(page, selector), Buffer.from([1, 2, 3]));
+  assert.deepEqual(selectors, [selector]);
+  const png = { format: 'png', optimizeForSpeed: true };
+  assert.deepEqual(captures, [png, {
+    ...png, captureBeyondViewport: true, clip: { x: 32.5, y: 360, width: 360, height: 44.25, scale: 1 },
+  }]);
+});
 
 test('P5 reads a visible control once and remeasures after both frames when scrolling', async () => {
   const events = [];
