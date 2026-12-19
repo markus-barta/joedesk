@@ -575,8 +575,11 @@ nix-build --no-out-link
 ## CI runners
 
 CI defaults to `ubuntu-latest`. Setting the repository variable
-`JOEDESK_AGM2=on` enables the `[self-hosted, agm2]` runner for same-repository
-pushes, manual dispatches and PRs whose head repository matches this repository.
+`JOEDESK_AGM2=on` enables the `[self-hosted, agm2]` runner for `package`,
+`browser` and `docker` on same-repository pushes, manual dispatches and PRs
+whose head repository matches this repository. After all three pass,
+`release-set` always runs on `ubuntu-latest` so it can verify the uploaded
+image evidence without waiting for a free agm2 runner.
 Fork PRs always run hosted. Keep the switch unset until OPS registers the runner
 and requires approval for all outside collaborators; `pull_request_target` is
 forbidden. Checkout explicitly cleans the workspace, and CI temporary files and

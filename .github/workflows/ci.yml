@@ -259,7 +259,8 @@ jobs:
   release-set:
     needs: [package, browser, docker]
     if: ${{ !cancelled() && needs.package.result == 'success' && needs.browser.result == 'success' && needs.docker.result == 'success' }}
-    runs-on: ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
+    # This job consumes uploaded evidence and can run while agm2 waits on the browser lock.
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Keep temporary files under RUNNER_TEMP

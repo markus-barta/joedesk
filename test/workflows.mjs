@@ -23,7 +23,11 @@ function runnerPolicy(source, name) {
   assert.ok(!triggers.includes('pull_request_target'), `${name}: pull_request_target is forbidden`);
   assert.ok(workflow.jobs && Object.keys(workflow.jobs).length, `${name}: jobs required`);
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    assert.equal(job['runs-on'], GUARDED_RUNNER, `${name}/${id}: exact fork-safe, opt-in runner expression required`);
+    if (name === 'ci.yml' && id === 'release-set') {
+      assert.equal(job['runs-on'], 'ubuntu-latest', 'ci.yml/release-set must always run hosted');
+    } else {
+      assert.equal(job['runs-on'], GUARDED_RUNNER, `${name}/${id}: exact fork-safe, opt-in runner expression required`);
+    }
     const labels = Array.isArray(job['runs-on']) ? job['runs-on'] : [job['runs-on']];
     assert.ok(!labels.includes('self-hosted'), `${name}/${id}: unguarded self-hosted label is forbidden`);
   }
@@ -31,8 +35,19 @@ function runnerPolicy(source, name) {
 }
 
 const workflows = new Map(files.map(name => [name, readFileSync(new URL(name, directory), 'utf8')]));
-for (const [name, source] of workflows) test(`workflow ${name}: every job uses the opt-in same-repository guard`, () => {
+for (const [name, source] of workflows) test(`workflow ${name}: only guarded same-repository jobs can use agm2`, () => {
   runnerPolicy(source, name);
+});
+
+test('only ci.yml/release-set requires a fixed hosted runner', () => {
+  const fixture = (id, runner) => JSON.stringify({ on: 'push', jobs: { [id]: { 'runs-on': runner } } });
+  const hosted = fixture('release-set', 'ubuntu-latest');
+  assert.doesNotThrow(() => runnerPolicy(hosted, 'ci.yml'));
+  assert.throws(() => runnerPolicy(hosted, 'other.yml'), /exact fork-safe/);
+  assert.throws(() => runnerPolicy(fixture('extra', 'ubuntu-latest'), 'ci.yml'), /exact fork-safe/);
+  for (const runner of [GUARDED_RUNNER, ['self-hosted', 'agm2'], 'self-hosted', 'ubuntu-24.04']) {
+    assert.throws(() => runnerPolicy(fixture('release-set', runner), 'ci.yml'), /must always run hosted/);
+  }
 });
 
 test('workflow lint rejects alternate trigger syntax, unguarded labels and a bypass on an extra job', () => {
@@ -126,6 +141,19 @@ test('browser plan skips only verified server-only merge diffs, including both s
   }
 });
 
+test('release-set requires all three successful jobs and verifies the downloaded evidence at the workflow SHA', () => {
+  const job = ci.jobs['release-set'];
+  assert.deepEqual(job.needs, ['package', 'browser', 'docker']);
+  assert.equal(job.if, "${{ !cancelled() && needs.package.result == 'success' && needs.browser.result == 'success' && needs.docker.result == 'success' }}");
+  const download = job.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
+  assert.equal(download.with.name, 'joedesk-oci-image');
+  const verify = job.steps.find(step => step.run?.includes('node scripts/release-set.mjs manifest'));
+  assert.ok(verify.run.includes('node scripts/verify-release-set.mjs "$RUNNER_TEMP/release-set.json" --commit "$GITHUB_SHA"'));
+  const upload = job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.equal(upload.with.name, 'joedesk-release-set');
+  assert.ok(job.steps.indexOf(download) < job.steps.indexOf(verify) && job.steps.indexOf(verify) < job.steps.indexOf(upload));
+});
+
 test('browser is one required job and a server-only skip gates the suite without renaming the check', () => {
   assert.deepEqual(Object.keys(ci.jobs), ['package', 'browser', 'docker', 'release-set']);
   assert.equal(browser.needs, undefined);
@@ -135,7 +163,6 @@ test('browser is one required job and a server-only skip gates the suite without
   assert.equal(ci.jobs['browser-shard'], undefined);
   assert.equal(ci.jobs['browser-final'], undefined);
   assert.equal(browser['timeout-minutes'], 60 + 70 + 5 + 15);
-  assert.deepEqual(ci.jobs['release-set'].needs, ['package', 'browser', 'docker']);
   const fallback = browser.steps.find(step => step.name === 'Check out the commit when the pull request parents are unavailable');
   assert.equal(fallback.if, "github.event_name != 'pull_request' || steps.checkout.outcome != 'success'");
   assert.equal(browser.steps.filter(step => step.shell?.includes('with-browser-lock.sh')).length, 1);
