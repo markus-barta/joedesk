@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
 import { availableParallelism } from 'node:os';
-import { THEMES, VIEWPORTS } from './shots.mjs';
+import { functionalWaits, settle, THEMES, VIEWPORTS, waitFor } from './shots.mjs';
+
+export async function prepareP6Page(page) {
+  functionalWaits(page);
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `window.__copies=[]; Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copies.push(text);}},configurable:true});` });
+}
+
+// Touch holds the reveal until the copy feedback clears. Keyboard reveal
+// follows focus, so desktop can blur and test hover immediately.
+export async function waitForTouchConfirmation(page, viewport) {
+  if (!viewport.mobile) return;
+  await waitFor(page, `document.getElementById('appVersion').dataset.copyState === undefined`, 2150);
+  await settle(page);
+}
 
 // Keep both themes on the same page. Reserve two CPUs per browser and
 // split only at the first viewport boundary, even if more views are added.

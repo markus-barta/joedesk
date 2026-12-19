@@ -8,7 +8,7 @@ import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, NOW, at } from './browser/board.mjs';
 import { designSnapshot, longFleet } from './browser/settings-fixtures.mjs';
 import { configure, load, go, settle, waitFor, screenshot } from './browser/shots.mjs';
-import { runP6Viewports } from './browser/p6-viewports.mjs';
+import { prepareP6Page, runP6Viewports, waitForTouchConfirmation } from './browser/p6-viewports.mjs';
 
 const output = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p6a');
 mkdirSync(output, { recursive: true });
@@ -22,9 +22,10 @@ async function runBatch(views, offset) {
   const browser = await launch();
   let board;
   try {
-    const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-    await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `window.__copies=[]; Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copies.push(text);}},configurable:true});` });
+    // Seed the store while the new Chrome process starts.
     board = await startBoard({ fleetConfig: longFleet(), history, fleetActions: [] });
+    const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+    await prepareP6Page(page);
     return await checkViews(page, board, views, offset);
   } finally {
     try { await browser.close(); } finally { await board?.close(); }
@@ -33,6 +34,11 @@ async function runBatch(views, offset) {
 
 async function checkViews(page, board, views, offset) {
   const shots = [], checks = [];
+  const capture = async file => {
+    const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
+    writeFileSync(join(output, file), Buffer.from(data, 'base64'));
+    shots.push(file);
+  };
   const test = (name, condition) => { assert.ok(condition, name); checks.push(name); };
   const snapshot = structuredClone(initial);
   board.setNow(NOW);
@@ -111,10 +117,11 @@ async function checkViews(page, board, views, offset) {
     const reveal=await page.evaluate(`(()=>{const e=document.getElementById('appVersion'),s=e.querySelector('.ss');return{copy:__copies.at(-1),state:e.dataset.copyState,width:s.getBoundingClientRect().width,opacity:Number(s.style.opacity),transition:s.style.transition,tail:!!e.querySelector('.tail,.v')};})()`);
     test(`${tag}: ${viewport.mobile?'touch':'keyboard'} reveals and copies exact canonical .0.0 with English feedback`,reveal.copy===active.version && reveal.state==='copied' && reveal.width>0 && reveal.opacity>=.7 && !reveal.tail);
     test(`${tag}: reduced motion has no reveal transition`,reveal.transition==='none');
-    const revealedFile=`${tag}-version-revealed.png`; const revealShot=await page.s('Page.captureScreenshot',{format:'png'});writeFileSync(join(output,revealedFile),Buffer.from(revealShot.data,'base64'));shots.push(revealedFile);
-    await new Promise(r=>setTimeout(r,2150)); await settle(page);
-    if(viewport.mobile)test(`${tag}: touch returns to rest after confirmation`,await page.evaluate(`document.getElementById('appVersion').dataset.versionView==='pretty'`));
-    else {
+    await capture(`${tag}-version-revealed.png`);
+    await waitForTouchConfirmation(page, viewport);
+    if (viewport.mobile) {
+      test(`${tag}: touch returns to rest after confirmation`, await page.evaluate(`document.getElementById('appVersion').dataset.versionView==='pretty'`));
+    } else {
       await page.s('Emulation.setEmulatedMedia',{features:[{name:'prefers-color-scheme',value:theme},{name:'prefers-reduced-motion',value:'no-preference'}]});
       await page.evaluate(`document.getElementById('appVersion').blur()`);
       await page.s('Input.dispatchMouseEvent',{type:'mouseMoved',x:0,y:0});
@@ -126,7 +133,7 @@ async function checkViews(page, board, views, offset) {
     }
     await page.evaluate(`document.getElementById('versionMode').click()`);await settle(page);
     test(`${tag}: SemVer displays the complete canonical coordinate`,await page.evaluate(`document.getElementById('appVersion').textContent===${JSON.stringify(active.version)}`));
-    const semverFile=`${tag}-version-semver.png`;const semverShot=await page.s('Page.captureScreenshot',{format:'png'});writeFileSync(join(output,semverFile),Buffer.from(semverShot.data,'base64'));shots.push(semverFile);
+    await capture(`${tag}-version-semver.png`);
     await page.evaluate(`document.getElementById('appVersion').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))`);await settle(page);
     test(`${tag}: reduced display reuses shared canonical copy`,await page.evaluate(`__copies.at(-1)===${JSON.stringify(active.version)}`));
     await page.evaluate(`document.getElementById('versionMode').click()`);await settle(page);
@@ -147,8 +154,7 @@ async function checkViews(page, board, views, offset) {
       test(`${tag}: accessibility tree exposes the complete Saved description on the input`, nodes.some(n => n.description?.value === saved.find(s => s.clipped)?.text));
       for (const section of ['desks','amy']) {
         await page.evaluate(`document.getElementById('set-${section}').scrollIntoView({block:'center'})`); await settle(page);
-        const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
-        const file = `${tag}-saved-${section}.png`; writeFileSync(join(output, file), Buffer.from(data, 'base64')); shots.push(file);
+        await capture(`${tag}-saved-${section}.png`);
       }
       // Compound fields describe their group once; stepper buttons do not
       // repeat the description belonging to the primary input.
@@ -168,8 +174,7 @@ async function checkViews(page, board, views, offset) {
       test(`${tag}: phone spaces before middle dots do not break`, !stray.length);
       test(`${tag}: separator across inline markup also has a nonbreaking space`, await page.evaluate(`document.querySelector('.key-each').previousSibling.nodeValue.endsWith('\\u00a0')`));
       await page.evaluate(`document.getElementById('set-cadence').scrollIntoView({block:'center'})`); await settle(page);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
-      const file = `${tag}-phone-separators.png`; writeFileSync(join(output, file), Buffer.from(data, 'base64')); shots.push(file);
+      await capture(`${tag}-phone-separators.png`);
     }
     test(`${tag}: no horizontal overflow`, await page.evaluate('document.documentElement.scrollWidth <= innerWidth'));
     test(`${tag}: no service worker`, !(await page.evaluate(`navigator.serviceWorker?.controller != null`)));
