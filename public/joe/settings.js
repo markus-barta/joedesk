@@ -107,7 +107,7 @@ function modeSection() {
 // Only the live board has a feed driving the one-second updates.
 function freshnessSection() {
   return `<section class="card hcard" aria-labelledby="h-freshness">
-    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', '<span class="res-state" id="freshnessSummary"></span>')}
+    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', '<span class="res-state" id="freshnessSummary"></span><br><span class="res-state" id="historyCoverage"></span>')}
     <dl class="facts-dl src-dl" id="freshnessRows"></dl>
     <p class="sub">Fleet config stays current until replaced.</p>
   </section>
@@ -117,10 +117,17 @@ function freshnessSection() {
   </section>`;
 }
 
+// A tick changes ages, but the history columns only change on a new read.
+const historyCoverage = new WeakMap();
 function renderFreshness(ctx) {
   const rows = M.freshnessRows(ctx);
   const { summary, tone } = M.freshnessSummary(rows);
   patch($('#freshnessSummary'), st(tone, esc(summary)));
+  const history = M.signedOut(ctx.feeds, ctx.states) ? null : ctx.states?.history ?? ctx.feeds?.history;
+  const value = history?.value;
+  if (value && !historyCoverage.has(value)) historyCoverage.set(value, M.historyCoverageSummary(history));
+  const coverage = historyCoverage.get(value);
+  patch($('#historyCoverage'), coverage ? st(coverage.gapCount ? 'warn' : 'ok', esc(coverage.label)) : '');
   patch($('#freshnessRows'), rows.map(row => {
     const when = ageSpan(`freshness.${row.key}`, row.age);
     const why = row.reason ? ` · <span class="ink2">${esc(row.reason)}</span>` : '';
