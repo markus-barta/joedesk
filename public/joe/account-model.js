@@ -224,7 +224,7 @@ export const windowSummary = (series, shown) => windowFigures(series, shown).sum
 // the last worst day, so only a single comparison names the same day twice.
 export function dailySummary({ t, v, u, day }, [x0, x1]) {
   if (!day) return null;
-  const counts = { up: 0, down: 0, flat: 0 };
+  const counts = { up: 0, down: 0, flat: 0 }, totals = { up: 0n, down: 0n };
   let best = null, worst = null, last = -1, direction = null, count = 0;
   const end = upper(t, x1), exact = i => Number.isFinite(v[i]) && typeof u?.[i] === 'bigint';
   for (let i = lower(t, x0) + 1; i < end; i++) {
@@ -232,6 +232,7 @@ export function dailySummary({ t, v, u, day }, [x0, x1]) {
     const change = u[i] - u[i - 1];
     const move = change > 0n ? 'up' : change < 0n ? 'down' : 'flat';
     counts[move]++;
+    if (move !== 'flat') totals[move] += change;
     // A skipped pair breaks a run, even if the next move has the same sign.
     count = last === i - 1 && direction === move ? count + 1 : 1;
     last = i; direction = move;
@@ -241,10 +242,14 @@ export function dailySummary({ t, v, u, day }, [x0, x1]) {
   if (!best) return null;
   const point = ({ i, change }) => ({ t: t[i], change, pct: u[i - 1] > 0n ? divRound(change * 10000n, u[i - 1]) : null });
   const days = counts.up + counts.down + counts.flat;
+  // Keep sub-cent moves in their own direction and round each mean once, to cents.
+  const average = move => counts[move] ? divRound(totals[move], BigInt(counts[move]) * CENT) * CENT : null;
   return { changes: { best: point(best), worst: point(worst), ...counts },
+    averages: { upAvg: average('up'), downAvg: average('down'), upCount: counts.up, downCount: counts.down },
     cadence: days < 2 ? null : { ...counts, days, streak: { direction, count } } };
 }
 export const dailyChanges = (series, shown) => dailySummary(series, shown)?.changes ?? null;
+export const dailyAverages = (series, shown) => dailySummary(series, shown)?.averages ?? null;
 export const dailyCadence = (series, shown) => dailySummary(series, shown)?.cadence ?? null;
 
 // Exact: from the value standing at the window's start to the last value

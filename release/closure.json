@@ -104,8 +104,8 @@
     },
     {
       "path": "public/joe/account-model.js",
-      "size": 29198,
-      "sha256": "ca736c1a3181f262020253eb2b2d515482a0447bd553bd95ae46a37987fe201d"
+      "size": 29675,
+      "sha256": "366a4747ef4f0eb32ebd50143c7f810587d43fbc00c520f392c0aaf4d7bbd292"
     },
     {
       "path": "public/joe/account-worker.js",
@@ -114,8 +114,8 @@
     },
     {
       "path": "public/joe/account.js",
-      "size": 73372,
-      "sha256": "9086123a7637239d71195bda08cb5bda8c12138743881d120c2ecd8a005a9223"
+      "size": 73971,
+      "sha256": "d569ca7d27ec7efcba9dbd7fb3804f3c03398ef5163fa924a0ebbd8b3e2d1fb8"
     },
     {
       "path": "public/joe/app.css",
