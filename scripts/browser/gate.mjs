@@ -2,7 +2,7 @@
 // check log, screenshots, and the craft audit of one rendered screen (AC-1, 2,
 // 5, 28–30, 32, 33, 36, 38, 40, 42–44, 47). One browser, used sequentially.
 import { join } from 'node:path';
-import { screenshot, settle } from './shots.mjs';
+import { configure, screenshot, settle, waitFor } from './shots.mjs';
 
 export const TERM_PATTERN = /\b(P&L|IB|HALT|FIFO|FX|KEEP|Stage 0|NAV|Gateway|Snapshot|Expectancy|Profit factor|drawdown|Realised|Unrealised|Heartbeat|agenix|Janus|Quota|OPS-\d+|Propagate|Fleet Config|SOD|YTD|Wk \d+)\b/;
 export const GLYPHS = /[▲▼►◄✓✔✕✖★☆⚠ⓘ◷⏸⛔→←↑↓↗↘•›‹»«÷]/;
@@ -95,6 +95,38 @@ export function createGate(QA_DIR) {
   }
 
   return { results, shots, check, shot, auditScreen };
+}
+
+// The P5 LIVE gate ends each case back on the same frozen Settings page.
+// Start fresh for phone rendering and for each wide shot: changing theme
+// in place at 1440 changes the antialiasing around the cards.
+export function createLiveGateView(page, openSettings) {
+  let previous;
+  return async (viewport, theme) => {
+    if (!previous || previous.mobile !== viewport.mobile || viewport.name === '1440') {
+      await openSettings(viewport, theme);
+    } else {
+      await configure(page, viewport, theme);
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+      await page.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0); document.fonts.ready.then(() => true)');
+      await settle(page);
+      await waitFor(page, `document.querySelector('#grp-amy [data-row]') && document.getElementById('editNote').dataset.state !== 'loading'`);
+    }
+    previous = viewport;
+  };
+}
+
+// The native Tab action and the dialog's keydown trap both move focus
+// synchronously. Read after each keyUp, before another Tab can move it back.
+export async function tabThroughGate(page) {
+  const tab = { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: 0 };
+  const trapped = [];
+  for (let i = 0; i < 8; i++) {
+    await page.s('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...tab });
+    await page.s('Input.dispatchKeyEvent', { type: 'keyUp', ...tab });
+    trapped.push(await page.evaluate(`Boolean(document.activeElement?.closest('#gateDlg'))`));
+  }
+  return trapped;
 }
 
 export const proportional = (bars, label) => {

@@ -13,7 +13,7 @@ import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects } from './browser/desk-disclosures.mjs';
-import { createGate, shifted, WIDE_FONT } from './browser/gate.mjs';
+import { createGate, createLiveGateView, shifted, tabThroughGate, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from './browser/settings-run.mjs';
 import { SETTINGS_SECTION_IDS as SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from './browser/settings-checks.mjs';
@@ -1430,6 +1430,7 @@ try {
   // ---------- 6 · The LIVE gate: never a request, never a mode change ----------
   if (run('gate')) {
     const b = await designBoard();
+    const show = createLiveGateView(page, (viewport, theme) => openSettings(b, viewport, theme));
     const gate = () => ev(`(() => { const d = document.getElementById('gateDlg'), r = d.getBoundingClientRect(), a = document.activeElement;
       return { open: d.open, w: r.width, h: r.height, step: [...d.querySelectorAll('.gate-step')].findIndex(s => !s.hidden) + 1,
         trail: [...d.querySelectorAll('#gateTrack li:not(.sep)')].map(l => ({ t: l.innerText.trim(), cur: l.classList.contains('cur'), done: l.classList.contains('done'), weight: getComputedStyle(l).fontWeight, ok: Boolean(l.querySelector('use[href="#i-ok"]')) })),
@@ -1440,7 +1441,7 @@ try {
     const storage = () => ev(`JSON.stringify(Object.fromEntries(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)])))`);
     for (const viewport of VIEWPORTS) for (const theme of THEMES) {
       const tag = `${viewport.name} ${theme} LIVE gate`;
-      await openSettings(b, viewport, theme);
+      await show(viewport, theme);
       const since = page.requests.length, stored = await storage(), revBefore = (await served(b)).rev;
       const before = await rects(SHIFT);
       let moved = [];
@@ -1495,8 +1496,7 @@ try {
       const kb = await gate();
       check('AC-33', `${tag}: opened from the keyboard, the first control has focus with a visible ring`, kb.open && kb.step === 1 && kb.active === 'close' && kb.ring, kb);
       // Tab stays in the dialog.
-      const trapped = [];
-      for (let i = 0; i < 8; i++) { await key('Tab'); trapped.push(await ev(`Boolean(document.activeElement?.closest('#gateDlg'))`)); }
+      const trapped = await tabThroughGate(page);
       check('AC-33', `${tag}: Tab stays inside the gate`, trapped.every(Boolean), trapped);
       await press(viewport, '#gateDlg [data-close]');
       check('AC-3', `${tag}: × returns to PAPER with the toast`, !(await gate()).open && (await toastText()) === 'Still on PAPER. Nothing was sent and the mode did not change.');
