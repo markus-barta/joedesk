@@ -8,30 +8,54 @@
 // first-visit hint, remembered; on wider screens the overview strip, on a
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
+import { returnToDesk } from './board-run.mjs';
+import { waitFor } from './shots.mjs';
 import { phoneAccountInView } from './desk-disclosures.mjs';
 
 const DAY = 864e5;
 const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 const MOD = { Ctrl: 2, Shift: 8 };
-const STATE = `(() => {
-  const hero = document.getElementById('acctHero'), svg = document.querySelector('#acctChart > svg'), strip = document.getElementById('acctStrip');
-  const box = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top + scrollY, bottom: r.bottom + scrollY, width: r.width, height: r.height }; };
-  const text = el => (el?.innerText ?? '').replace(/\\s+/g, ' ').trim();
-  const sub = __audit.visible(document.getElementById('acctSub')) ? document.getElementById('acctSub') : document.getElementById('acctSubN');
-  return { history: hero.dataset.history, value: text(document.getElementById('acctValue')), valueSize: parseFloat(getComputedStyle(document.getElementById('acctValue')).fontSize),
-    eyebrow: text(hero.querySelector('.acct-eyebrow')), change: text(document.getElementById('acctChange')),
-    chip: document.querySelector('#acctChange .acct-rng')?.innerText ?? null, state: document.querySelector('#acctChange [data-clamp]')?.innerText ?? null,
-    sub: text(sub), keptActions: sub.querySelectorAll('b.nowrap button, b.nowrap a, b.nowrap [tabindex]').length,
-    note: text(document.getElementById('acctNote')), noteKind: document.getElementById('acctNote').dataset.kind,
+// Serialized into the page. Read the range from the drawing itself. Only
+// gestures need the strip geometry, and only the initial view needs fonts.
+function accountState(view) {
+  const hero = document.getElementById('acctHero'), svg = document.querySelector('#acctChart > svg'), note = document.getElementById('acctNote');
+  if (view !== 'paged') hero.scrollIntoView({ block: 'center', behavior: 'instant' });
+  const text = el => (el?.innerText ?? '').replace(/\s+/g, ' ').trim();
+  const range = {
+    chip: document.querySelector('#acctChange .acct-rng')?.innerText ?? null, note: text(note), noteKind: note.dataset.kind,
     pressed: [...document.querySelectorAll('#acctRanges [aria-pressed="true"]')].map(b => b.dataset.acctRange),
-    x0: Number(svg?.dataset.x0), x1: Number(svg?.dataset.x1), source: svg?.dataset.source ?? null, range: svg?.dataset.range ?? null, points: Number(svg?.dataset.points ?? 0),
-    label: svg?.getAttribute('aria-label') ?? '', now: Boolean(svg?.querySelector('[data-now]')), gaps: svg?.querySelectorAll('[data-gap]').length ?? 0,
-    k0: Number(strip.dataset.k0), k1: Number(strip.dataset.k1), stripOn: !strip.hasAttribute('data-off') && __audit.visible(strip),
-    hero: box(hero), desk: box(document.querySelector('.hero-primary')), chart: box(document.getElementById('acctChart')),
-    track: box(document.getElementById('acctTrack')), win: box(document.getElementById('acctWin')), desks: box(document.getElementById('desks')),
+    x0: Number(svg?.dataset.x0), x1: Number(svg?.dataset.x1), source: svg?.dataset.source ?? null, range: svg?.dataset.range ?? null,
+    gaps: svg?.querySelectorAll('[data-gap]').length ?? 0, scrollY,
+  };
+  if (view === 'range' || view === 'paged') return range;
+  const strip = document.getElementById('acctStrip');
+  const box = el => { if (!el) return null; const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top + scrollY, bottom: r.bottom + scrollY, width: r.width, height: r.height }; };
+  const chart = { ...range, k0: Number(strip.dataset.k0), k1: Number(strip.dataset.k1), stripOn: !strip.hasAttribute('data-off') && __audit.visible(strip),
+    chart: box(document.getElementById('acctChart')), track: box(document.getElementById('acctTrack')), win: box(document.getElementById('acctWin')) };
+  if (view !== 'initial') return chart;
+  const sub = __audit.visible(document.getElementById('acctSub')) ? document.getElementById('acctSub') : document.getElementById('acctSubN');
+  return { ...chart, history: hero.dataset.history, value: text(document.getElementById('acctValue')), valueSize: parseFloat(getComputedStyle(document.getElementById('acctValue')).fontSize),
+    eyebrow: text(hero.querySelector('.acct-eyebrow')), change: text(document.getElementById('acctChange')),
+    state: document.querySelector('#acctChange [data-clamp]')?.innerText ?? null,
+    sub: text(sub), keptActions: sub.querySelectorAll('b.nowrap button, b.nowrap a, b.nowrap [tabindex]').length,
+    points: Number(svg?.dataset.points ?? 0), label: svg?.getAttribute('aria-label') ?? '', now: Boolean(svg?.querySelector('[data-now]')),
+    hero: box(hero), desk: box(document.querySelector('.hero-primary')), desks: box(document.getElementById('desks')),
     others: [...document.querySelectorAll('#heroL .display, .dcard .dnums .v')].filter(__audit.visible).map(e => parseFloat(getComputedStyle(e).fontSize)),
-    scrollY, innerHeight };
-})()`;
+    innerHeight };
+}
+
+// Each click queues its draw on the next frame. Keep the second frame for
+// resize observers, then record the range and its boxes before switching.
+export async function readAccountRanges(selectors, read) {
+  const readings = [];
+  for (const r of ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M']) {
+    document.querySelector(`#acctRanges [data-acct-range="${r}"]`).click();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    readings.push({ r, state: read('range'), boxes: __audit.rects(selectors) });
+  }
+  return readings;
+}
+
 async function click(page, at) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
@@ -54,11 +78,16 @@ async function press(page, key, modifiers = 0) {
 
 export async function accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url }) {
   const tag = `${viewport.name} ${theme} whole account`;
-  const state = async () => page.evaluate(`(() => { document.getElementById('acctHero').scrollIntoView({ block: 'center', behavior: 'instant' }); return ${STATE}; })()`);
+  const state = (view = 'chart') => page.evaluate(`(${accountState})(${JSON.stringify(view)})`);
   const range = async r => { await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="${r}"]').click()`); await settle(page); return state(); };
-  await page.evaluate(`new Promise(r => { const t = Date.now(); (function wait() { if (document.getElementById('acctHero').dataset.history === 'ok' || Date.now() - t > 5000) r(); else setTimeout(wait, 50); })(); })`);
-  await settle(page);
-  let s = await state();
+  // Desk has already settled after the theme check. Only a late worker
+  // response can require another wait before reading the initial view.
+  const historyReady = "document.getElementById('acctHero').dataset.history === 'ok'";
+  if (!await page.evaluate(historyReady)) {
+    await waitFor(page, historyReady, 5000);
+    await settle(page);
+  }
+  let s = await state('initial');
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
   check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks at every width, with its value from the feed`,
     s.history === 'ok' && s.hero.top > s.desks.bottom && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
@@ -98,9 +127,10 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   const SHIFT = ['#acctHero', '#acctValue', '#acctChange', '#acctSub', '#acctSubN', '#acctRanges', '#acctChart', '#acctStrip', '#acctNote', '#deskHero', '.hero-primary', '#desks', 'footer.foot'];
   const before = await rects(SHIFT), shifts = [];
   const seen = {};
-  for (const r of ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M']) {
-    seen[r] = await range(r);
-    shifts.push(...moves(before, await rects(SHIFT)).map(m => ({ r, ...m })));
+  const readings = await page.evaluate(`(${readAccountRanges})(${JSON.stringify(SHIFT)}, ${accountState})`);
+  for (const { r, state, boxes } of readings) {
+    seen[r] = state;
+    shifts.push(...moves(before, boxes).map(m => ({ r, ...m })));
   }
   check('no-shift', `${tag}: switching the seven ranges moves nothing`, !shifts.length, shifts.slice(0, 6));
   check('JOED-156', `${tag}: 1D and 5D draw the snapshots, the longer ranges the daily closes`,
@@ -127,15 +157,13 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await press(page, 'Escape');
   await page.evaluate('document.activeElement?.blur()');
 
-  // Controls: a list of the moves for this device, closed by Escape.
+  // Controls opens and restores focus on Escape in the event handlers.
   await page.evaluate(`document.getElementById('acctCtl').click()`);
-  await settle(page);
   const pop = await page.evaluate(`({ open: __audit.visible(document.getElementById('acctPop')), expanded: document.getElementById('acctCtl').getAttribute('aria-expanded'),
     text: [...document.querySelectorAll('#acctPop dl')].filter(__audit.visible).map(d => d.innerText).join(' '),
     fine: __audit.visible(document.querySelector('#acctPop .acct-keys.hint-fine')), touch: __audit.visible(document.querySelector('#acctPop .acct-keys.hint-touch')) })`);
   await page.evaluate(`document.getElementById('acctCtl').focus()`);
   await press(page, 'Escape');
-  await settle(page);
   const closed = await page.evaluate(`({ open: __audit.visible(document.getElementById('acctPop')), focused: document.activeElement?.id })`);
   // Exactly one list shows: the finger's with touch, the mouse's with a mouse.
   check('JOED-156', `${tag}: Controls shows only this pointer's list (${viewport.mobile ? 'touch' : 'mouse'}) and closes on Escape, keeping focus`,
@@ -148,21 +176,26 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   // Max holds everything loaded while the window changes, Custom starts from
   // the axis on screen and takes the viewer's bounds (an unreadable one is
   // refused with its reason), Auto re-fits and forgets the stored choice.
-  const AXIS = `(() => { const svg = document.querySelector('#acctChart > svg'), field = id => document.getElementById(id);
+  // With reduced motion, requestDraw updates the axis in one frame. Queue
+  // the read after the action so it runs after that frame's draw callback.
+  const axisAfter = action => page.evaluate(`(async () => {
+    ${action};
+    await new Promise(requestAnimationFrame);
+    const svg = document.querySelector('#acctChart > svg'), field = id => document.getElementById(id);
     return { axis: svg?.dataset.axis ?? null, ylo: Number(svg?.dataset.ylo), yhi: Number(svg?.dataset.yhi), note: Boolean(svg?.querySelector('[data-axis-note]')),
       pressed: [...document.querySelectorAll('#acctAxis [data-axis]')].filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.axis),
       form: Boolean(field('acctAxisForm')) && !field('acctAxisForm').hidden, min: field('acctAxisMin')?.value ?? null, max: field('acctAxisMax')?.value ?? null,
       error: field('acctAxisError')?.textContent ?? '', invalid: field('acctAxisMin')?.getAttribute('aria-invalid') ?? null,
-      saved: (() => { try { return JSON.parse(localStorage.getItem('joe-board-chart-axes-v1') ?? '{}').account ?? null; } catch { return 'unavailable'; } })() }; })()`;
-  const axisChoose = async mode => { await page.evaluate(`document.querySelector('#acctAxis [data-axis="${mode}"]').click()`); await settle(page); return page.evaluate(AXIS); };
-  const axisSubmit = async (lo, hi) => { await page.evaluate(`(() => { document.getElementById('acctAxisMin').value = ${JSON.stringify(lo)}; document.getElementById('acctAxisMax').value = ${JSON.stringify(hi)}; document.getElementById('acctAxisForm').requestSubmit(); })()`); await settle(page); return page.evaluate(AXIS); };
+      saved: (() => { try { return JSON.parse(localStorage.getItem('joe-board-chart-axes-v1') ?? '{}').account ?? null; } catch { return 'unavailable'; } })() }; })()`);
+  const axisChoose = mode => axisAfter(`document.querySelector('#acctAxis [data-axis="${mode}"]').click()`);
+  const axisSubmit = (lo, hi) => axisAfter(`
+    document.getElementById('acctAxisMin').value = ${JSON.stringify(lo)};
+    document.getElementById('acctAxisMax').value = ${JSON.stringify(hi)};
+    document.getElementById('acctAxisForm').requestSubmit()`);
   const bound = text => Number(String(text).replace('−', '-').replace(',', '.'));
   await page.evaluate(`document.getElementById('acctCtl').click()`);
-  await settle(page);
   const held = await axisChoose('max');
-  await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="6M"]').click()`);
-  await settle(page);
-  const wider = await page.evaluate(AXIS);
+  const wider = await axisAfter(`document.querySelector('#acctRanges [data-acct-range="6M"]').click()`);
   await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="1M"]').click()`);
   await settle(page);
   check('JOED-156', `${tag}: Max holds everything loaded while the window changes, remembered for this chart`, held.axis === 'max' && held.pressed.join() === 'max' &&
@@ -178,7 +211,6 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   check('JOED-156', `${tag}: Auto again re-fits and forgets the stored choice`, axis.axis === 'auto' && !axis.form && axis.saved === null, axis);
   await page.evaluate(`document.getElementById('acctCtl').focus()`);
   await press(page, 'Escape');
-  await settle(page);
   await page.evaluate('document.activeElement?.blur()');
 
   if (!viewport.mobile) {
@@ -188,7 +220,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     const at = { x: s.chart.left + 58 + (s.chart.width - 72) * 0.5, y: s.chart.top + s.chart.height / 2 - s.scrollY };
     await wheel(page, at, { deltaY: -120 });
     await settle(page);
-    const paged = await page.evaluate(STATE);
+    const paged = await state('paged');
     check('JOED-156', `${tag}: a plain vertical wheel scrolls the page, the window stays`, paged.scrollY < s.scrollY && paged.x0 === s.x0 && paged.x1 === s.x1, { scrollY: paged.scrollY });
     s = await state();
     const centre = s.chart.left + 58 + (s.chart.width - 72) * 0.5;
@@ -237,7 +269,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     check('JOED-156', `${tag}: dragging the strip's end edge keeps the closes' three days`, narrow.source === 'daily' && near(narrow.x1 - narrow.x0, 3 * DAY, 60e3) && !narrow.pressed.length, narrow);
     // Remembered in this browser: a reload shows no hint.
     await load(page, url, 'desk');
-    const again = await state();
+    const again = await state('range');
     check('JOED-156', `${tag}: the first-visit hint stays gone after a reload`, again.noteKind !== 'hint', again.noteKind);
     // The Settings link, a plain link the router follows, opens the account start.
     const link = await page.evaluate(`(() => { const a = document.querySelector('#acctSub a.set-link'); a.scrollIntoView({ block: 'center' }); const r = a.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, href: a.getAttribute('href') }; })()`);
@@ -245,7 +277,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     await settle(page);
     const opened = await page.evaluate(`({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
     check('JOED-156', `${tag}: "set in Settings" opens Settings at the account start, with focus on its heading`, opened.focus === 'h-account' && link.href === '#settings/set-account' && opened.on && opened.top >= 0 && opened.top < 300 && /^#settings/.test(opened.hash), { link, opened });
-    await load(page, url, 'desk');
+    await returnToDesk(page);
   }
   // The same scope button opens account details at every width.
   s = await state();
