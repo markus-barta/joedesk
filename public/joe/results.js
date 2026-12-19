@@ -496,7 +496,19 @@ function dailyCadenceHtml({ days, up, down, flat, best, worst, average }) {
   </section>`;
 }
 
-function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, cadence }, scope) {
+function sideSplitHtml({ long, short, unknown }) {
+  const row = (label, { count, won, lost, flat, net }) => {
+    const counts = `${won}${NB}won · ${lost}${NB}lost${flat ? ` · ${flat}${NB}flat` : ''}`;
+    const result = count ? `${plural(count, 'trade')} · ${profileAmount(net)} net · ${counts}` : 'No trades recorded';
+    return `<p><strong>${label}</strong> · ${result}</p>`;
+  };
+  return `<section class="trade-comparison trade-head" id="sideSplit" aria-label="Long vs Short">
+    ${row('Long', long)}${row('Short', short)}
+    ${unknown ? `<p>Side unknown for ${plural(unknown, 'trade')}.</p>` : ''}
+  </section>`;
+}
+
+function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, cadence, sides }, scope) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
@@ -513,7 +525,8 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
       <div><dt>Longest loss streak</dt><dd>${lossStreak || '—'}</dd></div>
     </dl>
     <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
-    ${cadence ? dailyCadenceHtml(cadence) : ''}`;
+    ${cadence ? dailyCadenceHtml(cadence) : ''}
+    ${sides ? sideSplitHtml(sides) : ''}`;
 }
 
 const FEE_PAGE_SIZE = 8;
