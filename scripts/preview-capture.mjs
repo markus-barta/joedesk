@@ -6,7 +6,7 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { launch, openPage } from './browser/cdp.mjs';
-import { VIEWPORTS, THEMES, configure, load, go, settle, screenshot } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, functionalWaits, load, go, settle, screenshot } from './browser/shots.mjs';
 import { setDeskDisclosures } from './browser/desk-disclosures.mjs';
 
 const SCREENS = ['desk', 'positions', 'settings', 'results', 'history'];
@@ -254,6 +254,9 @@ export async function capture(options, { launchBrowser = launch, log = console.l
     // openPage installs these headers on the page and on dedicated/nested
     // workers before resuming them. Fetch stays on their owning page/frame.
     page = await openPage(browser, actor ? { headers: { 'x-auth-request-user': actor } } : undefined);
+    // Synthetic CI can use the functional gates' readiness polling, two-frame
+    // settles and fast lossless PNG encoder. Keep private captures unchanged.
+    if (process.env.CI === 'true') functionalWaits(page);
     onError = m => {
       if (!page.owns(m.sessionId)) return;
       if (m.method === 'Runtime.exceptionThrown') counts.pageErrors++;
