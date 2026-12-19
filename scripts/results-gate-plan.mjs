@@ -240,22 +240,22 @@ export function selectP4Scenarios(options = {}, views = P4_VIEWS) {
   return P4_SCENARIOS.filter(s => groups.has(s.name));
 }
 
-// Balance whole groups by observed browser time in each mode.
-// The subset keeps much more of ingress and r1 than of period-hint. With
-// only two browsers, simply truncating the three-browser plan would leave
-// two thirds of the work on the parent. Keep phone measurements there, and
-// leave host checks, future groups and the post-join budget to the gate.
+// Balance whole groups by observed browser time in each mode. With settled
+// fixture reuse, design + fixtures + cards + missing-days takes about as
+// long as states + r1 + ingress + period-hint. On two browsers split that
+// second batch with the parent. Phone measurements stay on the parent.
 export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
   if (focused || cpus < 4) return [];
   let batches;
-  if (cpus < 6) {
-    batches = zoneSubset
+  if (zoneSubset) {
+    batches = cpus < 6
       ? [['design', 'states', 'partial-days', 'missing-days']]
-      : [['design', 'partial-days', 'missing-days']];
+      : [['states', 'vienna', 'partial-days'], ['design', 'ingress']];
   } else {
-    batches = zoneSubset
-      ? [['states', 'vienna', 'partial-days'], ['design', 'ingress']]
-      : [['states', 'partial-days'], ['design', 'fixtures', 'vienna', 'missing-days']];
+    const design = ['design', 'fixtures', 'cards', 'missing-days'];
+    batches = cpus < 6
+      ? [[...design, 'ingress', 'period-hint']]
+      : [design, ['states', 'r1', 'ingress', 'period-hint']];
   }
   return batches.map(batch => batch.filter(name => selectedNames.has(name))).filter(batch => batch.length);
 }
@@ -276,18 +276,24 @@ export function summarizeP4Views(views, full = P4_VIEWS) {
 export function createP4ViewRecorder(views) {
   const expected = new Map(views.map(v => [v.name, v.checks]));
   const observed = new Map();
-  let current;
+  let current, snapshot;
   return {
     enter(name) {
       if (!expected.has(name)) throw new Error(`Unselected P4 view: ${name}`);
       current = name;
-      if (!observed.has(name)) observed.set(name, 0);
+      if (!observed.has(name)) {
+        observed.set(name, 0);
+        snapshot = undefined;
+      }
     },
     record(count = 1) {
       if (!current) throw new Error('P4 check outside a declared view');
       observed.set(current, observed.get(current) + count);
+      snapshot = undefined;
     },
-    counts() { return Object.fromEntries(observed); },
+    // The report reads counts once per row. Share one immutable snapshot
+    // between changes, including while merging worker counts.
+    counts() { return snapshot ??= Object.freeze(Object.fromEntries(observed)); },
     errors() {
       return [...expected].flatMap(([name, checks]) => observed.has(name) && observed.get(name) === checks ? [] :
         [`${name}: expected ${checks} checks; observed ${observed.has(name) ? observed.get(name) : 'view not entered'}`]);

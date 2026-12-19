@@ -1,30 +1,31 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { access, mkdtemp, readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { access, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { scratch, discard } from './browser/scratch.mjs';
 
 const browser = process.env.BROWSER_PATH || (process.platform === 'darwin'
   ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
-await access(browser);
-const profile = await mkdtemp(join(tmpdir(), 'joed-contract-browser-'));
-const files = new Map();
-for (const name of ['index.mjs', 'schema-validator.mjs', 'semantics.mjs', 'vienna-date.mjs', 'decimal.mjs', 'gateway.mjs', 'accept.mjs', 'panel-state.mjs',
+const contracts = ['index.mjs', 'schema-validator.mjs', 'semantics.mjs', 'vienna-date.mjs', 'decimal.mjs', 'gateway.mjs', 'accept.mjs', 'panel-state.mjs',
   'manifest.json', 'data.schema.json', 'history.schema.json', 'results.schema.json',
-  'fleet-config.schema.json', 'healthz.schema.json', 'common.schema.json', 'reason.schema.json']) {
-  files.set(`/contracts/${name}`, await readFile(new URL(`../contracts/${name}`, import.meta.url)));
-}
-files.set('/fixtures/valid.json', await readFile(new URL('../fixtures/valid.json', import.meta.url)));
+  'fleet-config.schema.json', 'healthz.schema.json', 'common.schema.json', 'reason.schema.json'];
+const paths = [...contracts.map(name => '/contracts/' + name), '/fixtures/valid.json'];
+await access(browser);
+const files = new Map(await Promise.all(paths.map(async path => [
+  path, await readFile(new URL('..' + path, import.meta.url)),
+])));
 const page = `<!doctype html><body>pending<script type="module">
 try {
   // Product telemetry modules must not depend on layout or storage access.
   Object.defineProperty(window, 'localStorage', {get() {throw new Error('unavailable');}});
-  const {validateContract} = await import('/contracts/index.mjs');
-  const {acceptSnapshot} = await import('/contracts/accept.mjs');
-  const {panelStates} = await import('/contracts/panel-state.mjs');
-  const samples = await (await fetch('/fixtures/valid.json')).json();
+  const [{validateContract}, {acceptSnapshot}, {panelStates}, samples] = await Promise.all([
+    import('/contracts/index.mjs'),
+    import('/contracts/accept.mjs'),
+    import('/contracts/panel-state.mjs'),
+    fetch('/fixtures/valid.json').then(response => response.json()),
+  ]);
   for (const [kind, payload] of Object.entries(samples)) {
     if (!validateContract(kind, payload).ok) throw new Error(kind + ' rejected in browser');
     const old = validateContract(kind, {...payload, schema:'old.v0'});
@@ -55,9 +56,11 @@ const server = createServer((req, res) => {
   res.writeHead(200, {'Content-Type': path.endsWith('.mjs') ? 'text/javascript' : 'application/json'});
   res.end(file);
 });
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const profile = scratch('joed-contract-browser-');
 let proc;
 try {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const output = await new Promise((resolve, reject) => {
     proc = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--disable-background-networking', `--user-data-dir=${profile}`, '--dump-dom', '--virtual-time-budget=5000',
@@ -74,6 +77,5 @@ try {
 } finally {
   if (proc && proc.exitCode === null) proc.kill('SIGTERM');
   await new Promise(resolve => server.close(resolve));
-  const cleanup = spawnSync('trash', [profile], { stdio: 'ignore' });
-  if (cleanup.error || cleanup.status !== 0) throw new Error('Browser profile cleanup via trash failed');
+  await discard(profile, 'browser profile', { strict: true });
 }

@@ -11,20 +11,39 @@ import { realResultsFixtures } from './results-fixtures.mjs';
 
 const script = fileURLToPath(new URL('./browser-p4.mjs', import.meta.url));
 
+// Only the status, host zone and output directory vary between runs of
+// the same mode. Always report the unfocused subset, even for focused runs.
+export function planZoneRuns(zones, allViews, { only = [], deferBudget = false } = {}) {
+  const inventory = options => {
+    const views = selectP4Views(options, allViews);
+    return {
+      summary: summarizeP4Views(views, allViews),
+      listing: views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`).join('\n'),
+    };
+  };
+  const baseline = inventory({ zoneSubset: true });
+  const modes = new Map();
+  // Budget is full-only, so deferral never changes the subset.
+  if (!only.length) modes.set('subset', baseline);
+  const plan = zones.map(run => {
+    if (!modes.has(run.mode)) modes.set(run.mode, inventory({ zoneSubset: run.mode === 'subset', only, deferBudget }));
+    return { ...run, ...modes.get(run.mode), status: 'not run', directory: run.timeZone.replaceAll('/', '-') };
+  });
+  return { plan, subset: baseline.summary };
+}
+
 export function runResultsGate(args, {
   qaRoot = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p4'),
   spawn = spawnSync,
 } = {}) {
   const zones = parseResultsGateArgs(args);
   const allViews = createP4Views(realResultsFixtures().map(f => f.name));
-  const plan = zones.map(run => {
-    const views = selectP4Views({ zoneSubset: run.mode === 'subset', deferBudget: process.env.JOED_DEFER_BUDGET === '1',
-      only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean) }, allViews);
-    return { ...run, status: 'not run', views, summary: summarizeP4Views(views, allViews), directory: run.timeZone.replaceAll('/', '-') };
+  const { plan, subset } = planZoneRuns(zones, allViews, {
+    only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean),
+    deferBudget: process.env.JOED_DEFER_BUDGET === '1',
   });
-  const subset = summarizeP4Views(selectP4Views({ zoneSubset: true }, allViews), allViews);
   mkdirSync(qaRoot, { recursive: true });
-  const index = () => writeFileSync(join(qaRoot, 'index.md'), `# Results gate · zone runs
+  const header = `# Results gate · zone runs
 
 ${process.env.JOED_P4_ONLY ? 'Focused by JOED_P4_ONLY.\n' : ''}
 Static subset: **${subset.views}/${allViews.length} views**, **${subset.checks}/${subset.fullChecks} checks (${(100 * subset.share).toFixed(2)}% of P4)**.
@@ -40,14 +59,15 @@ ${P4_DATE_PATHS.map(path => `| ${path.name} | \`${path.representative}\` |`).joi
 ${subset.groups.map(g => `| ${g.name} | ${g.sensitive} | ${g.independent} |`).join('\n')}
 
 | Host zone | Mode | Views | Static checks | P4 share | Result | Report |
-| --- | --- | --- | --- | --- | --- | --- |
-${plan.map(run => `| ${run.timeZone} | ${run.mode} | ${run.views.length} | ${run.summary.checks} | ${(100 * run.summary.share).toFixed(2)}% | ${run.status} | [zone index](${run.directory}/index.md) |`).join('\n')}
-
-${plan.map(run => `## ${run.timeZone} · ${run.mode}\n\n${run.views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`).join('\n')}`).join('\n\n')}
-`);
+| --- | --- | --- | --- | --- | --- | --- |`;
+  const details = plan.map(run => `## ${run.timeZone} · ${run.mode}\n\n${run.listing}`).join('\n\n');
+  const index = () => {
+    const rows = plan.map(run => `| ${run.timeZone} | ${run.mode} | ${run.summary.views} | ${run.summary.checks} | ${(100 * run.summary.share).toFixed(2)}% | ${run.status} | [zone index](${run.directory}/index.md) |`);
+    writeFileSync(join(qaRoot, 'index.md'), `${header}\n${rows.join('\n')}\n\n${details}\n`);
+  };
   index();
   for (const run of plan) {
-    console.log(`Results gate: ${run.mode} in ${run.timeZone} (${run.views.length} views, ${run.summary.checks} static checks, ${(100 * run.summary.share).toFixed(2)}% of P4; server, page and worker)`);
+    console.log(`Results gate: ${run.mode} in ${run.timeZone} (${run.summary.views} views, ${run.summary.checks} static checks, ${(100 * run.summary.share).toFixed(2)}% of P4; server, page and worker)`);
     const result = spawn(process.execPath, [script, ...(run.mode === 'subset' ? ['--zone-subset'] : [])], {
       stdio: 'inherit',
       env: { ...process.env, TZ: run.timeZone, JOED_QA_DIR: join(qaRoot, run.directory) },
