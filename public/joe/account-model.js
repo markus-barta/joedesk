@@ -216,22 +216,30 @@ export function windowSummary({ t, v, u }, [x0, x1]) {
 // visible: a close before the window or a missing day supplies no baseline.
 // Rank by euros. As on Results, equal changes name the first best day and
 // the last worst day, so only a single comparison names the same day twice.
-export function dailyChanges({ t, v, u, day }, [x0, x1]) {
+export function dailySummary({ t, v, u, day }, [x0, x1]) {
   if (!day) return null;
-  let best = null, worst = null, up = 0, down = 0, flat = 0;
+  const counts = { up: 0, down: 0, flat: 0 };
+  let best = null, worst = null, last = -1, direction = null, count = 0;
   const end = upper(t, x1), exact = i => Number.isFinite(v[i]) && typeof u?.[i] === 'bigint';
   for (let i = lower(t, x0) + 1; i < end; i++) {
     if (!exact(i - 1) || !exact(i) || day[i] !== nextDay(day[i - 1])) continue;
     const change = u[i] - u[i - 1];
-    if (change > 0n) up++;
-    else if (change < 0n) down++;
-    else flat++;
+    const move = change > 0n ? 'up' : change < 0n ? 'down' : 'flat';
+    counts[move]++;
+    // A skipped pair breaks a run, even if the next move has the same sign.
+    count = last === i - 1 && direction === move ? count + 1 : 1;
+    last = i; direction = move;
     if (!best || change > best.change) best = { i, change };
     if (!worst || change <= worst.change) worst = { i, change };
   }
+  if (!best) return null;
   const point = ({ i, change }) => ({ t: t[i], change, pct: u[i - 1] > 0n ? divRound(change * 10000n, u[i - 1]) : null });
-  return best ? { best: point(best), worst: point(worst), up, down, flat } : null;
+  const days = counts.up + counts.down + counts.flat;
+  return { changes: { best: point(best), worst: point(worst), ...counts },
+    cadence: days < 2 ? null : { ...counts, days, streak: { direction, count } } };
 }
+export const dailyChanges = (series, shown) => dailySummary(series, shown)?.changes ?? null;
+export const dailyCadence = (series, shown) => dailySummary(series, shown)?.cadence ?? null;
 
 // Exact: from the value standing at the window's start to the last value
 // inside it. A value stands at the start when it is the last observation at
