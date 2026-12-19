@@ -5,6 +5,8 @@
 // function here can produce anything but mode "paper".
 import { age, digits, money, NB } from './format.js';
 import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
+import { observedInterval, toColumns } from './history-model.js';
+import { fmtDM, viennaDate } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { validateBoardSettings } from './board-settings-validation.js';
@@ -53,7 +55,7 @@ function brokerRow(states, data) {
   return freshnessRow('gateway', word === 'OK' ? 'OK' : 'Unsure', tone, check);
 }
 
-const signedOut = (feeds, states) => states.session === 'signed-out' || Object.values(feeds).some(feed => feed?.reason === 'auth_required');
+export const signedOut = (feeds = {}, states = {}) => states.session === 'signed-out' || Object.values(feeds).some(feed => feed?.reason === 'auth_required');
 
 // Use the feed's own progress clock for Board data, independent of any
 // money cell or broker failure. The other feeds already have panel states.
@@ -81,6 +83,29 @@ export function freshnessSummary(rows = []) {
     if (issues.length) return { summary: `${count} · ${issues.join(', ')}.`, tone };
   }
   return { summary: current ? `${count}.` : 'Not loaded.', tone: 'none' };
+}
+
+// Count Vienna dates with readings, including partial days. History already
+// knows which long intervals stayed continuous through compaction.
+export function historyCoverageSummary(historyState) {
+  const { columns, points } = historyState?.value ?? {};
+  const cols = columns ?? (Array.isArray(points) && points.every(p => validInstant(p?.t)) ? toColumns(points) : null);
+  if (!cols?.n || cols.t?.length !== cols.n) return null;
+
+  let days = 0, firstDate, lastDate, gapCount = 0;
+  for (let i = 0; i < cols.n; i++) {
+    if (!Number.isFinite(cols.t[i])) return null;
+    const date = viennaDate(cols.t[i]);
+    firstDate ??= date;
+    if (date !== lastDate) days++;
+    lastDate = date;
+    if (i && !observedInterval(cols, i)) gapCount++;
+  }
+  const when = date => `${fmtDM(date)}${NB}${date.slice(0, -6)}`;
+  const range = days === 1 ? when(firstDate) : `${when(firstDate)} to ${when(lastDate)}`;
+  const detail = cols.n === 1 ? 'one reading' : gapCount ? `${digits(gapCount, 0)}${NB}gap${gapCount === 1 ? '' : 's'}` : 'continuous';
+  const label = `History · ${digits(days, 0)}${NB}day${days === 1 ? '' : 's'} kept · ${range} · ${detail}.`;
+  return { days, firstDate, lastDate, gapCount, label };
 }
 
 const DESK_STATE = {
