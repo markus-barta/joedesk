@@ -69,6 +69,20 @@ export function freshnessRows({ feeds = {}, states = {}, now } = {}) {
   ];
 }
 
+export function freshnessSummary(rows = []) {
+  if (rows.some(row => row.state === 'Signed out')) return { summary: 'Signed out', tone: 'none' };
+  const total = Object.keys(FRESHNESS_LABELS).length;
+  const current = rows.filter(row => row.tone === 'ok').length;
+  if (current === total) return { summary: `All ${total} checks current.`, tone: 'ok' };
+
+  const count = `${current} of ${total} checks current`;
+  for (const tone of ['bad', 'warn']) {
+    const issues = rows.filter(row => row.tone === tone).map(row => `${row.label} ${row.state.toLowerCase()}`);
+    if (issues.length) return { summary: `${count} · ${issues.join(', ')}.`, tone };
+  }
+  return { summary: current ? `${count}.` : 'Not loaded.', tone: 'none' };
+}
+
 const DESK_STATE = {
   working: { state: 'Working', tone: 'ok' },
   'sit-out': { state: 'Sitting out', tone: 'none' },
