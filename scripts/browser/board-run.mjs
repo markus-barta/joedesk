@@ -1,4 +1,5 @@
-import { configure as configurePage, pointerMedia, MOUSE, TOUCH } from './shots.mjs';
+import { configure as configurePage, go, pointerMedia, MOUSE, TOUCH } from './shots.mjs';
+import { setDeskDisclosures } from './desk-disclosures.mjs';
 
 // The sweep took ~105 s on PRs and ~163 s in full, against ~315 s for the
 // remaining groups. Keep design on the parent and give the sweep more work
@@ -23,4 +24,15 @@ export async function configure(page, viewport, theme, options) {
   await page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   const media = await pointerMedia(page), want = mobile ? TOUCH : MOUSE;
   if (media !== want) throw new Error(`configure ${width}×${height} ${theme}: the page's pointer is "${media}", not "${want}"`);
+}
+
+// Returning from a link on the same board needs no fresh document or feed
+// reads. Clear hover as load does, then restore the expanded Desk via its UI.
+export async function returnToDesk(page) {
+  await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await go(page, 'desk');
+  if (!await page.evaluate(`document.body.dataset.screen === 'desk' && Boolean(document.querySelector('#scr-desk.on'))`)) {
+    throw new Error('Desk did not reopen after following the Settings link');
+  }
+  await setDeskDisclosures(page, true);
 }
