@@ -2793,3 +2793,22 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 74: Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 75 candidate
+
+Reserved `261219032050.0.0` at `2026-12-19T03:20:50Z` using `inspr-calver-3`, stable sequence 75.
+The release ticket is `null`. The base is `589787c34133056b4cd7aeec8d98315f8b771efc`.
+
+- #285 r78-a · Speed up the P4 Results browser gate (`d98e27b3843028255486c0333bd6a7688c2f2302`)
+- #286 r79-b: Speed up the package CI test suites (`6ce42f17638cde30372d05b83f59073c477e1657`)
+- #287 Speed up P3 browser checks by balancing groups and reusing sweep settings (`579a075f8c0a7eba67f013fac82309a2f5f0c61d`)
+- #288 Results: show top winning and losing symbols (r80-b) (`562c661d6969082706dcc9ced27f6c81ddaa94d4`)
+- #290 Show Long, Short and net exposure in Desk open positions (r81-a) (`7016d485057a78b806b7222a46d01588bd180785`)
+- #291 r82-b · Show up days and the current streak in the Account window (`a057de8c711e2463591bfabe10b230be4bc14ecb`)
+
+Sequence 74 (`261218211634.0.0`) was published on `main` at `6612282f773400853e06b27904d76d9715bd8dcf` by PR #289 and live on csb0 since 2026-12-19 01:25 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 75: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291). The contract set is unchanged.
+
+Publication and deployment require separate approval.

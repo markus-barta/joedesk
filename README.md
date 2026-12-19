@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261218211634.0.0` (`inspr-calver-3`, stable sequence 74), reserved once at `2026-12-18T21:16:34Z`. Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281). No release-74 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261219032050.0.0` (`inspr-calver-3`, stable sequence 75), reserved once at `2026-12-19T03:20:50Z`. r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291). No release-75 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261218154345.0.0` / sequence 73,
-published on `main` at `27ed6957b816fae0690416de4497406472453efc` by PR #282 and
-live on csb0 since 2026-12-18 19:27 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 73, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261218211634.0.0` / sequence 74,
+published on `main` at `6612282f773400853e06b27904d76d9715bd8dcf` by PR #289 and
+live on csb0 since 2026-12-19 01:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 74, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 73 (`261218154345.0.0`) was published on `main` at `27ed6957b816fae0690416de4497406472453efc` by PR #282 and
+live on csb0 since 2026-12-18 19:27 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 72 (`261218113405.0.0`) was published on `main` at `5100bbf1c4d9571426eeb9cd9baeb815ee305b0a` by PR #272 and
 live on csb0 since 2026-12-18 15:10 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 71 (`261218074104.0.0`) was published on `main` at `7f8cdf166a733c5177bca97eee896cae9dafa0c2` by PR #267 and
@@ -134,14 +136,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-74 candidate has not been published. The candidate
+cutover**. The sequence-75 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -191,7 +193,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261218211634.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261219032050.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4340,5 +4342,24 @@ Sequence 73 (`261218154345.0.0`) was published on `main` at `27ed6957b816fae0690
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 74: Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 75 candidate
+
+Reserved `261219032050.0.0` at `2026-12-19T03:20:50Z` using `inspr-calver-3`, stable sequence 75.
+The release ticket is `null`. The base is `589787c34133056b4cd7aeec8d98315f8b771efc`.
+
+- #285 r78-a · Speed up the P4 Results browser gate (`d98e27b3843028255486c0333bd6a7688c2f2302`)
+- #286 r79-b: Speed up the package CI test suites (`6ce42f17638cde30372d05b83f59073c477e1657`)
+- #287 Speed up P3 browser checks by balancing groups and reusing sweep settings (`579a075f8c0a7eba67f013fac82309a2f5f0c61d`)
+- #288 Results: show top winning and losing symbols (r80-b) (`562c661d6969082706dcc9ced27f6c81ddaa94d4`)
+- #290 Show Long, Short and net exposure in Desk open positions (r81-a) (`7016d485057a78b806b7222a46d01588bd180785`)
+- #291 r82-b · Show up days and the current streak in the Account window (`a057de8c711e2463591bfabe10b230be4bc14ecb`)
+
+Sequence 74 (`261218211634.0.0`) was published on `main` at `6612282f773400853e06b27904d76d9715bd8dcf` by PR #289 and live on csb0 since 2026-12-19 01:25 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 75: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291). The contract set is unchanged.
 
 Publication and deployment require separate approval.

@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261218211634.0.0",
+    APP_VERSION: "261219032050.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 74,
+    RELEASE_SEQUENCE: 75,
     VERSION_HISTORY: [
+      {
+        version: "261219032050.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-19",
+        title: "Release 75 · #285, #286, #287, #288, #290, #291",
+        changes: [
+          "Release 75: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261218211634.0.0",
         versionScheme: "inspr-calver-3",
