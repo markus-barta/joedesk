@@ -1,11 +1,75 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
+import { NOW, scenario } from '../scripts/browser/board.mjs';
+import { createResultsFixtures, createResultsView, designResults } from '../scripts/browser/results.mjs';
+import { MOUSE, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import { createP4Views, p4WorkerBatches, selectP4Views } from '../scripts/results-gate-plan.mjs';
 import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
 
 const allViews = createP4Views(realResultsFixtures().map(f => f.name));
 const groups = views => new Set(views.map(view => view.group));
+
+test('P4 builds the fixed scenario once and isolates board and record edits', () => {
+  let builds = 0;
+  const fixtures = createResultsFixtures(now => {
+    assert.equal(now, NOW);
+    builds++;
+    return scenario(now);
+  });
+  assert.equal(builds, 0);
+  const { snapshot, history } = fixtures.board();
+  snapshot.desks[0].money.equity = null;
+  history.points[0].desks.j.historyBasis = 'j.paper.v1';
+  const record = fixtures.record();
+  delete record.receivedAt;
+  record.trades[0].netEur.amount = '999';
+  const next = fixtures.board();
+  assert.ok(next.snapshot.desks[0].money.equity);
+  assert.equal(next.history.points[0].desks.j.historyBasis, 'j.paper.v2');
+  assert.deepEqual(fixtures.record(), designResults(NOW));
+  assert.equal(builds, 1);
+});
+
+test('P4 reuses settled fixtures across themes and desktop widths, isolating phone text and sheets', async () => {
+  const [wide, narrow, phone] = VIEWPORTS;
+  const visits = [[wide, 'light'], [wide, 'dark'], [narrow, 'dark'], [phone, 'light'], [phone, 'dark'], [wide, 'light']];
+  const url = 'http://fixture/joe/';
+  for (const opensDay of [false, true]) {
+    const events = [];
+    let mobile;
+    const page = {
+      async s(method, params) {
+        if (method === 'Emulation.setDeviceMetricsOverride') {
+          mobile = params.mobile;
+          events.push(params.width);
+        }
+        if (method === 'Emulation.setEmulatedMedia') events.push(params.features.find(f => f.name === 'prefers-color-scheme').value);
+        if (method === 'Page.navigate') events.push(params.url);
+      },
+      async evaluate(source) {
+        if (source.includes('matchMedia')) { events.push('pointer'); return mobile ? TOUCH : MOUSE; }
+        if (source.includes('refresh(')) {
+          assert.match(source, /refresh\('state'\)/);
+          events.push('state');
+        }
+        if (source.includes('document.fonts.ready')) events.push('fonts');
+        if (source.includes('requestAnimationFrame')) events.push('settled');
+        return true;
+      },
+    };
+    const show = createResultsView(page, url, { opensDay });
+    const fresh = [true, false, false, true, opensDay, true];
+    for (const [i, [viewport, theme]] of visits.entries()) {
+      assert.equal(await show(viewport, theme), fresh[i]);
+      assert.deepEqual(events.splice(0), [viewport.width, theme, 'pointer',
+        ...(fresh[i] ? ['about:blank', url + '#results'] : ['state']), 'fonts', 'settled']);
+    }
+    // The next record on this same origin must start from a clean document.
+    assert.equal(await createResultsView(page, url)(wide, 'dark'), true);
+    assert.ok(events.includes(url + '#results'));
+  }
+});
 
 for (const zoneSubset of [false, true]) {
   const mode = zoneSubset ? 'subset' : 'full';

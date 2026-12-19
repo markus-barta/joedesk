@@ -39,7 +39,9 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   board.setNow(NOW);
   if ((await board.push(snapshot)).status !== 200) throw new Error('budget scenario push failed');
   board.setNow(at(NOW, 9));
-  const record = largeResults(NOW);
+  // Use the same validated history for the generator and the board. Every
+  // measurement still loads a fresh page and indexes the entire record.
+  const record = largeResults(NOW, undefined, history);
   const sizeBytes = new TextEncoder().encode(JSON.stringify(record)).length;
   const unserve = await serve(record, board);
   const measure = async (viewport, timing) => {
