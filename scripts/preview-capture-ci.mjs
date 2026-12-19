@@ -9,7 +9,7 @@ import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { startBoard, ACTOR, NOW, at, read } from './browser/board.mjs';
 import { designFleet, designActions, designSnapshot } from './browser/settings-fixtures.mjs';
-import { runPreviewPair } from './browser/preview-pair.mjs';
+import { runPreviewCaptures, runPreviewPair } from './browser/preview-pair.mjs';
 import { scratch, discard } from './browser/scratch.mjs';
 import { assertValueFree, passed } from './preview-capture.mjs';
 
@@ -24,13 +24,13 @@ assert.ok(snapshot.positions.rows.some(row => row.scope === 'keep'));
 assert.ok(snapshot.positions.rows.some(row => row.reasons?.desk === 'desk_unmapped'));
 const board = await startBoard({ history, fleetConfig: designFleet(), fleetActions: designActions() });
 board.setNow(NOW);
-let injection = '';
-let workerInjection = '';
 let egress = 0;
 let writes = 0;
 let foreign;
 const external = createServer((_req, res) => { egress++; res.end('synthetic'); });
-const proxy = createServer((req, res) => {
+// Each capture owns its loopback origin, including its worker scripts. Only
+// the frozen board and the two cumulative leak counters are shared.
+const createProxy = (injection, workerInjection) => createServer((req, res) => {
   if (!['GET', 'HEAD'].includes(req.method)) writes++;
   if (req.url === '/joe/preview-nested-worker.js') {
     res.writeHead(200, { 'content-type': 'application/javascript' });
@@ -62,10 +62,14 @@ const proxy = createServer((req, res) => {
 });
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const close = server => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
-async function run(dir, extra = [], {
-  baseUrl = `http://127.0.0.1:${proxy.address().port}/joe/`,
-  write = text => process.stdout.write(text),
-} = {}) {
+async function runProxy(dir, extra, { write, injection, workerInjection }) {
+  const proxy = createProxy(injection, workerInjection);
+  try {
+    await listen(proxy);
+    return await run(dir, extra, { baseUrl: `http://127.0.0.1:${proxy.address().port}/joe/`, write });
+  } finally { await close(proxy); }
+}
+async function run(dir, extra, { baseUrl, write = text => process.stdout.write(text) }) {
   const cli = fileURLToPath(new URL('./preview-capture.mjs', import.meta.url));
   const child = spawn(process.execPath, [cli, '--base-url', baseUrl, '--out', dir, ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
@@ -96,12 +100,12 @@ function checkCapture(dir, actor) {
 }
 const scratchDirs = [];
 try {
-  await listen(proxy); await listen(external);
+  await listen(external);
   assert.equal((await board.push(snapshot)).status, 200);
   board.setNow(at(NOW, 9));
   // No results push: feed_not_received is the sole allowed empty record.
   await runPreviewPair(async write => {
-    assert.equal(await run(out, [], { write }), 0);
+    assert.equal(await runProxy(out, [], { write }), 0);
     checkCapture(out, null);
     write('synthetic preview: 16 PNGs, Results not received, value-free summary and 0600 files: ok\n');
   }, async write => {
@@ -124,29 +128,33 @@ try {
     errors: 'console.error("SYNTHETIC_PRIVATE"); setTimeout(() => { throw new Error("SYNTHETIC_PRIVATE"); }, 0);',
     empty: 'addEventListener("DOMContentLoaded", () => { document.getElementById("kept").remove(); });',
   };
-  for (const [negative, source] of Object.entries(negatives)) {
+  const negativeArgs = ['--screens', 'positions', '--widths', '390', '--themes', 'light'];
+  const checks = Object.entries(negatives).map(([negative, injection]) => async write => {
     const dir = scratch('joed-preview-negative-'); scratchDirs.push(dir);
-    injection = source;
-    assert.equal(await run(dir, ['--screens', 'positions', '--widths', '390', '--themes', 'light']), 1);
+    assert.equal(await runProxy(dir, negativeArgs, { write, injection }), 1);
     const rejected = JSON.parse(readFileSync(join(dir, 'summary.json')));
     assertValueFree(rejected);
+    assert.equal(rejected.counts.checkErrors, 0, 'injected case must finish capture');
     if (['network', 'worker', 'nestedWorker', 'redirect'].includes(negative)) { assert.ok(rejected.counts.blockedRequests > 0); assert.equal(egress, 0); }
     if (negative === 'errors') { assert.ok(rejected.counts.pageErrors > 0); assert.ok(rejected.counts.consoleErrors > 0); }
     if (negative === 'empty') assert.ok(rejected.counts.failingSections > 0);
-  }
+  });
   const post = 'fetch("/joe/preview-write", { method: "POST", body: "SYNTHETIC_PRIVATE" }).catch(() => {});';
-  for (const source of [post, 'new Worker("/joe/preview-worker.js");', 'new Worker("/joe/preview-nested-worker.js");']) {
+  const writeChecks = [post, negatives.worker, negatives.nestedWorker].map(injection => async write => {
     const dir = scratch('joed-preview-write-'); scratchDirs.push(dir);
-    injection = source; workerInjection = post;
-    assert.equal(await run(dir, ['--actor', 'joedesk-qa', '--screens', 'positions', '--widths', '390', '--themes', 'light']), 1);
+    assert.equal(await runProxy(dir, ['--actor', 'joedesk-qa', ...negativeArgs], { write, injection, workerInjection: post }), 1);
     const rejected = JSON.parse(readFileSync(join(dir, 'summary.json')));
     assertValueFree(rejected);
+    assert.equal(rejected.counts.checkErrors, 0, 'injected case must finish capture');
     assert.equal(rejected.actor, 'joedesk-qa');
     assert.ok(rejected.counts.writeBlocked >= 1);
     assert.equal(writes, 0, 'no write may reach the proxy or board');
-  }
+  });
+  await runPreviewCaptures([...checks, ...writeChecks]);
+  assert.equal(egress, 0, 'no request may reach the foreign origin');
+  assert.equal(writes, 0, 'no write may reach the proxy or board');
   console.log('synthetic actor negatives: non-loopback exit 2 with no files; page/worker/nested-worker POST blocked with exit 1: ok');
 } finally {
-  await close(proxy); await close(external); await board.close();
+  await close(external); await board.close();
   for (const dir of scratchDirs) await discard(dir, 'synthetic preview negative');
 }
