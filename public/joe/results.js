@@ -508,7 +508,17 @@ function sideSplitHtml({ long, short, unknown }) {
   </section>`;
 }
 
-function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, cadence, sides }, scope) {
+function deskBreakdownHtml(rows) {
+  const row = ({ desk, count, won, lost, net }) => {
+    const rate = M.winRate(won, lost), wins = rate === null ? 'all flat' : `${rate}${NB}% won`;
+    return `<p><strong>${LABEL[desk]}</strong> · ${plural(count, 'trade')} · ${wins} · ${profileAmount(net)} net</p>`;
+  };
+  return `<section class="trade-comparison trade-head" id="deskBreakdown" aria-label="Closed trades by desk, highest net after fees first">
+    ${rows.map(row).join('')}
+  </section>`;
+}
+
+function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, cadence, sides, byDesk }, scope) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
@@ -526,7 +536,8 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
     </dl>
     <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
     ${cadence ? dailyCadenceHtml(cadence) : ''}
-    ${sides ? sideSplitHtml(sides) : ''}`;
+    ${sides ? sideSplitHtml(sides) : ''}
+    ${byDesk ? deskBreakdownHtml(byDesk) : ''}`;
 }
 
 const FEE_PAGE_SIZE = 8;

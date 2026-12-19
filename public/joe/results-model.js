@@ -652,13 +652,35 @@ function dailyCadence(days) {
   return { days: days.size, up, down, flat: days.size - up - down, best, worst, average: meanTrade(net, days.size) };
 }
 
-const sideTotals = () => ({ count: 0, won: 0, lost: 0, flat: 0, net: 0n });
+const tradeTotals = () => ({ count: 0, won: 0, lost: 0, flat: 0, net: 0n });
+function addClose(row, net, outcome) {
+  row.count++; row.net += net; row[outcome]++;
+}
+
+// The profile counts desks and sides in one pass. Classify each close
+// before rounding and rank desks by their exact totals, including flats.
+function visitDeskCloses(ix, per, desks, today, visit) {
+  const t = ix.trades, rows = DESK_IDS.map(desk => ({ desk, ...tradeTotals() }));
+  const coverage = visitCloses(ix, per, desks, today, k => {
+    const net = t.net[k], outcome = net >= SCRATCH ? 'won' : net <= -SCRATCH ? 'lost' : 'flat';
+    addClose(rows[t.desk[k]], net, outcome);
+    visit?.(k, outcome);
+  });
+  const active = rows.filter(row => row.count);
+  active.sort((a, b) => a.net === b.net ? b.count - a.count || a.desk.localeCompare(b.desk, 'en') : a.net > b.net ? -1 : 1);
+  return { ...coverage, byDesk: active.length < 2 ? null : active };
+}
+
+export function deskBreakdown(ix, per, desks, today) {
+  return visitDeskCloses(ix, per, desks, today).byDesk;
+}
+
 export function tradeProfile(ix, per, desks, today) {
   const t = ix.trades, holds = [], days = new Map();
-  const long = sideTotals(), short = sideTotals(), unknown = sideTotals();
+  const long = tradeTotals(), short = tradeTotals(), unknown = tradeTotals();
   let count = 0, decided = 0, wins = 0n, losses = 0n, best = -1, worst = -1;
   let winRun = 0, lossRun = 0, winStreak = 0, lossStreak = 0;
-  const coverage = visitCloses(ix, per, desks, today, k => {
+  const summary = visitDeskCloses(ix, per, desks, today, (k, outcome) => {
     count++;
     const elapsed = t.closedAt[k] - t.openedAt[k];
     if (Number.isFinite(elapsed) && elapsed >= 0) holds.push(elapsed);
@@ -673,24 +695,23 @@ export function tradeProfile(ix, per, desks, today) {
     // Read through the recorded side only. An unknown side still counts
     // toward the overall profile, but belongs to neither side's total.
     const [, , , side] = tradeFields(t, k, 4);
-    const row = side === 'long' ? long : side === 'short' ? short : unknown;
-    row.count++; row.net += net;
-    if (net >= SCRATCH) {
-      row.won++; decided++; wins += net;
+    addClose(side === 'long' ? long : side === 'short' ? short : unknown, net, outcome);
+    if (outcome === 'won') {
+      decided++; wins += net;
       if (best < 0 || net > t.net[best]) best = k;
       lossRun = 0;
       winStreak = Math.max(winStreak, ++winRun);
-    } else if (net <= -SCRATCH) {
-      row.lost++; decided++; losses -= net;
+    } else if (outcome === 'lost') {
+      decided++; losses -= net;
       if (worst < 0 || net < t.net[worst]) worst = k;
       winRun = 0;
       lossStreak = Math.max(lossStreak, ++lossRun);
-    } else row.flat++;
+    }
   });
   holds.sort((a, b) => a - b);
   const mid = Math.floor(holds.length / 2);
   const medianHoldMs = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
-  return { ...coverage, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak, cadence: dailyCadence(days),
+  return { ...summary, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak, cadence: dailyCadence(days),
     sides: count === unknown.count ? null : { long, short, unknown: unknown.count },
     // As in rollup, divide total gains by absolute losses after fees. Keep
     // the rounded factor in exact units for digits(), even for large ratios.
