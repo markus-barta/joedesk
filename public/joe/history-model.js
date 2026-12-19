@@ -380,7 +380,9 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
   const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
   const start = Math.max(from, ...ids.map(id => chartRows(cols, id, endAt).start));
   const equity = selectedEquity(cols, ids);
-  let later = null, best = null, worst = null, up = 0, down = 0, flat = 0, totalUnits = 0n;
+  const counts = { up: 0, down: 0, flat: 0 };
+  let later = null, best = null, worst = null, totalUnits = 0n;
+  let streak = null, streakStart = to - 1;
   for (let i = to - 1; i >= start; i--) {
     const baseUnits = equity(i);
     if (baseUnits === null) continue;
@@ -390,28 +392,39 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
       const move = { at: later.at, changeUnits, baseUnits };
       if (!best || changeUnits >= best.changeUnits) best = move;
       if (!worst || changeUnits <= worst.changeUnits) worst = move;
-      if (changeUnits > 0n) up++; else if (changeUnits < 0n) down++; else flat++;
+      const direction = changeUnits > 0n ? 'up' : changeUnits < 0n ? 'down' : 'flat';
+      counts[direction]++;
+      // Walking backwards, each step must end where the current run starts.
+      // A gap, flat day or reversal leaves that row behind for good.
+      if (continuousOnly && later.row === streakStart && direction !== 'flat' && (!streak || streak.direction === direction)) {
+        streak ??= { direction, count: 0 };
+        streak.count++;
+        streakStart = i;
+      }
       totalUnits += changeUnits;
     }
     later = { at: cols.t[i], units: baseUnits, row: i, day };
     i = rowAt(cols, Date.parse(zonedInstant(day, '00:00:00', VIENNA)));
   }
-  if (!best) return null;
+  const days = counts.up + counts.down + counts.flat;
+  if (!best || (continuousOnly && days < 2)) return null;
   // Round the mean directly to cents, once, including flat days.
   const cent = UNIT / 100n;
-  return { best, worst, up, down, flat, averageUnits: divRound(totalUnits, BigInt(up + down + flat) * cent) * cent };
+  const moves = { best, worst, ...counts, averageUnits: divRound(totalUnits, BigInt(days) * cent) * cent };
+  return { moves, breadth: continuousOnly ? { ...counts, days, streak } : null };
 }
 
 export function windowDailyMoves(cols, ids, bounds, endAt) {
-  return dailyMoves(cols, ids, bounds, endAt, false);
+  return dailyMoves(cols, ids, bounds, endAt, false)?.moves ?? null;
 }
 
-// Rank only steps between consecutive dates with continuous observations.
-// Keep the counts and average on the same set of days as the two extremes.
-export function visibleDayExtremes(cols, ids, bounds, endAt) {
-  const moves = dailyMoves(cols, ids, bounds, endAt, true);
-  return moves && moves.up + moves.down + moves.flat >= 2 ? moves : null;
+// One pass for the counts, current streak, average and extremes, all on the
+// same steps between consecutive dates with continuous observations.
+export function visibleDaySummary(cols, ids, bounds, endAt) {
+  return dailyMoves(cols, ids, bounds, endAt, true);
 }
+export const visibleDayExtremes = (cols, ids, bounds, endAt) => visibleDaySummary(cols, ids, bounds, endAt)?.moves ?? null;
+export const visibleDayBreadth = (cols, ids, bounds, endAt) => visibleDaySummary(cols, ids, bounds, endAt)?.breadth ?? null;
 
 // The largest observed euro fall in the shown window. Use the same current
 // basis as the chart, even when panned into older history. A gap starts a
