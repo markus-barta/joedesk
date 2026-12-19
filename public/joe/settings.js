@@ -41,6 +41,8 @@ let accountReview = null, accountBusy = false;
 let accountSaveGeneration = 0, accountSaveAbandoned = false;
 boardSession.subscribe(() => {
   if (boardSession.signedOut()) {
+    // The board freezes before another freshness render can clear this line.
+    if (feed) patch($('#resultsCoverage'), '');
     accountSaveGeneration++;
     accountSaveAbandoned = accountBusy;
     accountBusy = false;
@@ -106,8 +108,10 @@ function modeSection() {
 
 // Only the live board has a feed driving the one-second updates.
 function freshnessSection() {
+  const summary = '<span class="res-state" id="freshnessSummary"></span>' +
+    '<span class="res-state" id="historyCoverage"></span><span class="res-state" id="resultsCoverage"></span>';
   return `<section class="card hcard" aria-labelledby="h-freshness">
-    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', '<span class="res-state" id="freshnessSummary"></span><br><span class="res-state" id="historyCoverage"></span>')}
+    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', summary)}
     <dl class="facts-dl src-dl" id="freshnessRows"></dl>
     <p class="sub">Fleet config stays current until replaced.</p>
   </section>
@@ -117,17 +121,24 @@ function freshnessSection() {
   </section>`;
 }
 
-// A tick changes ages, but the history columns only change on a new read.
-const historyCoverage = new WeakMap();
+// A tick changes ages, but the underlying records only change on a new read.
+const historyCoverage = new WeakMap(), resultsCoverage = new WeakMap();
+function cachedCoverage(state, cache, summarize) {
+  const value = state?.value;
+  if (!value || typeof value !== 'object' || state.state === 'unavailable' || state.reason === 'auth_required') return null;
+  if (!cache.has(value)) cache.set(value, summarize(state));
+  return cache.get(value);
+}
+
 function renderFreshness(ctx) {
   const rows = M.freshnessRows(ctx);
   const { summary, tone } = M.freshnessSummary(rows);
   patch($('#freshnessSummary'), st(tone, esc(summary)));
-  const history = M.signedOut(ctx.feeds, ctx.states) ? null : ctx.states?.history ?? ctx.feeds?.history;
-  const value = history?.value;
-  if (value && !historyCoverage.has(value)) historyCoverage.set(value, M.historyCoverageSummary(history));
-  const coverage = historyCoverage.get(value);
-  patch($('#historyCoverage'), coverage ? st(coverage.gapCount ? 'warn' : 'ok', esc(coverage.label)) : '');
+  const signedOut = M.signedOut(ctx.feeds, ctx.states);
+  const history = signedOut ? null : cachedCoverage(ctx.states?.history ?? ctx.feeds?.history, historyCoverage, M.historyCoverageSummary);
+  const results = signedOut ? null : cachedCoverage(ctx.states?.results ?? ctx.feeds?.results, resultsCoverage, M.resultsCoverageSummary);
+  patch($('#historyCoverage'), history ? `<br>${st(history.gapCount ? 'warn' : 'ok', esc(history.label))}` : '');
+  patch($('#resultsCoverage'), results ? `<br>${st(results.count ? 'ok' : 'none', esc(results.label))}` : '');
   patch($('#freshnessRows'), rows.map(row => {
     const when = ageSpan(`freshness.${row.key}`, row.age);
     const why = row.reason ? ` · <span class="ink2">${esc(row.reason)}</span>` : '';

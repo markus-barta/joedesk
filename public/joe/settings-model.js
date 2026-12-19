@@ -85,6 +85,11 @@ export function freshnessSummary(rows = []) {
   return { summary: current ? `${count}.` : 'Not loaded.', tone: 'none' };
 }
 
+function coverageRange(from, to) {
+  const when = date => `${fmtDM(date)}${NB}${date.slice(0, -6)}`;
+  return from === to ? when(from) : `${when(from)} to ${when(to)}`;
+}
+
 // Count Vienna dates with readings, including partial days. History already
 // knows which long intervals stayed continuous through compaction.
 export function historyCoverageSummary(historyState) {
@@ -101,11 +106,42 @@ export function historyCoverageSummary(historyState) {
     lastDate = date;
     if (i && !observedInterval(cols, i)) gapCount++;
   }
-  const when = date => `${fmtDM(date)}${NB}${date.slice(0, -6)}`;
-  const range = days === 1 ? when(firstDate) : `${when(firstDate)} to ${when(lastDate)}`;
+  const range = coverageRange(firstDate, lastDate);
   const detail = cols.n === 1 ? 'one reading' : gapCount ? `${digits(gapCount, 0)}${NB}gap${gapCount === 1 ? '' : 's'}` : 'continuous';
   const label = `History · ${digits(days, 0)}${NB}day${days === 1 ? '' : 's'} kept · ${range} · ${detail}.`;
   return { days, firstDate, lastDate, gapCount, label };
+}
+
+// The board keeps the worker's trade columns instead of the raw trades.
+// Daily equity readings can extend beyond the first and last trade.
+export function resultsCoverageSummary(resultsState) {
+  if (resultsState?.reason === 'auth_required' || resultsState?.state === 'unavailable') return null;
+  const { trades, index } = resultsState?.value ?? resultsState ?? {};
+  const cols = index?.trades;
+  if (cols) {
+    if (!Number.isSafeInteger(cols.n) || cols.closedAt?.length !== cols.n || cols.desk?.length !== cols.n) return null;
+  } else if (!Array.isArray(trades)) return null;
+
+  const n = cols?.n ?? trades.length;
+  if (!n) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
+  const desks = new Set();
+  let count = 0, first = Infinity, last = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const desk = cols ? DESK_IDS[cols.desk[i]] : trades[i]?.desk;
+    if (!DESK_IDS.includes(desk) || (!cols && !validInstant(trades[i].closedAt))) continue;
+    const closed = cols ? cols.closedAt[i] : Date.parse(trades[i].closedAt);
+    if (!Number.isFinite(closed)) continue;
+    count++;
+    desks.add(desk);
+    first = Math.min(first, closed);
+    last = Math.max(last, closed);
+  }
+  if (!count) return null;
+  const deskCount = desks.size, from = viennaDate(first), to = viennaDate(last);
+  const total = `${digits(count, 0)}${NB}closed paper trade${count === 1 ? '' : 's'}`;
+  const scope = deskCount === 1 ? `on 1${NB}desk` : `across ${deskCount}${NB}desks`;
+  const label = `Results · ${total} ${scope} · ${coverageRange(from, to)}.`;
+  return { count, deskCount, from, to, label };
 }
 
 const DESK_STATE = {
