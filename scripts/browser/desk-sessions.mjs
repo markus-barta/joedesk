@@ -117,7 +117,8 @@ async function focusBar(page, id, index) {
   const shift = index === 0;
   await page.s('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 });
   await page.s('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 });
-  await settle(page);
+  // The keyboard tip is CSS :focus-visible. Reading computed style and the
+  // boxes after keyUp resolves it synchronously, unlike a touch navigation.
   return page.evaluate(`(() => {
     const a = document.querySelectorAll('#desk-${id} .bars a.b')[${index}], tip = a.querySelector('.bt'), card = document.getElementById('desk-${id}');
     const outer = a.querySelector('.bl.out'), inner = a.querySelector('.bl.in');
@@ -190,6 +191,18 @@ export async function touchChecks({ page, check, tag, want }) {
 const alpha = color => { const m = color.match(/^rgba\(.*,\s*([\d.]+)\)$/) ?? color.match(/\/\s*([\d.]+)\)$/); return m ? Number(m[1]) : 1; };
 const overlap = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
 
+// A frozen record can be resized and rethemed in place. Start a new document
+// for phone-specific text, and after any visit to Results with its hash listener.
+export function sessionViews(live) {
+  const views = [];
+  for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
+    const previous = views.at(-1);
+    const reload = !previous || previous.viewport.mobile !== viewport.mobile || previous.touch;
+    views.push({ viewport, theme, reload, touch: live && viewport.mobile });
+  }
+  return views;
+}
+
 export async function deskSessionChecks({ page, newBoard, check, shot, auditScreen }) {
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
   for (const when of [NOW, BEFORE_OPEN]) {
@@ -205,10 +218,13 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
     b.setNow(at(when, 9));
     const served = await (await fetch(`${b.url}history.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
     const want = expectedSessions({ record: { ...record, receivedAt: accepted.body.receivedAt ?? when }, snapshot, points: served.points, nowMs: Date.parse(at(when, 9)), live });
-    for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
+    for (const { viewport, theme, reload, touch } of sessionViews(live)) {
       const tag = `${viewport.name} ${theme} sessions ${phase}`;
       await configure(page, viewport, theme);
-      await load(page, b.url, 'desk');
+      if (reload) await load(page, b.url, 'desk');
+      // Keyboard focus scrolled the cards into view. Re-anchor the displayed
+      // ages to the board's clock without reloading the same history and Results.
+      else await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
       await setDeskDisclosures(page, true);
       await waitFor(page, `document.querySelectorAll('.dcard .bars a.b').length === 30`);
       await settle(page);
@@ -272,7 +288,7 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
       // Touch (gate finding 5): a first tap shows the tip with the way to
       // Results and stays on Desk; a second tap on the bar opens Results; Escape
       // or a tap elsewhere closes the tip.
-      if (viewport.mobile && live) await touchChecks({ page, check, tag, want });
+      if (touch) await touchChecks({ page, check, tag, want });
       if (!live) {
         const hero = r.hero, last = want.last;
         check('A2', `${tag}: before the open the hero shows the last session from Results with its base`,
