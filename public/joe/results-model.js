@@ -469,7 +469,8 @@ export function moneyContext(ix, inputs, per, desks) {
 }
 
 const cents = units => Number(divRound(units, CENT)) / 100;
-const centsOf = (units, count) => Number(divRound(units, BigInt(count) * CENT)) / 100;
+const meanCents = (units, count) => divRound(units, BigInt(count) * CENT);
+const centsOf = (units, count) => Number(meanCents(units, count)) / 100;
 const hundredths = (num, den) => Number(divRound(num * 100n, den)) / 100;
 
 // Aggregate money at the period start, exactly as the prior after-fee rollup.
@@ -511,7 +512,7 @@ export function periodPercent(ix, inputs, per, desks, result) {
 
 // Desk and Results share the same denominators and single rounding step.
 // Flat closes count in the average, but have no bearing on the win rate.
-export const meanTrade = (units, count) => count ? divRound(units, BigInt(count) * CENT) * CENT : null;
+export const meanTrade = (units, count) => count ? meanCents(units, count) * CENT : null;
 export const winRate = (won, lost) => won + lost ? Number(divRound(BigInt(won) * 100n, BigInt(won + lost))) : null;
 
 // Every §4.2 number for one period and desk set. Display values are rounded
@@ -657,36 +658,54 @@ function addClose(row, net, outcome) {
   row.count++; row.net += net; row[outcome]++;
 }
 
-// The profile counts desks and sides in one pass. Classify each close
-// before rounding and rank desks by their exact totals, including flats.
-function visitDeskCloses(ix, per, desks, today, visit) {
+// Count outcomes in close order (trade ID breaks ties). Flats count toward
+// the two-close minimum but neither break nor extend the current run.
+function visitProfileCloses(ix, per, desks, today, visit) {
   const t = ix.trades, rows = DESK_IDS.map(desk => ({ desk, ...tradeTotals() }));
+  let count = 0, won = 0, lost = 0, winSum = 0n, lossSum = 0n;
+  let winRun = 0, lossRun = 0, winStreak = 0, lossStreak = 0;
   const coverage = visitCloses(ix, per, desks, today, k => {
     const net = t.net[k], outcome = net >= SCRATCH ? 'won' : net <= -SCRATCH ? 'lost' : 'flat';
+    count++;
+    if (outcome === 'won') {
+      won++; winSum += net;
+      lossRun = 0;
+      winStreak = Math.max(winStreak, ++winRun);
+    } else if (outcome === 'lost') {
+      lost++; lossSum += net;
+      winRun = 0;
+      lossStreak = Math.max(lossStreak, ++lossRun);
+    }
     addClose(rows[t.desk[k]], net, outcome);
     visit?.(k, outcome);
   });
-  const active = rows.filter(row => row.count);
+  const decided = won + lost, active = rows.filter(row => row.count);
   active.sort((a, b) => a.net === b.net ? b.count - a.count || a.desk.localeCompare(b.desk, 'en') : a.net > b.net ? -1 : 1);
-  return { ...coverage, byDesk: active.length < 2 ? null : active };
+  return { ...coverage, count, small: decided > 0 && decided < SMALL_SAMPLE, winStreak, lossStreak,
+    outcomes: count < 2 ? null : { winRun, lossRun,
+      avgWinCents: won ? meanCents(winSum, won) : null, avgLossCents: lost ? meanCents(lossSum, lost) : null },
+    // As in rollup, divide total gains by absolute losses after fees.
+    factor: winSum && lossSum ? divRound(winSum * 100n, -lossSum) * CENT : null,
+    byDesk: active.length < 2 ? null : active };
 }
 
 export function deskBreakdown(ix, per, desks, today) {
-  return visitDeskCloses(ix, per, desks, today).byDesk;
+  return visitProfileCloses(ix, per, desks, today).byDesk;
+}
+
+export function tradeOutcomeProfile(ix, per, desks, today) {
+  return visitProfileCloses(ix, per, desks, today).outcomes;
 }
 
 export function tradeProfile(ix, per, desks, today) {
   const t = ix.trades, holds = [], days = new Map();
   const long = tradeTotals(), short = tradeTotals(), unknown = tradeTotals();
-  let count = 0, decided = 0, wins = 0n, losses = 0n, best = -1, worst = -1;
-  let winRun = 0, lossRun = 0, winStreak = 0, lossStreak = 0;
-  const summary = visitDeskCloses(ix, per, desks, today, (k, outcome) => {
-    count++;
+  let best = -1, worst = -1;
+  const summary = visitProfileCloses(ix, per, desks, today, (k, outcome) => {
     const elapsed = t.closedAt[k] - t.openedAt[k];
     if (Number.isFinite(elapsed) && elapsed >= 0) holds.push(elapsed);
 
-    // Include flat trades in their day's net and count, even when they
-    // neither break nor extend a streak. Only closes in this report count.
+    // Include flat trades in their day's net and count.
     const net = t.net[k], date = ix.dates[t.date[k]];
     if (!days.has(date)) days.set(date, { date, count: 0, net: 0n });
     const day = days.get(date);
@@ -696,26 +715,14 @@ export function tradeProfile(ix, per, desks, today) {
     // toward the overall profile, but belongs to neither side's total.
     const [, , , side] = tradeFields(t, k, 4);
     addClose(side === 'long' ? long : side === 'short' ? short : unknown, net, outcome);
-    if (outcome === 'won') {
-      decided++; wins += net;
-      if (best < 0 || net > t.net[best]) best = k;
-      lossRun = 0;
-      winStreak = Math.max(winStreak, ++winRun);
-    } else if (outcome === 'lost') {
-      decided++; losses -= net;
-      if (worst < 0 || net < t.net[worst]) worst = k;
-      winRun = 0;
-      lossStreak = Math.max(lossStreak, ++lossRun);
-    }
+    if (outcome === 'won' && (best < 0 || net > t.net[best])) best = k;
+    if (outcome === 'lost' && (worst < 0 || net < t.net[worst])) worst = k;
   });
   holds.sort((a, b) => a - b);
   const mid = Math.floor(holds.length / 2);
   const medianHoldMs = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
-  return { ...summary, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak, cadence: dailyCadence(days),
-    sides: count === unknown.count ? null : { long, short, unknown: unknown.count },
-    // As in rollup, divide total gains by absolute losses after fees. Keep
-    // the rounded factor in exact units for digits(), even for large ratios.
-    factor: wins && losses ? divRound(wins * 100n, losses) * CENT : null,
+  return { ...summary, medianHoldMs, cadence: dailyCadence(days),
+    sides: summary.count === unknown.count ? null : { long, short, unknown: unknown.count },
     best: best < 0 ? null : trade(ix, best), worst: worst < 0 ? null : trade(ix, worst) };
 }
 
