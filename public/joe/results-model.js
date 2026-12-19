@@ -586,10 +586,12 @@ export function rollup(ix, per, desks, ctx) {
   };
 }
 
+const tradeFields = (t, k, limit) => t.blob.slice(t.offsets[k], t.offsets[k + 1]).split(FIELD, limit);
+
 // One trade for display, from the index.
 export function trade(ix, k) {
   const t = ix.trades;
-  const [id, symbol, company, side, quantity, entry, entryCur, exit, exitCur, fxBase, fxRate] = t.blob.slice(t.offsets[k], t.offsets[k + 1]).split(FIELD);
+  const [id, symbol, company, side, quantity, entry, entryCur, exit, exitCur, fxBase, fxRate] = tradeFields(t, k);
   return { k, id, desk: DESK_IDS[t.desk[k]], symbol, company: JSON.parse(company) || null, side, quantity,
     entry: { amount: entry, currency: entryCur }, exit: { amount: exit, currency: exitCur }, fx: fxRate ? { base: fxBase, rate: fxRate } : null,
     date: ix.dates[t.date[k]], closedAt: t.closedAt[k], openedAt: t.openedAt[k],
@@ -650,8 +652,10 @@ function dailyCadence(days) {
   return { days: days.size, up, down, flat: days.size - up - down, best, worst, average: meanTrade(net, days.size) };
 }
 
+const sideTotals = () => ({ count: 0, won: 0, lost: 0, flat: 0, net: 0n });
 export function tradeProfile(ix, per, desks, today) {
   const t = ix.trades, holds = [], days = new Map();
+  const long = sideTotals(), short = sideTotals(), unknown = sideTotals();
   let count = 0, decided = 0, wins = 0n, losses = 0n, best = -1, worst = -1;
   let winRun = 0, lossRun = 0, winStreak = 0, lossStreak = 0;
   const coverage = visitCloses(ix, per, desks, today, k => {
@@ -666,22 +670,28 @@ export function tradeProfile(ix, per, desks, today) {
     const day = days.get(date);
     day.count++; day.net += net;
 
+    // Read through the recorded side only. An unknown side still counts
+    // toward the overall profile, but belongs to neither side's total.
+    const [, , , side] = tradeFields(t, k, 4);
+    const row = side === 'long' ? long : side === 'short' ? short : unknown;
+    row.count++; row.net += net;
     if (net >= SCRATCH) {
-      decided++; wins += net;
+      row.won++; decided++; wins += net;
       if (best < 0 || net > t.net[best]) best = k;
       lossRun = 0;
       winStreak = Math.max(winStreak, ++winRun);
     } else if (net <= -SCRATCH) {
-      decided++; losses -= net;
+      row.lost++; decided++; losses -= net;
       if (worst < 0 || net < t.net[worst]) worst = k;
       winRun = 0;
       lossStreak = Math.max(lossStreak, ++lossRun);
-    }
+    } else row.flat++;
   });
   holds.sort((a, b) => a - b);
   const mid = Math.floor(holds.length / 2);
   const medianHoldMs = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
   return { ...coverage, count, small: decided > 0 && decided < SMALL_SAMPLE, medianHoldMs, winStreak, lossStreak, cadence: dailyCadence(days),
+    sides: count === unknown.count ? null : { long, short, unknown: unknown.count },
     // As in rollup, divide total gains by absolute losses after fees. Keep
     // the rounded factor in exact units for digits(), even for large ratios.
     factor: wins && losses ? divRound(wins * 100n, losses) * CENT : null,
