@@ -560,6 +560,12 @@ function drawStrip(series, full, [a, b], settled) {
 const windowMoney = (n, signed = false) => money(n, 'EUR', signed, Math.max(2, unitsDecimal(n).split('.')[1]?.length ?? 0));
 const windowDate = at => `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
 const windowPct = ({ change, pct }) => change !== 0n && pct === 0n ? `<0,01${NB}%` : M.pctText(pct);
+function windowFigure(amount, tone) {
+  // A 32-digit balance minus a fractional amount can take 55 characters.
+  // Keep the sign and every digit together in the 312 px phone summary.
+  const fit = amount.length > 48 ? ' style="letter-spacing:-.04em"' : '';
+  return `<b class="acct-fig${tone}"${fit}>${esc(amount)}</b>`;
+}
 function cadenceHtml({ up, days, streak }) {
   const run = streak.count < 2 ? '' : ` · ${streak.count} ${streak.direction} in a row`;
   return `<span id="acctCadence" class="ink2" style="flex-basis:100%">Up ${up} of ${days} days${run}</span>`;
@@ -571,7 +577,7 @@ function dailyHtml({ best, worst, up, down, flat }, cadence) {
     const date = windowDate(new Date(point.t).toISOString());
     return `<p style="flex:auto;overflow-wrap:anywhere">
       <span class="ink2">${label}</span> <span class="muted">· ${esc(date)}</span><br>
-      <b class="acct-fig${tone}">${esc(windowMoney(point.change, true))}</b> <span class="muted">${esc(windowPct(point))}</span></p>`;
+      ${windowFigure(windowMoney(point.change, true), tone)} <span class="muted">${esc(windowPct(point))}</span></p>`;
   };
   const days = best.t === worst.t ? item('Best and worst day', best) : item('Best day', best) + item('Worst day', worst);
   return `<div id="acctDaily" style="flex:2 1 320px;min-width:0">
@@ -579,23 +585,27 @@ function dailyHtml({ best, worst, up, down, flat }, cadence) {
     <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}${cadence ? cadenceHtml(cadence) : ''}</div></div>`;
 }
 function windowHtml(series, shown, daily, narrow) {
-  const { count, high, low, drawdown } = M.windowSummary(series, shown);
+  const { summary: { count, high, low, drawdown }, fromHigh } = M.windowFigures(series, shown);
   const short = series.source === 'short';
   const observations = `${count} ${short ? 'snapshot' : 'daily value'}${count === 1 ? '' : 's'}`;
-  const item = (label, amount, detail, tone = '') => `<span class="acct-item" style="flex:auto;overflow-wrap:anywhere">
-    <span class="ink2">${label}</span><br><b class="acct-fig${tone}">${esc(amount)}</b><br><span class="muted">${esc(detail)}</span></span>`;
+  const item = (label, amount, detail, tone = '') => `<span class="ink2">${label}</span><br>${windowFigure(amount, tone)}<br><span class="muted">${esc(detail)}</span>`;
   const extreme = (label, point) => {
     if (!point) return item(label, '—', '');
     const at = new Date(point.t).toISOString();
     const when = short ? `${dayDM(at)}, ${viennaTimeHM(at)}` : windowDate(at);
     return item(label, windowMoney(point.u), when);
   };
-  const label = '<span title="Maximum drawdown from a preceding high in this window, measured in euros">Biggest drop</span>';
-  const dip = !drawdown ? item(label, '—', 'Need 2 points')
-    : drawdown.change === 0n ? item(label, 'None', `0${NB}%`)
-    : item(label, windowMoney(drawdown.change), windowPct(drawdown), ' loss');
+  const fall = (label, point, flat) => !point ? item(label, '—', 'Need 2 points')
+    : point.change === 0n ? item(label, flat, `0${NB}%`)
+    : item(label, windowMoney(point.change), windowPct(point), ' loss');
+  const drop = '<span title="Maximum drawdown from a preceding high in this window, measured in euros">Biggest drop</span>';
+  const distance = '<span title="The last value in this window compared with its high">From high</span>';
   const title = `<b id="acctWindowTitle">Visible window</b> <span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span>`;
-  const figures = `<span class="account-line" role="group" aria-labelledby="acctWindowTitle">${extreme('High', high)}${extreme('Low', low)}${dip}</span>`;
+  const style = 'flex:auto;overflow-wrap:anywhere';
+  const extremes = [extreme('High', high), extreme('Low', low), fall(drop, drawdown, 'None')];
+  const figures = `<span class="account-line" role="group" aria-labelledby="acctWindowTitle">
+    ${extremes.map(html => `<span class="acct-item" style="${style}">${html}</span>`).join('')}
+    <span id="acctFromHigh" style="${style}">${fall(distance, fromHigh, 'At high')}</span></span>`;
   const summary = count < 2 ? null : M.dailySummary(daily, shown);
   const changes = summary ? dailyHtml(summary.changes, short ? null : summary.cadence) : '';
   // On phones the existing facts make one large tap target. Keep the

@@ -194,12 +194,13 @@ const upper = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m =
 // Only exact observations inside both edges count. The chart can draw a
 // line through an edge and rangeChange can look back before it. Neither
 // supplies a peak here. Keep the first occurrence of equal extremes.
-export function windowSummary({ t, v, u }, [x0, x1]) {
-  let count = 0, high = -1, low = -1, drop = 0n, peak = 0n;
+export function windowFigures({ t, v, u }, [x0, x1]) {
+  let count = 0, high = -1, low = -1, last = -1, drop = 0n, peak = 0n;
   const end = upper(t, x1);
   for (let i = lower(t, x0); i < end; i++) {
     if (!Number.isFinite(v[i]) || typeof u?.[i] !== 'bigint') continue;
     count++;
+    last = i;
     if (low < 0 || u[i] < u[low]) low = i;
     if (high < 0 || u[i] > u[high]) high = i;
     // Measure the largest EUR fall, retaining its own preceding peak for
@@ -209,8 +210,13 @@ export function windowSummary({ t, v, u }, [x0, x1]) {
   }
   const point = i => i < 0 ? null : { t: t[i], u: u[i] };
   const pct = drop === 0n ? 0n : peak > 0n ? divRound(drop * 10000n, peak) : null;
-  return { count, high: point(high), low: point(low), drawdown: count < 2 ? null : { change: drop, pct } };
+  const summary = { count, high: point(high), low: point(low), drawdown: count < 2 ? null : { change: drop, pct } };
+  if (count < 2) return { summary, fromHigh: null };
+  // The latest value may have recovered some or all of the biggest drop.
+  const change = u[last] - u[high];
+  return { summary, fromHigh: { t: t[last], highAt: t[high], change, pct: u[high] > 0n ? divRound(change * 10000n, u[high]) : null } };
 }
+export const windowSummary = (series, shown) => windowFigures(series, shown).summary;
 
 // Compare the last exact values of consecutive Vienna days. Both must be
 // visible: a close before the window or a missing day supplies no baseline.

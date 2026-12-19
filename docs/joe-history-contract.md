@@ -5,8 +5,47 @@ It serves the unchanged `inspr.joe.household.history.v2` contract from
 `contracts/history.schema.json`: `schema`, `seq`, `generatedAt`, `receivedAt`,
 `points`, `sizeBytes`, and optional `compactedThrough`/`reason`. Each point has
 `t`, `desks.<id>.money` (EUR decimal-string money or null with `reasons`), optional
-per-desk `accounting`/`historyBasis`, and `totals`. The UI continues to read only
-this desk contract; this ticket adds no chart or account presentation.
+per-desk `accounting`/`historyBasis`, and `totals`.
+
+## Unlimited history retention
+
+Desk and paper-account observations have **no age cutoff**. JoeDesk keeps
+every observed Vienna date. Under storage pressure it thins intraday points
+progressively, preserving actual observations, their original times, daily
+closes and extrema. Dates with no observations stay missing. Compaction
+cannot recover samples removed by older releases.
+
+| Store | Byte limit | Record limit |
+| --- | ---: | ---: |
+| `history-state.json` | 32 MiB | 50,000 points |
+| `account-history-state.json` | 8 MiB | 50,000 points |
+| `account-closes-state.json` | 8 MiB | 25,000 days |
+| `desk-closes-state.json` (Results cache) | 2 MiB | 2,196 days |
+
+The first three limits protect storage. If required observations alone exceed
+a limit, the live recorder keeps the previous file intact and reports
+`history_size_limit` for desk History or `history_write_failed` for an account
+store. Waiting for older dates to expire cannot clear this condition. The
+separate Results cache continues to keep its latest 2,196 observed dates.
+Its window does not shorten either history.
+
+The pinned v2 reader accepts 8 MiB and 10,000 points per document.
+`history-state.json` uses `joedesk.history-store.v2` while it fits. A larger
+store uses `joedesk.history-store.v3` with the same fields and all retained
+points. The server checks every page against the v2 contract and checks
+strict timestamp order between pages. Disk `sizeBytes` measures the entire
+UTF-8 envelope, including itself. The chart receives a v2 view of a large
+store, with older intraday extrema thinned further for display. It keeps
+daily closes and marks unproven intervals as gaps. If even the daily view
+exceeds one document, the response explicitly reports `history_size_limit`
+and shows the newest portion. The full store continues recording independently.
+The view has its own measured `sizeBytes` and matching continuity evidence.
+
+Each desk field requires a fresh, unretained, reason-free panel reading.
+A missing or rejected reading affects that field and its household sum.
+Other desks keep their own exact amounts. The inbox translates the producer
+reason `intent_unmatched` to the v2 reason `desk_unmapped` for desk money
+and P&L evidence. Session and policy checks still apply.
 
 Desk-envelope `generatedAt` and `receivedAt` are the same trusted server receipt
 time; point `t` preserves producer time. On restart, a missing or different
@@ -28,7 +67,7 @@ from a money value.
 ## Daily desk closes
 
 `desk-closes-state.json` preserves History's last exact desk-equity observation
-for each Vienna calendar date beyond the chart's 14-day retention. Its envelope
+for each cached Vienna calendar date. Its envelope
 format is `joedesk.desk-closes-store.v1`; the value has schema
 `inspr.joe.desk-closes.v1`, `timeZone: Europe/Vienna`, and sorted `days`. It is
 an independent bounded atomic/fsynced mode-0600 store with a 2 MiB cap and the
@@ -59,10 +98,10 @@ is interpolated, estimated, synthesized, or carried into another date; these
 are last-observed daily values, not NY market closes.
 
 After a successful data acceptance the recorder first visits all still-retained
-History rows, which backfills up to the short retention boundary on first use,
+History rows available to the board, which backfills the cache on first use,
 then independently considers the current selected desk equities. Thus a History
 write failure cannot prevent an exact current close from being recorded. Store
-failure cannot block the snapshot, short History, account stores, or Results
+failure cannot block the snapshot, desk History, account stores, or Results
 producer storage.
 
 `GET /joe/results.json` may project this store into the existing v2
@@ -102,10 +141,8 @@ or `source_unavailable` when the field was absent. The account's own
 `observedAt` is preserved; a timestamp ahead of snapshot generation is withheld
 with `clock_ahead`.
 
-`history-state.json` remains `joedesk.history-store.v2`, with exactly the
-pre-JOED-150 desk fields, size measurement, compaction trigger and selection.
-The persisted desk file contains no account data. Its `sizeBytes` is the byte
-length of that desk envelope alone.
+The persisted desk file contains no account data. Its size, compaction
+and validation are independent of account recording.
 
 Account samples live in **`account-history-state.json`**, envelope format
 `joedesk.account-history.v1`. The value has schema `inspr.joe.account-series.v1`,
@@ -134,14 +171,15 @@ unavailable even when they contain an amount. No account identifiers are copied.
 Older desk-only files do not create account points: absent means not recorded,
 never zero.
 
-This store independently retains 14 days, with a 2 MiB envelope cap and a
-10,000-point limit. At 80% size or above the point limit, one bounded compaction
-pass keeps account endpoints, equity/cash extrema, both sides of null gaps,
-and the last exact field observations per Vienna day. If still above either
-limit, it refuses the write and reports `history_write_failed`. It does not
-share desk timestamps or compaction decisions. A failed account write cannot
-stop desk History or daily-close recording, and desk corruption cannot stop
-either account series. All three stores write in the accepted snapshot step.
+Above 10,000 points or at 80% of the account byte budget, the recorder
+compacts the series. Within the newest 14 days it keeps real samples at most
+15 minutes apart wherever the raw cadence permits and retains both ends of
+longer raw gaps. Older dates keep daily equity and cash extrema, endpoints,
+last exact field observations and both sides of each null gap. The recorder
+also protects the last broker observation of each field on its own Vienna
+date when it differs from the snapshot date. The time series reserves 4 KiB
+for recovery metadata. Account write failures cannot stop desk History or
+daily recording, and desk corruption cannot stop either account series.
 
 ## Daily account closes
 
@@ -180,10 +218,9 @@ next day. Repeated broker observations cannot create a new day's close merely
 because their snapshot generation or transport receipt advanced. Late broker
 observations can update an older field/date without regressing a newer one.
 
-The store retains the latest **2,196 observed calendar dates** (at least six
-years even when every date is recorded), bounded to **2 MiB**. Sparse data may
-span longer. It survives restart, short-history compaction and the 14-day cut;
-short-history corruption or size failure cannot stop independent daily capture.
+Account closes never age out. A write exceeding the limits above fails
+without removing the earliest date. The daily recorder works independently
+of time series compaction and storage failures.
 Both account stores use the following independent recovery policy:
 
 - A missing file starts empty with `feed_not_received`, clearing after its
@@ -215,21 +252,85 @@ An invalid journal keeps that store read-only with `contract_invalid`; an
 unreadable journal is retried as an I/O failure. For recovery, stop the server
 and back up the store, journal and preserved copies together. Restore a valid,
 matching journal/store pair from backup, then restart and verify the series.
-Loss markers deliberately never expire, including after the short retention
-window. To acknowledge a loss and clear its alarm, with the server stopped and
+Loss markers never expire. To acknowledge a loss and clear its alarm, with the server stopped and
 the backup retained, remove the `discontinuity` property from the valid store
 envelope and retire its journal together; restart and verify both history and
 the cleared reason. Clearing only one leaves the other marker active. This
 operator action acknowledges the gap; it does not reconstruct missing values.
 
-### Release 39 rollback
+## Offline historical import
 
-A pre-JOED-150 server continues to load the unchanged desk v2 file and simply
-ignores `account-history-state.json` and `account-closes-state.json`, including
-their recovery journals and preserved damaged copies. No desk-store conversion
-is required. Keep the new files with the data backup: rollback pauses account
-capture, and returning to this server resumes it without filling that gap.
-Future account formats remain read-only if this release is used as a rollback.
+Use a stopped, backed-up paper dashboard or a private copy. The server holds
+state in memory and could replace an offline edit at the next snapshot. Back
+up the **entire directory**, including continuity, journals and damaged copies.
+The older v2 migration utility has a 16 MiB file limit, a fixed list of names
+and a v2-only desk reader. An older server may also reject expanded stores.
+Keep the original backup for rollback.
+
+Supply a JSON array, a single observation, a `{"points":[...]}` object or one
+observation per line in a `.jsonl` file. Each row has a canonical UTC `t`,
+with desk fields, an account observation or both. Use only independently
+verified paper observations. This example includes a real zero and missing cash.
+
+```json
+[
+  {
+    "t": "2025-01-03T20:00:00.000Z",
+    "desks": {
+      "j": {
+        "historyBasis": "j.paper.v2",
+        "money": { "equity": { "amount": "5000.00", "currency": "EUR" } }
+      }
+    },
+    "totals": {},
+    "account": {
+      "observedAt": "2025-01-03T19:59:58.000Z",
+      "equity": { "amount": "0", "currency": "EUR" },
+      "cash": null,
+      "reasons": { "cash": "source_unavailable" }
+    }
+  }
+]
+```
+
+Desk rows use the History contract above. Omitted totals default to `{}`.
+Account rows require both `equity` and `cash`, with a reason for each null.
+Use exact EUR decimal strings and the original broker timestamp. The importer
+rejects invalid rows, including invalid duplicates, and future snapshot times.
+
+```sh
+node scripts/backfill-history.mjs --data-dir ./paper-copy --input ./observations.jsonl --dry-run
+node scripts/backfill-history.mjs --data-dir ./paper-copy --input ./observations.jsonl --apply
+```
+
+Preview is the default. The JSON report lists the files that would change and
+counts added, skipped and gap-filled points or days for each store. To repair
+null fields, add `--fill-null-gaps` to both commands. Without the flag, an
+existing timestamp or close date wins in full. With it, a missing field can
+receive an exact observation on a compatible desk basis or at the same broker
+time. The importer removes the filled field's reason. It never replaces a
+non-null value or moves its observation time, including on an existing daily
+close. New daily entries use the latest accepted exact field on that Vienna
+date. No amount is inferred from another desk, date or series. When the Results
+cache cannot mirror every date, the importer preserves existing cache entries
+and uses the remaining places for the newest missing dates. The report
+counts the others under `deskCloses.capacitySkipped`. Their exact points
+remain in History.
+
+The importer recognizes the server's `account-history-state.json` and the
+alternate envelope name `account-history.json`. It refuses an ambiguous pair.
+A new offline directory uses `account-history.json`, which the server also
+reads. The HTTP response shape below is distinct from the on-disk envelope.
+
+The importer sorts the merged points, keeps the original receipt for older
+insertions, and advances the desk sequence only for a change. It retains
+continuity claims only for still-adjacent pairs from the matching sequence.
+If the input exceeds the point or byte budget, compaction protects all
+pre-existing points and reports how many imported rows it thinned. Invalid or
+oversized outputs stop the entire plan before writing. Each changed file gets
+an atomic, fsynced mode-0600 replacement. A group of files does not share
+a transaction. After an interruption inspect the files and rerun the same
+input with the writer stopped. An unchanged replay writes nothing.
 
 ## Read-only account endpoint
 
@@ -244,8 +345,8 @@ Value-free response shape:
 ```json
 {
   "schema": "inspr.joe.account-history.v1",
-  "generatedAt": "<short-history generation UTC instant or null>",
-  "receivedAt": "<short-history receipt UTC instant or null>",
+  "generatedAt": "<account series generation UTC instant or null>",
+  "receivedAt": "<account series receipt UTC instant or null>",
   "reason": null,
   "points": [
     { "t": "<snapshot generation UTC instant>", "account": "<account observation above>" }
@@ -259,11 +360,11 @@ Value-free response shape:
 }
 ```
 
-`points` is chronological in the independent short account store; it need not
+`points` is chronological in the independent account series; it need not
 match desk History timestamps. `days` has chronological unique date keys. The
-top-level reason and optional `discontinuity` describe short account storage;
+top-level reason and optional `discontinuity` describe account series storage;
 `dailyCloses.reason` and its optional `discontinuity` describe daily storage.
-Empty series are arrays, and timestamps are null before short account History
+Empty series are arrays, and timestamps are null before account History
 exists. No client may treat missing observations as zero. The route remains
 useful when any independent store is unavailable. Existing History feed headers
 remain desk diagnostics; consumers use body reasons for account-store status.
@@ -304,11 +405,16 @@ number for more than five minutes, the chart also hatches that stretch (one
 legend entry, "No data"); a stretch without rows lasts more than 20 minutes,
 so it is always hatched, and a desk missing alone is shown by its dashed line.
 
-Rows at or before `compactedThrough` were thinned by the server to stay inside
-its size limit. `compactHistory` uses an absolute UTC time grid: 4-hour buckets
-on the newest UTC day, 12-hour buckets on the preceding six UTC days, and
-24-hour buckets before that. The reference day comes from server time (or the
-newest observation for standalone compaction), never the first retained row.
+The desk recorder keeps raw intraday samples until it reaches 80% of the
+v2 byte budget or exceeds 10,000 points. When a compacted baseline itself
+reaches this threshold, the recorder waits for an hour of new samples before
+the next pass unless a storage limit requires earlier compaction.
+`compactedThrough` marks the end of the range subject to thinning.
+`compactHistory` uses 4-hour UTC buckets on the newest UTC day, 12-hour
+buckets on the preceding six UTC days, and one Vienna calendar day per
+bucket before that. Buckets split at Vienna midnight, including on DST
+changes. The reference comes from server time or the newest observation
+for standalone compaction.
 It keeps the last observation of each bucket, every money series' extrema,
 value-presence and bookkeeping-transition edges, each Vienna day's final
 valued row, and both endpoints of every gap-free run. A raw interval longer
@@ -331,8 +437,9 @@ clock headers as History. Its format is:
 Each pair names adjacent kept observations with known continuous reporting
 between them before thinning. Claims can be composed only across raw intervals
 at most `GAP_MS` long or previously proven pairs. They never bridge a raw gap.
-Claims are pruned with the same 14-day retention and never add fields to the
-unchanged History v2 envelope or point schema. Both files use atomic rename
+Claims remain valid while the exact observations are adjacent. The v1
+sidecar can hold the latest 10,000 claims. Older unproven intervals are
+treated conservatively as gaps. Both files use atomic rename
 and fsync in the history-write step: sidecar first, History second. The
 sequence binds the pair; a crash between renames, or racing HTTP reads, gives
 no claims for a different History sequence. This is conservative crash

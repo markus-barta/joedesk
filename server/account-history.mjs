@@ -6,20 +6,20 @@ import { decimalUnits } from '../contracts/decimal.mjs';
 
 export const ACCOUNT_FIELDS = Object.freeze(['equity', 'cash']);
 export const ACCOUNT_HISTORY_FORMAT = 'joedesk.account-history.v1';
-export const ACCOUNT_HISTORY_CAP = 2 * 1024 * 1024;
+export const ACCOUNT_HISTORY_CAP = 8 * 1024 * 1024;
+export const ACCOUNT_HISTORY_POINTS = 50000;
 export const emptyAccountHistory = () => ({ schema: 'inspr.joe.account-series.v1',
   generatedAt: null, receivedAt: null, points: [] });
-const MAX_AGE = 14 * 86400000;
+const RECENT_MS = 14 * 86400000;
 const COMPACTION_MAX_INTERVAL_MS = 15 * 60 * 1000;
 export const ACCOUNT_CLOSES_FORMAT = 'joedesk.account-closes-store.v1';
 export const ACCOUNT_CLOSES_SCHEMA = 'inspr.joe.account-closes.v1';
-export const ACCOUNT_CLOSES_CAP = 2 * 1024 * 1024;
-// Six years of calendar dates (including leap days), independent of market
-// calendar coverage. No missing day is synthesized or forward-filled.
-export const ACCOUNT_CLOSES_DAYS = 2196;
+export const ACCOUNT_CLOSES_CAP = 8 * 1024 * 1024;
+// A safety limit, never a rolling window. Refuse an oversized write intact.
+export const ACCOUNT_CLOSES_DAYS = 25000;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const keysOnly = (value, keys) => object(value) && Object.keys(value).every(key => keys.includes(key));
-const exactEUR = value => keysOnly(value, ['amount', 'currency']) && value.currency === 'EUR' &&
+export const exactEUR = value => keysOnly(value, ['amount', 'currency']) && value.currency === 'EUR' &&
   typeof value.amount === 'string' && value.amount.length <= 32 && /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/.test(value.amount);
 
 export function accountObservation(snapshot, states) {
@@ -49,7 +49,7 @@ export function validAccountObservation(account) {
 
 export function validateAccountHistory(value) {
   if (!keysOnly(value, ['schema', 'generatedAt', 'receivedAt', 'points']) ||
-      value.schema !== 'inspr.joe.account-series.v1' || !Array.isArray(value.points) || value.points.length > 10000 ||
+      value.schema !== 'inspr.joe.account-series.v1' || !Array.isArray(value.points) || value.points.length > ACCOUNT_HISTORY_POINTS ||
       !validInstant(value.generatedAt) || !validInstant(value.receivedAt) ||
       Buffer.byteLength(JSON.stringify({ format: ACCOUNT_HISTORY_FORMAT, value })) > ACCOUNT_HISTORY_CAP - 4096) throw new Error('contract_invalid');
   let previous;
@@ -65,34 +65,46 @@ export function validateAccountHistory(value) {
 
 // Account compaction has its own endpoints, extrema, null-gap edges and last
 // observations per Vienna day. It neither reads nor influences desk History.
-export function compactAccountPoints(points, bucketSize = 64) {
+export function compactAccountPoints(points, now = points.at(-1)?.t) {
+  if (!points.length) return [];
   const keep = new Set([0, points.length - 1]);
-  let extrema = new Map(), previousPresence, previousDay, dailyLast = [];
-  for (let i = 0; i < points.length; i++) {
-    if (i % bucketSize === 0) { extrema = new Map(); keep.add(i); if (i) keep.add(i - 1); }
-    const p = points[i], day = viennaDay(p.t), presence = ACCOUNT_FIELDS.map(f => p.account[f] !== null).join(',');
-    if (previousDay && day !== previousDay) { dailyLast.forEach(index => keep.add(index)); dailyLast = []; }
+  const times = points.map(p => Date.parse(p.t));
+  const recent = Date.parse(now) - RECENT_MS;
+  const closes = new Map();
+  let previousDay, previousPresence, extrema = new Map();
+  const finishDay = index => {
+    keep.add(index);
+    for (const e of extrema.values()) { keep.add(e.minAt); keep.add(e.maxAt); keep.add(e.last); }
+  };
+  for (const [i, { t, account }] of points.entries()) {
+    const day = viennaDay(t), presence = ACCOUNT_FIELDS.map(f => account[f] !== null).join(',');
+    if (i && previousDay !== day) { finishDay(i - 1); extrema = new Map(); }
     if (i && presence !== previousPresence) { keep.add(i - 1); keep.add(i); }
-    ACCOUNT_FIELDS.forEach((field, key) => {
-      if (p.account[field] === null) return;
-      dailyLast[key] = i;
-      const units = decimalUnits(p.account[field].amount), old = extrema.get(field);
-      if (!old) extrema.set(field, { min: units, max: units, minAt: i, maxAt: i });
+    // Broker observations can lag a generation past midnight or arrive
+    // out of order. Protect those exact closes as well as generation days.
+    const observedDay = account.observedAt && viennaDay(account.observedAt);
+    for (const field of ACCOUNT_FIELDS) {
+      if (account[field] === null) continue;
+      const key = `${observedDay}/${field}`, prior = closes.get(key);
+      if (prior === undefined || account.observedAt > points[prior].account.observedAt) closes.set(key, i);
+      const units = decimalUnits(account[field].amount), old = extrema.get(field);
+      if (!old) extrema.set(field, { min: units, max: units, minAt: i, maxAt: i, last: i });
       else {
+        old.last = i;
         if (units < old.min) { old.min = units; old.minAt = i; }
         if (units > old.max) { old.max = units; old.maxAt = i; }
       }
-    });
-    if ((i + 1) % bucketSize === 0 || i === points.length - 1) for (const e of extrema.values()) { keep.add(e.minAt); keep.add(e.maxAt); }
+    }
     previousPresence = presence; previousDay = day;
   }
-  dailyLast.forEach(index => keep.add(index));
-  // Keep an actual observation before the next would exceed 15 minutes
-  // from the last kept one. Preserve both sides of every longer raw gap;
-  // this also protects the floor when compacting already-thinned points.
-  const times = points.map(p => Date.parse(p.t));
-  let lastKept = times[0];
+  finishDay(points.length - 1);
+  for (const index of closes.values()) keep.add(index);
+  // Retain real samples at most 15 minutes apart on the recent stretch,
+  // preserving both ends of a longer raw gap even across repeated passes.
+  let lastKept;
   for (let i = 0; i + 1 < points.length; i++) {
+    if (times[i] < recent) continue;
+    if (lastKept === undefined) keep.add(i);
     if (keep.has(i)) lastKept = times[i];
     if (times[i + 1] - lastKept <= COMPACTION_MAX_INTERVAL_MS) continue;
     keep.add(i); lastKept = times[i];
@@ -103,11 +115,10 @@ export function compactAccountPoints(points, bucketSize = 64) {
 
 export function appendAccountHistory(previous, snapshot, states, now) {
   if (previous.points.length && snapshot.generatedAt <= previous.points.at(-1).t) return previous;
-  const points = previous.points.filter(p => Date.parse(p.t) >= Date.parse(now) - MAX_AGE);
-  points.push({ t: snapshot.generatedAt, account: accountObservation(snapshot, states) });
+  const points = [...previous.points, { t: snapshot.generatedAt, account: accountObservation(snapshot, states) }];
   const next = { ...previous, generatedAt: now, receivedAt: now, points };
   if (points.length > 10000 || Buffer.byteLength(JSON.stringify(next)) >= ACCOUNT_HISTORY_CAP * 0.8) {
-    next.points = compactAccountPoints(points);
+    next.points = compactAccountPoints(points, now);
   }
   return validateAccountHistory(next);
 }
@@ -139,9 +150,19 @@ export function appendAccountClose(previous, t, account) {
   if (!validInstant(t) || t !== account?.observedAt || !validAccountObservation(account)) throw new Error('contract_invalid');
   if (!ACCOUNT_FIELDS.some(field => account[field] !== null)) return previous;
   const day = viennaDay(t);
-  if (previous.days.length === ACCOUNT_CLOSES_DAYS && day < previous.days[0].day) return previous;
   const index = previous.days.findIndex(entry => entry.day === day);
-  const entry = index >= 0 ? { ...previous.days[index] } : { day, t, equity: null, cash: null, equityAt: null, cashAt: null };
+  const entry = accountCloseForDay(previous.days[index], day, account);
+  if (entry === previous.days[index]) return previous;
+  const days = [...previous.days];
+  if (index >= 0) days[index] = entry;
+  else { days.push(entry); days.sort((a, b) => a.day.localeCompare(b.day)); }
+  return validateAccountCloses({ ...previous, days });
+}
+
+// One already-validated observation, shared with the offline batch importer.
+export function accountCloseForDay(previous, day, account) {
+  const t = account.observedAt;
+  const entry = previous ? { ...previous } : { day, t, equity: null, cash: null, equityAt: null, cashAt: null };
   let changed = false;
   for (const field of ACCOUNT_FIELDS) if (account[field] !== null &&
       (entry[`${field}At`] === null || Date.parse(t) > Date.parse(entry[`${field}At`]))) {
@@ -150,8 +171,5 @@ export function appendAccountClose(previous, t, account) {
   }
   if (!changed) return previous;
   entry.t = ACCOUNT_FIELDS.map(field => entry[`${field}At`]).filter(Boolean).sort().at(-1);
-  const days = [...previous.days];
-  if (index >= 0) days[index] = entry;
-  else { days.push(entry); days.sort((a, b) => a.day.localeCompare(b.day)); }
-  return validateAccountCloses({ ...previous, days: days.slice(-ACCOUNT_CLOSES_DAYS) });
+  return entry;
 }

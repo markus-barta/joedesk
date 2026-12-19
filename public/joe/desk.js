@@ -12,6 +12,7 @@ import { intraday } from './history-model.js';
 import { learningLine, PUSHER_STATUS } from './events.js';
 import { panelState } from './contracts/panel-state.mjs';
 import { decimalUnits, divRound, unitsDecimal, UNIT } from './contracts/decimal.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
 import { STARTING_MONEY, sinceStarts, exactCell, todayPercent, todayBase, sincePercent, percentOf, rankDesks } from './performance.js';
 import { NOT_EXACT_REASONS, notExactDash, waitingOnPrices, classifyDay, classifyDays, classifyCells, dayChannels, absentPnl, outageValue, trustedCurrent, withGenerationAge } from './board-state.js';
 // Results' own view of the record (keep policy, money now, bookkeeping
@@ -1409,6 +1410,9 @@ const heldQuantity = row => (row.side === 'short' ? String(row.quantity).replace
 function positionValue(row, field, cell) {
   const value = row[field];
   if (value != null) return field === 'quantity' ? quantity(heldQuantity(row)) : money(decimalUnits(value.amount), value.currency);
+  return missingPositionValue(row, field, cell);
+}
+function missingPositionValue(row, field, cell) {
   const label = `${POSITION_FIELDS[field]}: ${dashWords(row.reasons?.[field] ?? cell?.reason ?? 'feed_not_received')}`;
   return `<span class="position-value" role="img" title="${esc(label)}" aria-label="${esc(label)}">—</span>`;
 }
@@ -1442,11 +1446,13 @@ function openResultFigure(row, cell, fallbackCurrency) {
 // Unknown quantity remains unknown; only an exact, confirmed zero is flat.
 const openPositionRows = cell => cell?.value?.filter(row => row.quantity == null || decimalUnits(row.quantity) !== 0n);
 
-function reportedPositionUnits(row, field) {
-  const value = row[field];
-  if (!value || row.reasons?.[field] || !/^[A-Z]{3}$/.test(value.currency)) return null;
+// Rows can still show a last-known amount with its state. Only an amount
+// without a field reason can contribute to the current summary.
+function positionUnits(value) {
+  if (!value || !/^[A-Z]{3}$/.test(value.currency)) return null;
   try { return decimalUnits(value.amount); } catch { return null; }
 }
+const reportedPositionUnits = (row, field) => row.reasons?.[field] ? null : positionUnits(row[field]);
 
 // Use the policy-filtered Positions panel. Its values are native amounts;
 // the feed supplies no conversion rate for a non-euro position.
@@ -1473,10 +1479,44 @@ function openSummary(cell) {
   // doesn't invalidate a position's own reported result.
   const movers = breadth.unknown || exposure.issue === 'size' || rows.some(row => row.openPnl?.currency !== currency)
     ? null : { best, worst, currency };
-  return { exposure, direction, movers };
+  return { exposure, direction, movers, stage: stageExposure(rows, exposure) };
 }
 
 export const openExposure = cell => openSummary(cell)?.exposure ?? null;
+
+// Older holdings still belong to the panel totals. Reuse the same gross
+// ranking unless those holdings put the first stage on a different base.
+function stageExposure(rows, exposure) {
+  const stage = rows.filter(row => row.scope === 'stage0');
+  if (!stage.length) return null;
+  const gross = stage.length === exposure?.count ? exposure : exposureFor(stage).exposure;
+  const { currency, total, largest } = gross;
+  const top = currency === 'EUR' && largest
+    ? { symbol: largest.symbol, value: largest.value, percent: divRound(largest.value * 100n, total) } : null;
+  let first = null;
+  for (const row of stage) {
+    if (!validInstant(row.openedAt)) continue;
+    if (!first || row.openedAt < first.openedAt || (row.openedAt === first.openedAt &&
+        (row.symbol < first.symbol || (row.symbol === first.symbol && (row.desk ?? '') < (first.desk ?? ''))))) first = row;
+  }
+  return { gross, top, first };
+}
+
+// The earliest valid instant is fixed for this snapshot. If it's still
+// ahead of the board clock, none of the positions has a known age yet.
+function concentrationAt(stage, nowMs) {
+  if (!stage) return null;
+  const { gross, top, first } = stage;
+  const opened = first ? Date.parse(first.openedAt) : null;
+  const oldest = first && Number.isFinite(nowMs) && opened <= nowMs
+    ? { symbol: first.symbol, desk: first.desk, age: age((nowMs - opened) / 1000) } : null;
+  return { count: gross.count, largest: top, oldest };
+}
+
+export function openConcentration(positions, nowMs) {
+  const stage = Array.isArray(positions) ? stageExposure(openPositionRows({ value: positions })) : openSummary(positions)?.stage;
+  return concentrationAt(stage, nowMs);
+}
 
 function exposureFor(rows, breadth) {
   const summary = { count: rows.length, symbols: new Set(rows.map(row => row.symbol)).size, breadth };
@@ -1535,24 +1575,52 @@ function openMoversHtml(movers, count) {
   return `<span class="legend" data-open-pnl>${text}</span>`;
 }
 
-function openSummaryHtml(summary) {
+function largestHtml({ count, currency, total, largest }, whole) {
+  const { symbol, value, share, concentrated } = largest;
+  // Keep the exact warning boundary and never imply that a smaller
+  // holding disappeared just because the largest rounded up to 100%.
+  let percent = whole ?? digits(share * UNIT / 100n).replace(/,00$/, '');
+  if (concentrated && (whole === 35n || share === 3500n)) percent = '&gt;35';
+  if (value < total && share === 10000n) percent = '&gt;99,99';
+  else if (value < total && whole === 100n) percent = '&gt;99';
+  const parts = [`<span>Largest <b>${esc(symbol)}</b> ${money(value, currency)} (${percent}${NB}%)</span>`];
+  if (concentrated && count > 1) parts.push(`<strong class="tone-warn" title="More than 35${NB}% in one symbol">Concentrated</strong>`);
+  return parts.join(' ');
+}
+
+function openConcentrationHtml({ stage, exposure }, concentration) {
+  const { count, largest, oldest } = concentration ?? {};
+  const parts = [];
+  // Keep the existing native-currency ranking outside the euro note.
+  if (!largest && exposure.largest && (!stage || count === exposure.count)) parts.push(largestHtml(exposure));
+  if (!largest && !oldest) return parts.join(' ');
+  const note = [];
+  if (count !== exposure.count) note.push('<b>First stage</b>');
+  if (largest) note.push(count === 1 && oldest
+    ? `<span><b>${esc(largest.symbol)}</b> ${eur(largest.value)} (${largest.percent}${NB}%)</span>`
+    : largestHtml(stage.gross, largest.percent));
+  if (oldest) {
+    const duration = ageSpan('pos.oldest', oldest.age);
+    const desk = LABEL[oldest.desk] ? ` (${LABEL[oldest.desk]})` : '';
+    note.push(count === 1 ? `<span>Open for ${duration}</span>`
+      : `<span>Oldest <b>${esc(oldest.symbol)}</b>${desk} · ${duration}</span>`);
+  }
+  parts.push(`<span class="legend" data-open-concentration>${note.join(' ')}</span>`);
+  return parts.join(' ');
+}
+
+function openSummaryHtml(summary, concentration) {
   if (!summary) return '';
-  const { count, symbols, issue, total, currency, largest, breadth } = summary.exposure;
-  const parts = ['<b>Open exposure</b>',
-    `<span>${count} ${issue === 'size' ? 'listed' : 'open'} across ${symbols} symbol${symbols === 1 ? '' : 's'}</span>`];
+  const { count, symbols, issue, total, currency, breadth } = summary.exposure;
+  const across = count === 1 ? '' : ` across ${symbols} symbol${symbols === 1 ? '' : 's'}`;
+  const parts = ['<b>Open exposure</b>', `<span>${count} ${issue === 'size' ? 'listed' : 'open'}${across}</span>`];
   if (issue) {
     const reason = { size: 'sizes incomplete', value: 'missing values', currency: 'mixed currencies' }[issue];
     parts.push(`<span>Total unavailable · ${reason}</span>`);
-  } else {
+  } else if (count > 1 || !concentration?.largest) {
     parts.push(`<span>Gross value <b>${money(total, currency)}</b>${currency === 'EUR' ? '' : ' · EUR unavailable'}</span>`);
   }
-  if (largest) {
-    const { symbol, value, share, concentrated } = largest;
-    const percent = concentrated && share === 3500n ? '&gt;35' : share === 10000n && value < total ? '&gt;99,99'
-      : digits(share * UNIT / 100n).replace(/,00$/, '');
-    parts.push(`<span>Largest <b>${esc(symbol)}</b> ${money(value, currency)} (${percent}${NB}%)</span>`);
-    if (concentrated) parts.push(`<strong class="tone-warn" title="More than 35${NB}% in one symbol">Concentrated</strong>`);
-  }
+  parts.push(openConcentrationHtml(summary, concentration));
   const bothSides = count > 1 && !breadth.unknown;
   const results = breadth.unknown === count ? 'unavailable' : Object.entries(breadth)
     .filter(([word, n]) => n || (bothSides && (word === 'up' || word === 'down')))
@@ -1569,22 +1637,28 @@ function sharedDayNote(cell, rows) {
     ? '<p>Today’s result is not exact for any holding in this list.</p>' : '';
 }
 
-// Feed snapshots and their rows are immutable between accepted reads. A
-// History/account refresh changes neither the fresh positions nor their copy.
+const paperSummary = ctx => ctx.now && ctx.feeds.data?.value?.mode === 'PAPER' ? openSummary(ctx.states.positions) : null;
+
+// Feed snapshots and their rows are immutable between accepted reads.
+// Only reformat a cached section when its displayed age changes.
 // Faults and retained values keep the uncached path, including ticking ages.
 let positionsMemo = null;
 function positionsFor(ctx) {
   const data = ctx.feeds.data?.value, cell = ctx.states.positions;
-  if (!data || cell?.state !== 'fresh' || cell.reason || outageValue(cell) || !cell.value) return positionsHtml(ctx);
+  if (!data || !trustedCurrent(cell)) return positionsHtml(ctx);
   const key = [data, ctx.now ? localDay(ctx.now, NY) : null, cell.valueReceivedAt];
-  if (positionsMemo && key.every((v, i) => v === positionsMemo.key[i]) && cell.value.length === positionsMemo.rows.length &&
-      cell.value.every((row, i) => row === positionsMemo.rows[i])) return positionsMemo.value;
-  const value = positionsHtml(ctx);
-  positionsMemo = { key, rows: cell.value.slice(), value };
+  const same = positionsMemo && key.every((v, i) => v === positionsMemo.key[i]) && cell.value.length === positionsMemo.rows.length &&
+    cell.value.every((row, i) => row === positionsMemo.rows[i]);
+  const summary = same ? positionsMemo.summary : paperSummary(ctx);
+  const concentration = concentrationAt(summary?.stage, Date.parse(ctx.now));
+  const duration = concentration?.oldest?.age;
+  if (same && duration === positionsMemo.duration) return positionsMemo.value;
+  const value = positionsHtml(ctx, summary, concentration);
+  positionsMemo = { key, rows: cell.value.slice(), summary, duration, value };
   return value;
 }
 
-export function positionsHtml(ctx) {
+export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = concentrationAt(summary?.stage, Date.parse(ctx.now))) {
   const { states } = ctx;
   const cell = states.positions;
   const rows = openPositionRows(cell);
@@ -1602,8 +1676,9 @@ export function positionsHtml(ctx) {
   const dayNote = sharedDayNote(cell, sorted);
   const maxByCurrency = new Map();
   for (const r of sorted) {
-    if (!r.marketValue) continue;
-    const units = decimalUnits(r.marketValue.amount), abs = units < 0n ? -units : units, currency = r.marketValue.currency;
+    const units = positionUnits(r.marketValue);
+    if (units === null) continue;
+    const abs = units < 0n ? -units : units, currency = r.marketValue.currency;
     if (abs > (maxByCurrency.get(currency) ?? 0n)) maxByCurrency.set(currency, abs);
   }
   const today = ctx.now ? localDay(ctx.now, NY) : null;
@@ -1612,10 +1687,10 @@ export function positionsHtml(ctx) {
   const openedLabels = new Map(), updatedLabels = new Map(), updatedNotes = new Map();
   const body = sorted.map(r => {
     const cur = r.mark?.currency ?? r.marketValue?.currency ?? 'USD';
-    const value = r.marketValue ? decimalUnits(r.marketValue.amount) : null, max = maxByCurrency.get(r.marketValue?.currency) ?? 0n;
+    const value = positionUnits(r.marketValue), max = maxByCurrency.get(r.marketValue?.currency) ?? 0n;
     // A bounded percent, rounded to three decimal places from exact money.
     const width = !outageValue(cell) && value != null && max > 0n ? unitsDecimal(divRound((value < 0n ? -value : value) * 100000n, max) * (UNIT / 1000n)) : null;
-    if (r.openedAt && !openedLabels.has(r.openedAt)) openedLabels.set(r.openedAt,
+    if (!openedLabels.has(r.openedAt) && validInstant(r.openedAt)) openedLabels.set(r.openedAt,
       ` · opened ${localDay(r.openedAt, NY) === today ? `today ${timeHM(r.openedAt)}` : dayDDM(r.openedAt)}`);
     if (r.updatedAt && !updatedLabels.has(r.updatedAt)) {
       const full = `Updated ${dateTimeFull(r.updatedAt)} Vienna`;
@@ -1631,7 +1706,7 @@ export function positionsHtml(ctx) {
     const deskLabel = unmapped(r) ? `No desk · ${cellReason(r.reasons.desk)}` : null;
     const side = r.side === 'long' ? 'Long' : r.side === 'short' ? 'Short' : null;
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
-    const worth = value === null ? positionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
+    const worth = value === null ? missingPositionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
     // Keep long symbols out of the neighbouring text in the 38 px badge.
     // The holding and its open result always use the full symbol.
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
@@ -1646,8 +1721,8 @@ export function positionsHtml(ctx) {
     </div>`;
   }).join('');
   const unmatched = rows.filter(unmapped).length;
-  const summary = ctx.now && data?.mode === 'PAPER' ? openSummaryHtml(openSummary(cell)) : '';
-  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${summary}${header}${body}`, dayNote };
+  const note = openSummaryHtml(summary, concentration);
+  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${note}${header}${body}`, dayNote };
 }
 
 // Kept holdings: the read-only caption, then the section's own state line with

@@ -9,7 +9,7 @@ import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
 import { viennaDay } from '../contracts/vienna-date.mjs';
 import { atomicWrite, readJson } from './storage.mjs';
-import { appendHistory, historyEnvelope, HISTORY_CAP, measureHistory, retainedContinuity } from './history.mjs';
+import { appendHistory, historyEnvelope, HISTORY_CAP, storedHistory, historyRead, retainedContinuity } from './history.mjs';
 import { accountObservation, emptyAccountCloses, appendAccountClose, validateAccountCloses,
   ACCOUNT_CLOSES_FORMAT, ACCOUNT_CLOSES_CAP, emptyAccountHistory, appendAccountHistory,
   validateAccountHistory, ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP } from './account-history.mjs';
@@ -74,11 +74,32 @@ function unavailableSource(source, reason) {
   const { fx, ...evidence } = source;
   return { ...evidence, status: 'unavailable', reason: reason ?? 'family_projection_unavailable' };
 }
+// Normalize the producer's unmatched-intent spelling only in money and
+// P&L reason slots. Keep every other contract check and the original input
+// intact. This is a desk failure, never a rejection of the whole feed.
+function normalizeDeskReasons(candidate) {
+  if (!Array.isArray(candidate?.desks)) return candidate;
+  function normalize(row) {
+    const reasons = row?.money?.reasons;
+    const sources = row?.pnlSources;
+    if (!MONEY_FIELDS.some(f => reasons?.[f] === 'intent_unmatched') &&
+        !['day', 'open'].some(k => sources?.[k]?.reason === 'intent_unmatched')) return row;
+    const copy = structuredClone(row);
+    for (const f of MONEY_FIELDS) if (reasons?.[f] === 'intent_unmatched') copy.money.reasons[f] = 'desk_unmapped';
+    for (const k of ['day', 'open']) if (sources?.[k]?.reason === 'intent_unmatched') copy.pnlSources[k].reason = 'desk_unmapped';
+    return copy;
+  }
+  const family = normalize({ money: candidate.totals, pnlSources: candidate.pnlSources });
+  return { ...candidate, desks: candidate.desks.map(normalize),
+    ...(family.money && { totals: family.money }), ...(family.pnlSources && { pnlSources: family.pnlSources }) };
+}
+
 // Legacy producers may attach retained_values to a non-null amount. Only a
 // previously verified observation can fill that unavailable current input.
 function policyPanels(feeds, now, previous = {}) {
   const selected = panelStates(feeds, now, previous);
-  for (const name of DATA_PANELS) if (fieldReasons(feeds.data?.value, name).includes('retained_values')) {
+  for (const name of DATA_PANELS) if (fieldReasons(feeds.data?.value, name).some(reason =>
+    reason === 'retained_values' || (name.startsWith('desks.') && reason === 'desk_unmapped'))) {
     const prior = previous[name];
     selected[name] = panelState(feeds.data, null, selected[name].reason ?? 'retained_values', now,
       prior?.value, prior?.valueReceivedAt);
@@ -195,18 +216,14 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     }
   } catch (error) { state = null; if (!isMissing(error)) { storageInvalid = true; rejections.data = 'contract_invalid'; } }
   try {
-    const stored = readJson(historyFile, HISTORY_CAP);
-    history = stored.value;
-    if (stored.format !== 'joedesk.history-store.v2' || !validateContract('history', history).ok ||
-        // Both envelope clocks are the same trusted server receipt. Without
-        // that receipt, History cannot report a truthful age after restart.
-        history.generatedAt !== history.receivedAt ||
-        measureHistory(structuredClone(history)) !== history.sizeBytes) throw new Error('contract_invalid');
+    history = storedHistory(readJson(historyFile, HISTORY_CAP));
   } catch (error) {
     history = null;
     if (!isMissing(error)) { historyStorageInvalid = true; rejections.history = 'history_write_failed'; }
   }
-  const accountShort = openAccountStore({ file: path.join(dataDir, 'account-history-state.json'),
+  const accountFile = path.join(dataDir, 'account-history-state.json');
+  const accountAlias = path.join(dataDir, 'account-history.json');
+  const accountShort = openAccountStore({ file: !existsSync(accountFile) && existsSync(accountAlias) ? accountAlias : accountFile,
     format: ACCOUNT_HISTORY_FORMAT, cap: ACCOUNT_HISTORY_CAP, empty: emptyAccountHistory,
     validate: validateAccountHistory, clock, write });
   const accountDaily = openAccountStore({ file: path.join(dataDir, 'account-closes-state.json'),
@@ -215,6 +232,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   const openedContinuity = openHistoryContinuity(continuityFile);
   let continuity = retainedContinuity(history?.points ?? [],
     openedContinuity.value.historySeq === history?.seq ? openedContinuity.value : null, history?.seq ?? null);
+  let historyView = historyRead(history, continuity);
   try {
     results = readJson(resultsFile, RESULTS_CAP);
     if (results.format !== RESULTS_FORMAT || !validateContract('results', results.feed?.value).ok ||
@@ -240,7 +258,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   // from feeds.data.value as well as the server's own panel projection.
   let dataValue = observedData(state?.feed.value);
   const feeds = () => ({ data: { ...state?.feed, value: dataValue, gatewayProgress: state?.gatewayProgress, reason: rejections.data ?? (state ? null : 'feed_not_received') },
-    history: { value: history, reason: rejections.history ?? (history ? null : 'feed_not_received') },
+    history: { value: historyView.value, reason: rejections.history ?? (history ? null : 'feed_not_received') },
     results: { ...results?.feed, reason: rejections.results ?? (results ? null : 'feed_not_received') },
     'fleet-config': { value: fleet?.value, receivedAt: fleet?.receivedAt, reason: rejections['fleet-config'] ?? (fleet ? null : 'feed_not_received') } });
   const readFeeds = now => {
@@ -315,6 +333,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   function accept(candidate) {
     const now = clock();
     if (storageInvalid) return failed(503, 'contract_invalid');
+    candidate = normalizeDeskReasons(candidate);
     const accepted = acceptSnapshot('data', candidate, state?.feed ?? null, now);
     if (accepted.status !== 200) {
       const errors = accepted.errors.slice(0, 20).map(({ path, rule }) => ({ path, rule }));
@@ -391,15 +410,16 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
         // Each file is atomically replaced. Publish provenance first, then its
         // history sequence: a crash between renames leaves a mismatched sidecar
         // which startup/clients ignore. No partial write can assert continuity
-        // for another version of the points. Existing history bytes stay v2.
+        // for another version of the points.
+        const nextView = historyRead(nextHistory, nextContinuity);
         if (!openedContinuity.writable) throw new Error('continuity_write_failed');
         write(continuityFile, nextContinuity, CONTINUITY_CAP);
         try { write(historyFile, historyEnvelope(nextHistory), HISTORY_CAP); }
         catch (error) {
-          if (error.committed) { history = nextHistory; continuity = nextContinuity; }
+          if (error.committed) { history = nextHistory; continuity = nextContinuity; historyView = nextView; }
           throw error;
         }
-        continuity = nextContinuity;
+        continuity = nextContinuity; historyView = nextView;
         delete rejections.history;
       }
       history = nextHistory;
@@ -505,7 +525,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   const accountHistory = () => ({ ...accountShort.view(), schema: 'inspr.joe.account-history.v1',
     dailyCloses: accountDaily.view() });
   return { accept, acceptResults, reject, feeds, panels, view, observeFleet, accountHistory,
-    historyContinuity: () => structuredClone(continuity),
+    historyContinuity: () => structuredClone(historyView.continuity),
     fleetFailure: () => { rejections['fleet-config'] = 'refresh_failed'; },
     hasData: () => Boolean(state) };
 }
