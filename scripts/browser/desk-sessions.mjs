@@ -5,9 +5,10 @@
 // importing it launches nothing. Import it after the page-module resolve
 // hooks (browser-p3.mjs registers them): it reads the page's own model.
 import { scenario, NOW, at, ACTOR } from './board.mjs';
-import { designResults, withTradeSummaries } from './results.mjs';
+import { createResultsFixtures, designResults, withTradeSummaries } from './results.mjs';
 import { VIEWPORTS, THEMES, configure, load, settle, waitFor } from './shots.mjs';
 import { setDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
+import { controlCentre } from './settings-run.mjs';
 import { sessionDayName } from '../../time.mjs';
 import { decimalUnits } from '../../contracts/decimal.mjs';
 import * as M from '../../public/joe/results-model.js';
@@ -30,8 +31,8 @@ const bare = text => String(text ?? '').replace(/\s+/g, '');
 // The design record with Joel's trades taken out (every day summary
 // recomputed): a record that covers his whole period and shows no trade, so
 // his card is one row (M5), whatever his positions panel does.
-export function quietJoelResults(when) {
-  const record = designResults(when);
+export function quietJoelResults(when, build = designResults) {
+  const record = build(when);
   return withTradeSummaries({ ...record, trades: record.trades.filter(t => t.desk !== 'joel') });
 }
 
@@ -75,7 +76,7 @@ export function expectedSessions({ record, snapshot, points, nowMs, live }) {
 
 // The page's bars, labels, zero lines and (before the open) the dated hero
 // and card figures, as rectangles and words.
-const readDesk = page => page.evaluate(`(() => {
+const DESK = `(() => {
   const rect = e => { if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; };
   const shown = e => { if (!e || !e.getClientRects().length) return false; const s = getComputedStyle(e); return s.display !== 'none' && s.visibility === 'visible'; };
   const words = e => (e?.innerText ?? e?.textContent ?? '').replace(/\\s+/g, ' ').trim();
@@ -107,7 +108,7 @@ const readDesk = page => page.evaluate(`(() => {
     chartHidden: document.getElementById('heroChart')?.hidden ?? null,
     desks,
   };
-})()`);
+})()`;
 
 // The tip of one bar under keyboard focus: focus its neighbour, then Tab or
 // Shift+Tab onto it, so the bar matches :focus-visible as a keyboard user's would.
@@ -131,9 +132,8 @@ async function focusBar(page, id, index) {
 
 // One touch tap at the centre of an element (CDP touch, as a finger would).
 async function tapOn(page, selector) {
-  await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: 'center' })`);
-  await settle(page);
-  const r = await page.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  // As in P5, remeasure after scrolling only when outside the safe area.
+  const r = await controlCentre(page, selector);
   await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [r] });
   await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   await settle(page);
@@ -200,35 +200,60 @@ export function sessionViews(live) {
     const reload = !previous || previous.viewport.mobile !== viewport.mobile || previous.touch;
     views.push({ viewport, theme, reload, touch: live && viewport.mobile });
   }
+  // The stale clock changes the account chart. Exercise it last on desktop
+  // so the following phone starts fresh, without resizing a recovered chart.
+  if (live) views.findLast(view => !view.viewport.mobile).staleAfter = { viewport: VIEWPORTS[0], theme: 'light', reload: false };
   return views;
+}
+
+const BARS_READY = `document.querySelectorAll('.dcard .bars a.b').length === 30`;
+const STALE = `document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale'`;
+const STALE_BARS = `[...document.querySelectorAll('.dcard')].map(c => {
+  const bars = [...c.querySelectorAll('.bars a.b')], t = bars.at(-1);
+  return { id: c.id.slice(5), n: bars.length, today: Boolean(t?.classList.contains('today')), dashed: Boolean(t?.querySelector('i.nx')), live: Boolean(t?.querySelector('i.live')),
+    labels: t ? t.querySelectorAll('.bl').length : -1, name: t?.getAttribute('aria-label') ?? null, past: bars.slice(0, -1).map(a => a.getAttribute('aria-label')) };
+})`;
+
+// load and disclosure clicks already settle their renders. A reused view
+// needs the resize to settle and its clock reset after the previous audit.
+export async function readSessionView(page, url, { viewport, theme, reload }, ready, probe) {
+  await configure(page, viewport, theme);
+  if (reload) await load(page, url, 'desk');
+  else await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
+  await setDeskDisclosures(page, true);
+  if (!reload) await settle(page);
+  // Read the ready layout in the same round trip. If it arrives late,
+  // retain the normal timeout and wait for its own pair of frames.
+  const view = await page.evaluate(`(${ready}) ? (${probe}) : null`);
+  if (view !== null) return view;
+  await waitFor(page, ready);
+  await settle(page);
+  return page.evaluate(probe);
 }
 
 export async function deskSessionChecks({ page, newBoard, check, shot, auditScreen }) {
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
+  // The live and quiet boards share a design, but each gets its own copy
+  // of the history and of the day summaries rewritten for quiet Joel.
+  const fixtures = createResultsFixtures();
   for (const when of [NOW, BEFORE_OPEN]) {
     const live = when === NOW, phase = live ? 'live' : 'before the open';
-    const { snapshot, history } = scenario(when);
+    const { snapshot, history } = live ? fixtures.board() : scenario(when);
     const b = await newBoard({ history });
     b.setNow(when);
     const pushed = await b.push(snapshot);
     check('M4', `sessions ${phase}: the design snapshot is accepted`, pushed.status === 200, pushed.body);
-    const record = designResults(when); delete record.receivedAt;
+    const record = live ? fixtures.record() : designResults(when, { history });
+    delete record.receivedAt;
     const accepted = await b.pushResults(record);
     check('M4', `sessions ${phase}: the design Results record is accepted`, accepted.status === 200, accepted.body);
     b.setNow(at(when, 9));
     const served = await (await fetch(`${b.url}history.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
     const want = expectedSessions({ record: { ...record, receivedAt: accepted.body.receivedAt ?? when }, snapshot, points: served.points, nowMs: Date.parse(at(when, 9)), live });
-    for (const { viewport, theme, reload, touch } of sessionViews(live)) {
+    for (const view of sessionViews(live)) {
+      const { viewport, theme, touch } = view;
       const tag = `${viewport.name} ${theme} sessions ${phase}`;
-      await configure(page, viewport, theme);
-      if (reload) await load(page, b.url, 'desk');
-      // Keyboard focus scrolled the cards into view. Re-anchor the displayed
-      // ages to the board's clock without reloading the same history and Results.
-      else await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
-      await setDeskDisclosures(page, true);
-      await waitFor(page, `document.querySelectorAll('.dcard .bars a.b').length === 30`);
-      await settle(page);
-      const r = await readDesk(page);
+      const r = await readSessionView(page, b.url, view, BARS_READY, DESK);
       // Check details are logged as JSON: no BigInt in them.
       const facts = id => ({ id, bars: r.desks[id].bars.map(x => ({ href: x.href, name: x.name, text: x.text, today: x.today, label: x.label })),
         want: want.bars[id].map(w => ({ ...w, units: String(w.units) })) });
@@ -289,6 +314,15 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
       // Results and stays on Desk; a second tap on the bar opens Results; Escape
       // or a tap elsewhere closes the tip.
       if (touch) await touchChecks({ page, check, tag, want });
+      if (view.staleAfter) {
+        b.setNow(at(when, 75));
+        const stale = await readSessionView(page, b.url, view.staleAfter, `${STALE} && ${BARS_READY}`, STALE_BARS);
+        b.setNow(at(when, 9));
+        check('M4', 'sessions stale: today’s bar turns into a dashed outline without a number; the past sessions keep Results’ figures',
+          stale.length === 3 && stale.every(x => x.n === 10 && x.today && x.dashed && !x.live && x.labels === 0 && x.name?.startsWith(`Today · ${sessionDayName(SESSIONS.at(-1))}: `) && !x.name.includes('€') &&
+            // The record is old by then too: every bar from it says so (fix round 3).
+            x.past.length === 9 && x.past.every((n, i) => n.startsWith(`${want.bars[x.id][i].name} · Results as of `) && n.endsWith(' · updates are late'))), stale);
+      }
       if (!live) {
         const hero = r.hero, last = want.last;
         check('A2', `${tag}: before the open the hero shows the last session from Results with its base`,
@@ -301,59 +335,38 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
         check('M3', `${tag}: before the open the session line keeps no space and draws nothing`, r.slot?.display === 'none' && r.chartHidden === true, r.slot);
       }
     }
-    if (!live) continue;
-    // Stale (no update for 75 s): Today is no longer current, so today's bar
-    // becomes the dashed outline without a number, like every other derived
-    // amount; the past sessions keep Results' figures.
-    b.setNow(at(when, 75));
-    await configure(page, VIEWPORTS[0], 'light');
-    await load(page, b.url, 'desk');
-    await setDeskDisclosures(page, true);
-    await waitFor(page, `document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale' && document.querySelectorAll('.dcard .bars a.b').length === 30`);
-    await settle(page);
-    const stale = await page.evaluate(`[...document.querySelectorAll('.dcard')].map(c => {
-      const bars = [...c.querySelectorAll('.bars a.b')], t = bars.at(-1);
-      return { id: c.id.slice(5), n: bars.length, today: Boolean(t?.classList.contains('today')), dashed: Boolean(t?.querySelector('i.nx')), live: Boolean(t?.querySelector('i.live')),
-        labels: t ? t.querySelectorAll('.bl').length : -1, name: t?.getAttribute('aria-label') ?? null, past: bars.slice(0, -1).map(a => a.getAttribute('aria-label')) };
-    })`);
-    check('M4', 'sessions stale: today’s bar turns into a dashed outline without a number; the past sessions keep Results’ figures',
-      stale.length === 3 && stale.every(x => x.n === 10 && x.today && x.dashed && !x.live && x.labels === 0 && x.name?.startsWith(`Today · ${sessionDayName(SESSIONS.at(-1))}: `) && !x.name.includes('€') &&
-        // The record is old by then too: every bar from it says so (fix round 3).
-        x.past.length === 9 && x.past.every((n, i) => n.startsWith(`${want.bars[x.id][i].name} · Results as of `) && n.endsWith(' · updates are late'))), stale);
-    await quietJoelChecks({ page, newBoard, check });
+    if (live) await quietJoelChecks({ page, newBoard, check, fixtures });
   }
 }
 
 // M5 (gate findings 4 and 6): a record that proves Joel has not traded makes
 // his card one row. Only the record decides, so when the positions panel goes
 // stale the row says so and neither the layout nor the grid's columns move.
-async function quietJoelChecks({ page, newBoard, check }) {
-  const { snapshot, history } = scenario(NOW);
+async function quietJoelChecks({ page, newBoard, check, fixtures }) {
+  const { snapshot, history } = fixtures.board();
   const b = await newBoard({ history });
   b.setNow(NOW);
   check('M5', 'sessions quiet Joel: the design snapshot is accepted', (await b.push(snapshot)).status === 200);
-  const record = quietJoelResults(NOW); delete record.receivedAt;
+  const record = quietJoelResults(NOW, fixtures.record); delete record.receivedAt;
   const accepted = await b.pushResults(record);
   check('M5', 'sessions quiet Joel: the record without Joel’s trades is accepted', accepted.status === 200, accepted.body);
-  const read = () => page.evaluate(`({ layout: [...document.querySelectorAll('.dcard')].map(c => c.id.slice(5) + ':' + c.dataset.layout).sort().join(),
+  const row = `({ layout: [...document.querySelectorAll('.dcard')].map(c => c.id.slice(5) + ':' + c.dataset.layout).sort().join(),
     rows: document.querySelector('.desk-grid').dataset.rows, columns: getComputedStyle(document.querySelector('.desk-grid')).gridTemplateColumns.split(' ').length,
-    joel: document.querySelector('#desk-joel .drow .who')?.innerText.replace(/\\s+/g, ' ').trim() ?? null, reason: document.getElementById('hdrHealth').dataset.reason })`);
+    joel: document.querySelector('#desk-joel .drow .who')?.innerText.replace(/\\s+/g, ' ').trim() ?? null, reason: document.getElementById('hdrHealth').dataset.reason })`;
   for (const viewport of [VIEWPORTS[0], VIEWPORTS[2]]) {
     const tag = `${viewport.name} light quiet Joel`;
     b.setNow(at(NOW, 9));
-    await configure(page, viewport, 'light');
-    await load(page, b.url, 'desk');
-    await setDeskDisclosures(page, true);
-    await waitFor(page, `document.getElementById('desk-joel')?.dataset.layout === 'row'`);
-    await settle(page);
-    const fresh = await read();
+    const fresh = await readSessionView(page, b.url, { viewport, theme: 'light', reload: true },
+      `document.getElementById('desk-joel')?.dataset.layout === 'row'`, row);
     check('M5', `${tag}: one row from the record (no trades since 10 Sep), its positions inside`,
       fresh.layout === 'j:card,joe:card,joel:row' && fresh.rows === '1' && /· no trades since 10 Sep · 1 position$/.test(fresh.joel ?? ''), fresh);
+    // Only the clock advances. State supplies serverNow for the unchanged
+    // snapshot, history and Results.
     b.setNow(at(NOW, 75));
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, `document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale'`);
+    await page.evaluate("window.__joedesk.refresh('state')");
+    await waitFor(page, STALE);
     await settle(page);
-    const stale = await read();
+    const stale = await page.evaluate(row);
     check('M5', `${tag}: positions going stale change the row’s words, never the layout or the grid’s columns`,
       stale.layout === fresh.layout && stale.rows === fresh.rows && stale.columns === fresh.columns && /· positions not current$/.test(stale.joel ?? ''), { fresh, stale });
   }
