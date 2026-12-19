@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261219092917.0.0",
+    APP_VERSION: "261219152704.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 76,
+    RELEASE_SEQUENCE: 77,
     VERSION_HISTORY: [
+      {
+        version: "261219152704.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-19",
+        title: "Release 77 · #305, #308, #313, #307, #310, #311",
+        changes: [
+          "Release 77: Speed up P3 History and Desk browser checks (#305). Speed up static board UI checks by removing redundant scans and copies (#308). r90-b · Speed up P4 Results browser checks (#313). Results: show closed paper trades by desk in Trade profile (r88-a) (#307). History: show the best and worst days without reporting gaps (r89-a) (#310). r89-b — Show paper history coverage in Settings (#311). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261219092917.0.0",
         versionScheme: "inspr-calver-3",
