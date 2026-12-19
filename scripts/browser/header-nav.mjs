@@ -46,25 +46,55 @@ const LAYOUT = `(() => {
 })()`;
 const rowOk = l => l.paper === 'PAPER' && l.inRow && !l.overlaps.length && !l.wordmarkClipped && l.status.lines === 1;
 
+// Share the frozen board within each read-only walk. Phone text is set at
+// startup. Captures start fresh because live resizes can change edge pixels.
+export function createHeaderView(page, url) {
+  let mobile;
+  return async (viewport, theme, { capture = false } = {}) => {
+    await configure(page, viewport, theme);
+    if (capture || mobile !== viewport.mobile) {
+      await load(page, url, 'desk');
+    } else {
+      // Return via the visible nav so Results starts on Summary again. Clear
+      // the wide font and re-anchor the displayed ages to the board clock.
+      await page.evaluate(`(async () => {
+        document.documentElement.style.removeProperty('--font');
+        if (document.body.dataset.screen !== 'desk') {
+          [...document.querySelectorAll('.top-in [data-go="desk"], .bottom-nav [data-go="desk"]')].find(__audit.visible).click();
+        }
+        if (document.body.dataset.screen !== 'desk') throw new Error('Header walk did not return to Desk');
+        scrollTo(0, 0);
+        await window.__joedesk.refresh('state');
+        await document.fonts.ready;
+      })()`);
+      await settle(page);
+    }
+    mobile = viewport.mobile;
+  };
+}
+
 // Serialized into the page; Node exercises the same probe without a browser.
 export async function probeHeaderFits() {
   const style = document.createElement('style'), seen = new Map();
   const width = document.getElementById('modeLabel').getBoundingClientRect().width;
-  const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+  const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
   document.head.append(style);
   try {
+    // Write inside a frame, before ResizeObserver delivery. The app fits
+    // on the next frame and we read on the one after it, then write again.
+    await frame();
     for (let grow = 0; grow <= 1600; grow += 8) {
       // fitHeader observes the content box. Padding alone grows the border
       // box without notifying it (the 1024 px CI case stayed at no steps).
       style.textContent = '#modeLabel { width: ' + (width + grow) + 'px; }';
-      await frames();
+      await frame(); await frame();
       const fit = document.querySelector('.top-in').dataset.fit;
       if (!seen.has(fit)) seen.set(fit, __audit.hits([...document.querySelectorAll('.top-in button')].filter(__audit.visible)));
       if (fit.split(' ').includes('squeeze')) break;
     }
     return [...seen].map(([fit, faults]) => ({ fit, faults }));
   } finally {
-    style.remove(); await frames();
+    style.remove(); await frame(); await frame();
   }
 }
 
@@ -133,7 +163,8 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   check('routes', 'Back to Desk restores the scroll position it was left at; Results opened at its top', left.scroll > 100 && opened.scroll === 0 && Math.abs(returned.scroll - left.scroll) <= 1, { left, opened, returned });
   // The place is read before the screen changes: a Desk taller than any other
   // screen, left 5000 px down, comes back there, not clamped to Results' height.
-  await load(page, b.url, 'desk');
+  // Back has already returned to the settled Desk. The next click replaces
+  // the forward branch with a new Results entry.
   await page.evaluate(`(() => { const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000); })()`); await settle(page);
   const deepLeft = await state();
   await click('.top-in [data-go="results"]');
@@ -149,7 +180,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   const forwardAgain = await step('history.forward()', `document.body.dataset.screen === 'results'`);
   check('routes', 'Desk, Results, scroll Results, Back, Forward: Results comes back where Back left it, and Desk at its top', onResults.scroll > 100 && backToDesk.scroll === 0 && Math.abs(forwardAgain.scroll - onResults.scroll) <= 1, { onResults, backToDesk, forwardAgain });
   // A reload returns to the place once the page has grown to it (its data comes in after the load).
-  await page.evaluate('new Promise(r => setTimeout(r, 700))');
+  await waitFor(page, 'history.state?.joeScrollY === scrollY', 5000);
   const reloading = await state();
   await page.s('Page.reload', {});
   await waitFor(page, `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
@@ -168,17 +199,18 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   check('routes', '#history/j-accounting opens J’s bookkeeping in Results Curve and scrolls it into view', anchored.query === historyView && inView, anchored);
 
   // 4 · Phones, 320–390 px: the bottom bar and the header, on every screen.
+  const phoneDesk = createHeaderView(page, b.url);
   for (const width of [320, 360, 390]) for (const theme of THEMES) {
     const viewport = { name: String(width), width, height: 844, mobile: true }, tag = `${width} ${theme}`;
-    await configure(page, viewport, theme);
-    await load(page, b.url, 'desk');
+    const captureDesk = width === 320 && theme === 'light', captureSettings = width === 390 && theme === 'dark';
+    await phoneDesk(viewport, theme, { capture: captureDesk || captureSettings });
     const seen = [];
     for (const screen of ['desk', 'results', 'history', 'settings']) {
       if (screen === 'history') await click('#resultsViews [data-view="curve"]');
       else if (screen !== 'desk') await click(screen === 'settings' ? '#settingsBtn' : `.bottom-nav [data-go="${screen}"]`);
       seen.push(await page.evaluate(LAYOUT));
-      if (width === 320 && theme === 'light' && screen === 'desk') await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
-      if (width === 390 && theme === 'dark' && screen === 'settings') await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
+      if (captureDesk && screen === 'desk') await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
+      if (captureSettings && screen === 'settings') await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
     }
     check('bar', `${tag}: the bottom bar is a solid surface docked to the bottom edge with a 1 px hairline; the header has the gear and no nav`, seen.every(s => s.bar.visible &&
       s.bar.display === 'flex' && s.bar.position === 'fixed' && Math.abs(s.bar.bottom - s.innerHeight) <= 0.5 && Math.abs(s.bar.left) <= 0.5 && Math.abs(s.bar.right - s.inner) <= 0.5 &&
@@ -197,8 +229,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
 
   // 4a · A simulated 34 px home-indicator inset at 390 px: the bar pads by
   // it, the page reserve follows, and Details still ends 8 px above the bar.
-  await configure(page, { name: '390', width: 390, height: 844, mobile: true }, 'light');
-  await load(page, b.url, 'desk');
+  await phoneDesk({ name: '390', width: 390, height: 844, mobile: true }, 'light');
   await page.evaluate(`document.documentElement.style.setProperty('--safe-bottom', '34px')`); await settle(page);
   await click('#hdrHealth');
   const inset = await page.evaluate(`(() => {
@@ -232,10 +263,11 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   await click('#discardBtn');
 
   // 5 · Tablets and narrow windows, 481–820 px: the nav stays in the header.
+  const headerDesk = createHeaderView(page, b.url);
   for (const [width, theme, font] of [[481, 'light', null], [481, 'light', WIDE_FONT], [600, 'dark', null], [820, 'light', null], [820, 'dark', WIDE_FONT]]) {
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 }, tag = `${width} ${theme}${font ? ' wide font' : ''}`;
-    await configure(page, viewport, theme);
-    await load(page, b.url, 'desk');
+    const capture = width === 481 && Boolean(font);
+    await headerDesk(viewport, theme, { capture });
     if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${J(font)})`); await settle(page); }
     const seen = [];
     for (const screen of ['desk', 'settings']) {
@@ -245,7 +277,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     check('header', `${tag}: no bottom bar; the header row holds brand, PAPER, Desk · Results, the light, the gear and the theme button without overlap, every control a 44 px target, and the page keeps no bar reserve`,
       seen.every(s => !s.bar.visible && s.headerNav && s.gear && rowOk(s.layout) && s.layout.items.some(i => i.selector === '.nav' && i.visible) && !s.targets.length && s.reserve === 0 && s.scroll <= s.inner),
       seen.map(s => ({ screen: s.screen, fit: s.fit, layout: s.layout, targets: s.targets, reserve: s.reserve })));
-    if (width === 481 && font) await shot(page, viewport, '481-light-settings-header-wide', 'Settings at 481 px in the wide font: the narrowest header with the nav in it, after its fitted steps; the gear marked current');
+    if (capture) await shot(page, viewport, '481-light-settings-header-wide', 'Settings at 481 px in the wide font: the narrowest header with the nav in it, after its fitted steps; the gear marked current');
   }
 
   // 6 · Real hit regions across the fitting thresholds: PAPER grows until the
@@ -253,8 +285,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // elementFromPoint finds it, is whole, 44 px each way and shared with no
   // neighbour (36 px desktop buttons, 44 px tablet and phone buttons).
   for (const [width, mobile] of [[1024, false], [820, false], [390, true]]) {
-    await configure(page, { name: String(width), width, height: 900, mobile }, 'light');
-    await load(page, b.url, 'desk');
+    await headerDesk({ name: String(width), width, height: 900, mobile }, 'light');
     const steps = await page.evaluate(`(${probeHeaderFits.toString()})()`);
     check('header', `${width}: growing PAPER walks the header through its fitted steps (${steps.map(s => s.fit || 'none').join(' · ')}); at every step each control's real hit region is whole, 44 px each way and shared with no neighbour`,
       ['word', 'labels', 'tight', 'icons', 'squeeze'].every(step => steps.some(s => s.fit.split(' ').includes(step))) && steps.every(s => !s.faults.length), steps);
