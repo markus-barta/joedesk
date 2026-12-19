@@ -209,8 +209,8 @@
     },
     {
       "path": "public/joe/history-model.js",
-      "size": 28964,
-      "sha256": "dddd2ea63b4572b5532cbe75b0ee2b28bbfba8e117c7ca4765278ffd32a12fd4"
+      "size": 30365,
+      "sha256": "eb227be740f311eff54d4681612b6ee3e3c80ddee73964f236c9ecb710f9c008"
     },
     {
       "path": "public/joe/history-worker.js",
@@ -219,8 +219,8 @@
     },
     {
       "path": "public/joe/history.js",
-      "size": 67093,
-      "sha256": "1a031478bd91bf9d85bd69e8e9d903cdb13076dc0f0128e0b87e1002be5d0bd6"
+      "size": 68171,
+      "sha256": "9756b2d10843ab759ba06054f583cb424182c3a8ba2abe8762ee1493a277d033"
     },
     {
       "path": "public/joe/host.js",
@@ -249,13 +249,13 @@
     },
     {
       "path": "public/joe/results-model.js",
-      "size": 46195,
-      "sha256": "897b1aafcb2269aea8d24aa912f24b3ce781c21591586d71196f030016c2d0f2"
+      "size": 46837,
+      "sha256": "edcab1b7dceeae220a6a53f1aedb3bc55cc81b7def7a51fc36611942053463b3"
     },
     {
       "path": "public/joe/results.js",
-      "size": 69951,
-      "sha256": "0526732316561947c962d1b8b70e370eae9ad4fb0dbf96e2324dcfbfe0c4c519"
+      "size": 70630,
+      "sha256": "f51d784c29a04a012324009200ce90dc0df5b6adc25d92b67f239a65967dc17e"
     },
     {
       "path": "public/joe/route.js",
@@ -264,13 +264,13 @@
     },
     {
       "path": "public/joe/settings-model.js",
-      "size": 52505,
-      "sha256": "23a3bd2dcf5f2ec31d00fbb20c0ea262cca9064780e3ad0ae4152837e95eb2df"
+      "size": 53236,
+      "sha256": "7919f850757605b780962d6d1d140abede8ca316b81c2fd3d207262e9cbf6395"
     },
     {
       "path": "public/joe/settings.js",
-      "size": 64619,
-      "sha256": "eb2b4bc57e55347781fc6fe4b3419ff29bba59f27c01eba050989d606a07f659"
+      "size": 64825,
+      "sha256": "6121d92b2cbb202d947a90dc2211d91afedeb6ff4560eb70bc07a3692f8083b6"
     },
     {
       "path": "public/joe/terms.js",
