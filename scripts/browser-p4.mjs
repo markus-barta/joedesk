@@ -23,7 +23,7 @@ import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
 import { CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
 import { runResultsBudget, resultsBudgetTable } from './browser/results-budget.mjs';
-import { designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } from './browser/results.mjs';
+import { createResultsFixtures, createResultsView, designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } from './browser/results.mjs';
 import { realResultsFixtures } from './results-fixtures.mjs';
 import { P4_SCENARIOS, createP4Views, createP4ViewRecorder, p4ViewKey, p4WorkerBatches, selectP4Views, summarizeP4Views } from './results-gate-plan.mjs';
 import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs';
@@ -350,7 +350,8 @@ const SAY = ['#rheroL .say'];
 // The calendar's 42 day slots, 6 week cells and the weekday row, hidden ones
 // included: a month's days change, its grid never does.
 const SLOTS = `[...document.querySelectorAll('#cal > *')].map((el, i) => { const r = el.getBoundingClientRect(); return { key: \`slot#\${i}\`, top: r.top + scrollY, left: r.left, height: r.height, width: r.width }; })`;
-const rects = async (page, list) => [...await page.evaluate(`__audit.rects(${JSON.stringify(list)})`), ...(list === SHIFT ? await page.evaluate(SLOTS) : [])];
+const rects = (page, list, slots = list === SHIFT) => page.evaluate(
+  `__audit.rects(${JSON.stringify(list)})${slots ? `.concat(${SLOTS})` : ''}`);
 // Measure actual glyph bounds, not just scrollWidth: inline-flex numerals can
 // spill into a neighbour while their parent reports no scroll overflow.
 function metricGeometry() {
@@ -611,7 +612,6 @@ async function assertResultsLinks(page, ix, inputs, board, record) {
     await expect({ period: 'day', date: today, desk: 'j' }, 'a cold date before the first step falls back to today; the rest applies', marchIx);
   } finally {
     await serve(served(record, board));
-    await load(page, board.url, 'results');
   }
 }
 
@@ -643,8 +643,7 @@ async function assertNarrowSentence(page, viewport, theme, tag, want) {
         assert.ok(g.scroll <= g.client, `${why}: no document overflow`);
       };
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
-        await click(page, `#periodSeg [data-period="${period}"]`);
-        await click(page, `#deskSeg [data-desk="${desk}"]`);
+        await selectResults(period, desk);
         const g = await probe(), why = `${tag} @${width} ${period} ${desk}`, state = stateOf(g.text);
         said.push(g.text);
         assert.equal(state, want(period, desk), `${why}: the state shown (${N(g.text)})`);
@@ -669,8 +668,7 @@ async function assertNarrowSentence(page, viewport, theme, tag, want) {
     }
   } finally {
     await configure(page, viewport, theme);
-    await click(page, '#periodSeg [data-period="week"]');
-    await click(page, '#deskSeg [data-desk="all"]');
+    await reset();
   }
   return said;
 }
@@ -714,21 +712,39 @@ function viewInputs(snapshot, servedHistory, nowMs) {
   return { today: M.viennaDate(nowMs), todayUnits, nowMs, cols, cuts: M.basisCuts(cols, current, nowMs) };
 }
 
+const fixtures = createResultsFixtures();
+// Only results.json changed. The named refresh awaits worker or fallback
+// acceptance and its render, without fetching the same week of history.
+const refreshResults = () => page.evaluate("window.__joedesk.refresh('results')");
+
 // One board with the design scenario at a given time (edit: changes to its
 // snapshot or history before they reach the board).
 async function designBoard(now = NOW, fleetConfig = null, edit = null) {
-  const { snapshot, history } = scenario(now, now === NOW ? {} : { historyFrom: at(now, -7 * 86400) });
+  const { snapshot, history } = now === NOW ? fixtures.board() : scenario(now, { historyFrom: at(now, -7 * 86400) });
   if (edit) { edit({ snapshot, history }); measureHistory(history); }
   const board = await newBoard({ history, fleetConfig });
   board.setNow(now);
   const r = await board.push(snapshot);
   if (r.status !== 200) throw new Error(`scenario push failed: ${JSON.stringify(r.body)}`);
   board.setNow(at(now, 9));
+  return { board, snapshot };
+}
+
+// Only model comparisons need a second, host-side read of the served history.
+async function modelBoard(now = NOW, edit = null) {
+  const { board, snapshot } = await designBoard(now, null, edit);
   const servedHistory = await (await fetch(`${board.url}history.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
   const inputs = viewInputs(snapshot, servedHistory, Date.parse(at(now, 9)));
   return { board, snapshot, inputs };
 }
-const reset = async () => { for (const s of ['#periodSeg [data-period="week"]', '#deskSeg [data-desk="all"]']) await click(page, s); };
+
+// Both handlers render synchronously. Keep both clicks, including repeated
+// selections, and wait for both paint frames at the state we actually inspect.
+async function selectResults(period, desk) {
+  await page.evaluate(`document.querySelector('#periodSeg [data-period="${period}"]').click()`);
+  await click(page, `#deskSeg [data-desk="${desk}"]`);
+}
+const reset = () => selectResults('week', 'all');
 
 const parallelism = availableParallelism();
 const batches = p4WorkerBatches({ cpus: parallelism, zoneSubset, focused: Boolean(process.env.JOED_P4_ONLY) }, selectedNames);
@@ -742,8 +758,8 @@ try {
   if (run('design')) {
     // 1 · The design record at every viewport and theme: craft audit, every
     // period × desk against the model, no shift, By desk, calendar, a day, the chart.
-    const { board, inputs } = await designBoard();
-    const record = designResults(NOW);
+    const { board, inputs } = await modelBoard();
+    const record = fixtures.record();
     const ix = M.indexResults({ ...record, receivedAt: record.receivedAt });
     await serve(served(record, board));
     for (const viewport of VIEWPORTS) for (const theme of THEMES) {
@@ -772,11 +788,11 @@ try {
           const target = await page.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
           await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [target] });
           await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+          await settle(page);
         } else {
           await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
           await key(page, 'Enter');
         }
-        await settle(page);
         const tip = await page.evaluate(`({ on: document.getElementById('tip').classList.contains('on'), pinned: document.getElementById('tip').classList.contains('pinned'), text: document.getElementById('tip').innerText, expanded: document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded') })`);
         check('AC-39', `${tag}: ${helpButton.title} info opens its existing explanation by ${viewport.mobile ? 'touch' : 'keyboard'}`, tip.on && tip.pinned && tip.expanded === 'true' && tip.text.startsWith(helpButton.title) && N(tip.text).includes(N(TERMS[helpButton.key][1])), tip);
         await key(page, 'Escape');
@@ -791,8 +807,7 @@ try {
       const base = await rects(page, SHIFT), baseSay = await rects(page, SAY);
       let moved = [];
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
-        await click(page, `#periodSeg [data-period="${period}"]`);
-        await click(page, `#deskSeg [data-desk="${desk}"]`);
+        await selectResults(period, desk);
         const r = await page.evaluate(RES);
         await checkMetricGeometry(page, `${tag} ${period} ${desk}`);
         const e = expected(ix, inputs, period, inputs.today, desk);
@@ -892,16 +907,15 @@ try {
       check('AC-9', `${tag}: no kept holding appears on Results`, !kept);
       if (viewport.name === '1440' && theme === 'light') await assertResultsLinks(page, ix, inputs, board, record);
     }
-    // More views for the visual check.
+    // These captures change only the period and desk on today's record.
+    const showDesign = createResultsView(page, board.url);
     for (const [viewport, theme, period, desk, name, what] of [[VIEWPORTS[0], 'light', 'day', 'all', 'day', 'Day: today, all desks (intraday points from History)'],
       [VIEWPORTS[0], 'light', 'month', 'joe', 'month-joe', 'Month: October, Joe'], [VIEWPORTS[0], 'dark', 'all', 'all', 'all', 'All time: the tracking marker'],
       [VIEWPORTS[1], 'dark', 'ytd', 'joel', 'ytd-joel', 'This year, Joel'], [VIEWPORTS[2], 'light', 'month', 'all', 'month', 'Month on a phone']]) {
       if (!view('design', name, viewport, theme)) continue;
-      await configure(page, viewport, theme);
-      await load(page, board.url, 'results');
+      await showDesign(viewport, theme);
       await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
-      await click(page, `#periodSeg [data-period="${period}"]`);
-      await click(page, `#deskSeg [data-desk="${desk}"]`);
+      await selectResults(period, desk);
       await shot(page, viewport, `${viewport.name}-${theme}-results-${name}`, `Results, ${what}`);
     }
     // AC-11 in the wide font that stands in for Linux's.
@@ -918,8 +932,7 @@ try {
       const base = await rects(page, SHIFT), baseSay = await rects(page, SAY);
       let moved = [];
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
-        await click(page, `#periodSeg [data-period="${period}"]`);
-        await click(page, `#deskSeg [data-desk="${desk}"]`);
+        await selectResults(period, desk);
         moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height']), shifted(baseSay, await rects(page, SAY), ['top', 'left']));
         if (period === 'month' && desk === 'all') { for (let i = 0; i < 2; i++) await click(page, '#prevPer'); for (let i = 0; i < 2; i++) await click(page, '#nextPer'); moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height'])); }
       }
@@ -935,7 +948,7 @@ try {
 
   if (run('fixtures')) {
     // 2 · The results v2 fixtures: scratches, no losers, a drawdown, the empty record.
-    const baseline = await designBoard();
+    const baseline = await modelBoard();
     const viewports = [[VIEWPORTS[0], 'light'], [VIEWPORTS[0], 'dark'], [VIEWPORTS[1], 'dark'], [VIEWPORTS[2], 'light'], [VIEWPORTS[2], 'dark']];
     const cases = [
       ['scratches', 'day', '2026-10-13', r => {
@@ -961,23 +974,26 @@ try {
         [name, 'all', M.viennaDate(Date.parse(now)), () => true, 'Anonymized real producer Results', payload, now]),
     ];
     for (const [name, period, anchor, ok, what, realPayload, now] of cases) {
-      const { board, inputs } = now ? await designBoard(now) : baseline;
+      if (!viewports.some(([v, t]) => hasViews('fixtures', v, t, [name]))) continue;
+      const { board, inputs } = now ? await modelBoard(now) : baseline;
       const payload = realPayload ? { ...realPayload, receivedAt: realPayload.receivedAt ?? now } : fixture(name);
       await serve(realPayload ? () => ({ body: payload, clock: board.clock }) : served(payload, board));
+      const showFixture = createResultsView(page, board.url, { opensDay: period === 'day' });
+      const e = expected(M.indexResults(payload), inputs, period, anchor, 'all');
       for (const [viewport, theme] of viewports) {
         if (!view('fixtures', name, viewport, theme)) continue;
         const tag = `${name} @${viewport.name} ${theme}`;
-        await configure(page, viewport, theme);
-        await load(page, board.url, 'results');
-        await click(page, `#periodSeg [data-period="${period}"]`);
-        await click(page, '#tiles summary');
-        // Step to the anchor's period.
-        for (let i = 0; i < 12 && !(await page.evaluate(`document.querySelector('#cal [data-day="${anchor}"]')?.classList.contains('${period === 'month' ? 'cell' : 'inper'}')`)); i++) await click(page, '#prevPer');
-        if (period === 'day') await click(page, `#cal [data-day="${anchor}"]`);
-        if (period === 'month') for (let i = 0; i < 2 && (await page.evaluate(RES)).cal.title !== `${M.MONTH[Number(anchor.slice(5, 7)) - 1]} ${anchor.slice(0, 4)}`; i++) await click(page, '#prevPer');
+        const fresh = await showFixture(viewport, theme);
+        if (fresh) {
+          await click(page, `#periodSeg [data-period="${period}"]`);
+          await click(page, '#tiles summary');
+          // Step to the anchor's period.
+          for (let i = 0; i < 12 && !(await page.evaluate(`document.querySelector('#cal [data-day="${anchor}"]')?.classList.contains('${period === 'month' ? 'cell' : 'inper'}')`)); i++) await click(page, '#prevPer');
+          if (period === 'day') await click(page, `#cal [data-day="${anchor}"]`);
+          if (period === 'month') for (let i = 0; i < 2 && (await page.evaluate(RES)).cal.title !== `${M.MONTH[Number(anchor.slice(5, 7)) - 1]} ${anchor.slice(0, 4)}`; i++) await click(page, '#prevPer');
+        }
+        assert.ok(await page.evaluate("document.querySelector('#tiles details.more-stats').open"), `${tag}: More stats is expanded for the audit`);
         const r = await page.evaluate(RES);
-        const ix = M.indexResults(payload);
-        const e = expected(ix, inputs, period, anchor, 'all');
         compare(tag, r, e);
         check('AC-16', `${tag}: complete sections, explained dashes and no invented zeros`,
           Boolean(r.say.trim()) && r.split.length === 4 && r.split.every(v => v.trim()) &&
@@ -994,7 +1010,7 @@ try {
     // AC-16: before tracking starts (August) the design record is empty too.
     if (view('fixtures', 'before-tracking', VIEWPORTS[0], 'light')) {
       const { board } = baseline;
-      await serve(served(designResults(NOW), board));
+      await serve(served(fixtures.record(), board));
       await configure(page, VIEWPORTS[0], 'light');
       await load(page, board.url, 'results');
       await click(page, '#periodSeg [data-period="month"]');
@@ -1008,7 +1024,7 @@ try {
 
   if (run('states')) {
     // 3 · No push yet (the server's own answer), unavailable, stale, retained, KEEP mismatch.
-    const record = designResults(NOW);
+    const record = fixtures.record();
     const shiftOf = async () => rects(page, SHIFT);
     for (const [viewport, theme] of VIEWPORTS.flatMap(v => THEMES.map(t => [v, t]))) {
       if (!hasViews('states', viewport, theme, ['not-received', 'stale-retained', 'auth', 'invalid'])) continue;
@@ -1032,7 +1048,8 @@ try {
           nw.rows.every(x => x.val.trim() === '—') && nw.cal.cells.length >= 28 && !/€\s?0,00/.test(`${nw.say}${nw.split.join('')}`) && nw.curve?.aria === 'Results are unavailable' && nw.curve.empty, nw);
         const before = await shiftOf();
         await click(page, '#periodSeg [data-period="month"]'); await click(page, '#deskSeg [data-desk="joel"]'); await click(page, '#prevPer');
-        check('AC-16', `${tag}: before the first push, period and desk switches still work and move nothing`, (await page.evaluate(RES)).label.startsWith('Last month') && !shifted(before, await shiftOf(), ['top', 'left', 'height']).length, shifted(before, await shiftOf()).slice(0, 3));
+        const after = await shiftOf();
+        check('AC-16', `${tag}: before the first push, period and desk switches still work and move nothing`, (await page.evaluate(RES)).label.startsWith('Last month') && !shifted(before, after, ['top', 'left', 'height']).length, shifted(before, after).slice(0, 3));
         if (viewport.name === '1440' || viewport.mobile) await shot(page, viewport, `${viewport.name}-${theme}-results-not-received`, 'Results before the first accepted push: the existing unavailable state');
         await reset();
       }
@@ -1060,7 +1077,7 @@ try {
           !shifted(freshRects, await shiftOf(), ['top', 'left', 'height']).length, { status: stale.status, display: [fresh.display, stale.display] });
         if (viewport.name === '1440') await shot(page, viewport, `${viewport.name}-${theme}-results-stale`, 'Results, the record received 5 min ago: its age and reason in the chart box');
         await serve(() => ({ fail: 'ConnectionRefused' }));
-        await page.evaluate('window.__joedesk.refresh()');
+        await refreshResults();
         await waitFor(page, `/refresh failed/.test(document.getElementById('resStatus').innerText)`);
         await settle(page);
         const kept = await page.evaluate(RES);
@@ -1154,8 +1171,10 @@ try {
   if (run('cards')) {
     // 5 · Fresh check-ins stay quiet; stale check-ins retain their original
     // name-row placement and 44 px term target at 390 px.
+    // Only the clock advances. Reset it before each fresh Desk load.
+    const { board } = await designBoard();
     for (const [theme, font] of [['light', null], ['dark', null], ['light', WIDE_FONT]]) {
-      const { board } = await designBoard();
+      board.setNow(at(NOW, 9));
       const viewport = VIEWPORTS[2], tag = `390 ${theme}${font ? ' wide font' : ''}`;
       if (!view('cards', font ? 'wide-font' : 'normal', viewport, theme)) continue;
       await configure(page, viewport, theme);
@@ -1163,7 +1182,7 @@ try {
       await setDeskDisclosures(page, true);
       if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
       check('P3-follow-up', `${tag}: fresh desk check-ins are hidden`, await page.evaluate(`![...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim())`));
-      board.setNow(at(NOW, 75)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
+      board.setNow(at(NOW, 75)); await page.evaluate("window.__joedesk.refresh('state')"); await settle(page);
       const cards = await page.evaluate(`[...document.querySelectorAll('.dcard header')].map(h => {
         const b = el => el.getBoundingClientRect(), name = b(h.querySelector('h3')), hb = b(h.querySelector('.hb')), head = b(h), state = b(h.querySelector('.state')), go = b(h.querySelector('.card-go'));
         const term = h.querySelector('.hb .term'), r = b(term), a = getComputedStyle(term, '::after');
@@ -1190,9 +1209,8 @@ try {
   if (run('r1')) {
     // 6 · Fix round 1 (Codex review r1) in the page, at 1440 light and 390 dark.
     const pair = [[VIEWPORTS[0], 'light'], [VIEWPORTS[2], 'dark']];
-    const open = async (board, period, desk) => {
-      await click(page, `#periodSeg [data-period="${period}"]`);
-      await click(page, `#deskSeg [data-desk="${desk}"]`);
+    const open = async (period, desk) => {
+      await selectResults(period, desk);
       return page.evaluate(RES);
     };
     const tileOf = (r, k) => r.tiles.find(x => x.k === k);
@@ -1200,8 +1218,8 @@ try {
     // the change there is no result, dip or line; the change is said as such.
     {
       const CHANGE = Date.parse('2026-10-14T13:00:00.000Z');
-      const { board, inputs } = await designBoard(NOW, null, ({ history }) => { for (const p of history.points) if (Date.parse(p.t) < CHANGE) p.desks.j.historyBasis = 'j.paper.v1'; });
-      const record = designResults(NOW), ix = M.indexResults(record);
+      const { board, inputs } = await modelBoard(NOW, ({ history }) => { for (const p of history.points) if (Date.parse(p.t) < CHANGE) p.desks.j.historyBasis = 'j.paper.v1'; });
+      const record = fixtures.record(), ix = M.indexResults(record);
       if (view('r1', 'basis-inputs')) check('r1-basis', 'the page\'s inputs carry J\'s change of basis', inputs.cuts.length === 1 && inputs.cuts[0].desk === 'j' && inputs.cuts[0].at >= CHANGE && inputs.cuts[0].at < CHANGE + 300000, inputs.cuts);
       await serve(served(record, board));
       for (const [viewport, theme] of pair) {
@@ -1211,7 +1229,7 @@ try {
         await load(page, board.url, 'results');
         await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
         for (const period of PERIODS) for (const desk of DESK_CHOICES) {
-          const r = await open(board, period, desk), e = expected(ix, inputs, period, inputs.today, desk);
+          const r = await open(period, desk), e = expected(ix, inputs, period, inputs.today, desk);
           compare(`${tag} ${period} ${desk}`, r, e);
           const crosses = desk === 'all' || desk === 'j';
           const said = `No result ${e.per.phrase}: J’s bookkeeping basis changed on Wed 14${NB}Oct, and a change of basis is not a gain or a loss.`;
@@ -1223,11 +1241,11 @@ try {
         }
         await auditScreen(page, viewport, theme, 'results (basis change)');
         if (viewport.mobile) await assertNarrowSentence(page, viewport, theme, tag, (period, desk) => (desk === 'all' || desk === 'j' ? 'cut' : 'plain'));
-        await click(page, '#periodSeg [data-period="week"]'); await click(page, '#deskSeg [data-desk="all"]');
+        await reset();
         await shot(page, viewport, `${viewport.name}-${theme}-results-basis-change`, 'Results across J’s change of bookkeeping basis: no result, dip or line; the change said as such; Joe and Joel stand');
         if (viewport.mobile) {
           // Fix round 1: the longest real wording, all three desks changing their basis at 13:00 today.
-          const every = await designBoard(NOW, null, ({ history }) => { for (const p of history.points) if (Date.parse(p.t) < CHANGE) for (const d of DESKS) p.desks[d].historyBasis = `${d}.paper.v1`; });
+          const every = await modelBoard(NOW, ({ history }) => { for (const p of history.points) if (Date.parse(p.t) < CHANGE) for (const d of DESKS) p.desks[d].historyBasis = `${d}.paper.v1`; });
           assert.deepEqual(every.inputs.cuts.map(c => c.desk).sort(), [...DESKS].sort(), 'all three desks change their basis');
           try {
             await serve(served(record, every.board));
@@ -1245,11 +1263,11 @@ try {
     // (b) Medium: no current money for J. The record even has a close for
     // today; it never stands in for the money now.
     {
-      const { board, inputs, snapshot } = await designBoard(NOW, null, ({ snapshot }) => {
+      const { board, inputs, snapshot } = await modelBoard(NOW, ({ snapshot }) => {
         snapshot.desks[0].money.equity = null; snapshot.desks[0].money.reasons = { equity: 'retained_values' };
         snapshot.totals.equity = null; snapshot.totals.reasons = { equity: 'family_projection_unavailable' };
       });
-      const record = designResults(NOW);
+      const record = fixtures.record();
       const close = d => ({ equityClose: { amount: d === 'j' ? '4990' : snapshot.desks.find(x => x.id === d).money.equity.amount, currency: 'EUR' }, realisedNet: { amount: '0', currency: 'EUR' }, fees: { amount: '0', currency: 'EUR' }, trades: 0 });
       record.days.push({ date: inputs.today, desks: Object.fromEntries(DESKS.map(d => [d, close(d)])) });
       withTradeSummaries(record);
@@ -1263,7 +1281,7 @@ try {
         await load(page, board.url, 'results');
         await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
         for (const period of PERIODS) for (const desk of DESK_CHOICES) {
-          const r = await open(board, period, desk), e = expected(ix, inputs, period, inputs.today, desk);
+          const r = await open(period, desk), e = expected(ix, inputs, period, inputs.today, desk);
           compare(`${tag} ${period} ${desk}`, r, e);
           const blind = desk === 'all' || desk === 'j';
           check('r1-money-now', `${tag} ${period} ${desk}: ${blind ? 'Net, Still open and the dip stay unknown; today’s close never stands in' : 'its own numbers stand'}`, blind
@@ -1275,11 +1293,13 @@ try {
       }
       await serve(null);
     }
+    // The remaining records use identical, unedited state and history.
+    const baseline = await modelBoard();
     // (c) Medium: the hero chart's x axis is real time. Every drawn point
     // sits at its own time; 16 Sep → 13 Oct is 27 days wide and, with its
     // sessions missing from the record, a break in the line.
     {
-      const { board, inputs } = await designBoard();
+      const { board, inputs } = baseline;
       const payload = fixture('drawdown'), ix = M.indexResults(payload);
       await serve(served(payload, board));
       for (const [viewport, theme] of pair) {
@@ -1288,7 +1308,7 @@ try {
         await configure(page, viewport, theme);
         await load(page, board.url, 'results');
         for (const [period, desk] of [['all', 'j'], ['ytd', 'all'], ['week', 'joel'], ['month', 'j']]) {
-          const r = await open(board, period, desk), e = expected(ix, inputs, period, inputs.today, desk);
+          const r = await open(period, desk), e = expected(ix, inputs, period, inputs.today, desk);
           const c = M.curve(ix, e.per, desk === 'all' ? DESKS : [desk], M.moneyContext(ix, inputs, e.per, desk === 'all' ? DESKS : [desk]));
           const [d0, d1] = c.domain, pw = r.curve.width - 64 - 14;
           const segs = [[]];
@@ -1298,7 +1318,7 @@ try {
           const ok = got.length === want.length && got.every((xs, i) => xs.length === want[i].length && xs.every((x, j) => Math.abs(x - want[i][j]) <= 0.11));
           check('r1-time-axis', `${tag} ${period} ${desk}: each point at its own time on the period's real time axis${want.length > 1 ? ', the missing sessions a break' : ''}`, ok, { got, want });
         }
-        await click(page, '#periodSeg [data-period="all"]'); await click(page, '#deskSeg [data-desk="j"]');
+        await selectResults('all', 'j');
         await shot(page, viewport, `${viewport.name}-${theme}-results-time-axis`, 'Results, all time for J on the drawdown fixture: real time axis; 16 Sep → 13 Oct keeps its 27 days and breaks the line');
       }
       await serve(null);
@@ -1306,7 +1326,7 @@ try {
     // (d) Medium: large amounts are exact on the page (≥ € 100.000, full
     // precision), and (e) two equal days are two days, never "only day".
     {
-      const { board, inputs } = await designBoard();
+      const { board, inputs } = baseline;
       const eurOf = amount => ({ amount, currency: 'EUR' });
       const trade = (id, desk, closedAt, net, fees) => ({ id, desk, symbol: 'KO', company: 'Coca-Cola', side: 'long', quantity: '1', openedAt: at(closedAt, -600), closedAt,
         entryPrice: { amount: '70.12', currency: 'USD' }, exitPrice: { amount: '70.48', currency: 'USD' }, grossEur: eurOf(unitsDecimal(decimalUnits(net) + decimalUnits(fees))), feesEur: eurOf(fees), netEur: eurOf(net),
@@ -1322,11 +1342,11 @@ try {
         await load(page, board.url, 'results');
         await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
         await click(page, '#tiles summary');
-        const j = await open(board, 'week', 'j');
+        const j = await open('week', 'j');
         compare(`${tag} week j`, j, expected(ix, inputs, 'week', inputs.today, 'j'));
         check('r1-exact', `${tag}: J's € 100.000,12345678 trade reads +€ 100.000,12 everywhere, rounded once`, N(j.split[0]) === N('+€ 100.000,12') && N(tileOf(j, 'besttrade').val) === N('+€ 100.000,12/—') &&
           N(tileOf(j, 'bestday').val) === N('+€ 100.000,12') && N(tileOf(j, 'avgtrade').val) === N('+€ 100.000,12'), { split: j.split, tiles: j.tiles.map(x => [x.k, x.val]) });
-        const all = await open(board, 'week', 'all');
+        const all = await open('week', 'all');
         await checkMetricGeometry(page, tag);
         compare(`${tag} week all`, all, expected(ix, inputs, 'week', inputs.today, 'all'));
         check('r1-exact', `${tag}: the week's closed trades are their exact sum (100.000,12345678 − 99.999,98765432 + 2), rounded once`, N(all.split[0]) === N('+€ 2,14') && N(tileOf(all, 'besttrade').val) === N('+€ 100.000,12/−€ 99.999,99'), { split: all.split });
@@ -1334,7 +1354,7 @@ try {
         check('r1-exact', `${tag}: the calendar shows the days in their cells' room (${viewport.mobile ? 'phones: 0,1M' : '100k'}), the label says them exactly`,
           N(cal['2026-10-12'].v) === '+100k' && N(cal['2026-10-13'].v) === '−100k' && N(cal['2026-10-12'].aria).includes(N('+€ 100.001,12 from 2 trades')) && N(cal['2026-10-13'].aria).includes(N('−€ 99.998,99 from 2 trades')) &&
           (await page.evaluate(`[...document.querySelectorAll('#cal [data-day="2026-10-12"] .vs, #cal [data-day="2026-10-13"] .vs')].map(e => e.textContent).join('|')`)) === '+0,1M|−0,1M', { d12: cal['2026-10-12'], d13: cal['2026-10-13'] });
-        const joel = await open(board, 'week', 'joel');
+        const joel = await open('week', 'joel');
         check('r1-days', `${tag}: two equal days are two days, never "only day"`, N(tileOf(joel, 'bestday').val) === N('+€ 1,00/+€ 1,00') && tileOf(joel, 'bestday').mean === `Mon 12${NB}Oct · Tue 13${NB}Oct`, tileOf(joel, 'bestday'));
         await click(page, '#deskSeg [data-desk="all"]');
         await auditScreen(page, viewport, theme, 'results (large amounts)');
@@ -1738,7 +1758,7 @@ try {
     }
     withTradeSummaries(baseline);
     const viewports = [VIEWPORTS.find(v => v.name === '390'), { name: '360', width: 360, height: 780, mobile: true }];
-    const geometry = async () => [...await rects(page, ['.calcard', '.cal-head', '#cal', '#calTitle', '#prevMonth', '#nextMonth', '.cal-legend', 'footer.foot']), ...await page.evaluate(SLOTS)];
+    const geometry = () => rects(page, ['.calcard', '.cal-head', '#cal', '#calTitle', '#prevMonth', '#nextMonth', '.cal-legend', 'footer.foot'], true);
     const crop = async (name, what) => {
       const clip = await page.evaluate(`(() => { const r = document.querySelector('.calcard').getBoundingClientRect();
         return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
@@ -1811,7 +1831,7 @@ try {
         viewport.width <= 382 ? 3 : 7, `${tag}: phone-calendar measures the expected agenda or seven-column layout`);
       const before = await geometry();
       await serve(served(record, board));
-      await page.evaluate('window.__joedesk.refresh()');
+      await refreshResults();
       await waitFor(page, `document.querySelector('#cal [data-day="2026-10-09"].l1 .vs')?.textContent === '0'`);
       await settle(page);
       await inspectMonth(viewport, theme, '2026-10');
@@ -1894,7 +1914,7 @@ try {
     for (const viewport of VIEWPORTS) for (const theme of THEMES) {
       if (!view('ingress', 'live-stale-recovery', viewport, theme)) continue;
       const { board, snapshot } = await designBoard();
-      const record = designResults(NOW); delete record.receivedAt;
+      const record = fixtures.record(); delete record.receivedAt;
       const pushed = await board.pushResults(record);
       check('results-ingress', `${viewport.name} ${theme}: the real results inbox accepts v2`, pushed.status === 200, pushed);
       const fallback = viewport.mobile && theme === 'dark';
@@ -1918,7 +1938,7 @@ try {
       const rejected = await board.pushResults(bad, { status: 422, reason: 'contract_invalid' });
       check('results-ingress', `${viewport.name} ${theme}: a bad pushed record is rejected with 422 contract_invalid`,
         rejected.status === 422 && rejected.body.reason === 'contract_invalid', rejected);
-      await page.evaluate('window.__joedesk.refresh()');
+      await refreshResults();
       await waitFor(page, `/last update was rejected/.test(document.getElementById('resStatus').innerText)`);
       const retained = await page.evaluate(RES);
       check('results-ingress', `${viewport.name} ${theme}: rejection header keeps the record and its age while stopped DATA still withholds money now`,
@@ -1950,7 +1970,7 @@ try {
     let seq = baseline.seq;
     const push = async record => {
       check('period-hint', 'the dedicated snapshot accepts through real ingress', (await board.pushResults({ ...record, seq: ++seq })).status === 200);
-      await page.evaluate('window.__joedesk.refresh()');
+      await refreshResults();
     };
     const probe = () => page.evaluate(`(${(() => {
       const say = document.querySelector('#rheroL .say'), box = say.getBoundingClientRect(), cs = getComputedStyle(say);
@@ -2006,8 +2026,7 @@ try {
       check('period-hint', `${tag}: baseline ingress accepts`, (await board.pushResults({ ...baseline, seq: ++seq })).status === 200);
       await configure(page, viewport, theme);
       await load(page, board.url, 'results');
-      await click(page, '#periodSeg [data-period="month"]');
-      await click(page, '#deskSeg [data-desk="all"]');
+      await selectResults('month', 'all');
       await waitFor(page, 'document.querySelector("#tiles .tval .num")');
       await click(page, '#tiles summary');
       const geometry = await rects(page, fixed), reserve = await probe(), baselineChart = await chart();
@@ -2040,8 +2059,7 @@ try {
           if (period === 'month') check('period-hint', `${tag} ${desk}: hero and calendar counts agree`, p.hint === p.monthHint, p);
         }
       }
-      await click(page, '#periodSeg [data-period="month"]');
-      await click(page, '#deskSeg [data-desk="all"]');
+      await selectResults('month', 'all');
       check('period-hint', `${tag}: the full-hero crop includes the unchanged chart`, baselineChart === await chart());
       if (viewport.name === '1024') {
         const wrapped = await probe();
@@ -2157,7 +2175,7 @@ try {
       } else check('partial-days', `${label}: accepted ingress`, accepted.status === 200);
       // A reason on today changes the panel but leaves calendar HTML intact.
       // refresh resolves after the worker/fallback read; then wait for paint.
-      await page.evaluate('window.__joedesk.refresh().then(() => new Promise(requestAnimationFrame))');
+      await refreshResults();
       const count = record.trades.filter(t => t.closedAt.startsWith(partialTrade)).length;
       await waitFor(page, `document.querySelector('#cal [data-day="${partialTrade}"] .n').textContent === ${JSON.stringify(
         record === missing ? 'Stale' : record.days.find(d => d.date === partialTrade)?.coverage === 'partial' ? 'Partial' :
@@ -2798,17 +2816,20 @@ try {
     // JOED-28: real ingress diagnostics through both read paths. The complete
     // and missing records share trade money, so geometry can be compared.
     await serve(null);
+    const { board } = await designBoard('2026-10-16T12:00:00.000Z');
+    const baseline = structuredClone(valid.results); delete baseline.receivedAt;
+    baseline.generatedAt = board.clock();
+    baseline.trades.push({ ...structuredClone(baseline.trades[0]), id: 'rt-missing-day',
+      openedAt: '2026-10-15T15:00:00.000Z', closedAt: '2026-10-15T15:00:00.000Z' });
+    // Fully covered baseline: JOED-30's separate scenario owns partial.
+    baseline.days.push({ date: '2026-10-15', desks: structuredClone(valid.results.days[0].desks) });
+    withTradeSummaries(baseline);
+    // Push the full sequence through real ingress for every fresh document.
+    let seq = baseline.seq;
     for (const viewport of VIEWPORTS) for (const theme of THEMES) {
       if (!view('missing-days', 'closed-open-recovery', viewport, theme)) continue;
       const tag = `${viewport.name} ${theme}`;
-      const { board } = await designBoard('2026-10-16T12:00:00.000Z');
-      const record = structuredClone(valid.results); delete record.receivedAt;
-      record.generatedAt = board.clock();
-      record.trades.push({ ...structuredClone(record.trades[0]), id: 'rt-missing-day',
-        openedAt: '2026-10-15T15:00:00.000Z', closedAt: '2026-10-15T15:00:00.000Z' });
-      // Fully covered baseline: JOED-30's separate scenario owns partial.
-      record.days.push({ date: '2026-10-15', desks: structuredClone(valid.results.days[0].desks) });
-      withTradeSummaries(record);
+      const record = { ...baseline, seq: seq++ };
       check('missing-days', `${tag}: covered day accepts`, (await board.pushResults(record)).status === 200);
       const fallback = viewport.mobile && theme === 'dark';
       const injection = fallback ? await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.Worker = undefined;' }) : null;
@@ -2820,10 +2841,10 @@ try {
       const covered = await page.evaluate(RES), before = await rects(page, SHIFT);
       const coveredSummary = await page.evaluate('document.querySelector("#daypanel .dp-sum").textContent');
       check('missing-days', `${tag}: covered day has no warning`, !await page.evaluate('Boolean(document.querySelector("#cal .day-warning"))'));
-      const missing = { ...structuredClone(record), seq: record.seq + 1 };
+      const missing = { ...structuredClone(record), seq: seq++ };
       missing.days = missing.days.filter(day => day.date !== '2026-10-15');
       check('missing-days', `${tag}: missing closed day accepts with 200`, (await board.pushResults(missing)).status === 200);
-      await page.evaluate('window.__joedesk.refresh()');
+      await refreshResults();
       await waitFor(page, `Boolean(document.querySelector('#cal [data-day="2026-10-15"] .day-warning'))`);
       const warned = await page.evaluate(RES);
       const marker = await page.evaluate(`(() => {
@@ -2872,16 +2893,16 @@ try {
       await click(page, '#deskSeg [data-desk="joe"]');
       check('missing-days', `${tag}: a desk without trades on that date has no warning`, !await page.evaluate(`Boolean(document.querySelector('#cal [data-day="2026-10-15"] .day-warning'))`));
       await click(page, '#deskSeg [data-desk="all"]');
-      const fixed = { ...record, seq: missing.seq + 1 };
+      const fixed = { ...record, seq: seq++ };
       check('missing-days', `${tag}: a covered replacement accepts`, (await board.pushResults(fixed)).status === 200);
-      await page.evaluate('window.__joedesk.refresh()');
+      await refreshResults();
       await waitFor(page, '!document.querySelector("#cal .day-warning")');
       check('missing-days', `${tag}: subsequent full coverage clears the warning`, (await page.evaluate(RES)).day.sum === covered.day.sum);
       // A trade on today's open Vienna date remains silent even without a day.
-      const open = { ...structuredClone(missing), seq: fixed.seq + 1 };
+      const open = { ...structuredClone(missing), seq: seq++ };
       open.trades.at(-1).openedAt = open.trades.at(-1).closedAt = '2026-10-16T10:00:00.000Z';
       check('missing-days', `${tag}: open date accepts`, (await board.pushResults(open)).status === 200);
-      await page.evaluate('window.__joedesk.refresh()');
+      await refreshResults();
       await waitFor(page, `document.querySelector('#cal [data-day="2026-10-15"] .n').textContent === 'no trades'`);
       check('missing-days', `${tag}: open date has no warning`, !await page.evaluate('Boolean(document.querySelector("#cal .day-warning"))'));
     }

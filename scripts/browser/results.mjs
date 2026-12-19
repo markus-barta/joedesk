@@ -5,6 +5,7 @@
 // New York session, with exact FX arithmetic: gross = quantity × price move ×
 // close rate, net = gross − fees.
 import { scenario, NOW, valid } from './board.mjs';
+import { configure, load, settle } from './shots.mjs';
 import { validateContract } from '../../contracts/index.mjs';
 import { marketSession, zonedInstant, viennaDay, NY } from '../../time.mjs';
 import { decimalUnits, unitsDecimal } from '../../contracts/decimal.mjs';
@@ -144,9 +145,38 @@ export function retainedPartialResults() {
   return { receivedAt, record };
 }
 
-export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 412 } = {}) {
+// One validated design scenario per P4 worker. A board can edit its history
+// and a test can rewrite its trades without changing the next fixture.
+export function createResultsFixtures(build = scenario) {
+  let template, record;
+  const design = () => template ??= build(NOW);
+  return {
+    board: () => structuredClone(design()),
+    record: () => structuredClone(record ??= designResults(NOW, { history: design().history })),
+  };
+}
+
+// Scope reuse to one frozen record. Phone text is fixed at startup and a
+// day selection opens a modal on phones, so both need fresh documents.
+export function createResultsView(page, url, { opensDay = false } = {}) {
+  let previous;
+  return async (viewport, theme) => {
+    await configure(page, viewport, theme);
+    const reload = !previous || previous.mobile !== viewport.mobile || (opensDay && viewport.mobile);
+    if (reload) await load(page, url, 'results');
+    else {
+      // Re-anchor ages to the frozen state clock after the previous audit.
+      await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
+      await page.evaluate('document.fonts.ready.then(() => true)');
+      await settle(page);
+    }
+    previous = viewport;
+    return reload;
+  };
+}
+
+export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 412, history = scenario(now).history } = {}) {
   const R = random(20261015);
-  const { history } = scenario(now);
   const today = viennaDay(now);
   // The last observed equity of each Vienna date in the History scenario.
   const observed = new Map();
@@ -219,7 +249,8 @@ export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 4
 // JOED-32's own accepted snapshots: two closed partial dates (one already
 // escalated), while all trade amounts and equity closes stay identical.
 export function periodHintResults(now = '2026-10-16T12:00:00.000Z') {
-  const baseline = designResults(now), partial = structuredClone(baseline);
+  const { snapshot, history } = scenario(now);
+  const baseline = designResults(now, { history }), partial = structuredClone(baseline);
   for (const day of partial.days.filter(d => ['2026-10-14', '2026-10-15'].includes(d.date))) {
     day.coverage = 'partial';
     day.partialReasons = ['history_gap'];
@@ -232,7 +263,6 @@ export function periodHintResults(now = '2026-10-16T12:00:00.000Z') {
   empty.days = empty.days.filter(day => day.date >= empty.trackingStart);
   // No closed trades alone is not empty: flatten every close to today's
   // observed equity so this snapshot exercises the actual empty hero branch.
-  const { snapshot } = scenario(now);
   const equity = Object.fromEntries(snapshot.desks.map(d => [d.id, d.money.equity]));
   for (const day of empty.days) for (const [id, desk] of Object.entries(day.desks)) desk.equityClose = structuredClone(equity[id]);
   const unknown = structuredClone(partial);
@@ -242,8 +272,8 @@ export function periodHintResults(now = '2026-10-16T12:00:00.000Z') {
 
 // The largest record the 8 MiB contract allows for this trade shape, for the
 // render budget: a year of sessions with many trades a day.
-export function largeResults(now = NOW, trades = 14000) {
-  const base = designResults(now);
+export function largeResults(now = NOW, trades = 14000, history) {
+  const base = designResults(now, { history });
   const out = structuredClone(base);
   const R = random(7);
   const sessions = [];
