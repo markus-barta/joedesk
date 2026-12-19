@@ -50,7 +50,7 @@ function ingress(now) {
 }
 const noData = cols => hm.missingBands(hm.DESK_IDS.map(id => hm.continuitySeries(cols, id, 'all', cols.t.at(-1)).gaps));
 
-test('JOED-145: the gate’s 1,231 large rows at 900 seconds keep recording through 14-day retention', t => {
+test('JOED-145: the gate’s 1,231 large rows at 900 seconds keep recording beyond 14 days', t => {
   // Every row includes all 16 money/FX cells and maximal bookkeeping detail.
   let history = historyValue(Array.from({ length: 1231 }, (_, i) => largePoint(START + i * 900e3)));
   const continuity = emptyContinuity(1);
@@ -61,7 +61,7 @@ test('JOED-145: the gate’s 1,231 large rows at 900 seconds keep recording thro
     history = appendLarge(history, START + i * 900e3, continuity);
     assert.ok(history.sizeBytes < HISTORY_CAP);
     assert.equal(history.points.at(-1).t, iso(START + i * 900e3));
-    assert.ok(Date.parse(history.points[0].t) >= START + i * 900e3 - 14 * DAY);
+    assert.equal(history.points[0].t, iso(START));
     assert.equal(validContinuity(continuity), true);
   }
   assert.ok(history.compactedThrough);
@@ -106,7 +106,7 @@ test('JOED-145: large rows with independent money extrema retain headroom at the
   t.diagnostic(`independent 16-series extrema: ${points.length} raw -> ${first.points.length} kept, ${value.sizeBytes} bytes`);
 });
 
-test('JOED-145: sidecar persists atomically alongside unchanged v2 rows, survives restart and prunes', t => {
+test('JOED-145: sidecar persists atomically alongside unchanged v2 rows, survives restart and a 15-day gap', t => {
   const dir = dirFor(t), original = seed(dir), now = iso(Date.parse(original.points.at(-1).t) + 900e3), writes = [];
   const model = createReadModel({ dataDir: dir, clock: () => now, write(file, ...args) { writes.push(file); atomicWrite(file, ...args); } });
   assert.equal(model.accept(ingress(now)).historyReason, null);
@@ -126,10 +126,10 @@ test('JOED-145: sidecar persists atomically alongside unchanged v2 rows, survive
   assert.deepEqual(readFileSync(join(dir, 'history-state.json')), bytes, 'opening provenance does not rewrite History');
   const cols = hm.toColumns(store.value.points, sidecar, store.value.seq);
   assert.ok(Array.from({ length: cols.n - 1 }, (_, k) => hm.observedInterval(cols, k + 1)).every(Boolean));
-  const later = iso(Date.parse(now) + 15 * DAY), expired = createReadModel({ dataDir: dir, clock: () => later });
+  const later = iso(Date.parse(now) + 15 * DAY), resumed = createReadModel({ dataDir: dir, clock: () => later });
   const next = ingress(later); next.seq++;
-  assert.equal(expired.accept(next).historyReason, null);
-  assert.deepEqual(expired.historyContinuity().intervals, []);
+  assert.equal(resumed.accept(next).historyReason, null);
+  assert.deepEqual(resumed.historyContinuity().intervals, sidecar.intervals);
 });
 
 for (const kind of ['missing', 'corrupt', 'future', 'oversized', 'wrong-sequence']) test(`JOED-145: ${kind} sidecar fails closed, preserves damaged bytes and leaves History bytes intact`, t => {
