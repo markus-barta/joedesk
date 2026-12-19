@@ -1,3 +1,42 @@
+import { settle, waitFor } from './shots.mjs';
+
+// The probe has already discarded the previous board. Only repeat that
+// navigation if the probe failed to leave us on a ready neutral document.
+// Always navigate to a fresh app document with its own workers and observers.
+export async function loadBudget(page, url, screen, ready, timeout) {
+  await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  const blank = await page.evaluate(`location.href === 'about:blank' && document.readyState === 'complete'`).catch(() => false);
+  if (!blank) {
+    await page.s('Page.navigate', { url: 'about:blank' });
+    await waitFor(page, `location.href === 'about:blank'`);
+  }
+  await page.s('Page.navigate', { url: `${url}#${screen}` });
+  const until = performance.now() + 15000;
+  await waitFor(page, `location.href !== 'about:blank' && document.readyState === 'complete'`);
+  // The initial worker reads dominate startup. Listen for their render's
+  // ready flag instead of polling over CDP until the entire record arrives.
+  await page.evaluate(`(async () => {
+    const root = document.documentElement;
+    if (root.dataset.ready !== '1') await new Promise((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        if (root.dataset.ready !== '1') return;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve();
+      });
+      observer.observe(root, { attributes: true, attributeFilter: ['data-ready'] });
+      const timer = setTimeout(() => {
+        observer.disconnect();
+        reject(new Error('timed out waiting for the board to be ready'));
+      }, ${Math.max(0, until - performance.now())});
+    });
+    await document.fonts.ready;
+  })()`);
+  // Desk rows and Results tiles must be present before the setup settle.
+  if (ready) await waitFor(page, ready, timeout);
+  await settle(page);
+}
+
 // Installed before navigation: retain timestamps and attribution, including
 // setup tasks, so a failed guard can be tied to a render/worker reply/layout.
 // This function is serialized into the page and must have no module closure.
