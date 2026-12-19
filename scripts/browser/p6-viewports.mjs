@@ -1,10 +1,37 @@
 import assert from 'node:assert/strict';
 import { availableParallelism } from 'node:os';
-import { functionalWaits, settle, THEMES, VIEWPORTS, waitFor } from './shots.mjs';
+import { configure, functionalWaits, load, settle, THEMES, VIEWPORTS, waitFor } from './shots.mjs';
 
 export async function prepareP6Page(page) {
   functionalWaits(page);
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `window.__copies=[]; Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.__copies.push(text);}},configurable:true});` });
+}
+
+// All P6 pushes share generatedAt. Once loaded, history and the other
+// fixtures stay fixed. Only state.json carries the clock, halt and recovery.
+export async function refreshP6Status(page) {
+  await page.evaluate("window.__joedesk.refresh('state')");
+  await settle(page);
+}
+
+// The phone finishes back on Settings in Pretty mode. Desktop edits and
+// discards a draft, leaving a toast that would cover the next theme's shots.
+// Always start a fresh document for desktop or a viewport change.
+export function createP6View(page, url) {
+  let previous;
+  return async (viewport, theme) => {
+    await configure(page, viewport, theme);
+    if (!viewport.mobile || previous !== viewport) {
+      await load(page, url, 'settings');
+    } else {
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+      await page.evaluate("window.__copies.length = 0; window.scrollTo(0, 0); window.__joedesk.refresh('state')");
+      await page.evaluate('document.fonts.ready.then(() => true)');
+      await settle(page);
+    }
+    await waitFor(page, `document.body.dataset.screen === 'settings' && matchMedia('(prefers-color-scheme: ${theme})').matches && document.querySelector('#grp-amy [data-row]')`);
+    previous = viewport;
+  };
 }
 
 // Touch holds the reveal until the copy feedback clears. Keyboard reveal

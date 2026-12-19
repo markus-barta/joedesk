@@ -17,7 +17,7 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
 const options = parseSignedOutOptions(process.argv.slice(2));
 const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativeShapes, reasons, screens, endpoints });
 let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
-const f = pageFixture(), account = accountHistory();
+const f = pageFixture();
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
 if (parentPort) plan = widthPlan(plan, workerData.width, workerData.part);
 console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
@@ -27,6 +27,9 @@ if (parallelWidths(plan)) {
   console.log(`${total} signed-out browser cases passed across both widths in ${((performance.now() - started) / 1000).toFixed(1)} s; all native auth shapes exercised on every transport per width`);
   process.exit(0);
 }
+// Account history is the largest fixed JSON response. Its status and reason
+// headers still come from the current case on every intercepted read.
+const account = JSON.stringify(accountHistory());
 const board = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
 board.setNow(f.data.receivedAt);
 let browser, checked = 0, stage = 'launch';
@@ -39,6 +42,25 @@ try {
   let settingsValue = { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null };
   const panels = () => Object.fromEntries(f.data.desks.flatMap(desk => ['equity', 'dayPnl', 'openPnl', 'totalPnl'].map(key =>
     [`desks.${desk.id}.${key}`, { value: desk.money[key], state: 'broken', reason, retained: false, ageSeconds: 125 }])));
+  // Every recovery still loads a new document and workers. Reuse just
+  // this fixture server's successful script and stylesheet responses,
+  // including their exact MIME and security headers, across reloads.
+  const assets = new Map();
+  async function serveAsset({ params, sessionId }) {
+    const { requestId, request, responseStatusCode, responseHeaders, responseErrorReason } = params;
+    if (responseStatusCode === undefined && !responseErrorReason) {
+      const cached = assets.get(request.url);
+      return cached
+        ? browser.send('Fetch.fulfillRequest', { requestId, ...cached }, sessionId)
+        : browser.send('Fetch.continueRequest', { requestId, interceptResponse: true }, sessionId);
+    }
+    if (responseStatusCode === 200 && !responseErrorReason) {
+      const { body, base64Encoded } = await browser.send('Fetch.getResponseBody', { requestId }, sessionId);
+      assets.set(request.url, { responseCode: 200, responseHeaders,
+        body: base64Encoded ? body : Buffer.from(body).toString('base64') });
+    }
+    return browser.send('Fetch.continueRequest', { requestId }, sessionId);
+  }
   browser.on(async m => {
     if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
     const { requestId, request } = m.params, url = new URL(request.url);
@@ -47,19 +69,24 @@ try {
         ...(reason ? [{ name: 'X-Joe-Feed-Reason', value: reason }] : []), ...headers],
       body: Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload)).toString('base64') }, m.sessionId);
     try {
-      if (url.origin === new URL(board.url).origin && request.method === 'POST' && url.pathname === '/joe/fleet-config/propagate' && fleetPaused) {
+      const local = url.origin === new URL(board.url).origin;
+      if (local && request.method === 'POST' && url.pathname === '/joe/fleet-config/propagate' && fleetPaused) {
         fleetPaused(send); fleetPaused = null; return;
       }
-      if (url.origin === new URL(board.url).origin && request.method === 'POST' && url.pathname === '/joe/board-settings.json' && settingsPaused) {
+      if (local && request.method === 'POST' && url.pathname === '/joe/board-settings.json' && settingsPaused) {
         settingsValue = { ...JSON.parse(request.postData), reason: null };
         settingsPaused(send); settingsPaused = null; return;
       }
-      if (url.origin !== new URL(board.url).origin || request.method !== 'GET') {
+      if (!local || request.method !== 'GET') {
         failures.push('unexpected external request or write');
         await browser.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, m.sessionId); return;
       }
       const path = url.pathname.slice('/joe/'.length);
-      if (!endpoints.includes(path)) { await browser.send('Fetch.continueRequest', { requestId }, m.sessionId); return; }
+      if (!endpoints.includes(path)) {
+        if (/\.(?:m?js|css)$/.test(path)) await serveAsset(m);
+        else await browser.send('Fetch.continueRequest', { requestId }, m.sessionId);
+        return;
+      }
       if (path === nonAuthOnly) { await send(503, path === 'results.json' ? { reason: 'feed_not_received' } : {}); return; }
       if (fail503 && (!only || path !== only)) { await send(503, '{}'); return; }
       if (expired && (!only || only === path)) {
