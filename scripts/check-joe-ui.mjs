@@ -9,13 +9,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../public/joe/", import.meta.url));
 const names = (await readdir(root)).filter(name => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
-const files = Object.fromEntries(await Promise.all(names.map(async name => [name, await readFile(join(root, name), "utf8")])));
-const modules = Object.entries(files).filter(([name]) => name.endsWith(".js"));
+const sources = await Promise.all(names.map(async name => [name, await readFile(join(root, name), "utf8")]));
+const files = Object.fromEntries(sources);
+const modules = sources.filter(([name]) => name.endsWith(".js"));
 const failures = [];
 const required = (ok, message) => { if (!ok) failures.push(message); };
 
 const GLYPHS = /[▲▼►◄✓✔✕✖★☆⚠ⓘ◷⏸⛔→←↑↓↗↘•›‹»«÷]/;
-for (const [name, text] of Object.entries(files)) required(!GLYPHS.test(text), `${name}: text glyph used as an icon (${text.match(GLYPHS)?.[0]})`);
+for (const [name, text] of sources) {
+  const glyph = text.match(GLYPHS)?.[0];
+  required(!glyph, `${name}: text glyph used as an icon (${glyph})`);
+}
 
 const css = files["app.css"];
 required(!/font-style:\s*italic/.test(css), "app.css: no italics");
@@ -84,7 +88,9 @@ for (const [name, text] of modules) {
     required(!/\b(TODO|FIXME|HOSTD-\d+|JOED-\d+|NIX-\d+|OPS-\d+)\b/.test(body) || name === "terms.js" && /OPS-266/.test(body), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
   }
 }
-required(!/GridStack|gridstack|layout-v1|phone-order/.test(Object.values(files).join("\n")), "no layout manager or layout storage");
+// None of these markers can span the newline between files.
+const layoutMarkers = ["GridStack", "gridstack", "layout-v1", "phone-order"];
+required(!sources.some(([, text]) => layoutMarkers.some(marker => text.includes(marker))), "no layout manager or layout storage");
 required(!/\b(TODO|FIXME|HOSTD-\d+|JOED-\d+)\b/.test(files["index.html"].replace(/<!--[\s\S]*?-->/g, "")), "index.html: implementer string");
 
 const model = files['settings-model.js'] ?? '';
