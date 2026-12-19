@@ -61,10 +61,30 @@ async function swipe(page, from, to, steps = 8) {
   await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
+// Serialized into the page. These buttons render synchronously with reduced
+// motion. Give each click its own frame for text fixes and layout, and record
+// the address and boxes together before the next click can change either.
+export async function readHistorySwitches(selectors) {
+  const readings = [];
+  for (const [step, expected, shiftKey = false] of [
+    ['[data-range="1d"]'], ['[data-range="all"]'], ['[data-range="1m"]'], ['[data-range="ytd"]'],
+    ['[data-hdesk="j"]', 'j'], ['[data-hdesk="joel"]', 'joel'], ['[data-hdesk="j"]', 'j,joel', true],
+    ['[data-hdesk="all"]', 'all'], ['[data-hdesk="joe"]', 'joe'], ['[data-hdesk="joe"]', 'none', true],
+    ['[data-hdesk="all"]', 'all'], ['[data-hdesk="all"]', 'all'], ['[data-range="1w"]'],
+  ]) {
+    document.querySelector(`.hist-tools ${step}`).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+    await new Promise(requestAnimationFrame);
+    const desk = new URLSearchParams(location.hash.split('?')[1]).get('desk');
+    readings.push({ step, expected, shiftKey, desk, boxes: __audit.rects(selectors) });
+  }
+  return readings;
+}
+
 export async function historyControlChecks({ page, viewport, theme, check, settle, configure, rects, moves }) {
   const tag = `${viewport.name} ${theme} history controls`;
   const state = () => page.evaluate(STATE);
-  const preset = async range => { await page.evaluate(`document.querySelector('#histRange [data-range="${range}"]').click()`); await settle(page); return state(); };
+  const selectRange = range => page.evaluate(`document.querySelector('#histRange [data-range="${range}"]').click()`);
+  const preset = async range => { await selectRange(range); return state(); };
   const plot = (s, fraction) => ({ x: s.chart.left + 64 + (s.chart.width - 78) * fraction, y: s.chart.top + s.chart.height / 2 });
   const strip = (s, fraction) => ({ x: s.track.left + s.track.width * fraction, y: s.track.top + s.track.height / 2 });
   const away = async () => { await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 }); await page.evaluate('document.activeElement?.blur()'); await settle(page); };
@@ -95,19 +115,12 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     await page.evaluate(`document.querySelector('#histMeasure [data-measure="${measure}"]').click()`);
     await settle(page);
     const before = await rects(SHIFT), shifts = [];
-    for (const [step, expected, shiftKey = false] of [
-      ['[data-range="1d"]'], ['[data-range="all"]'], ['[data-range="1m"]'], ['[data-range="ytd"]'],
-      ['[data-hdesk="j"]', 'j'], ['[data-hdesk="joel"]', 'joel'], ['[data-hdesk="j"]', 'j,joel', true],
-      ['[data-hdesk="all"]', 'all'], ['[data-hdesk="joe"]', 'joe'], ['[data-hdesk="joe"]', 'none', true],
-      ['[data-hdesk="all"]', 'all'], ['[data-hdesk="all"]', 'all'], ['[data-range="1w"]'],
-    ]) {
-      await page.evaluate(`document.querySelector('.hist-tools ${step}').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shiftKey} }))`);
-      await settle(page);
+    const readings = await page.evaluate(`(${readHistorySwitches})(${JSON.stringify(SHIFT)})`);
+    for (const { step, expected, shiftKey, desk, boxes } of readings) {
       if (expected) {
-        const desk = await page.evaluate("new URLSearchParams(location.hash.split('?')[1]).get('desk')");
         check('JOED-145', `${tag}: ${measure} ${shiftKey ? 'Shift+' : ''}${step} selects ${expected}`, desk === expected, desk);
       }
-      shifts.push(...moves(before, await rects(SHIFT)).map(m => ({ step, ...m })));
+      shifts.push(...moves(before, boxes).map(m => ({ step, ...m })));
     }
     check('no-shift', `${tag}: in ${measure === 'change' ? 'Change' : 'Money'}, switching presets and desks moves nothing`, !shifts.length, shifts.slice(0, 6));
   }
@@ -179,7 +192,7 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     check('JOED-145', `${tag}: a plain vertical wheel over the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
     await page.evaluate('window.scrollTo(0, 0)');
     await settle(page);
-    await page.evaluate(`document.querySelector('#histRange [data-range="1d"]').click()`);
+    await selectRange('1d');
     // A wheel gesture keeps its meaning until the wheel rests for 200 ms.
     await new Promise(resolve => setTimeout(resolve, 260));
     await settle(page);
@@ -274,7 +287,7 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
       near(t.x0, fitted.x0, 1000) && near(t.x1, fitted.x1, 1000), t);
     await press(page, 'Escape');
     await away();
-    await preset('1w');
+    await selectRange('1w');
     return;
   }
 
@@ -284,7 +297,9 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
   // contact can land on the phone nav and lift outside the viewport.
   const centred = async range => {
     await page.evaluate(`document.getElementById('histChart').scrollIntoView({ block: 'center', behavior: 'instant' })`);
-    return preset(range);
+    await selectRange(range);
+    await settle(page);
+    return state();
   };
   let s = await centred('1d');
   const mid = plot(s, 0.5);
@@ -321,7 +336,7 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
   // centre is the window itself, not an edge handle, and dragging it pans.
   // The strip comes on screen first, as a reader scrolls to it: at the top
   // of the page it lies under the bottom bar or past the screen's edge.
-  await preset('1d');
+  await selectRange('1d');
   await page.evaluate(`document.getElementById('histMini').scrollIntoView({ block: 'center', behavior: 'instant' })`);
   await settle(page);
   s = await state();
@@ -333,7 +348,7 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
   const stripPerPx = (s.k1 - s.k0) / s.track.width;
   check('JOED-145', `${tag}: on Day the strip's narrow window is the target at its centre, and dragging it 40 px pans by 40 px of strip time`, s.win.width < 44 &&
     hit.id === 'histWin' && hit.edge === null && near(s.x0 - t.x0, 40 * stripPerPx, 4 * stripPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t, hit, centre });
-  await preset('1w');
+  await selectRange('1w');
   for (const width of [320, 360, 390]) {
     await configure(page, { ...viewport, name: String(width), width }, theme);
     await settle(page);
@@ -424,7 +439,7 @@ const LABELS = `(() => {
   const y = [...svg.querySelectorAll('text[text-anchor="end"]')].filter(t => Number(t.getAttribute('x')) < 64).map(t => Number(t.getAttribute('y')));
   const x = [...svg.querySelectorAll('text[text-anchor="start"]')].filter(t => Math.abs(Number(t.getAttribute('y')) - (H - 6)) < 0.5).map(t => Number(t.getAttribute('x')));
   const strip = [...document.querySelectorAll('#histMiniPlot text')].map(t => Number(t.getAttribute('x')));
-  const sorted = list => list.slice().sort((a, b) => a - b), apart = list => sorted(list).slice(1).map((v, i) => v - sorted(list)[i]);
+  const apart = list => { const sorted = list.slice().sort((a, b) => a - b); return sorted.slice(1).map((v, i) => v - sorted[i]); };
   return { y: apart(y), x: apart(x), strip: apart(strip), counts: [y.length, x.length, strip.length] };
 })()`;
 const ROWS = `(() => { const r = id => document.getElementById(id).getBoundingClientRect(); return { desks: r('histDesks').top, follow: r('histFollow').top, measure: r('histMeasure').top, range: r('histRange').top, chart: r('histChart').top }; })()`;
@@ -433,7 +448,7 @@ const ROWS = `(() => { const r = id => document.getElementById(id).getBoundingCl
 const TOOL_KEY = `el => !el ? null : el.dataset.hdesk ? 'desk:' + el.dataset.hdesk : el.dataset.measure ? 'show:' + el.dataset.measure : el.dataset.range ? 'range:' + el.dataset.range : el.id`;
 const TOOLS = `(() => {
   const key = ${TOOL_KEY}, list = [...document.querySelectorAll('.hist-tools button')].filter(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-  const boxes = list.map(el => ({ key: key(el), top: el.getBoundingClientRect().top, left: el.getBoundingClientRect().left })).sort((a, b) => a.top - b.top);
+  const boxes = list.map(el => { const { top, left } = el.getBoundingClientRect(); return { key: key(el), top, left }; }).sort((a, b) => a.top - b.top);
   let row = 0, rowTop = boxes[0]?.top ?? 0;
   for (const b of boxes) { if (b.top - rowTop > 12) { row++; rowTop = b.top; } b.row = row; }
   return { visual: boxes.sort((a, b) => a.row - b.row || a.left - b.left).map(b => b.key), rows: row + 1, first: key(list[0]) };
@@ -443,11 +458,18 @@ const FOCUSED_TOOL = `(${TOOL_KEY})(document.activeElement?.closest('.hist-tools
 export async function historyDesignChecks({ page, viewport, theme, check, settle, rects, moves }) {
   const tag = `${viewport.name} ${theme} history design`;
   const state = () => page.evaluate(DESIGN), view = () => page.evaluate(STATE);
-  const click = async selector => { await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`); await settle(page); return state(); };
+  // Ranges, measures and the popover update in the click handler. Axis
+  // changes schedule a chart draw, so wait for that draw before inspecting it.
+  const click = selector => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const axis = async mode => {
+    await click(`#histAxis [data-axis="${mode}"]`);
+    await settle(page);
+    return state();
+  };
   const plot = (s, fraction) => ({ x: s.chart.left + 64 + (s.chart.width - 78) * fraction, y: s.chart.top + s.chart.height / 2 });
   const base = await page.evaluate('location.origin + location.pathname');
-  const pan = async () => {
-    const s = await view(), at = plot(s, 0.5);
+  const pan = async s => {
+    const at = plot(s, 0.5);
     if (viewport.mobile) await swipe(page, { x: at.x - 50, y: at.y }, { x: at.x + 50, y: at.y });
     else await wheel(page, at, { deltaX: -160 });
     await settle(page);
@@ -456,19 +478,21 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
 
   // Change is the default: every desk starts at 0 on the zero line at the
   // left edge, the comparison is in euros of change, the address says so.
-  let s = await click('#histRange [data-range="1d"]');
-  const starts = await page.evaluate(STARTS);
+  await click('#histRange [data-range="1d"]');
+  const { design, starts } = await page.evaluate(`({ design: ${DESIGN}, starts: ${STARTS} })`);
+  let s = design;
   check('JOED-154', `${tag}: History opens in Change; every desk's line starts at 0 on the zero line at the left edge`, s.measure === 'change' && s.pressedMeasure.join() === 'change' && s.zero &&
     s.ylo <= 0 && s.yhi >= 0 && starts.zeroY !== null && starts.starts.length >= 3 && starts.starts.every(p => p.y !== null && Math.abs(p.y - starts.zeroY) <= 1) &&
     /^Each desk’s change in € since the start of the view/.test(s.sub), { s, starts });
   check('JOED-154', `${tag}: Change compares in signed euros and the address names the view`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(s.compare) && !s.arrows &&
     s.hash === '#results?view=curve&range=day&desk=all&mode=change', s);
   // Money: the money as observed, no zero line, the comparison from one amount to the next.
-  s = await click('#histMeasure [data-measure="money"]');
+  await click('#histMeasure [data-measure="money"]');
+  s = await state();
   check('JOED-154', `${tag}: Money draws the money, compares start and end with an arrow, and the address follows`, s.measure === 'money' && s.pressedMeasure.join() === 'money' && !s.zero &&
     s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#results?view=curve&range=day&desk=all&mode=money' &&
     /^Each desk’s money as observed/.test(s.sub), s);
-  s = await click('#histMeasure [data-measure="change"]');
+  await click('#histMeasure [data-measure="change"]');
 
   // Labels keep at least 56 px apart on every axis, at this width, for every preset.
   const spacing = [];
@@ -500,7 +524,8 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   // gives focus back, so does a click outside; nothing widens the page.
   await click('#histRange [data-range="1d"]');
   await page.evaluate(`document.getElementById('histCtl').focus()`);
-  s = await click('#histCtl');
+  await click('#histCtl');
+  s = await state();
   check('JOED-154', `${tag}: Controls opens its list and the vertical axis, inside the page`, s.open && s.expanded === 'true' && s.pressedAxis.join() === 'auto' && !s.form && s.scrollWidth <= s.clientWidth, s);
   await press(page, 'Escape');
   await settle(page);
@@ -516,18 +541,18 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   // The vertical axis. Max holds all kept history, so moving never rescales
   // (Controls closed first: on a phone it covers the chart).
   await click('#histCtl');
-  s = await click('#histAxis [data-axis="max"]');
+  s = await axis('max');
   await press(page, 'Escape');
   await settle(page);
   const held = await view();
-  await pan();
+  await pan(held);
   const moved = await state();
   check('JOED-154', `${tag}: Max holds the axis while the window moves`, s.axis === 'max' && s.pressedAxis.join() === 'max' && moved.axis === 'max' && moved.x0 < held.x0 &&
     moved.ylo === s.ylo && moved.yhi === s.yhi, { s, moved });
   // Custom starts from the axis on screen and takes the reader's bounds; a
   // bound that cannot be read is refused with a reason and changes nothing.
   await click('#histCtl');
-  s = await click('#histAxis [data-axis="custom"]');
+  s = await axis('custom');
   check('JOED-154', `${tag}: Custom starts from the axis on screen`, s.axis === 'custom' && s.form && s.min !== '' && s.max !== '' && s.ylo === Number(s.min.replace('−', '-').replace(',', '.')) &&
     s.yhi === Number(s.max.replace('−', '-').replace(',', '.')), s);
   const submit = async (min, max) => { await page.evaluate(`(() => { document.getElementById('histAxisMin').value = ${JSON.stringify(min)}; document.getElementById('histAxisMax').value = ${JSON.stringify(max)}; document.getElementById('histAxisForm').requestSubmit(); })()`); await settle(page); return state(); };
@@ -540,10 +565,24 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   await settle(page);
 
   if (theme === 'light') {
-    // A reload keeps the viewer's axis (per chart and measure) but not the window.
+    // One fresh History load exercises both storage keys. Keep the custom
+    // axis and start with the first-visit hint unseen.
+    await page.evaluate(`localStorage.removeItem('${HINT_KEY}')`);
     await load(page, base, 'history');
     s = await state();
     check('JOED-154', `${tag}: the vertical axis is remembered in this browser`, s.measure === 'change' && s.axis === 'custom' && s.ylo === -12 && s.yhi === 30.5, s);
+    const words = viewport.mobile ? /^Swipe · pinch · double-tap$/ : /^Drag or swipe to move · ⌘\/Ctrl-scroll or pinch to zoom$/;
+    check('JOED-154', `${tag}: the first visit shows the hint`, !s.hint.seen && s.hint.visibility === 'visible' && words.test(s.hint.text.replace(/\u00a0/g, ' ')), s.hint);
+    const FOOT = ['.hist-foot', '#histCtl', '.hist-help', '.hist-cols'];
+    await click('#histRange [data-range="1d"]');
+    const before = await rects(FOOT);
+    await pan(await view());
+    s = await state();
+    const footMoves = moves(before, await rects(FOOT));
+    check('JOED-154', `${tag}: the first drag or swipe retires the hint, and nothing moves`, s.hint.seen && s.hint.visibility === 'hidden' && !footMoves.length, { hint: s.hint, moved: footMoves });
+    await load(page, base, 'history');
+    s = await state();
+    check('JOED-154', `${tag}: once retired the hint stays away after a reload`, s.hint.seen && s.hint.visibility === 'hidden', s.hint);
     // An address opens its view, also while History is shown.
     await load(page, base, 'history?range=day&desk=j,joel&mode=money');
     s = await state();
@@ -554,25 +593,10 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     await settle(page);
     s = await state();
     check('JOED-154', `${tag}: a new address on History applies at once`, s.pressedRange.join() === '1w' && s.pressedDesks.join() === 'all' && s.measure === 'change' && s.axis === 'custom', s);
-    // The first-visit hint: shown until the first drag or swipe, then never again; its room stays.
-    await page.evaluate(`localStorage.removeItem('${HINT_KEY}')`);
-    await load(page, base, 'history');
-    s = await state();
-    const words = viewport.mobile ? /^Swipe · pinch · double-tap$/ : /^Drag or swipe to move · ⌘\/Ctrl-scroll or pinch to zoom$/;
-    check('JOED-154', `${tag}: the first visit shows the hint`, !s.hint.seen && s.hint.visibility === 'visible' && words.test(s.hint.text.replace(/\u00a0/g, ' ')), s.hint);
-    const FOOT = ['.hist-foot', '#histCtl', '.hist-help', '.hist-cols'];
-    await click('#histRange [data-range="1d"]');
-    const before = await rects(FOOT);
-    await pan();
-    s = await state();
-    check('JOED-154', `${tag}: the first drag or swipe retires the hint, and nothing moves`, s.hint.seen && s.hint.visibility === 'hidden' && !moves(before, await rects(FOOT)).length, { hint: s.hint, moved: moves(before, await rects(FOOT)) });
-    await load(page, base, 'history');
-    s = await state();
-    check('JOED-154', `${tag}: once retired the hint stays away after a reload`, s.hint.seen && s.hint.visibility === 'hidden', s.hint);
   }
   // Back to Auto: the default is not stored.
   await click('#histCtl');
-  s = await click('#histAxis [data-axis="auto"]');
+  s = await axis('auto');
   check('JOED-154', `${tag}: Auto again re-fits and forgets the stored choice`, s.axis === 'auto' && !JSON.parse(s.saved ?? '{}')['history.change'], s);
   await press(page, 'Escape');
   await click('#histRange [data-range="1w"]');

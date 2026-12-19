@@ -93,23 +93,35 @@ export const mixedDesksOk = result => /desk ledger not reconciled/.test(result.j
   !/start-of-day value missing/.test(result.joe) && result.joeStatus === null &&
   copyText(result.joeBars) === 'Last sessions' && result.joel.includes('+€5,00');
 
+// Both fonts exercise real ingress. Only the exact pair can share a page.
+// Advance the sequence for the second push, keeping its clock and values.
+// Mixed cases recover to a different snapshot and must start fresh.
+export function phaseBFonts(mixed) {
+  const fixture = mixed ? fixtures.mixed : fixtures.exact;
+  const wide = ingress(fixture);
+  if (!mixed) wide.seq++;
+  return [{ font: null, data: ingress(fixture), reuse: false }, { font: WIDE_FONT, data: wide, reuse: !mixed }];
+}
+
 export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, mixed = false }) {
-  for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
-    const data = fixtures[mixed ? 'mixed' : 'exact'];
-    const b = await newBoard(); b.setNow(data.generatedAt);
-    const accepted = await b.push(ingress(data));
+  let b;
+  for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) for (const { font, data, reuse } of phaseBFonts(mixed)) {
+    if (!reuse) b = await newBoard();
+    b.setNow(data.generatedAt);
+    const accepted = await b.push(data);
     const fontTag = font ? '-wide' : '';
     const tag = `${viewport.name} ${theme}${fontTag} Phase B ${mixed ? 'mixed' : 'exact'}`;
     check('phase-b', `${tag}: real ingress accepts rev 10`, accepted.status === 200, accepted.body);
     await configure(page, viewport, theme);
-    await load(page, b.url);
+    if (reuse) await page.evaluate('window.__joedesk.refresh()');
+    else await load(page, b.url);
     await setDeskDisclosures(page, true);
     if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
     // JOED-153 wraps exact Today/Since figures in Results links. Dashes
     // remain direct children: measure every amount in both states.
     const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
     const geometry = () => deskRects(page, selectors);
-    const before = await geometry();
+    const before = mixed ? await geometry() : null;
     const moneyContained = async state => {
       const money = await page.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
         const range = document.createRange(); range.selectNodeContents(el);
