@@ -107,8 +107,9 @@ function modeSection() {
 // Only the live board has a feed driving the one-second updates.
 function freshnessSection() {
   return `<section class="card hcard" aria-labelledby="h-freshness">
-    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', 'Fleet config stays current until replaced.')}
+    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', '<span class="res-state" id="freshnessSummary"></span>')}
     <dl class="facts-dl src-dl" id="freshnessRows"></dl>
+    <p class="sub">Fleet config stays current until replaced.</p>
   </section>
   <section class="card hcard" aria-labelledby="h-desk-status">
     ${secHead('desk', 'h-desk-status', 'Paper desks', '<span id="deskStatusSummary"></span>')}
@@ -116,12 +117,15 @@ function freshnessSection() {
   </section>`;
 }
 
-function freshnessHtml(ctx) {
-  return M.freshnessRows(ctx).map(row => {
+function renderFreshness(ctx) {
+  const rows = M.freshnessRows(ctx);
+  const { summary, tone } = M.freshnessSummary(rows);
+  patch($('#freshnessSummary'), st(tone, esc(summary)));
+  patch($('#freshnessRows'), rows.map(row => {
     const when = ageSpan(`freshness.${row.key}`, row.age);
     const why = row.reason ? ` · <span class="ink2">${esc(row.reason)}</span>` : '';
     return `<dt>${esc(row.label)}</dt><dd>${st(row.tone, esc(row.state))} · ${when}${why}</dd>`;
-  }).join('');
+  }).join(''));
 }
 
 function renderDeskStatus(ctx) {
@@ -724,7 +728,7 @@ export function renderSettings(ctx, screen = document.body.dataset.screen) {
     return;
   }
   renderAccountStart();
-  patch($('#freshnessRows'), freshnessHtml(ctx));
+  renderFreshness(ctx);
   renderDeskStatus(ctx);
   const hint = ctx.feeds.data?.value?.brokerAccount?.accountHint;
   patch($('#modeLede'), `Every order goes to the practice account${hint ? ` ${term('account', hint)}` : ' on Interactive Brokers'}. No real money moves, and nothing on JoeDesk can change that.`);
