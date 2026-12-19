@@ -246,10 +246,10 @@ const numbers = (view, per, desks) => M.moneyContext(view.ix, view, per, desks);
 // its inputs change (record, snapshot money, History, the controls, the width).
 let last = null;
 let feeTable = null;
-let profileRequest = null;
+let tradeRequest = null;
 // Keep the page across a resize, but release the old index with the chart.
 const feePage = { key: null, number: 0 };
-export const forgetResults = () => { last = feeTable = profileRequest = null; };
+export const forgetResults = () => { last = feeTable = tradeRequest = null; };
 
 export function renderResults(ctx) {
   const view = resultsView(ctx);
@@ -279,7 +279,7 @@ export function renderResults(ctx) {
   renderHero(view, per, desks, R);
   renderTiles(R);
   const problem = tradeStatus || tradePeriodProblem(view, per);
-  renderTradeProfile(view, per, desks, problem);
+  renderTradeReports(view, per, desks, problem);
   renderSymbolFees(view, per, desks, feesOpen ? problem : null);
   renderBreakdown(view, per, desks, ix ? DESKS.map(d => M.rollup(ix, per, [d], numbers(view, per, [d]))).concat(desks.length === 3 ? [R] : [M.rollup(ix, per, DESKS, numbers(view, per, DESKS))]) : null);
   renderCalendar(view, per, desks);
@@ -405,7 +405,7 @@ function tileValues(R) {
   };
 }
 
-// Both trade reports need only the closed-trade record, even when the period
+// The trade reports need only the closed-trade record, even when the period
 // result is unknown because a desk's equity close is missing or its basis changed.
 function feeProblem(view) {
   if (!view.ix) return `Closed trades unavailable · ${cellReason(view.reason)}.`;
@@ -433,40 +433,58 @@ function tradeScope(desks, per, start) {
 const tradeGap = () => st('warn', 'Some trades may be missing. Only recorded trades are shown.', 'half');
 const tradeReportKey = (per, desks, today) => [per.p, per.start, per.end, today, ...desks].join('|');
 
-function renderTradeProfile({ ix, today }, per, desks, problem) {
-  // Offer the disclosure with the first usable report. Keep it mounted
-  // through filter changes and outages, including the user's open state.
-  if (!$('#tradeProfile')) {
+function renderTradeReports({ ix, today }, per, desks, problem) {
+  const key = tradeReportKey(per, desks, today);
+  if (!problem && tradeRequest?.ix === ix && tradeRequest.key === key) return;
+  tradeRequest = problem ? null : { ix, per, desks, today, key };
+  renderTradeReport('tradeProfile', 'Trade profile', M.tradeProfile, tradeProfileHtml, problem);
+  renderTradeReport('symbolMovers', 'Top symbols', M.symbolMovers, symbolMoversHtml, problem);
+}
+
+// Offer each disclosure with the first usable report. Keep it mounted
+// through filter changes and outages, including the user's open state.
+function renderTradeReport(id, label, read, html, problem) {
+  let panel = $(`#${id}`);
+  if (!panel) {
     const fees = $('#symbolFees');
     if (!fees || problem) return;
     fees.insertAdjacentHTML('afterend',
-      '<details id="tradeProfile"><summary>Trade profile</summary><div class="card bdcard"></div></details>');
-    $('#tradeProfile').ontoggle = drawTradeProfile;
+      `<details id="${id}" class="trade-report"><summary>${label}</summary><div class="card bdcard"></div></details>`);
+    panel = $(`#${id}`);
+    panel.ontoggle = () => drawTradeReport(panel, read, html);
   }
-  if (problem) {
-    profileRequest = null;
-    patch($('#tradeProfile .card'), `<p>${esc(problem)}</p>`);
-    return;
-  }
-  const key = tradeReportKey(per, desks, today);
-  if (profileRequest?.ix === ix && profileRequest.key === key) return;
-  profileRequest = { ix, per, desks, today, key };
-  drawTradeProfile();
+  if (problem) patch($('.card', panel), `<p>${esc(problem)}</p>`);
+  else drawTradeReport(panel, read, html);
 }
 
-// Defer the scan and median sort until opened. A scope change while closed
+// Defer each scan until opened. A scope change while closed
 // clears the previous values before the reader can see them again.
-function drawTradeProfile() {
-  if (!profileRequest) return;
-  const panel = $('#tradeProfile'), body = $('.card', panel);
+function drawTradeReport(panel, read, html) {
+  if (!tradeRequest) return;
+  const body = $('.card', panel);
   if (!panel.open) { patch(body, ''); return; }
-  const { ix, per, desks, today } = profileRequest;
-  const report = M.tradeProfile(ix, per, desks, today);
-  patch(body, tradeProfileHtml(report, tradeScope(desks, per, report.start)));
+  const { ix, per, desks, today } = tradeRequest;
+  const report = read(ix, per, desks, today);
+  patch(body, html(report, tradeScope(desks, per, report.start)));
 }
 
 // Let long amounts wrap between thousands groups, keeping the sign.
 const profileAmount = net => `<span class="${tone(net)}">${eur(net, true).replaceAll('.', '.<wbr>')}</span>`;
+
+function symbolMoversHtml({ symbols, best, worst, flat, incomplete }, scope) {
+  const sample = symbols ? ` · ${plural(symbols, 'symbol')}` : '';
+  const header = `<p class="trade-head"><strong>${esc(scope)}${sample}</strong> <span>Net after fees on closed paper trades</span></p>
+    ${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
+  if (!symbols) return `${header}<p>No closed trades recorded.</p>`;
+  const row = (label, r) => `<p>${label} · <strong>${esc(r.symbol)}</strong> · ${profileAmount(r.net)} · ${plural(r.count, 'trade')}</p>`;
+  if (flat) return header + row('Flat', flat);
+  if (!best && !worst) return `${header}<p>All symbols were flat.</p>`;
+  return `${header}
+    <div class="trade-head">
+      ${best ? row('Best', best) : '<p>No winning symbols.</p>'}
+      ${worst ? row('Worst', worst) : '<p>No losing symbols.</p>'}
+    </div>`;
+}
 
 function dailyCadenceHtml({ days, up, down, flat, best, worst, average }) {
   const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;

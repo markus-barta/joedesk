@@ -616,7 +616,7 @@ export function tradesOn(ix, k, desks) {
 // even if a later close shares that Vienna day.
 export const reportCutoff = ix => Math.min(Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
 
-// The two closed-trade reports share their coverage and the exact same
+// The closed-trade reports share their coverage and the exact same
 // chronological slice (Vienna close date, then report cutoff and desk).
 function visitCloses(ix, per, desks, today, visit) {
   const t = ix.trades, sel = new Set(deskIdx(desks));
@@ -688,23 +688,40 @@ export function tradeProfile(ix, per, desks, today) {
     best: best < 0 ? null : trade(ix, best), worst: worst < 0 ? null : trade(ix, worst) };
 }
 
-export function feesBySymbol(ix, per, desks, today) {
+const symbolAmounts = () => ({ count: 0, gross: 0n, fees: 0n, net: 0n });
+const bySymbol = (a, b) => a.symbol.localeCompare(b.symbol, 'en');
+function symbolTotals(ix, per, desks, today) {
   const t = ix.trades, symbols = new Map();
-  const amounts = () => ({ count: 0, gross: 0n, fees: 0n, net: 0n });
-  const total = amounts();
   const coverage = visitCloses(ix, per, desks, today, k => {
     // Read only the symbol, without decoding prices, company or FX.
     const offset = t.blob.indexOf(FIELD, t.offsets[k]) + 1;
     const symbol = t.blob.slice(offset, t.blob.indexOf(FIELD, offset));
-    if (!symbols.has(symbol)) symbols.set(symbol, { symbol, ...amounts() });
+    if (!symbols.has(symbol)) symbols.set(symbol, { symbol, ...symbolAmounts() });
     const row = symbols.get(symbol);
     row.count++; row.gross += t.gross[k]; row.fees += t.fees[k]; row.net += t.net[k];
   });
-  const rows = [...symbols.values()];
+  return { rows: [...symbols.values()], ...coverage };
+}
+
+// Combine every close first, including flats. Rank exact after-fee totals,
+// breaking ties by symbol just as in the fees table.
+export function symbolMovers(ix, per, desks, today) {
+  const { rows, ...coverage } = symbolTotals(ix, per, desks, today);
+  let best = null, worst = null;
+  for (const row of rows) {
+    if (row.net >= SCRATCH && (!best || row.net > best.net || (row.net === best.net && bySymbol(row, best) < 0))) best = row;
+    if (row.net <= -SCRATCH && (!worst || row.net < worst.net || (row.net === worst.net && bySymbol(row, worst) < 0))) worst = row;
+  }
+  return { ...coverage, symbols: rows.length, best, worst, flat: rows.length === 1 && !best && !worst ? rows[0] : null };
+}
+
+export function feesBySymbol(ix, per, desks, today) {
+  const { rows, ...coverage } = symbolTotals(ix, per, desks, today);
+  const total = symbolAmounts();
   for (const row of rows) {
     total.count += row.count; total.gross += row.gross; total.fees += row.fees; total.net += row.net;
   }
-  rows.sort((a, b) => a.fees === b.fees ? a.symbol.localeCompare(b.symbol, 'en') : a.fees > b.fees ? -1 : 1);
+  rows.sort((a, b) => a.fees === b.fees ? bySymbol(a, b) : a.fees > b.fees ? -1 : 1);
   return { rows, total, ...coverage };
 }
 
