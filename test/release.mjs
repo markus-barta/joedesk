@@ -12,6 +12,7 @@ import { closeBrowserProcess } from '../scripts/browser/cdp.mjs';
 import { parseVersion, reserveVersion, compareReleases } from '../release/versioning.mjs';
 import { backupStore, restoreStore, migrateToV2, verifyBackup } from '../release/data-migration.mjs';
 import { createReadModel } from '../server/read-model.mjs';
+import { ACCOUNT_HISTORY_CAP, ACCOUNT_CLOSES_CAP } from '../server/account-history.mjs';
 import { createBoardSettingsStore } from '../server/board-settings.mjs';
 import { healthProjection } from '../server/health.mjs';
 import { atomicWrite } from '../server/storage.mjs';
@@ -572,7 +573,7 @@ test('JOED-165 refuses invalid new stores, envelopes, embedded markers and journ
     const stored = JSON.parse(fs.readFileSync(join(source, name)));
     invalid.push([name, { ...stored, format: 'unknown' }], [name, { ...stored, value: {} }],
       [name, { ...stored, discontinuity: { ...stored.discontinuity, at: 'invalid' } }],
-      [name, ' '.repeat(2 * 1024 * 1024) + JSON.stringify(stored)]);
+      [name, ' '.repeat(name === 'account-history-state.json' ? ACCOUNT_HISTORY_CAP : ACCOUNT_CLOSES_CAP) + JSON.stringify(stored)]);
     const journal = `${name}.discontinuity.json`, marker = stored.discontinuity;
     for (const value of [null, {}, { ...marker, at: '2026-02-30T00:00:00.000Z' },
       { ...marker, reason: 'unknown' }, { ...marker, extra: true },

@@ -1,9 +1,9 @@
+import './history-unlimited-retention.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import { readFileSync, writeFileSync, statSync, readdirSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
@@ -170,12 +170,10 @@ function compactFixture() {
   });
 }
 
-test('desk compaction retains the pre-account golden bytes and indices', () => {
-  const deskKept = compactPoints(compactFixture());
-  const digest = createHash('sha256').update(JSON.stringify(deskKept)).digest('hex');
-  // Captured from JOED-145's gap-preserving UTC-grid compactPoints (release-39 integration b80425b; it replaced
-  // the 6f89e38 compactor on purpose). The invariant: JOED-150's account stores never alter desk compaction.
-  assert.equal(digest, 'b47223b50102269107b260c4ef90fe7c7e44c5d45fc6dd80707ba05171b5c18d');
+test('desk compaction keeps exact rows including the first extremum after Vienna midnight', () => {
+  const raw = compactFixture();
+  assert.notEqual(viennaDay(raw[0].t), viennaDay(raw[1].t));
+  assert.deepEqual(compactPoints(raw), [0, 1, 31, 32, 46, 47, 49, 50, 79, 80, 119, 120, 511].map(i => raw[i]));
 });
 
 test('desk compaction timing and size count only the original v2 desk envelope', () => {
@@ -279,7 +277,7 @@ test('JOED-185 (e): 14 days at 30 seconds with independent field extrema fit bel
   // The real append path must leave the compacted points alone on the next snapshot.
   const time = at(points.length * 30), sample = snapshot(103, time);
   const next = appendAccountHistory(value, sample, panelStates({ data: { value: sample } }, time), time);
-  assert.deepEqual(next.points.slice(0, -1), kept.slice(1), 'only the point aging past 14 days is removed; no recompaction');
+  assert.deepEqual(next.points.slice(0, -1), kept, 'the point crossing 14 days is still present');
 });
 
 test('legacy desk file remains v2 with no account extensions; account series starts independently', t => {
@@ -350,7 +348,7 @@ test('late account observations advance each field independently without regress
   assert.equal(value.days[0].equityAt, at(0.9)); assert.equal(value.days[1].equityAt, at(1));
 });
 
-test('daily closes persist with mode 0600, survive restart and the 14-day short-history cut', t => {
+test('daily closes persist with mode 0600, and both series survive restart beyond 14 days', t => {
   const { dataDir } = setup(t); let now = T0;
   let model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(snapshot()).accountClosesReason, null);
@@ -364,8 +362,8 @@ test('daily closes persist with mode 0600, survive restart and the 14-day short-
   const original = model.accountHistory().dailyCloses.days[0];
   now = at(15 * 86400);
   assert.equal(model.accept(snapshot(102, now)).status, 200);
-  assert.deepEqual(model.feeds().history.value.points.map(p => p.t), [now]);
-  assert.deepEqual(model.accountHistory().points.map(p => p.t), [now]);
+  assert.deepEqual(model.feeds().history.value.points.map(p => p.t), [T0, now]);
+  assert.deepEqual(model.accountHistory().points.map(p => p.t), [T0, now]);
   assert.deepEqual(model.accountHistory().dailyCloses.days[0], original);
   assert.equal(model.accountHistory().dailyCloses.days.length, 2);
   assert.deepEqual(createReadModel({ dataDir, clock: () => now }).accountHistory(), model.accountHistory());
@@ -550,16 +548,17 @@ for (const committed of [false, true]) test(`short account write failure is inde
   assert.equal(model.accountHistory().reason, null);
 });
 
-test('daily store bounds more than five years even with every calendar day recorded', t => {
+test('daily store keeps over six years without rolling off the first close', t => {
   const start = Date.parse('2020-01-01T12:00:00.000Z');
-  const days = Array.from({ length: ACCOUNT_CLOSES_DAYS }, (_, i) => {
+  const days = Array.from({ length: 2196 }, (_, i) => {
     const t = new Date(start + i * 86400000).toISOString();
     return { day: viennaDay(t), t, equity: eur('9007199254740993.12345678'), cash: eur('-0.00000001'), equityAt: t, cashAt: t };
   });
   let value = validateAccountCloses({ ...emptyAccountCloses(), days });
-  const next = new Date(start + ACCOUNT_CLOSES_DAYS * 86400000).toISOString();
+  const next = new Date(start + days.length * 86400000).toISOString();
   value = appendAccountClose(value, next, accountAt(next));
-  assert.equal(value.days.length, ACCOUNT_CLOSES_DAYS); assert.equal(value.days[0].day, days[1].day);
+  assert.equal(value.days.length, days.length + 1); assert.deepEqual(value.days[0], days[0]);
+  assert.ok(value.days.length < ACCOUNT_CLOSES_DAYS);
   assert.ok(Date.parse(value.days.at(-1).t) - Date.parse(value.days[0].t) > 5 * 366 * 86400000);
   assert.ok(Buffer.byteLength(JSON.stringify(accountClosesEnvelope(value))) < ACCOUNT_CLOSES_CAP);
   const { dataDir } = setup(t);

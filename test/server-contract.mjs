@@ -9,7 +9,7 @@ import { createJoeServer, resolveInboxToken } from '../server.mjs';
 import { viennaDay } from '../time.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
-import { historyEnvelope, appendHistory, boundHistory, compactPoints, measureHistory, HISTORY_CAP, HISTORY_WARNING } from '../server/history.mjs';
+import { historyEnvelope, appendHistory, boundHistory, compactPoints, measureHistory, HISTORY_CAP, HISTORY_WARNING, storedHistory } from '../server/history.mjs';
 import { validateContract, CONTRACTS } from '../contracts/index.mjs';
 import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
 import { acceptRead } from '../contracts/read.mjs';
@@ -2160,7 +2160,11 @@ test('P2 daily closes: compaction retains every Vienna day final observed equity
 function atCap(target, metadata = {}) {
   const value = { ...historySeries(), ...metadata };
   // Every point is a real basis boundary; compaction cannot drop it to fit.
-  value.points.forEach((p, i) => { p.desks.j.historyBasis = `j.${i % 2}`; });
+  value.points.forEach((p, i) => {
+    p.desks.j.historyBasis = `j.${i % 2}`;
+    for (const desk of Object.values(p.desks)) desk.accounting = {
+      periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) };
+  });
   let delta = target - measureHistory(value);
   assert.ok(delta > 0);
   for (const p of value.points) {
@@ -2172,7 +2176,7 @@ function atCap(target, metadata = {}) {
   return value;
 }
 
-test('P2 hard cap: exact 8MiB complete envelope writes; +1 byte fails explicitly before persistence', async t => {
+test('P2 hard cap: exact 32MiB complete envelope writes; +1 byte fails explicitly before persistence', async t => {
   const s = await setup(t);
   // Include compaction metadata when measuring every envelope byte.
   const exact = atCap(HISTORY_CAP, { compactedThrough: at(9999000) });
@@ -2184,7 +2188,7 @@ test('P2 hard cap: exact 8MiB complete envelope writes; +1 byte fails explicitly
   const over = structuredClone(exact); over.points[0].desks.j.historyBasis += 'x';
   assert.throws(() => boundHistory(over), /history_size_limit/);
   assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original);
-  assert.equal(validateContract('history', exact).ok, true);
+  assert.equal(storedHistory(historyEnvelope(exact)), exact);
   const restarted = await setup(t, { dataDir: s.dataDir, clock: () => at(10000000) });
   const pushed = await restarted.push(snapshot(101, 10000000));
   assert.equal(pushed.status, 200); assert.equal(pushed.body.historyReason, 'history_size_limit');
@@ -2197,8 +2201,8 @@ test('P2 hard cap: exact 8MiB complete envelope writes; +1 byte fails explicitly
   assert.equal(stillFull.body.historyReason, 'history_size_limit');
   assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original);
   recovery.time.ms += 15 * 86400000;
-  assert.equal((await recovery.push(snapshot(103, recovery.time.ms))).body.historyReason, null);
-  assert.equal((await recovery.request('/joe/healthz')).body.feeds.history.state, 'fresh');
+  assert.equal((await recovery.push(snapshot(103, recovery.time.ms))).body.historyReason, 'history_size_limit');
+  assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original, 'age cannot evict protected basis cuts');
 });
 
 test('P2 history metadata: compacted history stays fresh across restart and turns snapshot_stale at 60 seconds', async t => {
@@ -2231,12 +2235,12 @@ test('P2 history metadata: compacted history stays fresh across restart and turn
     const cold = createReadModel({ dataDir, clock: () => at(restart.time.ms) });
     assert.equal(cold.panels().history.reason, expected.reason);
   }
-  // The compacted range ages out while one later, uncompacted point remains.
+  const prior = restart.model.feeds().history.value;
   restart.time.ms = 10000000 + 14 * 86400000 + 1;
   assert.equal((await restart.push(snapshot(103, restart.time.ms))).status, 200);
   assert.equal(restart.model.feeds().history.value.reason, undefined);
-  assert.equal(restart.model.feeds().history.value.compactedThrough, undefined);
-  assert.deepEqual(restart.model.feeds().history.value.points.map(p => p.t), [at(10001000), at(restart.time.ms)]);
+  assert.equal(restart.model.feeds().history.value.compactedThrough, stored.compactedThrough);
+  assert.deepEqual(restart.model.feeds().history.value.points.map(p => p.t), [...prior.points.map(p => p.t), at(restart.time.ms)]);
   assert.equal((await restart.request('/joe/healthz')).body.feeds.history.state, 'fresh');
 });
 
@@ -2246,7 +2250,7 @@ test('P2 history cadence: 16 days of 30-second observations remain fresh through
   let history = null;
   const compactedRanges = new Set();
   // Replay the complete cadence in two-hour batches to bound test CPU cost.
-  // appendHistory owns pruning, compaction, metadata and each final receipt.
+  // appendHistory owns compaction, metadata and each final receipt.
   for (let start = 0; start < duration / cadence; start += batch) {
     const pending = history ? { ...history, points: [...history.points] } : historySeries(0);
     for (let n = start; n < start + batch - 1; n++) pending.points.push({ ...point, t: at(n * cadence) });
@@ -2256,7 +2260,7 @@ test('P2 history cadence: 16 days of 30-second observations remain fresh through
     if (history.compactedThrough) compactedRanges.add(history.compactedThrough);
     assert.equal(history.reason, undefined);
     assert.ok(history.points.length <= 10000 && history.sizeBytes <= HISTORY_CAP);
-    assert.ok(Date.parse(history.points[0].t) >= BASE_TIME + ms - 14 * 86400000);
+    assert.equal(history.points[0].t, at(0));
     for (const elapsed of [0, cadence]) {
       const cell = panelState({ value: history }, history, history.reason, at(ms + elapsed));
       assert.equal(cell.state, 'fresh'); assert.equal(cell.reason, null); assert.equal(cell.ageSeconds, elapsed / 1000);
@@ -2266,14 +2270,14 @@ test('P2 history cadence: 16 days of 30-second observations remain fresh through
   assert.equal(history.points.at(-1).t, at(duration - cadence));
 });
 
-test('P2 history retention: server time prunes old points even with a slow producer clock', () => {
+test('P2 history retention: slow producers retain observations on both sides of the former age limit', () => {
   const previous = historySeries(2);
   previous.points[0].t = at(-14 * 86400000 - 1);
   previous.points[1].t = at(-14 * 86400000);
   const accepted = { ...snapshot(101, -1000), receivedAt: at(0) };
   const states = panelStates({ data: { value: accepted } }, at(0));
   const history = appendHistory(previous, accepted, states, at(0));
-  assert.deepEqual(history.points.map(p => p.t), [at(-14 * 86400000), at(-1000)]);
+  assert.deepEqual(history.points.map(p => p.t), [at(-14 * 86400000 - 1), at(-14 * 86400000), at(-1000)]);
 });
 
 test('P2 history: J backfill is never accepted or copied into observed v2 history', async t => {

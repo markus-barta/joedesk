@@ -229,8 +229,8 @@
     },
     {
       "path": "public/joe/index.html",
-      "size": 47931,
-      "sha256": "184b1bed7a0471fb182e00897b19d0b009f1ad21b74e935854ad1c325131701d"
+      "size": 47932,
+      "sha256": "342dee0f05bddb66b4a270d997e13e38dc399a690b436a228994eded752849bb"
     },
     {
       "path": "public/joe/joe-version.js",
@@ -364,8 +364,8 @@
     },
     {
       "path": "server/account-history.mjs",
-      "size": 9366,
-      "sha256": "7729c8adf985a8133b17975720578183a973c7f458dcf2b9b3172926d4c2b5f3"
+      "size": 9899,
+      "sha256": "ba50ed39f481b8ce0bd344a2a4d3ee9b03ab520e02d3a58eb11a3cae87f8f64e"
     },
     {
       "path": "server/account-store.mjs",
@@ -399,13 +399,13 @@
     },
     {
       "path": "server/history.mjs",
-      "size": 7858,
-      "sha256": "881d633c02e7e47dfd5273db4a0931c89d6f75a9633ba164347416430110a898"
+      "size": 11262,
+      "sha256": "c545cc225894f241b6ac1b5cf7855f76d9c36e29bf56c916ead4ec147cc83f0a"
     },
     {
       "path": "server/read-model.mjs",
-      "size": 32009,
-      "sha256": "7ff5c2da7f0d08c083dc9729cd79ce7d39b0f36e10c159f8ee4ef023cae7be4d"
+      "size": 33219,
+      "sha256": "9aac42f1fd7fab1ad6ad8c19a1208f75ede723285921352fd387d209d128cf4e"
     },
     {
       "path": "server/storage.mjs",
