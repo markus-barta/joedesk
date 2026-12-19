@@ -16,17 +16,33 @@ export function deskRankingSnapshot(data) {
   return next;
 }
 
+// Replay the same ten-second ranking change on one board per layout. Move
+// the fixture's simultaneous observations with its clock, leaving the start
+// of the trading day alone. Each interaction still gets two real pushes.
+const rankingTemplate = JSON.stringify(ingress(fixtures.exact));
+export function deskRankingInitial(index) {
+  const start = fixtures.exact.generatedAt;
+  const now = at(start, index * 20);
+  const data = JSON.parse(rankingTemplate, (_, value) => value === start ? now : value);
+  data.seq += index * 2;
+  return data;
+}
+
 // A ranking refresh changes Joe only, so J's existing button identity is a
 // strict check of reordering, independent of the content-rebuild handoff.
 export async function deskRankingFocusChecks({ page, newBoard, check }) {
-  for (const viewport of VIEWPORTS.filter(v => v.name !== '1024')) for (const theme of THEMES) {
-    for (const mode of ['focused-term', 'pinned-tip', ...(viewport.mobile ? ['phone-row'] : [])]) {
+  for (const viewport of VIEWPORTS.filter(v => v.name !== '1024')) {
+    const b = await newBoard();
+    const modes = ['focused-term', 'pinned-tip', ...(viewport.mobile ? ['phone-row'] : [])];
+    const visits = THEMES.flatMap(theme => modes.map(mode => ({ theme, mode })));
+    for (const [index, { theme, mode }] of visits.entries()) {
       const tag = `${viewport.name} ${theme} ${mode} ranking refresh`;
-      const b = await newBoard(), data = ingress(fixtures.exact);
+      const data = deskRankingInitial(index);
       b.setNow(data.generatedAt);
-      check('AC-33', `${tag}: initial snapshot accepted`, (await b.push(data)).status === 200);
-      await configure(page, viewport, theme);
-      await load(page, b.url);
+      const [initial] = await Promise.all([b.push(data), configure(page, viewport, theme)]);
+      check('AC-33', `${tag}: initial snapshot accepted`, initial.status === 200);
+      if (index === 0) await load(page, b.url);
+      else await page.evaluate('window.scrollTo(0, 0)');
       await setDeskDisclosures(page, mode !== 'phone-row');
       // Clicking disclosures can leave focus in the grid; settle the initial
       // ranking before deliberately taking ownership of the moving J card.
@@ -53,7 +69,7 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
           joe: document.querySelector('#desk-joe .dnums').textContent.replace(/\\s/g, '') };
       })()`);
       const before = await inspect();
-      check('AC-33', `${tag}: interaction is active before refresh`, before.connected &&
+      check('AC-33', `${tag}: interaction is active before refresh`, before.connected && before.joe.includes('−€25,00') &&
         (mode === 'pinned-tip' ? !before.focused && before.tip && before.pinned : before.focused) &&
         (mode === 'phone-row' || before.tip && before.described === 'tip' && before.expanded === 'true'), before);
       const next = deskRankingSnapshot(data);
@@ -72,7 +88,7 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
         JSON.stringify(after.cards) === JSON.stringify(before.cards) &&
         JSON.stringify(after.anchorRect) === JSON.stringify(before.anchorRect) &&
         JSON.stringify(after.scroll) === JSON.stringify(before.scroll), { before, after });
-      await page.evaluate(`document.activeElement.blur(); document.body.click(); window.__joedesk.refresh()`);
+      await page.evaluate(`document.activeElement.blur(); document.body.click(); window.__joedesk.refresh('state')`);
       await waitFor(page, `[...document.querySelector('.desk-grid').children].map(e => e.id).join() === 'desk-joe,desk-j,desk-joel'`);
       check('AC-33', `${tag}: latest ranking applies after focus and tip leave`, await page.evaluate(`
         !document.querySelector('.desk-grid').contains(document.activeElement) && !document.getElementById('tip').classList.contains('on')`));
@@ -93,30 +109,62 @@ export const mixedDesksOk = result => /desk ledger not reconciled/.test(result.j
   !/start-of-day value missing/.test(result.joe) && result.joeStatus === null &&
   copyText(result.joeBars) === 'Last sessions' && result.joel.includes('+€5,00');
 
-// Both fonts exercise real ingress. Only the exact pair can share a page.
-// Advance the sequence for the second push, keeping its clock and values.
-// Mixed cases recover to a different snapshot and must start fresh.
-export function phaseBFonts(mixed) {
-  const fixture = mixed ? fixtures.mixed : fixtures.exact;
-  const wide = ingress(fixture);
-  if (!mixed) wide.seq++;
-  return [{ font: null, data: ingress(fixture), reuse: false }, { font: WIDE_FONT, data: wide, reuse: !mixed }];
+// Every font exercises real ingress. Only the sequence changes on a reused
+// exact board. A mixed case always needs its own pre-recovery document.
+export function phaseBFonts(mixed, previous = null) {
+  return [null, WIDE_FONT].map(font => {
+    const data = ingress(mixed ? fixtures.mixed : fixtures.exact);
+    const reuse = !mixed && previous !== null;
+    if (reuse) data.seq = previous.seq + 1;
+    previous = data;
+    return { font, data, reuse };
+  });
+}
+
+export function phaseBViews(mixed) {
+  const views = [];
+  for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
+    // Phone-specific text needs a fresh document at the layout boundary.
+    const last = views.at(-1);
+    const previous = last?.viewport.mobile === viewport.mobile ? last.data : null;
+    for (const view of phaseBFonts(mixed, previous)) views.push({ viewport, theme, ...view });
+  }
+  return views;
+}
+
+// A new board has a unique origin. Wait for that URL explicitly so the
+// previous document can't satisfy readiness while Chrome is navigating.
+export async function showPhaseB(page, url, { reuse, font }) {
+  if (!reuse) {
+    const target = url + '#desk';
+    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+    await page.s('Page.navigate', { url: target });
+    await waitFor(page, `location.href === ${JSON.stringify(target)} &&
+      document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
+  }
+  // Reset the previous wide override before reading the normal font.
+  await page.evaluate(`window.scrollTo(0, 0);
+    document.documentElement.style.setProperty('--font', ${JSON.stringify(font ?? '')})`);
+  // The exact fixture's history, clock and Results are unchanged.
+  if (reuse) await page.evaluate("window.__joedesk.refresh('state')");
+  // Opening the disclosures already waits for both paint frames. When
+  // they're open, settle the font and viewport change ourselves.
+  const opening = await page.evaluate(`document.fonts.ready.then(() =>
+    Boolean(document.querySelector('[data-desk-disclosure][aria-expanded="false"]')))`);
+  if (!opening) await settle(page);
+  await setDeskDisclosures(page, true);
 }
 
 export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, mixed = false }) {
   let b;
-  for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) for (const { font, data, reuse } of phaseBFonts(mixed)) {
+  for (const { viewport, theme, font, data, reuse } of phaseBViews(mixed)) {
     if (!reuse) b = await newBoard();
     b.setNow(data.generatedAt);
-    const accepted = await b.push(data);
+    const [accepted] = await Promise.all([b.push(data), configure(page, viewport, theme)]);
     const fontTag = font ? '-wide' : '';
     const tag = `${viewport.name} ${theme}${fontTag} Phase B ${mixed ? 'mixed' : 'exact'}`;
     check('phase-b', `${tag}: real ingress accepts rev 10`, accepted.status === 200, accepted.body);
-    await configure(page, viewport, theme);
-    if (reuse) await page.evaluate('window.__joedesk.refresh()');
-    else await load(page, b.url);
-    await setDeskDisclosures(page, true);
-    if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
+    await showPhaseB(page, b.url, { reuse, font });
     // JOED-153 wraps exact Today/Since figures in Results links. Dashes
     // remain direct children: measure every amount in both states.
     const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
