@@ -361,11 +361,22 @@ function selectedEquity(cols, ids) {
   };
 }
 
+// Compare calendar labels, not elapsed hours across a Vienna clock change.
+// Every row between the two closes must also be on the solid line.
+function continuousDay(cols, equity, i, day, later) {
+  if (Date.parse(later.day) - Date.parse(day) !== 864e5) return false;
+  for (let j = i + 1; j <= later.row; j++) {
+    if (!observedInterval(cols, j) || equity(j) === null) return false;
+  }
+  return true;
+}
+
 // Compare the last exact values on successive observed Vienna dates. Skip
 // back to midnight after each one, so even a dense day costs one date lookup.
 // The later date owns the move. Walking backwards, ties keep the earlier day.
-export function windowDailyMoves(cols, ids, [left, right], endAt) {
-  if (!cols?.n || !ids.length) return null;
+function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
+  if (!cols?.n || !ids.length || !bounds) return null;
+  const [left, right] = bounds;
   const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
   const start = Math.max(from, ...ids.map(id => chartRows(cols, id, endAt).start));
   const equity = selectedEquity(cols, ids);
@@ -373,7 +384,8 @@ export function windowDailyMoves(cols, ids, [left, right], endAt) {
   for (let i = to - 1; i >= start; i--) {
     const baseUnits = equity(i);
     if (baseUnits === null) continue;
-    if (later) {
+    const day = viennaDay(new Date(cols.t[i]).toISOString());
+    if (later && (!continuousOnly || continuousDay(cols, equity, i, day, later))) {
       const changeUnits = later.units - baseUnits;
       const move = { at: later.at, changeUnits, baseUnits };
       if (!best || changeUnits >= best.changeUnits) best = move;
@@ -381,14 +393,24 @@ export function windowDailyMoves(cols, ids, [left, right], endAt) {
       if (changeUnits > 0n) up++; else if (changeUnits < 0n) down++; else flat++;
       totalUnits += changeUnits;
     }
-    later = { at: cols.t[i], units: baseUnits };
-    const day = viennaDay(new Date(later.at).toISOString());
+    later = { at: cols.t[i], units: baseUnits, row: i, day };
     i = rowAt(cols, Date.parse(zonedInstant(day, '00:00:00', VIENNA)));
   }
   if (!best) return null;
   // Round the mean directly to cents, once, including flat days.
   const cent = UNIT / 100n;
   return { best, worst, up, down, flat, averageUnits: divRound(totalUnits, BigInt(up + down + flat) * cent) * cent };
+}
+
+export function windowDailyMoves(cols, ids, bounds, endAt) {
+  return dailyMoves(cols, ids, bounds, endAt, false);
+}
+
+// Rank only steps between consecutive dates with continuous observations.
+// Keep the counts and average on the same set of days as the two extremes.
+export function visibleDayExtremes(cols, ids, bounds, endAt) {
+  const moves = dailyMoves(cols, ids, bounds, endAt, true);
+  return moves && moves.up + moves.down + moves.flat >= 2 ? moves : null;
 }
 
 // The largest observed euro fall in the shown window. Use the same current
