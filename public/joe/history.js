@@ -9,7 +9,7 @@ import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
 import { drawChart, eurAxis, changeAxis, axis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
-import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDayExtremes, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDaySummary, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -183,20 +183,28 @@ function changeFigure(label, { changeUnits, baseUnits }) {
     <span class="${tone(changeUnits)}">${changeAmount(changeUnits)} (${changePercent(changeUnits, baseUnits)})</span></div>`;
 }
 
-function dailyMovesHtml(result, continuous = false) {
+function streakHtml({ streak }) {
+  const run = !streak ? 'None' : streak.count === 1 ? `1${NB}day ${streak.direction}`
+    : `${streak.count}${NB}${streak.direction} in a row`;
+  return `<div class="dd-recovery"><span class="muted">Current streak</span> · ${run}</div>`;
+}
+
+function dailyMovesHtml(result, breadth = null) {
   if (!result) return '';
   const { best, worst, up, down, flat, averageUnits } = result;
-  const title = continuous ? 'Days without gaps' : 'Daily moves';
+  const title = breadth ? 'Days without gaps' : 'Daily moves';
   const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
-  const day = (label, move) => {
+  const day = (label, move, area) => {
     const iso = new Date(move.at).toISOString(), date = `<time datetime="${iso}">${dayDM(iso)}</time>`;
-    if (!continuous) return changeFigure(`${label} · ${date}`, move);
-    return `<div><p class="dd-label">${label}</p>
+    if (!breadth) return changeFigure(`${label} · ${date}`, move);
+    return `<div class="${area}"><p class="dd-label">${label}</p>
       <span class="${tone(move.changeUnits)}">${changeAmount(move.changeUnits)}</span> on ${date}</div>`;
   };
+  // On phones both days sit side by side above the one-line streak.
   return `<div><p class="dd-label">${title} · ${esc(windowScope(HS.desks))}</p>${counts}</div>
     <div><p class="dd-label">Average daily move</p><span class="${tone(averageUnits)}">${eur(averageUnits, true)}</span></div>
-    ${day('Best day', best)}${day('Worst day', worst)}`;
+    ${day('Best day', best, 'dd-peak')}${day('Worst day', worst, 'dd-trough')}
+    ${breadth ? streakHtml(breadth) : ''}`;
 }
 
 function deskBreakdownHtml(result) {
@@ -230,9 +238,9 @@ function renderWindowSummaries(cell, bounds, endAt) {
   const breakdown = show('histDeskBreakdown', help, 2, 'Desk changes over the last continuous stretch in the shown window, best to worst in euros',
     deskBreakdownHtml(ranked));
   // Use the same row for both summaries so each day is named only once.
-  const extremes = visibleDayExtremes(cols, HS.desks, bounds, endAt);
+  const days = visibleDaySummary(cols, HS.desks, bounds, endAt);
   show('histDailyMoves', breakdown ?? help, 1, 'Daily moves from the last observed value on each Vienna day in the shown window',
-    extremes ? dailyMovesHtml(extremes, true) : dailyMovesHtml(windowDailyMoves(cols, HS.desks, bounds, endAt)));
+    days ? dailyMovesHtml(days.moves, days.breadth) : dailyMovesHtml(windowDailyMoves(cols, HS.desks, bounds, endAt)));
 }
 
 // Display-only thinning: per pixel bucket keep the first, lowest, highest and
