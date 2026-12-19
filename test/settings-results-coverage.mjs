@@ -60,12 +60,12 @@ test('Missing and malformed close times cannot add a day, desk or trade', () => 
   assert.deepEqual(resultsCoverageSummary({ trades: [...invalid, ...valid.results.trades] }), resultsCoverageSummary(valid.results));
 });
 
-test('Settings caches the record across age ticks, replaces it on a read and clears it on sign-out', async t => {
+test('Settings caches coverage across ticks, updates it on reads and retains it on a 302 to SSO', async t => {
   const previous = globalThis.document;
   const doc = htmlDocument('');
   globalThis.document = doc;
   t.after(() => { globalThis.document = previous; });
-  const { freshnessSection, renderFreshness } = await builders('settings.js', ['freshnessSection', 'renderFreshness'], 'results', 'feed = {};');
+  const { freshnessSection, renderFreshness, renderSettings } = await builders('settings.js', ['freshnessSection', 'renderFreshness'], 'results', 'feed = {};');
   doc.innerHTML = freshnessSection();
   const line = doc.querySelector('.sec-head #resultsCoverage');
   const feeds = { history: { value: valid.history } };
@@ -96,10 +96,17 @@ test('Settings caches the record across age ticks, replaces it on a read and cle
   feeds.history.reason = 'auth_required';
   render();
   assert.equal(line.textContent, '');
+
+  // Expiry freezes the populated page before another freshness render.
   feeds.history.reason = null;
   render();
-  assert.ok(line.textContent);
+  const history = doc.querySelector('#historyCoverage');
+  assert.ok(line.textContent && history.textContent);
+  const resultsBefore = line.innerHTML, historyBefore = history.innerHTML;
   const { boardSession } = await import('../public/joe/transport.js');
-  boardSession.observe('/joe/state.json', { auth: true });
-  assert.equal(line.textContent, '');
+  boardSession.observe('/joe/board-settings.json', { status: 302 });
+  assert.equal(boardSession.signedOut(), true);
+  renderSettings({ feeds, states: { session: 'signed-out' }, now }, 'settings');
+  assert.equal(line.innerHTML, resultsBefore);
+  assert.equal(history.innerHTML, historyBefore);
 });

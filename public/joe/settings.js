@@ -41,8 +41,6 @@ let accountReview = null, accountBusy = false;
 let accountSaveGeneration = 0, accountSaveAbandoned = false;
 boardSession.subscribe(() => {
   if (boardSession.signedOut()) {
-    // The board freezes before another freshness render can clear this line.
-    if (feed) patch($('#resultsCoverage'), '');
     accountSaveGeneration++;
     accountSaveAbandoned = accountBusy;
     accountBusy = false;
