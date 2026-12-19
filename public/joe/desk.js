@@ -1468,12 +1468,12 @@ function openSummary(cell) {
     if (!best || pnl > best.pnl || (pnl === best.pnl && symbol < best.symbol)) best = { symbol, pnl };
     if (!worst || pnl < worst.pnl || (pnl === worst.pnl && symbol < worst.symbol)) worst = { symbol, pnl };
   }
-  const exposure = exposureFor(rows, breadth);
+  const { exposure, direction } = exposureFor(rows, breadth);
   // An unreported result could be either extreme. Missing worth alone
   // doesn't invalidate a position's own reported result.
   const movers = breadth.unknown || exposure.issue === 'size' || rows.some(row => row.openPnl?.currency !== currency)
     ? null : { best, worst, currency };
-  return { exposure, movers };
+  return { exposure, direction, movers };
 }
 
 export const openExposure = cell => openSummary(cell)?.exposure ?? null;
@@ -1485,23 +1485,44 @@ function exposureFor(rows, breadth) {
   const issue = rows.some(row => row.quantity == null || row.reasons?.quantity) ? 'size'
     : values.includes(null) ? 'value'
       : rows.some(row => row.marketValue.currency !== currency) ? 'currency' : null;
-  if (issue) return { ...summary, issue, total: null, largest: null };
 
-  // Gross exposure, like the worth bars, counts both long and short sizes.
-  // Group before ranking, and compare the exact share before rounding it.
+  // Use the reported side and absolute worth. A short may have a negative
+  // value. Counts still work when the amounts can't be added together.
+  const long = { count: 0, value: 0n }, short = { count: 0, value: 0n };
   const bySymbol = new Map();
   let total = 0n, largest = null;
   for (const [i, units] of values.entries()) {
-    const size = units < 0n ? -units : units, symbol = rows[i].symbol;
+    const { symbol, side } = rows[i];
+    const group = side === 'long' ? long : side === 'short' ? short : null;
+    if (group) group.count++;
+    if (issue) continue;
+    const size = units < 0n ? -units : units;
+    if (group) group.value += size;
     bySymbol.set(symbol, (bySymbol.get(symbol) ?? 0n) + size);
     total += size;
   }
+  const unknown = rows.length - long.count - short.count;
+  const net = issue || unknown ? null : long.value - short.value;
+  if (net === null) long.value = short.value = null;
+  const direction = { long, short, unknown, net };
+  if (issue) return { exposure: { ...summary, issue, total: null, largest: null }, direction };
+
+  // Rank symbols by gross value and compare the exact share before rounding.
   for (const [symbol, value] of bySymbol) {
     if (!largest || value > largest.value || (value === largest.value && symbol < largest.symbol)) {
       largest = { symbol, value, share: percentOf(value, total), concentrated: value * 100n > total * 35n };
     }
   }
-  return { ...summary, currency, total, largest: total > 0n ? largest : null };
+  return { exposure: { ...summary, currency, total, largest: total > 0n ? largest : null }, direction };
+}
+
+function openDirectionHtml({ long, short, unknown, net }, currency) {
+  const side = (label, { count, value }) =>
+    `<span>${label}${NB}(${count})${value === null ? '' : ` ${money(value, currency)}`}</span>`;
+  const parts = [side('Long', long), side('Short', short)];
+  if (unknown) parts.push(`<span>${unknown}${NB}unknown side${unknown === 1 ? '' : 's'}</span>`);
+  parts.push(`<span>Net exposure ${net === null ? 'unavailable' : `<b>${money(net, currency, true)}</b>`}</span>`);
+  return `<span class="legend" data-open-direction>${parts.join(' ')}</span>`;
 }
 
 function openMoversHtml(movers, count) {
@@ -1537,7 +1558,7 @@ function openSummaryHtml(summary) {
     .filter(([word, n]) => n || (bothSides && (word === 'up' || word === 'down')))
     .map(([word, n]) => `${n}${NB}${word}`).join(' · ');
   parts.push(`<span><b>${OPEN}</b> ${results}</span>`);
-  return `<p class="position-summary desk-summary legend"><span class="legend" data-open-exposure>${parts.join(' ')}</span> ${openMoversHtml(summary.movers, count)}</p>`;
+  return `<p class="position-summary desk-summary legend">${openDirectionHtml(summary.direction, currency)} <span class="legend" data-open-exposure>${parts.join(' ')}</span> ${openMoversHtml(summary.movers, count)}</p>`;
 }
 
 // The v2 feed can withhold just the unlisted Today figure for every
@@ -1608,6 +1629,7 @@ export function positionsHtml(ctx) {
     const opened = openedLabels.get(r.openedAt) ?? '';
     const legacy = r.scope === 'legacy' ? ` · older holding, outside the ${term('stage0', 'first stage')}` : '';
     const deskLabel = unmapped(r) ? `No desk · ${cellReason(r.reasons.desk)}` : null;
+    const side = r.side === 'long' ? 'Long' : r.side === 'short' ? 'Short' : null;
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
     const worth = value === null ? positionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
     // Keep long symbols out of the neighbouring text in the 38 px badge.
@@ -1615,8 +1637,8 @@ export function positionsHtml(ctx) {
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
       ${symBadge(badge, r.desk)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${r.side === 'long' ? 'Long' : 'Short'} ${quantity} · last price ${mark} · worth ${worth}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
-      <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${quantity}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : r.desk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${side ?? 'Side unknown'} ${quantity} · last price ${mark} · worth ${worth}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
+      <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
       ${openResultFigure(r, cell, cur)}

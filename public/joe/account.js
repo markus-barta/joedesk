@@ -560,7 +560,11 @@ function drawStrip(series, full, [a, b], settled) {
 const windowMoney = (n, signed = false) => money(n, 'EUR', signed, Math.max(2, unitsDecimal(n).split('.')[1]?.length ?? 0));
 const windowDate = at => `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
 const windowPct = ({ change, pct }) => change !== 0n && pct === 0n ? `<0,01${NB}%` : M.pctText(pct);
-function dailyHtml({ best, worst, up, down, flat }) {
+function cadenceHtml({ up, days, streak }) {
+  const run = streak.count < 2 ? '' : ` · ${streak.count} ${streak.direction} in a row`;
+  return `<span id="acctCadence" class="ink2" style="flex-basis:100%">Up ${up} of ${days} days${run}</span>`;
+}
+function dailyHtml({ best, worst, up, down, flat }, cadence) {
   const counts = `${up} up · ${down} down${flat ? ` · ${flat} flat` : ''}`;
   const item = (label, point) => {
     const tone = point.change > 0n ? ' gain' : point.change < 0n ? ' loss' : '';
@@ -572,7 +576,7 @@ function dailyHtml({ best, worst, up, down, flat }) {
   const days = best.t === worst.t ? item('Best and worst day', best) : item('Best day', best) + item('Worst day', worst);
   return `<div id="acctDaily" style="flex:2 1 320px;min-width:0">
     <div class="account-line"><b id="acctDailyTitle" title="Changes in euros between the last values of consecutive Vienna days in this window">Daily changes</b><span class="muted">· ${counts}</span></div>
-    <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}</div></div>`;
+    <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}${cadence ? cadenceHtml(cadence) : ''}</div></div>`;
 }
 function windowHtml(series, shown, daily, narrow) {
   const { count, high, low, drawdown } = M.windowSummary(series, shown);
@@ -592,17 +596,18 @@ function windowHtml(series, shown, daily, narrow) {
     : item(label, windowMoney(drawdown.change), windowPct(drawdown), ' loss');
   const title = `<b id="acctWindowTitle">Visible window</b> <span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span>`;
   const figures = `<span class="account-line" role="group" aria-labelledby="acctWindowTitle">${extreme('High', high)}${extreme('Low', low)}${dip}</span>`;
-  const changes = count < 2 ? null : M.dailyChanges(daily, shown);
+  const summary = count < 2 ? null : M.dailySummary(daily, shown);
+  const changes = summary ? dailyHtml(summary.changes, short ? null : summary.cadence) : '';
   // On phones the existing facts make one large tap target. Keep the
   // chart and its controls together until the viewer asks for more.
   if (changes && narrow) return `<details id="acctDays">
     <summary id="acctDaysToggle" style="cursor:pointer;text-align:right;color:var(--accent-ink);padding-top:2px">
       <span style="float:left;color:var(--ink)">${title}</span><b>${short ? 'Days' : 'Daily changes'}</b>
       <span style="display:block;clear:both;padding-top:2px;text-align:left;color:var(--ink)">${figures}</span>
-    </summary>${dailyHtml(changes)}</details>`;
+    </summary>${changes}</details>`;
   const facts = `<div class="account-line">${title}</div>${figures}`;
   return changes ? `<div class="account-line" style="padding:0;column-gap:24px">
-    <div style="flex:3 1 320px;min-width:0">${facts}</div>${dailyHtml(changes)}</div>` : facts;
+    <div style="flex:3 1 320px;min-width:0">${facts}</div>${changes}</div>` : facts;
 }
 
 // The change line (or the value's state), the pressed range and the line
