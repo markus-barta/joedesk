@@ -2812,3 +2812,26 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 75: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 76 candidate
+
+Reserved `261219092917.0.0` at `2026-12-19T09:29:17Z` using `inspr-calver-3`, stable sequence 76.
+The release ticket is `null`. The base is `7ab84fd67fe1d9bdd47d4064e1e57eb2c3e4b01a`.
+
+- #295 Speed up P6 browser checks and preserve all 18 screenshots (r82-a) (`d99cfd18851370b308b0835d8207d02a3ca1b37f`)
+- #296 r80-a: Reduce repeated work in the signed-out browser gate (`0bdebf9f39243dc3d93721fa863874968e8f3d0e`)
+- #299 r83-a: Speed up synthetic preview capture in CI (`52c1496c29ad61145b7fc13d2dabe3dbef78e25f`)
+- #292 Rank desks by euro change in the visible History window (r81-b) (`7f2d2bca6cb0d7d9f4cbfd94714b7abdf27232b5`)
+- #293 r83-b · Summarize feed and broker readiness in Settings (`4e081a6de7f410efffc94eb8b5cf24d2a02e2e7f`)
+- #297 Results: show Long vs Short in Trade profile (r84-a) (`e064b5c032da1d6ffb3983ad5ef80ff56bf7d9c5`)
+- #304 r87-a · Speed up the P5 Settings browser gate (`b7a6ffc9e3d4b6699ee5f396e8018f1609de8ed9`)
+- #303 r86 · Retain paper history without age pruning, isolate desk faults and import historical observations (`805f71f9064155854e5d4c1c4b29ced410e8bf5f`)
+- #300 Account · Show distance from the visible window high (r85-a) (`65daa58b64934d5a60201df2c2f903031ee540ee`)
+- #301 Desk: Show the largest symbol’s share and oldest open position (r84-b) (`ab8a0cf11da850aba889e05e8e2896f7ec1762ca`)
+
+Sequence 75 (`261219032050.0.0`) was published on `main` at `6cab98869cd0c9f8b9f272cc89887244c10142ae` by PR #298 and live on csb0 since 2026-12-19 09:35 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 76: Speed up P6 browser checks and preserve all 18 screenshots (r82-a) (#295). r80-a: Reduce repeated work in the signed-out browser gate (#296). r83-a: Speed up synthetic preview capture in CI (#299). Rank desks by euro change in the visible History window (r81-b) (#292). r83-b · Summarize feed and broker readiness in Settings (#293). Results: show Long vs Short in Trade profile (r84-a) (#297). r87-a · Speed up the P5 Settings browser gate (#304). r86 · Retain paper history without age pruning, isolate desk faults and import historical observations (#303). Account · Show distance from the visible window high (r85-a) (#300). Desk: Show the largest symbol’s share and oldest open position (r84-b) (#301). The contract set is unchanged.
+
+Publication and deployment require separate approval.

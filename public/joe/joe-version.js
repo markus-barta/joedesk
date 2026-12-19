@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261219032050.0.0",
+    APP_VERSION: "261219092917.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 75,
+    RELEASE_SEQUENCE: 76,
     VERSION_HISTORY: [
+      {
+        version: "261219092917.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-19",
+        title: "Release 76 · #295, #296, #299, #292, #293, #297, #304, #303, #300, #301",
+        changes: [
+          "Release 76: Speed up P6 browser checks and preserve all 18 screenshots (r82-a) (#295). r80-a: Reduce repeated work in the signed-out browser gate (#296). r83-a: Speed up synthetic preview capture in CI (#299). Rank desks by euro change in the visible History window (r81-b) (#292). r83-b · Summarize feed and broker readiness in Settings (#293). Results: show Long vs Short in Trade profile (r84-a) (#297). r87-a · Speed up the P5 Settings browser gate (#304). r86 · Retain paper history without age pruning, isolate desk faults and import historical observations (#303). Account · Show distance from the visible window high (r85-a) (#300). Desk: Show the largest symbol’s share and oldest open position (r84-b) (#301). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261219032050.0.0",
         versionScheme: "inspr-calver-3",
