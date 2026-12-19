@@ -1,6 +1,34 @@
 import { availableParallelism } from 'node:os';
-import { settle } from './shots.mjs';
+import { configure as configureSweep } from './board-run.mjs';
+import { pointerMedia, settle } from './shots.mjs';
 import { designSnapshot, NOW } from './settings-fixtures.mjs';
+
+// Touch and theme persist across resizes of one document. Start fresh for
+// each screen/font/theme and keep the sweep's read after configure's guard.
+export function createSettingsSweep(page, theme) {
+  let previous;
+  return async width => {
+    const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
+    await configureSweep(page, viewport, theme, { sweepFrom: previous });
+    previous = viewport;
+    return pointerMedia(page);
+  };
+}
+
+// Match the fast lossless encoder used for full-page functional shots. A
+// crop reads document coordinates in place, without scrolling the live page.
+export async function settingsPng(page, selector) {
+  const options = { format: 'png', optimizeForSpeed: true };
+  if (selector) {
+    options.captureBeyondViewport = true;
+    options.clip = await page.evaluate(`(() => {
+      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
+    })()`);
+  }
+  const { data } = await page.s('Page.captureScreenshot', options);
+  return Buffer.from(data, 'base64');
+}
 
 // Each worker builds the fixed, validated history once. Never expose the
 // template to a board, or copy thousands of points for a snapshot-only case.
