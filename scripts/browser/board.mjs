@@ -11,7 +11,7 @@ import { acceptSnapshot } from '../../contracts/accept.mjs';
 import { historyEnvelope, historyPoint, measureHistory, HISTORY_CAP } from '../../server/history.mjs';
 import { ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP, ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_DAYS, accountClosesEnvelope, validateAccountHistory, validateAccountCloses } from '../../server/account-history.mjs';
 import { atomicWrite } from '../../server/storage.mjs';
-import { nyDay, isRTH, viennaDay, zonedInstant, VIENNA } from '../../time.mjs';
+import { marketSession, isRTH, viennaDay, zonedInstant, VIENNA } from '../../time.mjs';
 
 const root = new URL('../../', import.meta.url);
 export const read = file => JSON.parse(readFileSync(new URL(file, root)));
@@ -72,6 +72,15 @@ export async function startBoard({ fleetConfig = null, history = null, fleetConf
   };
 }
 
+// Each worker builds and validates the fixed week once. Cases change both
+// the snapshot and the history, so clone them together (the last point
+// shares money with the snapshot). Custom clocks and workloads stay fresh.
+let design;
+export function scenario(now = NOW, options) {
+  if (now !== NOW || options !== undefined) return buildScenario(now, options);
+  return structuredClone(design ??= buildScenario(NOW));
+}
+
 // Deterministic synthetic household: three desks, two desk positions, the two
 // kept holdings, a week of 4-minute history with one outage, and J's captured
 // partial record. Values are cents, so family sums are exact decimals.
@@ -79,17 +88,18 @@ const money = cents => ({ amount: (cents / 100).toFixed(2).replace(/\.00$/, '').
 const usd = value => ({ amount: String(value), currency: 'USD' });
 function random(seed) { return () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-export function scenario(now = NOW, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinutes = 4, outage = ['2026-10-08T15:30:00.000Z', '2026-10-08T18:00:00.000Z'], compact = false } = {}) {
+function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinutes = 4, outage = ['2026-10-08T15:30:00.000Z', '2026-10-08T18:00:00.000Z'], compact = false } = {}) {
   const R = random(20261014), desks = ['j', 'joe', 'joel'];
   const drift = { j: 0.02, joe: -0.03, joel: 0.05 };
   const start = Date.parse(historyFrom), end = Date.parse(now) - 30000;
+  const outageStart = Date.parse(outage[0]), outageEnd = Date.parse(outage[1]);
   const raw = [];
   const level = { j: 499000, joe: 500400, joel: 499500 };
   for (let t = start; t <= end; t += stepMinutes * 60000) {
-    const iso = new Date(t).toISOString();
-    if (t >= Date.parse(outage[0]) && t < Date.parse(outage[1])) continue;
-    if (isRTH(iso)) for (const id of desks) level[id] += Math.round((R() - 0.5 + drift[id]) * 120);
-    raw.push({ t: iso, cents: { ...level } });
+    if (t >= outageStart && t < outageEnd) continue;
+    const iso = new Date(t).toISOString(), { day, rth } = marketSession(iso);
+    if (rth) for (const id of desks) level[id] += Math.round((R() - 0.5 + drift[id]) * 120);
+    raw.push({ t: iso, day, cents: { ...level } });
   }
   const target = { j: 498742, joe: 498346, joel: 502630 };
   const shift = Object.fromEntries(desks.map(id => [id, target[id] - raw[raw.length - 1].cents[id]]));
@@ -101,7 +111,7 @@ export function scenario(now = NOW, { historyFrom = '2026-10-07T00:00:00.000Z', 
   };
   const open = { j: 77, joe: 0, joel: 147 };
   const points = raw.map((r, i) => {
-    const day = nyDay(r.t);
+    const { day } = r;
     if (!midnight.has(day)) midnight.set(day, { ...(raw[i - 1]?.cents ?? r.cents) });
     const m = midnight.get(day), last = i === raw.length - 1;
     const desksOut = {}, totals = { equity: 0, dayPnl: 0, openPnl: 0, totalPnl: 0 };
@@ -169,14 +179,15 @@ export function scenario(now = NOW, { historyFrom = '2026-10-07T00:00:00.000Z', 
 const euros = cents => ({ amount: (cents / 100).toFixed(2), currency: 'EUR' });
 export function accountScenario(now = NOW, { closeDays = 40, missingDay = 10, outage = ['2026-10-13T09:00:00.000Z', '2026-10-13T11:00:00.000Z'], largest = false } = {}) {
   if (largest) { closeDays = ACCOUNT_CLOSES_DAYS + 1; missingDay = -1; outage = ['2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z']; }
-  const R = random(20261029), end = Date.parse(now) - 60000, raw = [];
+  const R = random(20261029), nowMs = Date.parse(now), end = nowMs - 60000, raw = [];
+  const outageStart = Date.parse(outage[0]), outageEnd = Date.parse(outage[1]);
   const step = (largest ? 2 : 5) * 60000;
   const sample = JSON.stringify({ t: now, account: { observedAt: now, equity: euros(3110000), cash: euros(421277) } }).length + 1;
   const count = largest ? Math.min(9990, Math.floor((ACCOUNT_HISTORY_CAP * 0.8 - 65536) / sample)) : Math.floor(3 * 864e5 / step) + 1;
   let cents = 3110000;
   for (let t = end - (count - 1) * step; t <= end; t += step) {
+    if (t >= outageStart && t < outageEnd) continue;
     const iso = new Date(t).toISOString();
-    if (t >= Date.parse(outage[0]) && t < Date.parse(outage[1])) continue;
     if (isRTH(iso)) cents += Math.round((R() - 0.47) * 900);
     raw.push({ iso, cents });
   }
@@ -185,7 +196,7 @@ export function accountScenario(now = NOW, { closeDays = 40, missingDay = 10, ou
   const days = [];
   let close = 2980000;
   for (let k = closeDays - 1; k >= 1; k--) {
-    const day = viennaDay(new Date(Date.parse(now) - k * 864e5).toISOString());
+    const day = viennaDay(new Date(nowMs - k * 864e5).toISOString());
     close += Math.round((R() - 0.45) * 30000);
     if (k === missingDay) continue;
     const t = zonedInstant(day, '22:00:00', VIENNA);
