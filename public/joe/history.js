@@ -9,7 +9,7 @@ import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
 import { drawChart, eurAxis, changeAxis, axis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
-import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDayExtremes, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -173,22 +173,28 @@ function drawdownHtml(cell, bounds, endAt) {
     ${coverage}`;
 }
 
-function changeFigure(label, { changeUnits, baseUnits }) {
-  const amount = changeUnits !== 0n && isZero(changeUnits)
+function changeAmount(changeUnits) {
+  return changeUnits !== 0n && isZero(changeUnits)
     ? `${changeUnits > 0n ? 'Up' : 'Down'} &lt; €${NB}0,01` : eur(changeUnits, true);
-  return `<div><p class="dd-label">${label}</p>
-    <span class="${tone(changeUnits)}">${amount} (${changePercent(changeUnits, baseUnits)})</span></div>`;
 }
 
-function dailyMovesHtml(result) {
+function changeFigure(label, { changeUnits, baseUnits }) {
+  return `<div><p class="dd-label">${label}</p>
+    <span class="${tone(changeUnits)}">${changeAmount(changeUnits)} (${changePercent(changeUnits, baseUnits)})</span></div>`;
+}
+
+function dailyMovesHtml(result, continuous = false) {
   if (!result) return '';
   const { best, worst, up, down, flat, averageUnits } = result;
+  const title = continuous ? 'Days without gaps' : 'Daily moves';
   const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
   const day = (label, move) => {
-    const iso = new Date(move.at).toISOString();
-    return changeFigure(`${label} · <time datetime="${iso}">${dayDM(iso)}</time>`, move);
+    const iso = new Date(move.at).toISOString(), date = `<time datetime="${iso}">${dayDM(iso)}</time>`;
+    if (!continuous) return changeFigure(`${label} · ${date}`, move);
+    return `<div><p class="dd-label">${label}</p>
+      <span class="${tone(move.changeUnits)}">${changeAmount(move.changeUnits)}</span> on ${date}</div>`;
   };
-  return `<div><p class="dd-label">Daily moves · ${esc(windowScope(HS.desks))}</p>${counts}</div>
+  return `<div><p class="dd-label">${title} · ${esc(windowScope(HS.desks))}</p>${counts}</div>
     <div><p class="dd-label">Average daily move</p><span class="${tone(averageUnits)}">${eur(averageUnits, true)}</span></div>
     ${day('Best day', best)}${day('Worst day', worst)}`;
 }
@@ -223,8 +229,10 @@ function renderWindowSummaries(cell, bounds, endAt) {
   const ranked = cell?.state === 'broken' && !cell.retained ? null : windowDeskBreakdown(cols, HS.desks, bounds, endAt);
   const breakdown = show('histDeskBreakdown', help, 2, 'Desk changes over the last continuous stretch in the shown window, best to worst in euros',
     deskBreakdownHtml(ranked));
+  // Use the same row for both summaries so each day is named only once.
+  const extremes = visibleDayExtremes(cols, HS.desks, bounds, endAt);
   show('histDailyMoves', breakdown ?? help, 1, 'Daily moves from the last observed value on each Vienna day in the shown window',
-    dailyMovesHtml(bounds && windowDailyMoves(cols, HS.desks, bounds, endAt)));
+    extremes ? dailyMovesHtml(extremes, true) : dailyMovesHtml(windowDailyMoves(cols, HS.desks, bounds, endAt)));
 }
 
 // Display-only thinning: per pixel bucket keep the first, lowest, highest and

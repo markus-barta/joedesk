@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+import { at, valid } from '../scripts/browser/board.mjs';
+import { emptyContinuity } from '../public/joe/history-continuity.js';
+
+const { historyCoverageSummary } = await import('../public/joe/settings-model.js');
+const { toColumns } = await import('../public/joe/history-model.js');
+const { boardStates } = await import('../public/joe/board-state.js');
+
+const now = valid.history.receivedAt;
+function sample(times, continuity = null) {
+  const columns = toColumns(times.map(t => ({ t })), continuity, 7);
+  return { value: { seq: 7, receivedAt: now, points: columns.n, columns }, reason: null };
+}
+
+test('Missing, loading and empty History never claim coverage', () => {
+  for (const history of [undefined, null, {}, { state: 'loading' }, { value: null, reason: 'feed_not_received' },
+    { value: { points: 2 } }, { value: { points: [] } }, sample([]), sample(['invalid'])])
+    assert.equal(historyCoverageSummary(history), null);
+});
+
+test('A single reading names one day without claiming a continuous interval', () => {
+  assert.deepEqual(historyCoverageSummary(sample([now])), {
+    days: 1, firstDate: '2026-10-14', lastDate: '2026-10-14', gapCount: 0,
+    label: 'History · 1 day kept · 14 Oct 2026 · one reading.',
+  });
+  assert.equal(historyCoverageSummary({ value: valid.history }).label, 'History · 1 day kept · 14 Oct 2026 · continuous.');
+});
+
+test('Vienna midnight starts a new day even within one UTC date, and 20 minutes is continuous', () => {
+  const first = '2025-12-31T22:50:00.000Z';
+  const history = sample([first, at(first, 1200), at(first, 1500)]), before = structuredClone(history);
+  assert.deepEqual(historyCoverageSummary(history), {
+    days: 2, firstDate: '2025-12-31', lastDate: '2026-01-01', gapCount: 0,
+    label: 'History · 2 days kept · 31 Dec 2025 to 1 Jan 2026 · continuous.',
+  });
+  assert.deepEqual(history, before);
+});
+
+test('Sparse years count only days kept, with gaps both within and between days', () => {
+  const history = sample(['2023-01-01T10:00:00.000Z', at(now, -1201), now]);
+  assert.deepEqual(historyCoverageSummary(history), {
+    days: 2, firstDate: '2023-01-01', lastDate: '2026-10-14', gapCount: 2,
+    label: 'History · 2 days kept · 1 Jan 2023 to 14 Oct 2026 · 2 gaps.',
+  });
+});
+
+test('Only a matching continuity claim bridges a long interval after compaction', () => {
+  const times = [at(now, -7200), now];
+  const claims = { ...emptyContinuity(7), intervals: [times] };
+  assert.equal(historyCoverageSummary(sample(times, claims)).gapCount, 0);
+  for (const evidence of [null, { ...claims, historySeq: 6 }, { ...claims, intervals: [[at(now, -7201), now]] }]) {
+    const history = sample(times, evidence);
+    history.value.compactedThrough = now;
+    assert.equal(historyCoverageSummary(history).label, 'History · 1 day kept · 14 Oct 2026 · 1 gap.');
+  }
+});
+
+test('Settings updates coverage separately from the five freshness checks and clears it on sign-out', async t => {
+  const previous = globalThis.document;
+  const doc = htmlDocument('');
+  globalThis.document = doc;
+  t.after(() => { globalThis.document = previous; });
+  const { freshnessSection, renderFreshness } = await builders('settings.js', ['freshnessSection', 'renderFreshness']);
+  doc.innerHTML = freshnessSection();
+  const line = doc.querySelector('.sec-head #historyCoverage');
+  const feeds = {};
+  const render = () => renderFreshness({ feeds, states: boardStates(feeds, now), now });
+  renderFreshness({});
+  assert.equal(line.textContent, '');
+  feeds.history = sample([at(now, -60), now]);
+  render();
+  assert.equal(line.querySelector('.st.ok').textContent, 'History · 1 day kept · 14 Oct 2026 · continuous.');
+  feeds.history = sample([at(now, -86400), now]);
+  render();
+  assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · 1 gap.');
+  assert.equal(doc.querySelectorAll('#freshnessRows dt').length, 5);
+  assert.equal(doc.querySelector('#freshnessSummary').textContent, '1 of 5 checks current.');
+  feeds.history = sample([]);
+  render();
+  assert.equal(line.textContent, '');
+  feeds.history = sample([at(now, -60), now]);
+  render();
+  assert.ok(line.textContent);
+  feeds.results = { reason: 'auth_required' };
+  render();
+  assert.equal(line.textContent, '');
+});
