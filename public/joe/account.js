@@ -570,7 +570,15 @@ function cadenceHtml({ up, days, streak }) {
   const run = streak.count < 2 ? '' : ` · ${streak.count} ${streak.direction} in a row`;
   return `<span id="acctCadence" class="ink2" style="flex-basis:100%">Up ${up} of ${days} days${run}</span>`;
 }
-function dailyHtml({ best, worst, up, down, flat }, cadence) {
+function averagesHtml({ upAvg, downAvg }) {
+  const figure = (amount, tone) => windowFigure(amount === 0n ? `<€${NB}0,01` : windowMoney(amount, true), ` ${tone} nowrap`);
+  const items = [];
+  if (upAvg !== null) items.push(`Average up day ${figure(upAvg, 'gain')}`);
+  if (downAvg !== null) items.push(`Average down day ${figure(downAvg, 'loss')}`);
+  return items.length ? `<span id="acctAverages" class="ink2" style="flex-basis:100%;letter-spacing:-.03em;text-wrap:balance">${items.join(' · ')}</span>` : '';
+}
+function dailyHtml({ changes, averages, cadence }, short) {
+  const { best, worst, up, down, flat } = changes;
   const counts = `${up} up · ${down} down${flat ? ` · ${flat} flat` : ''}`;
   const item = (label, point) => {
     const tone = point.change > 0n ? ' gain' : point.change < 0n ? ' loss' : '';
@@ -580,9 +588,10 @@ function dailyHtml({ best, worst, up, down, flat }, cadence) {
       ${windowFigure(windowMoney(point.change, true), tone)} <span class="muted">${esc(windowPct(point))}</span></p>`;
   };
   const days = best.t === worst.t ? item('Best and worst day', best) : item('Best day', best) + item('Worst day', worst);
+  const details = cadence ? averagesHtml(averages) + (short ? '' : cadenceHtml(cadence)) : '';
   return `<div id="acctDaily" style="flex:2 1 320px;min-width:0">
     <div class="account-line"><b id="acctDailyTitle" title="Changes in euros between the last values of consecutive Vienna days in this window">Daily changes</b><span class="muted">· ${counts}</span></div>
-    <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}${cadence ? cadenceHtml(cadence) : ''}</div></div>`;
+    <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}${details}</div></div>`;
 }
 function windowHtml(series, shown, daily, narrow) {
   const { summary: { count, high, low, drawdown }, fromHigh } = M.windowFigures(series, shown);
@@ -607,7 +616,7 @@ function windowHtml(series, shown, daily, narrow) {
     ${extremes.map(html => `<span class="acct-item" style="${style}">${html}</span>`).join('')}
     <span id="acctFromHigh" style="${style}">${fall(distance, fromHigh, 'At high')}</span></span>`;
   const summary = count < 2 ? null : M.dailySummary(daily, shown);
-  const changes = summary ? dailyHtml(summary.changes, short ? null : summary.cadence) : '';
+  const changes = summary ? dailyHtml(summary, short) : '';
   // On phones the existing facts make one large tap target. Keep the
   // chart and its controls together until the viewer asks for more.
   if (changes && narrow) return `<details id="acctDays">

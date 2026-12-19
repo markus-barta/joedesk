@@ -1568,6 +1568,13 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 #scr-desk .acct-hero { margin: 12px 0 0; padding: 0 16px; }
 #scr-desk .acct-eyebrow { display: grid; grid-template-columns: auto minmax(0, 1fr) 44px auto; gap: 0 8px; min-height: 48px; color: var(--ink); font-size: 14px; }
 .account-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-block: 6px; }
+/* Reserve the heading, two best/worst lines, averages and streak, plus
+   both padded rows, even when a short range has no daily comparisons.
+   Below 360px per daily column the figures can wrap. Below 2 × 320px
+   plus the 24px gap the four visible-window lines stack above them. */
+#acctWindow:not(:empty) { min-height: calc(5lh + 24px); }
+@container (max-width: 763.98px) { #acctWindow:not(:empty) { min-height: calc(7lh + 24px); } }
+@container (max-width: 663.98px) { #acctWindow:not(:empty) { min-height: calc(9lh + 48px); } }
 #scr-desk .acct-value .bn .u { line-height: 1; }
 #scr-desk .acct-value { height: auto; margin: 0; font-size: 18px; line-height: 24px; }
 #acctIncludes { font-size: 13px; color: var(--ink-2); font-weight: 400; overflow-wrap: anywhere; }
@@ -1585,6 +1592,11 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   #scr-desk .acct-eyebrow > .i { display: none; }
   #scr-desk .acct-value { font-size: 14px; line-height: 20px; }
   .account-line { padding-block: 2px; column-gap: 4px; }
+  /* Only the expanded disclosure needs the daily rows. Allow the two
+     averages to wrap and keep the summary compact at 360 px. */
+  #acctWindow:not(:empty) { min-height: 0; }
+  #acctDaily { min-height: calc(6lh + 8px); }
+  #acctDaysToggle { letter-spacing: -.03em; }
   #acctHero .desk-disclosure { grid-template-columns: max-content 12px; padding-inline: 0; column-gap: 2px; font-size: 12px; }
   #acctHero .disclosure-chevron { width: 12px; }
   #acctIncludes { font-size: 12px; }

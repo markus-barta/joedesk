@@ -41,7 +41,7 @@ async function layout(page, view) {
   assert.ok(view.mobile ? daily > facts : daily === facts, 'side by side on desktop, stacked on a phone');
 }
 
-test('Account daily changes follow the visible window at 390 and 1440 px in both themes', async t => {
+test('Account daily changes follow the visible window and keep the hero height stable in both themes', async t => {
   const { snapshot, history } = scenario();
   snapshot.brokerAccount.equity.amount = '30900';
   const board = await startBoard({ history, accountHistory: recorded() });
@@ -68,7 +68,15 @@ test('Account daily changes follow the visible window at 390 and 1440 px in both
     await settle(page);
     assert.ok(await page.evaluate('document.getElementById("acctDays").open'));
   };
-  for (const view of VIEWPORTS.filter(v => v.width === 1440 || v.width === 390)) for (const theme of THEMES) {
+  const checkHeight = async (view, theme) => {
+    const height = () => page.evaluate('document.getElementById("acctHero").getBoundingClientRect().height');
+    const initial = await height();
+    for (const range of ['1D', '5D', '6M', 'YTD', '1Y', 'All', '1M']) {
+      await click(range);
+      assert.equal(await height(), initial, `${view.width} ${theme} ${range}`);
+    }
+  };
+  for (const view of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
     await configure(page, view, theme);
     await load(page, board.url);
     await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
@@ -77,10 +85,15 @@ test('Account daily changes follow the visible window at 390 and 1440 px in both
     if (view.mobile) {
       assert.ok(await page.evaluate('document.getElementById("acctHero").offsetHeight <= 440'));
       assert.ok(await page.evaluate('document.getElementById("acctDaysToggle").offsetHeight >= 44 && !document.getElementById("acctDays").open'));
-      if (process.env.JOED_QA_DIR) await screenshot(page, view, join(process.env.JOED_QA_DIR, `compact-${theme}.png`), { selector: '#acctHero' });
+      if (process.env.JOED_QA_DIR) await screenshot(page, view, join(process.env.JOED_QA_DIR, `compact-${view.width}-${theme}.png`), { selector: '#acctHero' });
+      await checkHeight(view, theme);
       await reveal();
     }
     assert.deepEqual(await changes(page), [counts, best, worst]);
+    // Keep details open on phones too. The averages and streak can each
+    // disappear as the window shrinks, without moving the controls below.
+    await checkHeight(view, theme);
+    assert.deepEqual(await read(page, '#acctAverages'), ['Average up day +€ 1.133,33 · Average down day −€ 750,00']);
     assert.deepEqual(await read(page, '#acctWindow .acct-item'),
       ['High € 36.000,00 15 Sep 2026', 'Low € 30.000,00 8 Oct 2026', 'Biggest drop −€ 6.000,00 −16,67 %']);
     await layout(page, view);
