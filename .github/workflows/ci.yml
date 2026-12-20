@@ -201,7 +201,8 @@ jobs:
           path: ${{ runner.temp }}/joedesk-qa/p5
 
   docker:
-    runs-on: ${{ (vars.JOEDESK_AGM2 == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","agm2"]') || 'ubuntu-latest' }}
+    # Build and upload OCI evidence independently of the agm2 browser queue.
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Keep temporary files under RUNNER_TEMP

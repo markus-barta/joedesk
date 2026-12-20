@@ -23,8 +23,8 @@ function runnerPolicy(source, name) {
   assert.ok(!triggers.includes('pull_request_target'), `${name}: pull_request_target is forbidden`);
   assert.ok(workflow.jobs && Object.keys(workflow.jobs).length, `${name}: jobs required`);
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    if (name === 'ci.yml' && id === 'release-set') {
-      assert.equal(job['runs-on'], 'ubuntu-latest', 'ci.yml/release-set must always run hosted');
+    if (name === 'ci.yml' && ['docker', 'release-set'].includes(id)) {
+      assert.equal(job['runs-on'], 'ubuntu-latest', `${name}/${id} must always run hosted`);
     } else {
       assert.equal(job['runs-on'], GUARDED_RUNNER, `${name}/${id}: exact fork-safe, opt-in runner expression required`);
     }
@@ -39,14 +39,18 @@ for (const [name, source] of workflows) test(`workflow ${name}: only guarded sam
   runnerPolicy(source, name);
 });
 
-test('only ci.yml/release-set requires a fixed hosted runner', () => {
+test('only docker and release-set in ci.yml require a fixed hosted runner', () => {
   const fixture = (id, runner) => JSON.stringify({ on: 'push', jobs: { [id]: { 'runs-on': runner } } });
-  const hosted = fixture('release-set', 'ubuntu-latest');
-  assert.doesNotThrow(() => runnerPolicy(hosted, 'ci.yml'));
-  assert.throws(() => runnerPolicy(hosted, 'other.yml'), /exact fork-safe/);
-  assert.throws(() => runnerPolicy(fixture('extra', 'ubuntu-latest'), 'ci.yml'), /exact fork-safe/);
-  for (const runner of [GUARDED_RUNNER, ['self-hosted', 'agm2'], 'self-hosted', 'ubuntu-24.04']) {
-    assert.throws(() => runnerPolicy(fixture('release-set', runner), 'ci.yml'), /must always run hosted/);
+  for (const id of ['docker', 'release-set']) {
+    const hosted = fixture(id, 'ubuntu-latest');
+    assert.doesNotThrow(() => runnerPolicy(hosted, 'ci.yml'));
+    assert.throws(() => runnerPolicy(hosted, 'other.yml'), /exact fork-safe/);
+    for (const runner of [GUARDED_RUNNER, ['self-hosted', 'agm2'], 'self-hosted', 'ubuntu-24.04']) {
+      assert.throws(() => runnerPolicy(fixture(id, runner), 'ci.yml'), /must always run hosted/);
+    }
+  }
+  for (const id of ['package', 'browser', 'extra']) {
+    assert.throws(() => runnerPolicy(fixture(id, 'ubuntu-latest'), 'ci.yml'), /exact fork-safe/);
   }
 });
 
@@ -330,6 +334,29 @@ test('browser resolution prefers executable BROWSER_PATH, falls back to PATH and
       assert.ok(!existsSync(output), 'a missing browser must not export an empty path');
     }
   }
+});
+
+test('docker independently builds both OCI exports and verifies the evidence before upload', () => {
+  const job = ci.jobs.docker;
+  assert.equal(job.needs, undefined);
+  assert.equal(job.if, undefined);
+  assert.equal(job['continue-on-error'], undefined);
+  const build = job.steps.find(step => step.run?.includes('docker buildx build'));
+  const verify = job.steps.find(step => step.run?.includes('node scripts/release-set.mjs image-evidence'));
+  const upload = job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  for (const step of [build, verify, upload]) {
+    assert.equal(step.if, undefined);
+    assert.equal(step['continue-on-error'], undefined);
+  }
+  assert.ok(job.steps.indexOf(build) < job.steps.indexOf(verify) && job.steps.indexOf(verify) < job.steps.indexOf(upload));
+  assert.ok(build.run.includes('for build in first repeat'));
+  for (const flag of ['--platform linux/amd64', '--no-cache', '--push=false', '--sbom=true', '--provenance=mode=max', 'type=oci', 'rewrite-timestamp=true']) {
+    assert.ok(build.run.includes(flag), flag);
+  }
+  assert.ok(verify.run.includes('"$RUNNER_TEMP/first.oci" "$RUNNER_TEMP/repeat.oci" "$RUNNER_TEMP/image-evidence.json"'));
+  assert.equal(upload.with.name, 'joedesk-oci-image');
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  assert.equal(upload.with['retention-days'], 90);
 });
 
 test('Docker commands avoid privileged builds and host networking; self-hosted builder setup requires a rootless daemon', t => {
