@@ -2854,3 +2854,32 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 77: Speed up P3 History and Desk browser checks (#305). Speed up static board UI checks by removing redundant scans and copies (#308). r90-b · Speed up P4 Results browser checks (#313). Results: show closed paper trades by desk in Trade profile (r88-a) (#307). History: show the best and worst days without reporting gaps (r89-a) (#310). r89-b — Show paper history coverage in Settings (#311). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 78 candidate
+
+Reserved `261220084908.0.0` at `2026-12-20T08:49:08Z` using `inspr-calver-3`, stable sequence 78.
+The release ticket is `null`. The base is `b745a68cadce186cf4e3bf72e73c4ea5e49b468c`.
+
+- #316 Speed up board fixtures and Account hero browser checks (r91-b) (`bfc8a921c98c8b2b523398ec6ebaab8441ff0e79`)
+- #317 Speed up the P5 gate browser checks by 24% locally (r92-b) (`4793a3ef968b25fb32364a2eb49b0fa60dba6c67`)
+- #318 Speed up phase-b browser checks by reusing settled Desk views (r92-a) (`a06dba7477e074c8eedec042a880dfb329ec3bd8`)
+- #322 r94-b · Speed up P3 Desk browser sessions (`5e62a6473a74474b1aa42f60adb7cace6827fa80`)
+- #312 Show average up and down days in the visible Account window (`bff83d73cd28eb9d4882eb3cf402bb8346a97966`)
+- #315 Show open paper positions ahead, behind and average size by desk (r91-a) (`5b5e0a553c07624660575c75df09f6c05d93fac8`)
+- #319 Show average win, average loss and current streak in Results (r93-a) (`86bd1385755493028879ffbfae58df949416cc12`)
+- #320 r93-b · Show up and down days and the current streak in History (`2d8ba4b9e56eda8ac9cfb2aecf24c29cb298387c`)
+- #324 r95-a · Speed up P3 header navigation browser checks (`c1ea53c5d51977b5fbe1ebc9b5d8118f5291d6e4`)
+- #326 r95-b: Speed up Board and Results browser budget checks (`f22b7b3dbd44e234ef2122a60e582a84abfea9e5`)
+- #327 r96-a: Speed up Chrome startup, CDP commands and page setup (`492590e5ef2bf9561d007148f1c6b50781214b04`)
+- #328 r96-b: Speed up browser contract smoke and Results gate orchestration (`593a1b546372da89e5af65919556dabf9cd2431d`)
+- #329 r97-b · Speed up P5 Settings browser checks (`2dd25e7e2a066c1be117e03079cbe56a9484486c`)
+- #330 r97-a · Speed up P6 viewport and signed-out browser checks (`4ed0c0654435da7ab1773162915fa263fcc28829`)
+- #331 CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (`7478151473dea4c89c6817f42d3ff16426afe429`)
+- #321 Settings: show closed paper trade coverage (r94-a) (`a74fca4d8e5829d46aff98fa7c5a374e093e55ec`)
+
+Sequence 77 (`261219152704.0.0`) was published on `main` at `70492ab1b3cc822b8fdb4480ce0afc6da3d076c5` by PR #323 and live on csb0 since 2026-12-19 20:14 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 78: Speed up board fixtures and Account hero browser checks (r91-b) (#316). Speed up the P5 gate browser checks by 24% locally (r92-b) (#317). Speed up phase-b browser checks by reusing settled Desk views (r92-a) (#318). r94-b · Speed up P3 Desk browser sessions (#322). Show average up and down days in the visible Account window (#312). Show open paper positions ahead, behind and average size by desk (r91-a) (#315). Show average win, average loss and current streak in Results (r93-a) (#319). r93-b · Show up and down days and the current streak in History (#320). r95-a · Speed up P3 header navigation browser checks (#324). r95-b: Speed up Board and Results browser budget checks (#326). r96-a: Speed up Chrome startup, CDP commands and page setup (#327). r96-b: Speed up browser contract smoke and Results gate orchestration (#328). r97-b · Speed up P5 Settings browser checks (#329). r97-a · Speed up P6 viewport and signed-out browser checks (#330). CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (#331). Settings: show closed paper trade coverage (r94-a) (#321). The contract set is unchanged.
+
+Publication and deployment require separate approval.
