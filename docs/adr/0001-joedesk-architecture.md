@@ -2835,3 +2835,22 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 76: Speed up P6 browser checks and preserve all 18 screenshots (r82-a) (#295). r80-a: Reduce repeated work in the signed-out browser gate (#296). r83-a: Speed up synthetic preview capture in CI (#299). Rank desks by euro change in the visible History window (r81-b) (#292). r83-b · Summarize feed and broker readiness in Settings (#293). Results: show Long vs Short in Trade profile (r84-a) (#297). r87-a · Speed up the P5 Settings browser gate (#304). r86 · Retain paper history without age pruning, isolate desk faults and import historical observations (#303). Account · Show distance from the visible window high (r85-a) (#300). Desk: Show the largest symbol’s share and oldest open position (r84-b) (#301). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 77 candidate
+
+Reserved `261219152704.0.0` at `2026-12-19T15:27:04Z` using `inspr-calver-3`, stable sequence 77.
+The release ticket is `null`. The base is `870f1ce6eb4d7affe34ccf96d0bc13e1b8a7c52c`.
+
+- #305 Speed up P3 History and Desk browser checks (`f34f820b0a9877386982fcef04c519302fa47804`)
+- #308 Speed up static board UI checks by removing redundant scans and copies (`05a755729338a32319d86b0f6bfbd65b1dc48067`)
+- #313 r90-b · Speed up P4 Results browser checks (`55906988d7ec07fe2b02949b88f6745850c797f6`)
+- #307 Results: show closed paper trades by desk in Trade profile (r88-a) (`ab1ed6123b448c5ce6cd26422fe1634fa7e7e182`)
+- #310 History: show the best and worst days without reporting gaps (r89-a) (`193e0c9333fe5f53e80aaf30a6c78312926106c9`)
+- #311 r89-b — Show paper history coverage in Settings (`030efdc9f60f231db36a6ed8129d68bfce55554a`)
+
+Sequence 76 (`261219092917.0.0`) was published on `main` at `36b33b17099ed5d8803e9b2f1cce16b1fd6ccfaf` by PR #309 and live on csb0 since 2026-12-19 13:45 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 77: Speed up P3 History and Desk browser checks (#305). Speed up static board UI checks by removing redundant scans and copies (#308). r90-b · Speed up P4 Results browser checks (#313). Results: show closed paper trades by desk in Trade profile (r88-a) (#307). History: show the best and worst days without reporting gaps (r89-a) (#310). r89-b — Show paper history coverage in Settings (#311). The contract set is unchanged.
+
+Publication and deployment require separate approval.

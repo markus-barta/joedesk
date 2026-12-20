@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import { test } from 'node:test';
+import { launch, openPage } from '../scripts/browser/cdp.mjs';
+
+function profileRoot(t) {
+  const root = mkdtempSync(join(tmpdir(), 'joed-cdp-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [key, value] of Object.entries({ CI: 'true', BROWSER_PATH: join(root, 'missing') })) {
+    const saved = process.env[key];
+    t.after(() => { if (saved === undefined) delete process.env[key]; else process.env[key] = saved; });
+    process.env[key] = value;
+  }
+  return root;
+}
+
+function fakeChrome(t) {
+  const input = new PassThrough(), output = new PassThrough(), commands = [];
+  const proc = Object.assign(new EventEmitter(), {
+    stdio: [null, null, null, input, output], exitCode: null, signalCode: null,
+    exit() { this.exitCode = 0; this.emit('exit', 0); },
+  });
+  input.on('data', chunk => {
+    assert.equal(chunk.at(-1), 0);
+    commands.push(JSON.parse(chunk.subarray(0, -1)));
+  });
+  t.mock.method(childProcess, 'spawn', (_, args, { stdio }) => {
+    assert.ok(args.includes('--remote-debugging-pipe') && args.includes('--no-startup-window'));
+    assert.ok(args.includes('--disable-component-extensions-with-background-pages'));
+    assert.deepEqual(stdio.slice(3), ['pipe', 'pipe']);
+    queueMicrotask(() => proc.emit('spawn'));
+    return proc;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  return { proc, input, output, commands };
+}
+
+const frame = message => JSON.stringify(message) + '\0';
+
+test('pipe handles split UTF-8, multiple frames, out-of-order replies and a late timeout reply', async t => {
+  const root = profileRoot(t), { proc, output, commands } = fakeChrome(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = await launch({ profileParent: root, commandTimeout: 20000 });
+  const events = [];
+  browser.on(m => events.push(m));
+  let timedOut = false;
+  const timeout = assert.rejects(browser.send('Page.enable', {}, 'page'), error => {
+    timedOut = true;
+    return error.message === 'Browser command timed out';
+  });
+  const failed = assert.rejects(browser.send('Network.enable'), /Network.enable: denied/);
+  const large = browser.send('Runtime.evaluate', { expression: 'text' }, 'worker');
+  assert.deepEqual(commands.map(c => [c.id, c.sessionId]), [[1, 'page'], [2, undefined], [3, 'worker']]);
+  const text = 'x'.repeat(256 * 1024) + '€🌐';
+  const reply = Buffer.from(frame({ id: 3, result: { text } }));
+  const split = reply.indexOf('🌐') + 1;
+  for (let i = 0; i < split; i += 4096) output.write(reply.subarray(i, Math.min(i + 4096, split)));
+  const event = { method: 'Page.loadEventFired', sessionId: 'page' };
+  output.write(Buffer.concat([reply.subarray(split), Buffer.from(frame(event) + frame({ id: 2, error: { message: 'denied' } }))]));
+  assert.deepEqual(await large, { text });
+  await failed;
+  t.mock.timers.tick(19999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(timedOut, false);
+  t.mock.timers.tick(1);
+  await timeout;
+  output.write(frame({ id: 1, result: {} }));
+  assert.deepEqual(events, [event]);
+
+  const closing = browser.close();
+  assert.equal(browser.close(), closing);
+  await Promise.resolve();
+  assert.deepEqual(commands.slice(3).map(c => c.method), ['Browser.close']);
+  output.write(frame({ id: 4, result: {} }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(readdirSync(root).length, 1, 'acknowledgement is not process exit');
+  proc.exit();
+  await closing;
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('spawn failure and a broken pipe reject promptly and release only the owned profile', async t => {
+  const root = profileRoot(t);
+  await assert.rejects(launch({ profileParent: root }), { code: 'ENOENT' });
+  assert.deepEqual(readdirSync(root), []);
+  const { proc, input } = fakeChrome(t);
+  const browser = await launch({ profileParent: root });
+  await assert.rejects(browser.send('Runtime.evaluate', { value: 1n }), TypeError);
+  const pending = ['Page.enable', 'Network.enable'].map(method => assert.rejects(browser.send(method), /disconnected/));
+  input.emit('error', new Error('broken pipe'));
+  await Promise.all(pending);
+  await assert.rejects(browser.send('Runtime.enable'), /disconnected/);
+  assert.equal(readdirSync(root).length, 1);
+  proc.exit();
+  await browser.close();
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('a stuck process keeps its profile until exit even when close is retried', async t => {
+  const root = profileRoot(t), { proc } = fakeChrome(t);
+  const signals = [];
+  proc.kill = signal => signals.push(signal);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = await launch({ profileParent: root });
+  const failure = assert.rejects(browser.close(), /profile retained/);
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(3000);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await failure;
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+  assert.equal(readdirSync(root).length, 1);
+  proc.exit();
+  await browser.close();
+  assert.deepEqual(readdirSync(root), []);
+});
+
+function fakeBrowser(handle) {
+  const calls = [], listeners = new Set();
+  return {
+    calls, listeners, on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
+    emit: m => Promise.all([...listeners].map(fn => fn(m))),
+    async send(method, params, sessionId) {
+      calls.push({ method, params, sessionId });
+      if (method === 'Target.createTarget') return { targetId: 'blank' };
+      if (method === 'Target.attachToTarget') return handle(method) ?? { sessionId: 'page' };
+      if (method === 'Runtime.evaluate') return { result: { value: 'UTC' } };
+      return handle(method, sessionId);
+    },
+  };
+}
+
+test('page setup overlaps independent commands and awaits headers and worker protection before use', async () => {
+  const enable = Promise.withResolvers(), resume = Promise.withResolvers();
+  const browser = fakeBrowser((method, session) => {
+    if (method === 'Network.enable' && session === 'page') return enable.promise;
+    if (method === 'Target.setAutoAttach' && session === 'worker') return resume.promise;
+  });
+  const methods = session => browser.calls.filter(c => c.sessionId === session).map(c => c.method);
+  const headers = { 'x-auth-request-user': 'test' };
+  const opening = openPage(browser, { timeZone: 'UTC', headers });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(browser.calls.slice(0, 2).map(c => [c.method, c.params]), [
+    ['Target.createTarget', { url: 'about:blank' }], ['Target.attachToTarget', { targetId: 'blank', flatten: true }],
+  ]);
+  assert.deepEqual(methods('page'), ['Page.enable', 'Runtime.enable', 'Network.enable', 'Emulation.setTimezoneOverride']);
+  await browser.emit({ method: 'Runtime.exceptionThrown', sessionId: 'page', params: { exceptionDetails: { text: 'early' } } });
+  enable.resolve();
+  const page = await opening;
+  assert.deepEqual(page.errors, ['early']);
+  assert.deepEqual(methods('page').slice(4), ['Network.setExtraHTTPHeaders', 'Target.setAutoAttach']);
+  assert.deepEqual(browser.calls.at(-1).params, { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
+  await page.setFetch([{ urlPattern: '*' }], { strict: true });
+  const attaching = browser.emit({ method: 'Target.attachedToTarget', sessionId: 'page',
+    params: { sessionId: 'worker', targetInfo: { type: 'worker', targetId: 'child' } } });
+  await new Promise(resolve => setImmediate(resolve));
+  const setup = ['Network.enable', 'Network.setExtraHTTPHeaders', 'Runtime.enable', 'Target.setAutoAttach'];
+  assert.deepEqual(methods('worker'), setup);
+  assert.deepEqual(browser.calls.filter(c => c.method === 'Network.setExtraHTTPHeaders').map(c => c.params), [{ headers }, { headers }]);
+  resume.resolve();
+  await attaching;
+  assert.deepEqual(methods('worker'), [...setup, 'Runtime.runIfWaitingForDebugger', 'Runtime.evaluate']);
+  assert.deepEqual(page.workerTimeZones, ['UTC']);
+  const request = { url: 'http://fixture/', method: 'POST', postData: 'fixture' };
+  for (const sessionId of ['page', 'worker']) await browser.emit({ method: 'Network.requestWillBeSent', sessionId, params: { request } });
+  assert.deepEqual(page.requests, [request, { ...request, worker: true }]);
+  await browser.emit({ method: 'Target.detachedFromTarget', params: { sessionId: 'page' } });
+  assert.equal(browser.listeners.size, 0);
+});
+
+test('a failed setup releases its listener and target, preserving the original error', async () => {
+  for (const failed of ['Target.attachToTarget', 'Network.enable', 'Target.setAutoAttach']) {
+    const browser = fakeBrowser(method => {
+      if (method === failed) throw new Error('setup failed');
+      if (method === 'Target.closeTarget') throw new Error('already detached');
+    });
+    await assert.rejects(openPage(browser), /setup failed/);
+    assert.equal(browser.listeners.size, 0);
+    assert.deepEqual(browser.calls.at(-1), { method: 'Target.closeTarget', params: { targetId: 'blank' }, sessionId: undefined });
+  }
+});

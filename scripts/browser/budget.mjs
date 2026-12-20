@@ -7,8 +7,8 @@
 // limits differ: the reference device holds the budget itself
 // (scripts/budget-reference.mjs); CI holds a regression guard of 2.5 × it.
 import { largeScenario, wideSnapshot, accountScenario, NOW, at, ACTOR } from './board.mjs';
-import { VIEWPORTS, configure, load, go, settle, waitFor } from './shots.mjs';
-import { observeBudgetTasks, attributeBudgetTasks } from './budget-tasks.mjs';
+import { VIEWPORTS, configure, go, settle, waitFor } from './shots.mjs';
+import { loadBudget as load, observeBudgetTasks, attributeBudgetTasks } from './budget-tasks.mjs';
 import { captureMachineLoad, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine, assessBudgetCheck } from './machine-load.mjs';
 import { runReferenceProbe, captureReferenceProbe, probeCell } from './reference-probe.mjs';
 import { PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
@@ -41,6 +41,11 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
   const bound = limit => `${limits.atMost ? 'at most' : 'under'} ${displayMs(limit)} ms`;
   const tooLong = (tasks, timing) => tasks.filter(ms => ms >= timing.taskMs);
   const observerSource = `(${observeBudgetTasks.toString()})()`;
+  const loadObserved = async (url, screen, ready) => {
+    const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
+    try { await load(page, url, screen, ready); }
+    finally { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+  };
   const verify = (name, conditions, row, attemptRows) => {
     const { name: label, conditions: checkedConditions, failed, ok, ...judgment } = assessBudgetCheck(name, conditions, row, TIMING_GUARDS);
     // The gates aggregate !ok for their exit code; inconclusive timing counts
@@ -97,12 +102,10 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
   const measureCold = async (viewport, timing) => {
     const cold = await newBoard({ history: full.history });
     cold.setNow(at(full.history.receivedAt, 9));
-    const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
-    await load(page, cold.url, 'history');
+    await loadObserved(cold.url, 'history');
     await page.evaluate(`document.querySelector('#histRange [data-range="all"]').click()`);
     await waitFor(page, `window.__joedesk.timings.some(t => t.reason === 'history-worker')`, 30000);
     await settle(page);
-    await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.slice(), tasks: window.__budgetTasks.snapshot(), worker: window.__joedesk.worker(), lines: document.querySelectorAll('#histChart > svg path[stroke^="var(--desk-"]').length })`);
     const work = trace.timings.filter(x => x.reason === 'history-worker');
     const renders = trace.timings.filter(x => ['history', 'history-range'].includes(x.reason)).map(x => x.ms);
@@ -126,32 +129,41 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
   // JOED-156: the whole account's largest history the server keeps, read by
   // its worker on every Desk update below, so this budget covers it too.
   const account = accountScenario(NOW, { largest: true });
+  // Every board receives the same sequence. Build the immutable inputs
+  // once, but still preflight and push every snapshot through each inbox.
+  const pushes = 5, historyPushes = 3;
+  const updates = Array.from({ length: 1 + pushes + historyPushes }, (_, i) => {
+    const t = (i + 1) * 30, when = at(NOW, t);
+    // Row P000 (desk J) carries this push's price, so its render is visible.
+    const mark = `$${(20 + (t % 480)).toFixed(2).replace('.', ',')}`;
+    return { when, mark, snapshot: wideSnapshot(live.snapshot, when, live.snapshot.seq + i + 1, t) };
+  });
   const measureLive = async (viewport, timing) => {
     const b = await newBoard({ history: live.history, accountHistory: account });
-    let seq = live.snapshot.seq, t = 0;
+    let next = 0;
     const pushWide = async () => {
-      t += 30; const when = at(NOW, t);
+      const { when, mark, snapshot } = updates[next++];
       b.setNow(when);
-      const r = await b.push(wideSnapshot(live.snapshot, when, ++seq, t));
+      const r = await b.push(snapshot);
       if (r.status !== 200) throw new Error(`wide push failed: ${JSON.stringify(r.body)}`);
       b.setNow(at(when, 1));
-      // Row P000 (desk J) carries this push's price, so its render is visible.
-      return `$${(20 + (t % 480)).toFixed(2).replace('.', ',')}`;
+      return mark;
     };
     const firstMark = `document.querySelector('#positions .prow[data-desk="j"] .c-px')?.textContent.replace(/\\s/g, '')`;
     await pushWide();
-    const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
-    await load(page, b.url, 'desk');
-    await waitFor(page, `document.querySelectorAll('#positions .prow:not(.hd)').length === 254`);
-    await settle(page);
-    await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    await loadObserved(b.url, 'desk', `document.querySelectorAll('#positions .prow:not(.hd)').length === 254`);
     const deskSetup = await page.evaluate('({ timings: window.__joedesk.timings.splice(0), end: performance.now() })');
-    const pushes = 5;
     const accountReads = `window.__joedesk.timings.filter(t => t.reason === 'account-worker').length`;
     for (let i = 0; i < pushes; i++) {
       const mark = await pushWide();
-      const reads = await page.evaluate(accountReads);
-      await page.evaluate('window.__joedesk.refresh(); window.__joedesk.refreshAccount?.()');
+      // Sample and trigger in the same task so a scheduled poll can't slip
+      // between the counter read and the manual refresh.
+      const reads = await page.evaluate(`(async () => {
+        const before = ${accountReads};
+        window.__joedesk.refresh();
+        await window.__joedesk.refreshAccount?.();
+        return before;
+      })()`);
       await waitFor(page, `${firstMark} === ${JSON.stringify(mark)}`);
       await waitFor(page, `${accountReads} > ${reads}`, 30000);
       await settle(page);
@@ -164,11 +176,15 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // Retain their tasks and attribution, but start History's update window
     // only after both have settled. Never drop a task overlapping a push.
     const historySetup = await page.evaluate('({ timings: window.__joedesk.timings.splice(0), end: performance.now() })');
-    for (let i = 0; i < 3; i++) {
+    const historyRenders = `window.__joedesk.timings.filter(t => t.reason === 'history').length`;
+    for (let i = 0; i < historyPushes; i++) {
       await pushWide();
-      const redraws = await page.evaluate(`window.__joedesk.timings.filter(t => t.reason === 'history').length`);
-      await page.evaluate('window.__joedesk.refresh()');
-      await waitFor(page, `window.__joedesk.timings.filter(t => t.reason === 'history').length > ${redraws}`, 30000);
+      const redraws = await page.evaluate(`(async () => {
+        const before = ${historyRenders};
+        await window.__joedesk.refresh();
+        return before;
+      })()`);
+      await waitFor(page, `${historyRenders} > ${redraws}`, 30000);
       await settle(page);
     }
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.splice(0), end: performance.now(), tasks: window.__budgetTasks.snapshot(), worker: window.__joedesk.worker(),

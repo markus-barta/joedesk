@@ -1,6 +1,7 @@
 // A small Chrome DevTools Protocol client over --remote-debugging-pipe. No
-// dependencies; one browser, one page, used sequentially by the P3 tests.
+// dependencies. Each runner owns a browser and its page.
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -50,8 +51,13 @@ export async function closeBrowserProcess(proc, requestClose, timeout = 3000) {
 }
 
 export async function launch({ hostRules = '', profileParent, commandTimeout = 0 } = {}) {
+  const executable = findBrowser();
   const profile = scratch('joed-p3-browser-', profileParent);
+  const cleanup = () => discard(profile, 'browser profile', { strict: Boolean(profileParent) });
   const args = ['--headless=new', '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+    // openPage creates the only tab we need. Skip Chrome's new-tab page
+    // and built-in extension background pages, including their workers.
+    '--no-startup-window', '--disable-component-extensions-with-background-pages',
     '--disable-background-networking', '--disable-extensions', '--disable-sync', '--mute-audio', '--hide-scrollbars',
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--js-flags=--max-old-space-size=256',
     '--font-render-hinting=none', `--user-data-dir=${profile}`,
@@ -63,32 +69,51 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
     // Emulation.setEmulatedMedia ignores hover and pointer.
     '--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2'];
   if (hostRules) args.push(`--host-resolver-rules=${hostRules}`);
-  const proc = spawn(findBrowser(), args, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
-  proc.stderr.on('data', () => {});
-  let buffer = '', id = 0;
+  let proc;
+  try {
+    proc = spawn(executable, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+    // The pipe can queue commands as soon as the process has spawned.
+    await once(proc, 'spawn');
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+  const input = proc.stdio[3], output = proc.stdio[4];
+  let partial = '', id = 0;
   const pending = new Map(), listeners = new Set();
   let stopped = false;
+  const takePending = id => {
+    const command = pending.get(id);
+    if (command) {
+      pending.delete(id);
+      if (command.timer) clearTimeout(command.timer);
+    }
+    return command;
+  };
   const disconnected = () => {
     stopped = true;
-    for (const { reject } of pending.values()) reject(new Error('Browser disconnected'));
-    pending.clear();
+    for (const id of pending.keys()) takePending(id).reject(new Error('Browser disconnected'));
   };
   proc.on('error', disconnected);
   proc.on('exit', disconnected);
-  // A full retained body can span many pipe reads, including a split
-  // multi-byte character. Decode across chunk boundaries before comparing.
-  proc.stdio[4].setEncoding('utf8').on('data', chunk => {
-    buffer += chunk;
-    let end;
-    while ((end = buffer.indexOf('\0')) >= 0) {
-      const message = JSON.parse(buffer.slice(0, end));
-      buffer = buffer.slice(end + 1);
-      if (message.id && pending.has(message.id)) {
-        const { resolve, reject, method } = pending.get(message.id);
-        pending.delete(message.id);
-        if (message.error) reject(new Error(`${method}: ${message.error.message}`)); else resolve(message.result);
+  input.on('error', disconnected);
+  output.on('error', disconnected).on('end', disconnected);
+  // Decode split UTF-8 characters across reads. Search only the new chunk:
+  // rescanning the entire retained body or PNG on every read is quadratic.
+  output.setEncoding('utf8').on('data', chunk => {
+    let start = 0, end;
+    while ((end = chunk.indexOf('\0', start)) >= 0) {
+      const message = JSON.parse(partial + chunk.slice(start, end));
+      partial = '';
+      start = end + 1;
+      if (message.id) {
+        const command = takePending(message.id);
+        if (!command) continue; // late reply to a timed-out command
+        if (message.error) command.reject(new Error(`${command.method}: ${message.error.message}`));
+        else command.resolve(message.result);
       } else for (const fn of listeners) fn(message);
     }
+    partial += chunk.slice(start);
   });
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     if (stopped) { reject(new Error('Browser disconnected')); return; }
@@ -97,45 +122,38 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
       pending.delete(n);
       reject(new Error('Browser command timed out'));
     }, commandTimeout) : null;
-    pending.set(n, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); }, method });
-    proc.stdio[3].write(`${JSON.stringify({ id: n, method, params, ...(sessionId ? { sessionId } : {}) })}\0`);
+    pending.set(n, { resolve, reject, method, timer });
+    try { input.write(JSON.stringify({ id: n, method, params, sessionId }) + '\0'); }
+    catch (error) { takePending(n); reject(error); }
   });
+  let closing;
   return {
     send, on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
-    async close() {
-      await closeBrowserProcess(proc, () => send('Browser.close'));
-      await discard(profile, 'browser profile', { strict: Boolean(profileParent) });
+    close() {
+      return closing ??= closeBrowserProcess(proc, () => send('Browser.close')).then(cleanup)
+        .catch(error => { closing = undefined; throw error; });
     },
   };
 }
 
 export async function openPage(browser, { headers = {}, timeZone = process.env.TZ } = {}) {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
-  const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
+  let sessionId;
   const s = (method, params) => browser.send(method, params, sessionId);
-  await s('Page.enable'); await s('Runtime.enable'); await s('Network.enable');
-  // macOS Chrome can use the OS zone despite TZ in its environment. Emulate
-  // the requested host zone explicitly; dedicated workers inherit this zone.
-  if (timeZone) await s('Emulation.setTimezoneOverride', { timezoneId: timeZone });
   const page = { headers };
-  if (Object.keys(headers).length) await s('Network.setExtraHTTPHeaders', { headers });
-  const errors = [], requests = [], workerTimeZones = [];
+  const errors = [], requests = [], workerTimeZones = [], leavePrompts = [];
+  const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
   // Workers are their own targets: give them the same request headers and
   // the same request routing before they run.
   const children = new Set(), workers = new Set();
   let fetchPatterns = null;
   let strictFetch = false;
   const routing = { errors: 0 };
-  await s('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-  browser.on(async m => {
-    if (m.method === 'Target.detachedFromTarget' && (m.sessionId === sessionId || children.has(m.sessionId))) {
-      children.delete(m.params.sessionId); workers.delete(m.params.sessionId);
-    }
-    if (m.method !== 'Target.attachedToTarget' || (m.sessionId !== sessionId && !(strictFetch && children.has(m.sessionId)))) return;
-    const child = m.params.sessionId;
+  const attachChild = async ({ sessionId: child, targetInfo }) => {
     children.add(child);
-    const worker = m.params.targetInfo.type === 'worker';
+    const worker = targetInfo.type === 'worker';
     if (worker) workers.add(child);
+    let runtimeEnabled = false;
     try {
       await browser.send('Network.enable', {}, child);
       if (Object.keys(page.headers).length) await browser.send('Network.setExtraHTTPHeaders', { headers: page.headers }, child);
@@ -146,42 +164,70 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
       if (fetchPatterns && !worker) await browser.send('Fetch.enable', { patterns: fetchPatterns }, child);
       if (strictFetch) {
         await browser.send('Runtime.enable', {}, child);
-        await browser.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, child);
+        runtimeEnabled = true;
+        await browser.send('Target.setAutoAttach', autoAttach, child);
       }
     } catch {
       if (strictFetch) {
         routing.errors++;
         // Never run a target whose request interception could not be installed.
-        await browser.send('Target.closeTarget', { targetId: m.params.targetInfo.targetId }).catch(() => {});
+        await browser.send('Target.closeTarget', { targetId: targetInfo.targetId }).catch(() => {});
         return;
       }
     }
     await browser.send('Runtime.runIfWaitingForDebugger', {}, child).catch(() => {});
-    if (timeZone && m.params.targetInfo.type === 'worker') {
+    if (timeZone && worker) {
       try {
-        await browser.send('Runtime.enable', {}, child);
+        if (!runtimeEnabled) await browser.send('Runtime.enable', {}, child);
         const result = await browser.send('Runtime.evaluate', {
           expression: 'Intl.DateTimeFormat().resolvedOptions().timeZone', returnByValue: true,
         }, child);
         workerTimeZones.push(result.result.value);
       } catch { workerTimeZones.push(null); }
     }
-  });
-  browser.on(m => {
-    if (m.method === 'Network.requestWillBeSent' && m.sessionId && m.sessionId !== sessionId) requests.push({ url: m.params.request.url, method: m.params.request.method, postData: m.params.request.postData, worker: true });
+  };
+  // Only an attached child needs asynchronous handling. Most pipe events
+  // are synchronous notifications about the page and its network traffic.
+  const onMessage = m => {
+    if (m.method === 'Target.detachedFromTarget') {
+      if (m.params.sessionId === sessionId) browser.off(onMessage);
+      if (m.sessionId === sessionId || children.has(m.sessionId)) {
+        children.delete(m.params.sessionId); workers.delete(m.params.sessionId);
+      }
+    }
+    if (m.method === 'Target.attachedToTarget' && (m.sessionId === sessionId || (strictFetch && children.has(m.sessionId)))) {
+      return attachChild(m.params);
+    }
+    if (m.method === 'Network.requestWillBeSent' && m.sessionId) {
+      const { url, method, postData } = m.params.request;
+      requests.push(m.sessionId === sessionId ? { url, method, postData } : { url, method, postData, worker: true });
+      return;
+    }
     if (m.sessionId !== sessionId) return;
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text);
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value ?? a.description).join(' '));
-    if (m.method === 'Network.requestWillBeSent') requests.push({ url: m.params.request.url, method: m.params.request.method, postData: m.params.request.postData });
-  });
-  // A page with an unsaved Settings draft asks before it is left, and the
-  // navigation waits for the answer. Leave, as the checks mean to, and keep count.
-  const leavePrompts = [];
-  browser.on(m => {
-    if (m.sessionId !== sessionId || m.method !== 'Page.javascriptDialogOpening' || m.params.type !== 'beforeunload') return;
-    leavePrompts.push(m.params.url);
-    s('Page.handleJavaScriptDialog', { accept: true }).catch(() => { /* the page has gone */ });
-  });
+    // An unsaved Settings draft blocks navigation until we answer.
+    if (m.method === 'Page.javascriptDialogOpening' && m.params.type === 'beforeunload') {
+      leavePrompts.push(m.params.url);
+      s('Page.handleJavaScriptDialog', { accept: true }).catch(() => { /* the page has gone */ });
+    }
+  };
+  try {
+    ({ sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true }));
+    browser.on(onMessage);
+    // Pipeline independent commands on the blank page. Keep network setup
+    // ahead of headers and finish all overrides before attaching workers.
+    const setup = [s('Page.enable'), s('Runtime.enable'), s('Network.enable')];
+    // macOS Chrome can use the OS zone despite TZ. Workers inherit this override.
+    if (timeZone) setup.push(s('Emulation.setTimezoneOverride', { timezoneId: timeZone }));
+    await Promise.all(setup);
+    if (Object.keys(headers).length) await s('Network.setExtraHTTPHeaders', { headers });
+    await s('Target.setAutoAttach', autoAttach);
+  } catch (error) {
+    browser.off(onMessage);
+    await browser.send('Target.closeTarget', { targetId }).catch(() => {});
+    throw error;
+  }
   const evaluate = async (expression, { awaitPromise = true } = {}) => {
     const r = await s('Runtime.evaluate', { expression, returnByValue: true, awaitPromise, userGesture: true });
     if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);

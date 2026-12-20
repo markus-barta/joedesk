@@ -518,7 +518,18 @@ function deskBreakdownHtml(rows) {
   </section>`;
 }
 
-function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, cadence, sides, byDesk }, scope) {
+function tradeOutcomesHtml({ avgWinCents, avgLossCents, winRun, lossRun }) {
+  if (!winRun && !lossRun) return '<p id="tradeOutcomes">All trades were flat. No current streak.</p>';
+  const amount = cents => profileAmount(cents * UNIT / 100n);
+  const streak = winRun ? plural(winRun, 'win') : `${lossRun}${NB}${lossRun === 1 ? 'loss' : 'losses'}`;
+  return `<p class="trade-head" id="tradeOutcomes">
+    <span>${avgWinCents === null ? 'No wins' : `Average win ${amount(avgWinCents)}`}</span>
+    <span>${avgLossCents === null ? 'No losses' : `Average loss ${amount(avgLossCents)}`}</span>
+    <span>Current streak <strong>${streak}</strong></span>
+  </p>`;
+}
+
+function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, outcomes, cadence, sides, byDesk }, scope) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
@@ -534,6 +545,7 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
       <div><dt>Longest win streak</dt><dd>${winStreak || '—'}</dd></div>
       <div><dt>Longest loss streak</dt><dd>${lossStreak || '—'}</dd></div>
     </dl>
+    ${outcomes ? tradeOutcomesHtml(outcomes) : ''}
     <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
     ${cadence ? dailyCadenceHtml(cadence) : ''}
     ${sides ? sideSplitHtml(sides) : ''}

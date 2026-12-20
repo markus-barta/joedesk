@@ -1,4 +1,5 @@
 import { availableParallelism } from 'node:os';
+import { deserialize, serialize } from 'node:v8';
 import { configure as configureSweep } from './board-run.mjs';
 import { pointerMedia, settle } from './shots.mjs';
 import { designSnapshot, NOW } from './settings-fixtures.mjs';
@@ -30,37 +31,42 @@ export async function settingsPng(page, selector) {
   return Buffer.from(data, 'base64');
 }
 
-// Each worker builds the fixed, validated history once. Never expose the
-// template to a board, or copy thousands of points for a snapshot-only case.
+// Encode the validated week once per worker, only when a board needs it.
+// V8 preserves the money objects shared by the snapshot and last point
+// within each copy. No board gets a reference to the template or a sibling.
 export function createSettingsFixtures(build = designSnapshot) {
-  let template;
+  let template, encoded;
   const design = () => template ??= build(NOW);
   return {
-    board: options => options ? build(NOW, options) : structuredClone(design()),
+    board: options => options ? build(NOW, options) : deserialize(encoded ??= serialize(design())),
     snapshot: () => structuredClone(design().snapshot),
   };
 }
 
-// Sweep and executor each take about a minute. Keep them apart, and give
-// the sweep worker more of the remaining groups when there are two browsers.
-// The shared worker plan still enforces the CPU limit and serial fallback.
+// With two browsers the parent waited 17 s for the sweep worker. Keep
+// phase-b and focus on the parent and move the shorter cases together
+// when a third browser is available. workerPlan still caps concurrency.
 export function settingsBatches(cpus = availableParallelism()) {
-  const sweep = ['sweep', 'edit', 'stale'];
-  if (cpus < 6) return [[...sweep, 'phase-b', 'cash', 'positions', 'focus']];
-  return [
-    [...sweep, 'review-focus'],
-    ['executor', 'cash', 'not-exact', 'positions', 'focus', 'appearance'],
-  ];
+  const sweep = ['sweep', 'edit', 'stale', 'review-focus'];
+  const cases = ['not-exact', 'cash', 'positions', 'appearance'];
+  return cpus < 6 ? [[...sweep, ...cases]] : [sweep, ['executor', ...cases]];
 }
 
 export async function controlCentre(page, sel, scroll = true) {
   const point = await page.evaluate(`(() => {
     const e = document.querySelector(${JSON.stringify(sel)}), r = e.getBoundingClientRect();
+    const centre = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     if (${JSON.stringify(scroll)} && (r.top < 120 || r.bottom > innerHeight - 140)) {
+      // Scrolling the page cannot centre a fixed bar or dialog button.
+      // Keep the normal scroll for the dialog's scrollable review body.
+      const panel = e.parentElement?.closest('#editbar, dialog[open]');
+      if (panel && getComputedStyle(panel).position === 'fixed' && !e.closest('.dlg-b') &&
+          r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth &&
+          e.contains(document.elementFromPoint(centre.x, centre.y))) return centre;
       e.scrollIntoView({ block: 'center' });
       return null;
     }
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    return centre;
   })()`);
   if (point) return point;
   // Only a scroll needs another pair of frames and a fresh hit point.
