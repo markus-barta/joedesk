@@ -7,8 +7,8 @@ import assert from 'node:assert/strict';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, NOW, at } from './browser/board.mjs';
 import { designSnapshot, longFleet } from './browser/settings-fixtures.mjs';
-import { configure, load, go, settle, waitFor, screenshot } from './browser/shots.mjs';
-import { prepareP6Page, runP6Viewports, waitForTouchConfirmation } from './browser/p6-viewports.mjs';
+import { go, settle, screenshot } from './browser/shots.mjs';
+import { createP6View, prepareP6Page, refreshP6Status, runP6Viewports, waitForTouchConfirmation } from './browser/p6-viewports.mjs';
 
 const output = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p6a');
 mkdirSync(output, { recursive: true });
@@ -51,10 +51,10 @@ async function checkViews(page, board, views, offset) {
     snapshot.seq += 2 * offset;
     assert.equal((await board.push(snapshot)).status, 200);
   }
+  const show = createP6View(page, board.url);
   for (const { viewport, theme } of views) {
     const tag = `${viewport.name}-${theme}`;
-    await configure(page, viewport, theme); await load(page, board.url, 'settings');
-    await waitFor(page, `document.querySelector('#grp-amy [data-row]')`);
+    await show(viewport, theme);
     // The shared status opens the same Details from every screen. No navigation
     // or content shift, every removed status term still explains itself.
     const rectangles = `['.top-in', '#hdrHealth', '#statusAlert', 'main.page', 'footer.foot'].map(s => { const r=document.querySelector(s).getBoundingClientRect(); return [s,r.left,r.top+scrollY,r.width,r.height]; })`;
@@ -81,11 +81,11 @@ async function checkViews(page, board, views, offset) {
     await go(page, 'settings');
     const baseline = await page.evaluate(rectangles);
     await page.evaluate(`window.__statusAnnouncements=[]; window.__statusObserver=new MutationObserver(m=>window.__statusAnnouncements.push(...m.map(()=>document.getElementById('statusAnnouncement').textContent))); window.__statusObserver.observe(document.getElementById('statusAnnouncement'),{childList:true,subtree:true,characterData:true});`);
-    board.setNow(at(NOW,++statusSeconds)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
+    board.setNow(at(NOW,++statusSeconds)); await refreshP6Status(page);
     test(`${tag}: age tick causes no status announcement or layout shift`, await page.evaluate('window.__statusAnnouncements.length===0') && JSON.stringify(baseline)===JSON.stringify(await page.evaluate(rectangles)));
     const halted=structuredClone(snapshot); halted.seq++; halted.safety.halt=true; halted.safety.haltReason='halt_on';
     test(`${tag}: halt snapshot accepted`,(await board.push(halted)).status===200);
-    await page.evaluate('window.__joedesk.refresh()'); await settle(page);
+    await refreshP6Status(page);
     test(`${tag}: halt announced once`,await page.evaluate(`window.__statusAnnouncements.length===1 && document.getElementById('statusAnnouncement').textContent.includes('Emergency stop is ON')`));
     for(const screen of ['desk','results','history','settings','system']) {
       await go(page,screen);
@@ -94,7 +94,7 @@ async function checkViews(page, board, views, offset) {
     }
     test(`${tag}: halt repeats on no navigation announcement`,await page.evaluate('window.__statusAnnouncements.length===1'));
     await go(page,'settings'); test(`${tag}: tone change moves nothing`,JSON.stringify(baseline)===JSON.stringify(await page.evaluate(rectangles)));
-    snapshot.seq=halted.seq+1; test(`${tag}: recovery accepted`,(await board.push(snapshot)).status===200); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
+    snapshot.seq=halted.seq+1; test(`${tag}: recovery accepted`,(await board.push(snapshot)).status===200); await refreshP6Status(page);
     test(`${tag}: recovery announced once`,await page.evaluate(`window.__statusAnnouncements.length===2 && document.getElementById('statusAnnouncement').textContent==='Numbers are up to date.'`));
     await page.evaluate('window.__statusObserver.disconnect()');
 

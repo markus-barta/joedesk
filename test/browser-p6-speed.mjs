@@ -1,8 +1,62 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { prepareP6Page, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
-import { screenshot } from '../scripts/browser/shots.mjs';
+import { createP6View, prepareP6Page, refreshP6Status, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
+import { MOUSE, screenshot, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+
+test('P6 resets the phone between themes and isolates desktop drafts and viewport changes', async () => {
+  const [desktop, , phone] = VIEWPORTS;
+  const url = 'http://fixture/joe/';
+  const events = [];
+  let mobile, copies;
+  const page = {
+    s(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') {
+        mobile = params.mobile;
+        events.push(params.width);
+      }
+      if (method === 'Emulation.setEmulatedMedia') events.push(params.features[0].value);
+      if (method === 'Input.dispatchMouseEvent') events.push([params.x, params.y]);
+      if (method === 'Page.navigate') { events.push(params.url); copies = []; }
+    },
+    evaluate(source) {
+      if (source.includes('(pointer:')) { events.push('pointer'); return mobile ? TOUCH : MOUSE; }
+      if (source.includes('refresh(')) return runInNewContext(source, {
+        window: { __copies: copies, scrollTo: (x, y) => events.push([x, y]), __joedesk: { refresh: kind => events.push(kind) } },
+      });
+      if (source.includes('document.fonts.ready')) events.push('fonts');
+      if (source.includes('requestAnimationFrame')) events.push('settled');
+      if (source.includes('#grp-amy [data-row]')) events.push('settings');
+      return true;
+    },
+  };
+  const show = createP6View(page, url);
+  for (const viewport of [desktop, phone, desktop]) {
+    for (const theme of ['light', 'dark']) {
+      await show(viewport, theme);
+      assert.deepEqual(events.splice(0), [viewport.width, theme, 'pointer', [0, 0],
+        ...(viewport.mobile && theme === 'dark' ? [[0, 0], 'state'] : ['about:blank', url + '#settings']),
+        'fonts', 'settled', 'settings']);
+      assert.deepEqual(copies, []);
+      copies.push('previous version');
+    }
+  }
+});
+
+test('P6 clock, halt and recovery wait for the state render before settling both frames', async () => {
+  const events = [], render = Promise.withResolvers();
+  const page = { evaluate: source => runInNewContext(source, {
+    window: { __joedesk: { refresh(kind) { events.push(kind); return render.promise; } } },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn) { fn(); },
+  }) };
+  const pending = refreshP6Status(page);
+  assert.deepEqual(events, ['state']);
+  render.resolve();
+  await pending;
+  assert.deepEqual(events, ['state', 'frame', 'frame']);
+});
 
 test('P6 keeps both paint frames and fast lossless capture on each fresh page', async () => {
   const events = [];
@@ -72,4 +126,51 @@ test('stuck touch confirmation still fails at the original deadline', async t =>
   await assert.rejects(waitForTouchConfirmation(clock.page, { mobile: true }), /timed out waiting/);
   assert.ok(clock.elapsed >= 2150 && clock.elapsed <= 2250);
   assert.deepEqual(clock.frames, []);
+});
+
+test('signed-out reloads reuse successful local assets while documents, auth and write guards stay live', async () => {
+  const script = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', import.meta.url), 'utf8');
+  const interceptor = script.slice(script.indexOf('  const assets ='), script.indexOf('  await page.setFetch('));
+  const board = { url: 'http://fixture/joe/' }, wire = [], failures = [], visited = new Set();
+  let handler, payload = { body: '/* € */', base64Encoded: false };
+  const browser = {
+    on(fn) { handler = fn; },
+    send(method, params, session) {
+      wire.push([method, structuredClone(params), session]);
+      if (method === 'Fetch.getResponseBody') return payload;
+    },
+  };
+  runInNewContext(interceptor, { URL, Buffer, assert, board, browser, page: { owns: () => true },
+    failures, visited, endpoints: ['state.json'], nativeAuthPaths: { 401: 'status' },
+    f: { data: { receivedAt: 'now' } }, expired: true, reason: null, only: null, fail503: false, nonAuthOnly: null, shape: '401' });
+  const pause = async (path, response = {}, method = 'GET') => {
+    await handler({ method: 'Fetch.requestPaused', sessionId: 'page', params: {
+      requestId: 'id', request: { url: new URL(path, board.url).href, method }, ...response } });
+    return wire.splice(0);
+  };
+  const miss = [['Fetch.continueRequest', { requestId: 'id', interceptResponse: true }, 'page']];
+  const pass = [['Fetch.continueRequest', { requestId: 'id' }, 'page']];
+  const headers = [{ name: 'Content-Type', value: 'text/javascript' }];
+  assert.deepEqual(await pause('app.js'), miss);
+  assert.deepEqual(await pause('app.js', { responseStatusCode: 404 }), pass);
+  assert.deepEqual(await pause('app.js'), miss);
+  assert.deepEqual(await pause('app.js', { responseStatusCode: 200, responseHeaders: headers }),
+    [['Fetch.getResponseBody', { requestId: 'id' }, 'page'], ...pass]);
+  assert.deepEqual(await pause('app.js'), [['Fetch.fulfillRequest', { requestId: 'id',
+    responseCode: 200, responseHeaders: headers, body: Buffer.from('/* € */').toString('base64') }, 'page']]);
+  assert.deepEqual(await pause('v/other/app.js'), miss);
+  payload = { body: 'YWJj', base64Encoded: true };
+  assert.deepEqual(await pause('app.css'), miss);
+  assert.deepEqual(await pause('app.css', { responseErrorReason: 'Aborted' }), pass);
+  assert.deepEqual(await pause('app.css'), miss);
+  await pause('app.css', { responseStatusCode: 200, responseHeaders: [] });
+  assert.equal((await pause('app.css'))[0][1].body, payload.body);
+  assert.deepEqual(await pause(''), pass);
+  assert.deepEqual(await pause(''), pass);
+  assert.equal((await pause('state.json'))[0][1].responseCode, 401);
+  assert.deepEqual([...visited], ['401/state.json']);
+  assert.deepEqual(failures, []);
+  assert.equal((await pause('app.js', {}, 'POST'))[0][0], 'Fetch.failRequest');
+  assert.equal((await pause('https://outside.invalid/joe/app.js'))[0][0], 'Fetch.failRequest');
+  assert.equal(failures.length, 2);
 });
