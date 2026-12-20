@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261220084908.0.0",
+    APP_VERSION: "261220144810.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 78,
+    RELEASE_SEQUENCE: 79,
     VERSION_HISTORY: [
+      {
+        version: "261220144810.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-20",
+        title: "Release 79 · #333, #334",
+        changes: [
+          "Release 79: Desk: per-desk time since last trade (r99-a) (#333). Account: max drawdown over selected range (r99-b) (#334). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261220084908.0.0",
         versionScheme: "inspr-calver-3",

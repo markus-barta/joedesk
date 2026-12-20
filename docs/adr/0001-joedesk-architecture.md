@@ -2883,3 +2883,18 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 78: Speed up board fixtures and Account hero browser checks (r91-b) (#316). Speed up the P5 gate browser checks by 24% locally (r92-b) (#317). Speed up phase-b browser checks by reusing settled Desk views (r92-a) (#318). r94-b · Speed up P3 Desk browser sessions (#322). Show average up and down days in the visible Account window (#312). Show open paper positions ahead, behind and average size by desk (r91-a) (#315). Show average win, average loss and current streak in Results (r93-a) (#319). r93-b · Show up and down days and the current streak in History (#320). r95-a · Speed up P3 header navigation browser checks (#324). r95-b: Speed up Board and Results browser budget checks (#326). r96-a: Speed up Chrome startup, CDP commands and page setup (#327). r96-b: Speed up browser contract smoke and Results gate orchestration (#328). r97-b · Speed up P5 Settings browser checks (#329). r97-a · Speed up P6 viewport and signed-out browser checks (#330). CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (#331). Settings: show closed paper trade coverage (r94-a) (#321). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 79 candidate
+
+Reserved `261220144810.0.0` at `2026-12-20T14:48:10Z` using `inspr-calver-3`, stable sequence 79.
+The release ticket is `null`. The base is `c003fcaddf7acf91d7490ffb3cf3d09fa1ec6816`.
+
+- #333 Desk: per-desk time since last trade (r99-a) (`b1b04c0b0efc4ac7099bbfc8e0d393639b2eae89`)
+- #334 Account: max drawdown over selected range (r99-b) (`7fe277a29b4df76ec79ebe20a3d384f698caac94`)
+
+Sequence 78 (`261220084908.0.0`) was published on `main` at `cd4013fdaee8ab64b574f3c3bdd70808fe6f34f5` by PR #332 and live on csb0 since 2026-12-20 10:49 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 79: Desk: per-desk time since last trade (r99-a) (#333). Account: max drawdown over selected range (r99-b) (#334). The contract set is unchanged.
+
+Publication and deployment require separate approval.
