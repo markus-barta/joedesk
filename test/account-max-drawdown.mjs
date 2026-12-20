@@ -65,17 +65,19 @@ test('the reserved hero line follows daily closes, snapshots and the live value 
     close('2026-10-13', '2026-10-13T20:00:00.000Z', '35000'), close('2026-10-14', iso(SNAP - MIN), '60000'),
   ]);
   const read = t.mock.method(globalThis, 'fetch', async () => ({ status: 200, json: async () => history }));
-  const slot = doc.querySelector('#acctMaxDrawdown > span');
+  const slot = doc.querySelector('#acctDrawdownValue');
+  assert.ok(slot.parentElement.hidden);
   assert.equal(slot.textContent, '—');
   assert.equal(slot.parentElement.querySelector('.term').textContent, 'Max drawdown');
   const render = ctx => {
     account.renderAccount(ctx);
-    assert.equal(doc.querySelector('#acctMaxDrawdown > span'), slot);
+    assert.equal(doc.querySelector('#acctDrawdownValue'), slot);
     return words(slot.textContent);
   };
   const ctx = ctxFor();
   assert.equal(render(ctx), '—');
   await account.accountHistoryIdle();
+  assert.equal(slot.parentElement.hidden, false);
   assert.equal(words(slot.textContent), '−20,00 % · −€ 7.000,00');
   account.chooseRange('5D');
   assert.equal(render(ctx), '−44,00 % · −€ 22.000,00');

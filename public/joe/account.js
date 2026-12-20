@@ -647,7 +647,9 @@ function syncWindowParts() {
   const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
   const series = last.series ?? seriesFor(source, null), now = ctx.now ? Date.parse(ctx.now) : null;
   const stats = AS.shown && M.windowFigures(series, AS.shown);
-  patch($('#acctMaxDrawdown > span'), maxDrawdownHtml(stats?.maxDrawdown));
+  // Keep the row's height even before there is a chart window to describe.
+  $('#acctMaxDrawdown > span')?.toggleAttribute('hidden', !stats);
+  patch($('#acctDrawdownValue'), maxDrawdownHtml(stats?.maxDrawdown));
   // Keep the phone disclosure open across range changes and live updates.
   const open = $('#acctDays')?.open, daily = source === 'daily' ? series : seriesFor('daily', last.live);
   if (patch($('#acctWindow'), stats ? windowHtml(series, AS.shown, daily, phone(), stats) : emptyWindow) && open) {
@@ -1130,7 +1132,8 @@ export function accountSkeleton() {
   return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle">Whole paper account</h2><span class="acct-chip mono">EUR</span>${scopeInfo('paperacct', { id: 'acctDetailsBtn', label: 'Account details' })}</div>
     <div class="acct-value" id="acctValue"></div>
     <div class="acct-change" id="acctChange"></div>
-    <p id="acctMaxDrawdown" class="ink2" style="font-size:12px;line-height:18px;min-height:1lh;overflow-wrap:anywhere">${term('paperacct', 'Max drawdown')} <span>${maxDrawdownHtml(null)}</span></p>
+    <p id="acctMaxDrawdown" class="ink2" style="font-size:12px;line-height:18px;min-height:1lh;overflow-wrap:anywhere">
+      <span hidden>${term('paperacct', 'Max drawdown')} <span id="acctDrawdownValue">${maxDrawdownHtml(null)}</span></span></p>
     <p class="acct-sub acct-wide" id="acctSub"></p>
     <p class="acct-sub acct-narrow" id="acctSubN"></p>
     <div class="seg acct-ranges" role="group" aria-label="Chart range" id="acctRanges" style="margin-top:0">${ranges}</div>
