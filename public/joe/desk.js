@@ -230,10 +230,15 @@ export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
   };
   const counts = positionCounts(ctx.states), held = facts.label?.phase === 'live' ? 'open' : 'held';
   const count = counts?.[id] ? `${NB}· ${counts[id]}${NB}${held}` : '';
+  const problem = deskProblem(ctx, id, facts);
+  const trade = lastTradeAge(facts, id) ?? (problem ? '' : 'Last trade unavailable');
+  // Keep the reserved line visible when a shared warning moves into the
+  // expanded card. Without a warning, align the age under the desk name.
+  const lineStyle = trade ? ` style="${problem ? 'display:flex' : 'grid-column:2/-1'}"` : '';
   return `<button type="button" class="desk-disclosure desk-row" data-desk-disclosure="${id}" aria-expanded="${expanded.has(id)}" aria-controls="detail-${id}">
     ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${esc(info.word + count)}">${esc(info.word)}${count ? `<span class="compact-count">${count}</span>` : ''}</span></span></span>
     ${first.last ? lastFigure(first.last) : figure('dayPnl', first.label, first.short)}${figure('totalPnl', since)}${icon('chev-d', 'i disclosure-chevron')}
-    <span class="disclosure-warning">${problemHtml(deskProblem(ctx, id, facts))}</span></button>`;
+    <span class="disclosure-warning"${lineStyle}>${problemHtml(problem)}${trade ? ageSpan(`trade.${id}`, trade) : ''}</span></button>`;
 }
 
 // Accepted snapshots are immutable between reads. Format this snapshot-only
@@ -1177,6 +1182,20 @@ function tradesUnavailable(view) {
 }
 
 const emptyTrades = (facts, id) => facts.trades[id] ? 'No closes within the reporting period.' : 'No closed trades recorded.';
+
+// The recent list already applies the record's cutoff and tracking start.
+// Only the board clock changes between ticks, so keep the age out of the memo.
+export function lastTradeAge({ view, recent, quiet, trades, gaps }, id) {
+  if (tradesUnavailable(view) || !trustedCurrent(view.cell)) return null;
+  const last = recent[id][0];
+  if (!last) {
+    if (quiet[id]) return 'No trades yet';
+    return trades[id] ? 'No closes in period' : 'No trades recorded';
+  }
+  const elapsed = view.nowMs - last.closedAt;
+  if (!Number.isFinite(elapsed) || elapsed < 0) return null;
+  return `${gaps[id] ? 'Last recorded trade' : 'Last trade'} ${age(elapsed / 1000)} ago`;
+}
 
 function summaryIssue(cell) {
   if (cell?.state === 'stale' || outageValue(cell) || cell?.reason === 'position_stale') return 'stale';
