@@ -2,7 +2,7 @@
 // kept holdings. Every number keeps its panel state; matching snapshot captions
 // are shared once, while different ages and reasons stay beside their values.
 import { $, icon, term, scopeInfo, setTermDetails, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
-import { esc, amountOf, money, eur, age, quantity, sumByCurrency, timeHM, timeHMS, viennaTimeHM, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, arrowOf, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
+import { esc, amountOf, money, currencySymbol, eur, age, quantity, sumByCurrency, timeHM, timeHMS, viennaTimeHM, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, arrowOf, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
@@ -18,7 +18,7 @@ import { NOT_EXACT_REASONS, notExactDash, waitingOnPrices, classifyDay, classify
 // Results' own view of the record (keep policy, money now, bookkeeping
 // cuts). results.js imports percentHtml from here; both modules only call
 // each other's functions at render time, so the cycle is safe.
-import { resultsView } from './results.js';
+import { calAmount, resultsView } from './results.js';
 import * as RM from './results-model.js';
 
 const DESKS = ['j', 'joe', 'joel'];
@@ -204,6 +204,16 @@ export function resultsFeedProblem(view) {
   if (!cell || cell.state === 'not reported') return { state: 'not reported', value: null, reason: view.reason ?? 'feed_not_received' };
   return { state: 'broken', value: null, reason: view.reason ?? cell.reason ?? null };
 }
+
+// Keep the session wording in the state tooltip. The second line gives
+// the count once with the full gross amount in its accessible name.
+function deskOpenHtml({ count, total, currency }) {
+  const gross = total === null ? 'unavailable' : money(total, currency);
+  const title = `${count} open position${count === 1 ? '' : 's'} · Gross exposure ${gross}`;
+  const amount = total === null ? '' : ` · ${compactExposure(total, currency)}`;
+  return `<span class="num" data-desk-open style="margin-left:auto" role="img" title="${esc(title)}" aria-label="${esc(title)}">${count}${NB}open${esc(amount)}</span>`;
+}
+
 // The compact desk row: the desk, what it is doing, its
 // first figure for the session the hero names (labelled "Today" or by the
 // session's weekday) and Since start; a tap opens the whole card.
@@ -228,17 +238,19 @@ export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
     const marker = marks.length ? `<span class="compact-state tone-warn" role="img" aria-label="${esc(marks.map(m => m.label).join(', '))}">${icon('half')}</span>` : '';
     return `<span class="compact-figure" data-compact-value="dayPnl" style="--digits:${f.units === null ? 1 : eur(f.units, true).length}"><span class="compact-label">${first.short}${marker}</span>${html}</span>`;
   };
-  const counts = positionCounts(ctx.states), held = facts.label?.phase === 'live' ? 'open' : 'held';
-  const count = counts?.[id] ? `${NB}· ${counts[id]}${NB}${held}` : '';
+  const open = ctx.now && ctx.feeds.data?.value?.mode === 'PAPER' ? deskOpen(ctx.states.positions, id) : null;
+  const held = facts.label?.phase === 'live' ? 'open' : 'held';
+  const count = open ? `${NB}· ${open.count}${NB}${held}` : '';
   const problem = deskProblem(ctx, id, facts);
   const trade = lastTradeAge(facts, id) ?? (problem ? '' : 'Last trade unavailable');
-  // Keep the reserved line visible when a shared warning moves into the
-  // expanded card. Without a warning, align the age under the desk name.
-  const lineStyle = trade ? ` style="${problem ? 'display:flex' : 'grid-column:2/-1'}"` : '';
+  // Warnings and the longer “Last recorded trade” need the whole line on
+  // a narrow phone. Keep it visible when a shared warning moves to the card.
+  const lineStyle = facts.gaps?.[id] && facts.recent[id].length && trade ? ' style="display:flex;font-size:min(11px,3cqw)"'
+    : trade || open ? ` style="${problem ? 'display:flex' : 'grid-column:2/-1'}"` : '';
   return `<button type="button" class="desk-disclosure desk-row" data-desk-disclosure="${id}" aria-expanded="${expanded.has(id)}" aria-controls="detail-${id}">
-    ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${esc(info.word + count)}">${esc(info.word)}${count ? `<span class="compact-count">${count}</span>` : ''}</span></span></span>
+    ${deskMark(id)}<span class="compact-identity"><strong>${esc(desk?.label ?? LABEL[id])}</strong><span class="compact-word tone-${info.tone}">${icon(info.icon)}<span class="cut-line" title="${esc(info.word + count)}">${esc(info.word)}${count ? `<span class="compact-count" hidden>${count}</span>` : ''}</span></span></span>
     ${first.last ? lastFigure(first.last) : figure('dayPnl', first.label, first.short)}${figure('totalPnl', since)}${icon('chev-d', 'i disclosure-chevron')}
-    <span class="disclosure-warning"${lineStyle}>${problemHtml(problem)}${trade ? ageSpan(`trade.${id}`, trade) : ''}</span></button>`;
+    <span class="disclosure-warning"${lineStyle}>${problemHtml(problem)}${trade ? ageSpan(`trade.${id}`, trade) : ''}${open ? deskOpenHtml(open) : ''}</span></button>`;
 }
 
 // Accepted snapshots are immutable between reads. Format this snapshot-only
@@ -743,6 +755,31 @@ export function deskFacts(ctx) {
     if (factsMemos.length > 4) factsMemos.pop();
   }
   return { ...memo.value, label, view, now };
+}
+
+// Use the same gross worth as Positions, limited to this desk's paper rows.
+// Unknown quantities leave the count uncertain. Missing prices and mixed
+// currencies only withhold the amount.
+export function deskOpen(cell, id) {
+  if (!trustedCurrent(cell)) return null;
+  const rows = openPositionRows(cell).filter(row => row.scope === 'stage0' && row.desk === id);
+  if (!rows.length || rows.some(unknownQuantity)) return null;
+  const { count, total, currency } = exposureFor(rows).exposure;
+  return { count, total, currency: currency ?? null };
+}
+
+// Keep the small amounts in cents. Round larger totals once to tenths of
+// the displayed unit, promoting 999,95k to 1M.
+export function compactExposure(total, currency) {
+  if (total < 1000n * UNIT) return money(total, currency);
+  const prefix = currencySymbol(currency) + NB;
+  let scale = UNIT;
+  for (const suffix of ['k', 'M', 'B', 'T']) {
+    scale *= 1000n;
+    const tenths = divRound(total * 10n, scale);
+    if (tenths < 10000n) return `${prefix}${tenths / 10n}${tenths % 10n ? `,${tenths % 10n}` : ''}${suffix}`;
+  }
+  return prefix + calAmount(total).text;
 }
 
 // The fresh positions panel's open desk positions, all desks and per desk: the
