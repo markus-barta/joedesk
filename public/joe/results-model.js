@@ -700,7 +700,7 @@ export function tradeOutcomeProfile(ix, per, desks, today) {
 export function tradeProfile(ix, per, desks, today) {
   const t = ix.trades, holds = [], days = new Map();
   const long = tradeTotals(), short = tradeTotals(), unknown = tradeTotals();
-  let best = -1, worst = -1;
+  let high = -1, low = -1, last = -1;
   const summary = visitProfileCloses(ix, per, desks, today, (k, outcome) => {
     const elapsed = t.closedAt[k] - t.openedAt[k];
     if (Number.isFinite(elapsed) && elapsed >= 0) holds.push(elapsed);
@@ -715,15 +715,24 @@ export function tradeProfile(ix, per, desks, today) {
     // toward the overall profile, but belongs to neither side's total.
     const [, , , side] = tradeFields(t, k, 4);
     addClose(side === 'long' ? long : side === 'short' ? short : unknown, net, outcome);
-    if (outcome === 'won' && (best < 0 || net > t.net[best])) best = k;
-    if (outcome === 'lost' && (worst < 0 || net < t.net[worst])) worst = k;
+
+    // Rank every close by exact net, including flats. Keep the first close
+    // on ties, using the last for worst only when every net is identical.
+    if (high < 0 || net > t.net[high]) high = k;
+    if (low < 0 || net < t.net[low]) low = k;
+    last = k;
   });
   holds.sort((a, b) => a - b);
   const mid = Math.floor(holds.length / 2);
   const medianHoldMs = !holds.length ? null : holds.length % 2 ? holds[mid] : (holds[mid - 1] + holds[mid]) / 2;
+  const highest = high < 0 ? null : trade(ix, high);
+  const lowest = low === high ? highest : trade(ix, low);
   return { ...summary, medianHoldMs, cadence: dailyCadence(days),
     sides: summary.count === unknown.count ? null : { long, short, unknown: unknown.count },
-    best: best < 0 ? null : trade(ix, best), worst: worst < 0 ? null : trade(ix, worst) };
+    tradeExtremes: summary.count < 2 ? null : { best: highest, worst: high === low ? trade(ix, last) : lowest },
+    // Largest win and largest loss still require a decided trade of that sign.
+    best: highest && highest.units.net >= SCRATCH ? highest : null,
+    worst: lowest && lowest.units.net <= -SCRATCH ? lowest : null };
 }
 
 const symbolAmounts = () => ({ count: 0, gross: 0n, fees: 0n, net: 0n });
