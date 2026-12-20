@@ -5,7 +5,7 @@
 // then a stock-app chart (1D to All) of what the board server recorded, with
 // History's natural input and, on wider screens, an overview strip.
 // Read-only: nothing here can trade, and kept holdings are never actionable.
-import { $, $$, icon, scopeInfo, setTermDetails, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
+import { $, $$, icon, scopeInfo, setTermDetails, term, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
 import { esc, money, digits, dayDM, dayDDM, localDay, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
 import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
@@ -566,6 +566,11 @@ function windowFigure(amount, tone) {
   const fit = amount.length > 48 ? ' style="letter-spacing:-.04em"' : '';
   return `<b class="acct-fig${tone}"${fit}>${esc(amount)}</b>`;
 }
+function maxDrawdownHtml(point) {
+  if (!point) return '<span class="muted" title="Needs a positive high and a later value in this window">—</span>';
+  const tone = point.change < 0n ? ' loss' : '';
+  return `${windowFigure(windowPct(point), tone)} · ${windowFigure(windowMoney(point.change), tone)}`;
+}
 function cadenceHtml({ up, days, streak }) {
   const run = streak.count < 2 ? '' : ` · ${streak.count} ${streak.direction} in a row`;
   return `<span id="acctCadence" class="ink2" style="flex-basis:100%">Up ${up} of ${days} days${run}</span>`;
@@ -593,8 +598,8 @@ function dailyHtml({ changes, averages, cadence }, short) {
     <div class="account-line"><b id="acctDailyTitle" title="Changes in euros between the last values of consecutive Vienna days in this window">Daily changes</b><span class="muted">· ${counts}</span></div>
     <div class="account-line" role="group" aria-labelledby="acctDailyTitle">${days}${details}</div></div>`;
 }
-function windowHtml(series, shown, daily, narrow) {
-  const { summary: { count, high, low, drawdown }, fromHigh } = M.windowFigures(series, shown);
+function windowHtml(series, shown, daily, narrow, stats = M.windowFigures(series, shown)) {
+  const { summary: { count, high, low, drawdown }, fromHigh } = stats;
   const short = series.source === 'short';
   const observations = `${count} ${short ? 'snapshot' : 'daily value'}${count === 1 ? '' : 's'}`;
   const item = (label, amount, detail, tone = '') => `<span class="ink2">${label}</span><br>${windowFigure(amount, tone)}<br><span class="muted">${esc(detail)}</span>`;
@@ -607,7 +612,7 @@ function windowHtml(series, shown, daily, narrow) {
   const fall = (label, point, flat) => !point ? item(label, '—', 'Need 2 points')
     : point.change === 0n ? item(label, flat, `0${NB}%`)
     : item(label, windowMoney(point.change), windowPct(point), ' loss');
-  const drop = '<span title="Maximum drawdown from a preceding high in this window, measured in euros">Biggest drop</span>';
+  const drop = '<span title="Largest fall in euros from a preceding high in this window">Biggest drop</span>';
   const distance = '<span title="The last value in this window compared with its high">From high</span>';
   const title = `<b id="acctWindowTitle">Visible window</b> <span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span>`;
   const style = 'flex:auto;overflow-wrap:anywhere';
@@ -629,6 +634,10 @@ function windowHtml(series, shown, daily, narrow) {
     <div style="flex:3 1 320px;min-width:0">${facts}</div>${changes}</div>` : facts;
 }
 
+// Reserve the phone's heading and three lines of figures while loading.
+// A nonempty window also keeps the wider layout's daily comparison space.
+const emptyWindow = '<div style="height:calc(4lh + 8px)" aria-hidden="true"></div>';
+
 // The change line (or the value's state), the pressed range and the line
 // under the chart, kept in step with the window drawn.
 function syncWindowParts() {
@@ -637,9 +646,11 @@ function syncWindowParts() {
   if (!ctx) return;
   const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
   const series = last.series ?? seriesFor(source, null), now = ctx.now ? Date.parse(ctx.now) : null;
+  const stats = AS.shown && M.windowFigures(series, AS.shown);
+  patch($('#acctMaxDrawdown > span'), maxDrawdownHtml(stats?.maxDrawdown));
   // Keep the phone disclosure open across range changes and live updates.
   const open = $('#acctDays')?.open, daily = source === 'daily' ? series : seriesFor('daily', last.live);
-  if (patch($('#acctWindow'), AS.shown ? windowHtml(series, AS.shown, daily, phone()) : '') && open) {
+  if (patch($('#acctWindow'), stats ? windowHtml(series, AS.shown, daily, phone(), stats) : emptyWindow) && open) {
     const days = $('#acctDays');
     if (days) days.open = true;
   }
@@ -1115,13 +1126,15 @@ function bindControls() {
 // listeners. Account details opens from the scope line at every width.
 export function accountSkeleton() {
   const ranges = M.RANGES.map(r => `<button type="button" data-acct-range="${r}" aria-pressed="${r === AS.range}" title="${esc(M.RANGE_TITLE[r])}"><span class="mono">${r}</span></button>`).join('');
+  // Use the range and chart top margins for one reserved line on phones.
   return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle">Whole paper account</h2><span class="acct-chip mono">EUR</span>${scopeInfo('paperacct', { id: 'acctDetailsBtn', label: 'Account details' })}</div>
     <div class="acct-value" id="acctValue"></div>
     <div class="acct-change" id="acctChange"></div>
+    <p id="acctMaxDrawdown" class="ink2" style="font-size:12px;line-height:18px;min-height:1lh;overflow-wrap:anywhere">${term('paperacct', 'Max drawdown')} <span>${maxDrawdownHtml(null)}</span></p>
     <p class="acct-sub acct-wide" id="acctSub"></p>
     <p class="acct-sub acct-narrow" id="acctSubN"></p>
-    <div class="seg acct-ranges" role="group" aria-label="Chart range" id="acctRanges">${ranges}</div>
-    <div class="chart acct-chart" id="acctChart"><div class="ctip" id="acctTip" aria-hidden="true"></div></div>
+    <div class="seg acct-ranges" role="group" aria-label="Chart range" id="acctRanges" style="margin-top:0">${ranges}</div>
+    <div class="chart acct-chart" id="acctChart" style="margin-top:0"><div class="ctip" id="acctTip" aria-hidden="true"></div></div>
     <p class="vh" id="acctInspectHelp">Use Left and Right to read the recorded values, Home and End for the ends, and Page Up and Page Down for larger steps. Shift with Left and Right moves the shown time, plus and minus zoom, and 0 shows everything loaded. Escape leaves the chart’s reading; Tab moves on.</p>
     <div class="vh" id="acctLive" aria-live="polite" aria-atomic="true"></div>
     <div class="acct-strip" id="acctStrip" data-off role="group" aria-label="Everything loaded, with the shown window">
@@ -1132,7 +1145,7 @@ export function accountSkeleton() {
       </div>
     </div>
     <p class="vh" id="acctMiniHelp">Left and Right move the shown window by a tenth, Page Up and Page Down by its width, Home and End to the oldest and newest values; Shift with Left and Right makes it narrower or wider. On an edge, Left and Right move that edge.</p>
-    <div class="acct-keys" id="acctWindow"></div>
+    <div class="acct-keys" id="acctWindow">${emptyWindow}</div>
     <div class="acct-foot"><p class="acct-note" id="acctNote"></p><button type="button" class="acct-ctl" id="acctCtl" aria-expanded="false" aria-controls="acctPop">${icon('sliders')}Controls</button>
       <div class="acct-pop" id="acctPop" role="group" aria-label="Chart controls" hidden></div></div>`;
 }
@@ -1140,6 +1153,7 @@ export function initAccount() {
   const root = $('#acctHero');
   if (!root) return;
   root.innerHTML = accountSkeleton();
+  setTermDetails($('#acctMaxDrawdown .term'), '<p>Max drawdown is the largest percentage fall from a positive high to a later value in the visible window. The euro amount shows the same fall. Biggest drop ranks falls by euros.</p>');
   watchSizes();
   // The board's own read-only hooks: read the account history now, and
   // whether a worker reads it (the browser budget checks both).

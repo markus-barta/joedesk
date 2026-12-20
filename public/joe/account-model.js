@@ -196,25 +196,35 @@ const upper = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m =
 // supplies a peak here. Keep the first occurrence of equal extremes.
 export function windowFigures({ t, v, u }, [x0, x1]) {
   let count = 0, high = -1, low = -1, last = -1, drop = 0n, peak = 0n;
+  let relativeDrop = 0n, relativePeak = 0n;
   const end = upper(t, x1);
   for (let i = lower(t, x0); i < end; i++) {
     if (!Number.isFinite(v[i]) || typeof u?.[i] !== 'bigint') continue;
     count++;
     last = i;
     if (low < 0 || u[i] < u[low]) low = i;
-    if (high < 0 || u[i] > u[high]) high = i;
-    // Measure the largest EUR fall, retaining its own preceding peak for
-    // the percentage even if a higher value is recorded later.
-    const change = u[i] - u[high];
-    if (change < drop) { drop = change; peak = u[high]; }
+    if (high < 0) { high = i; continue; }
+    const previousHigh = u[high], change = u[i] - previousHigh;
+    if (change > 0n) high = i;
+    // Biggest drop ranks euros. Max drawdown ranks the loss as a share
+    // of its own positive peak. Compare exact ratios before rounding.
+    if (change < drop) { drop = change; peak = previousHigh; }
+    if (previousHigh > 0n) {
+      if (relativePeak === 0n) relativePeak = previousHigh;
+      if (change < 0n && change * relativePeak < relativeDrop * previousHigh) {
+        relativeDrop = change;
+        relativePeak = previousHigh;
+      }
+    }
   }
   const point = i => i < 0 ? null : { t: t[i], u: u[i] };
   const pct = drop === 0n ? 0n : peak > 0n ? divRound(drop * 10000n, peak) : null;
   const summary = { count, high: point(high), low: point(low), drawdown: count < 2 ? null : { change: drop, pct } };
-  if (count < 2) return { summary, fromHigh: null };
+  if (count < 2) return { summary, maxDrawdown: null, fromHigh: null };
+  const maxDrawdown = relativePeak > 0n ? { change: relativeDrop, pct: divRound(relativeDrop * 10000n, relativePeak) } : null;
   // The latest value may have recovered some or all of the biggest drop.
   const change = u[last] - u[high];
-  return { summary, fromHigh: { t: t[last], highAt: t[high], change, pct: u[high] > 0n ? divRound(change * 10000n, u[high]) : null } };
+  return { summary, maxDrawdown, fromHigh: { t: t[last], highAt: t[high], change, pct: u[high] > 0n ? divRound(change * 10000n, u[high]) : null } };
 }
 export const windowSummary = (series, shown) => windowFigures(series, shown).summary;
 
