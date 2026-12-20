@@ -486,6 +486,16 @@ function symbolMoversHtml({ symbols, best, worst, flat, incomplete }, scope) {
     </div>`;
 }
 
+function tradeExtremesHtml({ best, worst }) {
+  const row = (label, t) => {
+    const closed = `${M.fmtDM(t.date)}${NB}${viennaTimeHM(new Date(t.closedAt).toISOString())}`;
+    return `<p><strong>${label}</strong> · ${tradeName(t)} · ${profileAmount(t.units.net)} · ${closed}</p>`;
+  };
+  return `<section class="trade-comparison trade-head" id="tradeExtremes" aria-label="Best and worst paper trades after fees, Vienna time">
+    ${row('Best trade', best)}${row('Worst trade', worst)}
+  </section>`;
+}
+
 function dailyCadenceHtml({ days, up, down, flat, best, worst, average }) {
   const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
   const day = (label, d) => `<p><strong>${label}</strong> · ${M.fmtDay(d.date)} · ${profileAmount(d.net)} · ${plural(d.count, 'trade')}</p>`;
@@ -529,7 +539,8 @@ function tradeOutcomesHtml({ avgWinCents, avgLossCents, winRun, lossRun }) {
   </p>`;
 }
 
-function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak, outcomes, cadence, sides, byDesk }, scope) {
+function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak,
+  outcomes, tradeExtremes, cadence, sides, byDesk }, scope) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
@@ -547,6 +558,7 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
     </dl>
     ${outcomes ? tradeOutcomesHtml(outcomes) : ''}
     <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
+    ${tradeExtremes ? tradeExtremesHtml(tradeExtremes) : ''}
     ${cadence ? dailyCadenceHtml(cadence) : ''}
     ${sides ? sideSplitHtml(sides) : ''}
     ${byDesk ? deskBreakdownHtml(byDesk) : ''}`;
