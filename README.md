@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261219152704.0.0` (`inspr-calver-3`, stable sequence 77), reserved once at `2026-12-19T15:27:04Z`. Speed up P3 History and Desk browser checks (#305). Speed up static board UI checks by removing redundant scans and copies (#308). r90-b · Speed up P4 Results browser checks (#313). Results: show closed paper trades by desk in Trade profile (r88-a) (#307). History: show the best and worst days without reporting gaps (r89-a) (#310). r89-b — Show paper history coverage in Settings (#311). No release-77 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261220084908.0.0` (`inspr-calver-3`, stable sequence 78), reserved once at `2026-12-20T08:49:08Z`. Speed up board fixtures and Account hero browser checks (r91-b) (#316). Speed up the P5 gate browser checks by 24% locally (r92-b) (#317). Speed up phase-b browser checks by reusing settled Desk views (r92-a) (#318). r94-b · Speed up P3 Desk browser sessions (#322). Show average up and down days in the visible Account window (#312). Show open paper positions ahead, behind and average size by desk (r91-a) (#315). Show average win, average loss and current streak in Results (r93-a) (#319). r93-b · Show up and down days and the current streak in History (#320). r95-a · Speed up P3 header navigation browser checks (#324). r95-b: Speed up Board and Results browser budget checks (#326). r96-a: Speed up Chrome startup, CDP commands and page setup (#327). r96-b: Speed up browser contract smoke and Results gate orchestration (#328). r97-b · Speed up P5 Settings browser checks (#329). r97-a · Speed up P6 viewport and signed-out browser checks (#330). CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (#331). Settings: show closed paper trade coverage (r94-a) (#321). No release-78 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261219092917.0.0` / sequence 76,
-published on `main` at `36b33b17099ed5d8803e9b2f1cce16b1fd6ccfaf` by PR #309 and
-live on csb0 since 2026-12-19 13:45 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 76, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261219152704.0.0` / sequence 77,
+published on `main` at `70492ab1b3cc822b8fdb4480ce0afc6da3d076c5` by PR #323 and
+live on csb0 since 2026-12-19 20:14 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 77, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 76 (`261219092917.0.0`) was published on `main` at `36b33b17099ed5d8803e9b2f1cce16b1fd6ccfaf` by PR #309 and
+live on csb0 since 2026-12-19 13:45 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 75 (`261219032050.0.0`) was published on `main` at `6cab98869cd0c9f8b9f272cc89887244c10142ae` by PR #298 and
 live on csb0 since 2026-12-19 09:35 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 74 (`261218211634.0.0`) was published on `main` at `6612282f773400853e06b27904d76d9715bd8dcf` by PR #289 and
@@ -140,14 +142,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-77 candidate has not been published. The candidate
+cutover**. The sequence-78 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -197,7 +199,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261219152704.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261220084908.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4411,5 +4413,34 @@ Sequence 76 (`261219092917.0.0`) was published on `main` at `36b33b17099ed5d8803
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 77: Speed up P3 History and Desk browser checks (#305). Speed up static board UI checks by removing redundant scans and copies (#308). r90-b · Speed up P4 Results browser checks (#313). Results: show closed paper trades by desk in Trade profile (r88-a) (#307). History: show the best and worst days without reporting gaps (r89-a) (#310). r89-b — Show paper history coverage in Settings (#311). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 78 candidate
+
+Reserved `261220084908.0.0` at `2026-12-20T08:49:08Z` using `inspr-calver-3`, stable sequence 78.
+The release ticket is `null`. The base is `b745a68cadce186cf4e3bf72e73c4ea5e49b468c`.
+
+- #316 Speed up board fixtures and Account hero browser checks (r91-b) (`bfc8a921c98c8b2b523398ec6ebaab8441ff0e79`)
+- #317 Speed up the P5 gate browser checks by 24% locally (r92-b) (`4793a3ef968b25fb32364a2eb49b0fa60dba6c67`)
+- #318 Speed up phase-b browser checks by reusing settled Desk views (r92-a) (`a06dba7477e074c8eedec042a880dfb329ec3bd8`)
+- #322 r94-b · Speed up P3 Desk browser sessions (`5e62a6473a74474b1aa42f60adb7cace6827fa80`)
+- #312 Show average up and down days in the visible Account window (`bff83d73cd28eb9d4882eb3cf402bb8346a97966`)
+- #315 Show open paper positions ahead, behind and average size by desk (r91-a) (`5b5e0a553c07624660575c75df09f6c05d93fac8`)
+- #319 Show average win, average loss and current streak in Results (r93-a) (`86bd1385755493028879ffbfae58df949416cc12`)
+- #320 r93-b · Show up and down days and the current streak in History (`2d8ba4b9e56eda8ac9cfb2aecf24c29cb298387c`)
+- #324 r95-a · Speed up P3 header navigation browser checks (`c1ea53c5d51977b5fbe1ebc9b5d8118f5291d6e4`)
+- #326 r95-b: Speed up Board and Results browser budget checks (`f22b7b3dbd44e234ef2122a60e582a84abfea9e5`)
+- #327 r96-a: Speed up Chrome startup, CDP commands and page setup (`492590e5ef2bf9561d007148f1c6b50781214b04`)
+- #328 r96-b: Speed up browser contract smoke and Results gate orchestration (`593a1b546372da89e5af65919556dabf9cd2431d`)
+- #329 r97-b · Speed up P5 Settings browser checks (`2dd25e7e2a066c1be117e03079cbe56a9484486c`)
+- #330 r97-a · Speed up P6 viewport and signed-out browser checks (`4ed0c0654435da7ab1773162915fa263fcc28829`)
+- #331 CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (`7478151473dea4c89c6817f42d3ff16426afe429`)
+- #321 Settings: show closed paper trade coverage (r94-a) (`a74fca4d8e5829d46aff98fa7c5a374e093e55ec`)
+
+Sequence 77 (`261219152704.0.0`) was published on `main` at `70492ab1b3cc822b8fdb4480ce0afc6da3d076c5` by PR #323 and live on csb0 since 2026-12-19 20:14 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 78: Speed up board fixtures and Account hero browser checks (r91-b) (#316). Speed up the P5 gate browser checks by 24% locally (r92-b) (#317). Speed up phase-b browser checks by reusing settled Desk views (r92-a) (#318). r94-b · Speed up P3 Desk browser sessions (#322). Show average up and down days in the visible Account window (#312). Show open paper positions ahead, behind and average size by desk (r91-a) (#315). Show average win, average loss and current streak in Results (r93-a) (#319). r93-b · Show up and down days and the current streak in History (#320). r95-a · Speed up P3 header navigation browser checks (#324). r95-b: Speed up Board and Results browser budget checks (#326). r96-a: Speed up Chrome startup, CDP commands and page setup (#327). r96-b: Speed up browser contract smoke and Results gate orchestration (#328). r97-b · Speed up P5 Settings browser checks (#329). r97-a · Speed up P6 viewport and signed-out browser checks (#330). CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (#331). Settings: show closed paper trade coverage (r94-a) (#321). The contract set is unchanged.
 
 Publication and deployment require separate approval.

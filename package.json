@@ -1,6 +1,6 @@
 {
   "name": "joedesk",
-  "version": "261219152704.0.0",
+  "version": "261220084908.0.0",
   "description": "JoeDesk paper-trading dashboard and inbox server",
   "type": "module",
   "private": true,
