@@ -575,8 +575,12 @@ nix-build --no-out-link
 ## CI runners
 
 CI defaults to `ubuntu-latest`. Setting the repository variable
-`JOEDESK_AGM2=on` enables the `[self-hosted, agm2]` runner for same-repository
-pushes, manual dispatches and PRs whose head repository matches this repository.
+`JOEDESK_AGM2=on` enables the `[self-hosted, agm2]` runner for `package` and
+`browser` on same-repository pushes, manual dispatches and PRs whose head
+repository matches this repository. Both `docker` and `release-set` always
+run on `ubuntu-latest`. Docker builds and uploads the OCI evidence in parallel
+with the other checks. After all three jobs pass, `release-set` downloads
+and verifies that evidence without waiting for a free agm2 runner.
 Fork PRs always run hosted. Keep the switch unset until OPS registers the runner
 and requires approval for all outside collaborators; `pull_request_target` is
 forbidden. Checkout explicitly cleans the workspace, and CI temporary files and
@@ -762,11 +766,11 @@ clearly if no browser is available. Workflow shell tests resolve `bash` from
 `PATH`, including on NixOS runners.
 
 The Docker build requests neither host networking nor privileged build steps.
-Buildx's `docker-container` driver does create an internal privileged BuildKit
-helper; on agm2 it must remain inside the rootless daemon's user namespace,
-checked before builder setup. The self-hosted runner must provide Chromium,
-rootless Docker and the prerequisites for `actions/setup-node`. Actual agm2
-browser/OCI execution remains to be verified before enabling the switch.
+Buildx's `docker-container` driver creates its internal privileged BuildKit
+helper on the hosted VM. The preflight still requires a rootless daemon
+before builder setup if the job ever runs self-hosted. The agm2 runner
+needs Chromium for `browser`, rootless Docker for the disposable server
+tests in `package`, and the prerequisites for `actions/setup-node`.
 
 ## Test
 
