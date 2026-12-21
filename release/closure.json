@@ -1,6 +1,6 @@
 {
   "schema": "joedesk.runtime-closure.v1",
-  "candidate_version": "261221022505.0.0",
+  "candidate_version": "261221211913.0.0",
   "files": [
     {
       "path": "contracts/accept.mjs",
@@ -100,7 +100,7 @@
     {
       "path": "package.json",
       "size": 1810,
-      "sha256": "7e0142743e798f0d212629e459d6b54b3d36e04b0c9f67558080d2e7945ac55e"
+      "sha256": "518a1350a503082bea294befd9ebc41662f7b907bb81296f0560499fd4ef305e"
     },
     {
       "path": "public/joe/account-model.js",
@@ -230,12 +230,12 @@
     {
       "path": "public/joe/index.html",
       "size": 47932,
-      "sha256": "c0723e5e112ad86fa6f45967b12ee6279b7147a5737ac203bbda8fb0f7fdc85c"
+      "sha256": "b0a0bc6824d9b8dbeca66de090de12ef1d6d2885f58fb7e32f3c798694ca8acf"
     },
     {
       "path": "public/joe/joe-version.js",
-      "size": 43049,
-      "sha256": "73cdde337d1fba9c534b42991d734ee61106e158e240a9b1a28c4bb6eccdea34"
+      "size": 43458,
+      "sha256": "f331ae2ec26146e22e3d95a46db710ce1d438b1c512a1e72579fe9feed1cd9b6"
     },
     {
       "path": "public/joe/performance.js",
@@ -334,8 +334,8 @@
     },
     {
       "path": "release.json",
-      "size": 415,
-      "sha256": "f0f16f18065fc9f7d0ca583bfa8ac4518bde4723bfd4126e2a61fb8c9785b761"
+      "size": 331,
+      "sha256": "37853b824a491f6f378c3fe66a4e7f3f5781569a492b56f2691ba72932419345"
     },
     {
       "path": "release/contracts.json",
@@ -350,7 +350,7 @@
     {
       "path": "release/preparation.json",
       "size": 6835,
-      "sha256": "1666d2c50cfc8f494edeadf70f0fb34292aa231e87d505233d09c8650594288d"
+      "sha256": "7f128d197cd53aacce6b11313a8f9ee329bccaf61ba0cd8f9b3eef493d9629ae"
     },
     {
       "path": "release/versioning.mjs",
