@@ -52,6 +52,6 @@ export function percentText(result, base) {
 // of the page.
 export const keptOnlyInAccount = d => d.keptTerm === 'keptscope' &&
   /No desk may trade.*whole paper account only.*Every desk result and the Results screen exclude them.*own currency/.test(TERMS[d.keptTerm][1]) &&
-  /^Read-only · paper account \(€\s31\.482,75\)/.test(d.keptCap ?? '') &&
+  /^Included in paper account \(€\s31\.482,75\)$/.test(d.keptCap ?? '') &&
   /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(d.keptState ?? '') &&
   d.kpis?.[1]?.value?.replace(/\s/g, '') === '€14.997,18' && d.account?.value?.replace(/\s/g, '') === '€31.482,75';

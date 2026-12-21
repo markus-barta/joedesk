@@ -714,6 +714,8 @@ test('JOED-153 browser checks: AC-9 and the percent text hold on the page’s ow
   const d = { kpis: hero.querySelectorAll('.kpi').map(k => ({ value: value(k) })), account: { value: whole.querySelector('.bn').textContent },
     keptCap: text(kept.querySelector('.keep-cap')), keptTerm: kept.querySelector('.scope-row .scope-info').dataset.term, keptState: text(kept.querySelector('.pstate')) };
   assert.equal(d.kpis.length, 2, 'the hero keeps Open result and Desks’ money only');
+  assert.match(text(kept.querySelector('#keptTitle')), /Read-only/);
+  assert.equal(text(kept).match(/Read-only/g)?.length, 1, 'read-only is stated once in the heading');
   assert.equal(keptOnlyInAccount(d), true, JSON.stringify(d));
   const day = decimalUnits(snapshot.totals.dayPnl.amount), equity = decimalUnits(snapshot.totals.equity.amount), since = decimalUnits(snapshot.totals.totalPnl.amount);
   assert.deepEqual(hero.querySelectorAll('.performance-pct').map(p => p.textContent), [percentText(day, equity - day), percentText(since, decimalUnits('15000'))]);

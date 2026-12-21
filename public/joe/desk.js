@@ -994,13 +994,14 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
     </dl></div></div>`;
 }
 
-// The percentages keep their exact denominators in the shared desk explanation.
+// The Desks disclosure covers the percentage bases and all three trade lists.
 export function deskScopeDetails(ctx, facts = deskFacts(ctx)) {
   const last = facts.label?.phase === 'last' ? facts.last.all : null;
   const source = ctx.feeds.data?.value?.pnlSources?.day;
   const base = last ? (last.units !== null && last.percent !== null ? last.base : null) : todayBase(ctx.states, source);
   const day = base === null ? '' : ` ${last ? 'Last session uses the Results day base' : 'Today uses the start-of-day balance'} of ${eur(base)}.`;
-  return `<p>Since start uses ${eur(STARTING_MONEY, false, 0)} of practice capital.${day}</p><p>Past session bars come from the Results trade record. Prices and exchange rates can still move today’s result after the close.</p>`;
+  const trades = facts.recent ? '<p>Trades are grouped by closing time in Vienna. The average includes flat trades. The win rate excludes them.</p>' : '';
+  return `<p>Since start uses ${eur(STARTING_MONEY, false, 0)} of practice capital.${day}</p><p>Past session bars come from the Results trade record. Prices and exchange rates can still move today’s result after the close.</p>${trades}`;
 }
 
 export const desksEyebrow = data => `${icon('desk')}<span>Desks</span>${scopeInfo('deskscope')}<span class="sub" id="desksSub">${data ? `${data.desks.filter(d => d.state === 'working').length} of 3 working` : 'Waiting for the first valid snapshot'}</span>`;
@@ -1242,7 +1243,7 @@ function summaryIssue(cell) {
 function lastTradeText(facts, id) {
   const last = facts.recent[id][0];
   const text = last
-    ? `Last recorded trade · ${last.symbol} closed on ${RM.fmtDay(last.date)} (${eur(last.units.net, true)} after fees).`
+    ? `Last recorded trade · ${last.symbol} closed on ${RM.fmtDay(last.date)} (${eur(last.units.net, true)}).`
     : emptyTrades(facts, id);
   return facts.gaps[id] ? `${text} Some trades may be missing.` : text;
 }
@@ -1284,15 +1285,13 @@ function tradeComparisonHtml({ view, periods }, id) {
   const { today, week } = desks[id];
   const basis = start === monday ? 'week starts' : 'tracking from';
   const gap = todayGap ? 'Today and this week may be incomplete.' : weekGap ? 'This week may be incomplete.' : '';
-  const flats = week.count > week.won + week.lost;
   return `<section class="trade-comparison">
     <div class="trade-head" id="trade-title-${id}"><h4><span class="vh">${LABEL[id]} · </span>Closed paper trades</h4><span>Vienna time · ${basis} ${RM.fmtDDM(start)}</span></div>
     ${gap ? `<p class="trade-note" id="trade-gap-${id}">${st('warn', `${gap} Only recorded trades are shown.`, 'half')}</p>` : ''}
     <table aria-labelledby="trade-title-${id}"${gap ? ` aria-describedby="trade-gap-${id}"` : ''}>
-      <thead><tr><th scope="col">Period</th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Avg after fees</th></tr></thead>
+      <thead><tr><th scope="col">Period</th><th scope="col">Trades</th><th scope="col">Win rate</th><th scope="col">Avg per trade</th></tr></thead>
       <tbody>${tradePeriodRow('Today', today)}${tradePeriodRow('This week', week)}</tbody>
     </table>
-    ${flats ? '<p class="muted">Win rate excludes flat trades. The average includes them.</p>' : ''}
   </section>`;
 }
 
@@ -1317,7 +1316,7 @@ function recentTradesHtml(facts, id, feed) {
       ${signedMoney(t.units.net)}${icon('chev-r')}</a></li>`;
   }).join('');
   return `<section class="recent-trades" style="--desk:var(--desk-${id})">
-    <div class="trade-head">${title}${rows ? '<span>Close time in Vienna · after fees</span>' : ''}</div>
+    ${title}
     ${warning}${rows ? `<ol role="list">${rows}</ol>` : `<p>${emptyTrades(facts, id)}</p>`}
   </section>`;
 }
@@ -1810,8 +1809,8 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
   return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${note}${header}${body}`, dayNote };
 }
 
-// Kept holdings: the read-only caption, then the section's own state line with
-// what they are worth (in the past tense of their age when not fresh).
+// The heading already says Read-only. Keep the whole account separate from
+// the holdings' own worth and its freshness state.
 export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.states.kept?.value)) {
   const { states } = ctx;
   const cell = states.kept;
@@ -1822,7 +1821,7 @@ export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.state
   const worth = !outageValue(cell) && rows?.length ? sumByCurrency(rows.map(r => r.marketValue))?.map(s => money(s.units, s.currency)).join(' and ') : null;
   const worthReasons = [...new Set(incomplete.map(r => rowReason(r, 'marketValue', cell)))].filter(reason => reason !== shared);
   const unavailableWorth = `Worth not available${worthReasons.length ? ` · ${worthReasons.map(esc).join(' · ')}` : ''}`;
-  const caption = `<p class="keep-cap">${icon('keep')}<span>Read-only · paper account (${nav})</span></p>`;
+  const caption = `<p class="keep-cap">${icon('keep')}<span>Included in paper account (${nav})</span></p>`;
   const p = statePhrase(cell, 'kept', 'last good values', shared);
   const fresh = incomplete.length ? unavailableWorth : worth ? `Worth ${worth} now.` : 'Up to date.';
   const state = shared

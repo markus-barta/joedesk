@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { deskScopeText } from '../scripts/browser/desk-disclosures.mjs';
 import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
 import { configure, load, settle, waitFor } from '../scripts/browser/shots.mjs';
 
@@ -51,7 +52,9 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
     const lines = await checkLayout();
     assert.match(lines.find(line => line.quiet).text, /No closed trades recorded.*KO/);
     const j = lines.find(line => line.id === 'desk-j');
-    assert.match(j.text, /T closed.*after fees.*BAC/);
+    assert.match(j.text, /T closed.*\+€\s0,11.*BAC/);
+    assert.doesNotMatch(await page.evaluate("document.querySelector('#desks').innerText"), /after fees/i);
+    assert.match(await deskScopeText(page), /Results are after fees/);
     assert.equal(j.wrapped, viewport.mobile);
     assert.match(lines.find(line => line.id === 'desk-joe').text, /NIO closed.*No open positions/);
     if (process.env.JOED_QA_DIR) {
