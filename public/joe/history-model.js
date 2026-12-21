@@ -379,14 +379,19 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
   const [left, right] = bounds;
   const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
   const start = Math.max(from, ...ids.map(id => chartRows(cols, id, endAt).start));
+  if (start >= to) return null;
   const equity = selectedEquity(cols, ids);
   const counts = { up: 0, down: 0, flat: 0 };
   let later = null, best = null, worst = null, totalUnits = 0n;
-  let streak = null, streakStart = to - 1;
+  // The newest visible Vienna day owns the streak. Its last shared reading
+  // can precede an incomplete snapshot, but a day with no shared reading breaks the run.
+  const dayAt = i => viennaDay(new Date(cols.t[i]).toISOString());
+  const newestDay = dayAt(to - 1);
+  let streak = null, streakStart = newestDay;
   for (let i = to - 1; i >= start; i--) {
     const baseUnits = equity(i);
     if (baseUnits === null) continue;
-    const day = viennaDay(new Date(cols.t[i]).toISOString());
+    const day = i === to - 1 ? newestDay : dayAt(i);
     if (later && (!continuousOnly || continuousDay(cols, equity, i, day, later))) {
       const changeUnits = later.units - baseUnits;
       const move = { at: later.at, changeUnits, baseUnits };
@@ -395,11 +400,11 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
       const direction = changeUnits > 0n ? 'up' : changeUnits < 0n ? 'down' : 'flat';
       counts[direction]++;
       // Walking backwards, each step must end where the current run starts.
-      // A gap, flat day or reversal leaves that row behind for good.
-      if (continuousOnly && later.row === streakStart && direction !== 'flat' && (!streak || streak.direction === direction)) {
+      // A gap, flat day or reversal leaves that date behind for good.
+      if (continuousOnly && later.day === streakStart && direction !== 'flat' && (!streak || streak.direction === direction)) {
         streak ??= { direction, count: 0 };
         streak.count++;
-        streakStart = i;
+        streakStart = day;
       }
       totalUnits += changeUnits;
     }

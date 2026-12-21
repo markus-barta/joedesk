@@ -6,9 +6,9 @@
 import { age, digits, money, NB } from './format.js';
 import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
 import { observedInterval, toColumns } from './history-model.js';
-import { fmtDM, viennaDate } from './results-model.js';
+import { fmtDM, viennaDate, viennaMidnight } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
-import { validInstant } from './contracts/schema-validator.mjs';
+import { validDate, validInstant } from './contracts/schema-validator.mjs';
 import { validateBoardSettings } from './board-settings-validation.js';
 
 const FRESHNESS_LABELS = {
@@ -116,27 +116,34 @@ export function historyCoverageSummary(historyState) {
 // Daily equity readings can extend beyond the first and last trade.
 export function resultsCoverageSummary(resultsState) {
   if (resultsState?.reason === 'auth_required' || resultsState?.state === 'unavailable') return null;
-  const { trades, index } = resultsState?.value ?? resultsState ?? {};
+  const value = resultsState?.value ?? resultsState ?? {};
+  const { trades, index } = value;
   const cols = index?.trades;
   if (cols) {
     if (!Number.isSafeInteger(cols.n) || cols.closedAt?.length !== cols.n || cols.desk?.length !== cols.n) return null;
   } else if (!Array.isArray(trades)) return null;
 
+  // Match Results' inclusive report window. A bare trade list can omit either bound.
+  const { trackingStart, generatedAt, receivedAt } = index?.meta ?? value;
+  const start = validDate(trackingStart) ? viennaMidnight(trackingStart) : -Infinity;
+  const cutoff = Math.min(generatedAt ? Date.parse(generatedAt) : Infinity, receivedAt ? Date.parse(receivedAt) : Infinity);
   const n = cols?.n ?? trades.length;
-  if (!n) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
   const desks = new Set();
-  let count = 0, first = Infinity, last = -Infinity;
+  let count = 0, first = Infinity, last = -Infinity, hasValidClose = false;
   for (let i = 0; i < n; i++) {
     const desk = cols ? DESK_IDS[cols.desk[i]] : trades[i]?.desk;
     if (!DESK_IDS.includes(desk) || (!cols && !validInstant(trades[i].closedAt))) continue;
     const closed = cols ? cols.closedAt[i] : Date.parse(trades[i].closedAt);
     if (!Number.isFinite(closed)) continue;
+    hasValidClose = true;
+    if (closed < start || closed > cutoff) continue;
     count++;
     desks.add(desk);
     first = Math.min(first, closed);
     last = Math.max(last, closed);
   }
-  if (!count) return null;
+  if (n && !hasValidClose) return null;
+  if (!count) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
   const deskCount = desks.size, from = viennaDate(first), to = viennaDate(last);
   const total = `${digits(count, 0)}${NB}closed paper trade${count === 1 ? '' : 's'}`;
   const scope = deskCount === 1 ? `on 1${NB}desk` : `across ${deskCount}${NB}desks`;

@@ -5,9 +5,9 @@ import { htmlDocument } from './fixtures/preview-dom.mjs';
 
 const { positionsHtml } = await import('../public/joe/desk.js');
 const money = (amount, currency = 'EUR') => ({ amount, currency });
-const row = (symbol, value, pnl, desk = 'j') => ({
+const row = (symbol, value, pnl, desk = 'j', worthCurrency = 'EUR') => ({
   symbol, desk, scope: 'stage0', side: 'long', quantity: '1',
-  marketValue: money(value), openPnl: money(pnl),
+  marketValue: money(value, worthCurrency), openPnl: money(pnl),
 });
 const fresh = (...value) => ({ state: 'fresh', value });
 const render = (positions, now = valid.data.receivedAt, data = valid.data) => htmlDocument(positionsHtml({
@@ -54,10 +54,22 @@ test('flat follows displayed cents and a missing result never borrows today’s 
   }
 });
 
-test('incomplete or non-euro worth withholds only the affected desk’s average', () => {
+test('each desk averages in its own worth currency, even when open results are in euros', () => {
+  const usd = row('A', '20', '1', 'j', 'USD');
+  const short = { ...row('B', '-30.01', '-1', 'j', 'USD'), side: 'short', quantity: '-1' };
+  const eur = row('C', '40', '0', 'joe');
+  const joe = 'Joe 1 flat Average size € 40,00';
+  assert.deepEqual(notes(usd, eur), ['J 1 ahead Average size $ 20,00', joe]);
+  assert.deepEqual(notes(eur, short, usd), ['J 1 ahead · 1 behind Average size $ 25,01', joe]);
+  const mixed = row('D', '10', '0');
+  for (const rows of [[mixed, usd], [usd, mixed]])
+    assert.deepEqual(notes(...rows, eur), ['J 1 ahead · 1 flat Average size unavailable', joe]);
+});
+
+test('missing or invalid worth withholds only the affected desk’s average', () => {
   const a = row('A', '10', '1'), b = row('B', '20', '-1'), c = row('C', '30', '0', 'joel');
   for (const change of [{ marketValue: undefined, mark: money('20') }, { marketValue: null },
-    { reasons: { marketValue: 'position_stale' } }, { marketValue: money('20', 'USD') }]) {
+    { reasons: { marketValue: 'position_stale' } }, { marketValue: money('invalid') }, { marketValue: money('20', 'US') }]) {
     const other = { ...b, ...change };
     assert.deepEqual(notes(other, a, c), ['J 1 ahead · 1 behind Average size unavailable', 'Joel 1 flat Average size € 30,00']);
     assert.deepEqual(notes(other), ['J 1 behind Average size unavailable']);

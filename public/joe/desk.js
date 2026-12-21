@@ -1533,13 +1533,14 @@ function openSummary(cell) {
     const pnl = reportedPositionUnits(row, 'openPnl');
     const outcome = pnl === null ? 'unknown' : arrowOf(pnl);
     breadth[outcome]++;
-    // A missing price on one desk leaves the other desks' averages intact.
+    // Each desk can average its own worth even if currencies differ across desks.
     const desk = desks[row.desk];
     if (desk) {
       desk.count++;
       desk.breadth[outcome]++;
       if (unknownQuantity(row)) desk.incomplete = true;
-      if (sizes[i] === null || row.marketValue.currency !== 'EUR') desk.total = null;
+      desk.currency ??= row.marketValue?.currency;
+      if (sizes[i] === null || row.marketValue.currency !== desk.currency) desk.total = null;
       else if (desk.total !== null) desk.total += sizes[i];
     }
     if (pnl === null) continue;
@@ -1640,11 +1641,11 @@ function openBreadthHtml(desks) {
   const labels = { up: 'ahead', down: 'behind', flat: 'flat', unknown: 'unknown' };
   const parts = [];
   for (const id of DESKS) {
-    const { count, breadth, total, incomplete } = desks[id];
+    const { count, breadth, total, currency, incomplete } = desks[id];
     if (!count || incomplete) continue;
     const results = Object.entries(breadth).filter(([, n]) => n)
       .map(([word, n]) => `${n}${NB}${labels[word]}`).join(' · ');
-    const average = total === null ? 'unavailable' : eur(RM.meanTrade(total, count));
+    const average = total === null ? 'unavailable' : money(RM.meanTrade(total, count), currency);
     parts.push(`<span class="legend" data-open-breadth="${id}"><span><b>${LABEL[id]}</b>${NB}${results}</span> <span>Average size ${average}</span></span>`);
   }
   return parts.join(' ');
