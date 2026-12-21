@@ -103,7 +103,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   const pointer = await page.evaluate(`({ coarse: matchMedia('(pointer: coarse)').matches, fine: __audit.visible(document.querySelector('#acctNote .hint-fine')), touch: __audit.visible(document.querySelector('#acctNote .hint-touch')) })`);
   check('JOED-156', `${tag}: the first-visit hint shows until the first move, then stays gone, in this pointer's words only`,
     hintStored === '1' ? s.noteKind !== 'hint' : s.noteKind === 'hint' && pointer.coarse === viewport.mobile && pointer.fine === !viewport.mobile && pointer.touch === viewport.mobile &&
-      (viewport.mobile ? s.note === 'Swipe · pinch · double-tap' : /^Drag to move · (Ctrl|⌘)-scroll to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
+      (viewport.mobile ? s.note === 'Pinch to zoom' : /^(Ctrl|⌘) \+ scroll to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
   check('JOED-156', `${tag}: the account history is read and converted in a worker`, await page.evaluate(`window.__joedesk.accountWorker?.() === true && !window.__joedesk.timings.some(t => t.reason === 'account-accept')`));
   check('JOED-156', `${tag}: Since start asks for the account start in Settings; Cash; kept holdings each in its own currency, never actionable`,
     /Account start not set · set in Settings/.test(s.sub) && /Cash/.test(s.sub) && s.keptActions === 0 &&

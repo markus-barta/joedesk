@@ -223,8 +223,8 @@ test('JOED-156 hero: the first-visit hint is every chart’s: it goes after the 
   const p = page(t, { storage });
   await p.render();
   assert.equal(p.$('#acctNote').getAttribute('data-kind'), 'hint');
-  assert.match(p.text('#acctNote .hint-fine'), /^Drag to move · (Ctrl|⌘)-scroll to zoom$/);
-  assert.equal(p.text('#acctNote .hint-touch'), 'Swipe · pinch · double-tap');
+  assert.match(p.text('#acctNote .hint-fine'), /^(Ctrl|⌘) \+ scroll to zoom$/);
+  assert.equal(p.text('#acctNote .hint-touch'), 'Pinch to zoom');
   // A move on this chart retires it, for History's chart too (one memory, chart.js).
   p.chart.listeners.wheel({ deltaX: 0, deltaY: -100, deltaMode: 0, clientX: 300, timeStamp: 1, ctrlKey: true, metaKey: false, shiftKey: false, preventDefault() {} });
   A.chooseRange('1M');
