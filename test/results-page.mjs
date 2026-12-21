@@ -204,24 +204,27 @@ test('JOED-168 page: December 31 partial warning survives the expanded-year boun
   assert.match(c.cell('9999-12-31').getAttribute('aria-label'), /Stale: still incomplete/);
 });
 
-test('JOED-168 page: modern output outside the regrouped stats remains byte-identical to d848cd0', t => {
-  // Captured from d848cd0 without its old tile grid. Check the new groups
-  // separately so changes to stats cannot mask a calendar or clock regression.
+test('JOED-168 page: modern output outside the stats and trade panel remains byte-identical to d848cd0', t => {
+  // Keep the period and calendar checks independent of the trade panel.
+  // The selected day's markup is identical across all five periods.
   const expected = {
-    day: 'bc1bb5172743592fe99517dd7798726a142616e0c65c856544797431ec8ef822',
-    week: '5a080721de5b37bc6583d393906a2406843722919ac9433a49c06612fe344941',
-    month: '6a829d5760ca48ef0476046575f1e8cbb26b721fbf7276719e9bd03442323ed7',
-    ytd: 'dececa71d0737e39b04851f61743bc2a2517f25c30f7528520d6cefef8f9ef2d',
-    all: 'f9912b86fbaebbdca6cd54e44bbbccb262e8c979e972b14ffc4ce90e94669fc1',
+    day: '69b83f32acf6a8f31b09902eed1c019dbb3ee97942f5c255efa29e82404f56b0',
+    week: '444656911e4f92f3f7b5f7c7c3636a1549663d6944db2c0e0553768621e94a12',
+    month: '1458bcaf172abeb95dfb1c79e4ffc0a44818cead6e7e241878b21f863be03004',
+    ytd: '0df8101c8699d4c7feca978da7a019ac2c649dfcad99ca3a4de3f9efb5a740df',
+    all: '77fdea1b229412354b5ae885ad66b83349ee54aee2f251a7d2adbc2fce6ebe36',
   };
+  const expectedPanel = replay ? 'c747a42674d7af9dd8b3208a277dfc79b528b617dc5e62bd37a69c6ed2dfca76'
+    : '2f5c21ae866d7d8322906a40866351c1cc9b5c3854fcdd496d64437b1411f521';
   for (const period of ['day', 'week', 'month', 'ytd', 'all']) {
     const c = capture(t);
     select('2026-10-14', period);
     const value = record('2026-10-14', '2026-10-14T12:00:00.000Z', { trackingStart: '2026-10-01' });
     const url = page.renderResults(context(value, '2026-10-14T17:42:22.000Z'));
-    const output = { url, html: ['#rheroL', '#breakdown', '#cal', '#daypanel', '#curveLegend', '#perLabel', '#calSum'].map(id => c.node(id).innerHTML),
+    const output = { url, html: ['#rheroL', '#breakdown', '#cal', '#curveLegend', '#perLabel', '#calSum'].map(id => c.node(id).innerHTML),
       disabled: ['#prevPer', '#nextPer', '#prevMonth', '#nextMonth'].map(id => c.node(id).disabled) };
     assert.equal(createHash('sha256').update(JSON.stringify(output)).digest('hex'), expected[period], period);
+    assert.equal(createHash('sha256').update(c.node('#daypanel').innerHTML).digest('hex'), expectedPanel, period);
     const values = id => c.dom(id).querySelectorAll('.tval').map(t => t.textContent);
     if (replay) {
       assert.deepEqual(values('#tiles'), ['1', '100%', '+€7,00', '—', '+€7,00/—', '+€7,00/—', '—', '+€7,00'], period);
@@ -229,7 +232,7 @@ test('JOED-168 page: modern output outside the regrouped stats remains byte-iden
       assert.deepEqual(values('#headlineTiles'), ['1', '100%', '+€7,00', '—'], period);
       assert.equal(c.dom('#headlineTiles').querySelector('[data-tile="trades"] .tmean').textContent, '1 won · 0 lost', period);
       assert.deepEqual(values('#moreTiles'), ['—', '+€7,00/—', '+€7,00/—', '+€7,00'], period);
-      assert.equal(c.dom('#periodResult').textContent, 'Result — · The desks’ money is not available', period);
+      assert.equal(c.dom('#periodResult').querySelector('.result-status').textContent, 'Result — · The desks’ money is not available', period);
     }
     c.restore();
   }

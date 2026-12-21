@@ -274,6 +274,8 @@ export function renderResults(ctx) {
   $('#prevPer').disabled = !stepable || M.compareDates(per.start, M.firstStep(view.trackingStart)) <= 0;
   $('#nextPer').disabled = !stepable || M.compareDates(per.end, today) >= 0;
   $('#bdTitle').textContent = `By desk · ${per.head}`;
+  patch($('#summarySub'), 'Paper · EUR after fees · Vienna time');
+  patch($('.calcard')?.previousElementSibling?.querySelector('.sub'), 'Closed trades · select a day for details');
   const mctx = ix ? numbers(view, per, desks) : null;
   const R = ix ? M.rollup(ix, per, desks, mctx) : null;
   renderHero(view, per, desks, R);
@@ -380,8 +382,10 @@ function renderTiles(R) {
   // Explain the hero's scope or missing value without repeating its amount.
   const reason = !R ? 'Unavailable' : R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
     : R.net === null ? 'The desks’ money is not available' : null;
-  const note = reason ? `<span class="num">${D}</span> · ${reason}` : '· Open and closed, after fees';
-  patch($('#periodResult'), `${term('result')} ${note}`);
+  const note = reason ? `<span class="num">${D}</span> · ${reason}` : 'includes changes in open positions.';
+  patch($('#periodResult'), `<span class="result-status">${term('result')} ${note}</span><br>
+    The calendar and trade reports count closed trades only. Weeks start on Monday. Kept holdings are excluded.
+    Prices stay in the trading currency. Fees and results use each trade’s Interactive Brokers exchange rate.`);
 }
 
 function tileValues(R) {
@@ -395,7 +399,7 @@ function tileValues(R) {
       R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
     won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
     avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
-      : isZero(u.expectancy) ? 'A typical trade breaks even' : u.expectancy > 0n ? 'A typical trade earns' : 'A typical trade loses, after fees'],
+      : isZero(u.expectancy) ? 'Break-even' : u.expectancy > 0n ? 'Average gain' : 'Average loss'],
     dip: [R.empty || R.dd === null ? D : bn(u.dd), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed' : R.dd === null ? 'The desks’ money is not available'
       : R.dd === 0 ? 'Never below its high point' : `${pct(-R.ddPct, 2)} below the high point`],
     pf: [R.pf === null ? D : `<span class="num">${digits(R.pf)}</span>`, R.pf === null ? 'Needs a losing trade' : R.pf > 1 ? 'Above 1: won more than lost' : R.pf < 1 ? 'Below 1: lost more than won' : 'Exactly 1: won as much as lost'],
@@ -473,7 +477,7 @@ const profileAmount = net => `<span class="${tone(net)}">${eur(net, true).replac
 
 function symbolMoversHtml({ symbols, best, worst, flat, incomplete }, scope) {
   const sample = symbols ? ` · ${plural(symbols, 'symbol')}` : '';
-  const header = `<p class="trade-head"><strong>${esc(scope)}${sample}</strong> <span>Net after fees on closed paper trades</span></p>
+  const header = `<p class="trade-head"><strong>${esc(scope)}${sample}</strong></p>
     ${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!symbols) return `${header}<p>No closed trades recorded.</p>`;
   const row = (label, r) => `<p>${label} · <strong>${esc(r.symbol)}</strong> · ${profileAmount(r.net)} · ${plural(r.count, 'trade')}</p>`;
@@ -557,7 +561,7 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
       <div><dt>Longest loss streak</dt><dd>${lossStreak || '—'}</dd></div>
     </dl>
     ${outcomes ? tradeOutcomesHtml(outcomes) : ''}
-    <p>Gains and losses include fees. Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
+    <p>Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
     ${tradeExtremes ? tradeExtremesHtml(tradeExtremes) : ''}
     ${cadence ? dailyCadenceHtml(cadence) : ''}
     ${sides ? sideSplitHtml(sides) : ''}
@@ -725,12 +729,12 @@ export function renderCalendar(view, per, desks) {
     <span class="nowrap"><span class="ramp"><i style="background:var(--g1)"></i><i style="background:var(--g2)"></i><i style="background:var(--g3)"></i><i style="background:var(--g4)"></i></span> Gain</span>
     <span>${!ix ? 'Tints appear once results arrive' : max > 0n ? `Darkest: ${eur(max * 3n / 4n)} to ${eur(max)} in a day` : 'No trading day yet'}</span>`);
   const day = dayContent(view, RS.sel, desks);
-  patch($('#daypanel'), `<div class="dp-head"><h3>Trades on ${M.fmtDDM(RS.sel)}</h3><span class="dp-sum">${day.sum}</span></div><div class="dp-list">${day.body}${dayNote(day)}${currencyNote(day)}</div>`);
+  patch($('#daypanel'), `<div class="dp-head"><h3>Trades on ${M.fmtDDM(RS.sel)}</h3><span class="dp-sum">${day.sum}</span></div><div class="dp-list">${day.body}${dayNote(day)}</div>`);
   const roots = [$('#daypanel')];
   const sheet = $('#daySheet');
   if (sheet?.open) {
     $('#sheetTitle').textContent = `Trades on ${M.fmtDDM(RS.sel)}`;
-    patch($('#sheetBody'), `<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}${currencyNote(day)}`);
+    patch($('#sheetBody'), sheetContent(day));
     roots.push($('#sheetBody'));
   }
   fitLayouts(roots, $('#calSum'), sheet?.open ? sheet : null);
@@ -801,7 +805,7 @@ function tradeRows(ts) {
     ${symBadge(t.symbol, t.desk)}
     <div class="name" lang="en"><b class="word">${esc(t.symbol)}</b>${t.company ? ` · ${tradeWords(t.company)}` : ''}<span class="meta"><span class="meta-unit">${inlineMark(t.desk)} ${LABEL[t.desk]}${metaSuffix}</span> <span class="meta-unit">${icon(t.side === 'short' ? 'short' : 'long', 'i side')} ${t.side === 'short' ? 'Short' : 'Long'} ${esc(quantity(t.quantity))}${metaSuffix}</span> <span class="meta-unit">closed ${viennaTimeHM(new Date(t.closedAt).toISOString())}${metaSuffix}</span> <span class="meta-unit">${held(t)}</span></span></div>
     <div class="px"><span class="ln"><span role="group" aria-label="Entry price">${price(t.entry)}</span><span role="group" aria-label="Exit price">${icon('arrow')}${price(t.exit)}</span>${rate(t)}</span><span class="fee">fees ${eur(t.units.fees)}</span></div>
-    <div class="net" role="group" aria-label="Net after fees">${pl(t.units.net)}</div>
+    <div class="trade-net nowrap" role="group" aria-label="Net after fees" style="align-self:start;text-align:right;font-weight:650">${pl(t.units.net)}</div>
   </div>`).join('')}</div>`;
 }
 
@@ -961,18 +965,11 @@ function dayContent(view, k, desks) {
   const reasons = partial && !missingDay(ix, k, desks) ? M.partialReasons(ix.partialDetails?.get(k)) : [];
   const note = reasons.length || k === today ? '' : warning?.note ?? (partial ? PARTIAL_REASON : '');
   const positionNote = opened.map(p => `${p.company ? `${p.company} (${p.symbol}, ${LABEL[p.desk]})` : `${p.symbol} (${LABEL[p.desk]})`}, opened ${k === today ? `today at ${viennaTimeHM(p.openedAt)}` : 'this day'}, is still open; it counts as Still open and on Desk.`).join(' ');
-  return { sum, body, note, reasons, deskNote: partial && desks.length === 1 && (note || reasons.length) ? M.PARTIAL_DESK_NOTE : '', positionNote,
-    currencies: [...new Set(ts.flatMap(t => [t.entry.currency, t.exit.currency, ...(t.fx?.base ? [t.fx.base] : [])]))] };
+  return { sum, body, note, reasons, deskNote: partial && desks.length === 1 && (note || reasons.length) ? M.PARTIAL_DESK_NOTE : '', positionNote };
 }
 
-// How a listed day reads: prices as traded, euro at each trade's own rate. A
-// day without listed trades has no prices to explain. Plain words only: a
-// control here would join the phone sheet's focus order after its body.
-function currencyNote(day) {
-  const list = day.currencies ?? [];
-  if (!list.length) return '';
-  const usd = list.length === 1 && list[0] === 'USD';
-  return `<p class="dp-fx">${icon('info')}<span>${usd ? 'Prices in USD, as traded.' : 'Prices as traded, each in its own currency.'} Fees and results in EUR at each trade’s Interactive Brokers rate${usd ? ' (€ per $)' : ''}. Kept holdings never appear here.</span></p>`;
+function sheetContent(day) {
+  return `<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}`;
 }
 
 // The sheet already has room for every reason. Remove the one-way disclosure
@@ -1051,7 +1048,7 @@ export function openDaySheet(view, k, { pointer = false } = {}) {
   // Rebuild even when patch's cached source matches the last opening: the
   // disclosure may have removed itself from that DOM in the meantime.
   patch($('#sheetBody'), '');
-  patch($('#sheetBody'), `<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}${currencyNote(day)}`);
+  patch($('#sheetBody'), sheetContent(day));
   openDialog(sheet, { pointer });
   fitLayouts([$('#sheetBody')], null, sheet);
 }
