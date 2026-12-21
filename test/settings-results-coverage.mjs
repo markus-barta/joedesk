@@ -8,6 +8,7 @@ const { indexResults } = await import('../public/joe/results-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 
 const now = valid.results.receivedAt;
+const close = (id, desk, closedAt) => ({ ...valid.results.trades[0], id, desk, openedAt: at(closedAt, -60), closedAt });
 function indexed(payload) {
   const index = indexResults(payload);
   return { value: { ...index.meta, index }, reason: null };
@@ -38,10 +39,10 @@ test('One close names one desk and one Vienna day', () => {
 });
 
 test('Unsorted closes span Vienna dates and count each desk once, independent of daily readings', () => {
-  const payload = { ...valid.results, trades: [
-    { ...valid.results.trades[0], id: 'rt-last', desk: 'joel', closedAt: '2025-12-31T23:00:00.000Z' },
-    { ...valid.results.trades[0], id: 'rt-first', desk: 'j', closedAt: '2025-12-31T21:00:00.000Z' },
-    { ...valid.results.trades[0], id: 'rt-middle', desk: 'joel', closedAt: '2025-12-31T22:00:00.000Z' },
+  const payload = { ...valid.results, trackingStart: '2025-12-31', trades: [
+    close('rt-last', 'joel', '2025-12-31T23:00:00.000Z'),
+    close('rt-first', 'j', '2025-12-31T21:00:00.000Z'),
+    close('rt-middle', 'joel', '2025-12-31T22:00:00.000Z'),
   ] };
   const before = structuredClone(payload);
   const expected = {
@@ -51,6 +52,29 @@ test('Unsorted closes span Vienna dates and count each desk once, independent of
   for (const results of [payload, { value: payload }, indexed(payload), { trades: payload.trades.toReversed() }])
     assert.deepEqual(resultsCoverageSummary(results), expected);
   assert.deepEqual(payload, before);
+});
+
+test('Raw and indexed coverage runs from Vienna midnight through the earlier of generation and receipt', () => {
+  const midnight = '2026-10-13T22:00:00.000Z';
+  const before = close('rt-before', 'joe', at(midnight, -0.001));
+  const after = close('rt-after', 'joel', at(now, 0.001));
+  const trades = [after, close('rt-start', 'j', midnight), before, close('rt-end', 'j', now)];
+  const expected = {
+    count: 2, deskCount: 1, from: '2026-10-14', to: '2026-10-14',
+    label: 'Results · 2 closed paper trades on 1 desk · 14 Oct 2026.',
+  };
+  const later = at(now, 60);
+  for (const [generatedAt, receivedAt] of [[now, later], [later, now]]) {
+    const payload = { ...valid.results, trackingStart: '2026-10-14', generatedAt, receivedAt, trades };
+    const outside = { ...payload, trades: [before, after] };
+    for (const results of [payload, indexed(payload)]) assert.deepEqual(resultsCoverageSummary(results), expected);
+    for (const results of [outside, indexed(outside)])
+      assert.deepEqual(resultsCoverageSummary(results), resultsCoverageSummary({ trades: [] }));
+  }
+  assert.equal(resultsCoverageSummary({ trades, trackingStart: '2026-10-14' }).count, 3);
+  assert.equal(resultsCoverageSummary({ trades, generatedAt: now }).count, 3);
+  assert.equal(resultsCoverageSummary({ trades, receivedAt: now }).count, 3);
+  assert.equal(resultsCoverageSummary({ trades }).count, 4);
 });
 
 test('Missing and malformed close times cannot add a day, desk or trade', () => {

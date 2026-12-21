@@ -50,6 +50,20 @@ test('selected desks move together at shared instants and a withheld total stays
   assert.equal(read(rows).up, 2);
 });
 
+test('the streak ends at the last shared reading on the newest visible Vienna day', () => {
+  const rows = [point(0, 100, 50), point(1, 110, 30), point(2, 120, 10), point(2.1, 500, null)];
+  const pair = ['j', 'joe'];
+  const down = { up: 0, down: 2, flat: 0, days: 2, streak: { direction: 'down', count: 2 } };
+  assert.deepEqual(read(rows, pair), down);
+  assert.deepEqual(read(rows, ['joe']), down);
+  assert.deepEqual(read(rows, ['j']).streak, { direction: 'up', count: 2 });
+
+  // Still the same UTC date, but midnight in Vienna starts a day without a shared reading.
+  rows.push({ ...point(3, 600, null), t: '2026-10-12T22:00:00.000Z' });
+  assert.deepEqual(read(rows, pair), { ...down, streak: null });
+  assert.deepEqual(read(rows, pair, [at(0), at(2.1)]), down);
+});
+
 test('a reporting gap breaks the run but keeps valid steps on both sides', () => {
   const rows = series(1, 2, 3, 4, 5), evidence = claims(rows);
   const measure = seq => visibleDayBreadth(toColumns(rows, evidence, seq), ['j'], [at(0), at(4)], at(4));
