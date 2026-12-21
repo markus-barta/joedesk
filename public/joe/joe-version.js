@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261220144810.0.0",
+    APP_VERSION: "261221022505.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 79,
+    RELEASE_SEQUENCE: 80,
     VERSION_HISTORY: [
+      {
+        version: "261221022505.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-21",
+        title: "Release 80 · #336, #337, #338",
+        changes: [
+          "Release 80: Results: best and worst trade (r101-a) (#336). Desk: open positions count per desk (r101-b) (#337). Fix JOED-173 fix3 snapshot timeout under release local checks (r103-a) (#338). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261220144810.0.0",
         versionScheme: "inspr-calver-3",
