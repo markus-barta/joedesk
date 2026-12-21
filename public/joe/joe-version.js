@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261221022505.0.0",
+    APP_VERSION: "261221211913.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 80,
+    RELEASE_SEQUENCE: 81,
     VERSION_HISTORY: [
+      {
+        version: "261221211913.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-21",
+        title: "Fix r78 review findings: USD average size, Results coverage window, and History streak",
+        changes: [
+          "Release 81: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261221022505.0.0",
         versionScheme: "inspr-calver-3",
