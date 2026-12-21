@@ -130,6 +130,9 @@ export function resetPreview() {
     Object.assign(doc.getElementById('acctChart'), { clientWidth: width === 390 ? 330 : 900, clientHeight: 230 });
   }
   await feed.refresh(); await refreshBoardSettings();
+  // Non-auth snapshots reuse this preview for every reason and screen. Keep
+  // the initial selection so a slow run cannot age the feed past 60 seconds.
+  const snapshotSelection = populated ? null : feed.select();
   const events = createObservedEvents(null), prior = structuredClone(f.data);
   prior.generatedAt = new Date(Date.parse(f.data.generatedAt) - 1000).toISOString();
   for (const desk of prior.desks) { desk.action = 'Working'; desk.issues = []; desk.learning = null; }
@@ -165,7 +168,7 @@ export function resetPreview() {
     return populated ? undefined : snapshot(doc, width);
   };
   const context = reason => {
-    const selected = feed.select();
+    const selected = snapshotSelection ?? feed.select();
     const ctx = { ...selected, now: new Date(Date.parse(f.data.receivedAt) + 75000).toISOString(), feeds: structuredClone(selected.feeds), states: structuredClone(selected.states), events };
     for (const cell of Object.values(ctx.states)) if (cell && typeof cell === 'object') Object.assign(cell, reason ? { reason, state: 'broken', ageSeconds: 125 } : {});
     for (const item of Object.values(ctx.feeds)) if (item) item.reason = reason;
@@ -395,6 +398,16 @@ if (workerData?.pageMatrix) {
       p.close();
       assert.equal(globalThis.navigator.platform, platform, 'the historical fixture restores its host input');
     }
+  });
+
+  test('JOED-173 snapshot: a slow render cannot age the non-auth feed', async t => {
+    let elapsed = 0;
+    t.mock.method(performance, 'now', () => elapsed);
+    const p = await preview(t, 390, '401', false);
+    elapsed = 60_000;
+    const rendered = p.render(p.context('gateway_down'), 'desk');
+    const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
+    assert.equal(createHash('sha256').update(JSON.stringify(rendered)).digest('hex'), hashes['390/gateway_down/desk']);
   });
 
   test('JOED-173 fix3 snapshot: complete non-auth pages keep exact text, labels and titles', async t => {
