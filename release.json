@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261220144810.0.0",
+  "version": "261221022505.0.0",
   "release_channel": "stable",
-  "release_sequence": 79,
+  "release_sequence": 80,
   "status": "candidate",
-  "note": "Release 79: Desk: per-desk time since last trade (r99-a) (#333). Account: max drawdown over selected range (r99-b) (#334). The contract set is unchanged."
+  "note": "Release 80: Results: best and worst trade (r101-a) (#336). Desk: open positions count per desk (r101-b) (#337). Fix JOED-173 fix3 snapshot timeout under release local checks (r103-a) (#338). The contract set is unchanged."
 }

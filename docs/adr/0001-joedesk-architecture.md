@@ -2898,3 +2898,19 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 79: Desk: per-desk time since last trade (r99-a) (#333). Account: max drawdown over selected range (r99-b) (#334). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 80 candidate
+
+Reserved `261221022505.0.0` at `2026-12-21T02:25:05Z` using `inspr-calver-3`, stable sequence 80.
+The release ticket is `null`. The base is `5947c386719bdedba37e9710f0bd395b9629409b`.
+
+- #336 Results: best and worst trade (r101-a) (`fa94387cb589bbb51702b25cae12539ca74d3b72`)
+- #337 Desk: open positions count per desk (r101-b) (`054dad412c5afdf3d99cc05dc19114120aec2741`)
+- #338 Fix JOED-173 fix3 snapshot timeout under release local checks (r103-a) (`5a39dfaa72d7f8d315e59821cc729cb8627c1726`)
+
+Sequence 79 (`261220144810.0.0`) was published on `main` at `bf8da12d17a69aca6bc693e6330cae3202998ac0` by PR #335 and live on csb0 since 2026-12-20 17:03 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 80: Results: best and worst trade (r101-a) (#336). Desk: open positions count per desk (r101-b) (#337). Fix JOED-173 fix3 snapshot timeout under release local checks (r103-a) (#338). The contract set is unchanged.
+
+Publication and deployment require separate approval.
