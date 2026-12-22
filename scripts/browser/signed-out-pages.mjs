@@ -182,7 +182,7 @@ try {
     const snapshot = ${retainedDocument.toString()};
     // Recovery needs only the mark and render count. Leave previous untouched
     // so the next full comparison still sends this document's first body.
-    window.__recoveryState = () => ({ marked: snapshot(document).marked, renders: window.__joedesk.renders });
+    window.__recoveryState = () => ({ marked: snapshot(document, { markOnly: true }).marked, renders: window.__joedesk.renders });
     let previous;
     window.__captureRetained = () => {
       const current = snapshot(document);

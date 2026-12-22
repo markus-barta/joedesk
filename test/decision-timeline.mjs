@@ -5,7 +5,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
-const { createObservedEvents, OBSERVED_EVENTS_KEY, SHOWN_EVENTS } = await import('../public/joe/events.js');
+const { createObservedEvents, filterTimeline, timelineCounts, OBSERVED_EVENTS_KEY, SHOWN_EVENTS } = await import('../public/joe/events.js');
+const { patch } = await import('../public/joe/ui.js');
 const { eventsHtml } = await builders('history.js', ['eventsHtml']);
 const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
 const at = seconds => new Date(Date.parse('2026-10-25T00:30:00.000Z') + seconds * 1000).toISOString();
@@ -24,12 +25,150 @@ function view(storage = null) {
 
 function stored(events) {
   let value = JSON.stringify({ schema: 'inspr.joe.observed-events.v1', events });
+  let writes = 0;
   return {
     getItem(key) { assert.equal(key, OBSERVED_EVENTS_KEY); return value; },
-    setItem(key, next) { assert.equal(key, OBSERVED_EVENTS_KEY); value = next; },
+    setItem(key, next) { assert.equal(key, OBSERVED_EVENTS_KEY); value = next; writes++; },
+    writes: () => writes,
     records: () => JSON.parse(value).events,
   };
 }
+
+// Exercise the immediate change handler and the regular History patch that
+// follows it. The preview DOM does not implement native select defaults.
+function interactiveView(t, storage) {
+  const saved = globalThis.document;
+  t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
+  globalThis.document = htmlDocument(html);
+  const list = document.getElementById('events'), events = createObservedEvents(storage);
+  const render = () => patch(list, eventsHtml({ events }));
+  render();
+  const panel = list.parentElement;
+  const [desk, kind] = panel.querySelectorAll('select[aria-controls="events"]');
+  assert.equal(desk.getAttribute('aria-label'), 'Filter events by desk');
+  assert.equal(kind.getAttribute('aria-label'), 'Filter events by kind');
+  const controls = desk.parentElement;
+  for (const select of [desk, kind]) select.value = select.firstElementChild.getAttribute('value');
+  return { list, events, controls, render, title: () => panel.querySelector('h2').textContent,
+    status: () => controls.querySelector('[role="status"]').textContent.replaceAll('\u00a0', ' '),
+    choose(deskId, eventKind) {
+      desk.value = deskId;
+      kind.value = eventKind;
+      controls.onchange();
+      if (!list.hidden) assert.equal(render(), false, 'History keeps the filter’s escaped markup on its next tick');
+    } };
+}
+
+test('decision timeline: filter grouped rows by desk and kind without parsing the desk’s words', () => {
+  const base = { deskId: 'joe', snapshotAt: at(0), sourceLabel: 'Paper book' };
+  const storage = stored([
+    { ...base, kind: 'action', summary: 'Sold 2 DEMO.' },
+    { ...base, kind: 'learning', summary: 'New rule · round 3' },
+    { ...base, kind: 'issues', summary: 'Spread too wide' },
+    { ...base, kind: 'state', summary: 'Now working: Issue · Learning ·', deskId: 'j' },
+    { ...base, kind: 'issues', summary: 'Offline', sourceLabel: 'Other book' },
+    { ...base, kind: 'learning', summary: 'Shorter hold', deskId: 'joel', snapshotAt: at(1) },
+  ]);
+  const rows = Object.freeze(createObservedEvents(storage, null).recent().map(Object.freeze));
+  const [learning, issue, state, trade] = rows;
+  assert.deepEqual(timelineCounts(rows), { moments: 4, decisions: 2, issues: 2, learning: 2 });
+  assert.deepEqual(filterTimeline(rows, { deskId: 'joe' }), [issue, trade]);
+  assert.deepEqual(filterTimeline(rows, { kind: 'decisions' }), [state, trade]);
+  assert.deepEqual(filterTimeline(rows, { kind: 'issues' }), [issue, trade]);
+  assert.deepEqual(filterTimeline(rows, { kind: 'learning' }), [learning, trade]);
+  const match = filterTimeline(rows, { deskId: 'joe', kind: 'learning' });
+  assert.deepEqual(match, [trade]);
+  assert.deepEqual(timelineCounts(match), { moments: 1, decisions: 1, issues: 1, learning: 1 });
+  assert.match(trade.summary, /Sold 2 DEMO\.\nIssue · Spread too wide\nLearning · New rule/);
+  const empty = filterTimeline(rows, { deskId: 'joel', kind: 'issues' });
+  assert.deepEqual(timelineCounts(empty), { moments: 0, decisions: 0, issues: 0, learning: 0 });
+  assert.deepEqual(filterTimeline(rows), [learning, issue, state, trade]);
+});
+
+test('decision timeline: count each instant, desk and source once without promoting echoes or replays', () => {
+  const base = { deskId: 'j', snapshotAt: at(0), sourceLabel: 'Paper book' };
+  const rows = createObservedEvents(stored([
+    { ...base, kind: 'action', summary: 'Market closed', decision: true, contextKinds: ['learning'] },
+    { ...base, kind: 'issues', summary: 'Market closed' },
+    { ...base, kind: 'action', summary: 'Watching', snapshotAt: at(1) },
+    { ...base, kind: 'state', summary: 'Now working', snapshotAt: at(1) },
+    { ...base, kind: 'learning', summary: 'Compare prices', snapshotAt: at(1) },
+    { ...base, kind: 'action', summary: 'Paper desk values are available.', snapshotAt: at(2) },
+    { ...base, kind: 'learning', summary: 'Bad instant', snapshotAt: 'bad' },
+  ]), null).recent();
+  assert.equal(rows.length, 5);
+  assert.deepEqual(timelineCounts(rows), { moments: 2, decisions: 0, issues: 1, learning: 1 });
+  assert.deepEqual(filterTimeline(rows, { kind: 'decisions' }), []);
+  assert.deepEqual(filterTimeline(rows, { kind: 'issues' }).map(e => e.kind), ['issues']);
+  assert.deepEqual(filterTimeline(rows, { kind: 'learning' }).map(e => e.kind), ['learning']);
+});
+
+test('decision timeline: filter before the cap, count all matches and keep Vienna’s repeated hour in UTC order', t => {
+  const base = { deskId: 'j', snapshotAt: at(0), sourceLabel: '<img src=x>' };
+  const raw = [
+    { ...base, snapshotAt: at(3600), kind: 'state', summary: 'Now sitting out' },
+    ...Array.from({ length: SHOWN_EVENTS + 1 }, (_, i) => ({
+      ...base, deskId: 'joe', snapshotAt: at(7200 - i), kind: 'issues', summary: `Issue ${i}`,
+    })),
+    { ...base, kind: 'action', summary: 'Sold <button>DEMO</button>' },
+    { ...base, kind: 'learning', summary: 'Review exit' },
+    { ...base, snapshotAt: at(3600), kind: 'issues', summary: 'Closed' },
+  ];
+  const storage = stored(raw), page = interactiveView(t, storage);
+  assert.equal(page.list.querySelectorAll('li').length, SHOWN_EVENTS);
+  assert.equal(page.list.querySelector('div > div').textContent, 'Issue 0');
+  assert.equal(page.title(), 'Desk changes');
+  assert.equal(page.status(), '23 moments · 2 decisions · 22 issues · 1 learning item · Newest 20 entries shown');
+  page.choose('j', 'decisions');
+  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(page.status(), '2 moments · 2 decisions · 1 issue · 1 learning item');
+  const [later, earlier] = page.list.querySelectorAll('li');
+  assert.match(later.textContent, /Issue · Closed.*02:30 CET · J · state/);
+  assert.match(earlier.textContent, /Learning · Review exit.*02:30 CEST · J · what it does/);
+  assert.equal(page.list.querySelector('img, button'), null);
+  assert.equal(page.events.recent(1)[0].snapshotAt, at(3600));
+  page.choose('j', 'learning');
+  assert.equal(page.status(), '1 moment · 1 decision · 0 issues · 1 learning item');
+  assert.equal(page.list.querySelector('div > div').textContent, 'Sold <button>DEMO</button>\nLearning · Review exit');
+  page.choose('all', 'issues');
+  assert.equal(page.status(), '22 moments · 1 decision · 22 issues · 0 learning items · Newest 20 entries shown');
+  assert.equal(page.events.recent().at(-1).summary, 'Issue 19');
+  page.choose('all', 'all');
+  assert.equal(page.events.recent(100).length, SHOWN_EVENTS + 3);
+  assert.equal(storage.writes(), 0);
+  assert.deepEqual(storage.records(), raw);
+});
+
+test('decision timeline: distinguish no match from no observations and keep filters across snapshots', t => {
+  const storage = stored([]), page = interactiveView(t, storage);
+  assert.equal(page.controls.hidden, true);
+  assert.match(page.list.textContent, /Waiting for the first snapshot/);
+  const joel = { ...desk, id: 'joel' };
+  page.events.observe(snapshot(0, desk, joel));
+  page.render();
+  assert.equal(page.controls.hidden, true);
+  assert.match(page.list.textContent, /Baseline recorded/);
+  page.events.observe(snapshot(1, { ...desk, action: 'Watching the spread' }, joel));
+  page.render();
+  assert.equal(page.controls.hidden, false);
+  page.choose('joel', 'issues');
+  assert.deepEqual(page.events.recent(), []);
+  assert.equal(page.status(), 'No changes match these filters.\n0 moments · 0 decisions · 0 issues · 0 learning items');
+  page.render();
+  assert.equal(page.list.hidden, true, 'the baseline message must stay out of the filtered view');
+  assert.equal(page.controls.hidden, false);
+  assert.equal(storage.writes(), 1);
+  page.events.observe(snapshot(2, desk, { ...joel, issues: ['market_closed'] }));
+  page.render();
+  assert.equal(page.list.hidden, false);
+  assert.equal(page.status(), '1 moment · 0 decisions · 1 issue · 0 learning items');
+  assert.match(page.list.textContent, /Market closed.*Joel/);
+  page.choose('all', 'all');
+  assert.equal(page.list.querySelectorAll('li').length, 3);
+  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(storage.writes(), 2);
+  assert.deepEqual(storage.records().map(e => e.kind), ['action', 'action', 'issues']);
+});
 
 test('decision timeline: report and explanation stay together at the observed Vienna time, newest first', () => {
   const storage = stored([]), page = view(storage);
@@ -95,9 +234,12 @@ test('decision timeline: diagnostic echoes remain diagnostics and supplied text 
   page.events.observe(snapshot(10, { ...desk, action: 'Market closed', issues: ['market_closed'] }));
   assert.equal(page.render().length, 2);
   assert.equal(page.title(), 'Desk changes');
+  const controls = page.list.parentElement.querySelector('select').parentElement;
+  assert.equal(controls.hidden, true, 'diagnostic echoes alone do not open a decision timeline');
   const action = 'Sold 2 DEMO. <button>More</button>';
   page.events.observe(snapshot(20, { ...desk, action, issues: ['<img src=x>'] }));
   const [entry] = page.render();
+  assert.equal(controls.hidden, false);
   assert.equal(entry.querySelector('div > div').textContent, `${action}\nIssue · <img src=x>`);
   assert.equal(page.list.querySelector('button, img, a, input'), null);
 });

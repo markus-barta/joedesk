@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { authShapes, nativeAuthShapes, authResponse, reasons, widths, screens, pageFixture } from './fixtures/signed-out-cases.mjs';
+import { authShapes, nativeAuthShapes, authResponse, reasons, widths, screens, pageFixture, retainedDocument } from './fixtures/signed-out-cases.mjs';
+import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { nativeAuthPaths, parseSignedOutArgs, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags,
   assertSignedOutTransportCoverage, mergeSignedOutShards } from '../scripts/signed-out-plan.mjs';
 import { acceptRead } from '../contracts/read.mjs';
@@ -28,8 +29,8 @@ function plan(mode, extra = []) {
   return JSON.parse(JSON.stringify(result));
 }
 
+const captureBlock = browser.slice(browser.indexOf('  // A case reads the whole body'), browser.indexOf('  const recover ='));
 test('signed-out capture reuses only an exact body in the same document, preserving current metadata', async () => {
-  const block = browser.slice(browser.indexOf('  // A case reads the whole body'), browser.indexOf('  const recover ='));
   let source, context;
   const wire = [];
   const page = {
@@ -40,7 +41,7 @@ test('signed-out capture reuses only an exact body in the same document, preserv
       return current;
     },
   };
-  const capture = await runInNewContext(`(async () => { ${block} return capture; })()`,
+  const capture = await runInNewContext(`(async () => { ${captureBlock} return capture; })()`,
     { page, retainedDocument: document => ({ ...document }) });
   const a = 'x'.repeat(200000) + '€', b = a + ' ';
   for (const body of [a, b]) {
@@ -53,6 +54,45 @@ test('signed-out capture reuses only an exact body in the same document, preserv
     assert.deepEqual(await capture(), { dom: b, marked: true });
   }
   assert.deepEqual(wire, [a, null, b, b, null, null]);
+});
+
+test('recovery reads the same live marker as a full capture without walking or caching the body', async () => {
+  const document = htmlDocument('<div id="signedOutBanner"><strong>Signed out</strong></div><div id="lastKnownLabel"></div><div id="app"><main id="main"></main></div>');
+  const app = document.getElementById('app'), main = document.getElementById('main');
+  let reads = 0;
+  Object.defineProperty(document, 'body', { get() { reads++; return app; } });
+  const window = { __joedesk: { renders: 7 } };
+  const page = { s: (_, { source }) => runInNewContext(source, { window, document }) };
+  await runInNewContext(`(async () => { ${captureBlock} })()`, { page, retainedDocument });
+  for (const [frozen, description, marked] of [[false, 'lastKnownLabel', false], [true, 'lastKnownLabelExtra', false],
+    [true, 'other  lastKnownLabel more', true], [false, 'other', false]]) {
+    app.toggleAttribute('data-last-known', frozen);
+    main.setAttribute('aria-describedby', description);
+    const before = reads;
+    assert.deepEqual(structuredClone(window.__recoveryState()), { marked, renders: 7 });
+    assert.equal(reads, before);
+    const full = window.__captureRetained();
+    assert.equal(reads, before + 1);
+    assert.equal(full.marked, marked);
+    if (!before) assert.equal(typeof full.dom, 'string');
+  }
+});
+
+test('native siblings retain hidden controls, live values, comments, text and attribute order exactly as childNodes', () => {
+  const document = htmlDocument('<div id="signedOutBanner"><strong>Signed out</strong></div><div id="lastKnownLabel"></div><div id="app"></div>');
+  const field = { tagName: 'INPUT', value: 'edited', checked: false, attributes: [
+    { name: 'value', value: 'initial' }, { name: 'hidden', value: '' }], firstChild: null };
+  const nodes = [{ nodeType: 3, nodeValue: '€' }, { id: 'signedOutBanner' }, field, { nodeType: 8, nodeValue: 'tail' }];
+  const body = document.body = { tagName: 'BODY', childNodes: nodes };
+  const expected = retainedDocument(document);
+  assert.deepEqual(JSON.parse(expected.dom).at(-1), [[3, '€'],
+    ['INPUT', [['value', 'initial'], ['hidden', '']], 'edited', false, null, []], [8, 'tail']]);
+  body.firstChild = nodes[0];
+  nodes.forEach((node, i) => { node.nextSibling = nodes[i + 1] ?? null; });
+  Object.defineProperty(body, 'childNodes', { get() { assert.fail('requested a live NodeList'); } });
+  assert.deepEqual(retainedDocument(document), expected);
+  field.checked = true;
+  assert.notEqual(retainedDocument(document).dom, expected.dom);
 });
 
 test('JOED-179 (a): full covers all 3,120 signed-out DOM cases including System', () => {
