@@ -2,6 +2,8 @@
 // state, action, learning and issues, compared between later snapshots).
 import { CELL_REASON, capital } from './health.js';
 import { validInstant } from './contracts/schema-validator.mjs';
+import { dayDDM, esc, NB, viennaTimeHM } from './format.js';
+import { icon, patch } from './ui.js';
 
 export const OBSERVED_EVENTS_KEY = 'joe-board-observed-events-v1';
 export const MAX_OBSERVED_EVENTS = 200;
@@ -75,8 +77,10 @@ function decisionRows(group) {
     if (e.kind === 'issues') lines.push(`Issue · ${e.summary}`);
     else lines.push(e.summary === NO_LEARNING ? NO_LEARNING : `Learning · ${e.summary}`);
   }
-  return [{ ...event, decision: true, summary: lines.join('\n') }];
+  return [{ ...event, decision: true, contextKinds: context.map(e => e.kind), summary: lines.join('\n') }];
 }
+
+const momentKey = e => `${e.snapshotAt}|${e.deskId}|${e.sourceLabel}`;
 
 // Project the existing log only at read time. Group before limiting so the
 // oldest visible decision still has its context. ISO instants sort in UTC,
@@ -88,25 +92,98 @@ function decisionTimeline(events) {
     if (!validInstant(e?.snapshotAt) || !['j', 'joe', 'joel'].includes(e.deskId) ||
         !['state', 'action', 'issues', 'learning'].includes(e.kind) ||
         typeof e.summary !== 'string' || typeof e.sourceLabel !== 'string') continue;
-    const key = `${e.snapshotAt}|${e.deskId}|${e.sourceLabel}`;
+    const key = momentKey(e);
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(e);
+    // Classification belongs to this projection, never to restored metadata.
+    const { deskId, snapshotAt, sourceLabel, kind, summary } = e;
+    groups.get(key).push({ deskId, snapshotAt, sourceLabel, kind, summary });
   }
   return [...groups.values()].sort((a, b) => b[0].snapshotAt.localeCompare(a[0].snapshotAt)).flatMap(decisionRows);
 }
 
-// History owns the escaped list markup. Preserve the context line breaks
-// there and keep the original heading for an empty or diagnostic-only list.
-function timelineView(list) {
-  if (!list) return;
+// Match the whole decision, including diagnostics folded into its explanation.
+// Only unambiguous decisions qualify, even if a raw action has the same words.
+function hasKind(row, kind) {
+  if (kind === 'decisions') return row.decision === true;
+  return row.kind === kind || row.contextKinds?.includes(kind);
+}
+
+export function filterTimeline(rows, { deskId = 'all', kind = 'all' } = {}) {
+  return rows.filter(row => (deskId === 'all' || row.deskId === deskId) && (kind === 'all' || hasKind(row, kind)));
+}
+
+export function timelineCounts(rows) {
+  // Echoes and ambiguous replays can occupy several rows at a single moment.
+  return {
+    moments: new Set(rows.map(momentKey)).size,
+    decisions: rows.filter(row => hasKind(row, 'decisions')).length,
+    issues: rows.filter(row => hasKind(row, 'issues')).length,
+    learning: rows.filter(row => hasKind(row, 'learning')).length,
+  };
+}
+
+function summaryText(rows) {
+  const { moments, decisions, issues, learning } = timelineCounts(rows);
+  const count = (n, word) => `${n}${NB}${word}${n === 1 ? '' : 's'}`;
+  const parts = [count(moments, 'moment'), count(decisions, 'decision'), count(issues, 'issue'), count(learning, `learning${NB}item`)];
+  if (rows.length > SHOWN_EVENTS) parts.push(`Newest ${SHOWN_EVENTS} entries shown`);
+  return (rows.length ? '' : 'No changes match these filters.\n') + parts.join(' · ');
+}
+
+// A filter change happens between History renders. Patch the same escaped
+// markup immediately so the next History tick leaves the list in place.
+function filteredRowsHtml(rows) {
+  const icons = { state: 'work', action: 'work', learning: 'learning', issues: 'warn' };
+  const words = { state: 'state', action: 'what it does', learning: 'learning', issues: 'problem' };
+  return rows.map(e => {
+    const when = `${dayDDM(e.snapshotAt)}, ${viennaTimeHM(e.snapshotAt)}`;
+    const meta = `${when} · ${capital(e.deskId)} · ${words[e.kind]} · ${esc(e.sourceLabel)}`;
+    return `<li><span class="ev">${icon(icons[e.kind])}</span><div><div>${esc(e.summary)}</div><div class="m">${meta}</div></div></li>`;
+  }).join('');
+}
+
+function timelineView(list, select) {
+  const panel = list?.parentElement;
+  if (!panel) return;
   list.style.whiteSpace = 'pre-line';
   list.style.overflowWrap = 'anywhere';
-  const heading = list.parentElement?.querySelector('.sec-h h2');
-  const subtitle = list.parentElement?.querySelector('.sec-h .sub');
+  const heading = panel.querySelector('.sec-h h2');
+  const subtitle = panel.querySelector('.sec-h .sub');
   const title = heading?.textContent, note = subtitle?.textContent;
-  let showingDecisions = false;
+  panel.insertAdjacentHTML('afterbegin', `<div hidden>
+    <select class="btn" aria-label="Filter events by desk" aria-controls="events">
+      <option value="all">All desks</option><option value="j">J</option><option value="joe">Joe</option><option value="joel">Joel</option>
+    </select>
+    <select class="btn" aria-label="Filter events by kind" aria-controls="events">
+      <option value="all">All kinds</option><option value="decisions">Decisions</option><option value="issues">Issues</option><option value="learning">Learning</option>
+    </select>
+    <p class="sub" role="status" aria-atomic="true"></p>
+  </div>`);
+  const controls = panel.firstElementChild;
+  panel.insertBefore(controls, list);
+  const [desk, kind] = controls.querySelectorAll('select');
+  const status = controls.querySelector('[role="status"]');
+  kind.style.marginInlineStart = '4px';
+  status.style.margin = '8px 0';
+  status.style.whiteSpace = 'pre-line';
+  controls.onchange = () => {
+    const rows = select({ deskId: desk.value, kind: kind.value });
+    patch(list, filteredRowsHtml(rows));
+  };
+  let showingDecisions = false, previousSummary = '';
   return rows => {
-    const decisions = rows.some(row => row.decision);
+    // Keep the original Desk changes view until the log has a decision,
+    // even one outside the visible 20. Once shown, filters stay available
+    // through diagnostic-only results and empty selections.
+    if (controls.hidden && !rows.some(row => row.decision)) return;
+    controls.hidden = false;
+    list.hidden = !rows.length;
+    const text = summaryText(rows);
+    if (previousSummary !== text) {
+      status.textContent = text;
+      previousSummary = text;
+    }
+    const decisions = rows.slice(0, SHOWN_EVENTS).some(row => row.decision);
     if (decisions === showingDecisions) return;
     showingDecisions = decisions;
     if (heading) heading.textContent = decisions ? 'Decision timeline' : title;
@@ -116,8 +193,12 @@ function timelineView(list) {
 
 export function createObservedEvents(storage = (() => { try { return globalThis.localStorage; } catch { return null; } })(),
   list = globalThis.document?.getElementById?.('events')) {
-  const updateView = timelineView(list);
-  let memory = null, last = null, timeline = null;
+  let memory = null, last = null, timeline = null, matches = null, filters = {};
+  const updateView = timelineView(list, next => {
+    filters = next;
+    matches = null;
+    return recent();
+  });
   function load() {
     if (memory) return memory;
     try {
@@ -127,6 +208,14 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
     return (memory = { schema: 'inspr.joe.observed-events.v1', events: [] });
   }
   function save() { try { storage?.setItem(OBSERVED_EVENTS_KEY, JSON.stringify(memory)); } catch { /* memory only */ } }
+  function recent(limit = SHOWN_EVENTS) {
+    if (!timeline) timeline = decisionTimeline(load().events);
+    if (!matches) {
+      matches = filterTimeline(timeline, filters);
+      updateView?.(matches);
+    }
+    return matches.slice(0, limit);
+  }
   return {
     observe(data) {
       const at = Date.parse(data?.generatedAt ?? '');
@@ -140,16 +229,10 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
       }
       last.at = at;
       if (store.events.length > MAX_OBSERVED_EVENTS) store.events = store.events.slice(-MAX_OBSERVED_EVENTS);
-      timeline = null;
+      timeline = matches = null;
       save();
     },
     baseline: () => Boolean(last),
-    recent(limit = SHOWN_EVENTS) {
-      if (!timeline) {
-        timeline = decisionTimeline(load().events);
-        updateView?.(timeline.slice(0, SHOWN_EVENTS));
-      }
-      return timeline.slice(0, limit);
-    },
+    recent,
   };
 }
