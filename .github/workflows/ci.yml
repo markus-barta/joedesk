@@ -37,13 +37,23 @@ jobs:
         run: npm run test:contracts
       - name: Browser scheduling and readiness regressions
         run: node --test test/browser-ci-speed.mjs test/browser-signed-out-workers.mjs test/browser-screenshots.mjs test/browser-p4-speed.mjs
-      - name: Board UI modules (health, history continuity, formatting, host gate)
-        run: npm run test:ui
-      - name: Server contract tests (disposable tmpfs container)
+      - name: Board UI modules and server contract tests (disposable tmpfs container)
+        shell: bash
         run: |
+          # The server suite mounts the checkout read-only. Overlap it with UI
+          # tests, keeping the two test reports separate even on failure.
           docker run --rm --network none --tmpfs /var/lib/joe-board \
             -v "$PWD:/repo:ro" -w /repo node:22@sha256:0e5f906573693feaa1e21057ebdcfdb5bd5021f050b2dc7c9deceb629c7da2a8 \
-            node --test --test-concurrency=2 test/server-contract.mjs test/account-history.mjs test/account-history-endpoint.mjs
+            node --test --test-concurrency=2 test/server-contract.mjs test/account-history.mjs test/account-history-endpoint.mjs \
+            > "$RUNNER_TEMP/server-contract.log" 2>&1 &
+          server_pid=$!
+          status=0
+          npm run test:ui || status=$?
+          wait "$server_pid" || status=$?
+          echo '::group::Server contract tests'
+          cat "$RUNNER_TEMP/server-contract.log"
+          echo '::endgroup::'
+          exit "$status"
       - name: Release preparation, staged migration, smoke and SSO negatives (UTC)
         env:
           TZ: UTC
@@ -168,6 +178,7 @@ jobs:
           printf 'preview_ready=true\n' >> "$GITHUB_OUTPUT"
 
           JOED_QA_DIR="$JOED_QA_ROOT/p6a" TZ=UTC node scripts/browser-p6.mjs
+      # Store the already-compressed PNGs without another deflate pass.
       - name: Keep synthetic preview PNGs and value-free summary
         if: always() && steps.paths.outputs.skip != 'true' && steps.browser_phases.outputs.preview_ready == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -175,30 +186,35 @@ jobs:
           name: joedesk-preview-capture
           path: ${{ runner.temp }}/joedesk-preview-capture
           if-no-files-found: error
+          compression-level: 0
       - name: Keep the screenshots for the visual check
         if: always() && steps.paths.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: joedesk-p3-screenshots
           path: ${{ runner.temp }}/joedesk-qa/p3
+          compression-level: 0
       - name: Keep the release screenshots
         if: always() && steps.paths.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: joedesk-p6a-screenshots
           path: ${{ runner.temp }}/joedesk-qa/p6a
+          compression-level: 0
       - name: Keep the Results screenshots for the visual check
         if: always() && steps.paths.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: joedesk-p4-screenshots
           path: ${{ runner.temp }}/joedesk-qa/p4
+          compression-level: 0
       - name: Keep the Settings screenshots for the visual check
         if: always() && steps.paths.outputs.skip != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: joedesk-p5-screenshots
           path: ${{ runner.temp }}/joedesk-qa/p5
+          compression-level: 0
 
   docker:
     # Build and upload OCI evidence independently of the agm2 browser queue.
