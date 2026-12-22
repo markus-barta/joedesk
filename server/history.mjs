@@ -19,7 +19,7 @@ export const deskBasis = desk => JSON.stringify([desk?.historyBasis ?? null,
   desk?.accounting?.periodStart ?? null, desk?.accounting?.method ?? null]);
 
 const exactValue = cell => cell?.state === 'fresh' && !cell.retained && !cell.reason ? cell.value ?? null : null;
-const gapReason = (cell, fallback) => cell?.reason === 'intent_unmatched' ? 'desk_unmapped' : cell?.reason ?? fallback;
+const gapReason = (reason, fallback) => reason === 'intent_unmatched' ? 'desk_unmapped' : reason ?? fallback;
 
 export function historyPoint(snapshot, states) {
   const desks = {};
@@ -28,8 +28,10 @@ export function historyPoint(snapshot, states) {
     const money = {}, reasons = {};
     for (const field of MONEY_FIELDS) {
       const cell = states[`desks.${id}.${field}`];
-      money[field] = exactValue(cell);
-      if (!money[field]) reasons[field] = gapReason(cell, cell?.retained ? 'retained_values' : 'source_unavailable');
+      // A selection alone cannot establish that this desk reported the field.
+      const reason = cell?.reason ?? source?.money?.reasons?.[field];
+      money[field] = source?.money?.[field] && !reason ? exactValue(cell) : null;
+      if (!money[field]) reasons[field] = gapReason(reason, cell?.retained ? 'retained_values' : 'source_unavailable');
     }
     if (Object.keys(reasons).length) money.reasons = reasons;
     desks[id] = { money, ...(source?.accounting ? { accounting: source.accounting } : {}),
@@ -39,7 +41,7 @@ export function historyPoint(snapshot, states) {
   for (const field of MONEY_FIELDS) {
     const cell = states[`today.${field}`];
     totals[field] = DESKS.every(id => desks[id].money[field]) ? exactValue(cell) : null;
-    if (!totals[field]) reasons[field] = gapReason(cell, 'family_projection_unavailable');
+    if (!totals[field]) reasons[field] = gapReason(cell?.reason, 'family_projection_unavailable');
   }
   if (Object.keys(reasons).length) totals.reasons = reasons;
   return { t: snapshot.generatedAt, desks, totals };
@@ -50,7 +52,8 @@ export function historyPoint(snapshot, states) {
 // use the Vienna date itself, including 23- and 25-hour days.
 const DAY = 86400000;
 export const HISTORY_BUCKET_MS = Object.freeze([4 * 3600000, 12 * 3600000, DAY]);
-export function compactHistory(points, { now = points.at(-1)?.t, continuity = null, dailyView = false, preserve = null } = {}) {
+export function compactHistory(points, { now = points.at(-1)?.t, continuity = null, dailyView = false,
+  summarizeGaps = false, preserve = null } = {}) {
   if (!points.length) return { points: [], intervals: [] };
   const keep = new Set([0, points.length - 1]);
   const claims = continuityClaims(continuity);
@@ -62,48 +65,63 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
     return band === 2 ? day : `${day}/${band}/${Math.floor(t / HISTORY_BUCKET_MS[band])}`;
   };
   const series = p => [...DESKS.map(id => p.desks[id]?.money), p.totals];
-  const basis = p => JSON.stringify(DESKS.map(id => deskBasis(p.desks[id])));
-  let previousBasis, previousPresence, previousDay, previousBucket;
+  const previousStatus = [];
+  let previousBasis = [], previousDay, previousBucket;
   let dailyLast = [], extrema = new Map();
   // A prefix count lets us prove a kept interval contains no unknown/raw gap.
   const breaks = new Uint32Array(points.length);
+  const keepExtrema = e => { keep.add(e.minAt); keep.add(e.maxAt); };
   const finishBucket = last => {
     if (last < 0) return;
     keep.add(last); // last actual observation, not a synthetic average
-    for (const e of extrema.values()) { keep.add(e.minAt); keep.add(e.maxAt); }
+    for (const e of extrema.values()) keepExtrema(e);
   };
   for (let i = 0; i < points.length; i++) {
+    // The importer orders and resolves duplicates before compaction. A
+    // backwards step must never be treated as evidence of continuous time.
+    if (i && at[i] <= at[i - 1]) throw new Error('history_write_failed');
     if (preserve?.has(points[i].t)) keep.add(i);
     const connected = i && (at[i] - at[i - 1] <= GAP_MS || claims.has(`${points[i - 1].t}/${points[i].t}`));
     breaks[i] = (breaks[i - 1] ?? 0) + (i && !connected ? 1 : 0);
     const p = points[i], day = viennaDay(p.t), key = bucket(at[i], day);
-    // A display-only daily summary can omit intraday rows on sparse
-    // dates. The prefix count still forbids claims across any raw gap.
     const summarize = dailyView && today - Math.floor(at[i] / DAY) * DAY >= 7 * DAY;
-    if (i && ((!connected && !summarize) || key !== previousBucket)) {
+    const gap = !connected && !(summarize && summarizeGaps);
+    if (i && (gap || key !== previousBucket)) {
       finishBucket(i - 1); extrema = new Map();
     }
-    if (i && !connected && !summarize) { keep.add(i - 1); keep.add(i); }
-    const identity = basis(p);
+    if (i && gap) keep.add(i);
+    // Absence differs from a present, untyped desk reporting no amounts.
+    // A household amount depends on all three bookkeeping identities.
+    const bases = DESKS.map(id => p.desks[id] ? deskBasis(p.desks[id]) : null);
+    const changed = bases.map((basis, desk) => basis !== previousBasis[desk]);
+    changed.push(changed.some(Boolean));
     if (previousDay && day !== previousDay) {
       for (const index of dailyLast) if (index !== undefined) keep.add(index);
       dailyLast = [];
     }
-    const values = series(p).flatMap(bag => MONEY_FIELDS.map(field => bag?.[field] ?? null));
-    const presence = values.map(v => v !== null).join(',');
-    if (i && (identity !== previousBasis || presence !== previousPresence)) { keep.add(i - 1); keep.add(i); }
-    values.forEach((value, key) => {
-      if (!value) return;
-      dailyLast[key] = i;
-      if (summarize) return;
-      const units = decimalUnits(value.amount), old = extrema.get(key);
-      if (!old) extrema.set(key, { min: units, max: units, minAt: i, maxAt: i });
+    let fieldIndex = 0;
+    for (const [desk, bag] of series(p).entries()) for (const field of MONEY_FIELDS) {
+      const index = fieldIndex++, value = bag?.[field], reason = bag?.reasons?.[field];
+      const state = reason ?? (value != null);
+      let old = extrema.get(index);
+      if (i && (changed[desk] || state !== previousStatus[index])) {
+        keep.add(i - 1); keep.add(i);
+        // Do not compare extrema across a cut in this series, or reset
+        // another desk's extrema when only this one changed.
+        if (old) { keepExtrema(old); extrema.delete(index); old = null; }
+      }
+      previousStatus[index] = state;
+      if (!value || reason) continue;
+      dailyLast[index] = i;
+      if (summarize) continue;
+      const units = decimalUnits(value.amount);
+      if (!old) extrema.set(index, { min: units, max: units, minAt: i, maxAt: i });
       else {
         if (units < old.min) { old.min = units; old.minAt = i; }
         if (units > old.max) { old.max = units; old.maxAt = i; }
       }
-    });
-    previousBasis = identity; previousPresence = presence; previousDay = day; previousBucket = key;
+    }
+    previousBasis = bases; previousDay = day; previousBucket = key;
   }
   finishBucket(points.length - 1);
   for (const index of dailyLast) if (index !== undefined) keep.add(index);
@@ -161,15 +179,21 @@ export function validateHistory(value) {
   return value;
 }
 
-// The sealed client accepts a single v2 page. When necessary, thin older
-// extrema for display only. Keep every day's closes, gaps and basis
-// cuts in the view and all extrema in the store. A pathological series with
-// more mandatory boundaries than a page can hold gets an explicit alarm.
+// The sealed client accepts a single v2 page. Thin older extrema for
+// display only, keeping both edges of outages whenever the page permits.
 export function historyRead(value, continuity) {
   if (!value || fitsRead(value)) return { value, continuity };
-  const compacted = compactHistory(value.points, { now: value.generatedAt, continuity, dailyView: true });
+  const options = { now: value.generatedAt, continuity, dailyView: true };
+  let compacted = compactHistory(value.points, options);
   const page = { ...value, points: compacted.points, compactedThrough: value.points.at(-1).t };
   measureHistory(page);
+  if (!fitsRead(page)) {
+    // Sparse imports can have more than a page of outages. Prefer all dates
+    // to a truncated window. The break counts still forbid bridging gaps.
+    compacted = compactHistory(value.points, { ...options, summarizeGaps: true });
+    page.points = compacted.points;
+    measureHistory(page);
+  }
   if (!fitsRead(page)) {
     page.reason = 'history_size_limit';
     page.points = page.points.slice(-READ_POINTS);

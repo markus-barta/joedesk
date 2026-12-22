@@ -1,7 +1,7 @@
 import { REASONS } from '../contracts/index.mjs';
 import { MAX_CLOCK_AHEAD_MS } from '../contracts/accept.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
-import { viennaDay } from '../time.mjs';
+import { GAP_MS, viennaDay } from '../time.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 
 export const ACCOUNT_FIELDS = Object.freeze(['equity', 'cash']);
@@ -10,6 +10,7 @@ export const ACCOUNT_HISTORY_CAP = 8 * 1024 * 1024;
 export const ACCOUNT_HISTORY_POINTS = 50000;
 export const emptyAccountHistory = () => ({ schema: 'inspr.joe.account-series.v1',
   generatedAt: null, receivedAt: null, points: [] });
+// This window controls sample density only. No observation expires by age.
 const RECENT_MS = 14 * 86400000;
 const COMPACTION_MAX_INTERVAL_MS = 15 * 60 * 1000;
 export const ACCOUNT_CLOSES_FORMAT = 'joedesk.account-closes-store.v1';
@@ -71,15 +72,19 @@ export function compactAccountPoints(points, now = points.at(-1)?.t) {
   const times = points.map(p => Date.parse(p.t));
   const recent = Date.parse(now) - RECENT_MS;
   const closes = new Map();
-  let previousDay, previousPresence, extrema = new Map();
+  let previousDay, previousStatus, extrema = new Map();
   const finishDay = index => {
     keep.add(index);
     for (const e of extrema.values()) { keep.add(e.minAt); keep.add(e.maxAt); keep.add(e.last); }
   };
   for (const [i, { t, account }] of points.entries()) {
-    const day = viennaDay(t), presence = ACCOUNT_FIELDS.map(f => account[f] !== null).join(',');
-    if (i && previousDay !== day) { finishDay(i - 1); extrema = new Map(); }
-    if (i && presence !== previousPresence) { keep.add(i - 1); keep.add(i); }
+    // Validate before thinning can hide a duplicate or reversed timestamp.
+    if (i && times[i] <= times[i - 1]) throw new Error('contract_invalid');
+    const day = viennaDay(t), status = ACCOUNT_FIELDS.map(f => account.reasons?.[f] ?? (account[f] !== null)).join(',');
+    if (i && previousDay !== day) { finishDay(i - 1); keep.add(i); extrema = new Map(); }
+    // Protect both sides of reporting outages and changes of evidence even
+    // after they leave the high-resolution window. No account sidecar exists.
+    if (i && (times[i] - times[i - 1] > GAP_MS || status !== previousStatus)) { keep.add(i - 1); keep.add(i); }
     // Broker observations can lag a generation past midnight or arrive
     // out of order. Protect those exact closes as well as generation days.
     const observedDay = account.observedAt && viennaDay(account.observedAt);
@@ -95,7 +100,7 @@ export function compactAccountPoints(points, now = points.at(-1)?.t) {
         if (units > old.max) { old.max = units; old.maxAt = i; }
       }
     }
-    previousPresence = presence; previousDay = day;
+    previousStatus = status; previousDay = day;
   }
   finishDay(points.length - 1);
   for (const index of closes.values()) keep.add(index);
