@@ -4,10 +4,10 @@
   "status": "candidate",
   "reservation": {
     "version_scheme": "inspr-calver-3",
-    "version": "261221211913.0.0",
+    "version": "261222092530.0.0",
     "release_channel": "stable",
-    "release_sequence": 81,
-    "reserved_at": "2026-12-21T21:19:13Z"
+    "release_sequence": 82,
+    "reserved_at": "2026-12-22T09:25:30Z"
   },
   "anchor": {
     "legacy_scheme": "calendar",
@@ -134,16 +134,16 @@
   "previous_release": {
     "product": "JoeDesk",
     "version_scheme": "inspr-calver-3",
-    "version": "261221022505.0.0",
+    "version": "261221211913.0.0",
     "release_channel": "stable",
-    "release_sequence": 80,
+    "release_sequence": 81,
     "status": "published-candidate",
     "source_branch": "main",
-    "source_commit": "a72f2d5b55db16683910d242cf4543e4d4e29389",
+    "source_commit": "fbcb306689dba84a1070d37e4cab159474e0510d",
     "release_set_ticket": null,
     "disposition": "deployed",
     "deployed": true,
-    "note": "live on csb0 since 2026-12-21 08:20 Europe/Vienna; /joe/healthz verified; no adoption record in this repository"
+    "note": "live on csb0 since 2026-12-22 10:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository"
   },
   "legacy_deployment_inventory": {
     "board_source_pin": "db621bf",
@@ -157,9 +157,9 @@
   "last_deployed_release": {
     "product": "JoeDesk",
     "version_scheme": "inspr-calver-3",
-    "version": "261221022505.0.0",
+    "version": "261221211913.0.0",
     "release_channel": "stable",
-    "release_sequence": 80,
-    "note": "live on csb0 since 2026-12-21 08:20 Europe/Vienna; /joe/healthz verified; no adoption record in this repository"
+    "release_sequence": 81,
+    "note": "live on csb0 since 2026-12-22 10:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository"
   }
 }

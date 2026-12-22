@@ -2928,3 +2928,18 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 81: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 82 candidate
+
+Reserved `261222092530.0.0` at `2026-12-22T09:25:30Z` using `inspr-calver-3`, stable sequence 82.
+The release ticket is `null`. The base is `e07cb7a880247289a05e3978a761ae9d383e7175`.
+
+- #346 CI speed: faster ci.yml (r105-a) (`a466fb7d15165b705640461abd7919d32a6de118`)
+- #347 Decision timeline in events view (r105-c) (`6c6f9b793933294a9a88cdc3b163267fbf9ff111`)
+
+Sequence 81 (`261221211913.0.0`) was published on `main` at `fbcb306689dba84a1070d37e4cab159474e0510d` by PR #345 and live on csb0 since 2026-12-22 10:25 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 82: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). The contract set is unchanged.
+
+Publication and deployment require separate approval.
