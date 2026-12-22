@@ -5,9 +5,9 @@ import { ACTOR, NOW, accountScenario, at, scenario, startBoard } from '../script
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
 import { shifted } from '../scripts/browser/gate.mjs';
 import { historyControlChecks } from '../scripts/browser/history-controls.mjs';
-import { VIEWPORTS, configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { THEMES, VIEWPORTS, configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
 
-test('JOED-145 1440 light: state polls during chart keyboard checks preserve the inspected window', async t => {
+for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the window announcement and point inspection`, async t => {
   const { snapshot, history } = scenario(NOW);
   const board = await startBoard({ history, accountHistory: accountScenario(NOW) });
   t.after(() => board.close());
@@ -21,7 +21,7 @@ test('JOED-145 1440 light: state polls during chart keyboard checks preserve the
   await page.s('Page.addScriptToEvaluateOnNewDocument', {
     source: readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'),
   });
-  const viewport = VIEWPORTS.find(v => v.width === 1440), theme = 'light';
+  const viewport = VIEWPORTS.find(v => v.width === 1440);
   await configure(page, viewport, theme);
   await load(page, board.url, 'history');
   await waitFor(page, 'document.querySelector("#histChart > svg")');
@@ -29,15 +29,23 @@ test('JOED-145 1440 light: state polls during chart keyboard checks preserve the
   await page.evaluate("document.querySelector('#howCounted summary').click()");
   await settle(page);
 
-  // Exercise a History redraw and the 15 s state poll, deliberately between
-  // the chart's key handler and the original post-settle assertion.
+  // Force a redraw after the pan has painted, before the controls read it.
+  // A transient window announcement would pass an observer on the first draw.
   const send = page.s, polls = [], failures = [];
   t.mock.method(page, 's', async (method, params) => {
     const result = await send(method, params);
     if (method === 'Input.dispatchKeyEvent' && params.type === 'keyUp' &&
         ['ArrowLeft', 'ArrowRight'].includes(params.key) && await page.evaluate('document.activeElement.id === "histChart"')) {
       await settle(page);
-      await page.evaluate(params.key === 'ArrowLeft' ? "window.__joedesk.refresh('history')" : "window.__joedesk.refresh('state')");
+      if (params.key === 'ArrowLeft') {
+        const live = "document.getElementById('histLive').textContent";
+        const announcement = await page.evaluate(live);
+        assert.match(announcement, /^Showing .* Vienna time/);
+        await page.evaluate("window.__joedesk.refresh('history')");
+        assert.equal(await page.evaluate(live), announcement);
+      } else {
+        await page.evaluate("window.__joedesk.refresh('state')");
+      }
       polls.push(params.key);
     }
     return result;

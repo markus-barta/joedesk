@@ -100,28 +100,6 @@ export async function historyControlChecks(options) {
   }
 }
 
-// A redraw on a focused chart re-announces the inspected point. Observe the
-// window announcement and its chart together before that redraw can replace it.
-async function shiftLeftOnChart(page) {
-  const [shown] = await Promise.all([
-    page.evaluate(`new Promise(resolve => {
-      const live = document.getElementById('histLive');
-      const finish = () => {
-        observer.disconnect();
-        clearTimeout(timer);
-        resolve(${STATE});
-      };
-      const observer = new MutationObserver(() => {
-        if (/^Showing .* Vienna time/.test(live.textContent)) finish();
-      });
-      const timer = setTimeout(finish, 2000);
-      observer.observe(live, { childList: true, characterData: true, subtree: true });
-    })`),
-    press(page, 'ArrowLeft', MOD.Shift),
-  ]);
-  return shown;
-}
-
 async function exerciseControls({ page, viewport, theme, check, settle, configure, rects, moves }) {
   const tag = `${viewport.name} ${theme} history controls`;
   // Poll snapshots, never replay the input. Use the host's monotonic clock
@@ -322,8 +300,13 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     // window, plus and minus zoom, 0 shows everything.
     s = await preset('1w');
     await page.evaluate(`document.getElementById('histChart').focus()`);
-    t = await shiftLeftOnChart(page);
-    check('JOED-145', `${tag}: Shift with Left on the chart moves the window a tenth earlier and says so`, near(s.x0 - t.x0, (s.x1 - s.x0) * 0.1, 1000) && /^Showing .* Vienna time/.test(t.live), { s, t });
+    await press(page, 'ArrowLeft', MOD.Shift);
+    await settle(page);
+    const tenth = (s.x1 - s.x0) * 0.1;
+    t = await state(v => near(s.x0 - v.x0, tenth, 1000));
+    check('JOED-145', `${tag}: Shift with Left on the chart moves the window a tenth earlier and says so`, near(s.x0 - t.x0, tenth, 1000) &&
+      near(s.x1 - t.x1, tenth, 1000) && t.focused === 'histChart' && t.follow === 'false' &&
+      /^Showing .* Vienna time$/.test(t.live) && `Showing ${t.slider.text}`.startsWith(`${t.live}, `), { s, t });
     await press(page, '+');
     await settle(page);
     const zoomedIn = await state(v => near(v.x1 - v.x0, (t.x1 - t.x0) / 1.5, 1000));
