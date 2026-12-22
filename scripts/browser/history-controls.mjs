@@ -9,7 +9,7 @@
 // historyFollowGrowthChecks; the approved design (JOED-154: Change | Money,
 // the address, Controls with the vertical axis, the first-visit hint, label
 // spacing and the phone's one row) is historyDesignChecks.
-// The page runs with reduced motion (configure), so every jump lands at once.
+// Reduced motion disables glides. Input can still schedule a later draw.
 import { waitFor, load } from './shots.mjs';
 
 const MOD = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
@@ -31,7 +31,8 @@ const STATE = `(() => {
     estimates: svg.querySelectorAll('[data-estimate]').length, gaps: svg.querySelectorAll('[data-gap]').length,
     follow: document.getElementById('histFollow').getAttribute('aria-pressed'),
     pressed: [...document.querySelectorAll('#histRange [aria-pressed="true"]')].map(b => b.dataset.range),
-    chart: box(document.getElementById('histChart')), track: box(document.getElementById('histTrack')), win: box(win),
+    chart: box(document.getElementById('histChart')), panning: document.getElementById('histChart').matches('.pannable, .panning'),
+    track: box(document.getElementById('histTrack')), win: box(win),
     from: box(mini.querySelector('[data-edge="from"]')), to: box(mini.querySelector('[data-edge="to"]')),
     slider: { role: win.getAttribute('role'), min: Number(win.getAttribute('aria-valuemin')), max: Number(win.getAttribute('aria-valuemax')),
       now: Number(win.getAttribute('aria-valuenow')), text: win.getAttribute('aria-valuetext') ?? '',
@@ -80,11 +81,68 @@ export async function readHistorySwitches(selectors) {
   return readings;
 }
 
-export async function historyControlChecks({ page, viewport, theme, check, settle, configure, rects, moves }) {
+// The design board's server time is fixed. The page advances from that time
+// until each 15 s state poll resets it. A poll between Fit and Right used
+// to move the newest time backwards even though Right only inspected it.
+// Keep the same clock for both sides of each desktop input comparison.
+export async function historyControlChecks(options) {
+  const { page, viewport } = options;
+  if (viewport.mobile) return exerciseControls(options);
+  await page.evaluate(`(() => {
+    const now = performance.now();
+    Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+  })()`);
+  try {
+    await page.evaluate("window.__joedesk.refresh('state')");
+    await exerciseControls(options);
+  } finally {
+    await page.evaluate('delete performance.now');
+  }
+}
+
+// A redraw on a focused chart re-announces the inspected point. Observe the
+// window announcement and its chart together before that redraw can replace it.
+async function shiftLeftOnChart(page) {
+  const [shown] = await Promise.all([
+    page.evaluate(`new Promise(resolve => {
+      const live = document.getElementById('histLive');
+      const finish = () => {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(${STATE});
+      };
+      const observer = new MutationObserver(() => {
+        if (/^Showing .* Vienna time/.test(live.textContent)) finish();
+      });
+      const timer = setTimeout(finish, 2000);
+      observer.observe(live, { childList: true, characterData: true, subtree: true });
+    })`),
+    press(page, 'ArrowLeft', MOD.Shift),
+  ]);
+  return shown;
+}
+
+async function exerciseControls({ page, viewport, theme, check, settle, configure, rects, moves }) {
   const tag = `${viewport.name} ${theme} history controls`;
-  const state = () => page.evaluate(STATE);
+  // Poll snapshots, never replay the input. Use the host's monotonic clock
+  // and pass the exact matching snapshot to the original checks.
+  const state = async ready => {
+    const until = performance.now() + 2000;
+    for (;;) {
+      const seen = await page.evaluate(STATE);
+      if (!ready || ready(seen)) return seen;
+      if (performance.now() >= until) {
+        check('JOED-145', `${tag}: timed out waiting for ${ready}`, false, seen);
+        return seen;
+      }
+      await settle(page);
+    }
+  };
   const selectRange = range => page.evaluate(`document.querySelector('#histRange [data-range="${range}"]').click()`);
-  const preset = async range => { await selectRange(range); return state(); };
+  const preset = async range => {
+    await selectRange(range);
+    return state(s => s.pressed.join() === range && s.follow === 'true' && near(s.x1, s.k1, 1000));
+  };
   const plot = (s, fraction) => ({ x: s.chart.left + 64 + (s.chart.width - 78) * fraction, y: s.chart.top + s.chart.height / 2 });
   const strip = (s, fraction) => ({ x: s.track.left + s.track.width * fraction, y: s.track.top + s.track.height / 2 });
   const away = async () => { await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 }); await page.evaluate('document.activeElement?.blur()'); await settle(page); };
@@ -136,26 +194,26 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     // The week sits about 80 px from the strip's start at 1024 px, so 60 px stays inside.
     await drag(page, { x: s.win.left + s.win.width / 2, y: s.track.top + s.track.height / 2 }, { x: s.win.left + s.win.width / 2 - 60, y: s.track.top + s.track.height / 2 });
     await settle(page);
-    let t = await state();
+    let t = await state(v => near(s.x0 - v.x0, 60 * perPx, 3 * perPx) && v.follow === 'false');
     check('JOED-145', `${tag}: dragging the strip's window 60 px left pans by 60 px of strip time, same width, Follow off`, near(s.x0 - t.x0, 60 * perPx, 3 * perPx) &&
       near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false' && /zoomed/.test(t.label), { s, t, perPx });
     s = t;
     await drag(page, { x: s.from.left + s.from.width / 2, y: s.track.top + s.track.height / 2 }, { x: s.from.left + s.from.width / 2 + 60, y: s.track.top + s.track.height / 2 });
     await settle(page);
-    t = await state();
+    t = await state(v => near(v.x0 - s.x0, 60 * perPx, 3 * perPx));
     check('JOED-145', `${tag}: dragging the start edge 60 px right narrows from the start only`, near(t.x0 - s.x0, 60 * perPx, 3 * perPx) && near(t.x1, s.x1, 1000), { s, t });
     s = t;
     await drag(page, { x: s.to.left + s.to.width / 2, y: s.track.top + s.track.height / 2 }, { x: s.to.left + s.to.width / 2 - 40, y: s.track.top + s.track.height / 2 });
     await settle(page);
-    t = await state();
+    t = await state(v => near(s.x1 - v.x1, 40 * perPx, 3 * perPx));
     check('JOED-145', `${tag}: dragging the end edge 40 px left narrows from the end only`, near(s.x1 - t.x1, 40 * perPx, 3 * perPx) && near(t.x0, s.x0, 1000), { s, t });
     s = t;
     const target = strip(s, 0.92);
     await drag(page, target, target, { steps: 1 });
     await settle(page);
-    t = await state();
     const centre = s.k0 + (target.x - s.track.left) / s.track.width * kept, width = s.x1 - s.x0;
     const centred = Math.min(s.k1 - width / 2, Math.max(s.k0 + width / 2, centre));
+    t = await state(v => near((v.x0 + v.x1) / 2, centred, 2 * perPx));
     check('JOED-145', `${tag}: a click beside the window centres it there`, near((t.x0 + t.x1) / 2, centred, 2 * perPx) && near(t.x1 - t.x0, width, 1000), { s, t, centred });
 
     // Centring near the right edge clamps onto the newest time and already
@@ -163,12 +221,12 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     s = t;
     await drag(page, { x: s.win.left + s.win.width / 2, y: s.track.top + s.track.height / 2 }, { x: s.win.left + s.win.width / 2 - 60, y: s.track.top + s.track.height / 2 });
     await settle(page);
-    s = await state();
+    s = await state(v => v.follow === 'false' && v.x1 < v.k1);
     check('JOED-145', `${tag}: before resuming Follow, the window is parked earlier at the same width`, s.follow === 'false' && s.x1 < s.k1 && near(s.x1 - s.x0, width, 1000), s);
     // Follow: one click returns to the newest time with the same width.
     await page.evaluate(`document.getElementById('histFollow').click()`);
     await settle(page);
-    t = await state();
+    t = await state(v => v.follow === 'true' && near(v.x1, v.k1, 1000));
     check('JOED-145', `${tag}: Follow returns the window to the newest time, same width, pressed`, t.follow === 'true' && near(t.x1, t.k1, 1000) && near(t.x1 - t.x0, width, 1000), { s, t });
 
     // The chart: ⌘-wheel and Ctrl-wheel zoom around the pointer; a plain
@@ -178,17 +236,17 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
       const at = plot(s, 0.3), anchor = s.x0 + 0.3 * (s.x1 - s.x0);
       await wheel(page, at, { deltaY: -100, modifiers });
       await settle(page);
-      t = await state();
+      t = await state(v => v.x1 - v.x0 < (s.x1 - s.x0) * 0.8 && v.follow === 'false');
       const kept30 = t.x0 + 0.3 * (t.x1 - t.x0);
       check('JOED-145', `${tag}: ${name}-wheel zooms in around the pointer`, t.x1 - t.x0 < (s.x1 - s.x0) * 0.8 && near(kept30, anchor, (s.x1 - s.x0) / (s.chart.width - 78) * 2) &&
         t.follow === 'false' && /zoomed/.test(t.label), { s, t, anchor });
       s = await preset('1w');
     }
     await page.evaluate('window.scrollTo(0, 0)');
-    s = await state();
+    s = await state(v => v.scrollY === 0);
     await wheel(page, plot(s, 0.5), { deltaY: 240 });
     await settle(page);
-    t = await state();
+    t = await state(v => v.scrollY > s.scrollY);
     check('JOED-145', `${tag}: a plain vertical wheel over the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
     await page.evaluate('window.scrollTo(0, 0)');
     await settle(page);
@@ -196,11 +254,11 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     // A wheel gesture keeps its meaning until the wheel rests for 200 ms.
     await new Promise(resolve => setTimeout(resolve, 260));
     await settle(page);
-    s = await state();
+    s = await state(v => v.scrollY === 0 && v.pressed.join() === '1d');
     const chartPerPx = (s.x1 - s.x0) / (s.chart.width - 78);
     await wheel(page, plot(s, 0.5), { deltaX: -200 });
     await settle(page);
-    t = await state();
+    t = await state(v => near(s.x0 - v.x0, 200 * chartPerPx, 3 * chartPerPx));
     check('JOED-145', `${tag}: a sideways wheel (two-finger swipe) pans earlier by its distance, same width`, near(s.x0 - t.x0, 200 * chartPerPx, 3 * chartPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t });
     // A plain vertical wheel straight after a sideways one, well inside the
     // 200 ms a gesture keeps its meaning, still belongs to the page.
@@ -208,28 +266,27 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     await wheel(page, plot(s, 0.5), { deltaX: -40 });
     await wheel(page, plot(s, 0.5), { deltaY: 240 });
     await settle(page);
-    t = await state();
+    t = await state(v => v.scrollY > s.scrollY && near(s.x0 - v.x0, 40 * chartPerPx, 3 * chartPerPx));
     check('JOED-145', `${tag}: a plain vertical wheel right after a sideways pan scrolls the page; the window moved only by the pan`, t.scrollY > s.scrollY &&
       near(s.x0 - t.x0, 40 * chartPerPx, 3 * chartPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000), { s, t, before: s.scrollY, after: t.scrollY });
     await page.evaluate('window.scrollTo(0, 0)');
     await settle(page);
-    s = await state();
+    s = await state(v => v.scrollY === 0);
     await drag(page, plot(s, 0.5), { x: plot(s, 0.5).x + 120, y: plot(s, 0.5).y });
     await settle(page);
-    t = await state();
+    t = await state(v => near(s.x0 - v.x0, 120 * chartPerPx, 3 * chartPerPx));
     check('JOED-145', `${tag}: dragging the chart 120 px right pans earlier by 120 px of time, no Shift needed`, near(s.x0 - t.x0, 120 * chartPerPx, 3 * chartPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000), { s, t });
     await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: plot(t, 0.5).x, y: plot(t, 0.5).y, button: 'left', clickCount: 1 });
     await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: plot(t, 0.5).x, y: plot(t, 0.5).y, button: 'left', clickCount: 1 });
     await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: plot(t, 0.5).x, y: plot(t, 0.5).y, button: 'left', clickCount: 2 });
     await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: plot(t, 0.5).x, y: plot(t, 0.5).y, button: 'left', clickCount: 2 });
     await settle(page);
-    t = await state();
+    t = await state(v => v.pressed.join() === 'all' && v.follow === 'true' && near(v.x0, v.k0, 1000) && near(v.x1, v.k1, 1000));
     check('JOED-145', `${tag}: double-click shows everything kept`, near(t.x0, t.k0, 1000) && near(t.x1, t.k1, 1000) && t.pressed.join() === 'all' && t.follow === 'true', t);
     await drag(page, plot(t, 0.5), { x: plot(t, 0.5).x + 120, y: plot(t, 0.5).y });
     await settle(page);
     s = await state();
-    check('JOED-145', `${tag}: with everything kept in view a drag moves nothing and leaves the cursor plain`, near(s.x0, t.x0, 1000) && near(s.x1, t.x1, 1000) && s.follow === 'true' &&
-      !(await page.evaluate(`document.getElementById('histChart').matches('.pannable, .panning')`)), s);
+    check('JOED-145', `${tag}: with everything kept in view a drag moves nothing and leaves the cursor plain`, near(s.x0, t.x0, 1000) && near(s.x1, t.x1, 1000) && s.follow === 'true' && !s.panning, s);
     await away();
 
     // Keys on the strip: the window and both edges are sliders.
@@ -237,27 +294,27 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     await page.evaluate(`document.getElementById('histWin').focus()`);
     await press(page, 'ArrowLeft');
     await settle(page);
-    t = await state();
     const w = s.x1 - s.x0;
+    t = await state(v => v.focused === 'histWin' && near(s.x0 - v.x0, w * 0.1, 1000) && v.follow === 'false');
     check('JOED-145', `${tag}: Left on the strip's window moves it a tenth earlier and turns Follow off`, t.focused === 'histWin' && near(s.x0 - t.x0, w * 0.1, 1000) && near(t.x1 - t.x0, w, 1000) &&
       t.follow === 'false' && near(t.slider.now, Math.round(t.x0 / MIN), 1), { s, t });
     await press(page, 'ArrowLeft', MOD.Shift);
     await settle(page);
-    const narrower = await state();
+    const narrower = await state(v => near(v.x1 - v.x0, w / 1.5, 1000));
     check('JOED-145', `${tag}: Shift with Left makes the window narrower`, near(narrower.x1 - narrower.x0, w / 1.5, 1000), narrower);
     await press(page, 'End');
     await settle(page);
-    t = await state();
+    t = await state(v => near(v.x1, v.k1, 1000) && v.follow === 'true');
     check('JOED-145', `${tag}: End on the window goes to the newest time and follows again`, near(t.x1, t.k1, 1000) && t.follow === 'true', t);
     await press(page, 'Home');
     await settle(page);
-    t = await state();
+    t = await state(v => near(v.x0, v.k0, 1000) && v.follow === 'false');
     check('JOED-145', `${tag}: Home on the window goes to the oldest kept time`, near(t.x0, t.k0, 1000) && t.follow === 'false', t);
     await page.evaluate(`document.querySelector('#histMini [data-edge="from"]').focus()`);
-    s = await state();
+    s = await state(v => v.focused === 'from');
     await press(page, 'ArrowRight');
     await settle(page);
-    t = await state();
+    t = await state(v => near(v.x0 - s.x0, (s.x1 - s.x0) * 0.1, 1000));
     check('JOED-145', `${tag}: Right on the start edge moves only the start a tenth later`, t.focused === 'from' && near(t.x0 - s.x0, (s.x1 - s.x0) * 0.1, 1000) && near(t.x1, s.x1, 1000) &&
       near(t.slider.from, Math.round(t.x0 / MIN), 1), { s, t });
 
@@ -265,26 +322,24 @@ export async function historyControlChecks({ page, viewport, theme, check, settl
     // window, plus and minus zoom, 0 shows everything.
     s = await preset('1w');
     await page.evaluate(`document.getElementById('histChart').focus()`);
-    await press(page, 'ArrowLeft', MOD.Shift);
-    await settle(page);
-    t = await state();
+    t = await shiftLeftOnChart(page);
     check('JOED-145', `${tag}: Shift with Left on the chart moves the window a tenth earlier and says so`, near(s.x0 - t.x0, (s.x1 - s.x0) * 0.1, 1000) && /^Showing .* Vienna time/.test(t.live), { s, t });
     await press(page, '+');
     await settle(page);
-    const zoomedIn = await state();
+    const zoomedIn = await state(v => near(v.x1 - v.x0, (t.x1 - t.x0) / 1.5, 1000));
     await press(page, '-');
     await settle(page);
-    const zoomedOut = await state();
+    const zoomedOut = await state(v => near(v.x1 - v.x0, t.x1 - t.x0, 1000));
     await press(page, '0');
     await settle(page);
-    const fitted = await state();
+    const fitted = await state(v => near(v.x0, v.k0, 1000) && near(v.x1, v.k1, 1000));
     check('JOED-145', `${tag}: plus and minus zoom the chart, 0 shows everything kept`, near(zoomedIn.x1 - zoomedIn.x0, (t.x1 - t.x0) / 1.5, 1000) &&
       near(zoomedOut.x1 - zoomedOut.x0, t.x1 - t.x0, 1000) && near(fitted.x0, fitted.k0, 1000) && near(fitted.x1, fitted.k1, 1000), { t, zoomedIn, zoomedOut, fitted });
     await press(page, 'ArrowRight');
     await settle(page);
-    t = await state();
+    t = await state(v => /Vienna time/.test(v.live) && /observed|estimated|no value here/.test(v.live));
     check('JOED-145', `${tag}: Right still inspects history points while the window keys are in use`, /Vienna time/.test(t.live) && /observed|estimated|no value here/.test(t.live) &&
-      near(t.x0, fitted.x0, 1000) && near(t.x1, fitted.x1, 1000), t);
+      near(t.x0, fitted.x0, 1000) && near(t.x1, fitted.x1, 1000), { fitted, t });
     await press(page, 'Escape');
     await away();
     await selectRange('1w');
