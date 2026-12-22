@@ -62,8 +62,12 @@
         el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
         label.top >= row.top && label.bottom <= row.bottom && label.left >= row.left && label.right <= row.right;
     },
-    // Shared by P3's full width/font sweep and P5's real-ingress checks.
     headerLayout() {
+      return { ...this.headerGeometry(), horizontal: this.horizontal() };
+    },
+    // The sweep has its own page-edge checks. Re-measure the header for
+    // every status label without walking the entire document each time.
+    headerGeometry() {
       const row = document.querySelector('.top-in'), r = row.getBoundingClientRect(), css = getComputedStyle(row);
       const selectors = ['.brand', '#modeLabel', '#hdrHealth', '#settingsBtn', '#themeBtn'];
       if (visible(row.querySelector('.nav'))) selectors.push('.nav');
@@ -87,8 +91,7 @@
           // rectangles. Rectangles that share a vertical band are one line.
           lines: lineBands(range.getClientRects()), nowrap: getComputedStyle(label).whiteSpace, word: word.textContent,
           iconInside, iconOverlap, tabular: getComputedStyle(button).fontVariantNumeric.includes('tabular-nums') },
-        overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth,
-        horizontal: this.horizontal() };
+        overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth };
     },
     contrast() {
       const failures = [];
@@ -337,7 +340,7 @@
       const items = [...top.children].filter(visible);
       const headerFaults = () => {
         const rs = items.map(el => ({ id: name(el), ...box(el) }));
-        const layout = this.headerLayout(), status = layout.status;
+        const layout = this.headerGeometry(), status = layout.status;
         const faults = rs.filter(r => r.left < row.left || r.right > row.right || r.top < row.top || r.bottom > row.bottom).map(r => `${r.id} leaves the row`)
           .concat(rs.slice(1).filter((r, i) => r.left < rs[i].right - 0.5).map((r, i) => `${r.id} overlaps ${rs[i].id}`));
         if (!layout.inRow || layout.overlaps.length || layout.paper !== 'PAPER') faults.push('header containment or overlap');
