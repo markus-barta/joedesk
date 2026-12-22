@@ -592,7 +592,6 @@ export function historyChart(ctx) {
   // The drawn window and what it measures, for the zoom, pan and mode checks.
   const svg = el.querySelector(':scope > svg');
   if (svg) { svg.dataset.x0 = String(Math.round(x0)); svg.dataset.x1 = String(Math.round(x1)); svg.dataset.measure = HS.measure; }
-  if (input.announce && inspection.live) { inspection.live.textContent = input.announce; input.announce = null; }
   if (HS.desks.length && range[1] > range[0]) drawOverview(m, range, gaps, bands, [x0, x1]);
   else overviewOff();
   return scale;
@@ -682,7 +681,7 @@ function drawOverview(m, range, gaps, bands, [a, b]) {
 // Shift with them moves the window; plus and minus zoom; 0 shows all. On
 // the strip, the window and its edges are sliders. A pointer drags the chart
 // sideways; a plain vertical wheel always scrolls the page.
-const input = { schedule: null, drag: null, touch: null, pinned: false, announce: null, blocksTip: () => false };
+const input = { schedule: null, drag: null, touch: null, pinned: false, blocksTip: () => false };
 const canPan = () => Boolean(HS.full && HS.shown && HS.shown[1] - HS.shown[0] < (HS.full[1] - HS.full[0]) * 0.999);
 // The first gesture or key on the chart or its strip retires the first-visit
 // hint for good (its room stays, so nothing moves).
@@ -693,6 +692,7 @@ function gestured() { if (boardSession.signedOut()) return; if (dismissChartHint
 function setView(next) {
   if (boardSession.signedOut() || !HS.full) return;
   HS.view = next; HS.follow = endsAtNewest(HS.full, next);
+  lastScale?.setWindowAnnouncement(null);
   gestured();
   input.schedule?.('history-pan');
 }
@@ -704,16 +704,18 @@ const current = () => (motion.from || !HS.full || !HS.shown ? HS.shown : resolve
 function announceWindow() {
   if (!HS.full || !HS.shown) return;
   const next = resolveView(HS.full, HS);
-  input.announce = `Showing ${when(next[0])} to ${when(next[1])} Vienna time${HS.follow ? ', following the newest' : ''}`;
+  lastScale?.setWindowAnnouncement(`Showing ${when(next[0])} to ${when(next[1])} Vienna time${HS.follow ? ', following the newest' : ''}`);
 }
 // A preset: its span (Fit all: everything kept) ending at the newest time.
 export function historyPreset(preset) {
   glide();
+  lastScale?.setWindowAnnouncement(null);
   HS.preset = preset; HS.view = null; HS.follow = true;
 }
 // Follow on keeps the window's width and moves it to the newest time; off
 // keeps it where it is while newer history arrives.
 export function toggleFollow() {
+  lastScale?.setWindowAnnouncement(null);
   if (!HS.full || !HS.shown) { HS.follow = !HS.follow; return; }
   if (HS.follow) { HS.view = HS.shown.slice(); HS.follow = false; return; }
   glide();

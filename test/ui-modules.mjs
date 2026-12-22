@@ -2112,11 +2112,52 @@ function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state }
   const frame = () => { pending = 0; historyChart(ctx); return [...HS.shown]; };
   const target = { closest: () => null };
   return { chart, tip, frame, pending: () => pending,
+    key(key, shiftKey = false) {
+      const event = { key, shiftKey, target: chart, preventDefault() {} };
+      on.chart.keydown(event);
+      chart.onkeydown(event);
+    },
     wheel(e, at) { const event = { deltaX: 0, deltaY: 0, deltaMode: 0, clientX: 464, timeStamp: at, target, prevented: false, preventDefault() { event.prevented = true; }, ...e }; on.chart.wheel(event); return event; },
     touch(type, id, x, at = 0, y = 120, hit = target) { on.chart[type]({ type, pointerId: id, pointerType: 'touch', clientX: x, clientY: y, button: 0, timeStamp: at, target: hit }); },
     hover(x) { chart.onpointermove({ clientX: x, target }); return tip.innerHTML; } };
 }
 const threeDays = () => Array.from({ length: 145 }, (_, i) => pt(iso(i * 30), { j: 10 + i, joe: 20, joel: 30 }));
+
+test('JOED-145 input: redraws and hover preserve the keyboard window announcement until inspection resumes', t => {
+  const h = historyInput(t, threeDays()), live = document.querySelector('#histLive');
+  h.frame();
+  document.activeElement = h.chart;
+  h.key('Home');
+  assert.match(live.textContent, /observed/);
+  h.key('ArrowLeft', true);
+  h.frame();
+  const moved = live.textContent;
+  assert.match(moved, /^Showing .* Vienna time$/);
+  h.frame();
+  assert.equal(live.textContent, moved);
+  assert.equal(h.tip.classList.contains('on'), true, 'the focused crosshair still draws');
+  h.key('ArrowRight');
+  assert.match(live.textContent, /Vienna time\nJ €/);
+  assert.equal(live.textContent.replaceAll('\n', ''), h.tip.textContent);
+  assert.match(h.hover(464), /Vienna time/);
+  assert.equal(live.textContent, '', 'pointer inspection alone is silent');
+  h.key('+');
+  h.frame();
+  const zoomed = live.textContent;
+  assert.match(zoomed, /^Showing .* Vienna time$/);
+  assert.notEqual(zoomed, moved);
+  assert.match(h.hover(480), /Vienna time/);
+  assert.equal(live.textContent, zoomed);
+  h.frame();
+  assert.equal(live.textContent, zoomed, 'a window key also works with only pointer inspection active');
+  h.wheel({ deltaX: -20 }, 0);
+  h.frame();
+  assert.equal(live.textContent, '', 'a wheel pan retires the previous window');
+  h.key('0');
+  h.key('Escape');
+  h.frame();
+  assert.equal(live.textContent, '', 'Escape cancels an announcement before the next draw');
+});
 
 test('JOED-145 input: a sideways wheel of one pixel into the past turns Follow off; small moves before a frame add up', t => {
   const h = historyInput(t, threeDays());
