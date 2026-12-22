@@ -289,7 +289,7 @@ export function chartDots({ axis: choice, Y, pad, ph, x0, x1 }) {
 // now marks the board's current time. inspect supplies original cursor
 // timestamps, an instruction id and a live region; its tipFmt returns
 // { html, text } with shared visible/spoken words. Returns the scale for
-// hit-testing, with inspectAt/release for a touch caller.
+// hit-testing, with inspectAt/release for touch and setWindowAnnouncement for keys.
 // The vertical axis (all optional): axis is a choice from createAxisMode
 // (Auto fits yValues; Max fits maxValues, every value the chart has loaded;
 // Custom is exactly its bounds, marked on the chart, with a note where
@@ -306,7 +306,7 @@ export function drawChart(el, o) {
   const values = (o.yValues ?? o.series.flatMap(s => s.pts.map(p => p.v)).concat(o.include || [])).filter(Number.isFinite);
   const tip = el.querySelector('.ctip');
   const live = o.inspect?.live;
-  const cursor = cursors.get(el) ?? { x: null, active: false };
+  const cursor = cursors.get(el) ?? { x: null, active: false, windowAnnouncement: null };
   cursors.set(el, cursor);
   if (o.inspect) {
     el.onkeydown = null; el.onfocus = null; el.onblur = null;
@@ -320,6 +320,7 @@ export function drawChart(el, o) {
   el.querySelector(':scope > svg')?.remove();
   if (!values.length || o.empty) {
     cursor.active = false;
+    cursor.windowAnnouncement = null;
     if (live) live.textContent = '';
     el.insertAdjacentHTML('afterbegin', `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.emptyText || 'No data')}"><text x="${pad.l + pw / 2}" y="${pad.t + ph / 2}" text-anchor="middle">${esc(o.emptyText || 'No data')}</text></svg>`);
     el.onpointermove = null; el.onpointerleave = null;
@@ -430,9 +431,10 @@ export function drawChart(el, o) {
   if (first) for (const p of el.querySelectorAll('[data-draw]')) { const len = Math.ceil(p.getTotalLength()); p.style.setProperty('--len', len); p.setAttribute('stroke-dasharray', `${len} ${len}`); }
   // ax is the range drawn this frame; target the one an eased change settles on.
   const scale = { X, Y, pad, pw, ph, W, H, x0, x1, ax, target, axis: choice };
+  if (o.inspect) scale.setWindowAnnouncement = text => { cursor.windowAnnouncement = text; };
   if (!tip || !o.tipFmt) { el.onpointermove = null; el.onpointerleave = null; return scale; }
   const xh = el.querySelector('.xh'), xds = [...el.querySelectorAll('.xd')], xcs = [...el.querySelectorAll('.xc')];
-  const show = (xv, announce = false) => {
+  const show = (xv, keyboard = false) => {
     if (el.closest('[inert]')) return;
     const near = o.hitTest ? o.hitTest(xv) : hits.map(i => {
       let best = null;
@@ -440,7 +442,7 @@ export function drawChart(el, o) {
       return best;
     });
     const anchor = near.find(Boolean);
-    if (!anchor && !announce) return;
+    if (!anchor && !keyboard) return;
     const cx = X(anchor?.x ?? xv);
     xh.setAttribute('x1', cx); xh.setAttribute('x2', cx); xh.setAttribute('visibility', 'visible');
     // The inspected values: a dot where it fits whole, on a custom axis a
@@ -460,11 +462,11 @@ export function drawChart(el, o) {
     });
     const content = o.tipFmt(near, xv);
     tip.innerHTML = typeof content === 'string' ? content : content.html;
-    if (announce && live && live.textContent !== content.text) live.textContent = content.text;
     tip.classList.add('on');
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     tip.style.left = `${Math.max(0, Math.min(W - tw, cx + 12 > W - tw ? cx - tw - 12 : cx + 12))}px`;
     tip.style.top = `${Math.max(0, Math.min(H - th, (anchor ? Y(anchor.v) : pad.t + ph / 2) - th - 10))}px`;
+    return content.text;
   };
   // A hidden tip goes back to the corner so it can never widen the page.
   const hide = () => { if (el.closest('[inert]')) return; tip.classList.remove('on'); tip.style.left = '0px'; tip.style.top = '0px'; xh.setAttribute('visibility', 'hidden'); [...xds, ...xcs].forEach(d => d.setAttribute('visibility', 'hidden')); };
@@ -473,7 +475,7 @@ export function drawChart(el, o) {
     const r = el.getBoundingClientRect(), mx = clientX - r.left, xv = x0 + (mx - pad.l) / pw * (x1 - x0);
     if (mx < pad.l - 4 || mx > pad.l + pw + 4) return false;
     cursor.active = false;
-    if (live) live.textContent = '';
+    if (live && !cursor.windowAnnouncement) live.textContent = '';
     show(xv);
     return true;
   };
@@ -491,8 +493,23 @@ export function drawChart(el, o) {
     el.setAttribute('tabindex', '0');
     let index = points.findIndex(x => cursor.x !== null && x >= cursor.x);
     if (index < 0) index = cursor.x === null ? 0 : points.length - 1;
-    const inspect = () => { if (el.closest('[inert]')) return; cursor.active = true; cursor.x = points[index]; show(cursor.x, true); };
-    const dismiss = () => { if (el.closest('[inert]')) return; cursor.active = false; hide(); if (live) live.textContent = ''; };
+    // A redraw can move the crosshair without a new inspection. Keep the
+    // last window key's announcement until the reader inspects or dismisses.
+    const renderCursor = () => {
+      if (el.closest('[inert]')) return;
+      let point = '';
+      if (cursor.active) { cursor.x = points[index]; point = show(cursor.x, true); }
+      const text = cursor.windowAnnouncement ?? point;
+      if (live && live.textContent !== text) live.textContent = text;
+    };
+    const inspect = () => { cursor.windowAnnouncement = null; cursor.active = true; renderCursor(); };
+    const dismiss = () => {
+      if (el.closest('[inert]')) return;
+      cursor.windowAnnouncement = null;
+      cursor.active = false;
+      hide();
+      if (live) live.textContent = '';
+    };
     el.onfocus = () => { if (!el.closest('[inert]') && el.matches(':focus-visible')) inspect(); };
     el.onblur = dismiss;
     el.onkeydown = e => {
@@ -508,8 +525,8 @@ export function drawChart(el, o) {
       index = Math.max(0, Math.min(points.length - 1, next[e.key]));
       inspect();
     };
-    if (cursor.active && document.activeElement === el) inspect();
-    else if (live) live.textContent = '';
+    if (document.activeElement === el) renderCursor();
+    else { cursor.windowAnnouncement = null; if (live) live.textContent = ''; }
   }
   return scale;
 }
