@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261221211913.0.0",
+  "version": "261222092530.0.0",
   "release_channel": "stable",
-  "release_sequence": 81,
+  "release_sequence": 82,
   "status": "candidate",
-  "note": "Release 81: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343). The contract set is unchanged."
+  "note": "Release 82: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). The contract set is unchanged."
 }

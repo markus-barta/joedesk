@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261221211913.0.0",
+    APP_VERSION: "261222092530.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 81,
+    RELEASE_SEQUENCE: 82,
     VERSION_HISTORY: [
+      {
+        version: "261222092530.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-22",
+        title: "Release 82 · #346, #347",
+        changes: [
+          "Release 82: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261221211913.0.0",
         versionScheme: "inspr-calver-3",
