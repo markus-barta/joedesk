@@ -364,8 +364,8 @@
     },
     {
       "path": "server/account-history.mjs",
-      "size": 9899,
-      "sha256": "ba50ed39f481b8ce0bd344a2a4d3ee9b03ab520e02d3a58eb11a3cae87f8f64e"
+      "size": 10355,
+      "sha256": "f1a1915142a138cc1871c96ba8c7bd01558996090a25f6b0336818ad9533af13"
     },
     {
       "path": "server/account-store.mjs",
@@ -394,13 +394,13 @@
     },
     {
       "path": "server/history-continuity.mjs",
-      "size": 1051,
-      "sha256": "3781c408e44336b83fd03349531884cd1d21d129fd9fdbc4c7656dd858003666"
+      "size": 1142,
+      "sha256": "b630ae9e047b5ff7300903a5b0da3e8ee32b56824e4f208fb5a95d8f6876b492"
     },
     {
       "path": "server/history.mjs",
-      "size": 11262,
-      "sha256": "c545cc225894f241b6ac1b5cf7855f76d9c36e29bf56c916ead4ec147cc83f0a"
+      "size": 12354,
+      "sha256": "abce67af4249ab75bfdc39de26a7156d3e38669720f74673f535d5d80485ecab"
     },
     {
       "path": "server/read-model.mjs",
