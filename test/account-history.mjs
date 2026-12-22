@@ -11,11 +11,14 @@ import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import { acceptSnapshot, MAX_CLOCK_AHEAD_MS } from '../contracts/accept.mjs';
 import './fixtures/preview-dom.mjs';
-import { historyPoint, compactPoints, boundHistory, historyEnvelope, measureHistory, HISTORY_CAP, HISTORY_WARNING } from '../server/history.mjs';
+import { historyPoint, compactPoints, compactHistory, boundHistory, historyEnvelope, historyRead, measureHistory,
+  HISTORY_CAP, HISTORY_WARNING } from '../server/history.mjs';
+import { emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
+import { openHistoryContinuity } from '../server/history-continuity.mjs';
 import { accountObservation, validAccountObservation, appendAccountHistory, emptyAccountHistory, compactAccountPoints,
   validateAccountHistory, ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP, appendAccountClose, emptyAccountCloses,
   validateAccountCloses, accountClosesEnvelope, ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_DAYS } from '../server/account-history.mjs';
-import { viennaDay } from '../time.mjs';
+import { GAP_MS, viennaDay } from '../time.mjs';
 
 const { basisKey } = await import('../public/joe/history-model.js');
 
@@ -174,6 +177,177 @@ test('desk compaction keeps exact rows including the first extremum after Vienna
   const raw = compactFixture();
   assert.notEqual(viennaDay(raw[0].t), viennaDay(raw[1].t));
   assert.deepEqual(compactPoints(raw), [0, 1, 31, 32, 46, 47, 49, 50, 79, 80, 119, 120, 511].map(i => raw[i]));
+});
+
+test('a missing desk or field cannot inherit a fresh selection or supply a household sum', () => {
+  const value = { ...snapshot(), receivedAt: T0 };
+  const selected = panelStates({ data: { value } }, T0);
+  value.desks = value.desks.filter(d => d.id !== 'j');
+  delete value.desks[0].money.dayPnl;
+  value.desks[0].money.reasons = { dayPnl: 'intent_unmatched' };
+  const p = historyPoint(value, selected);
+  for (const field of ['equity', 'dayPnl', 'openPnl', 'totalPnl']) {
+    assert.equal(p.desks.j.money[field], null);
+    assert.equal(p.desks.j.money.reasons[field], 'source_unavailable');
+    assert.equal(p.totals[field], null);
+    assert.equal(p.totals.reasons[field], 'family_projection_unavailable');
+  }
+  assert.equal(p.desks.joe.money.dayPnl, null);
+  assert.deepEqual(p.desks.joe.money.reasons, { dayPnl: 'desk_unmapped' });
+  assert.deepEqual(p.desks.joe.money.equity, eur('5000'));
+  assert.deepEqual(p.desks.joel.money, value.desks[1].money);
+});
+
+test('desk membership, reason changes and extrema on both sides of a basis cut survive thinning', () => {
+  const edges = [2, 3, 5, 6, 9, 10, 13, 14, 26, 27, 40, 41, 43, 44];
+  const extrema = { 17: '100', 21: '300', 31: '-2', 36: '2' };
+  const rows = Array.from({ length: 48 }, (_, i) => {
+    const desks = { joe: { money: { equity: eur('0') } } };
+    if (i >= 3 && i < 44) {
+      if (i < 6 || i >= 41) desks.j = { money: {} };
+      else if (i < 14) {
+        const reason = i < 10 ? 'desk_unmapped' : 'upstream_lost';
+        desks.j = { money: { equity: null, reasons: { equity: reason } } };
+      } else {
+        const equity = eur(extrema[i] ?? (i < 27 ? '200' : '0'));
+        desks.j = { historyBasis: i < 27 ? 'old' : 'new', money: { equity } };
+      }
+    }
+    return { t: at(3600 + i * 60), desks, totals: {} };
+  });
+  const now = at(180 * 86400);
+  const kept = compactHistory(rows, { now });
+  for (const i of [...edges, ...Object.keys(extrema)]) {
+    assert.ok(kept.points.includes(rows[i]), `kept original observation ${i}`);
+  }
+  const continuity = { ...emptyContinuity(7), intervals: kept.intervals };
+  assert.deepEqual(compactHistory(kept.points, { now, continuity }), kept);
+  const view = compactHistory(kept.points, { now, continuity, dailyView: true });
+  for (const i of edges) assert.ok(view.points.includes(rows[i]));
+});
+
+test('repeated compaction over six months keeps exact outage edges, closes and extrema', () => {
+  // Two gaps per date, including one just over the reporting limit. A third
+  // interval exactly at the limit is continuous. Skip one entire Vienna date.
+  const offsets = [0, 60, 120, 1320, 1380, 2580.001, 2640, 2700, 4500, 4560, 4620];
+  const desks = [], accounts = [], gaps = [], mandatory = new Set();
+  for (let d = 0; d < 183; d++) {
+    if (d === 63) continue;
+    for (const [i, offset] of offsets.entries()) {
+      const t = at(d * 86400 + 12 * 3600 + offset);
+      const equity = eur(i === 1 ? '-0.00000001' : i === 9 ? '9007199254740993.00000001' : '1');
+      const previous = desks.at(-1)?.t;
+      if (previous && Date.parse(t) - Date.parse(previous) > GAP_MS) gaps.push([previous, t]);
+      if ([0, 1, 4, 5, 7, 8, 9, 10].includes(i)) mandatory.add(t);
+      desks.push({ t, desks: { j: { money: { equity } } }, totals: {} });
+      accounts.push({ t, account: accountAt(t, equity) });
+    }
+  }
+  let points = desks, account = accounts;
+  const continuity = emptyContinuity(1);
+  for (const age of [182, 200, 400]) {
+    const now = at((age + 1) * 86400);
+    const kept = compactHistory(points, { now, continuity });
+    points = kept.points;
+    continuity.intervals = kept.intervals;
+    assert.ok(validContinuity(continuity));
+    assert.deepEqual(compactHistory(points, { now, continuity }), kept);
+    account = compactAccountPoints(account, now);
+    assert.deepEqual(compactAccountPoints(account, now), account);
+    for (const series of [points, account]) {
+      assert.ok(series.length < desks.length);
+      const times = new Set(series.map(p => p.t));
+      for (const t of mandatory) assert.ok(times.has(t), `missing ${t} after ${age} days`);
+    }
+    const claims = new Set(kept.intervals.map(pair => pair.join('/')));
+    const actual = [];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1].t, b = points[i].t;
+      if (Date.parse(b) - Date.parse(a) > GAP_MS && !claims.has(`${a}/${b}`)) actual.push([a, b]);
+    }
+    assert.deepEqual(actual, gaps);
+  }
+});
+
+test('compaction cannot hide duplicate or out-of-order input before store validation', () => {
+  for (const times of [[1, 2, 2, 4], [1, 3, 2, 4]]) {
+    const rows = times.map(i => ({ t: at(i), desks: {}, totals: {} }));
+    assert.throws(() => compactHistory(rows), /history_write_failed/);
+    assert.throws(() => compactAccountPoints(rows.map(({ t }) => ({ t, account: accountAt(t) }))), /contract_invalid/);
+  }
+});
+
+test('a failed continuity read never quarantines or overwrites healthy gap evidence', t => {
+  const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
+  const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
+  writeFileSync(file, JSON.stringify(claims));
+  const open = fs.openSync;
+  let failures = 1;
+  t.mock.method(fs, 'openSync', function(target, ...args) {
+    if (target === file && failures > 0) {
+      failures--;
+      throw Object.assign(new Error('synthetic read failure'), { code: 'EIO' });
+    }
+    return open.call(this, target, ...args);
+  });
+  assert.deepEqual(openHistoryContinuity(file), { value: claims, writable: true });
+  failures = 2;
+  assert.deepEqual(openHistoryContinuity(file), { value: emptyContinuity(), writable: false });
+  assert.equal(readFileSync(file, 'utf8'), JSON.stringify(claims));
+  assert.deepEqual(openHistoryContinuity(file), { value: claims, writable: true });
+  assert.ok(!readdirSync(dataDir).some(name => name.includes('.damaged-')));
+});
+
+test('a v2 view of a multi-month store keeps exact gaps when possible and all dates when sparse', () => {
+  for (const minutes of [15, 30]) {
+    const time = i => at((i * minutes + 360) * 60);
+    const points = Array.from({ length: 10004 }, (_, i) =>
+      ({ t: time(i), desks: { j: { money: { equity: eur('1') } } }, totals: {} }))
+      .filter((_, i) => i !== 5 && i !== 8);
+    const now = points.at(-1).t;
+    const stored = { schema: CONTRACTS.contracts.history, seq: 3, generatedAt: now, receivedAt: now, points };
+    measureHistory(stored);
+    const { value, continuity } = historyRead(stored, emptyContinuity(3));
+    assert.equal(value.reason, undefined);
+    assert.equal(validateContract('history', value).ok, true);
+    assert.equal(continuity.historySeq, value.seq);
+    assert.ok(validContinuity(continuity));
+    const closes = rows => new Map(rows.map(p => [viennaDay(p.t), p.t]));
+    assert.deepEqual(closes(value.points), closes(points));
+    assert.equal(stored.points.length, 10002);
+    if (minutes === 15) {
+      for (const [a, b] of [[4, 6], [7, 9]]) {
+        const index = value.points.findIndex(p => p.t === time(a));
+        assert.ok(index >= 0);
+        assert.equal(value.points[index + 1].t, time(b));
+        assert.ok(!continuity.intervals.some(([from, to]) => from <= time(a) && to >= time(b)));
+      }
+    } else assert.deepEqual(continuity.intervals, [], 'no proof can cross any 30-minute interval');
+  }
+});
+
+test('account compaction keeps reason changes and independent broker closes across midnight', () => {
+  const rows = Array.from({ length: 24 }, (_, i) => {
+    const t = at(i + 1);
+    const account = accountAt(t, eur('1'), i >= 10 && i < 20 ? null : eur('0'));
+    if (i >= 14 && i < 20) account.reasons.cash = 'upstream_lost';
+    return { t, account };
+  });
+  // Delayed reports for yesterday arrive out of broker order, with a
+  // conflicting repeat of the latest equity. First exact observation wins.
+  rows[3].account = accountAt(at(0.8));
+  rows[4].account = accountAt(at(0.6));
+  rows[12].account = accountAt(at(0.9), eur('1'), null);
+  rows[16].account.observedAt = at(0.9);
+  rows[16].account.equity = eur('2');
+  const now = at(300 * 86400);
+  const kept = compactAccountPoints(rows, now);
+  for (const i of [3, 9, 10, 12, 13, 14, 19, 20, 23]) assert.ok(kept.includes(rows[i]), String(i));
+  const closes = points => points.reduce((days, { account }) =>
+    appendAccountClose(days, account.observedAt, account), emptyAccountCloses());
+  assert.deepEqual(closes(kept), closes(rows));
+  assert.equal(closes(kept).days[0].equity.amount, '1');
+  assert.deepEqual(compactAccountPoints(kept, now), kept);
 });
 
 test('desk compaction timing and size count only the original v2 desk envelope', () => {
