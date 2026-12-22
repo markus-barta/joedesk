@@ -168,6 +168,21 @@ test('account start review validates text without rounding, keeps calendar dates
   assert.equal(M.reviewAccountStart(draft, { accountStart: null, reason: 'invalid' }).error, undefined, 'a corrupt setting can be replaced');
 });
 
+test('account start review compares fields independent of key order and keeps diagnostics separate from display values', () => {
+  const saved = { accountStart: { date: '2024-02-29', amountEur: 12.34 }, reason: null };
+  const draft = Object.freeze({ amount: '12,34', date: '2024-02-29', clear: false });
+  assert.match(M.reviewAccountStart(draft, saved).error, /matches the saved/);
+  assert.deepEqual(M.reviewAccountStart({ ...draft, amount: '1' }, saved).changedFields, ['accountStart.amountEur']);
+  assert.deepEqual(M.reviewAccountStart({ ...draft, date: '2024-03-01' }, saved).changedFields, ['accountStart.date']);
+  assert.deepEqual(M.reviewAccountStart({ clear: true }, saved).changedFields, ['accountStart']);
+  const refused = M.reviewAccountStart({ amount: 'private-test-value', date: '2024-02-30' }, saved);
+  assert.deepEqual(refused.diagnostics, [
+    { path: 'accountStart.amountEur', reason: refused.errors.amount },
+    { path: 'accountStart.date', reason: refused.errors.date, value: '2024-02-30' },
+  ]);
+  assert.ok(!JSON.stringify(refused).includes('private-test-value'));
+});
+
 test('JOED-155 Low 2: reviewed unset replaces missing or damaged storage with an honest explanation', () => {
   for (const reason of ['missing', 'invalid', 'unreadable']) {
     const review = M.reviewAccountStart({ clear: true }, { accountStart: null, reason });
@@ -381,6 +396,147 @@ test('validation: today’s messages for every field type', () => {
   assert.equal(msg('cadence.wakeWindows', JSON.stringify([{ ...w[0], id: 'Bad Name' }])), 'Wake window 1 needs a lowercase name, for example us-session.');
   assert.equal(msg('cadence.wakeWindows', JSON.stringify([{ ...w[0], until: '7pm' }])), 'Wake window 1 times must use 24-hour time like 15:25.');
   assert.equal(msg('cadence.wakeWindows', JSON.stringify(Array.from({ length: 33 }, (_, i) => ({ ...w[0], id: `w${i}` })))), 'Use at most 32 wake windows.');
+});
+
+test('pending changes use page order and compare kept symbols, windows and desk schedules by identity', () => {
+  const config = design();
+  config.desks.keep.push('SPY', 'OLD', 'DEMO');
+  const [us, eu] = config.cadence.wakeWindows;
+  const windows = [
+    { ...eu, id: 'weekend', days: ['sun'], desks: ['joe', 'j'] },
+    { ...us, from: '15:30', days: ['wed', 'mon'], desks: ['joel', 'j', 'desk-7'] },
+    { ...eu, id: 'early', desks: ['j'] },
+  ];
+  const base = Object.freeze(M.valuesOf(config));
+  const draft = Object.freeze({
+    ...base, 'cadence.wakeWindows': JSON.stringify(windows), 'quota.codex.reservePct': ' 015 ',
+    'desks.keep': 'ZZZ, SPY, AAA', 'desks.maxBusyDesks': ' 6 ', 'desks.stage0.capEur': '250,00',
+    'secretSlots.agenix': 'private-test-value', 'tools.entries': 'private-test-value',
+  });
+  const snapshot = structuredClone({ base, draft, config });
+  const summary = M.summarizeChanges(base, draft);
+  assert.deepEqual(summary, {
+    changedFields: ['desks.maxBusyDesks', 'desks.keep', 'cadence.wakeWindows'],
+    keptSymbols: { added: ['AAA', 'ZZZ'], removed: ['DEMO', 'OLD'] },
+    wakeWindows: {
+      added: ['early', 'weekend'], removed: ['eu-morning'],
+      changed: [{ id: 'us-session', fields: ['days', 'from', 'desks'] }],
+    },
+    deskOverrides: [
+      { desk: 'desk-7', added: ['us-session'], removed: [], changed: [] },
+      { desk: 'j', added: ['early', 'weekend'], removed: [], changed: ['us-session'] },
+      { desk: 'joe', added: ['weekend'], removed: ['us-session'], changed: [] },
+      { desk: 'joel', added: [], removed: ['eu-morning'], changed: ['us-session'] },
+    ],
+    diagnostics: [],
+  });
+  const reversed = Object.fromEntries(Object.entries(draft).reverse());
+  reversed['cadence.wakeWindows'] = JSON.stringify([...windows].reverse());
+  assert.deepEqual(M.summarizeChanges(base, reversed), summary);
+  const review = M.review({ ...M.editState(config), base, draft });
+  assert.deepEqual(review.summary, summary);
+  assert.deepEqual(review.rows.map(row => row.key), summary.changedFields);
+  assert.deepEqual({ base, draft, config }, snapshot);
+  assert.ok(validateContract('fleet-config', M.buildCandidate(config, base, review.s.draft)).ok);
+});
+
+test('no-op edits, reordered windows and membership-only edits do not invent schedule changes', () => {
+  const config = design(), base = M.valuesOf(config);
+  const [us, eu] = config.cadence.wakeWindows;
+  const clean = M.summarizeChanges(base, { ...base, 'desks.maxBusyDesks': ' 005 ' });
+  assert.deepEqual(clean.changedFields, []);
+  assert.deepEqual(clean.deskOverrides, []);
+  const diff = windows => M.summarizeChanges(base, { ...base, 'cadence.wakeWindows': JSON.stringify(windows) });
+  assert.deepEqual(diff([eu, us]).wakeWindows, clean.wakeWindows);
+  assert.deepEqual(diff([eu, us]).deskOverrides, []);
+  assert.deepEqual(diff([{ ...us, desks: ['joe', 'j'] }, eu]).deskOverrides, [
+    { desk: 'joel', added: [], removed: ['us-session'], changed: [] },
+  ]);
+  assert.deepEqual(diff([]).wakeWindows.removed, ['eu-morning', 'us-session']);
+  const newer = another(c => { c.desks.keep.push('NEW'); });
+  const reviewed = M.review(M.adopt(M.edit(M.editState(config), 'desks.keep', 'SPY'), newer));
+  assert.deepEqual(reviewed.summary.keptSymbols, { added: ['SPY'], removed: ['NEW'] });
+  assert.deepEqual(reviewed.summary.changedFields, ['desks.keep']);
+  assert.equal(reviewed.rows[0].overlap, true);
+});
+
+test('schedule comparison ignores JSON property order and permits repairing ambiguous saved lists', () => {
+  const key = 'cadence.wakeWindows', config = design();
+  const [us, eu] = config.cadence.wakeWindows;
+  const canonical = JSON.stringify([us, eu]);
+  config.cadence.wakeWindows[0] = Object.fromEntries(Object.entries(us).reverse());
+  const unchanged = M.review(M.edit(M.editState(config), key, canonical));
+  assert.deepEqual(unchanged.summary.changedFields, []);
+  assert.equal(M.isDirty(unchanged.s), false);
+
+  config.cadence.wakeWindows[1] = { ...eu, id: us.id };
+  const fixed = M.review(M.edit(M.editState(config), key, canonical));
+  assert.equal(fixed.error, null);
+  assert.deepEqual(fixed.summary.changedFields, [key]);
+  assert.equal(fixed.summary.diagnostics[0].source, 'base');
+  assert.equal(fixed.summary.diagnostics[0].path, `${key}[1].id`);
+  assert.equal(fixed.summary.wakeWindows, null);
+  assert.equal(fixed.summary.deskOverrides, null);
+  const unreadable = M.summarizeChanges({ ...fixed.s.base, [key]: '{private-test-value' }, fixed.s.draft);
+  assert.equal(unreadable.diagnostics[0].source, 'base');
+  assert.ok(!JSON.stringify(unreadable).includes('private-test-value'));
+});
+
+test('review reports indexed schedule errors together, keeps focus and rejects duplicate IDs before sending', () => {
+  const s = M.editState(design()), key = 'cadence.wakeWindows';
+  const [us, eu] = s.config.cadence.wakeWindows;
+  const windows = [us, { ...eu, id: us.id, days: ['mon', 'mon', 'bad'], from: ['08:55'], until: '24:00',
+    desks: ['joe', 'joe', { token: 'private-test-value' }] }];
+  const draft = M.edit(s, key, JSON.stringify(windows));
+  const result = M.review(draft);
+  assert.deepEqual(result.s.errors[key].at, { window: 1, part: 'id' });
+  assert.match(result.error, /same name as wake window 1.*unique/);
+  const { diagnostics } = result.summary;
+  assert.deepEqual(diagnostics.map(d => d.path), ['id', 'days[1]', 'days[2]', 'from', 'until', 'desks[1]', 'desks[2]']
+    .map(part => `${key}[1].${part}`));
+  assert.deepEqual(diagnostics.map(d => d.value), [undefined, 'mon', undefined, undefined, '24:00', 'joe', undefined]);
+  assert.match(diagnostics[1].reason, /duplicate/);
+  assert.match(diagnostics[2].reason, /mon, tue/);
+  assert.match(diagnostics[6].reason, /lowercase desk ID/);
+  assert.ok(!JSON.stringify(result.summary).includes('private-test-value'));
+  assert.deepEqual(result.s.draft, draft.draft);
+  assert.deepEqual(result.rows, []);
+  assert.equal(M.canSend(M.confirm(result.s, true)), false);
+  const duplicateOnly = JSON.stringify([us, { ...eu, id: us.id }]);
+  assert.throws(() => M.buildCandidate(s.config, s.base, { ...s.draft, [key]: duplicateOnly }), /unique name/);
+  const fixed = M.edit(result.s, key, JSON.stringify([us, { ...eu, id: 'fixed' }]));
+  assert.deepEqual(fixed.errors, {});
+  assert.deepEqual(M.review(fixed).summary.diagnostics, []);
+});
+
+test('numeric bounds, array indices and malformed schedules use only safe diagnostic context', () => {
+  const base = M.valuesOf(design()), key = 'cadence.wakeWindows', secret = 'private-test-value';
+  const draft = { ...base, 'amy.routines.morning': secret.repeat(10), 'cadence.usOpenArm': '25:01',
+    'quota.grok.reservePct': '101', 'desks.stage0.capEur': '-0,01', 'desks.maxBusyDesks': '0',
+    'desks.keep': 'ABC,ABC', [key]: secret, 'secretSlots.janus': secret };
+  const summary = M.summarizeChanges(base, draft);
+  assert.deepEqual(summary.diagnostics.map(({ path, value }) => [path, value]), [
+    ['desks.maxBusyDesks', 0], ['desks.stage0.capEur', -0.01], ['desks.keep[3]', undefined],
+    ['quota.grok.reservePct', 101], ['cadence.usOpenArm', '25:01'], [key, undefined], ['amy.routines.morning', undefined],
+  ]);
+  assert.match(summary.diagnostics[0].reason, /from 1 to 32/);
+  assert.match(summary.diagnostics[1].reason, /from 0 to 1.000.000/);
+  assert.match(summary.diagnostics[3].reason, /from 0 to 100/);
+  assert.ok(!JSON.stringify(summary).includes(secret));
+  const [w] = design().cadence.wakeWindows;
+  for (const [windows, path, reason] of [
+    [{ token: secret }, key, /list/],
+    [[null], `${key}[0]`, /object/],
+    [[{ ...w, [secret]: secret }], `${key}[0]`, /accepts only/],
+    [[{ ...w, desks: { j: secret } }], `${key}[0].desks`, /list of desks/],
+    [[{ ...w, id: 'BAD ' + secret }], `${key}[0].id`, /lowercase/],
+    [[{ ...w, desks: Array(33).fill(secret) }], `${key}[0].desks`, /at most 32/],
+  ]) {
+    const invalid = M.summarizeChanges(base, { ...base, [key]: JSON.stringify(windows) });
+    assert.equal(invalid.diagnostics[0].path, path);
+    assert.match(invalid.diagnostics[0].reason, reason);
+    assert.ok(!JSON.stringify(invalid).includes(secret));
+  }
 });
 
 test('diff model: Before and After in plain words; the kept floor always shows', () => {
