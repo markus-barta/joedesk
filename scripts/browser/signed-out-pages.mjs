@@ -46,6 +46,7 @@ try {
   // this fixture server's successful script and stylesheet responses,
   // including their exact MIME and security headers, across reloads.
   const assets = new Map();
+  let reloadReads = null;
   async function serveAsset({ params, sessionId }) {
     const { requestId, request, responseStatusCode, responseHeaders, responseErrorReason } = params;
     if (responseStatusCode === undefined && !responseErrorReason) {
@@ -90,6 +91,17 @@ try {
       if (path === nonAuthOnly) { await send(503, path === 'results.json' ? { reason: 'feed_not_received' } : {}); return; }
       if (fail503 && (!only || path !== only)) { await send(503, '{}'); return; }
       if (expired && (!only || only === path)) {
+        if (reloadReads) {
+          // Keep the worker reads paused until the page's 401 cancels them.
+          // Chrome invalidates their interception IDs as soon as they abort.
+          if (reloadReads.waiting.delete(path)) {
+            assert.ok(m.params.networkId, `${path}: missing network ID`);
+            reloadReads.pending.set(m.params.networkId, path);
+            if (!reloadReads.waiting.size) reloadReads.ready.resolve();
+            return;
+          }
+          await reloadReads.ready.promise;
+        }
         visited.add(`${shape}/${path}`);
         // Manual 302/303 redirects are native opaqueredirect responses on
         // both page and worker fetches, independently for each endpoint.
@@ -428,9 +440,30 @@ try {
     expired = true; only = null;
     await page.evaluate(`window.__joedesk.refresh('state')`);
     const manualGeneration = await page.evaluate('window.__pageGeneration');
-    await page.evaluate(`setTimeout(() => document.querySelector('[data-sign-in-reload]').click(), 0)`);
-    await waitFor(page, `window.__pageGeneration > ${manualGeneration} && document.documentElement.dataset.ready === '1' && document.getElementById('app').hasAttribute('data-last-known')`);
+    // On a cold, still-expired reload, make sign-out race all three worker
+    // reads deterministically. Require Chrome to confirm each cancellation.
+    const waiting = new Set(['history.json', 'history-continuity.json', 'results.json']);
+    const pending = new Map(), aborted = Promise.withResolvers();
+    reloadReads = { waiting, pending, ready: Promise.withResolvers() };
+    const onCancel = m => {
+      if (m.method !== 'Network.loadingFailed' || !page.owns(m.sessionId) || !m.params.canceled || m.params.errorText !== 'net::ERR_ABORTED') return;
+      if (pending.delete(m.params.requestId) && !waiting.size && !pending.size) aborted.resolve();
+    };
+    browser.on(onCancel);
+    let timeout;
+    try {
+      await page.evaluate(`setTimeout(() => document.querySelector('[data-sign-in-reload]').click(), 0)`);
+      await waitFor(page, `window.__pageGeneration > ${manualGeneration} && document.documentElement.dataset.ready === '1' && document.getElementById('app').hasAttribute('data-last-known')`);
+      await Promise.race([aborted.promise, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`Worker reads not canceled: ${[...pending.values()]}`)), 5000);
+      })]);
+    } finally {
+      clearTimeout(timeout);
+      browser.off(onCancel);
+      reloadReads = null;
+    }
     await recover();
+    assert.deepEqual(failures, [], `${stage}: no routing errors`);
   };
   for (const view of plan.views) {
     const { width } = view;

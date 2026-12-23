@@ -73,7 +73,7 @@ export const P4_DATE_PATHS = [
   { name: 'open-position-today-time', source: 'results.js: dayContent; results-model.js: viennaDate', representative: 'partial-days/desk-filtered-reasoned/1440/light' },
   { name: 'receipt-ingress-clock', source: 'transport.js: serverClock, readJSON; feed.js: createFeed; history-worker.js: clockNow', representative: 'ingress/live-stale-recovery/1440/light' },
   { name: 'stale-retained-ago', source: 'results.js: renderStatus; format.js: age; ui.js: ageSpan', representative: 'states/stale-retained/1440/light' },
-  { name: 'worker-date-indexing', source: 'history-worker.js: pollResults; results-model.js: indexResults, viennaDate', representative: 'ingress/live-stale-recovery/1440/light' },
+  { name: 'worker-date-indexing', source: 'feed.js: pollResults; history-worker.js: poll, indexResults; results-model.js: indexResults, viennaDate', representative: 'ingress/live-stale-recovery/1440/light' },
   { name: 'today-rollover-retained-receipt', source: 'results.js: resultsToday, renderResults; results-model.js: addDays', representative: 'partial-days/retained-midnight/1440/light' },
   { name: 'vienna-dst-and-2027-04-01', source: 'results-model.js: viennaDate, marketHoliday; results.js: renderCalendar, tradeRows', representative: 'vienna/dst-calendar/1440/light' },
 ];
