@@ -1,4 +1,46 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { availableParallelism } from 'node:os';
+import { join } from 'node:path';
+
+// Chrome writes a 13-byte IHDR first and an empty IEND last. Check both
+// boundaries without loading every compressed screenshot back into memory.
+const pngStart = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+const pngEnd = Buffer.from('0000000049454e44ae426082', 'hex');
+function checkBytes(fd, position, expected, name) {
+  const bytes = Buffer.allocUnsafe(expected.length);
+  for (let offset = 0; offset < bytes.length;) {
+    const n = fs.readSync(fd, bytes, offset, bytes.length - offset, position + offset);
+    assert.ok(n, `short PNG read: ${name}`);
+    offset += n;
+  }
+  assert.ok(bytes.equals(expected), `invalid PNG: ${name}`);
+}
+
+export function readPreviewFiles(dir, pngNames) {
+  const directory = fs.lstatSync(dir);
+  assert.ok(directory.isDirectory());
+  assert.equal(directory.mode & 0o777, 0o700);
+  const names = ['summary.json', ...pngNames];
+  const files = new Set(fs.readdirSync(dir));
+  assert.ok(files.size === names.length && names.every(name => files.has(name)), 'missing or unexpected capture/profile files');
+  let summary;
+  for (const name of names) {
+    const fd = fs.openSync(join(dir, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd);
+      assert.ok(stat.isFile(), `regular file required: ${name}`);
+      assert.equal(stat.mode & 0o777, 0o600, name);
+      if (name === 'summary.json') summary = JSON.parse(fs.readFileSync(fd));
+      else {
+        assert.ok(stat.size >= 8 + 25 + pngEnd.length, `short PNG: ${name}`);
+        checkBytes(fd, 0, pngStart, name);
+        checkBytes(fd, stat.size - pngEnd.length, pngEnd, name);
+      }
+    } finally { fs.closeSync(fd); }
+  }
+  return summary;
+}
 
 export function runPreviewPair(proxy, actor, { negatives = [], ...options } = {}) {
   return runPreviewCaptures([proxy, actor, ...negatives], options);

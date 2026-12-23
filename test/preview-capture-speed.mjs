@@ -44,6 +44,51 @@ test('a failed batch joins every running browser, reports in case order and stop
   assert.deepEqual(events, ['closed', 'one', 'two', 'three']);
 });
 
+const { version } = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
+const health = { version, schemaVersion: 'joedesk.contracts.v2' };
+function mockBrowser(readHealth, { shots = [], waits = [], crops = [] } = {}) {
+  let mobile = false, metrics;
+  const leaf = { textContent: 'synthetic', getAttribute: () => null };
+  const document = { querySelector: () => ({ ...leaf, querySelectorAll: () => [leaf] }) };
+  return {
+    on() {}, off() {}, close() {},
+    async send(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') metrics = params;
+      if (method === 'Emulation.setTouchEmulationEnabled') mobile = params.enabled;
+      if (method === 'Page.captureScreenshot') {
+        if (params.clip?.width === 350) crops.push('capture');
+        if (params.clip?.width !== 1) shots.push(params); // Ignore the pointer reset.
+        return { data: 'iVBORw0KGgo=' };
+      }
+      if (method !== 'Runtime.evaluate') return {};
+      const source = params.expression;
+      let value = true;
+      if (source.includes('inspectSections(')) value = runInNewContext(source, { document });
+      else if (source.includes('const response = await fetch')) value = readHealth();
+      else if (source.includes('matchMedia')) value = mobile ? 'no hover, coarse' : 'hover, fine';
+      else if (source.includes('scrollHeight')) value = 1400;
+      else if (source.includes('getBoundingClientRect')) {
+        crops.push('measure');
+        value = { x: 5, y: 10, width: 350, height: 300, scale: 1 };
+      } else if (source.includes('requestAnimationFrame')) {
+        let frames = 0, scrolled = false;
+        value = await runInNewContext(source, {
+          innerWidth: metrics.width, innerHeight: metrics.height, devicePixelRatio: metrics.deviceScaleFactor,
+          document: { querySelector: selector => ({
+            scrollIntoView({ block }) { scrolled = true; crops.push([selector, block, frames]); },
+          }) },
+          requestAnimationFrame(fn) { frames++; fn(); },
+          setTimeout(fn, delay) {
+            if (scrolled) crops.push(frames);
+            waits.push([frames, delay]); fn();
+          },
+        });
+      }
+      return { result: { value } };
+    },
+  };
+}
+
 test('CI keeps both paint frames, every health read and all full-page and clipped PNGs', async t => {
   const previous = process.env.CI;
   const dirs = [];
@@ -51,50 +96,24 @@ test('CI keeps both paint frames, every health read and all full-page and clippe
     if (previous === undefined) delete process.env.CI; else process.env.CI = previous;
     for (const dir of dirs) await discard(dir, 'preview speed test');
   });
-  const { version } = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
   const captures = [];
   for (const ci of ['false', 'true']) {
     process.env.CI = ci;
     const dir = scratch('joed-preview-speed-'); dirs.push(dir);
     const options = parseArgs(['--base-url', 'http://127.0.0.1:8080/joe/', '--out', dir]);
-    const shots = [], waits = [];
-    let mobile = false, reads = 0;
-    const leaf = { textContent: 'synthetic', getAttribute: () => null };
-    const document = { querySelector: () => ({ ...leaf, querySelectorAll: () => [leaf] }) };
-    const browser = {
-      on() {}, off() {}, close() {},
-      async send(method, params) {
-        if (method === 'Emulation.setTouchEmulationEnabled') mobile = params.enabled;
-        if (method === 'Page.captureScreenshot') {
-          if (params.clip?.width !== 1) shots.push(params); // Ignore the pointer reset.
-          return { data: 'iVBORw0KGgo=' };
-        }
-        if (method !== 'Runtime.evaluate') return {};
-        const source = params.expression;
-        let value = true;
-        if (source.includes('inspectSections(')) value = runInNewContext(source, { document });
-        else if (source.includes('const response = await fetch')) {
-          reads++;
-          value = { version, schemaVersion: 'joedesk.contracts.v2' };
-        } else if (source.includes('matchMedia')) value = mobile ? 'no hover, coarse' : 'hover, fine';
-        else if (source.includes('scrollHeight')) value = 1400;
-        else if (source.includes('getBoundingClientRect')) value = { x: 5, y: 10, width: 350, height: 300, scale: 1 };
-        else if (source.includes('requestAnimationFrame')) {
-          let frames = 0;
-          await runInNewContext(source, {
-            requestAnimationFrame(fn) { frames++; fn(); },
-            setTimeout(fn, delay) { waits.push([frames, delay]); fn(); },
-          });
-        }
-        return { result: { value } };
-      },
-    };
-    assert.equal(await capture(options, { launchBrowser: async () => browser, log: () => {} }), 0);
+    const shots = [], waits = [], crops = [], errors = [];
+    let reads = 0;
+    const browser = mockBrowser(() => { reads++; return health; }, { shots, waits, crops });
+    const status = await capture(options, { launchBrowser: async () => browser, log: line => {
+      if (line.includes('exception=')) errors.push(line);
+    } });
+    assert.equal(status, 0, errors.join('\n'));
     assert.equal(reads, 16);
     assert.ok(waits.length >= 16);
     assert.ok(waits.every(([frames, delay]) => frames === 2 && delay === (ci === 'true' ? 0 : 30)));
     assert.equal(shots.length, 16);
     assert.equal(shots.filter(s => s.clip).length, 4);
+    assert.deepEqual(crops, Array(4).fill([['#positions', 'start', 0], 2, 'measure', 'capture']).flat());
     assert.ok(shots.every(s => s.format === 'png' && s.optimizeForSpeed === (ci === 'true' ? true : undefined)));
     const summary = JSON.parse(readFileSync(join(dir, 'summary.json')));
     assertValueFree(summary);
@@ -105,4 +124,22 @@ test('CI keeps both paint frames, every health read and all full-page and clippe
     captures.push({ summary, settles: waits.length, clips: shots.map(s => s.clip) });
   }
   assert.deepEqual(captures[1], captures[0]);
+});
+
+test('a later successful health read cannot hide bad metadata on an earlier screenshot', async t => {
+  const dir = scratch('joed-preview-health-');
+  t.after(() => discard(dir, 'preview health test'));
+  const options = parseArgs(['--base-url', 'http://localhost/joe/', '--out', dir, '--screens', 'desk', '--widths', '1440']);
+  const lines = [];
+  let reads = 0;
+  const browser = mockBrowser(() => reads++ ? health : { ...health, version: 'PRIVATE' });
+  assert.equal(await capture(options, { launchBrowser: async () => browser, log: line => lines.push(line) }), 1);
+  const text = readFileSync(join(dir, 'summary.json'), 'utf8'), summary = JSON.parse(text);
+  assertValueFree(summary);
+  assert.equal(reads, 2);
+  assert.equal(summary.health.version, health.version);
+  assert.equal(summary.counts.checkErrors, 1);
+  assert.deepEqual(summary.checks.map(check => check.checkErrors), [1, 0]);
+  assert.ok(lines.some(line => line.includes('step=health')));
+  assert.doesNotMatch(text + lines.join('\n'), /PRIVATE/);
 });

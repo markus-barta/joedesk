@@ -170,7 +170,7 @@ export function inspectSections(table, notReceived, document) {
 const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 1;
 // Explicit construction at every level. Never spread a DOM/health/error
 // object, stringify it directly, or use its keys as output keys.
-export function serializeSummary(options, health, checks, totals = {}) {
+function projectSummary(options, health, checks, totals = {}) {
   const actor = actorName(options.actor);
   const screens = list(options.screens.join(','), SCREENS, 'summary screens');
   const themes = list(options.themes.join(','), THEMES, 'summary themes');
@@ -195,7 +195,10 @@ export function serializeSummary(options, health, checks, totals = {}) {
   const counts = Object.fromEntries(COUNTERS.map(k => [k, Math.max(count(totals[k] ?? 0), safeChecks.reduce((n, c) => n + c[k], 0))]));
   if (!version || !schemaVersion) counts.checkErrors = Math.max(1, counts.checkErrors);
   counts.failingSections = safeChecks.reduce((n, c) => n + c.sections.filter(s => !s.ok).length, 0);
-  return JSON.stringify({ screens, widths, themes, actor, health: { version, schemaVersion }, permissionsValid: totals.permissionsValid === true, checks: safeChecks, counts }, null, 2) + '\n';
+  return { screens, widths, themes, actor, health: { version, schemaVersion }, permissionsValid: totals.permissionsValid === true, checks: safeChecks, counts };
+}
+export function serializeSummary(options, health, checks, totals) {
+  return JSON.stringify(projectSummary(options, health, checks, totals), null, 2) + '\n';
 }
 export function assertValueFree(summary) {
   // A strict round trip also rejects extra keys, unknown state/section names,
@@ -337,9 +340,17 @@ export async function capture(options, { launchBrowser = launch, log = console.l
       step = 'drain-requests';
       await restriction.drain();
       for (const k of COUNTERS) check[k] = counts[k] - before[k];
+      // Log the same allow-list projection without serializing a throwaway
+      // summary for each screenshot. Only the last health is in summary.json,
+      // so retain failures from earlier responses on their own checks.
+      const projected = projectSummary({ ...options, screens: [screen], widths: [width], themes: [theme] }, health, [check]);
+      if (!check.checkErrors && (!projected.health.version || !projected.health.schemaVersion)) {
+        counts.checkErrors++;
+        check.checkErrors++;
+        logCheckError(log, 'health', new CaptureError('invalid health metadata'));
+      }
       checks.push(check);
-      const projected = JSON.parse(serializeSummary({ ...options, screens: [screen], widths: [width], themes: [theme] }, health, [check])).checks[0];
-      for (const section of projected.sections) log(`${screen} ${width} ${theme} ${section.id}: ${section.ok ? 'ok' : 'failed'}`);
+      for (const section of projected.checks[0].sections) log(`${screen} ${width} ${theme} ${section.id}: ${section.ok ? 'ok' : 'failed'}`);
       log(`${screen} ${width} ${theme}: pageErrors=${check.pageErrors} consoleErrors=${check.consoleErrors} blockedRequests=${check.blockedRequests} checkErrors=${check.checkErrors}`);
     }
   } catch (error) {

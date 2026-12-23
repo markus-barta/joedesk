@@ -9,15 +9,21 @@ import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { startBoard, ACTOR, NOW, at, read } from './browser/board.mjs';
 import { designFleet, designActions, designSnapshot } from './browser/settings-fixtures.mjs';
-import { runPreviewPair } from './browser/preview-pair.mjs';
+import { readPreviewFiles, runPreviewPair } from './browser/preview-pair.mjs';
 import { scratch, discard } from './browser/scratch.mjs';
-import { assertValueFree, passed } from './preview-capture.mjs';
+import { assertValueFree, passed, privateOutput } from './preview-capture.mjs';
 
 if (process.env.CI !== 'true') throw new Error('Synthetic preview browser smoke is CI-only');
 if (process.argv.length !== 4) throw new Error('Usage: node scripts/preview-capture-ci.mjs EXISTING_PRIVATE_PROXY_OUTPUT EXISTING_PRIVATE_ACTOR_OUTPUT');
 const out = resolve(process.argv[2]);
 const actorOut = resolve(process.argv[3]);
 assert.ok(realpathSync(out) !== realpathSync(actorOut), 'Preview captures require separate output directories');
+// Fail before starting the board or either browser if the pair cannot pass.
+for (const dir of [out, actorOut]) {
+  privateOutput(dir, []);
+  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(readdirSync(dir).length, 0, 'Preview captures require empty output directories');
+}
 const { snapshot, history } = designSnapshot();
 snapshot.positions.rows.push(read('fixtures/positions-unmapped.json'));
 assert.ok(snapshot.positions.rows.some(row => row.scope === 'keep'));
@@ -82,23 +88,20 @@ async function run(dir, extra, { baseUrl, write = text => process.stdout.write(t
   return code;
 }
 function checkCapture(dir, actor) {
-  const summary = JSON.parse(readFileSync(join(dir, 'summary.json')));
+  const screens = ['desk', 'positions', 'settings', 'results'], widths = [1440, 390], themes = ['light', 'dark'];
+  const pngNames = screens.flatMap(screen => widths.flatMap(width => themes.map(theme => `${screen}-${width}-${theme}.png`)));
+  const summary = readPreviewFiles(dir, pngNames);
   assertValueFree(summary);
   assert.ok(passed(summary));
+  assert.deepEqual(summary.screens, screens);
+  assert.deepEqual(summary.widths, widths);
+  assert.deepEqual(summary.themes, themes);
   assert.equal(summary.actor, actor);
   assert.equal(summary.counts.writeBlocked, 0);
   assert.equal(summary.checks.length, 16);
   assert.ok(summary.checks.every(c => c.sections.every(s => s.ok)));
   assert.ok(summary.checks.filter(c => c.screen === 'desk').every(c => c.sections.find(s => s.id === 'history').nonEmpty));
   assert.ok(summary.checks.filter(c => c.screen === 'results').every(c => c.sections.find(s => s.id === 'results').allowedEmpty));
-  const files = readdirSync(dir);
-  assert.equal(files.filter(f => f.endsWith('.png')).length, 16);
-  assert.equal(files.length, 17, 'no unexpected capture/profile files');
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
-  for (const file of files) {
-    assert.equal(statSync(join(dir, file)).mode & 0o777, 0o600);
-    if (file.endsWith('.png')) assert.ok(readFileSync(join(dir, file)).subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
-  }
 }
 const scratchDirs = [];
 try {
