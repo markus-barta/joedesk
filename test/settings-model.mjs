@@ -272,6 +272,9 @@ test('account start rendered form requires confirmation, invalidates edited/stal
     $('#accountStartForm').hidden = false;
     $('#accountStartAmount').value = '14.34'; page.reviewAccountStart();
     $('#accountStartConfirmed').checked = true;
+    stored = { accountStart: { date: '2024-02-29', amountEur: 13.34 }, reason: null };
+    await board.refreshBoardSettings(); page.renderAccountStart();
+    assert.equal($('#accountStartSave').disabled, false, 'a reordered refresh preserves the review');
     stored = { accountStart: { amountEur: 15.34, date: '2024-02-29' }, reason: null };
     await board.refreshBoardSettings(); page.renderAccountStart();
     assert.equal($('#accountStartSave').disabled, true);
@@ -294,12 +297,26 @@ test('account start rendered form requires confirmation, invalidates edited/stal
     await page.saveAccountStart(event);
     assert.deepEqual(JSON.parse(calls.at(-1).body), { accountStart: null });
     assert.equal(board.accountStart(), null);
+    stored = { accountStart: null, reason: 'missing' }; await board.refreshBoardSettings();
+    $('#accountStartForm').hidden = false; page.resetAccountReview(); page.reviewAccountStart();
+    $('#accountStartConfirmed').checked = true;
+    stored = { accountStart: null, reason: 'invalid' }; await board.refreshBoardSettings();
+    const before = calls.length;
+    await page.saveAccountStart(event);
+    assert.equal(calls.length, before, 'a different reason for null needs a new review');
+    assert.equal($('#accountStartConfirmed').checked, false);
+    assert.equal($('#accountStartReviewBox').hidden, true);
+    doc.body = { dataset: { screen: 'system' } };
+    focused = null;
     for (const reason of ['missing', 'invalid', 'unreadable']) {
       stored = { accountStart: null, reason }; await board.refreshBoardSettings();
       $('#accountStartForm').hidden = false; page.resetAccountReview(); page.reviewAccountStart();
       assert.equal($('#accountStartBefore').textContent, `Before: Replace the ${reason} account start with 'not set'.`);
       $('#accountStartConfirmed').checked = true;
-      await page.saveAccountStart(event);
+      const beforeSave = calls.length;
+      await Promise.all([page.saveAccountStart(event), page.saveAccountStart(event)]);
+      assert.equal(calls.length, beforeSave + 1, 'a rapid second submit cannot duplicate a write');
+      assert.equal(focused, 'accountStartConfirmed', 'a response while on System cannot move focus to Settings');
       assert.deepEqual(JSON.parse(calls.at(-1).body), { accountStart: null });
       assert.deepEqual(board.boardSettingsState(), { accountStart: null, reason: 'unset' });
     }
@@ -1816,4 +1833,203 @@ test('JOED-158 p6: Saved-description refusal evaluates all whitespace-separated 
     assert.equal(runInNewContext(evaluated, { document }), false, JSON.stringify(value));
   }
   assert.equal(runInNewContext(evaluated, { document: { querySelectorAll: () => [] } }), true);
+});
+
+test('Account and cap reviews refuse decimals that would silently round or underflow', () => {
+  const snapshot = { accountStart: null, reason: 'unset' }, date = '2024-02-29';
+  for (const amount of ['70368744177664.01', '90071992547409,91']) {
+    const refused = M.reviewAccountStart({ amount, date: '2023-02-29' }, snapshot);
+    assert.deepEqual(Object.keys(refused.errors), ['amount', 'date']);
+    assert.match(refused.errors.amount, /exact cents/);
+    assert.equal(refused.value, undefined);
+  }
+  for (const amount of ['00000001,00', '000.01', '12.30', '90071992547409.90', '70368744177664,02']) {
+    assert.equal(M.reviewAccountStart({ amount, date }, snapshot).value.accountStart.amountEur, Number(amount.replace(',', '.')));
+  }
+  const key = 'desks.stage0.capEur';
+  for (const amount of ['1000000.00000000001', '0.100000000000000001', '0.' + '0'.repeat(324) + '1']) {
+    const r = M.review(M.edit(M.editState(design()), key, amount));
+    assert.equal(r.invalid, key);
+    assert.equal(r.s.draft[key], amount);
+    assert.match(r.error, /rounding/);
+    assert.equal(M.canSend(M.confirm(r.s, true)), false);
+  }
+  assert.equal(M.parseField(M.FIELD[key], '1000000,0000'), 1000000);
+});
+
+test('Settings rejects malformed coverage bounds and unusable histories without losing sparse days', () => {
+  const closedAt = '2026-10-14T15:00:00.000Z', trades = [{ desk: 'joe', closedAt }];
+  for (const bad of [{ trackingStart: '2026-02-30' }, { generatedAt: 'bad' }, { receivedAt: null }, { generatedAt: '' }]) {
+    assert.equal(M.resultsCoverageSummary({ ...bad, trades }), null);
+    assert.equal(M.resultsCoverageSummary({ index: { meta: bad, trades: { n: 1, closedAt: [Date.parse(closedAt)], desk: [1] } } }), null);
+  }
+  assert.equal(M.resultsCoverageSummary({ trades }).count, 1);
+  const times = ['2000-01-01T10:00:00.000Z', closedAt];
+  const history = { value: { points: times.map(t => ({ t })) } };
+  assert.equal(M.historyCoverageSummary(history).days, 2);
+  assert.equal(M.historyCoverageSummary({ ...history, reason: 'auth_required' }), null);
+  assert.equal(M.historyCoverageSummary({ ...history, state: 'unavailable' }), null);
+  history.value.points.reverse();
+  assert.equal(M.historyCoverageSummary(history), null);
+  history.value.points[0] = history.value.points[1];
+  assert.equal(M.historyCoverageSummary(history), null);
+});
+
+test('Conflicts and stored writes require the named version even after another edit or discard', () => {
+  const key = 'desks.maxBusyDesks', config = design();
+  const ready = M.confirm(M.review(M.edit(M.editState(config), key, '6')).s, true);
+  const busy = M.start(ready);
+  assert.equal(M.start(busy), busy);
+  assert.equal(M.discard(busy, another()), busy);
+  assert.equal(M.edit(busy, key, '8'), busy);
+  assert.equal(M.start(M.editState(config)).busy, false);
+  for (const status of [409, 500]) {
+    const result = M.sendOutcome(status, { currentRev: 'fc-000013' }, [key]);
+    const sent = M.finish(busy, result);
+    const edited = M.adopt(M.edit(sent, key, '8'), structuredClone(config));
+    assert.equal(M.bar(edited).buttons.review, false);
+    assert.match(M.review(edited).error, /version 13/);
+    assert.equal(M.canSend(M.confirm(M.review(edited).s, true)), false);
+    const discarded = M.discard(edited, config);
+    assert.equal(discarded.draft[key], status === 500 ? '6' : '5');
+    assert.equal(M.bar(M.edit(discarded, key, '9')).buttons.review, false);
+    const current = another(c => { c.desks.maxBusyDesks = 6; });
+    const retry = M.review(M.adopt(edited, current));
+    assert.equal(retry.error, null);
+    assert.equal(retry.s.config.rev, current.rev);
+    assert.equal(retry.s.draft[key], '8');
+    assert.equal(M.canSend(M.confirm(retry.s, true)), true);
+  }
+  const exhausted = M.edit(M.editState({ ...config, rev: 'fc-999999' }), key, '8');
+  assert.equal(M.nextRev('fc-999999'), null);
+  assert.match(M.review(exhausted).error, /limit/);
+  assert.equal(M.canSend(M.confirm(M.review(exhausted).s, true)), false);
+});
+
+test('A fleet refresh received during a write survives its older receipt, failure or discard', () => {
+  const key = 'desks.maxBusyDesks', ready = M.confirm(M.review(M.edit(M.editState(design()), key, '6')).s, true);
+  const newer = another(c => { c.rev = 'fc-000014'; c.desks.maxBusyDesks = 8; });
+  const busy = M.adopt(M.adopt(M.start(ready), newer), another());
+  assert.equal(busy.config.rev, 'fc-000012');
+  assert.equal(busy.latest, newer);
+  const written = another(c => { c.desks.maxBusyDesks = 6; });
+  for (const response of [{ ok: true, config: written }, { ok: false, stored: true, rev: written.rev }]) {
+    const s = M.finish(busy, { ...response, keys: [key] });
+    assert.equal(s.config, newer);
+    assert.equal(s.base[key], '8');
+    assert.equal(s.outcome.rev, written.rev);
+    assert.equal(M.adopt(s, written).config, newer, 'a late refresh cannot put the POST version back');
+    assert.equal(s.busy, false);
+    assert.equal(M.isDirty(s), false);
+  }
+  const failed = M.finish(busy, M.sendOutcome(0, null, [key]));
+  assert.equal(M.review(failed).s.config, newer);
+  assert.equal(M.review(failed).rows[0].overlap, true);
+  assert.equal(M.discard(failed, design()).config, newer);
+});
+
+async function openFleetEditor(t, config, name) {
+  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
+  const doc = htmlDocument(editor + '<div id="toast"></div>');
+  doc.getElementById = id => doc.querySelector('#' + id);
+  doc.documentElement = { dataset: {} };
+  doc.body = { dataset: {} };
+  const store = new Map(), globals = {
+    document: doc, matchMedia: () => ({ matches: false }), fetch: globalThis.fetch,
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+  const page = await builders('settings.js', ['buildSkeleton', 'toggleWindow', 'update', 'saveDraft', 'discardDraft', 'send', 'fleetReceipt'], name);
+  t.after(() => { clearTimeout(page.toast.timer); leaving.clear(); });
+  const { addTerms } = await import('../public/joe/ui.js');
+  addTerms(M.FIELD_TERMS);
+  page.buildSkeleton();
+  const ctx = { feeds: { 'fleet-config': { value: config } }, states: {}, now: valid.data.receivedAt };
+  page.renderSettings(ctx);
+  return { page, doc, ctx, store };
+}
+
+test('Wake windows can add a desk from a different window and undo its final removal after a tab switch', async t => {
+  const config = design(), key = 'cadence.wakeWindows';
+  config.cadence.wakeWindows[0].desks.push('east-2', 'constructor');
+  const { page, doc, ctx } = await openFleetEditor(t, config, 'new-desks');
+  const change = (i, d) => page.toggleWindow({ wdesk: String(i), d });
+  const windows = () => M.windowsOf(page.settingsState().draft[key]);
+  const button = () => doc.querySelector('[data-wdesk="1"][data-d="east-2"]');
+  assert.equal(button().getAttribute('aria-pressed'), 'false');
+  assert.equal(doc.querySelector('[data-wdesk="0"][data-d="constructor"]').textContent, 'constructor');
+  change(1, 'east-2');
+  assert.deepEqual(windows()[1].desks, ['joel', 'east-2']);
+  assert.equal(button().getAttribute('aria-pressed'), 'true');
+  change(0, 'east-2'); change(1, 'east-2');
+  page.renderSettings(ctx, 'system'); page.renderSettings(ctx, 'settings');
+  assert.equal(button().getAttribute('aria-pressed'), 'false');
+  change(1, 'east-2');
+  assert.deepEqual(windows()[1].desks, ['joel', 'east-2']);
+  const reviewed = M.review({ ...page.settingsState(), config });
+  assert.match(reviewed.rows[0].after, /constructor/);
+  assert.match(M.windowLines(windows()[0]).rest, /constructor/);
+  assert.deepEqual(reviewed.summary.deskOverrides, [{ desk: 'east-2', added: ['eu-morning'], removed: ['us-session'], changed: [] }]);
+
+  const full = design();
+  full.cadence.wakeWindows[0].desks = Array.from({ length: 32 }, (_, i) => 'desk-' + i);
+  page.update(M.editState(full));
+  change(0, 'j');
+  assert.deepEqual(windows(), full.cadence.wakeWindows);
+  assert.match(doc.querySelector('#toast').textContent, /at most 32/);
+  change(0, 'desk-0'); change(0, 'j');
+  assert.equal(windows()[0].desks.length, 32);
+  assert.ok(windows()[0].desks.includes('j'));
+});
+
+test('Fleet send locks controls, rejects mismatched receipts and keeps another tab’s draft during retry', async t => {
+  const config = design(), key = 'desks.maxBusyDesks';
+  const { page, doc, ctx, store } = await openFleetEditor(t, config, 'concurrent-send');
+  const draft = M.edit(M.editState(config), key, '7');
+  const ready = M.confirm(M.review(draft).s, true);
+  const candidate = M.buildCandidate(config, ready.base, ready.draft);
+  const written = withNextFleetRevision(candidate, config.rev);
+  const receipt = { ok: true, rev: written.rev, config: written };
+  const check = (body, status = 200) => page.fleetReceipt({ status, body }, candidate, [key]);
+  for (const bad of [{ ...receipt, rev: 'fc-000014' }, { ...receipt, config }, { ...receipt, config: another() },
+    { ...receipt, config: { ...written, updatedAt: 'bad' } }]) assert.equal(check(bad).ok, false);
+  assert.equal(check({ currentRev: config.rev }, 500).stored, undefined);
+  const reordered = Object.fromEntries(Object.entries(written).reverse());
+  assert.equal(check({ ...receipt, config: reordered }).ok, true);
+  assert.deepEqual(check({ ...receipt, action: { changedKeys: [null] } }).keys, [key]);
+
+  const calls = [];
+  globalThis.fetch = (_, init) => new Promise(resolve => calls.push({ init, resolve }));
+  page.update(ready); page.saveDraft();
+  const first = page.send();
+  await page.send();
+  assert.equal(calls.length, 1);
+  assert.equal(doc.querySelector('#grp-desks').inert, true);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { baseRev: config.rev, config: candidate });
+  calls[0].resolve(Response.json({ ...receipt, config: another() }));
+  await first;
+  assert.equal(doc.querySelector('#grp-desks').inert, false);
+  assert.equal(page.settingsState().draft[key], '7');
+  assert.equal(page.settingsState().confirmed, null);
+  assert.equal(page.settingsState().outcome.ok, false);
+  assert.ok(store.has(M.PREVIEW_KEY));
+  await page.send();
+  assert.equal(calls.length, 1, 'the retry requires review');
+  page.update(M.confirm(M.review({ ...page.settingsState(), config }).s, true));
+  const retry = page.send();
+  page.renderSettings(ctx, 'system');
+  const other = M.previewPayload(M.edit(M.editState(config), key, '8'));
+  store.set(M.PREVIEW_KEY, other);
+  calls[1].resolve(Response.json(receipt));
+  await retry;
+  assert.equal(page.settingsState().outcome.ok, true);
+  assert.equal(page.settingsState().config.rev, written.rev);
+  assert.equal(store.get(M.PREVIEW_KEY), other);
+  page.update(M.edit(M.editState(written), key, '9'));
+  page.discardDraft();
+  assert.equal(store.get(M.PREVIEW_KEY), other);
 });

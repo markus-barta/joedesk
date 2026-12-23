@@ -269,3 +269,75 @@ test('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe indepe
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Board saves reject accessor and serialization hooks before sending anything', async () => {
+  let calls = 0;
+  const client = createBoardSettings({ fetcher: async () => { calls++; return response({ ok: true, ...value, reason: null }); } });
+  const start = { ...value.accountStart };
+  Object.defineProperty(start, 'toJSON', { value: () => null });
+  for (const draft of [{ accountStart: start }, Object.assign(Object.create({ toJSON: () => null }), value),
+    { get accountStart() { throw new Error('must not run'); } },
+    { accountStart: { get amountEur() { throw new Error('must not run'); }, date: '2024-02-29' } }]) {
+    assert.equal((await client.save(draft)).ok, false);
+  }
+  assert.equal(calls, 0);
+  assert.equal((await client.save({ accountStart: Object.assign(Object.create(null), value.accountStart) })).ok, true);
+  assert.equal(calls, 1);
+});
+
+test('Board receipts must match the submitted snapshot through double clicks and caller edits', async () => {
+  const calls = [];
+  const client = createBoardSettings({ fetcher: (_, init) => new Promise(resolve => calls.push({ init, resolve })) });
+  const draft = structuredClone(value);
+  const first = client.save(draft);
+  draft.accountStart.amountEur = 99;
+  assert.equal((await client.save(draft)).ok, false);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].init.body), value);
+  calls[0].resolve(response({ ok: true, ...draft, reason: null }));
+  assert.equal((await first).ok, false, 'a receipt for the subsequent edit cannot confirm the POST');
+  assert.equal(client.snapshot().reason, 'refresh_failed');
+  const retry = client.save(draft);
+  draft.accountStart = null;
+  const receipt = { ok: true, accountStart: { ...value.accountStart, amountEur: 99 }, reason: null };
+  calls[1].resolve(response(receipt));
+  assert.deepEqual(await retry, { ok: true });
+  receipt.accountStart.amountEur = 0;
+  assert.equal(client.accountStart().amountEur, 99);
+});
+
+test('Only an explicit unset receipt confirms clearing the account start', async () => {
+  let reason;
+  const client = createBoardSettings({ fetcher: async () => response({ ok: true, accountStart: null, reason }) });
+  for (reason of ['missing', 'invalid', 'unreadable']) {
+    assert.equal((await client.save({ accountStart: null })).ok, false);
+    assert.equal(client.snapshot().reason, 'refresh_failed');
+    assert.equal((await client.refresh()).ok, true, 'the same reason is valid on GET');
+    assert.equal(client.snapshot().reason, reason);
+  }
+  reason = 'unset';
+  assert.deepEqual(await client.save({ accountStart: null }), { ok: true });
+  assert.equal(client.snapshot().reason, 'unset');
+});
+
+test('A rendering error cannot turn a confirmed write into a failure or skip another listener', async t => {
+  const board = await import('../public/joe/board-settings.js');
+  const { saveBoardSettings } = await import('../public/joe/board-settings-write.js');
+  const failure = new Error('render failed'), errors = [], seen = [];
+  const previous = globalThis.reportError;
+  globalThis.reportError = error => errors.push(error);
+  t.after(() => { if (previous) globalThis.reportError = previous; else delete globalThis.reportError; });
+  const reply = async () => response({ ok: true, ...value, reason: null });
+  const broken = () => { throw failure; };
+  const client = createBoardSettings({ fetcher: reply, changed: broken });
+  t.after(client.stop);
+  assert.deepEqual(await client.save(value), { ok: true });
+  assert.deepEqual(client.accountStart(), value.accountStart);
+  t.mock.method(globalThis, 'fetch', reply);
+  t.after(board.onBoardSettingsChange(broken));
+  t.after(board.onBoardSettingsChange(() => seen.push(board.accountStart())));
+  assert.deepEqual(await saveBoardSettings(value), { ok: true });
+  assert.deepEqual(await board.refreshBoardSettings(), { ok: true });
+  assert.deepEqual(errors, [failure, failure, failure]);
+  assert.deepEqual(seen, [value.accountStart, value.accountStart]);
+});
