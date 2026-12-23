@@ -205,11 +205,12 @@ function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
 // app.js's own navigation (go, the one address path with its screen writer,
 // follow and the first load), run against that browser. Everything else go()
 // touches is a quiet stand-in; a test may put its own in (`extra`).
-const REGIONS = [/^  let shown = [\s\S]*?^  function go\(next[\s\S]*?^  \}$/m, /^  const follow = [\s\S]*?addEventListener\('hashchange', follow\);$/m,
+const REGIONS = [/^  let shown = [\s\S]*?^  function go\(next[\s\S]*?^  \}$/m, /^  const follow = [\s\S]*?addEventListener\('hashchange', follow, \{ signal \}\);$/m,
   /^  try \{ history\.scrollRestoration[\s\S]*?^  go\(first\.screen[^\n]*$/m];
 function boot(source, b, extra = {}) {
   const code = REGIONS.map(re => { const m = re.exec(source); assert.ok(m, `app.js region ${re}`); return m[0]; }).join('\n');
   const ctx = { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, applyRoute, onAddress, createPlaces,
+    signal: new AbortController().signal, cancelAccountInteractions() {}, cancelHistoryInteractions() {},
     screen: 'desk', dirtyHistory: false, freeze: { frozen: () => false }, __joedesk: {}, tips: { hide() {} }, closePop() {}, forgetCharts() {}, forgetResults() {},
     feed: { refreshActions() {} }, guard: (_name, fn) => fn(), render: () => b.render(), SETTINGS_SECTIONS: [], showSection() {},
     $: selector => ({ classList: { toggle: (_name, on) => { if (on) b.show(selector.slice('#scr-'.length)); } } }), $$: () => [],
@@ -218,7 +219,7 @@ function boot(source, b, extra = {}) {
   ctx.window = ctx;
   createContext(ctx);
   runInContext(code, ctx);
-  if (extra.onRoute) runInContext(source.match(/^  onRoute\('results',[\s\S]*?^  \$\('#resultsViews'\)[\s\S]*?^  \}\);/m)[0], ctx);
+  if (extra.onRoute) runInContext(source.match(/^  onRoute\('results',[\s\S]*?^  \$\('#resultsViews'\)[\s\S]*?^  \}, \{ signal \}\);/m)[0], ctx);
   return runInContext('go', ctx);
 }
 
@@ -485,7 +486,10 @@ test('screen writer: the reader’s own change of a shown screen pushes one entr
     b.traverse(1);
     assert.deepEqual([b.win.location.hash, reads.at(-1), b.win.scrollY], [`#results?${day}`, day, 300]);
     // A correction never overwrites an address that changed outside the page and still waits for follow().
-    b.typed('#results?desk=joe', () => assert.equal(writeRoute('results', day), false));
+    b.typed('#results?desk=joe', () => {
+      assert.equal(writeRoute('results', day), false);
+      assert.equal(writeRoute('results', day, { push: true }), false, 'a stale filter cannot overwrite pending navigation');
+    });
     assert.deepEqual([b.win.location.hash, reads.at(-1)], ['#results?desk=joe', 'desk=joe']);
     // app.js writes Results' address only through it: a change pushes, the render corrects.
     assert.match(app, /const commit = \(\) => writeRoute\('results', parseRoute\(resultsUrl\(view\(\)\)\)\.query, \{ push: true \}\);/);
@@ -595,9 +599,11 @@ test('Results switches views in one step and old History shortcuts reveal the re
   const page = globalThis.document = htmlDocument(html), $ = selector => page.querySelector(selector);
   page.body = $('body');
   let click, reads = 0, scrolled = false;
+  const cancelled = [];
   $('#resultsViews').addEventListener = (_, fn) => { click = fn; };
   $('#j-accounting').scrollIntoView = () => { scrolled = $('#howCounted').open; };
   const go = boot(app, b, { $, $$: selector => page.querySelectorAll(selector), document: page,
+    cancelAccountInteractions: () => cancelled.push('account'), cancelHistoryInteractions: () => cancelled.push('curve'),
     onRoute, showResultsView: results.showResultsView, requestResultsRoute: results.requestResultsRoute,
     readHistoryRoute: params => { reads++; readHistoryRoute(params); } });
   const select = view => click({ target: $(`#resultsViews [data-view="${view}"]`) });
@@ -625,9 +631,17 @@ test('Results switches views in one step and old History shortcuts reveal the re
   }
   select('curve');
   assert.equal(b.entries.length, 3);
+  assert.deepEqual(cancelled, ['account']);
+  $('#histCtl').setAttribute('aria-expanded', 'true');
+  $('#histControls').hidden = false;
+  $('#histChart').classList.add('panning');
   b.traverse(-1); checkView('summary');
+  assert.equal($('#histCtl').getAttribute('aria-expanded'), 'false');
+  assert.equal($('#histControls').hidden, true);
+  assert.equal($('#histChart').classList.contains('panning'), false);
   b.traverse(1); checkView('curve');
   select('summary'); checkView('summary');
+  assert.deepEqual(cancelled, ['account', 'curve', 'curve']);
   b.typed('#history?range=day&desk=j,joel&mode=money');
   checkView('curve');
   assert.equal(historyQuery(), 'range=day&desk=j,joel&mode=money');

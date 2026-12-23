@@ -124,8 +124,8 @@
     },
     {
       "path": "public/joe/app.js",
-      "size": 25106,
-      "sha256": "6a36df77c118bd65917e698cf4b2511176139799060d002979b2c9122761b64f"
+      "size": 27959,
+      "sha256": "4801e3e7c5e9605e890c687135af95f617c00ba99df531160683c92d36aca00c"
     },
     {
       "path": "public/joe/board-settings-validation.js",
@@ -164,8 +164,8 @@
     },
     {
       "path": "public/joe/events.js",
-      "size": 12405,
-      "sha256": "1e753a758f58d64b0b8b7a4b8eb6f0a20043b9c24b34c06c10934d305c36415c"
+      "size": 15067,
+      "sha256": "be7721d828c6d836c8e5d5ab04503b2ea0f9f6eec38cfd25ec8aa28d8d08c33c"
     },
     {
       "path": "public/joe/feed.js",
@@ -189,8 +189,8 @@
     },
     {
       "path": "public/joe/fleet-write.js",
-      "size": 1309,
-      "sha256": "376bd2af5e94e482ce98209af31f4a42a97248a9ff4794a9955c7df43a645246"
+      "size": 2496,
+      "sha256": "c5b3f195b95245c77be791c45cb987f546aa6e20a3f0a436155dce5ec3add8d4"
     },
     {
       "path": "public/joe/format.js",
@@ -224,8 +224,8 @@
     },
     {
       "path": "public/joe/host.js",
-      "size": 693,
-      "sha256": "8ed27badd194b5117c4be589134ad94accae1ec4ee11c2ebac457b4ada9d2b5c"
+      "size": 837,
+      "sha256": "0d4ba1454b62aa1cf4ae66b85bd9fe814f0d4b5cbdd04a160f38c7bf34cee624"
     },
     {
       "path": "public/joe/index.html",
@@ -289,8 +289,8 @@
     },
     {
       "path": "public/joe/ui.js",
-      "size": 28729,
-      "sha256": "bd15b8df2de6afdf73df3bb2f6e1e9a5be908a14d7843b6e8d0b7741a1e7c521"
+      "size": 30125,
+      "sha256": "3730ef288f1529c5d20ae1babf79f21a74a8599db991dda0666f634b77e257ab"
     },
     {
       "path": "public/joe/vendor/calver/display.json",
