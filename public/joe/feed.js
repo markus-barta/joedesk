@@ -5,6 +5,7 @@
 // wrong browser clock cannot make old data look fresh.
 import { acceptRead } from './contracts/read.mjs';
 import { REASONS } from './contracts/index.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
 import { boardStates } from './board-state.js';
 import { toColumns, sessionCloses, DESK_IDS } from './history-model.js';
 import { indexResults } from './results-model.js';
@@ -24,13 +25,17 @@ import { readJSON, createBoardSession, documentRegressed, AUTH_FAILURE } from '.
 export function createFeed(onChange, measure = () => {}, version = '', { actionsWanted = () => false, session = createBoardSession() } = {}) {
   let anchor = null, serverPanels = {}, clockWarnings = [], fleetTag = null;
   let frozen = null, selected = null;
+  const lifetime = new AbortController();
+  const active = () => !lifetime.signal.aborted && session.accepting();
   const unsubscribe = session.subscribe(() => {
     frozen = session.signedOut() ? selected ?? select() : null;
-    worker?.postMessage({ frozen: session.signedOut() });
+    try { worker?.postMessage({ frozen: session.signedOut() }); }
+    catch { discardWorker(); }
     onChange('session');
   });
   const read = async (url, init) => {
-    const res = await readJSON(url, init);
+    const res = await readJSON(url, { ...init, signal: lifetime.signal });
+    if (!active()) return null;
     session.accept(new URL(url, 'https://board/joe/').pathname, res);
     return res.evidence === AUTH_FAILURE ? null : res;
   };
@@ -41,19 +46,34 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // Overlapping refreshes await the same bounded attempt, including acceptance.
   const poll = (kind, run) => {
     if (reads.has(kind)) return reads.get(kind);
+    if (!active()) return Promise.resolve();
     const promise = run().finally(() => { if (reads.get(kind) === promise) reads.delete(kind); });
     reads.set(kind, promise);
     return promise;
   };
   const now = () => frozen ? frozen.now : (anchor ? new Date(Math.round(anchor.serverMs + performance.now() - anchor.perf)).toISOString() : null);
   const settle = (key, value) => { feeds[key] = value; };
+  // Keep the accepted snapshot or index together with its original receipt.
+  // Neither sequence nor receipt may go backwards.
+  function retainOnFailure(kind, value, reason) {
+    const prior = feeds[kind];
+    if (!prior?.value) return false;
+    const replay = documentRegressed(prior.value, value);
+    if (value && !replay) return false;
+    settle(kind, { ...prior, reason: replay ? 'sequence_replayed' : reason ?? 'refresh_failed' });
+    onChange(kind);
+    return true;
+  }
 
   // state.json's serverNow owns the clock once it has answered; until then
   // any other read's stamp (or, failing that, its HTTP date) anchors it.
   function anchorTo(serverNow, source, perf = performance.now()) {
     const ms = Date.parse(serverNow ?? '');
     if (!Number.isFinite(ms)) return;
-    if (source === 'state' || !anchor || (anchor.source !== 'state' && (source === 'stamp' || anchor.source === 'date'))) {
+    // Independent bodies can finish in either order. Compare their clocks
+    // at the same monotonic instant, but allow state to report real rollback.
+    if (!anchor || source === 'state' || (source === 'stamp' && anchor.source === 'date') ||
+        (source === anchor.source && ms - perf > anchor.serverMs - anchor.perf)) {
       anchor = { serverMs: ms, perf, source };
     }
   }
@@ -67,19 +87,25 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
 
   function pollState() { return poll('state', async () => {
     const res = await read('./state.json');
-    if (!res || !session.accepting()) return;
-    if (res.status !== 200 || !res.payload?.feeds) {
+    if (!res || !active()) return;
+    const d = res.payload?.feeds?.data;
+    if (res.status !== 200 || !d) {
       // Keep the last good snapshot and its original receipts; only the reason changes.
       anchorFrom(res);
       settle('data', acceptRead('data', { status: res.status === 200 ? 0 : res.status, redirected: res.redirected }, feeds.data));
       onChange('data'); return;
     }
-    anchorTo(res.payload.serverNow, 'state', res.at);
     const started = performance.now();
-    const d = res.payload.feeds.data ?? {};
-    settle('data', acceptRead('data', d.value
+    const accepted = acceptRead('data', d.value
       ? { status: 200, payload: d.value, receivedAt: d.value.receivedAt, generatedAdvancedAt: d.generatedAdvancedAt, gatewayProgress: d.gatewayProgress, reason: d.reason ?? undefined }
-      : { status: 503, payload: { reason: d.reason }, reason: d.reason ?? undefined }, feeds.data));
+      : { status: 503, payload: { reason: d.reason }, reason: d.reason ?? undefined });
+    // The clock and last-good panels belong to the same validated snapshot.
+    // A clean re-serve may still clear a rejection or report clock rollback.
+    if (retainOnFailure('data', accepted.value, accepted.reason)) return;
+    settle('data', accepted);
+    if (accepted.value !== d.value) { onChange('data'); return; }
+    if (validInstant(res.payload.serverNow)) anchorTo(res.payload.serverNow, 'state', res.at);
+    else anchorFrom(res);
     // History and results have their own worker-fed reads; only the data panels carry over.
     const { history: _history, results: _results, ...panels } = res.payload.panels ?? {};
     serverPanels = panels;
@@ -100,18 +126,26 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // unchanged reply. Dispatch alone keeps the read pending: the next refresh would
   // otherwise silently skip the read (for example after a rejected push).
   const workerReads = new Map();
-  const readInWorker = (kind, message) => {
-    let resolve;
-    const promise = new Promise(done => { resolve = done; });
-    workerReads.set(kind, { promise, resolve });
-    worker.postMessage(message);
-    return promise;
-  };
+  function discardWorker() {
+    worker?.terminate?.();
+    worker = null;
+    for (const complete of workerReads.values()) complete(false);
+    workerReads.clear();
+  }
+  const readInWorker = (kind, message) => new Promise(resolve => {
+    // Allow the worker's own 15 s fetch deadline and parsing time. If the
+    // worker itself stalls, resume the same pending polls on the page.
+    const timer = setTimeout(discardWorker, POLL_HISTORY_MS);
+    workerReads.set(kind, handled => { clearTimeout(timer); resolve(handled); });
+    try { worker.postMessage(message); }
+    catch { discardWorker(); }
+  });
   try {
     worker = new Worker(new URL(`./v/${encodeURIComponent(version)}/history-worker.js`, import.meta.url), { type: 'module' });
     worker.onmessage = ({ data }) => {
-      const kind = ['unchanged', 'blocked'].includes(data.kind) ? data.feed : data.kind;
+      const kind = ['unchanged', 'blocked'].includes(data?.kind) ? data.feed : data?.kind;
       const pending = workerReads.get(kind);
+      if (!pending) return;
       workerReads.delete(kind);
       try {
         const paths = kind === 'history' ? ['/joe/history.json', '/joe/history-continuity.json'] : ['/joe/results.json'];
@@ -128,46 +162,41 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
         if (!session.accepting() || evidence.some(([, s]) => s?.auth === true)) return;
         anchorFrom(data, kind);
         measure(`${kind}-worker`, data.ms);
-        // An unchanged hint still carries the attempt's reason and receipt.
-        // It can confirm only the document already held by this page.
-        if (data.kind === 'unchanged') {
-          if (!prior || document?.seq !== prior.seq || document?.receivedAt !== prior.receivedAt) {
-            return;
-          }
-          settle(kind, { ...feeds[kind], reason: reason,
+        // A failed worker read can re-send the old points without their
+        // continuity. Keep the page's columns until a successful re-serve.
+        const same = prior && document?.seq === prior.seq && document?.receivedAt === prior.receivedAt;
+        if (data.kind === 'unchanged' || (kind === 'history' && same && reason)) {
+          if (!same) return;
+          settle(kind, { ...feeds[kind], reason,
             ...(data.generatedAdvancedAt ? { generatedAdvancedAt: data.generatedAdvancedAt } : {}) });
           onChange(kind); return;
         }
-        if (documentRegressed(prior, document)) {
-          settle(kind, { ...feeds[kind], reason: 'sequence_replayed' }); onChange(kind); return;
-        }
+        if (retainOnFailure(kind, document, reason)) return;
         if (kind === 'results') { settle('results', resultsFeed(data.index, reason, data.generatedAdvancedAt)); onChange('results'); return; }
         settle('history', { value: data.meta ? { ...data.meta, columns: data.columns, closes: data.closes } : null, reason });
         onChange('history');
-      } finally { pending?.resolve(); }
+      } finally { pending(true); }
     };
-    worker.onerror = () => {
-      const pending = [...workerReads.values()]; workerReads.clear();
-      worker = null; reads.delete('history'); reads.delete('results');
-      const complete = () => pending.forEach(read => read.resolve());
-      Promise.all([pollHistory(), pollResults()]).then(complete, complete);
+    worker.onerror = worker.onmessageerror = () => {
+      if (!worker) return;
+      discardWorker();
+      // Also refresh idle feeds after a worker crash. Pending callers share
+      // their original promise through the fallback.
+      pollHistory(); pollResults();
     };
   } catch { worker = null; }
 
-  let fallback = null;
   function pollHistory() { return poll('history', async () => {
-    if (worker) return readInWorker('history', 'poll');
+    if (worker && await readInWorker('history', 'poll')) return;
+    if (!active()) return;
     const [res, sidecar] = await Promise.all([read('./history.json'), read('./history-continuity.json')]);
-    if (!res || !sidecar || !session.accepting()) return;
+    if (!res || !sidecar || !active()) return;
     anchorFrom(res, 'history');
     const reason = res.headers?.get('X-Joe-Feed-Reason') ?? undefined;
     const started = performance.now();
     const accepted = acceptRead('history', res.status === 200 ? { status: 200, payload: res.payload, reason }
-      : { status: res.status, redirected: res.redirected, payload: res.payload, reason: res.payload?.reason ?? undefined }, fallback);
-    if (documentRegressed(feeds.history?.value, accepted.value) || (!accepted.value && feeds.history?.value)) {
-      settle('history', { ...feeds.history, reason: documentRegressed(feeds.history.value, accepted.value) ? 'sequence_replayed' : accepted.reason }); onChange('history'); return;
-    }
-    fallback = accepted;
+      : { status: res.status, redirected: res.redirected, payload: res.payload, reason: res.payload?.reason ?? undefined });
+    if (retainOnFailure('history', accepted.value, accepted.reason)) return;
     const v = accepted.value;
     const columns = v ? toColumns(v.points, sidecar.status === 200 ? sidecar.payload : null, v.seq) : null;
     settle('history', { value: v ? { schema: v.schema, seq: v.seq, generatedAt: v.generatedAt, receivedAt: v.receivedAt, compactedThrough: v.compactedThrough ?? null, reason: v.reason ?? null,
@@ -180,33 +209,27 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // original receipt and generation progress through refreshes and rejections.
   const resultsFeed = (index, reason, generatedAdvancedAt) => ({ value: index ? { ...index.meta, index } : null, reason: reason ?? null,
     ...(generatedAdvancedAt ? { generatedAdvancedAt } : {}) });
-  let resultsFallback = null;
   function pollResults() { return poll('results', async () => {
-    if (worker) return readInWorker('results', 'results');
+    if (worker && await readInWorker('results', 'results')) return;
+    if (!active()) return;
     const res = await read('./results.json');
-    if (!res || !session.accepting()) return;
+    if (!res || !active()) return;
     anchorFrom(res, 'results');
     const reason = res.headers?.get('X-Joe-Feed-Reason') ?? undefined;
     const started = performance.now();
-    const previous = resultsFallback;
     const accepted = acceptRead('results', res.status === 200 ? { status: 200, payload: res.payload, reason,
       generatedAdvancedAt: res.headers?.get('X-Joe-Generated-Advanced-At') ?? undefined }
-      : { status: res.status, redirected: res.redirected, payload: res.payload, reason: res.payload?.reason ?? undefined }, previous);
-    if (documentRegressed(feeds.results?.value, accepted.value) || (!accepted.value && feeds.results?.value)) {
-      settle('results', { ...feeds.results, reason: documentRegressed(feeds.results.value, accepted.value) ? 'sequence_replayed' : accepted.reason }); onChange('results'); return;
-    }
-    resultsFallback = accepted;
+      : { status: res.status, redirected: res.redirected, payload: res.payload, reason: res.payload?.reason ?? undefined });
+    if (retainOnFailure('results', accepted.value, accepted.reason)) return;
     const v = accepted.value;
-    const same = v && previous?.value === v && feeds.results?.value;
-    settle('results', same ? { ...feeds.results, reason: accepted.reason }
-      : resultsFeed(v ? indexResults(v) : null, accepted.reason, accepted.generatedAdvancedAt));
+    settle('results', resultsFeed(v ? indexResults(v) : null, accepted.reason, accepted.generatedAdvancedAt));
     measure('results-accept', performance.now() - started);
     onChange('results');
   }); }
 
   function pollFleet() { return poll('fleet', async () => {
     const res = await read('./fleet-config.json', fleetTag ? { headers: { 'If-None-Match': fleetTag } } : {});
-    if (!res || !session.accepting()) return;
+    if (!res || !active()) return;
     anchorFrom(res, 'fleet-config');
     const header = res.headers?.get('X-Joe-Feed-Reason') ?? null;
     // Only a conditional response for the validated saved document can clear
@@ -235,7 +258,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // A failed read keeps the last good log and says why.
   function pollActions() { return poll('actions', async () => {
     const res = await read('./fleet-config/actions.json');
-    if (!res || !session.accepting()) return;
+    if (!res || !active()) return;
     anchorFrom(res);
     const entries = res.status === 200 ? acceptActions(res.payload) : null;
     actions = entries ? { entries, reason: null } : { entries: actions?.entries ?? null, reason: res.auth ? 'auth_required' : res.status === 200 ? 'contract_invalid' : 'refresh_failed' };
@@ -264,7 +287,8 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
 
   let timers = [];
   function start() {
-    pollFleet().then(pollState);
+    if (timers.length || !active()) return;
+    poll('startup', () => pollFleet().then(pollState));
     pollHistory();
     pollResults();
     timers = [
@@ -273,7 +297,12 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       setInterval(() => { if (!session.signedOut()) onChange('tick'); }, TICK_MS),
     ];
   }
-  const stop = () => { timers.forEach(clearInterval); timers = []; worker?.terminate?.(); unsubscribe(); };
+  function stop() {
+    lifetime.abort();
+    timers.forEach(clearInterval); timers = [];
+    discardWorker();
+    unsubscribe();
+  }
   const refresh = () => Promise.all([pollFleet(), pollState(), pollHistory(), pollResults()]);
   return { start, stop, whenIdle: () => Promise.all([...reads.values()]), select, now, settled, signedOut: session.signedOut, refresh, refreshState: pollState, refreshHistory: pollHistory, refreshResults: pollResults, refreshFleet: pollFleet, refreshActions: pollActions, usesWorker: () => Boolean(worker), feeds };
 }

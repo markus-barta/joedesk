@@ -32,6 +32,59 @@ const ctx = (data, seconds = 30, reason = null) => {
   const feeds = { data: { value: data, reason } }, now = at(seconds);
   return { feeds, now, states: boardStates(feeds, now, previous) };
 };
+
+test('missing desks withhold household figures without borrowing household reasons or losing siblings', () => {
+  const [, joe, joel] = exact.desks;
+  for (const desks of [undefined, null, {}, [], [null, joe, joel], [, joe, joel], [{ id: 'j' }, joe, joel]]) {
+    const data = { ...exact, desks, totals: { ...exact.totals, reasons: { equity: 'not_exact_yet' } } };
+    const feeds = { data: { value: data }, 'fleet-config': { value: {} } };
+    const states = boardStates(feeds, at(1), previous);
+    for (const field of MONEY_FIELDS) {
+      assert.equal(states[`desks.j.${field}`].value, null);
+      assert.equal(states[`today.${field}`].value, null);
+      if (desks?.length) assert.equal(states[`desks.joe.${field}`].state, 'fresh');
+    }
+    assert.equal(states['desks.j.equity'].reason, null);
+    assert.equal(classifyDays(states, data).j.kind, 'fault');
+    assert.equal(statusPresentation({ states, feeds, now: at(1) }).reason, 'equity_unavailable');
+    assert.ok(boardDiagnostics(states, feeds, at(1)).some(line => line.includes('Today')));
+  }
+});
+
+test('partial data does not turn missing safety or position evidence into healthy or empty reports', () => {
+  const data = { ...exact, safety: undefined, totals: undefined, positions: {} };
+  const feeds = { data: { value: data } }, now = at(1);
+  const states = boardStates(feeds, now);
+  assert.equal(states.gateway.reason, 'gateway_unconfirmed');
+  assert.equal(states.gateway.ageSeconds, 1);
+  assert.equal(states.positions.value, null);
+  assert.equal(states.kept.value, null);
+  assert.equal(statusPresentation({ states, feeds, now }).reason, 'equity_unavailable');
+  assert.match(boardDiagnostics(states, feeds, now).join(' '), /check-in time is unknown/);
+  assert.deepEqual(data.positions, {});
+});
+
+test('warm broker degradation, disconnection and recovery follow the current check', () => {
+  let prior = previous;
+  for (const [seconds, reason, tone, expected] of [
+    [20, 'gateway_degraded', 'yellow', 'gateway_degraded'],
+    [40, 'gateway_down', 'red', 'gateway_down'],
+    [60, null, 'green', 'board_ok'],
+  ]) {
+    const data = reason ? missing(reason) : structuredClone(exact);
+    data.seq += seconds;
+    data.generatedAt = data.receivedAt = data.safety.gateway.checkedAt = at(seconds);
+    if (reason) Object.assign(data.safety.gateway, { apiSessionReady: false, reason });
+    const feeds = { data: { value: data } }, now = at(seconds + 1);
+    const states = boardStates(feeds, now, prior);
+    const status = statusPresentation({ states, feeds, now });
+    assert.deepEqual([status.tone, status.reason], [tone, expected]);
+    assert.equal(states['desks.j.equity'].retained, Boolean(reason));
+    if (!reason) assert.deepEqual(boardDiagnostics(states, feeds, now), []);
+    prior = states;
+  }
+});
+
 function missing(reason) {
   const data = structuredClone(exact);
   data.generatedAt = data.receivedAt = at(20);

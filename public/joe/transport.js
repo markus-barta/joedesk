@@ -35,17 +35,25 @@ export function serverClock(headers) {
 }
 
 export async function readJSON(url, init = {}, { text = false, fetcher = (...args) => fetch(...args), timeoutMs = 15000 } = {}) {
+  const signal = init.signal;
+  if (signal?.aborted) return { status: 0, evidence: NO_EVIDENCE };
   const controller = new AbortController();
-  let timer, clock = null, at, timedOut = false;
+  let timer, abort, clock = null, at, timedOut = false;
   try {
     const result = await Promise.race([
-      new Promise((_, reject) => { timer = setTimeout(() => { timedOut = true; controller.abort(); reject(new Error('Read timed out')); }, timeoutMs); }),
+      // Bound the entire read, even if the body reader ignores cancellation.
+      new Promise((_, reject) => {
+        abort = () => { reject(new Error('Read aborted')); controller.abort(); };
+        signal?.addEventListener('abort', abort, { once: true });
+        timer = setTimeout(() => { timedOut = true; abort(); }, timeoutMs);
+      }),
       (async () => {
         const response = await fetcher(url, { cache: 'no-store', credentials: 'same-origin', ...init, redirect: 'manual', signal: controller.signal });
+        if (controller.signal.aborted) return { status: 0 };
         at = performance.now();
-        clock = serverClock(response.headers);
         const crossedOrigin = response.redirected && response.url && new URL(response.url).origin !== new URL(url, globalThis.location?.href ?? import.meta.url).origin;
         if (crossedOrigin) return { status: 0, crossedOrigin: true, clock, at };
+        clock = serverClock(response.headers);
         if (response.type === 'opaqueredirect') return { status: 302, redirected: true, auth: true, clock, at };
         if (AUTH.has(response.status)) return { status: response.status, auth: true, clock, at };
         if (response.status === 304) return { status: 304, headers: response.headers, auth: false, clock, at };
@@ -58,6 +66,7 @@ export async function readJSON(url, init = {}, { text = false, fetcher = (...arg
         try {
           if (typeof response.text === 'function') {
             body = await response.text();
+            if (controller.signal.aborted) return { status: 0 };
             if (ok && HTML.test(body)) return { status: 401, auth: true, clock, at };
             payload = JSON.parse(body);
           } else { payload = await response.json(); if (text) body = JSON.stringify(payload); }
@@ -68,7 +77,11 @@ export async function readJSON(url, init = {}, { text = false, fetcher = (...arg
     ]);
     const evidence = result.auth === true ? AUTH_FAILURE : NO_EVIDENCE;
     return { ...result, evidence };
-  } catch { return { status: 0, evidence: NO_EVIDENCE, clock, at, ...(timedOut ? { timedOut: true } : {}) }; } finally { clearTimeout(timer); }
+  } catch { return { status: 0, evidence: NO_EVIDENCE, clock, at, ...(timedOut ? { timedOut: true } : {}) }; }
+  finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
 }
 
 export const readFailure = ({ auth, status }) => auth ? 'auth_required' : status === 404 ? 'route_not_found' : 'refresh_failed';

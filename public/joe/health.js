@@ -5,7 +5,7 @@ import { feedAge, panelState } from './contracts/panel-state.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { isRTH } from './time.mjs';
 import { age } from './format.js';
-import { NOT_EXACT_REASONS, stoppedData, classifyDays, classifyCells } from './board-state.js';
+import { NOT_EXACT_REASONS, stoppedData, classifyDays, classifyCells, boardDesks } from './board-state.js';
 
 // The contract's freshness bound: two 30-second producer cadences.
 export const STALE_AFTER_S = 60;
@@ -101,7 +101,7 @@ const observation = cell => cell?.health ?? { available: cell?.value != null, re
 // Broker connection: API session readiness and its check age, never a port.
 export function brokerState(states, data) {
   const cell = states.gateway;
-  const gateway = data?.safety.gateway;
+  const gateway = data?.safety?.gateway;
   if (gateway?.apiSessionReady === false && ['gateway_down', 'upstream_lost'].includes(gateway.reason)) return { tone: 'bad', word: 'down' };
   if (gateway?.apiSessionReady === false && gateway.reason === 'gateway_degraded') return { tone: 'warn', word: 'degraded' };
   if (cell?.state === 'fresh' && gateway?.apiSessionReady === true) return { tone: 'ok', word: 'OK' };
@@ -111,7 +111,7 @@ export function brokerState(states, data) {
 // Without a check in this snapshot the panel can carry a receipt age, even
 // for a retained gateway. For a real check keep the selector's progress age.
 export function brokerCheckAge(states, data) {
-  if (!data || gatewayCheckAgeMs(data.safety.gateway, data.generatedAt) === null) return null;
+  if (!data || gatewayCheckAgeMs(data.safety?.gateway, data.generatedAt) === null) return null;
   const seconds = states.gateway?.ageSeconds;
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
@@ -147,7 +147,7 @@ export function localBoardHealth(states, feeds, now) {
   const transport = TRANSPORT.includes(feeds.data.reason);
   const rejected = Boolean(feeds.data.reason) && !transport;
   if (states.halt?.value === true) return { tone: 'red', reason: 'halt_on' };
-  if (data.safety.executor?.reason === 'ledger_size_limit') return { tone: 'red', reason: 'ledger_size_limit' };
+  if (data.safety?.executor?.reason === 'ledger_size_limit') return { tone: 'red', reason: 'ledger_size_limit' };
   if (broker.word === 'down') return { tone: 'red', reason: 'gateway_down' };
   if (receipt !== null && receipt >= FEED_STOPPED_S) return { tone: 'red', reason: 'feed_disconnected' };
   if (frozen !== null && frozen >= FEED_STOPPED_S) return { tone: 'red', reason: 'producer_stuck' };
@@ -170,7 +170,7 @@ export function localBoardHealth(states, feeds, now) {
   if (broker.word !== 'OK') return { tone: 'yellow', reason: 'gateway_unconfirmed' };
   // Scoped stalls have no independent age; a fresh envelope cannot date them.
   if (CARRIED_CELLS.some(name => observation(states[name]).retained || stoppedData(states[name]))) return { tone: 'yellow', reason: 'retained_values' };
-  if (data.desks.some(desk => desk.state === 'stuck')) return { tone: 'yellow', reason: 'retained_values' };
+  if (boardDesks(data).some(desk => desk?.state === 'stuck')) return { tone: 'yellow', reason: 'retained_values' };
   if (isRTH(now) && !todayHolds(states, data)) return { tone: 'yellow', reason: 'day_pending' };
   if (isRTH(now)) {
     const opens = Object.values(classifyCells(states, data, 'openPnl'));
@@ -243,10 +243,10 @@ export function boardDiagnostics(states, feeds, now) {
         : 'No numbers have reached the board yet.');
     return problems;
   }
-  const gateway = data.safety.gateway;
+  const gateway = data.safety?.gateway;
   const broker = brokerState(states, data);
   const { receipt, frozen } = dataAge(feeds, now);
-  if (states.halt?.value === true) problems.push(`The emergency stop is on${data.safety.haltReason ? `: ${cellReason(data.safety.haltReason, states)}` : ''}.`);
+  if (states.halt?.value === true) problems.push(`The emergency stop is on${data.safety?.haltReason ? `: ${cellReason(data.safety.haltReason, states)}` : ''}.`);
   if (broker.word === 'down' || broker.word === 'degraded') problems.push(`The broker connection is ${broker.word === 'down' ? 'down' : 'unstable'}: ${cellReason(gateway.reason, states)}.`);
   else if (broker.word === 'unsure') {
     const gatewayAge = brokerCheckAge(states, data);
@@ -270,7 +270,7 @@ export function boardDiagnostics(states, feeds, now) {
     if (cell?.retained && cell.value) problems.push(`${LABEL[id]}’s money is carried from ${age(cell.ageSeconds)} ago (${cellReason(cell.reason, states)}).`);
     else if (cell?.value == null && cell?.reason && !notExact(cell)) problems.push(`${LABEL[id]}’s money is unavailable: ${cellReason(cell.reason, states)}.`);
   }
-  for (const desk of data.desks) if (desk.state === 'stuck') problems.push(`${desk.label} is stuck: ${STUCK_REASON}.`);
+  for (const desk of boardDesks(data)) if (desk?.state === 'stuck') problems.push(`${desk.label} is stuck: ${STUCK_REASON}.`);
   if (isRTH(now)) {
     // The same classifier as the light: each Today fault, household or desk, once.
     const days = classifyDays(states, data);

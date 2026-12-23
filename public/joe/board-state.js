@@ -24,12 +24,14 @@ export const notExactDash = cell => cell?.value == null && NOT_EXACT_REASONS.has
 export const trustedCurrent = cell => cell?.value != null && cell.state === 'fresh' && !cell.reason && !outageValue(cell) &&
   (cell.valueSource == null || cell.valueSource.status === 'available');
 const DESKS = ['j', 'joe', 'joel'];
+export const boardDesks = data => Array.isArray(data?.desks) ? data.desks : [];
+const deskFor = (data, id) => boardDesks(data).find(desk => desk?.id === id);
 
 // Every channel a P&L figure has on the wire besides the board's own cell:
 // its money reason and its source's status and reason. A desk
 // without its own source uses the snapshot's, as the selector does.
 export function pnlChannels(data, scope, field) {
-  const desk = scope === 'today' ? null : data?.desks?.find(d => d.id === scope);
+  const desk = scope === 'today' ? null : deskFor(data, scope);
   const bag = scope === 'today' ? data?.totals : desk?.money;
   const period = field === 'dayPnl' ? 'day' : 'open';
   return { moneyReason: bag?.reasons?.[field] ?? null, source: (desk?.pnlSources?.[period] ?? data?.pnlSources?.[period]) ?? null };
@@ -100,8 +102,21 @@ export function withGenerationAge(cell, feed, now) {
     : cell;
 }
 
+// The shared selector expects complete containers. Supply only those shapes
+// for partial views, without synthesizing amounts or a known-empty position list.
+function selectorData(data) {
+  if (!data) return data;
+  const desks = boardDesks(data).filter(Boolean).map(desk => desk.money ? desk : { ...desk, money: {} });
+  const rows = data.positions?.rows;
+  const positions = Array.isArray(rows) && !rows.includes(null) && !rows.includes(undefined) ? data.positions : undefined;
+  return { ...data, desks, positions, totals: data.totals ?? {}, safety: data.safety ?? {} };
+}
+
 export function boardStates(feeds, now, previous = {}, readAt = {}) {
-  const states = panelStates(feeds, now, previous);
+  const data = selectorData(feeds.data?.value);
+  const symbols = feeds['fleet-config']?.value?.desks?.keep;
+  const keepSymbols = Array.isArray(symbols) ? symbols : [];
+  const states = panelStates(data ? { ...feeds, data: { ...feeds.data, value: data } } : feeds, now, previous, keepSymbols);
   for (const name of ['gateway', 'halt', 'executor', 'history', 'results', 'fleet-config']) {
     const cell = states[name];
     // A producer rejection can also say clock_regressed. Keep the known
@@ -109,10 +124,10 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
     if (cell.valueReceivedAt > now || (cell.reason === 'clock_regressed' && cell.valueReceivedAt > readAt[name]))
       cell.ageSeconds = null;
   }
-  const data = feeds.data?.value;
   const fieldReason = (name, field) => {
-    const desk = name.startsWith('desks.') ? data?.desks.find(d => d.id === name.split('.')[1]) : null;
-    const bag = desk?.money ?? data?.totals;
+    const household = name.startsWith('today.');
+    const desk = household ? null : deskFor(data, name.split('.')[1]);
+    const bag = household ? data?.totals : desk?.money;
     const period = field === 'dayPnl' ? 'day' : field === 'openPnl' ? 'open' : null;
     return [bag?.reasons?.[field], period ? (desk?.pnlSources?.[period] ?? data?.pnlSources?.[period])?.reason : null];
   };
@@ -146,7 +161,7 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
     // stopped feed spans midnight. Receipt time cannot freshen old evidence.
     let differentDay = false;
     if (field === 'dayPnl' && cell.value != null) {
-      const desk = name.startsWith('desks.') ? data?.desks.find(d => d.id === name.split('.')[1]) : null;
+      const desk = name.startsWith('desks.') ? deskFor(data, name.split('.')[1]) : null;
       cell.valueSource = cell.retained ? previous[name]?.valueSource ?? null
         : (desk?.pnlSources?.day ?? data?.pnlSources?.day) ?? null;
       const observedAt = cell.retained ? previous[name]?.valueObservedAt ?? cell.valueReceivedAt
@@ -173,7 +188,7 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   }
   // Recheck policy after every prior-array fallback, including retained_values.
   // Withhold moved rows rather than inventing new scope/desk evidence or age.
-  const keep = new Set(['SXR8', 'TSLA', ...(feeds['fleet-config']?.value?.desks.keep ?? [])]);
+  const keep = new Set(['SXR8', 'TSLA', ...keepSymbols]);
   const affectedDesks = new Set();
   for (const row of [...(data?.positions?.rows ?? []), ...(states.positions.value ?? []), ...(states.kept.value ?? [])]) {
     if (keep.has(row.symbol) !== (row.scope === 'keep') || (keep.has(row.symbol) && row.desk !== null))
