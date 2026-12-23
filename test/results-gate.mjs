@@ -123,10 +123,10 @@ test('every documented date code path declares exactly one exercised representat
   const declared = [...plan.matchAll(/\{ name: '([^']+)', source: '([^']+)', representative: '([^']+)' \}/g)]
     .map(([, name, source, representative]) => ({ name, source, representative }));
   const documented = [...readme.matchAll(/^\| `([^`]+)` \| (.+) \| `([^`]+)` \|$/gm)]
-    .map(([, name, , representative]) => ({ name, representative }));
+    .map(([, name, source, representative]) => ({ name, source, representative }));
   assert.deepEqual(declared, P4_DATE_PATHS);
   assert.ok(declared.length > 0);
-  assert.deepEqual(documented, declared.map(({ name, representative }) => ({ name, representative })));
+  assert.deepEqual(documented, declared);
   assert.equal(new Set(declared.map(path => path.name)).size, declared.length);
   const selected = selectP4Views({ zoneSubset: true });
   for (const path of declared) {
