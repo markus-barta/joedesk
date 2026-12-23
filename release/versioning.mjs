@@ -1,6 +1,9 @@
 // Explicit schemes: never infer one from punctuation or SemVer shape.
-export const CALENDAR_SCHEMES = ['inspr-calendar-v2', 'inspr-calver-3'];
-export function parseVersion({ version_scheme: scheme, version }) {
+export const CALENDAR_SCHEMES = Object.freeze(['inspr-calendar-v2', 'inspr-calver-3']);
+const validChannel = channel => typeof channel === 'string' && channel.length > 0 && !/\s/.test(channel);
+
+export function parseVersion(release) {
+  const { version_scheme: scheme, version } = release ?? {};
   if (typeof version !== 'string') throw new Error('version_required');
   let digits;
   if (CALENDAR_SCHEMES.includes(scheme)) {
@@ -24,8 +27,9 @@ export function parseVersion({ version_scheme: scheme, version }) {
 
 export function reserveVersion(previous, utc) {
   parseVersion(previous);
-  if (!Number.isSafeInteger(previous.release_sequence) || previous.release_sequence < 1 || !previous.release_channel) throw new Error('sequence_required');
-  if (!/^20[1-9]\d-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(utc)) throw new Error('reservation_utc_second');
+  if (!Number.isSafeInteger(previous.release_sequence) || previous.release_sequence < 1 ||
+      previous.release_sequence === Number.MAX_SAFE_INTEGER || !validChannel(previous.release_channel)) throw new Error('sequence_required');
+  if (typeof utc !== 'string' || !/^20[1-9]\d-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(utc)) throw new Error('reservation_utc_second');
   const version = utc.replace(/\D/g, '').slice(2) + '.0.0';
   const next = { version_scheme: 'inspr-calver-3', version, release_channel: previous.release_channel, release_sequence: previous.release_sequence + 1 };
   parseVersion(next);
@@ -33,28 +37,35 @@ export function reserveVersion(previous, utc) {
   return next;
 }
 
+function compareVersions(x, y) {
+  if (x.utc) return x.utc < y.utc ? -1 : x.utc > y.utc ? 1 : 0;
+  const left = x.version.split('.'), right = y.version.split('.');
+  for (let i = 0; i < 3; i++) {
+    const d = BigInt(left[i]) - BigInt(right[i]);
+    if (d) return d > 0n ? 1 : -1;
+  }
+  return 0;
+}
+
 export function compareReleases(a, b, anchor) {
   const x = parseVersion(a), y = parseVersion(b);
-  if (a.release_channel !== b.release_channel || !a.release_channel) throw new Error('channel_mismatch');
-  if (CALENDAR_SCHEMES.includes(x.scheme) && CALENDAR_SCHEMES.includes(y.scheme)) return x.version < y.version ? -1 : x.version > y.version ? 1 : 0;
-  if (x.scheme === y.scheme) {
-    if (x.utc) return x.utc < y.utc ? -1 : x.utc > y.utc ? 1 : 0;
-    for (let i = 0; i < 3; i++) { const d = BigInt(x.version.split('.')[i]) - BigInt(y.version.split('.')[i]); if (d) return d > 0n ? 1 : -1; }
-    return 0;
-  }
-  if (!anchor || !Number.isSafeInteger(anchor.first_calendar_sequence) ||
+  if (a.release_channel !== b.release_channel || !validChannel(a.release_channel)) throw new Error('channel_mismatch');
+  const xCalendar = CALENDAR_SCHEMES.includes(x.scheme), yCalendar = CALENDAR_SCHEMES.includes(y.scheme);
+  if (x.scheme === y.scheme || (xCalendar && yCalendar)) return compareVersions(x, y);
+  // An anchor joins exactly one legacy scheme to the shared calendar era.
+  if (xCalendar === yCalendar || !anchor || !Number.isSafeInteger(anchor.first_calendar_sequence) ||
       !Number.isSafeInteger(anchor.last_legacy_sequence) || anchor.last_legacy_sequence < 1 ||
       anchor.first_calendar_sequence !== anchor.last_legacy_sequence + 1 ||
-      anchor.legacy_scheme !== (CALENDAR_SCHEMES.includes(x.scheme) ? y.scheme : x.scheme)) throw new Error('migration_anchor_required');
-  parseVersion({ version_scheme: anchor.legacy_scheme, version: anchor.last_legacy_version });
-  parseVersion({ version_scheme: 'inspr-calver-3', version: anchor.first_calendar_version });
-  for (const r of [a, b]) {
+      anchor.legacy_scheme !== (xCalendar ? y.scheme : x.scheme)) throw new Error('migration_anchor_required');
+  const last = parseVersion({ version_scheme: anchor.legacy_scheme, version: anchor.last_legacy_version });
+  const first = parseVersion({ version_scheme: 'inspr-calver-3', version: anchor.first_calendar_version });
+  for (const [r, parsed, calendar] of [[a, x, xCalendar], [b, y, yCalendar]]) {
     if (!Number.isSafeInteger(r.release_sequence) || r.release_sequence < 1) throw new Error('sequence_required');
-    if (CALENDAR_SCHEMES.includes(r.version_scheme)) {
-      if (r.release_sequence < anchor.first_calendar_sequence || r.version < anchor.first_calendar_version ||
-          (r.release_sequence === anchor.first_calendar_sequence && r.version !== anchor.first_calendar_version)) throw new Error('anchor_mismatch');
-    } else if (r.release_sequence > anchor.last_legacy_sequence ||
-        (r.release_sequence === anchor.last_legacy_sequence && r.version !== anchor.last_legacy_version)) throw new Error('anchor_mismatch');
+    const boundary = calendar ? first : last;
+    const delta = r.release_sequence - (calendar ? anchor.first_calendar_sequence : anchor.last_legacy_sequence);
+    if ((calendar ? delta < 0 : delta > 0) ||
+        (delta === 0 ? parsed.version !== boundary.version : compareVersions(parsed, boundary) !== Math.sign(delta)))
+      throw new Error('anchor_mismatch');
   }
   return Math.sign(a.release_sequence - b.release_sequence);
 }

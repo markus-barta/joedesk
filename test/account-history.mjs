@@ -881,3 +881,82 @@ test('replays, frozen generations and rejected ingress do not write history or d
   assert.equal(model.accept(bad).status, 422);
   assert.ok(writes.every(file => file === 'feed-rejections.json'));
 });
+
+test('continuity stays read-only on an unclassified read failure and reopens replaced evidence', t => {
+  const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
+  const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
+  writeFileSync(file, JSON.stringify(claims));
+  const read = fs.readFileSync;
+  const fault = t.mock.method(fs, 'readFileSync', () => { throw new Error('device unavailable'); });
+  assert.deepEqual(openHistoryContinuity(file), { value: emptyContinuity(), writable: false });
+  assert.equal(fault.mock.callCount(), 2);
+  fault.mock.restore();
+  assert.deepEqual(JSON.parse(readFileSync(file)), claims);
+
+  writeFileSync(file, '{');
+  t.mock.method(fs, 'readFileSync', function(fd, ...args) {
+    const bytes = read.call(this, fd, ...args);
+    atomicWrite(file, claims, 4096);
+    return bytes;
+  }, { times: 1 });
+  assert.deepEqual(openHistoryContinuity(file), { value: claims, writable: true });
+  assert.deepEqual(JSON.parse(readFileSync(file)), claims);
+  assert.deepEqual(readdirSync(dataDir), ['history-continuity.json']);
+});
+
+test('persisted claims need a sequence, ordered canonical instants and nonoverlapping pairs', t => {
+  const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
+  const exact = { ...emptyContinuity(Number.MAX_SAFE_INTEGER),
+    intervals: [['0000-01-01T00:00:00.000Z', T0], [T0, '9999-12-31T23:59:59.999Z']] };
+  for (const value of [emptyContinuity(), exact]) {
+    writeFileSync(file, JSON.stringify(value));
+    assert.deepEqual(openHistoryContinuity(file), { value, writable: true });
+  }
+  for (const bad of [{ ...exact, historySeq: null }, { ...exact, historySeq: Number.MAX_SAFE_INTEGER + 1 },
+    ...[[[T0, T0]], [[at(1), T0]], [[T0, at(2)], [at(1), at(3)]], [[T0, '2027-02-29T00:00:00.000Z']],
+      [[T0, '2026-10-25T00:00:00Z']]].map(intervals => ({ ...exact, intervals }))]) {
+    const before = new Set(readdirSync(dataDir).filter(name => name.includes('.damaged-')));
+    writeFileSync(file, JSON.stringify(bad));
+    assert.deepEqual(openHistoryContinuity(file), { value: emptyContinuity(), writable: true });
+    const saved = readdirSync(dataDir).filter(name => !before.has(name));
+    assert.equal(saved.length, 1);
+    assert.match(saved[0], /^history-continuity\.json\.damaged-/);
+    assert.deepEqual(JSON.parse(readFileSync(join(dataDir, saved[0]))), bad);
+    assert.equal(openHistoryContinuity(file).writable, true);
+    assert.equal(readdirSync(dataDir).length, before.size + 1);
+  }
+});
+
+test('multi-year restart keeps the 20-minute boundary, exact claims and independent missing-desk gaps', async t => {
+  const { toColumns, observedInterval, continuitySeries, coverageUnknownAt } = await import('../public/joe/history-model.js');
+  const { dataDir } = setup(t);
+  const gap = GAP_MS / 1000, now = at(1100 * 86400);
+  const times = [0, gap, 2 * gap + 0.001, 4 * gap, 6 * gap, 8 * gap, 10 * gap].map(at);
+  const desk = { money: { equity: eur('0') } };
+  const points = times.map((time, i) => ({ t: time, desks: { joe: desk, ...(i === 3 ? {} : { j: desk }) }, totals: {} }));
+  const history = { schema: CONTRACTS.contracts.history, seq: 9, generatedAt: now, receivedAt: now,
+    points, compactedThrough: times.at(-1) };
+  measureHistory(history);
+  atomicWrite(join(dataDir, 'history-state.json'), historyEnvelope(history), HISTORY_CAP);
+  const intervals = [[times[2], times[3]], [times[3], times[4]]];
+  const file = join(dataDir, 'history-continuity.json');
+  // The last pair skips a retained observation and cannot confer coverage.
+  atomicWrite(file, { ...emptyContinuity(9), intervals: [...intervals, [times[4], times[6]]] }, 4096);
+  const model = createReadModel({ dataDir, clock: () => now });
+  assert.deepEqual(model.historyContinuity().intervals, intervals);
+  const cols = toColumns(model.feeds().history.value.points, model.historyContinuity(), history.seq);
+  assert.deepEqual(times.map((_, i) => observedInterval(cols, i)), [false, true, false, true, true, false, false]);
+  const through = Date.parse(times[2]);
+  assert.equal(coverageUnknownAt(cols, through - 1, through), true);
+  assert.equal(coverageUnknownAt(cols, through, through), false);
+  assert.equal(coverageUnknownAt(cols, through - 1, through - 1), false);
+  const gaps = id => continuitySeries(cols, id, 'all', cols.t[4]).gaps.map(g => [g[0].x, g.at(-1).x]);
+  assert.deepEqual(gaps('joe'), [[cols.t[1], cols.t[2]]]);
+  assert.deepEqual(gaps('j'), [[cols.t[1], cols.t[2]], [cols.t[2], cols.t[4]]]);
+  assert.equal(model.accept(snapshot(101, now)).historyReason, null);
+  const reopened = createReadModel({ dataDir, clock: () => now });
+  assert.deepEqual(reopened.historyContinuity(), { ...emptyContinuity(10), intervals });
+  assert.deepEqual(reopened.feeds().history.value.points.map(p => p.t), [...times, now]);
+  atomicWrite(file, { ...emptyContinuity(9), intervals }, 4096);
+  assert.deepEqual(createReadModel({ dataDir }).historyContinuity(), emptyContinuity(10));
+});
