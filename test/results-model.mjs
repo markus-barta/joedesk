@@ -466,7 +466,10 @@ test('JOED-166 modern switches: curves consume transferred coordinates and spars
 
 const DIFFERENTIAL_SEED = 0x166f3003;
 const DIFFERENTIAL_CASES = 2000;
-test('JOED-166/168 differential property: 2000 seeded payloads use frozen modern and exact extreme references in worker and fallback', { timeout: 120000 }, async () => {
+test('JOED-166/168 differential property: 2000 seeded payloads use frozen modern and exact extreme references in worker and fallback', { timeout: 120000 }, async t => {
+  // Compare both indexes at the fixture receipt. A host pause between
+  // refreshResults and select would otherwise age the fallback past 60 s.
+  t.mock.method(performance, 'now', () => 0);
   let state = DIFFERENTIAL_SEED;
   const random = () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) / 4294967296; };
   const pick = values => values[Math.floor(random() * values.length)];
@@ -625,6 +628,81 @@ test('win rate with scratches: ±€ 0,005 decides; ±€ 0,0049 and € 0 are f
   assert.equal(R.units.fees, E('2.8')); assert.equal(R.units.gross, E('4.795'));
   assert.equal(R.units.gross - R.units.fees, R.units.realised, 'gross − fees = realised');
   assert.equal(R.bestDay.date, '2026-10-13'); assert.equal(R.worstDay.date, '2026-10-13');
+});
+
+test('Results keeps sparse closes, genuine zeros and tied trades distinct over three years', () => {
+  const first = '2023-01-03', last = '2026-01-05', at = last + 'T13:00:00.000Z';
+  const opening = closeDay(first, '5010', '0', '4990'), closing = closeDay(last, '5030');
+  delete closing.desks.joe;
+  delete closing.desks.joel;
+  const gap = { date: '2024-02-29', desks: {}, coverage: 'partial', partialReasons: ['history_gap'] };
+  const value = record([closing, gap, opening], [
+    tradeOf('rt-b', 'j', at, '1.00000001'), tradeOf('rt-a', 'j', at, '1.00000001'),
+    tradeOf('rt-early', 'joel', first + 'T15:00:00.000Z', '2.00000002'),
+  ], first);
+  const original = structuredClone(value), ix = M.indexResults(value);
+  const per = M.periodOf('month', last, today, first), desks = Object.freeze(['joel', 'joe', 'j']);
+  const before = structuredClone(ix);
+  assert.equal(M.periodBase(ix, ctxOf(), per, desks), E('10000'));
+  const result = M.rollup(ix, per, desks, ctxOf());
+  assert.deepEqual([result.units.net, result.units.realised, result.trades, result.days, result.best.id],
+    [E('20'), E('2.00000002'), 2, 1, 'rt-a']);
+  const all = { p: 'all', start: first, end: last };
+  const profile = M.tradeProfile(ix, all, desks, today);
+  assert.deepEqual([profile.incomplete, profile.cadence.days, profile.cadence.best.date, profile.cadence.worst.date],
+    [true, 2, first, last]);
+  assert.deepEqual(profile.byDesk.map(row => row.desk), ['j', 'joel']);
+  assert.deepEqual(M.tradeProfile(M.indexResults({ ...value, trades: value.trades.toReversed() }), all, ALL, today), profile);
+  assert.equal(M.curve(ix, all, desks, ctxOf()).pts.filter(p => p.gap).length, 1);
+  assert.equal(M.dayResult(ix, gap.date, desks).count, 0);
+  assert.equal(roll(ix, 'all', today, ALL, ctxOf([E('5030'), 0n])).net, null, 'no carried value for a missing live desk');
+  assert.deepEqual(ix, before);
+  assert.deepEqual(value, original);
+  gap.partialReasons.push('fx_missing');
+  assert.deepEqual(ix.partialDetails.get(gap.date).partialReasons, ['history_gap'], 'the index owns its coverage evidence');
+});
+
+test('Results rejects retired, empty and duplicate selections consistently across money and trade reports', () => {
+  const k = '2026-10-13', per = M.periodOf('day', k, today);
+  const ix = M.indexResults(record([closeDay(k, '5001'), closeDay(today, '6000')], [tradeOf('rt-one', 'j', k + 'T14:00:00.000Z', '1')]));
+  const cols = hm.toColumns([histRow(k + 'T14:00:00.000Z', { j: ['5001', 'j.a'] })]);
+  for (const ids of [[], ['j', 'j'], ['j', 'retired'], ['constructor'], Array(1), null]) {
+    const ctx = M.moneyContext(ix, { ...ctxOf(), cols }, per, ids);
+    const result = M.rollup(ix, per, ids, ctx);
+    assert.deepEqual([result.net, result.dd, result.trades, result.empty], [null, null, 0, false]);
+    assert.equal(M.periodBase(ix, ctx, per, ids), null);
+    assert.deepEqual(M.curve(ix, per, ids, ctx).pts, []);
+    assert.deepEqual(M.intraday(cols, k, ids), { pts: [], cut: null });
+    assert.deepEqual(M.tradesOn(ix, k, ids), []);
+    assert.deepEqual(M.dayResult(ix, k, ids), { count: 0, units: 0n, net: 0 });
+    assert.equal(M.maxAbsDay(ix, ids), 0n);
+    assert.equal(M.tradeProfile(ix, per, ids, today).count, 0);
+    assert.deepEqual(M.feesBySymbol(ix, per, ids, today).rows, []);
+  }
+  assert.equal(M.closeUnits(ix, 3, k), null, 'an invalid column must not alias the next day');
+});
+
+test('Results averages and win rates require exact units and nonnegative integer counts', () => {
+  for (const bad of [null, undefined, -1, 0.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(M.meanTrade(1n, bad), null);
+    assert.equal(M.winRate(bad, 1), null);
+    assert.equal(M.winRate(1, bad), null);
+  }
+  for (const bad of [null, undefined, 0, NaN, Infinity]) assert.equal(M.meanTrade(bad, 1), null);
+  assert.equal(M.meanTrade(-1n, 2), 0n);
+  assert.equal(M.meanTrade(E('-0.01'), 2), E('-0.01'));
+  assert.equal(M.winRate(-0, 0), null);
+  assert.equal(M.winRate(0, 2), 0);
+  assert.equal(M.winRate(1, 7), 13);
+});
+
+test('Results retains the exact euro dip but requires a positive peak for its percentage', () => {
+  for (const peak of ['0', '-1', '0.00000001']) {
+    const ix = M.indexResults(record([closeDay('2026-10-13', peak)]));
+    const r = roll(ix, 'day', today, ['j'], ctxOf([E(peak) - E('1')]));
+    assert.equal(r.units.dd, E('-1'));
+    assert.equal(r.ddPct, E(peak) > 0n ? -10000000000 : null);
+  }
 });
 
 test('profit factor with no losers: none, and no average loss; winners still count', () => {
@@ -835,6 +913,10 @@ test('hero chart: the result so far from € 0, one point per session close, tod
   assert.deepEqual(day.pts.map(p => [new Date(p.x).toISOString().slice(11, 16), p.v]), [['13:30', 0], ['14:00', 2], ['17:00', 1], ['17:42', 3]], 'from the open (flat before it), each point, then now');
   const late = M.curve(ix, M.periodOf('day', today, today, ix.meta.trackingStart), ['j'], ctxOf([E('5004'), null, null], { intraday: [...quiet, moved('11:00', '5000.5')].sort((a, b) => a.t - b.t) }));
   assert.equal(new Date(late.pts[0].x).toISOString().slice(11, 16), '06:00', 'a change before the open widens the window');
+  const tiny = M.curve(ix, M.periodOf('day', today, today), ['j'], ctxOf([E('5003')], {
+    intraday: [flat('06:00'), moved('11:00', '5000.00000001'), ...quiet.slice(2)],
+  }));
+  assert.deepEqual(tiny.pts.slice(0, 2).map(p => p.u), [0n, 1n], 'a pre-open move survives even when both chart values round to zero');
   const blind = M.curve(ix, M.periodOf('day', today, today, ix.meta.trackingStart), ['j'], ctxOf([null, null, null]));
   assert.deepEqual(blind.pts, [], 'no money now and no intraday: nothing drawn, nothing invented');
 });
@@ -959,6 +1041,63 @@ test('basis: a change of bookkeeping basis is shown as such, never as a result, 
   assert.deepEqual(view('week', ['j'], today, moved).R.cut, { desks: ['j'], at: nowMs });
   assert.equal(view('week', ['j'], '2026-10-07', moved).R.cut, null, 'last week ended before it');
   assert.deepEqual(M.basisCuts(cols, { ...snap('j.c'), j: null }, nowMs), inputs.cuts, 'no money now: no basis now to compare');
+});
+
+test('Results basis and intraday reads tolerate a missing desk column and reject damaged observations', () => {
+  const times = ['13:00', '14:00', '15:00'].map(h => today + 'T' + h + ':00.000Z');
+  const cols = hm.toColumns(times.map((t, i) => histRow(t, { j: [String(i), 'j.a'], joe: ['10', 'joe.a'] })));
+  delete cols.desks.joel;
+  assert.deepEqual(M.basisCuts(cols), []);
+  assert.deepEqual(M.intraday(cols, today, ALL), { pts: [], cut: null });
+  const read = () => M.intraday(cols, today, ['joe', 'j']).pts.map(p => p.units);
+  assert.deepEqual(read(), [E('10'), E('11'), E('12')]);
+  for (const bad of [NaN, Infinity, -Infinity, undefined]) {
+    cols.desks.j.equityUnits[1] = bad;
+    assert.deepEqual(read(), [E('10'), E('12')]);
+  }
+  cols.desks.j.equityUnits[1] = E('1');
+  cols.desks.j.equity[1] = Infinity;
+  assert.deepEqual(read(), [E('10'), E('12')]);
+});
+
+test('Results cuts and intraday observations stop at the board clock, including fractional milliseconds', () => {
+  const at = Date.parse(today + 'T14:00:00.000Z');
+  const cols = hm.toColumns(['5000', '5002', '1'].map((value, i) =>
+    histRow(new Date(at + i).toISOString(), { j: [value, i < 2 ? 'j.a' : 'j.b'] })));
+  const ix = M.indexResults(record([])), per = M.periodOf('day', today, today), desks = ['j'];
+  const inputs = ctxOf([E('5002')], { nowMs: at + 1.5, cols, cuts: M.basisCuts(cols) });
+  const ctx = M.moneyContext(ix, inputs, per, desks);
+  assert.equal(ctx.cut, null);
+  assert.deepEqual(ctx.intraday.map(p => p.t), [at, at + 1]);
+  assert.equal(M.rollup(ix, per, desks, ctx).dd, 0);
+  assert.deepEqual(M.moneyContext(ix, { ...inputs, nowMs: at + 2 }, per, desks).cut, { desks, at: at + 2 });
+  inputs.cuts[0].at = 0;
+  assert.equal(M.basisCuts(cols)[0].at, at + 2, 'a previous caller cannot alter cached evidence');
+  assert.equal(M.basisCuts(cols, { j: { historyBasis: 'j.c' } }, NaN).length, 1);
+  const current = M.basisCuts(cols, { j: { historyBasis: 'j.b' } }, at + 1.5);
+  assert.deepEqual(current[0], { desk: 'j', from: at + 1, at: at + 1.5, now: true });
+  assert.deepEqual(M.moneyContext(ix, { ...inputs, cuts: current }, per, desks).cut, { desks, at: at + 1.5 });
+  assert.equal(M.moneyContext(ix, { ...inputs, nowMs: at + 1.25, cuts: current }, per, desks).cut, null);
+});
+
+test('Results finds the first of many basis changes without spreading the retained history into arguments', () => {
+  const ix = M.indexResults(record([])), per = M.periodOf('all', today, today, ix.meta.trackingStart);
+  const at = M.viennaMidnight(per.start);
+  const cuts = Array.from({ length: 150000 }, (_, i) => ({ desk: i % 2 ? 'j' : 'joel', at: at + i * 1000 })).reverse();
+  const ctx = M.moneyContext(ix, ctxOf(null, { cuts }), per, ['joel', 'j']);
+  assert.deepEqual(ctx.cut, { desks: ['j', 'joel'], at });
+});
+
+test('Results rejects inexact live equity and keeps chart coordinates finite without a clock', () => {
+  const ix = M.indexResults(record([])), per = M.periodOf('week', today, today);
+  for (const bad of [undefined, NaN, Infinity, -Infinity, 0, '0', null]) {
+    const ctx = ctxOf([E('5100'), bad, 0n], { nowMs: bad });
+    const r = M.rollup(ix, per, ALL, ctx);
+    assert.deepEqual([r.net, r.dd, r.ddPct, r.empty], [null, null, null, false]);
+    const c = M.curve(ix, per, ALL, ctx);
+    assert.ok(c.domain.every(Number.isFinite) && c.pts.every(p => Number.isFinite(p.x)));
+    assert.equal(c.pts.at(-1).v, null);
+  }
 });
 
 test('basis: an Open-result-only History row starts a basis; an all-null row does not', () => {
@@ -1380,7 +1519,8 @@ test('JOED-83: individual desks, empty, cut, unknown and non-exact results omit 
     assert.equal(M.periodPercent(ix, inputs, per, desks, R), null);
   }
   for (const result of [null, { ...R, empty: true }, { ...R, cut: { desks: ['j'], at: 1 } },
-    { ...R, net: null }, { ...R, units: { ...R.units, net: null } }, { ...R, units: { ...R.units, net: 150 } }]) {
+    { ...R, net: null }, { ...R, net: NaN }, { ...R, net: Infinity },
+    { ...R, units: { ...R.units, net: null } }, { ...R, units: { ...R.units, net: 150 } }]) {
     assert.equal(M.periodPercent(ix, inputs, per, ALL, result), null);
   }
   const unknown = ctxOf([null, E('5000'), E('5000')]);
