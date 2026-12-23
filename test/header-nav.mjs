@@ -52,6 +52,29 @@ test('routes: a screen, an anchor to scroll to and the screen’s own query; any
   }
 });
 
+test('routes: decode bookmark anchors once and keep an unreadable anchor out of navigation', () => {
+  assert.deepEqual(parseRoute('#settings/set%2Dlog?from=a%26b'), parseRoute('#system/set-log?from=a%26b'));
+  assert.equal(parseRoute('#settings/set%252Dlog').anchor, 'set%2Dlog');
+  assert.deepEqual(parseRoute('#history/%E0%A4%A??range=week&desk=j%2Cjoe'), parseRoute('#history?range=week&desk=j%2Cjoe'));
+  assert.deepEqual(parseRoute('#results??period=day&note=why?'), parseRoute('#results?period=day&note=why?'));
+  for (const hash of [['#results'], Object.create(null), '#constructor?desk=j', '#unknown/set-log?desk=joe']) {
+    assert.deepEqual(parseRoute(hash), DESK);
+  }
+});
+
+test('routes: malformed desk filters leave Curve desks alone while the rest of the bookmark applies', t => {
+  const saved = { ...HS };
+  t.after(() => { Object.assign(HS, saved); onRoute('results', undefined); });
+  HS.desks = ['joel'];
+  onRoute('results', readHistoryRoute);
+  applyRoute(parseRoute('#history??range=day&desk=j,%FF&mode=money'));
+  assert.equal(historyQuery(), 'range=day&desk=joel&mode=money');
+  applyRoute(parseRoute('#results?view=curve&range=week&desk=constructor'));
+  assert.equal(historyQuery(), 'range=week&desk=joel&mode=money');
+  applyRoute(parseRoute('#history?desk=j%2Cjoe'));
+  assert.equal(historyQuery(), 'range=week&desk=j,joe&mode=money');
+});
+
 test('routes: the address keeps the screen and its query; an anchor only scrolls', () => {
   for (const hash of ['#desk', '#results?period=day&date=2026-10-28&desk=all', '#results?view=curve&range=week&mode=money', '#settings']) {
     assert.equal(routeHash(parseRoute(hash)), hash);
@@ -341,6 +364,17 @@ test('places: a browser-made entry gets no save from the screen before it, opens
   assert.equal(b.win.scrollY, 0, 'Curve opens at its top');
   b.traverse(-1);
   assert.equal(b.win.scrollY, 1500, 'Back returns to Results where it was left');
+});
+
+test('places: malformed history state cannot break restoration or turn the second event into a new step', () => {
+  for (const joeScrollY of [-1, NaN, Infinity, '1500', 2n]) {
+    const b = browser(), places = createPlaces(b.win);
+    b.entries[0].state = { joeEntry: {}, joeScrollY, other: 42 };
+    assert.equal(places.step(), true);
+    assert.equal(places.step(), false);
+    assert.equal(places.saved(), 0);
+    assert.equal(b.entries[0].state.other, 42);
+  }
 });
 
 test('places: one saver writes at most every 500 ms; a flush skips the spacing, never the 60-call budget; navigation always goes through', () => {

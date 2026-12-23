@@ -2,6 +2,7 @@
 // means, and the trade term behind it (spec r3 A1). Labels can be overridden at
 // the call site when the text carries live data ("Since 10 Sep").
 export const TERMS = Object.freeze({
+  __proto__: null,
   result: ['Result', 'What the desks gained or lost, after fees. The percentage divides the period result by the money at the period start: the board’s established € 15.000 plus its exact after-fee result before this period. All time uses € 15.000, as Since start does. The percentage is omitted for an individual desk (no starting base is supplied), unknown or nonpositive starting money, an unknown result, a bookkeeping basis change or an empty period.', 'Profit and loss (P&L)'],
   today: ['Today', 'The result since today’s trading day began: midnight in New York, {nyMidnightVienna} in Vienna. The percentage divides this result by the desks’ money at the start of today (their money now minus today’s result). It is omitted when that base is missing, zero or not exact, or the day is estimated.', 'Day P&L'],
   closedday: ['Session closed', 'Today’s result after the regular session has closed: still the result since midnight in New York, after fees. After-hours prices and the exchange rate keep moving the positions still held until the New York day ends. The percentage divides this result by the desks’ money at the start of today (their money now minus today’s result).', 'Day P&L after the close'],
@@ -57,4 +58,4 @@ export const TERMS = Object.freeze({
   boardok: ['Board light', 'The board’s traffic light checks data freshness, the broker connection and safety warnings. Green means those checks are OK; some values may still be not exact and shown as explained dashes. Open status details for the reason behind yellow or red.', 'Board health (accounting light)'],
 });
 
-export const termLabel = key => TERMS[key]?.[0] ?? key;
+export const termLabel = key => typeof key === 'string' ? TERMS[key]?.[0] ?? key : '';
