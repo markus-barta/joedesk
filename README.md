@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261222092530.0.0` (`inspr-calver-3`, stable sequence 82), reserved once at `2026-12-22T09:25:30Z`. CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). No release-82 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261223102446.0.0` (`inspr-calver-3`, stable sequence 83), reserved once at `2026-12-23T10:24:46Z`. Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361). No release-83 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261221211913.0.0` / sequence 81,
-published on `main` at `fbcb306689dba84a1070d37e4cab159474e0510d` by PR #345 and
-live on csb0 since 2026-12-22 10:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 81, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261222092530.0.0` / sequence 82,
+published on `main` at `7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79` by PR #348 and
+live on csb0 since 2026-12-23 10:32 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 82, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 81 (`261221211913.0.0`) was published on `main` at `fbcb306689dba84a1070d37e4cab159474e0510d` by PR #345 and
+live on csb0 since 2026-12-22 10:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 80 (`261221022505.0.0`) was published on `main` at `a72f2d5b55db16683910d242cf4543e4d4e29389` by PR #339 and
 live on csb0 since 2026-12-21 08:20 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 79 (`261220144810.0.0`) was published on `main` at `bf8da12d17a69aca6bc693e6330cae3202998ac0` by PR #335 and
@@ -150,14 +152,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-82 candidate has not been published. The candidate
+cutover**. The sequence-83 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -207,7 +209,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261222092530.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261223102446.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4510,5 +4512,33 @@ Sequence 81 (`261221211913.0.0`) was published on `main` at `fbcb306689dba84a107
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 82: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 83 candidate
+
+Reserved `261223102446.0.0` at `2026-12-23T10:24:46Z` using `inspr-calver-3`, stable sequence 83.
+The release ticket is `null`. The base is `054c38d0b97a3baa7f48d0f7745765ecabe720fc`.
+
+- #350 Events: filter the decision timeline by desk and kind and count matching moments (`77a8377e0d6a1ed27e89c0d6e061ae2f5ea439bf`)
+- #351 Speed up signed-out browser snapshots and recovery checks (`f23f81b641df10c5a92b88752c0532df47235a82`)
+- #349 Stabilize history controls across state polls and delayed renders (`ea540bd78bdc58eabd434a94a46d92734aa1f8a0`)
+- #352 Preserve outage edges and desk provenance across history compaction (`2e934a7c186dece4aef5f92536de1e2ce2c4d10a`)
+- #353 Summarize pending settings changes and pinpoint validation errors (`9c90f8b465d68fd8e3f7b5c8df33c3f50d2b03f7`)
+- #354 Speed up browser width sweeps and rebalance P3 pull request workers (`174d94eaab24d0441aa4bac7bdc76b09b881961d`)
+- #355 Harden Account and History analytics across sparse and long windows (`9b1b1be0b2fe35599cbd7b0e7303c7847d7aab7b`)
+- #357 Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (`ab448719478cccb2ac0095a281596d099c700972`)
+- #356 Preserve backfill gap evidence and harden history storage and diagnostics (`de49895558ff3849562cae8504318b66a4b9b470`)
+- #359 Overlap CI preview negatives with the full browser captures (`4e7a20a596fe5514844aad27cad7dd771b212a22`)
+- #358 Harden fleet normalization, audit diagnostics and board settings validation (`18b1f4bffd9b64f3cc69ab2b2981cb9d8188ca68`)
+- #360 Harden Results, performance and formatting for long, sparse histories (`f02c5bff30b2cca0582928053dafc67fdcf67e2c`)
+- #362 Protect account history during recovery and harden server request handling (`c85663be1122aa278f7d158433b75226e5e42818`)
+- #363 Speed up P6 phone checks and Results zone subsets (`e43db026b1e2aa5a1cf047a96dc15a983202ccc7`)
+- #361 Harden client polling, worker recovery and sparse board state (`a8f67f78a1ce563c62a67ff78071a0bbf55d4282`)
+
+Sequence 82 (`261222092530.0.0`) was published on `main` at `7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79` by PR #348 and live on csb0 since 2026-12-23 10:32 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 83: Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361). The contract set is unchanged.
 
 Publication and deployment require separate approval.
