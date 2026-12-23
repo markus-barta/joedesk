@@ -3,6 +3,7 @@
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, NOW, at } from './browser/board.mjs';
@@ -16,23 +17,23 @@ const active = JSON.parse(readFileSync(new URL('../release.json', import.meta.ur
 const preparation = JSON.parse(readFileSync(new URL('../release/preparation.json', import.meta.url)));
 const coordinate = active.version.split('.')[0];
 const expectedUTC = `20${coordinate.slice(0, 2)}-${coordinate.slice(2, 4)}-${coordinate.slice(4, 6)} ${coordinate.slice(6, 8)}:${coordinate.slice(8, 10)}:${coordinate.slice(10, 12)} UTC`;
-const { snapshot: initial, history } = designSnapshot(NOW);
 
 async function runBatch(views, offset) {
   const browser = await launch();
   let board;
   try {
     // Seed the store while the new Chrome process starts.
+    const { snapshot, history } = designSnapshot(NOW);
     board = await startBoard({ fleetConfig: longFleet(), history, fleetActions: [] });
     const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
     await prepareP6Page(page);
-    return await checkViews(page, board, views, offset);
+    return await checkViews(page, board, views, offset, snapshot);
   } finally {
     try { await browser.close(); } finally { await board?.close(); }
   }
 }
 
-async function checkViews(page, board, views, offset) {
+async function checkViews(page, board, views, offset, snapshot) {
   const shots = [], checks = [];
   const capture = async file => {
     const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
@@ -40,7 +41,6 @@ async function checkViews(page, board, views, offset) {
     shots.push(file);
   };
   const test = (name, condition) => { assert.ok(condition, name); checks.push(name); };
-  const snapshot = structuredClone(initial);
   board.setNow(NOW);
   assert.equal((await board.push(snapshot)).status, 200);
   // Each earlier view advanced the clock once and pushed a halt and recovery.
@@ -60,15 +60,20 @@ async function checkViews(page, board, views, offset) {
     const rectangles = `['.top-in', '#hdrHealth', '#statusAlert', 'main.page', 'footer.foot'].map(s => { const r=document.querySelector(s).getBoundingClientRect(); return [s,r.left,r.top+scrollY,r.width,r.height]; })`;
     for (const screen of ['desk','results','history','settings','system']) {
       await go(page, screen);
-      const before = await page.evaluate(rectangles);
-      const state = await page.evaluate(`({screen:document.body.dataset.screen, sentence:document.getElementById('hdrHealth').title, expanded:document.getElementById('hdrHealth').getAttribute('aria-expanded'), old:!!document.querySelector('#health,.hstrip,#footData')})`);
+      const { before, ...state } = await page.evaluate(`({before:${rectangles}, screen:document.body.dataset.screen, sentence:document.getElementById('hdrHealth').title, expanded:document.getElementById('hdrHealth').getAttribute('aria-expanded'), old:!!document.querySelector('#health,.hstrip,#footData')})`);
       test(`${tag} ${screen}: one freshness status, no old strip or footer age`, /^Updated \d+\ss ago$/.test(state.sentence) && state.expanded==='false' && !state.old);
       await page.evaluate(`document.getElementById('hdrHealth').focus(); document.getElementById('hdrHealth').click()`); await settle(page);
       const expectedScreen = screen === 'history' ? 'results' : screen;
       const expectedView = screen === 'history' ? 'resultsCurve' : 'resultsSummary';
       test(`${tag} ${screen}: Details opens without navigation or movement`, await page.evaluate(`document.body.dataset.screen===${JSON.stringify(expectedScreen)} && (document.body.dataset.screen !== 'results' || !document.getElementById('${expectedView}').hidden) && document.getElementById('healthPop').classList.contains('on') && document.getElementById('hdrHealth').getAttribute('aria-expanded')==='true'`) && JSON.stringify(before)===JSON.stringify(await page.evaluate(rectangles)));
-      for (const term of ['broker','halt','datafrom','heartbeat']) {
-        const tip = await page.evaluate(`(() => { const e=document.querySelector('#healthPop [data-term="${term}"]'); e.focus(); return {text:document.getElementById('tip').textContent,on:document.getElementById('tip').classList.contains('on'),described:e.getAttribute('aria-describedby')}; })()`);
+      // Focus handlers update the tip synchronously. Read each before moving on.
+      const tips = await page.evaluate(`['broker','halt','datafrom','heartbeat'].map(term => {
+        const e = document.querySelector('#healthPop [data-term="' + term + '"]'), tip = document.getElementById('tip');
+        e.focus();
+        return { term, text: tip.textContent, on: tip.classList.contains('on'), described: e.getAttribute('aria-describedby') };
+      })`);
+      for (const tip of tips) {
+        const { term } = tip;
         test(`${tag} ${screen}: ${term} still explains itself on focus in Details`, tip.on && tip.described==='tip' && tip.text.length>20);
       }
       // The first Escape dismisses a term tip; the next dismisses Details.
@@ -182,7 +187,29 @@ async function checkViews(page, board, views, offset) {
   return { checks, shots, errors: page.errors };
 }
 
-const { checks, shots, browsers } = await runP6Viewports(runBatch);
-writeFileSync(join(output, 'results.json'), JSON.stringify({ checks, shots, presentation: 'integrated', candidate: active.version }, null, 2) + '\n');
-writeFileSync(join(output, 'index.md'), `# JOED-26 P6a local screenshots\n\nSynthetic fixtures; ${browsers === 1 ? 'one headless browser' : `${browsers} headless browsers`}, no production connection. ${checks.length} regression checks passed.\n\nCandidate ${active.version}, sequence ${active.release_sequence}. Shared global presentation pinned to INSPR-486's reviewed 01b3080948c21899cbbacbfa3447da6799af1b56 bundle. Pretty draws six segments; canonical copy/UTC accessibility, SemVer, reduced motion and keyboard/touch are tested. Tick/coordinator review, producer/OPS compatibility and Markus's cutover remain outstanding.\n\n${shots.map(s => `- [${s}](./${s})`).join('\n')}\n`);
-console.log(JSON.stringify({ checks: checks.length, screenshots: shots.length, presentation: 'integrated' }));
+// Keep the viewport planner's existing browser limit. Each additional browser
+// gets its own event loop so validating/storing its week of history can't block
+// another browser's CDP traffic, status pushes or confirmation timer.
+function dispatchBatch(views, offset) {
+  if (!offset) return runBatch(views, offset);
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { views, offset } });
+    let report, failure;
+    worker.once('message', data => { report = data; });
+    worker.once('error', error => { failure = error; });
+    worker.once('exit', code => {
+      if (failure) reject(failure);
+      else if (code || !report) reject(new Error(`P6 batch at ${offset} exited ${code} without a complete report`));
+      else resolve(report);
+    });
+  });
+}
+
+if (parentPort) {
+  parentPort.postMessage(await runBatch(workerData.views, workerData.offset));
+} else {
+  const { checks, shots, browsers } = await runP6Viewports(dispatchBatch);
+  writeFileSync(join(output, 'results.json'), JSON.stringify({ checks, shots, presentation: 'integrated', candidate: active.version }, null, 2) + '\n');
+  writeFileSync(join(output, 'index.md'), `# JOED-26 P6a local screenshots\n\nSynthetic fixtures; ${browsers === 1 ? 'one headless browser' : `${browsers} headless browsers`}, no production connection. ${checks.length} regression checks passed.\n\nCandidate ${active.version}, sequence ${active.release_sequence}. Shared global presentation pinned to INSPR-486's reviewed 01b3080948c21899cbbacbfa3447da6799af1b56 bundle. Pretty draws six segments; canonical copy/UTC accessibility, SemVer, reduced motion and keyboard/touch are tested. Tick/coordinator review, producer/OPS compatibility and Markus's cutover remain outstanding.\n\n${shots.map(s => `- [${s}](./${s})`).join('\n')}\n`);
+  console.log(JSON.stringify({ checks: checks.length, screenshots: shots.length, presentation: 'integrated' }));
+}
