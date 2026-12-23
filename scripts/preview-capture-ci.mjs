@@ -71,7 +71,9 @@ async function runProxy(dir, extra, { write, injection, workerInjection }) {
 }
 async function run(dir, extra, { baseUrl, write = text => process.stdout.write(text) }) {
   const cli = fileURLToPath(new URL('./preview-capture.mjs', import.meta.url));
-  const child = spawn(process.execPath, [cli, '--base-url', baseUrl, '--out', dir, ...extra], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [cli, '--base-url', baseUrl, '--out', dir, ...extra], {
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, JOED_PREVIEW_FROZEN_BOARD: '1' },
+  });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
   const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
