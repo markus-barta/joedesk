@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { CONTRACTS } from '../contracts/index.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
+import { readJson } from '../server/storage.mjs';
 import { backupStore, restoreStore, migrateToV2, verifyBackup, checkFleet } from '../release/data-migration.mjs';
 
 // Opening a named pipe for reading can block before the store reader's fstat.
@@ -25,23 +26,17 @@ function checkSource(dir, fleetOnly = false) {
 }
 
 function readSnapshot(file, receivedAt) {
-  const limit = CONTRACTS.limits.data;
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  // The store reader bounds allocation by the actual file size and rejects
+  // changes during the read. Keep the offline CLI's snapshot diagnostics.
   let snapshot;
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new Error('snapshot_file_invalid');
-    if (stat.size > limit) throw new Error('snapshot_size_limit');
-    // Bound the actual read too, even if the file grows after fstat.
-    const bytes = Buffer.allocUnsafe(limit + 1);
-    let size = 0;
-    for (let n; (n = readSync(fd, bytes, size, bytes.length - size)) > 0;) {
-      size += n;
-      if (size > limit) throw new Error('snapshot_size_limit');
-    }
-    try { snapshot = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size))); }
-    catch { throw new Error('input_json_invalid'); }
-  } finally { closeSync(fd); }
+  try { snapshot = readJson(file, CONTRACTS.limits.data); }
+  catch (error) {
+    if (error.message === 'storage_not_regular') throw new Error('snapshot_file_invalid');
+    if (error.message === 'storage_size_limit') throw new Error('snapshot_size_limit');
+    if (error.message === 'storage_changed') throw new Error('snapshot_changed');
+    if (error instanceof SyntaxError) throw new Error('input_json_invalid');
+    throw error;
+  }
   // Catch receipt-dependent failures before migration creates the new store.
   if (!validInstant(receivedAt)) throw new Error('migration_receipt_required');
   const result = acceptSnapshot('data', snapshot, null, receivedAt);

@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { sha256, verifyReleaseSet } from './verify-release-set.mjs';
+import { parseJSON, sha256, verifyReleaseSet } from './verify-release-set.mjs';
 
 const coordinates = ['version', 'version_scheme', 'release_channel', 'release_sequence'];
 const liveChecks = ['joed_live_check', 'ops_t76_live', 'smoke_release', 'spoof_check'];
@@ -59,10 +59,25 @@ export function validateAdoption(record) {
 
 function readJSON(file, name) {
   let bytes;
-  try { bytes = fs.readFileSync(file); }
-  catch (error) { throw new Error(`adoption_${name}_${error.code === 'ENOENT' ? 'missing' : 'unreadable'}`); }
+  try {
+    // Same 16 MiB ceiling as the release-set CLI. Retain the exact bytes
+    // parsed here for the digest check, even if the path is later replaced.
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd, { bigint: true });
+      if (!stat.isFile() || stat.size > 16 * 1024 * 1024) throw new Error('invalid_file');
+      bytes = Buffer.allocUnsafe(Number(stat.size));
+      for (let offset = 0; offset < bytes.length;) {
+        const n = fs.readSync(fd, bytes, offset, bytes.length - offset);
+        if (!n) throw new Error('short_read');
+        offset += n;
+      }
+      const end = fs.fstatSync(fd, { bigint: true });
+      if (end.size !== stat.size || end.ctimeNs !== stat.ctimeNs) throw new Error('file_changed');
+    } finally { fs.closeSync(fd); }
+  } catch (error) { throw new Error(`adoption_${name}_${error.code === 'ENOENT' ? 'missing' : 'unreadable'}`); }
   let value;
-  try { value = JSON.parse(bytes); }
+  try { value = parseJSON(bytes, name); }
   catch { throw new Error(`adoption_${name}_invalid_json`); }
   return { bytes, value };
 }
@@ -72,13 +87,18 @@ export function checkAdoption({ root, active, reservation, contractSet, releaseS
   for (const name of coordinates) requireThat(record[name] === active[name] && record[name] === reservation[name], `${name}_mismatch`);
   requireThat(record.contract_set_sha256 === contractSet, 'contract_set_sha256_mismatch');
   if (fs.existsSync(path.join(root, '.git'))) {
-    const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    let type;
-    try { type = git(['cat-file', '-t', record.source.commit]); }
+    // Query the source and its tree together. As in release-set verification,
+    // local replace refs must affect neither object identity nor ancestry.
+    const git = (args, input) => execFileSync('git', ['--no-replace-objects', ...args],
+      { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+    const { commit, tree } = record.source;
+    let objects;
+    try { objects = git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], `${commit}\n${commit}^{tree}\n`).split('\n'); }
     catch { throw new Error('adoption_source_commit_missing'); }
-    requireThat(type === 'commit', 'source_commit_invalid');
-    requireThat(git(['rev-parse', `${record.source.commit}^{tree}`]) === record.source.tree, 'source_tree_mismatch');
-    try { git(['merge-base', '--is-ancestor', record.source.commit, 'HEAD']); }
+    requireThat(objects[0] !== `${commit} missing`, 'source_commit_missing');
+    requireThat(objects[0] === `${commit} commit`, 'source_commit_invalid');
+    requireThat(objects.length === 2 && objects[1] === `${tree} tree`, 'source_tree_mismatch');
+    try { git(['merge-base', '--is-ancestor', commit, 'HEAD']); }
     catch { throw new Error('adoption_source_not_ancestor'); }
   }
   if (releaseSet !== undefined) {

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { CONTRACTS } from '../contracts/index.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { checkAdoption } from '../scripts/check-adoption.mjs';
 import { readOCI } from '../scripts/release-set.mjs';
 import { APP_ORIGIN_HEADER, smokeRelease } from '../scripts/smoke-release.mjs';
 import { PROVENANCE_FORMAT, SBOM_FORMAT, readCommitMetadata, sha256, validateReleaseSet } from '../scripts/verify-release-set.mjs';
@@ -49,6 +51,27 @@ test('offline migration rejects unsafe, oversized and clock-ahead inputs before 
   rejected(migrate(dir), 'snapshot_file_invalid');
   write(file, Buffer.from([0x22, 0xff, 0x22]));
   rejected(migrate(file), 'input_json_invalid');
+  // Grow a valid input by one whitespace byte during the read. The new
+  // document would still pass both the JSON and the contract checks.
+  write(file, snapshot);
+  const grow = `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const file = process.argv.at(-2), ino = fs.statSync(file).ino;
+    const read = fs.readSync;
+    fs.readSync = (fd, ...args) => {
+      const n = read(fd, ...args);
+      if (n && fs.fstatSync(fd).ino === ino) {
+        fs.readSync = read;
+        fs.appendFileSync(file, ' ');
+      }
+      return n;
+    };
+    syncBuiltinESMExports();
+  `;
+  rejected(cli('prepare-data', ['migrate-v2', '--offline', backup, dest, file, receivedAt], {
+    env: { NODE_OPTIONS: '--import=data:text/javascript;base64,' + Buffer.from(grow).toString('base64') },
+  }), 'snapshot_changed');
   write(file, JSON.stringify(snapshot).padEnd(CONTRACTS.limits.data + 1));
   rejected(migrate(file), 'snapshot_size_limit');
   fs.truncateSync(file, CONTRACTS.limits.data);
@@ -197,6 +220,51 @@ test('batched Git verification preserves binary payloads and ignores replacement
   git('replace', id, replacement);
   assert.equal(readCommitMetadata(cwd, commit).contracts.contract_set_sha256, contractSet);
   assert.throws(() => readCommitMetadata(cwd, id), /not a commit/);
+});
+
+test('adoption batches source lookups and ignores replaced trees and invented ancestry', t => {
+  const { cwd, git, commit, contractSet } = committedFixture(temporary(t));
+  const file = join(cwd, 'adoption', release.version + '.json');
+  const tree = git('rev-parse', 'HEAD^{tree}'), otherTree = git('rev-parse', 'HEAD:contracts');
+  const makeCommit = (...args) => git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit-tree', otherTree, '-m', 'unrelated', ...args);
+  const unrelated = makeCommit();
+  git('replace', commit, makeCommit('-p', unrelated));
+  const at = '2026-10-19T16:00:00Z';
+  const { version, version_scheme, release_channel, release_sequence } = release;
+  const record = {
+    schema: 'joedesk.adoption.v1', version, version_scheme, release_channel, release_sequence,
+    source: { commit, tree }, contract_set_sha256: contractSet, release_set_sha256: 'a'.repeat(64),
+    image_digest: 'sha256:' + 'b'.repeat(64), validation_run_id: '19', decisions: ['d4509143-261d-4bd4-8de0-439fe0d80b2b'],
+    deployment: { deployed_at: at, operator_ticket: 'OPS-1', rollback_reference: 'fixture' },
+    live_checks: Object.fromEntries(['joed_live_check', 'ops_t76_live', 'smoke_release', 'spoof_check']
+      .map(name => [name, { status: 'pass', checked_at: at }])),
+    markus_ui_look: { status: 'confirmed', checked_at: at }, adopted_at: at,
+  };
+  const verify = () => checkAdoption({ root: cwd, active: release, reservation: release, contractSet });
+  write(file, record);
+  const spy = t.mock.method(childProcess, 'execFileSync');
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.deepEqual(verify(), record);
+  assert.equal(spy.mock.callCount(), 2);
+  write(file, { ...record, source: { commit, tree: otherTree } });
+  assert.throws(verify, { message: 'adoption_source_tree_mismatch' });
+  write(file, { ...record, source: { commit: unrelated, tree: otherTree } });
+  assert.throws(verify, { message: 'adoption_source_not_ancestor' });
+});
+
+test('adoption rejects invalid UTF-8, oversized files and symlinks before validation', t => {
+  const cwd = temporary(t), file = join(cwd, 'adoption', release.version + '.json');
+  const verify = () => checkAdoption({ root: cwd, active: release });
+  write(file, Buffer.from([0x22, 0xff, 0x22]));
+  assert.throws(verify, { message: 'adoption_record_invalid_json' });
+  fs.truncateSync(file, 16 * 1024 * 1024 + 1);
+  assert.throws(verify, { message: 'adoption_record_unreadable' });
+  fs.renameSync(file, file + '.original');
+  write(file + '.original', {});
+  fs.symlinkSync(file + '.original', file);
+  assert.throws(verify, { message: 'adoption_record_unreadable' });
 });
 
 test('release-set publishes exact checksums without overwriting existing paths or leaving partial outputs', t => {
