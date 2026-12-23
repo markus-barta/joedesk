@@ -4,7 +4,7 @@
 // original thread keeps all unassigned groups, including future additions.
 import { availableParallelism } from 'node:os';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
-import { groupTimingTable } from './group-timing.mjs';
+import { groupTimingTable, reportedGroups } from './group-timing.mjs';
 
 export function workerPlan(batches, cpus = availableParallelism()) {
   const names = batches.flat();
@@ -13,21 +13,31 @@ export function workerPlan(batches, cpus = availableParallelism()) {
   return batches.slice(0, Math.max(0, Math.min(3, Math.floor(cpus / 2)) - 1));
 }
 
-function runWorker(script, groups) {
-  return new Promise((resolve, reject) => {
+async function runWorker(script, groups) {
+  const report = await new Promise((resolve, reject) => {
     const child = new Worker(new URL(script), { argv: process.argv.slice(2), workerData: { groups } });
-    let report, failure;
-    child.once('message', data => { report = data; });
+    let message, failure, received = false;
+    child.on('message', data => {
+      if (received) failure = new Error(`Duplicate browser worker report: ${groups}`);
+      received = true;
+      message = data;
+    });
+    child.once('messageerror', error => { failure = error; });
     child.once('error', error => { failure = error; });
     child.once('exit', code => {
       if (failure) return reject(failure);
-      if (code || !report) return reject(new Error(`Browser groups ${groups} exited ${code} without a complete report`));
-      for (const name of groups) {
-        if (!report.timing.groups.some(row => row.name === name)) return reject(new Error(`Missing browser group: ${name}`));
-      }
-      resolve(report);
+      if (code || !message) return reject(new Error(`Browser groups ${groups} exited ${code} without a complete report`));
+      resolve(message);
     });
   });
+  // Validate outside the event callback. Bad messages reject join() after
+  // sibling teardown instead of throwing an uncaught exception on exit.
+  const names = reportedGroups(report);
+  for (const name of groups) if (!names.has(name)) throw new Error(`Missing browser group: ${name}`);
+  for (const result of report.results) {
+    if (typeof result?.ok !== 'boolean') throw new Error(`Invalid browser check: ${groups}`);
+  }
+  return report;
 }
 
 export function startGroupWorkers(script, batches, { timing, results, shots, cpus }) {
@@ -55,19 +65,23 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
     finish(extra, merge) {
       const local = timing.finish();
       if (assigned) {
-        parentPort.postMessage({ results: results.map(r => r.ok ? { ac: r.ac, name: r.name, ok: true } : r),
+        parentPort.postMessage({ results: results.map(r => r.ok === true ? { ac: r.ac, name: r.name, ok: true } : r),
           shots, timing: local, extra });
         process.exit(0);
       }
       const tables = [groupTimingTable(local)];
-      const files = new Set(shots.map(s => s.file));
-      for (const report of reports) {
-        for (const shot of report.shots) {
+      const files = new Set();
+      for (const captures of [shots, ...reports.map(r => r.shots)]) {
+        for (const shot of captures) {
+          if (typeof shot?.file !== 'string' || !shot.file) throw new Error('Missing browser screenshot name');
           if (files.has(shot.file)) throw new Error(`Duplicate browser screenshot: ${shot.file}`);
           files.add(shot.file);
         }
-        results.push(...report.results);
-        shots.push(...report.shots);
+      }
+      for (const report of reports) {
+        // Full sweeps can exceed the JS argument limit for push(...rows).
+        for (const result of report.results) results.push(result);
+        for (const shot of report.shots) shots.push(shot);
         merge?.(report.extra);
         tables.push(groupTimingTable(report.timing));
       }

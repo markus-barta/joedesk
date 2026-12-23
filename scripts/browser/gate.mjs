@@ -24,6 +24,46 @@ export function clickAndPaint(page, selector) {
   return paintAfter(page, `document.querySelector(${JSON.stringify(selector)}).click()`);
 }
 
+// Serialized into Chrome. Keep both post-paint tasks, then collect all
+// measurements from the same render before the next tick can change it.
+async function readScreen(mobile) {
+  const mode = document.getElementById('modeLabel'), box = mode.getBoundingClientRect();
+  const probe = document.createElement('i');
+  probe.style.color = 'var(--paper-bg)';
+  document.body.append(probe);
+  const want = getComputedStyle(probe).color;
+  probe.remove();
+  const label = { text: mode.textContent.trim(), icon: Boolean(mode.querySelector('use[href="#i-paper"]')),
+    bg: getComputedStyle(mode).backgroundColor, want,
+    inView: box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth };
+  const scroll = y => {
+    window.scrollTo(0, y);
+    return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  };
+  await scroll(document.documentElement.scrollHeight);
+  const end = document.getElementById('modeLabel').getBoundingClientRect();
+  const bottom = end.top >= 0 && end.bottom <= innerHeight;
+  await scroll(0);
+  return {
+    label, bottom,
+    live: { live: [...document.querySelectorAll('.mode-label.live')].filter(e => !e.closest('#set-mode .mode-opt.locked')).length,
+      header: document.querySelector('header.top').innerText },
+    h: __audit.horizontal(), contrast: __audit.contrast(),
+    targets: mobile ? __audit.targets() : null,
+    termCount: mobile ? [...document.querySelectorAll('.term, .learn')].filter(__audit.visible).length : null,
+    gui: __audit.gui27(), clipping: __audit.clipping(), clamps: __audit.clamps(),
+    statusLine: Number(document.getElementById('statusAlert').hasAttribute('data-visible')),
+    phoneCaption: Number(matchMedia('(max-width: 480px)').matches && Boolean(document.querySelector('#heroL .since-primary .primary-caption')?.textContent)),
+    accountLine: [...document.querySelectorAll('#acctHero [data-clamp]')].filter(__audit.visible).length,
+    text: __audit.text(), terms: __audit.terms(), charts: __audit.charts(),
+    icons: [...document.querySelectorAll('button')].filter(b => __audit.visible(b) && !b.textContent.trim() && !b.getAttribute('aria-label'))
+      .map(b => b.outerHTML.slice(0, 80)),
+    actions: [...document.querySelectorAll('button, a[href], input, select')]
+      .filter(b => __audit.visible(b) && !b.closest('.term, .learn, dialog') && !b.matches('.term, .learn, #liveOpen'))
+      .map(b => (b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()),
+  };
+}
+
 export function createGate(QA_DIR) {
   const results = [];
   const shots = [];
@@ -39,43 +79,27 @@ export function createGate(QA_DIR) {
 
   async function auditScreen(page, viewport, theme, screen) {
     const tag = `${viewport.name} ${theme} ${screen}`;
-    const label = await page.evaluate(`(() => { const m = document.getElementById('modeLabel'), r = m.getBoundingClientRect(), cs = getComputedStyle(m);
-      const probe = document.createElement('i'); probe.style.color = 'var(--paper-bg)'; document.body.append(probe); const want = getComputedStyle(probe).color; probe.remove();
-      return { text: m.textContent.trim(), icon: Boolean(m.querySelector('use[href="#i-paper"]')), bg: cs.backgroundColor, want, inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth }; })()`);
+    const { label, bottom, live, h, contrast, targets, termCount, gui, clipping, clamps, statusLine, phoneCaption,
+      accountLine, text, terms, charts, icons, actions } = await page.evaluate(`(${readScreen})(${Boolean(viewport.mobile)})`);
     check('AC-1', `${tag}: PAPER label at the top`, label.text === 'PAPER' && label.icon && label.bg === label.want && label.inView, label);
-    await paintAfter(page, 'window.scrollTo(0, document.documentElement.scrollHeight)');
-    const bottom = await page.evaluate(`(() => { const r = document.getElementById('modeLabel').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`);
     check('AC-1', `${tag}: PAPER label after scrolling to the end`, bottom);
-    await paintAfter(page, 'window.scrollTo(0, 0)');
     // The LIVE label renders only inside Settings › Mode's locked option, never in the header.
-    const live = await page.evaluate(`({ live: [...document.querySelectorAll('.mode-label.live')].filter(e => !e.closest('#set-mode .mode-opt.locked')).length, header: document.querySelector('header.top').innerText })`);
     check('AC-2', `${tag}: no LIVE treatment outside Mode's locked option`, live.live === 0 && !/LIVE/.test(live.header), live);
-    const h = await page.evaluate('__audit.horizontal()');
     check('AC-28', `${tag}: no horizontal scroll`, h.scroll <= h.inner && (!viewport.mobile || (h.inner === 390 && h.gutter === 16)), h);
-    const contrast = await page.evaluate('__audit.contrast()');
     check('AC-29', `${tag}: text contrast ≥ 4.5:1`, !contrast.length, contrast.slice(0, 6));
     if (viewport.mobile) {
-      const targets = await page.evaluate('__audit.targets()');
       check('AC-30', `${tag}: 44 px targets`, !targets.length, targets.slice(0, 6));
-      const termCount = await page.evaluate(`[...document.querySelectorAll('.term, .learn')].filter(__audit.visible).length`);
       check('AC-43', `${tag}: ${termCount} term and Learn hit areas are 44 px or more`, !targets.some(t => /term|learn/.test(t.el)), targets.filter(t => /term|learn/.test(t.el)));
     }
-    const gui = await page.evaluate('__audit.gui27()');
     check('AC-32', `${tag}: no italics, one-sided borders, pills or uppercase eyebrows`, !gui.italics.length && !gui.borders.length && !gui.pills.length && !gui.uppercase.length, { italics: gui.italics, borders: gui.borders, pills: gui.pills.slice(0, 4), upper: gui.uppercase });
     check('AC-44', `${tag}: cards only for primary objects, at most two other boxes`, gui.cards.every(c => !c.startsWith('OTHER')) && gui.boxes.length <= 2, { cards: [...new Set(gui.cards)], boxes: gui.boxes });
-    const clipping = await page.evaluate('__audit.clipping()');
     check('AC-36', `${tag}: nothing clips or ellipsises (the two clamped state lines aside)`, !clipping.length, clipping.slice(0, 6));
     // Desk adds Today's sentence and the phone's Since start caption to the
     // shared status/problem lines. Check every visible clamp, including that
     // caption's three-line limit and its full explanation on tap when present.
-    const clamps = await page.evaluate('__audit.clamps()');
-    const statusLine = Number(await page.evaluate(`document.getElementById('statusAlert').hasAttribute('data-visible')`));
-    const phoneCaption = Number(await page.evaluate(`matchMedia('(max-width: 480px)').matches && Boolean(document.querySelector('#heroL .since-primary .primary-caption')?.textContent)`));
     // JOED-156: the whole account's own state line, shown while its value is not current and exact.
-    const accountLine = Number(await page.evaluate(`[...document.querySelectorAll('#acctHero [data-clamp]')].filter(__audit.visible).length`));
     if (screen.startsWith('desk')) check('clamp', `${tag}: the status, problem line when present, Today's sentence, phone Since start caption and the whole account's state line when present show whole lines, end in an ellipsis and give their full text`, clamps.length === 2 + statusLine + phoneCaption + accountLine && accountLine <= 1 && clamps.every(c => c.ok), clamps);
     else check('clamp', `${tag}: only the shared status and problem line clamp outside Desk`, clamps.length === 1 + statusLine && clamps.every(c => c.ok), clamps);
-    const text = await page.evaluate('__audit.text()');
     const plain = text.filter(t => !t.term).map(t => t.text).join(' ');
     const all = text.map(t => t.text).join(' ');
     // The deliberately displayed source filename may contain a ticket-named
@@ -88,17 +112,13 @@ export function createGate(QA_DIR) {
     const rendered = text.map(t => t.text).join('');
     check('AC-47', `${tag}: numbers never part from their units`, !SPLIT_UNIT.test(rendered), rendered.match(SPLIT_UNIT)?.[0]);
     check('AC-32', `${tag}: English only, no implementer strings`, !IMPLEMENTER.test(copy) && !GERMAN.test(all), copy.match(IMPLEMENTER)?.[0] ?? all.match(GERMAN)?.[0]);
-    const terms = await page.evaluate('__audit.terms()');
     const badTerm = terms.find(t => t.style !== 'dotted' || t.thickness !== '1px' || t.offset !== '3px' || !(t.alpha >= 0.3 && t.alpha <= 0.6));
     check('AC-47', `${tag}: term underlines are faint, dotted, 1 px, offset 3 px`, (terms.length > 0 || screen === 'settings') && !badTerm, badTerm);
-    const charts = await page.evaluate('__audit.charts()');
     const badChart = charts.find(c => (c.zero ? !(c.lo <= 0 && c.hi >= 0) : c.base !== null && !((c.hi - c.lo) >= Math.abs(c.base) * 0.01 - 1e-6)));
     check('AC-42', `${tag}: charts are to scale`, !badChart, badChart ?? charts.length);
-    const icons = await page.evaluate(`[...document.querySelectorAll('button')].filter(b => __audit.visible(b) && !b.textContent.trim() && !b.getAttribute('aria-label')).map(b => b.outerHTML.slice(0, 80))`);
     check('AC-33', `${tag}: every icon-only button has a label`, !icons.length, icons);
     // The locked "Switch to LIVE…" opener is exempt: it only opens the gate,
     // which the P5 gate proves sends nothing at any step (network layer).
-    const actions = await page.evaluate(`[...document.querySelectorAll('button, a[href], input, select')].filter(b => __audit.visible(b) && !b.closest('.term, .learn, dialog') && !b.matches('.term, .learn, #liveOpen')).map(b => (b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim())`);
     const acting = actions.filter(t => ACTION.test(t));
     check('AC-5', `${tag}: no control acts on money, orders or the desks`, !acting.length, acting);
   }
@@ -117,8 +137,7 @@ export function createLiveGateView(page, openSettings) {
     } else {
       await configure(page, viewport, theme);
       await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-      await page.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0); document.fonts.ready.then(() => true)');
-      await settle(page);
+      await settle(page, 'document.activeElement?.blur(); window.scrollTo(0, 0); await document.fonts.ready');
       await waitFor(page, `document.querySelector('#grp-amy [data-row]') && document.getElementById('editNote').dataset.state !== 'loading'`);
     }
     previous = viewport;
@@ -140,10 +159,17 @@ export async function tabThroughGate(page) {
 
 export const proportional = (bars, label) => {
   const groups = new Map();
-  for (const b of bars) if (b.v) { const key = b.cur; groups.set(key, [...(groups.get(key) ?? []), b.w / Math.abs(b.v)]); }
-  for (const [cur, ratios] of groups) {
-    if (ratios.length < 2) continue;
-    const spread = (Math.max(...ratios) - Math.min(...ratios)) / Math.max(...ratios);
+  for (const { v, w, cur } of bars) {
+    if (!v) continue;
+    const ratio = w / Math.abs(v), range = groups.get(cur);
+    if (!range) groups.set(cur, { min: ratio, max: ratio });
+    else {
+      range.min = Math.min(range.min, ratio);
+      range.max = Math.max(range.max, ratio);
+    }
+  }
+  for (const [cur, { min, max }] of groups) {
+    const spread = (max - min) / max;
     if (spread > 0.03) return { label, cur, spread };
   }
   return null;

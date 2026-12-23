@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createGate, createLiveGateView, tabThroughGate } from '../scripts/browser/gate.mjs';
+import { createGate, createLiveGateView, proportional, tabThroughGate } from '../scripts/browser/gate.mjs';
 import { functionalWaits, MOUSE, THEMES, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
-test('the screen audit checks PAPER after the end scroll and returns to the top before measuring', async () => {
+function auditPage() {
   const events = [];
-  let scroll = 0;
+  let scroll = 0, calls = 0;
   const label = {
     textContent: 'PAPER', querySelector: () => ({}),
     getBoundingClientRect() { events.push(['label', scroll]); return { top: 0, bottom: 20, left: 0, right: 80 }; },
@@ -32,14 +32,47 @@ test('the screen audit checks PAPER after the end scroll and returns to the top 
       terms: () => [{ style: 'dotted', thickness: '1px', offset: '3px', alpha: 0.4 }],
     },
   };
-  const gate = createGate('unused');
-  await gate.auditScreen({ evaluate: source => runInNewContext(source, context) }, VIEWPORTS[0], 'light', 'desk');
+  return { context, events, get calls() { return calls; },
+    evaluate(source) { calls++; return runInNewContext(source, context); } };
+}
+
+test('one screen audit call checks PAPER after the end scroll and returns to the top before measuring', async () => {
+  const gate = createGate('unused'), page = auditPage(), { events } = page;
+  await gate.auditScreen(page, VIEWPORTS[0], 'light', 'desk');
+  assert.equal(page.calls, 1);
   assert.deepEqual(events, [
     ['label', 0], ['scroll', 0, 2000], 'frame', 0, ['label', 2000],
     ['scroll', 0, 0], 'frame', 0, ['measure', 0],
   ]);
   assert.equal(gate.results.length, 17);
   assert.deepEqual(gate.results.filter(r => !r.ok), []);
+});
+
+test('one phone audit retains target, clamp, text, chart and action failures in check order', async t => {
+  t.mock.method(console, 'error', () => {});
+  const gate = createGate('unused'), page = auditPage(), { context } = page;
+  const button = { textContent: 'Buy', closest: () => null, matches: () => false, getAttribute: () => null };
+  context.document.querySelectorAll = selector => selector === '.term, .learn' ? [{}, {}]
+    : selector.startsWith('button') ? [button] : [];
+  Object.assign(context.__audit, {
+    horizontal: () => ({ inner: 390, scroll: 390, gutter: 16 }),
+    targets: () => [{ el: 'a.term' }], clamps: () => [{ ok: true }, { ok: false }],
+    text: () => [{ text: 'Gateway' }, { text: 'TODO' }], charts: () => [{ zero: true, lo: 1, hi: 2 }],
+  });
+  await gate.auditScreen(page, VIEWPORTS[2], 'dark', 'desk');
+  assert.equal(page.calls, 1);
+  assert.equal(gate.results.length, 19);
+  assert.match(gate.results.find(r => r.ac === 'AC-43').name, /2 term and Learn/);
+  assert.deepEqual(gate.results.filter(r => !r.ok).map(r => r.ac),
+    ['AC-30', 'AC-43', 'clamp', 'AC-38', 'AC-32', 'AC-42', 'AC-5']);
+});
+
+test('proportional keeps the per-currency extrema, absolute amounts and strict 3% threshold', () => {
+  const bars = [{ cur: 'EUR', w: 97, v: -1 }, { cur: 'USD', w: 90, v: 1 }, { cur: 'EUR', w: 100, v: 1 },
+    { cur: 'USD', w: 100, v: 0 }];
+  assert.equal(proportional(bars, 'worth'), null);
+  bars.push({ cur: 'USD', w: 200, v: 2 }, { cur: 'EUR', w: 60, v: 1 });
+  assert.deepEqual(proportional(bars, 'worth'), { label: 'worth', cur: 'EUR', spread: 0.4 });
 });
 
 test('LIVE gate keeps wide shots and phone startup fresh and settles every reused view', async () => {

@@ -4,9 +4,12 @@ export function createGroupTiming({ results, shots, now = () => performance.now(
   const groups = new Map();
   const started = now();
   let active = 'setup', since = started;
-  let checks = results.length, screenshots = shots.length, report;
+  let checks = results.length, screenshots = shots.length, shrank = false, report;
 
   function close(at) {
+    // Report this only at finish. Entering cleanup or the worker join
+    // must still succeed so every browser gets torn down.
+    shrank ||= results.length < checks || shots.length < screenshots;
     const group = groups.get(active) ?? { name: active, ms: 0, checks: 0, screenshots: 0 };
     group.ms += at - since;
     group.checks += results.length - checks;
@@ -29,11 +32,32 @@ export function createGroupTiming({ results, shots, now = () => performance.now(
       if (!report) {
         const ended = now();
         close(ended);
+        if (shrank) throw new Error('Browser gate logs must be append-only');
         report = { totalMs: ended - started, groups: [...groups.values()].sort((a, b) => b.ms - a.ms) };
       }
       return report;
     },
   };
+}
+
+// Check the worker's timing rows against the actual logs before accepting
+// any of its evidence. Repeated blocks must already be summed into one row.
+export function reportedGroups({ timing, results, shots }) {
+  if (!Array.isArray(timing?.groups) || !Array.isArray(results) || !Array.isArray(shots) ||
+      !Number.isFinite(timing.totalMs) || timing.totalMs < 0) throw new Error('Invalid browser worker report');
+  const names = new Set();
+  let checks = 0, screenshots = 0;
+  for (const row of timing.groups) {
+    if (typeof row?.name !== 'string' || !row.name || names.has(row.name) || !Number.isFinite(row.ms) || row.ms < 0 ||
+        !Number.isSafeInteger(row.checks) || row.checks < 0 || !Number.isSafeInteger(row.screenshots) || row.screenshots < 0) {
+      throw new Error('Invalid browser group timing');
+    }
+    names.add(row.name);
+    checks += row.checks;
+    screenshots += row.screenshots;
+  }
+  if (checks !== results.length || screenshots !== shots.length) throw new Error('Browser worker counts do not match its logs');
+  return names;
 }
 
 // One value-free Markdown table for both stdout and the QA index. Only group

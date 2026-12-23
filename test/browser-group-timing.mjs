@@ -114,6 +114,19 @@ test('group timing: zero wall time is finite and finish fixes the reporting boun
   assert.throws(() => timing.enter('late'), /already finished/);
 });
 
+test('group timing rejects a shrinking check or screenshot log', () => {
+  for (const log of ['results', 'shots']) {
+    const logs = { results: [], shots: [] };
+    const timing = createGroupTiming(logs);
+    logs[log].push({});
+    timing.enter('design');
+    logs[log].pop();
+    timing.enter('cleanup');
+    logs[log].push({});
+    assert.throws(() => timing.finish(), /append-only/);
+  }
+});
+
 test('functional browser concurrency gives each browser two CPUs, caps at three and never delegates budgets', () => {
   const batches = [['sweep'], ['design', 'lines'], ['other']];
   for (const [cpus, expected] of [[1, 0], [3, 0], [4, 1], [5, 1], [6, 2], [64, 2]]) {
@@ -125,7 +138,7 @@ test('functional browser concurrency gives each browser two CPUs, caps at three 
 
 // Use real Node workers with a synthetic gate, including their exit events.
 const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
-  import { workerData } from 'node:worker_threads';
+  import { parentPort, workerData } from 'node:worker_threads';
   import { createGroupTiming } from '${new URL('../scripts/browser/group-timing.mjs', import.meta.url)}';
   import { startGroupWorkers } from '${new URL('../scripts/browser/group-workers.mjs', import.meta.url)}';
   const results = [], shots = [], timing = createGroupTiming({ results, shots });
@@ -136,9 +149,22 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
     if (name === 'crash') throw Error('fixture crash');
     if (name === 'missing') continue;
     if (name === 'empty') process.exit(0);
+    if (name === 'malformed') { parentPort.postMessage({}); process.exit(0); }
+    if (name === 'duplicate') parentPort.postMessage({});
     timing.enter(name);
     results.push({ ac: 'check', name, ok: name !== 'fail', detail: 'evidence' });
+    if (name === 'invalid') results[0].ok = 'false';
     shots.push({ file: name + '.png' });
+    if (name === 'large') {
+      for (let i = 1; i < 150000; i++) results.push(results[0]);
+    }
+    if (name === 'lost-check' || name === 'lost-shot') {
+      const report = timing.finish();
+      if (name === 'lost-check') results.pop();
+      else shots.pop();
+      parentPort.postMessage({ timing: report, results, shots });
+      process.exit(0);
+    }
   }
   await workers.join();
   timing.enter('cleanup');
@@ -184,4 +210,29 @@ test('worker crashes, lost groups, missing reports and conflicting screenshot na
   shots.push({ file: 'a.png' });
   await workers.join();
   assert.throws(() => workers.finish(), /Duplicate browser screenshot/);
+});
+
+test('worker report faults reject the shared join without an uncaught exit error or partial merge', async () => {
+  for (const [name, reason] of [['malformed', /Invalid browser worker report/], ['duplicate', /Duplicate browser worker report/],
+    ['invalid', /Invalid browser check/], ['lost-check', /counts do not match/], ['lost-shot', /counts do not match/]]) {
+    const { workers, results, shots } = gate([['a'], [name]]);
+    const joined = workers.join();
+    assert.strictEqual(workers.join(), joined);
+    await assert.rejects(joined, reason);
+    assert.deepEqual([results, shots], [[], []]);
+  }
+  const { workers, results, shots } = gate([['a'], ['b']]);
+  shots.push({ file: 'b.png' });
+  await workers.join();
+  assert.throws(() => workers.finish(), /Duplicate browser screenshot/);
+  assert.deepEqual([results, shots], [[], [{ file: 'b.png' }]]);
+});
+
+test('large worker logs merge in order beyond the argument limit of a single array push', async () => {
+  const { workers, results } = gate([['large'], ['fail']]);
+  await workers.join();
+  workers.finish();
+  assert.equal(results.length, 150001);
+  assert.equal(results[149999].name, 'large');
+  assert.deepEqual(results.at(-1), { ac: 'check', name: 'fail', ok: false, detail: 'evidence' });
 });

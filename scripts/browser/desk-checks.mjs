@@ -14,14 +14,16 @@ import { statePhrase } from '../../public/joe/ui.js';
 import { capital, cellReason } from '../../public/joe/health.js';
 
 const HERO_PANELS = { 'hero.day': 'today.dayPnl', 'hero.open': 'today.openPnl', 'hero.since': 'today.totalPnl', 'hero.equity': 'today.equity' };
+const HERO_KEYS = Object.values(HERO_PANELS);
+const PNL_FIELDS = { 'hero.day': 'dayPnl', 'hero.open': 'openPnl' };
 // Expected copy and its owner in the fixture walk. Use the approved household
 // classifier for desk attribution, retaining the exact comparison of words.
 export function heroProblemCaption(ctx, key) {
   const { states, feeds } = ctx, cell = states[HERO_PANELS[key]], board = boardCaptionCell(ctx);
-  const shared = sharedSectionReason(Object.values(HERO_PANELS).map(panel => states[panel]));
+  const shared = sharedSectionReason(HERO_KEYS.map(panel => states[panel]));
   const onBoard = sharesBoardCaption(cell, board), inSection = cell.reason && cellReason(cell.reason) === shared;
   const sectionOnBoard = inSection && board?.reason && cellReason(board.reason) === shared;
-  const field = { 'hero.day': 'dayPnl', 'hero.open': 'openPnl' }[key];
+  const field = PNL_FIELDS[key];
   const household = field && !onBoard ? householdPnlReason(states, feeds.data?.value, field, shared) ??
     (key === 'hero.open' && feeds.data?.value && absentPnl(states, feeds.data.value, field) ? 'Unavailable' : null) : null;
   const text = onBoard || sectionOnBoard ? capital(statePhrase(board, '').text)
@@ -31,11 +33,12 @@ export function heroProblemCaption(ctx, key) {
 
 // The journey's separate reasons stay local. Open's pending broker prices
 // use JOED-157's waiting words; Today gives its reason once, in its caption.
-export const brokenJourneyTotalsOk = ui => {
-  const { cells, account, say } = copyText(ui);
-  return cells['hero.day'].state === 'broken' && cells['hero.day'].cap === 'Not exact · waiting on the start-of-day value' &&
+export const brokenJourneyTotalsOk = ({ cells, account, say }) => {
+  // Only these two captions have phone separators. Avoid copying the
+  // entire journey snapshot, including the unrelated cards and positions.
+  return cells['hero.day'].state === 'broken' && copyText(cells['hero.day'].cap) === 'Not exact · waiting on the start-of-day value' &&
     say === 'No desk has an exact result for today.' && cells['hero.open'].state === 'broken' && cells['hero.open'].cap === 'Waiting on prices' &&
-    cells['hero.since'].state === 'broken' && cells['hero.since'].cap === 'Unavailable · desk total incomplete' &&
+    cells['hero.since'].state === 'broken' && copyText(cells['hero.since'].cap) === 'Unavailable · desk total incomplete' &&
     cells['hero.equity'].state === 'fresh' && account.state === 'fresh' && account.line === null;
 };
 

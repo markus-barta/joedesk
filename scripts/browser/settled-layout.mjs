@@ -2,14 +2,19 @@
 // include the scrollbar width as well as the boxes under assertion.
 export async function afterStableLayout(selectors, read = layout => layout) {
   await document.fonts.ready;
-  const until = Date.now() + 2000;
-  let previous = null;
+  // P5 freezes the page's performance.now() for displayed ages. Use the
+  // native monotonic clock so neither that override nor a wall clock step
+  // can extend or expire the actual layout deadline.
+  const now = Performance.prototype.now.bind(performance);
+  const until = now() + 2000;
+  let previous;
   for (;;) {
     await new Promise(requestAnimationFrame);
     const current = { boxes: __audit.rects(selectors), clientWidth: document.documentElement.clientWidth,
       scrollWidth: document.documentElement.scrollWidth };
-    if (previous && JSON.stringify(current) === JSON.stringify(previous)) return read(current);
-    if (Date.now() >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous, current })}`);
-    previous = current;
+    const snapshot = JSON.stringify(current);
+    if (snapshot === previous) return read(current);
+    if (now() >= until) throw new Error(`layout did not settle: {"previous":${previous ?? 'null'},"current":${snapshot}}`);
+    previous = snapshot;
   }
 }

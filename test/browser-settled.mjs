@@ -102,17 +102,19 @@ test('term focus reports an unsettled tip at the existing deadline instead of pa
   }
 });
 
-function layoutPage(samples, fonts = Promise.resolve()) {
-  let frame = 0;
+function layoutPage(samples, fonts = Promise.resolve(), wallTime = frame => frame * 500) {
+  let frame = 0, encodes = 0;
   const context = { document: { fonts: { ready: fonts }, get documentElement() { return samples[frame - 1]; } },
+    Performance: { prototype: { now: () => frame * 500 } }, performance: { now: () => 0 },
+    JSON: { stringify(value) { encodes++; return JSON.stringify(value); } },
     __audit: { rects: selectors => {
       assert.deepEqual(Array.from(selectors), ['header.top']);
       return [{ key: 'header.top#0', left: samples[frame - 1].left ?? 0 }];
-    } }, Date: { now: () => frame * 500 }, requestAnimationFrame: done => {
+    } }, Date: { now: () => wallTime(frame) }, requestAnimationFrame: done => {
       assert.ok(frame < samples.length, 'unexpected extra layout read');
       frame++; done();
     } };
-  return { get frame() { return frame; },
+  return { get frame() { return frame; }, get encodes() { return encodes; },
     run: () => runInNewContext(`(${afterStableLayout.toString()})(['header.top'], layout => ({ ...layout, measuredAt: Date.now() }))`, context).then(structuredClone) };
 }
 
@@ -129,10 +131,21 @@ test('layout waits for fonts and matching frame boxes, clientWidth and scrollWid
   loaded();
   const seen = await pending;
   assert.equal(page.frame, 4);
+  assert.equal(page.encodes, 4, 'each sample is encoded once');
   assert.equal(seen.clientWidth, 1425);
   assert.equal(seen.scrollWidth, 1425);
   assert.equal(seen.boxes[0].left, 8);
   assert.equal(seen.measuredAt, 2000, 'the measurement runs in the matching read, before another frame');
+});
+
+test('layout ignores wall clock jumps and still times out with the displayed age clock frozen', async () => {
+  const box = { clientWidth: 1024, scrollWidth: 1024 };
+  const page = layoutPage([box, box], undefined, frame => frame * 3600000);
+  assert.equal((await page.run()).clientWidth, 1024);
+  assert.equal(page.frame, 2);
+  const moving = layoutPage([0, 1, 2, 3].map(left => ({ ...box, left })), undefined, frame => -frame * 3600000);
+  await assert.rejects(moving.run(), /layout did not settle/);
+  assert.equal(moving.frame, 4);
 });
 
 test('layout preserves real overflow inside the scrollbar and never settles on a changing scroll width', async () => {
@@ -166,6 +179,7 @@ test('executor header payload settles the live page then measures both synthetic
     querySelector: selector => selector === 'b' ? { get innerText() { return button.innerHTML; } } : { getAttribute: () => '#i-half' } };
   const row = { getBoundingClientRect: () => box, querySelector: () => button };
   const measured = await runInNewContext(payload, {
+    Performance: { prototype: { now: () => frame * 500 } }, performance: { now: () => 0 },
     document: { fonts: { ready: Promise.resolve() }, documentElement: { clientWidth: 1009, scrollWidth: 1009 },
       getElementById: () => button, querySelector: () => row },
     requestAnimationFrame: done => {

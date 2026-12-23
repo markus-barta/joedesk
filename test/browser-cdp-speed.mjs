@@ -103,6 +103,25 @@ test('spawn failure and a broken pipe reject promptly and release only the owned
   assert.deepEqual(readdirSync(root), []);
 });
 
+for (const [fault, data] of [['input closed'], ['output closed'], ['malformed JSON', '{broken\0'],
+  ['missing envelope', frame(null)], ['invalid id', frame({ id: '1', result: {} })]]) {
+  test(`CDP ${fault} rejects all pending commands without waiting for a timeout or losing cleanup`, async t => {
+    const root = profileRoot(t), { proc, input, output } = fakeChrome(t);
+    const browser = await launch({ profileParent: root });
+    const reason = fault.endsWith('closed') ? /disconnected/ : /Invalid browser pipe message/;
+    const pending = ['Page.enable', 'Network.enable'].map(method => assert.rejects(browser.send(method), reason));
+    if (fault === 'input closed') input.destroy();
+    else if (fault === 'output closed') output.destroy();
+    else output.write(data + frame({ id: 1, result: {} }));
+    await Promise.all(pending);
+    await assert.rejects(browser.send('Runtime.enable'), reason);
+    assert.equal(readdirSync(root).length, 1);
+    proc.exit();
+    await browser.close();
+    assert.deepEqual(readdirSync(root), []);
+  });
+}
+
 test('a stuck process keeps its profile until exit even when close is retried', async t => {
   const root = profileRoot(t), { proc } = fakeChrome(t);
   const signals = [];
@@ -138,9 +157,10 @@ function fakeBrowser(handle) {
 }
 
 test('page setup overlaps independent commands and awaits headers and worker protection before use', async () => {
-  const enable = Promise.withResolvers(), resume = Promise.withResolvers();
+  const enable = Promise.withResolvers(), zone = Promise.withResolvers(), resume = Promise.withResolvers();
   const browser = fakeBrowser((method, session) => {
     if (method === 'Network.enable' && session === 'page') return enable.promise;
+    if (method === 'Emulation.setTimezoneOverride') return zone.promise;
     if (method === 'Target.setAutoAttach' && session === 'worker') return resume.promise;
   });
   const methods = session => browser.calls.filter(c => c.sessionId === session).map(c => c.method);
@@ -153,6 +173,9 @@ test('page setup overlaps independent commands and awaits headers and worker pro
   assert.deepEqual(methods('page'), ['Page.enable', 'Runtime.enable', 'Network.enable', 'Emulation.setTimezoneOverride']);
   await browser.emit({ method: 'Runtime.exceptionThrown', sessionId: 'page', params: { exceptionDetails: { text: 'early' } } });
   enable.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(methods('page').slice(4), ['Network.setExtraHTTPHeaders'], 'headers need only Network.enable, auto-attach waits for the zone');
+  zone.resolve();
   const page = await opening;
   assert.deepEqual(page.errors, ['early']);
   assert.deepEqual(methods('page').slice(4), ['Network.setExtraHTTPHeaders', 'Target.setAutoAttach']);

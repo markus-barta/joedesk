@@ -81,7 +81,7 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
   const input = proc.stdio[3], output = proc.stdio[4];
   let partial = '', id = 0;
   const pending = new Map(), listeners = new Set();
-  let stopped = false;
+  let stopped;
   const takePending = id => {
     const command = pending.get(id);
     if (command) {
@@ -90,33 +90,45 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
     }
     return command;
   };
-  const disconnected = () => {
-    stopped = true;
-    for (const id of pending.keys()) takePending(id).reject(new Error('Browser disconnected'));
+  const stop = reason => {
+    if (stopped) return;
+    stopped = reason;
+    partial = '';
+    for (const id of pending.keys()) takePending(id).reject(new Error(reason));
   };
+  const disconnected = () => stop('Browser disconnected');
   proc.on('error', disconnected);
   proc.on('exit', disconnected);
-  input.on('error', disconnected);
-  output.on('error', disconnected).on('end', disconnected);
+  input.on('error', disconnected).on('close', disconnected);
+  output.on('error', disconnected).on('end', disconnected).on('close', disconnected);
   // Decode split UTF-8 characters across reads. Search only the new chunk:
   // rescanning the entire retained body or PNG on every read is quadratic.
   output.setEncoding('utf8').on('data', chunk => {
+    if (stopped) return;
     let start = 0, end;
     while ((end = chunk.indexOf('\0', start)) >= 0) {
-      const message = JSON.parse(partial + chunk.slice(start, end));
+      // A damaged frame must reject pending calls, not throw out of the
+      // stream listener and bypass the runner's browser/profile cleanup.
+      let message;
+      try { message = JSON.parse(partial + chunk.slice(start, end)); }
+      catch { return stop('Invalid browser pipe message'); }
       partial = '';
       start = end + 1;
-      if (message.id) {
+      if (message?.id !== undefined) {
+        if (!Number.isSafeInteger(message.id) || message.id <= 0) return stop('Invalid browser pipe message');
         const command = takePending(message.id);
         if (!command) continue; // late reply to a timed-out command
         if (message.error) command.reject(new Error(`${command.method}: ${message.error.message}`));
         else command.resolve(message.result);
-      } else for (const fn of listeners) fn(message);
+      } else {
+        if (typeof message?.method !== 'string') return stop('Invalid browser pipe message');
+        for (const fn of listeners) fn(message);
+      }
     }
     partial += chunk.slice(start);
   });
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    if (stopped) { reject(new Error('Browser disconnected')); return; }
+    if (stopped) { reject(new Error(stopped)); return; }
     const n = ++id;
     const timer = commandTimeout ? setTimeout(() => {
       pending.delete(n);
@@ -146,6 +158,10 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
   // Workers are their own targets: give them the same request headers and
   // the same request routing before they run.
   const children = new Set(), workers = new Set();
+  const enableNetwork = async target => {
+    await browser.send('Network.enable', {}, target);
+    if (Object.keys(page.headers).length) await browser.send('Network.setExtraHTTPHeaders', { headers: page.headers }, target);
+  };
   let fetchPatterns = null;
   let strictFetch = false;
   const routing = { errors: 0 };
@@ -155,8 +171,7 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     if (worker) workers.add(child);
     let runtimeEnabled = false;
     try {
-      await browser.send('Network.enable', {}, child);
-      if (Object.keys(page.headers).length) await browser.send('Network.setExtraHTTPHeaders', { headers: page.headers }, child);
+      await enableNetwork(child);
       // Dedicated workers have no Fetch domain. Their requests pause on the
       // owning page/frame's Fetch session, including requests of nested workers.
       // Sending Fetch.enable to the worker used to strand it before resume,
@@ -217,11 +232,10 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     browser.on(onMessage);
     // Pipeline independent commands on the blank page. Keep network setup
     // ahead of headers and finish all overrides before attaching workers.
-    const setup = [s('Page.enable'), s('Runtime.enable'), s('Network.enable')];
+    const setup = [s('Page.enable'), s('Runtime.enable'), enableNetwork(sessionId)];
     // macOS Chrome can use the OS zone despite TZ. Workers inherit this override.
     if (timeZone) setup.push(s('Emulation.setTimezoneOverride', { timezoneId: timeZone }));
     await Promise.all(setup);
-    if (Object.keys(headers).length) await s('Network.setExtraHTTPHeaders', { headers });
     await s('Target.setAutoAttach', autoAttach);
   } catch (error) {
     browser.off(onMessage);
