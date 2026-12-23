@@ -154,7 +154,9 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
       ['results', home, 'results,results'], ['desk', '#desk', 'desk,desk'], ['results', home, 'results,results']]), walk);
 
   // 2 · Back returns to the place left on the page; a new screen opens at its top.
-  await load(page, b.url, 'desk');
+  // Forward just returned to the original Results entry. Walk back to its
+  // Desk so the scroll test can use the same settled board and worker.
+  await step('history.back()', `document.body.dataset.screen === 'desk' && location.hash === '#desk'`);
   await page.evaluate('scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight))'); await settle(page);
   const left = await state();
   await click('.top-in [data-go="results"]');
@@ -169,10 +171,12 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   const deepLeft = await state();
   await click('.top-in [data-go="results"]');
   const deepBack = await step('history.back()', `document.body.dataset.screen === 'desk'`);
-  await page.evaluate(`document.getElementById('placeProbe').remove()`);
+  await page.evaluate(`document.getElementById('placeProbe').remove(); scrollTo(0, 0)`);
+  await settle(page);
   check('routes', 'the place is read before the screen changes: Desk left 5000 px down comes back there, not clamped to the shorter Results', deepLeft.scroll === 5000 && Math.abs(deepBack.scroll - 5000) <= 1, { deepLeft, deepBack });
   // Leaving by the browser keeps the place too: Desk, Results, scroll Results, Back, Forward.
-  await load(page, b.url, 'desk');
+  // This push replaces the forward branch. The actual reload below still
+  // has to restore the saved Results place from a cold document.
   await click('.top-in [data-go="results"]');
   await page.evaluate('scrollTo(0, Math.min(700, document.documentElement.scrollHeight - innerHeight))'); await settle(page);
   const onResults = await state();
