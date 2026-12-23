@@ -22,6 +22,10 @@ export async function configure(page, viewport, theme, { scale = 1 } = {}) {
   await page.s('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: scale, mobile: viewport.mobile });
   await setPointer(page, viewport.mobile);
   await page.s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await checkPointer(page, viewport, theme);
+}
+
+export async function checkPointer(page, viewport, theme) {
   // Every case of every suite gets the pointer it asked for, or stops here.
   const media = await pointerMedia(page), want = viewport.mobile ? TOUCH : MOUSE;
   if (media !== want) throw new Error(`configure ${viewport.width}×${viewport.height} ${theme}: the page's pointer is "${media}", not "${want}"`);
@@ -82,9 +86,12 @@ export async function waitFor(page, expression, timeout = 15000) {
   }
 }
 
-// Let both animation frames finish, then yield to the task queue. The app
-// schedules renders and header fitting on frames, not a 30 ms timer.
-export const settle = page => page.evaluate(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${functional.has(page) ? 0 : 30}))))`);
+// Start both frames in the same browser task as the action that needs
+// painting. Header fitting can run one frame after the app's own render.
+export function settle(page, action = '') {
+  const paint = `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${functional.has(page) ? 0 : 30}))))`;
+  return page.evaluate(action ? `(async () => { ${action}; await ${paint}; })()` : paint);
+}
 
 export async function load(page, url, screen = 'desk') {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
@@ -111,14 +118,26 @@ export async function go(page, screen) {
   await settle(page);
 }
 
+// Chrome can apply a resize before acknowledging it over CDP. Start the
+// functional paint wait as soon as the requested height is visible. If
+// the old layout wins the race, start both frames after the ack as usual.
+async function resizeForShot(page, { width, mobile }, height) {
+  const resized = page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  if (functional.has(page)) {
+    const [, painted] = await Promise.all([resized, settle(page,
+      `if (globalThis.innerHeight !== ${height} || innerWidth !== ${width} || devicePixelRatio !== 1) return false`)]);
+    if (painted !== false) return;
+  } else await resized;
+  await settle(page);
+}
+
 export async function screenshot(page, viewport, file, { selector = null } = {}) {
   // Chrome can spend less time compressing each lossless functional PNG.
   // Keep the normal encoding for preview assets and reference captures.
   const png = functional.has(page) ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
   let data;
   if (selector) {
-    await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
-    await settle(page);
+    await settle(page, `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
     const clip = await page.evaluate(`(() => {
       const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
       return r && { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
@@ -126,14 +145,14 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
     if (!clip || clip.width <= 0 || clip.height <= 0) throw new Error('Screenshot section is missing or empty');
     ({ data } = await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true }));
   } else {
-    const height = await page.evaluate('Math.ceil(document.documentElement.scrollHeight)');
+    const height = Math.max(viewport.height, await page.evaluate('Math.ceil(document.documentElement.scrollHeight)'));
     try {
-      await page.s('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: Math.max(viewport.height, height), deviceScaleFactor: 1, mobile: viewport.mobile });
-      await settle(page);
+      await resizeForShot(page, viewport, height);
       ({ data } = await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false }));
     } finally {
-      await page.s('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: viewport.mobile });
-      await settle(page);
+      // Short functional shots already used the original metrics. Restore
+      // on every failure, and keep preview and reference waits unchanged.
+      if (!data || height !== viewport.height || !functional.has(page)) await resizeForShot(page, viewport, viewport.height);
     }
   }
   const bytes = Buffer.from(data, 'base64');

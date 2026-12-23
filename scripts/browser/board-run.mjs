@@ -1,4 +1,4 @@
-import { configure as configurePage, go, pointerMedia, settle, MOUSE, TOUCH } from './shots.mjs';
+import { checkPointer, configure as configurePage, go, settle } from './shots.mjs';
 import { setDeskDisclosures } from './desk-disclosures.mjs';
 
 // The PR sweep has room for the no-data cases once header checks stop
@@ -33,8 +33,7 @@ export async function configure(page, viewport, theme, options) {
   const { width, height, mobile } = viewport;
   if (!options?.sweepFrom || options.sweepFrom.mobile !== mobile) return configurePage(page, viewport, theme, options);
   await page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
-  const media = await pointerMedia(page), want = mobile ? TOUCH : MOUSE;
-  if (media !== want) throw new Error(`configure ${width}×${height} ${theme}: the page's pointer is "${media}", not "${want}"`);
+  await checkPointer(page, viewport, theme);
 }
 
 // One immutable fixture, theme and font per walk. Start a fresh document
@@ -45,10 +44,8 @@ export function fixedBoardWidths(page, theme, load) {
   return async viewport => {
     const reuse = previous?.mobile === viewport.mobile;
     await configure(page, viewport, theme, { sweepFrom: previous });
-    if (reuse) {
-      await page.evaluate('document.fonts.ready.then(() => true)');
-      await settle(page);
-    } else await load();
+    if (reuse) await settle(page, 'await document.fonts.ready');
+    else await load();
     previous = viewport;
     return reuse;
   };

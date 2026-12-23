@@ -4,12 +4,19 @@
 import { age, dayDDM, viennaTimeHM, eur } from '../../public/joe/format.js';
 
 const LABEL = { j: 'J', joe: 'Joe', joel: 'Joel' };
+const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`;
+
 export function historyChangeText(result) {
   if (!result.ok) return null;
-  const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`;
-  const figures = result.desks.map(d => `${LABEL[d.id]} ${eur(d.endUnits - d.startUnits, true)}`).join(' · ');
-  const lead = result.after
-    ? `Change in the last ${age((Date.parse(result.endAt) - Date.parse(result.startAt)) / 1000)} ${result.after === 'incompatible-basis' ? 'on the current bookkeeping' : 'with continuous data'}, from ${when(result.startAt)}`
-    : `Change from ${when(result.startAt)} to ${when(result.endAt)}`;
-  return `${lead}: ${figures}`;
+  const { after, startAt, endAt, desks } = result;
+  const lead = after
+    ? `Change in the last ${age((Date.parse(endAt) - Date.parse(startAt)) / 1000)} ${after === 'incompatible-basis' ? 'on the current bookkeeping' : 'with continuous data'}, from ${when(startAt)}`
+    : `Change from ${when(startAt)} to ${when(endAt)}`;
+  let text = `${lead}: `;
+  for (let i = 0; i < desks.length; i++) {
+    const desk = desks[i];
+    if (i) text += ' · ';
+    text += `${LABEL[desk.id]} ${eur(desk.endUnits - desk.startUnits, true)}`;
+  }
+  return text;
 }
