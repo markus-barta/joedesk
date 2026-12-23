@@ -14,6 +14,7 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
   maxWaitSeconds = 150, clock = () => performance.now(), wait = sleep } = {}) {
   parseVersion(expected);
   if (!Number.isInteger(maxWaitSeconds) || maxWaitSeconds < 0 || maxWaitSeconds > 600) throw new Error('smoke_wait_invalid');
+  if (!Number.isFinite(maxSnapshotAgeSeconds) || maxSnapshotAgeSeconds <= 0 || typeof allowUnreported !== 'boolean') throw new Error('smoke_readiness_invalid');
   const base = new URL(baseURL);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/joe/') throw new Error('smoke_base_invalid');
   // No cookie jar or authorization. Identity is sent only as an explicit
@@ -22,20 +23,23 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
   const readHealth = async timeout => {
     const response = await request(new URL('healthz', base), {}, timeout);
     if (AUTH_STATUSES.includes(response.status)) { await response.body?.cancel(); throw new Error('auth_required'); }
-    if (response.status !== 200 || response.redirected) throw new Error('health_unavailable');
+    if (response.status !== 200 || response.redirected) { await response.body?.cancel(); throw new Error('health_unavailable'); }
     if (response.headers.get(APP_ORIGIN_HEADER) !== 'app') { await response.body?.cancel(); throw new Error('app_origin_not_proven'); }
-    const chunks = []; let size = 0;
+    if (!response.body) throw new Error('health_contract_invalid');
+    const bytes = Buffer.allocUnsafe(CONTRACTS.limits.healthz);
+    let size = 0;
     const reader = response.body.getReader();
     try {
       for (;;) {
         const { done, value } = await reader.read(); if (done) break;
-        size += value.length;
-        if (size > CONTRACTS.limits.healthz) { await reader.cancel(); throw new Error('health_size_limit'); }
-        chunks.push(Buffer.from(value));
+        if (size + value.byteLength > bytes.length) { await reader.cancel(); throw new Error('health_size_limit'); }
+        bytes.set(value, size);
+        size += value.byteLength;
       }
     } finally { reader.releaseLock(); }
-    const bytes = Buffer.concat(chunks);
-    const health = JSON.parse(bytes);
+    let health;
+    try { health = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size))); }
+    catch { throw new Error('health_contract_invalid'); }
     if (!validateContract('healthz', health).ok) throw new Error('health_contract_invalid');
     if (health.version !== expected.version || health.versionScheme !== expected.version_scheme || health.schemaVersion !== CONTRACTS.schema) throw new Error('release_mismatch');
     return health;
@@ -73,12 +77,17 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
     snapshotAgeSeconds: health.snapshotAgeSeconds, feeds: health.feeds, protectedReads: 'sso-rejected', protectedUI: 'sso-rejected',
     spoofedIdentity: 'sso-rejected', healthException: 'exact-path', results: health.feeds.results.state };
 }
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     const [base, version_scheme, version, ...flags] = process.argv.slice(2);
     if (flags.length && (flags.length !== 2 || flags[0] !== '--max-wait-seconds' || !/^(?:0|[1-9]\d*)$/.test(flags[1]))) throw new Error('smoke_usage');
     const options = flags.length ? { maxWaitSeconds: Number(flags[1]) } : {};
     console.log(JSON.stringify(await smokeRelease(base, { version_scheme, version }, options)));
   }
-  catch (error) { console.error(['auth_required', 'release_mismatch', 'feeds_not_ready', 'protected_read_exposed', 'protected_ui_exposed', 'spoofed_identity_exposed', 'sso_not_proven', 'app_origin_not_proven'].includes(error.message) ? error.message : 'release_smoke_failed'); process.exitCode = 1; }
+  catch (error) {
+    const diagnostics = ['auth_required', 'release_mismatch', 'feeds_not_ready', 'protected_read_exposed', 'protected_ui_exposed',
+      'spoofed_identity_exposed', 'sso_not_proven', 'app_origin_not_proven', 'health_unavailable', 'health_contract_invalid', 'health_size_limit'];
+    console.error(diagnostics.includes(error.message) ? error.message : 'release_smoke_failed');
+    process.exitCode = 1;
+  }
 }

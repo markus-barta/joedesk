@@ -12,7 +12,10 @@ import { resolve, dirname } from "node:path";
 const DATA_DIR = "/var/lib/joe-board";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const token = "joedesk-isolated-contract-fixture";
-const testImage = JSON.parse(readFileSync(resolve(repoRoot, 'release/preparation.json'))).runtime.test_image;
+const testImage = JSON.parse(readFileSync(resolve(repoRoot, 'release/preparation.json')))?.runtime?.test_image;
+if (typeof testImage !== "string" || !/^node:[\w.-]+@sha256:[a-f0-9]{64}$/.test(testImage)) {
+  throw new Error("release/preparation.json: immutable runtime.test_image required");
+}
 
 function isDisposableJoeBoardEnv() {
   if (process.platform !== "linux") return false;
@@ -39,12 +42,22 @@ function run(command, args, env = process.env) {
   return new Promise(resolve => {
     const child = spawn(command, args, { cwd: repoRoot, stdio: "inherit", env });
     child.once("error", error => resolve({ error }));
-    child.once("close", status => resolve({ status }));
+    child.once("close", (status, signal) => {
+      if (signal) console.error(`server-contract: ${command} terminated by ${signal}`);
+      resolve({ status });
+    });
   });
 }
 
 const testArgs = filters => ["--test", "--test-concurrency=2", ...filters, "test/server-contract.mjs"];
 const fixtureEnv = { ...process.env, JOE_INBOX_TOKEN: token };
+delete fixtureEnv.JOED_TEST_ROOT;
+
+async function runNative(args, env) {
+  const result = await run(process.execPath, args, env);
+  if (result.error) console.error(`server-contract: node failed to start (${result.error.code})`);
+  return result.status ?? 1;
+}
 
 async function runIsolated(filters) {
   const args = testArgs(filters);
@@ -53,8 +66,7 @@ async function runIsolated(filters) {
   if (process.platform === "darwin") {
     const root = mkdtempSync(resolve(tmpdir(), "joedesk-contract-"));
     try {
-      const native = await run(process.execPath, args, { ...process.env, JOED_TEST_ROOT: root });
-      return native.status ?? 1;
+      return await runNative(args, { ...fixtureEnv, JOED_TEST_ROOT: root });
     } finally {
       const cleanup = spawnSync("/usr/bin/trash", [root], { stdio: "inherit" });
       if (cleanup.status !== 0) console.error("Test scratch retained: trash cleanup failed");
@@ -77,7 +89,10 @@ async function runIsolated(filters) {
     'set -eu; mount -t tmpfs tmpfs /var/lib; mkdir -p /var/lib/joe-board; mount -t tmpfs tmpfs /var/lib/joe-board; ip link set lo up; exec node "$@"',
     "server-contract", ...args,
   ], fixtureEnv);
-  if (!isolated.error) return isolated.status ?? 1;
+  if (!isolated.error) {
+    if (isolated.status !== 0) console.error(`server-contract: Docker unavailable (${result.error.code}), unshare run failed`);
+    return isolated.status ?? 1;
+  }
   console.error(`docker run failed: ${result.error.message}`);
   console.error(`unshare failed: ${isolated.error.message}`);
   console.error(
@@ -91,8 +106,7 @@ async function runIsolated(filters) {
 
 if (isDisposableJoeBoardEnv()) {
   // A caller-provided tmpfs is a single fixture. Never share it between tests.
-  const result = await run("node", testArgs([]), fixtureEnv);
-  process.exitCode = result.status ?? 1;
+  process.exitCode = await runNative(testArgs([]), fixtureEnv);
 } else {
   // File concurrency cannot overlap the 16-day replay with the other cases
   // in this file. Complementary filters keep new and renamed tests covered.

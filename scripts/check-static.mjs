@@ -1,6 +1,9 @@
-// Share one Node startup for the checkout-only checks. Await each entry
-// point to keep the original output order and stop at the first failure.
-await import('./check-package.mjs');
-await import('./check-joe-ui.mjs');
-await import('./check-fleet-config.mjs');
-await import('./check-position-contract.mjs');
+// Share one Node startup, preserve output order and stop at the first failure.
+for (const check of ['check-package', 'check-joe-ui', 'check-fleet-config', 'check-position-contract']) {
+  try { await import(`./${check}.mjs`); }
+  catch (error) {
+    console.error(`${check}: ${error.message}`);
+    process.exitCode = 1;
+  }
+  if (process.exitCode) break;
+}
