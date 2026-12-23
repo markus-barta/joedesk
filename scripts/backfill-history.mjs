@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // Offline only. Stop the board writer before importing into its data directory.
-import { lstatSync, readFileSync } from 'node:fs';
-import { isUtf8 } from 'node:buffer';
-import { basename, join } from 'node:path';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { constants as bufferLimits } from 'node:buffer';
+import { join } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
 import { GAP_MS, viennaDay } from '../time.mjs';
-import { atomicWrite } from '../server/storage.mjs';
+import { atomicWrite, readJson } from '../server/storage.mjs';
 import { DESKS, HISTORY_CAP, HISTORY_POINTS, compactHistory, deskBasis, historyEnvelope, measureHistory,
   retainedContinuity, storedHistory, validateHistory } from '../server/history.mjs';
 import { CONTINUITY_CAP, continuityClaims, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
@@ -21,7 +21,7 @@ const assert = (condition, message = 'contract_invalid') => { if (!condition) th
 const keysOnly = (value, names) => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).every(k => names.includes(k));
 const size = value => Buffer.byteLength(JSON.stringify(value));
-const byTime = (a, b) => a.t.localeCompare(b.t);
+const byTime = (a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0;
 const counts = () => ({ added: 0, skipped: 0, gapFilled: 0 });
 const changed = count => count.added || count.gapFilled;
 
@@ -48,12 +48,37 @@ function validateDeskCloses(value) {
   return value;
 }
 
+// A UTF-8 character may straddle two reads. Bound one line by the History
+// document limit, never the number of records.
+function* jsonLines(file) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd, { bigint: true });
+    assert(info.isFile(), 'invalid_input');
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let tail = '', offset = 0;
+    for (;;) {
+      const n = readSync(fd, chunk);
+      offset += n;
+      assert(offset <= info.size, 'input_changed');
+      const lines = decoder.decode(chunk.subarray(0, n), { stream: n > 0 }).split('\n');
+      lines[0] = tail + lines[0];
+      tail = n ? lines.pop() : '';
+      assert(tail.length <= CONTRACTS.limits.history, 'input_line_too_large');
+      for (const line of lines) {
+        assert(Buffer.byteLength(line) <= CONTRACTS.limits.history, 'input_line_too_large');
+        if (line.trim()) yield JSON.parse(line);
+      }
+      if (!n) break;
+    }
+    assert(BigInt(offset) === info.size && info.ctimeNs === fstatSync(fd, { bigint: true }).ctimeNs, 'input_changed');
+  } finally { closeSync(fd); }
+}
+
 function readInput(file) {
-  const bytes = readFileSync(file);
-  assert(isUtf8(bytes), 'invalid_utf8');
-  const body = bytes.toString('utf8');
-  const data = file.endsWith('.jsonl') ? body.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line))
-    : JSON.parse(body);
+  if (file.endsWith('.jsonl')) return jsonLines(file);
+  const data = readJson(file, bufferLimits.MAX_STRING_LENGTH);
   if (Array.isArray(data)) return data;
   if (keysOnly(data, ['points']) && Array.isArray(data.points)) return data.points;
   return [data];
@@ -61,8 +86,9 @@ function readInput(file) {
 
 // Validate even rows that turn out to be duplicates. Only supported
 // observations can contribute fields or daily closes.
-function observations(rows, now) {
-  const history = [], account = [];
+function observations(rows, now, prior, short, fill, report) {
+  const history = merger(prior, fill, report.history);
+  const account = merger(short, fill, report.accountHistory);
   for (const row of rows) {
     assert(keysOnly(row, ['t', 'desks', 'totals', 'account']) && validInstant(row.t) && row.t <= now &&
       (row.desks !== undefined || row.account !== undefined) && (!Object.hasOwn(row, 'totals') || row.desks !== undefined));
@@ -71,18 +97,22 @@ function observations(rows, now) {
       const point = { t, desks, totals };
       assert(validateContract('history', { schema: CONTRACTS.contracts.history, seq: 1,
         generatedAt: now, receivedAt: now, sizeBytes: 0, points: [point] }).ok);
-      assert(Object.keys(desks).length);
-      for (const bag of [totals, ...Object.values(desks).map(d => d.money)])
-        for (const field of MONEY_FIELDS) assert(!bag[field] || !bag.reasons?.[field]);
-      history.push(point);
+      const bags = Object.values(desks).map(d => d.money);
+      assert(bags.some(bag => MONEY_FIELDS.some(f => bag[f] || bag.reasons?.[f])));
+      for (const bag of [totals, ...bags]) for (const f of MONEY_FIELDS) {
+        if (Object.hasOwn(bag, f)) assert((bag[f] === null) === Boolean(bag.reasons?.[f]));
+      }
+      history.add(point);
     }
     if (row.account !== undefined) {
       const point = { t, account: row.account };
       validateAccountHistory({ ...emptyAccountHistory(), generatedAt: now, receivedAt: now, points: [point] });
-      account.push(point);
+      assert(!point.account.observedAt || point.account.observedAt <= t);
+      account.add(point);
     }
   }
-  return { history, account };
+  return { history: history.sorted(), account: account.sorted(), modified: history.modified,
+    submitted: { history: history.submitted, account: account.submitted } };
 }
 
 function fillBag(target, source, fields) {
@@ -121,10 +151,13 @@ function fillPoint(old, point) {
   return fillBag(old.totals, point.totals, comparable) || filled;
 }
 
-function mergePoints(old, input, fill, count) {
+// Resolve each valid row immediately. Repeated timestamps do not accumulate
+// duplicate observations in memory, even on an out-of-order JSONL replay.
+function merger(old, fill, count) {
   const points = new Map(old.map(p => [p.t, p]));
-  const modified = new Set();
-  for (const point of input) {
+  const submitted = new Set(), modified = new Set();
+  function add(point) {
+    submitted.add(point.t);
     const prior = points.get(point.t);
     if (!prior) {
       points.set(point.t, point);
@@ -133,10 +166,10 @@ function mergePoints(old, input, fill, count) {
       // A second partial row can complete an addition in this batch.
       // Count the timestamp once, even if compaction later omits it.
       if (!modified.has(point.t)) count.gapFilled++;
-    } else { count.skipped++; continue; }
+    } else { count.skipped++; return; }
     modified.add(point.t);
   }
-  return [...points.values()].sort(byTime);
+  return { add, submitted, modified, sorted: () => modified.size ? [...points.values()].sort(byTime) : old };
 }
 
 // Row skips include duplicates. Count distinct submitted timestamps separately,
@@ -172,13 +205,14 @@ function summarize(before, after, submitted, count, previous, continuity) {
 // Rebuild candidates from accepted values, never from a conflicting duplicate.
 // A later observation in an import cannot replace an existing exact close.
 function dailyCandidates(history, account, submitted) {
-  const deskDates = new Set([...submitted.history].map(viennaDay));
+  const deskDates = new Set();
+  for (const t of submitted.history) deskDates.add(viennaDay(t));
   const accountDates = new Set();
-  for (const { t, account: observation } of account) {
+  if (submitted.account.size) for (const { t, account: observation } of account) {
     if (submitted.account.has(t) && observation.observedAt) accountDates.add(viennaDay(observation.observedAt));
   }
   const desks = new Map(), accounts = new Map();
-  for (const { t, desks: observations } of history) {
+  if (deskDates.size) for (const { t, desks: observations } of history) {
     const date = viennaDay(t);
     if (!deskDates.has(date)) continue;
     for (const [id, desk] of Object.entries(observations)) {
@@ -189,7 +223,7 @@ function dailyCandidates(history, account, submitted) {
       desks.set(date, day);
     }
   }
-  for (const { account: observation } of account) {
+  if (accountDates.size) for (const { account: observation } of account) {
     if (!ACCOUNT_FIELDS.some(f => observation[f])) continue;
     const day = viennaDay(observation.observedAt);
     if (!accountDates.has(day)) continue;
@@ -236,19 +270,16 @@ function run() {
   assert(dir && flags.input && !(flags.apply && flags['dry-run']), usage);
   assert(lstatSync(dir).isDirectory(), 'data_directory_required');
   const now = new Date().toISOString();
-  const input = observations(readInput(flags.input), now);
   const report = { mode: flags.apply ? 'apply' : 'dry-run', history: counts(), accountHistory: counts(),
     deskCloses: counts(), accountCloses: counts(), files: [] };
   const writes = [], originals = new Map();
-  const stat = file => lstatSync(file, { throwIfNoEntry: false });
+  const stat = file => lstatSync(file, { throwIfNoEntry: false, bigint: true });
   function load(name, cap) {
     const file = join(dir, name), info = stat(file);
     originals.set(file, info);
     if (!info) return;
     assert(info.isFile() && info.size <= cap, 'invalid_store');
-    const body = readFileSync(file);
-    assert(isUtf8(body), 'invalid_utf8');
-    const value = JSON.parse(body);
+    const value = readJson(file, cap);
     assert(value !== null && typeof value === 'object' && !Array.isArray(value), 'invalid_store');
     return value;
   }
@@ -265,9 +296,9 @@ function run() {
     const marker = journal ?? saved?.discontinuity;
     if (marker !== undefined) {
       assert(keysOnly(marker, ['at', 'reason', 'preservedAs']) && validInstant(marker.at) &&
-        marker.reason === 'contract_invalid' && typeof marker.preservedAs === 'string' &&
-        marker.preservedAs.startsWith(`${name}.damaged-`) &&
-        basename(marker.preservedAs) === marker.preservedAs);
+        marker.reason === 'contract_invalid' && typeof marker.preservedAs === 'string');
+      const base = `${name}.damaged-${marker.at}`;
+      assert(marker.preservedAs.startsWith(base) && /^(?:-[1-9][0-9]*)?$/.test(marker.preservedAs.slice(base.length)));
       envelope.discontinuity = marker;
     }
     return envelope;
@@ -275,7 +306,9 @@ function run() {
   function plan(name, value, cap) {
     const file = join(dir, name);
     assert(size(value) <= cap, 'storage_size_limit');
-    assert(!stat(`${file}.next`), 'pending_store_write');
+    const tmp = `${file}.next`;
+    assert(!stat(tmp), 'pending_store_write');
+    originals.set(tmp, undefined);
     report.files.push(name);
     writes.push({ file, value, cap });
   }
@@ -293,9 +326,9 @@ function run() {
   // A claim must be adjacent both before and after the merge. Otherwise a
   // new point could activate a stale claim that never described the store.
   const oldContinuity = retainedContinuity(prior, sidecar.historySeq === old?.seq ? sidecar : null, old?.seq ?? null);
-  const history = mergePoints(prior, input.history, fill, report.history);
-  let account = mergePoints(short.value.points, input.account, fill, report.accountHistory);
-  const submitted = { history: new Set(input.history.map(p => p.t)), account: new Set(input.account.map(p => p.t)) };
+  const { history, account: mergedAccount, submitted, modified } =
+    observations(readInput(flags.input), now, prior, short.value.points, fill, report);
+  let account = mergedAccount;
   const { desks, accounts } = dailyCandidates(history, account, submitted);
   let continuity = oldContinuity, nextHistory = old;
   if (changed(report.history)) {
@@ -303,7 +336,10 @@ function run() {
     const value = { ...old, schema: CONTRACTS.contracts.history, seq: (old?.seq ?? 0) + 1,
       generatedAt: receipt, receivedAt: receipt, points: history };
     continuity = retainedContinuity(history, oldContinuity, value.seq);
-    if (measureHistory(value) > HISTORY_CAP || history.length > HISTORY_POINTS) {
+    // The shared sidecar cannot prove an omitted desk or field existed
+    // between two thinned rows just because we repaired its endpoints.
+    continuity.intervals = continuity.intervals.filter(([a, b]) => !modified.has(a) && !modified.has(b));
+    if (history.length > HISTORY_POINTS || measureHistory(value) > HISTORY_CAP) {
       const preserve = new Set(prior.map(p => p.t));
       const compacted = compactHistory(history, { now: receipt, continuity, preserve });
       value.points = compacted.points;
@@ -350,7 +386,7 @@ function run() {
   if (flags.apply) {
     for (const [file, info] of originals) {
       const current = stat(file);
-      assert(info?.ino === current?.ino && info?.ctimeMs === current?.ctimeMs, 'store_changed');
+      assert(info?.dev === current?.dev && info?.ino === current?.ino && info?.ctimeNs === current?.ctimeNs, 'store_changed');
     }
     for (const { file, value, cap } of writes) atomicWrite(file, value, cap, 0o600);
   }
@@ -360,6 +396,9 @@ function run() {
 try { run(); }
 catch (error) {
   // Avoid echoing raw input or account values in diagnostics.
-  console.error('backfill-history:', error instanceof SyntaxError ? 'invalid_json' : error.code ?? error.message);
+  const reason = error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA' || error.message === 'invalid_utf8' ? 'invalid_utf8'
+    : error instanceof SyntaxError ? 'invalid_json'
+    : error.code ?? (error.message === usage || /^[a-z_]+$/.test(error.message) ? error.message : 'contract_invalid');
+  console.error('backfill-history:', reason);
   process.exitCode = 1;
 }

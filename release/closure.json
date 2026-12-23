@@ -379,13 +379,13 @@
     },
     {
       "path": "server/fleet-audit.mjs",
-      "size": 704,
-      "sha256": "2a9f9fdf61582669fca369733948f405c14f0a001af361f545e5242615bf4127"
+      "size": 1141,
+      "sha256": "fa9e8b50fbe5e702cafb6fd9e8c0d6703fe8a8c02b2cdbafb2a4481db3326f1e"
     },
     {
       "path": "server/fleet-normalization.mjs",
-      "size": 5184,
-      "sha256": "d83d59335c3a73a94ec34bbc10856dfa10140602102477745c1ef97e88ee8b35"
+      "size": 6742,
+      "sha256": "b474a0bf68978da73af920d6b8ab5fd035c9faf60cede8e133c93f4abf705480"
     },
     {
       "path": "server/health.mjs",
@@ -409,8 +409,8 @@
     },
     {
       "path": "server/storage.mjs",
-      "size": 1960,
-      "sha256": "6cc2e615f15c6a2f7cce4aeaf36f00b3beb68b3bcdcf791a057fc1e6be9f0f5e"
+      "size": 2981,
+      "sha256": "18d37ccece0ae3fd89ebbb1fd354433f6ce96fca9b28eed088d4fee0a5b42b85"
     },
     {
       "path": "time.mjs",

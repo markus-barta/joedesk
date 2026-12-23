@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { changedAuditKeys } from '../server/fleet-audit.mjs';
-import { appendFleetNormalizationAudit, validateFleetActions } from '../server/fleet-normalization.mjs';
+import { appendFleetNormalizationAudit, inspectFleetConfig, normalizeFleetConfig, validateFleetActions } from '../server/fleet-normalization.mjs';
 
 test('JOED-202 audit mapping deduplication remains schema-valid', () => {
   const before = { amy: { routines: { morning: 'Old routine' } } };
@@ -49,6 +50,44 @@ test('audit never follows prototype paths, even when supplied as own JSON keys',
   const keys = ['__proto__', 'constructor', 'prototype'];
   const after = Object.fromEntries(keys.map(key => [key, { mode: 'paper' }]));
   assert.deepEqual(changedAuditKeys({}, after, keys.map(key => [`${key}.mode`, 'mode'])), []);
+});
+
+test('malformed mappings cannot add arbitrary names or hide later valid changes', () => {
+  const after = { mode: 'paper', desks: { maxBusyDesks: 2 } };
+  Object.defineProperty(after, 'unexpected', { get() { throw new Error('must not evaluate'); } });
+  const paths = [null, 'mode', [], [null, 'mode'], ['mode'], ['mode', 'unknown'],
+    ['mode', 'mode', 'extra'], ['unexpected', 'mode'], ['desks.maxBusyDesks', 'desks.maxBusyDesks']];
+  assert.deepEqual(changedAuditKeys(null, after, paths), ['desks.maxBusyDesks']);
+  assert.deepEqual(changedAuditKeys(null, after, null), []);
+});
+
+test('hidden required fields cannot disappear on serialization and malformed inputs have value-free errors', () => {
+  const config = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)))['fleet-config'];
+  Object.defineProperty(config, 'rev', { enumerable: false });
+  const expected = [{ path: '$', rule: 'json' }];
+  assert.deepEqual(inspectFleetConfig(config).errors, expected);
+  assert.throws(() => normalizeFleetConfig(config, null), { message: 'migration_fleet_invalid', detail: expected });
+  const log = { schema: 'inspr.joe.fleet-config.actions.v1' };
+  Object.defineProperty(log, 'entries', { value: [] });
+  assert.throws(() => validateFleetActions(log), { message: 'migration_fleet_actions_invalid', detail: expected });
+  const unreadable = { get schema() { throw new Error('private value'); } };
+  assert.deepEqual(inspectFleetConfig(unreadable).errors, expected);
+});
+
+test('normalization audit requires an own consecutive revision pair and an exact receipt, and replays once', () => {
+  const at = '2026-12-08T08:02:24.000Z', before = { rev: 'fc-000019' }, after = { rev: 'fc-000020' };
+  const log = { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] };
+  for (const args of [[null, after, at], [before, null, at], [Object.create(before), after, at],
+    [before, Object.create(after), at], [before, before, at], [before, { rev: 'fc-000021' }, at], [before, after, null]]) {
+    assert.throws(() => appendFleetNormalizationAudit(log, ...args), { message: 'migration_fleet_actions_invalid' });
+  }
+  for (const pending of [true, false]) {
+    const append = source => appendFleetNormalizationAudit(source, before, after, at, { pending });
+    const next = append(log);
+    assert.equal(next.entries.length, 1);
+    assert.deepEqual(append(next), next);
+    assert.deepEqual(log.entries, []);
+  }
 });
 
 test('ambiguous and malformed actions fail with value-free detail before appending', () => {
