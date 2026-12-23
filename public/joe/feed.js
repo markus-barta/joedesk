@@ -44,9 +44,11 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   const feeds = { data: null, history: null, results: null, 'fleet-config': null };
   const reads = new Map();
   // Overlapping refreshes await the same bounded attempt, including acceptance.
+  // Expiry pauses automatic polling and blocks acceptance, but explicit reads
+  // still run against the frozen document. Only stop() ends all reads.
   const poll = (kind, run) => {
     if (reads.has(kind)) return reads.get(kind);
-    if (!active()) return Promise.resolve();
+    if (lifetime.signal.aborted) return Promise.resolve();
     const promise = run().finally(() => { if (reads.get(kind) === promise) reads.delete(kind); });
     reads.set(kind, promise);
     return promise;
@@ -182,13 +184,12 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       discardWorker();
       // Also refresh idle feeds after a worker crash. Pending callers share
       // their original promise through the fallback.
-      pollHistory(); pollResults();
+      if (active()) { pollHistory(); pollResults(); }
     };
   } catch { worker = null; }
 
   function pollHistory() { return poll('history', async () => {
-    if (worker && await readInWorker('history', 'poll')) return;
-    if (!active()) return;
+    if (worker && (await readInWorker('history', 'poll') || !active())) return;
     const [res, sidecar] = await Promise.all([read('./history.json'), read('./history-continuity.json')]);
     if (!res || !sidecar || !active()) return;
     anchorFrom(res, 'history');
@@ -210,8 +211,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   const resultsFeed = (index, reason, generatedAdvancedAt) => ({ value: index ? { ...index.meta, index } : null, reason: reason ?? null,
     ...(generatedAdvancedAt ? { generatedAdvancedAt } : {}) });
   function pollResults() { return poll('results', async () => {
-    if (worker && await readInWorker('results', 'results')) return;
-    if (!active()) return;
+    if (worker && (await readInWorker('results', 'results') || !active())) return;
     const res = await read('./results.json');
     if (!res || !active()) return;
     anchorFrom(res, 'results');
@@ -288,7 +288,10 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   let timers = [];
   function start() {
     if (timers.length || !active()) return;
-    poll('startup', () => pollFleet().then(pollState));
+    poll('startup', async () => {
+      await pollFleet();
+      if (active()) await pollState();
+    });
     pollHistory();
     pollResults();
     timers = [

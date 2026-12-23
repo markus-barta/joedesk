@@ -367,6 +367,50 @@ const authResponses = {
   'HTML fragment': () => new Response('<form action="/login">Sign in</form>'),
 };
 
+test('explicit page refreshes still reach every feed after expiry without changing the frozen board', async t => {
+  property(t, 'Worker', undefined);
+  const changes = [], session = createBoardSession();
+  const fetcher = t.mock.method(globalThis, 'fetch', async url => reply(url));
+  const feed = createFeed(kind => changes.push(kind), undefined, '', { session });
+  t.after(feed.stop);
+  await feed.refresh();
+  const selected = feed.select();
+  session.observe('/joe/board-settings.json', { status: 401 });
+  const frozen = structuredClone(feed.feeds);
+  changes.length = 0;
+  for (const respond of [authResponses['302 to SSO'], reply]) {
+    fetcher.mock.resetCalls();
+    fetcher.mock.mockImplementation(async url => respond(url));
+    await Promise.all([feed.refresh(), feed.refreshActions()]);
+    const urls = fetcher.mock.calls.map(call => call.arguments[0]);
+    assert.deepEqual(urls.sort(), ['./fleet-config.json', './fleet-config/actions.json', './history-continuity.json',
+      './history.json', './results.json', './state.json']);
+    assert.equal(feed.signedOut(), true);
+    assert.equal(feed.select(), selected);
+    assert.deepEqual(feed.feeds, frozen);
+    assert.deepEqual(changes, []);
+  }
+});
+
+test('expiry during startup prevents the chained state read and worker crash retries', async t => {
+  const clock = scheduler(t), calls = [];
+  let worker;
+  property(t, 'Worker', class { constructor() { worker = this; } postMessage() {} });
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return authResponses['HTML fragment'](); });
+  const feed = createFeed(() => {});
+  t.after(feed.stop);
+  feed.start();
+  await turn();
+  assert.equal(feed.signedOut(), true);
+  // Results is idle when the worker fails, History is still pending.
+  worker.onmessage({ data: { kind: 'blocked', feed: 'results' } });
+  await turn();
+  worker.onerror();
+  await feed.whenIdle();
+  assert.deepEqual(calls, ['./fleet-config.json']);
+  assert.equal(clock.deadlines.size, 0);
+});
+
 for (const [name, response] of Object.entries(authResponses)) test(`JOED-173 protected board settings freezes before store acceptance: ${name}`, async t => {
   property(t, 'Worker', undefined);
   let refused = false, fail503 = false;

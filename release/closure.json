@@ -169,8 +169,8 @@
     },
     {
       "path": "public/joe/feed.js",
-      "size": 17465,
-      "sha256": "29e8abfe69452f9ea3549b2d6c52c08692bc0ce26aec8b069cc6c78f24b54cb4"
+      "size": 17674,
+      "sha256": "f73476ff0be864cccb6eb4c0d53967b2a0a444e39b817c1f444e4d74d29e3bca"
     },
     {
       "path": "public/joe/fleet-config-actions.schema.json",
