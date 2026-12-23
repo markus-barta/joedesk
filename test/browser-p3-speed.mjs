@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { boardBatches, configure } from '../scripts/browser/board-run.mjs';
+import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
-import { MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
 // Rounded local baseline group seconds. Exercise the actual worker cap
 // without relying on the speed or load of the machine running the test.
@@ -25,6 +25,23 @@ for (const [mode, sweep] of [['subset', 105], ['full', 163]]) {
     }
   });
 }
+
+test('P3 closes Chrome first, then drains independent board stores even if one fails', async () => {
+  const events = [], last = Promise.withResolvers();
+  const browser = { async close() { await Promise.resolve(); events.push('chrome'); } };
+  const boards = [
+    { async close() { events.push('first'); throw Error('store failed'); } },
+    { async close() { events.push('second'); await last.promise; events.push('done'); } },
+  ];
+  const closing = assert.rejects(closeBoardRun(browser, boards), /store failed/).then(() => events.push('reported'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['chrome', 'first', 'second']);
+  last.resolve();
+  await closing;
+  assert.deepEqual(events, ['chrome', 'first', 'second', 'done', 'reported']);
+  await assert.rejects(closeBoardRun({ async close() { throw Error('browser failed'); } }, [boards[1]]), /browser failed/);
+  assert.deepEqual(events.slice(-2), ['second', 'done']);
+});
 
 test('P3 resizes and verifies every width, configuring media on entry and pointer changes', async () => {
   const metrics = [], themes = [], touch = [], pointers = [];
@@ -61,6 +78,78 @@ test('P3 resizes and verifies every width, configuring media on entry and pointe
   await configure(page, viewport(390), 'light', { scale: 3 });
   assert.deepEqual(metrics.at(-1), { ...viewport(390), deviceScaleFactor: 3 });
   assert.equal(themes.at(-1), 'light');
+});
+
+test('fixed P3 boards reload at pointer and theme boundaries and settle every live resize', async () => {
+  const events = [];
+  let pointer = MOUSE;
+  const page = {
+    async s(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') events.push(params.width);
+      if (method === 'Emulation.setTouchEmulationEnabled') pointer = params.enabled ? TOUCH : MOUSE;
+      if (method === 'Emulation.setEmulatedMedia') events.push(params.features[0].value);
+    },
+    async evaluate(source) {
+      if (source.includes('matchMedia')) { events.push(pointer); return pointer; }
+      return runInNewContext(source, {
+        document: { fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } } },
+        requestAnimationFrame(done) { events.push('frame'); done(); },
+        setTimeout(done, delay) { events.push(delay); done(); },
+      });
+    },
+  };
+  functionalWaits(page);
+  for (const theme of ['light', 'dark']) {
+    const show = fixedBoardWidths(page, theme, () => events.push('load'));
+    for (const width of [320, 480, 768, 1440, 390]) {
+      assert.equal(await show({ width, height: 900, mobile: width <= 700 }), [480, 1440].includes(width));
+    }
+    assert.deepEqual(events.splice(0), [
+      320, theme, TOUCH, 'load', 480, TOUCH, 'fonts', 'frame', 'frame', 0,
+      768, theme, MOUSE, 'load', 1440, MOUSE, 'fonts', 'frame', 'frame', 0,
+      390, theme, TOUCH, 'load',
+    ]);
+  }
+});
+
+test('P3 probes all lines and restores both status labels, nested amounts and titles even on failure', () => {
+  const labels = [{ textContent: 'full' }, { textContent: 'short' }];
+  const why = { title: 'initial', querySelectorAll: () => labels };
+  const button = { title: null, getAttribute() { return this.title; }, removeAttribute() { this.title = null; } };
+  const amount = { textContent: '€5' };
+  const say = {
+    childNodes: [amount], closest: () => button,
+    get textContent() { return this.childNodes[0].textContent; },
+    set textContent(textContent) { this.childNodes = [{ textContent }]; },
+    replaceChildren(...nodes) { this.childNodes = nodes; },
+  };
+  const context = {
+    document: {
+      getElementById: () => ({ getBoundingClientRect: () => ({ right: 100 }), children: [], clientWidth: 100, scrollWidth: 100 }),
+      querySelector: selector => selector === '#hdrHealth b' ? why : say,
+    },
+    __audit: {
+      rects: () => [why.title, ...labels.map(e => e.textContent), say.textContent, button.title],
+      clamps: () => [{ ok: say.textContent !== 'middle' }],
+    },
+  };
+  const probe = () => runInNewContext(`(${probeStateLines})([], ['one', 'two'], ['first', 'middle', 'last'])`, context);
+  for (const hint of [null, 'original hint']) {
+    button.title = hint;
+    const initial = context.__audit.rects();
+    const { base, out } = structuredClone(probe());
+    assert.deepEqual(base, initial);
+    assert.deepEqual(out.map(o => o.what), ['one', 'two', 'first', 'middle', 'last']);
+    assert.deepEqual(out[0].rects, ['one', 'one', 'one', '€5', '€5']);
+    assert.deepEqual(out.filter(o => !o.clamps[0].ok).map(o => o.what), ['middle']);
+    assert.deepEqual(context.__audit.rects(), initial);
+    assert.equal(say.childNodes[0], amount);
+  }
+  const initial = context.__audit.rects();
+  context.__audit.clamps = () => { if (say.textContent === 'middle') throw Error('failed audit'); };
+  assert.throws(probe, /failed audit/);
+  assert.deepEqual(context.__audit.rects(), initial);
+  assert.equal(say.childNodes[0], amount);
 });
 
 test('P3 scans the page edge once per width and measures the header for every label', () => {
