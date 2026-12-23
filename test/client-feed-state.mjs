@@ -14,12 +14,114 @@ const { heroLeft, healthPop } = await import('../public/joe/desk.js');
 const { statePhrase } = await import('../public/joe/ui.js');
 const words = html => htmlDocument(html).textContent.replace(/\s+/g, ' ');
 const details = ctx => words(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
+const at = seconds => new Date(Date.parse(sample.data.receivedAt) + seconds * 1000).toISOString();
 
 function globalForTest(t, name, value) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, name);
   Object.defineProperty(globalThis, name, { configurable: true, value });
   t.after(() => { if (prior) Object.defineProperty(globalThis, name, prior); else delete globalThis[name]; });
 }
+
+test('replayed and invalid state reads cannot replace the clock or last-good panels', async t => {
+  let elapsed = 0, body;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const feed = createFeed(() => {});
+  t.after(feed.stop);
+  const value = structuredClone(sample.data);
+  value.desks[0].money.reasons = { equity: 'retained_values' };
+  const key = 'desks.j.equity', prior = { value: value.desks[0].money.equity, valueReceivedAt: at(-10) };
+  body = { serverNow: at(1), feeds: { data: { value, generatedAdvancedAt: at(0) } }, panels: { [key]: prior } };
+  await feed.refreshState();
+  const good = feed.feeds.data;
+  assert.equal(good.reason, null);
+  elapsed = 20000;
+  for (const [data, reason] of [
+    [{ value: { ...value, seq: value.seq - 1 } }, 'sequence_replayed'],
+    [{ value: { ...value, seq: value.seq + 1, receivedAt: at(-1) } }, 'sequence_replayed'],
+    [{ value: { ...value, desks: [] } }, 'contract_invalid'],
+    [undefined, 'refresh_failed'],
+  ]) {
+    body = { serverNow: at(-60), feeds: { data }, panels: {} };
+    await feed.refreshState();
+    const ctx = feed.select();
+    assert.equal(ctx.feeds.data.value, good.value);
+    assert.equal(ctx.feeds.data.reason, reason);
+    assert.equal(ctx.feeds.data.generatedAdvancedAt, at(0));
+    assert.equal(ctx.now, at(21));
+    assert.equal(ctx.states[key].valueReceivedAt, prior.valueReceivedAt);
+    assert.deepEqual(ctx.states[key].value, prior.value);
+  }
+  body = { serverNow: at(22), feeds: { data: { value: sample.data } } };
+  await feed.refreshState();
+  assert.equal(feed.select().states[key].state, 'fresh');
+  assert.equal(feed.feeds.data.value.receivedAt, at(0));
+});
+
+test('offline and stale responses age the original snapshot until an advancing poll recovers', async t => {
+  let seconds = 0, online = true, value = sample.data;
+  t.mock.method(performance, 'now', () => seconds * 1000);
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (!online) throw new TypeError('offline');
+    return Response.json({ feeds: { data: { value } } }, { headers: { 'X-Joe-Server-Now': at(seconds) } });
+  });
+  const feed = createFeed(() => {});
+  t.after(feed.stop);
+  const check = (tone, reason) => {
+    const ctx = feed.select(), health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
+    assert.deepEqual([health.tone, health.reason], [tone, reason]);
+  };
+  await feed.refreshState();
+  check('green', 'board_ok');
+  online = false; seconds = 15;
+  await feed.refreshState();
+  check('yellow', 'refresh_failed');
+  seconds = 180;
+  check('red', 'feed_disconnected');
+  online = true;
+  await feed.refreshState();
+  check('red', 'feed_disconnected');
+  value = structuredClone(sample.data);
+  value.seq++;
+  value.receivedAt = value.generatedAt = value.safety.gateway.checkedAt = at(seconds);
+  await feed.refreshState();
+  check('green', 'board_ok');
+  seconds += 60;
+  check('yellow', 'snapshot_stale');
+});
+
+for (const path of ['page', 'worker']) test(`failed ${path} reads preserve sparse history columns and continuity at the point limit`, async t => {
+  if (path === 'worker') {
+    let worker;
+    globalForTest(t, 'self', { postMessage(data, transfer) { worker.onmessage({ data: structuredClone(data, { transfer }) }); } });
+    await import('../public/joe/history-worker.js?client-feed-history');
+    globalForTest(t, 'Worker', class {
+      constructor() { worker = this; }
+      postMessage(data) { self.onmessage({ data }); }
+    });
+  } else globalForTest(t, 'Worker', undefined);
+  const points = Array.from({ length: 10000 }, (_, i) => ({ t: at(i - 9999), desks: {}, totals: {} }));
+  points.at(-1).desks.j = sample.history.points[0].desks.j;
+  const history = { ...sample.history, points };
+  const sidecar = { schema: 'joedesk.history-continuity.v1', historySeq: history.seq,
+    intervals: [[points[0].t, points[1].t]] };
+  let failed = false;
+  t.mock.method(globalThis, 'fetch', async url => failed ? new Response(null, { status: 503 })
+    : Response.json(url.includes('continuity') ? sidecar : history, { headers: { 'X-Joe-Server-Now': at(0) } }));
+  const feed = createFeed(() => {});
+  t.after(feed.stop);
+  await feed.refreshHistory();
+  const good = feed.select().states.history.value;
+  assert.equal(good.points, points.length);
+  assert.equal(good.columns.continuous[1], 1);
+  assert.ok(Number.isNaN(good.columns.desks.joel.equity.at(-1)));
+  failed = true;
+  await feed.refreshHistory();
+  const cell = feed.select().states.history;
+  assert.equal(cell.reason, 'refresh_failed');
+  assert.equal(cell.value.columns.continuous[1], 1);
+  assert.ok(cell.value === good, 'keep the original 10,000-row index');
+});
 
 // Use real HTTP responses, including conditional reads. Only the fixture
 // clock and the choice of which account store can write are controlled here.

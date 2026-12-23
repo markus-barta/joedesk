@@ -144,8 +144,8 @@
     },
     {
       "path": "public/joe/board-state.js",
-      "size": 16688,
-      "sha256": "23de3b6e632b26178911e682650c9201dd68f0f660046aa0169fce5960c18a22"
+      "size": 17589,
+      "sha256": "3ca982ab16682bc5021c1742da51193e84cc81f55c5f1b0e0f26e44637438b08"
     },
     {
       "path": "public/joe/chart.js",
@@ -169,8 +169,8 @@
     },
     {
       "path": "public/joe/feed.js",
-      "size": 16422,
-      "sha256": "ba99d9c28ecd8a5485e895f10bd799a6cf84a164585b1037ec0cb934cf426e96"
+      "size": 17674,
+      "sha256": "f73476ff0be864cccb6eb4c0d53967b2a0a444e39b817c1f444e4d74d29e3bca"
     },
     {
       "path": "public/joe/fleet-config-actions.schema.json",
@@ -199,8 +199,8 @@
     },
     {
       "path": "public/joe/health.js",
-      "size": 19734,
-      "sha256": "b58e051162d2a6cf07dfce507d0ec7d3bfd9013a0f9a9272d05598a95de41e29"
+      "size": 19765,
+      "sha256": "8e2c5fba61c35f5c145e5dd42e9a4cb8427b97cb41ee08f4ed95a19b4488d572"
     },
     {
       "path": "public/joe/history-continuity.js",
@@ -284,8 +284,8 @@
     },
     {
       "path": "public/joe/transport.js",
-      "size": 8104,
-      "sha256": "eb5b6dadc368f305e0b2c2b1ffe19a1c78bd29a130281cf5dad485467744f5dd"
+      "size": 8584,
+      "sha256": "d7b479e10af110f8db2b2cb0b9d4e0162dab7299f87977dd299bb2b172933323"
     },
     {
       "path": "public/joe/ui.js",
