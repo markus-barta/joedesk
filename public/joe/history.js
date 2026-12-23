@@ -8,8 +8,10 @@ import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, d
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
-import { drawChart, eurAxis, changeAxis, axis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
-import { DESK_IDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDaySummary, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { drawChart, eurAxis, changeAxis, axis, finiteExtent, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
+import { boardDesks } from './board-state.js';
+import { validDate, validInstant } from './contracts/schema-validator.mjs';
+import { DESK_IDS, FIELDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDaySummary, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -17,6 +19,19 @@ import { viennaDay, zonedInstant, VIENNA, NY } from './time.mjs';
 
 const LABEL = { j: 'J', joe: 'Joe', joel: 'Joel' };
 const EMPTY = toColumns([]);
+const DESK_COLUMNS = [...FIELDS, 'identified', 'basis', 'equityUnits'];
+function columnsOf(cell) {
+  const cols = cell?.value?.columns;
+  if (!cols?.desks || !Number.isInteger(cols.n) || cols.n < 1 || cols.t?.length !== cols.n ||
+    !Number.isFinite(cols.t[0]) || !Number.isFinite(cols.t[cols.n - 1])) return EMPTY;
+  // An incomplete desk cannot establish its bookkeeping basis. Keep the
+  // other desks usable in the chart and the exact window summaries alike.
+  const incomplete = DESK_IDS.filter(id => cols.desks[id] && DESK_COLUMNS.some(k => cols.desks[id][k]?.length !== cols.n));
+  if (!incomplete.length) return cols;
+  const desks = { ...cols.desks };
+  for (const id of incomplete) delete desks[id];
+  return { ...cols, desks };
+}
 // The chosen desks, the last chosen preset, a manual window (null while a
 // preset shows), whether the window follows the newest time and what the
 // lines measure ('change' since the window's start, or 'money'). full and
@@ -41,6 +56,7 @@ export const historyQuery = () => historyRouteQuery(HS);
 // shows from the newest time, as its button does.
 export function readHistoryRoute(params) {
   const route = parseHistoryRoute(params);
+  if (route.preset || route.desks || route.measure) cancelInteractions();
   if (route.preset) { HS.preset = route.preset; HS.view = null; HS.follow = true; }
   if (route.desks) HS.desks = route.desks;
   if (route.measure) HS.measure = route.measure;
@@ -48,6 +64,8 @@ export function readHistoryRoute(params) {
 }
 
 export function chooseHistoryDesk(id, toggle = false) {
+  if (id !== 'all' && !DESK_IDS.includes(id)) return;
+  cancelInteractions();
   if (id === 'all') HS.desks = DESK_IDS.slice();
   else if (!toggle) HS.desks = [id];
   else HS.desks = DESK_IDS.filter(d => d === id ? !HS.desks.includes(d) : HS.desks.includes(d));
@@ -136,7 +154,7 @@ function changePercent(units, base) {
 function drawdownHtml(cell, bounds, endAt) {
   const ids = HS.desks, scope = windowScope(ids);
   const label = `<p class="dd-label">${term('dip', 'Max drawdown')}${scope ? ` · ${esc(scope)}` : ''}</p>`;
-  const result = bounds ? windowDrawdown(cell?.value?.columns ?? EMPTY, ids, bounds, endAt) : { state: 'waiting' };
+  const result = bounds ? windowDrawdown(columnsOf(cell), ids, bounds, endAt) : { state: 'waiting' };
   const notes = [
     cell?.state === 'stale' ? 'Stale history' : cell?.retained ? 'Last good history' : cell?.state === 'broken' ? 'History unavailable' : '',
     result.reset ? 'Since basis reset' : '', result.gaps ? 'Gaps excluded' : '',
@@ -215,7 +233,7 @@ function deskBreakdownHtml(result) {
 }
 
 function renderWindowSummaries(cell, bounds, endAt) {
-  const cols = cell?.value?.columns;
+  const cols = columnsOf(cell);
   const card = $('#histDrawdown').parentElement, help = $('.hist-help', card);
   const show = (id, before, minDesks, label, html) => {
     let el = $(`#${id}`);
@@ -277,7 +295,7 @@ function viennaAt(day, hour = 0) {
   }
   return at;
 }
-const nextDay = day => new Date(Date.parse(`${day}T12:00:00Z`) + DAY).toISOString().slice(0, 10);
+const nextDay = (day, count = 1) => new Date(Date.parse(`${day}T12:00:00Z`) + count * DAY).toISOString().slice(0, 10);
 // Wall-clock ticks in Vienna every stepMin minutes inside [from, to], in
 // order; a tick at midnight is a date. Days of a clock change are 23 or 25
 // hours long: steps within the hour count real time from midnight, so every
@@ -285,10 +303,21 @@ const nextDay = day => new Date(Date.parse(`${day}T12:00:00Z`) + DAY).toISOStrin
 // comes twice in autumn); hour steps are placed by the clock, and an hour the
 // change skips is the next one. No instant is ever listed twice.
 export function wallTicks(from, to, stepMin) {
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to < from || !Number.isInteger(stepMin) || stepMin < 1) return [];
   const out = [], seen = new Set();
   const add = (at, midnight, day) => { if (at >= from && at <= to && !seen.has(at)) { seen.add(at); out.push({ at, midnight, day }); } };
   let day = viennaDay(new Date(Math.floor(from)).toISOString());
-  for (let i = 0; i < 40; i++) {
+  const lastDay = viennaDay(new Date(Math.floor(to)).toISOString());
+  while (day <= lastDay && validDate(day)) {
+    if (stepMin >= 1440) {
+      const start = viennaAt(day);
+      if (start > to) break;
+      add(start, true, day);
+      const step = start < from ? 1 : Math.floor(stepMin / 1440);
+      if (step > Math.ceil((to - start) / DAY) + 1) break;
+      day = nextDay(day, step);
+      continue;
+    }
     const start = viennaAt(day), next = nextDay(day), end = viennaAt(next);
     if (start > to) break;
     if (end >= from && stepMin < 60) {
@@ -302,11 +331,21 @@ export function wallTicks(from, to, stepMin) {
   }
   return out.sort((a, b) => a.at - b.at);
 }
-const midnightLines = (from, to) => wallTicks(from, to, 1440).map(t => t.at);
 const dayWord = at => dayDDM(new Date(at).toISOString()).split(NB)[0];
 // Chart text is 10.5 px monospace (about 6.4 px per character). Keep the
 // existing 40 px minimum room, but reserve longer fallback-hour labels fully.
 const axisLabelRoom = text => Math.max(40, text.length * 6.4 + 8);
+// For longer histories step directly between labelled Vienna dates. Both
+// plots stay proportional to their width, even across many years and DST.
+function dateTicks(from, to, width, gap = 56 + DRAWN_SLACK) {
+  const days = (to - from) / DAY, long = days > 31;
+  const year = days >= 365;
+  const room = Math.max(gap, axisLabelRoom(year ? '28 Sep 2026' : '28 Sep'));
+  const stride = long ? Math.max(1, Math.ceil(days * room / Math.max(1, width))) : 1;
+  return wallTicks(from, to, stride * 1440).map(t => ({
+    x: t.at, text: long ? dayDM(new Date(t.at).toISOString()) + (year ? ` ${t.day.slice(0, 4)}` : '') : dayWord(t.at),
+  }));
+}
 // Axis labels at least `gap` pixels apart at every width: clock times for a
 // day or two, dates beyond; a label at midnight is always the date, and a
 // window that starts during a day names that day at its left edge ("Wed 28"
@@ -315,8 +354,9 @@ const axisLabelRoom = text => Math.max(40, text.length * 6.4 + 8);
 // spring clock change) or the left-edge date brings closer than `gap`. The
 // gap includes chart.js's DRAWN_SLACK, so labels drawn to a tenth of a pixel
 // stay 56 px apart.
-function axisLabels(x0, x1, pw, gap = 56 + DRAWN_SLACK) {
+function axisLabels(x0, x1, pw, gap = 56 + DRAWN_SLACK, dates = dateTicks(x0, x1, pw, gap)) {
   const span = x1 - x0, perMin = pw / (span / 60e3) || 0;
+  if (span <= 0) return [];
   const stepMin = [5, 10, 15, 30, 60, 120, 180, 360, 720].find(s => s * perMin >= gap);
   const labels = [];
   if (stepMin) {
@@ -327,8 +367,8 @@ function axisLabels(x0, x1, pw, gap = 56 + DRAWN_SLACK) {
       labels.push({ x: t.at, text: t.midnight ? dayWord(t.at) : viennaTimeHM(new Date(t.at).toISOString()), anchor: 'start' });
     }
   } else {
-    const every = [1, 2, 4, 7, 14].find(n => n * 1440 * perMin >= gap) ?? 14;
-    wallTicks(x0, x1, 1440).forEach((t, i) => { if (i % every === 0) labels.push({ x: t.at, text: dayWord(t.at), anchor: 'start' }); });
+    const every = span > 31 * DAY ? 1 : [1, 2, 4, 7, 14].find(n => n * 1440 * perMin >= gap) ?? 14;
+    dates.forEach((t, i) => { if (i % every === 0) labels.push({ ...t, anchor: 'start' }); });
   }
   const px = l => (l.x - x0) / span * pw, kept = [];
   for (const l of labels) {
@@ -399,6 +439,11 @@ export function historyPointDetails(near, x, desks, unknown = false, since = nul
 // walks the whole history.
 let model = null;
 function deskModel(cols, id, endAt) {
+  if (!cols.desks[id]?.equity) {
+    // Same display-only assumption as a column with no reported values.
+    const [x] = keptRange(cols, endAt);
+    return { id, lines: [], hits: [], body: [], tail: [{ x, y: ASSUMED_BASELINE, assumption: 'no-history-baseline' }] };
+  }
   const s = continuitySeries(cols, id, 'all', endAt);
   const end = s.gaps.at(-1);
   const tail = end && end.at(-1).x === endAt && ['last-value-carry', 'no-history-baseline'].includes(end[0].assumption) ? end : null;
@@ -418,7 +463,7 @@ function historyModel(cols, endAt) {
 function gapsAt(m, endAt) {
   const lastSeen = m.hits.at(-1);
   const from = m.tail?.[0] ?? (lastSeen ? { x: lastSeen.x, y: lastSeen.y, estimated: true, assumption: 'last-value-carry', observedBoundary: true } : null);
-  if (!from || endAt <= from.x) return m.body;
+  if (!from || endAt < from.x || (endAt === from.x && lastSeen)) return m.body;
   return [...m.body, [from, { x: endAt, y: from.y, estimated: true, assumption: from.assumption }]];
 }
 // A line's value at x, between its neighbours (null across a break).
@@ -501,14 +546,16 @@ export function historyChart(ctx) {
   const el = $('#histChart');
   const top = Math.ceil($('#histStatus')?.offsetHeight ?? 0);
   const inspection = { description: 'histStatus histInspectHelp', live: $('#histLive'), points: [] };
-  if (!ctx.now) {
+  if (!Number.isFinite(Date.parse(ctx.now))) {
+    cancelInteractions();
     HS.full = null; HS.shown = null; overviewOff();
     return (lastScale = drawChart(el, { series: [], xDomain: [0, 1], empty: true, inspect: inspection, pad: { t: 12 + top }, emptyText: 'Waiting for the board server’s clock', label: 'Each desk’s money: the board server’s time is not known yet' }));
   }
   const cell = ctx.states.history;
-  const cols = cell?.value?.columns ?? EMPTY;
+  const cols = columnsOf(cell);
   const endAt = Date.parse(ctx.now), thin = thinnedOf(cell);
   const m = historyModel(cols, endAt);
+  const desks = m.models.map(d => d.id);
   const range = keptRange(cols, endAt);
   const gaps = m.models.map(d => gapsAt(d, endAt));
   const bands = missingBands(gaps);
@@ -531,14 +578,18 @@ export function historyChart(ctx) {
     for (const p of visible) if (p.v !== null && p.x >= x0 && p.x <= x1) { yValues.push(p.v - shift); first ??= p.v; }
     for (const x of [x0, x1]) { const v = lineAt(d.lines, x); if (v !== null) yValues.push(v - shift); }
     let firstGap = null;
+    const estimates = [];
     // Each estimate is one straight segment (its markers lie on it).
     for (const g of gaps[i]) {
       if (g[g.length - 1].x < x0 || g[0].x > x1) continue;
       const a = Math.max(x0, g[0].x), b = Math.min(x1, g[g.length - 1].x);
-      yValues.push(segmentAt(g, a) - shift, segmentAt(g, b) - shift);
-      firstGap ??= segmentAt(g, a);
-      series.push({ pts: [{ x: g[0].x, v: g[0].y - shift }, { x: g[g.length - 1].x, v: g[g.length - 1].y - shift }], color: 'var(--est)', estimate: true, desk: d.id });
+      const start = segmentAt(g, a), end = segmentAt(g, b);
+      yValues.push(start - shift, end - shift);
+      firstGap ??= start;
+      if (estimates.length) estimates.push(null);
+      estimates.push({ x: a, v: start - shift }, { x: b, v: end - shift });
     }
+    if (estimates.length) series.push({ pts: estimates, color: 'var(--est)', estimate: true, desk: d.id });
     firsts.push(first ?? firstGap ?? ASSUMED_BASELINE);
     series.push({ pts: shift ? visible.map(p => (p.v === null ? p : { x: p.x, v: p.v - shift })) : visible, color: `var(--desk-${d.id})`, w: 1.8, live: true, area: false, desk: d.id });
   });
@@ -564,7 +615,7 @@ export function historyChart(ctx) {
   };
   const tipFmt = (near, xv) => {
     const at = historyTipTime(near, xv);
-    return historyPointDetails(near, at, HS.desks, coverageUnknownAt(cols, at, thin), change ? x0 : null, estimatedStart);
+    return historyPointDetails(near, at, desks, coverageUnknownAt(cols, at, thin), change ? x0 : null, estimatedStart);
   };
   const points = [x0, ...m.xs.slice(firstAt(m.xs, x0), firstAt(m.xs, x1, true)), x1].filter((x, i, list) => x !== list[i - 1]);
   // Synthetic window edges can snap to an observation in the same minute.
@@ -577,10 +628,11 @@ export function historyChart(ctx) {
   // The vertical axis: Auto re-fits to the window on every pan and zoom,
   // gliding over 180 ms; Max holds every value kept; Custom is the reader's.
   // Labels keep 56 px apart on both axes.
+  const dates = dateTicks(x0, x1, pw);
   const scale = drawChart(el, {
     series, xDomain: [x0, x1], base: most ? most.base : base, yValues, margin: 0.08, yFmt: change ? changeAxis : eurAxis, ticks: 5, tickGap: 56, pad: { t: 12 + top },
     zero: change, axis: yAxis, maxValues: most?.[HS.measure] ?? null, ease: 180, easeKey: HS.measure, again: () => input.schedule?.('history-anim'),
-    vlines: midnightLines(x0, x1).map(x => ({ x, dashed: true })), xLabels: axisLabels(x0, x1, pw), bands, now: endAt,
+    vlines: dates.map(({ x }) => ({ x, dashed: true })), xLabels: axisLabels(x0, x1, pw, 56 + DRAWN_SLACK, dates), bands, now: endAt,
     empty: !HS.desks.length, emptyText: 'Choose a desk to draw its line',
     label: chartLabel(range, [x0, x1], yAxis),
     isPanning: () => Boolean(ctx.panning?.() || input.blocksTip()), isPinned: () => input.pinned,
@@ -609,21 +661,25 @@ function overviewSvg(m, range, gaps, bands, width, height) {
   const values = [];
   for (const l of lines) for (const p of l) if (p.v !== null) values.push(p.v);
   for (const g of gaps.flat()) values.push(g[0].y, g[g.length - 1].y);
-  if (!values.length) return '';
   const firsts = lines.map((l, i) => l.find(p => p.v !== null)?.v ?? gaps[i][0]?.[0].y ?? ASSUMED_BASELINE);
-  const ax = axis(Math.min(...values), Math.max(...values), 2, firsts.reduce((a, b) => a + b, 0) / firsts.length);
+  const extent = finiteExtent(values);
+  if (!extent) return '';
+  const ax = axis(...extent, 2, firsts.reduce((a, b) => a + b, 0) / firsts.length);
   const Y = v => (top + (ax.hi - v) / (ax.hi - ax.lo) * (bottom - top)).toFixed(1);
   let g = bands.length ? '<defs><pattern id="ht-mini" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="var(--line-2)" stroke-width="1.2"/></pattern></defs>' : '';
   for (const [a, b] of bands) g += `<rect x="${X(a)}" y="0" width="${Math.max(1, toStrip(range, width, b) - toStrip(range, width, a)).toFixed(1)}" height="${bottom + 3}" fill="url(#ht-mini)"/>`;
-  const days = wallTicks(k0, k1, 1440), every = [1, 2, 4, 7, 14].find(n => n * DAY / (k1 - k0) * width >= 56) ?? 14;
+  const days = dateTicks(k0, k1, width), every = k1 - k0 > 31 * DAY ? 1 : [1, 2, 4, 7, 14].find(n => n * DAY / (k1 - k0) * width >= 56) ?? 14;
   // Day labels keep 56 px apart as drawn, also across a 23-hour day.
   let labelled = -Infinity;
-  days.forEach((t, i) => {
-    g += `<line x1="${X(t.at)}" x2="${X(t.at)}" y1="0" y2="${bottom + 3}" stroke="var(--line)"/>`;
-    const at = toStrip(range, width, t.at);
-    if (i % every === 0 && at < width - 34 && at - labelled >= 56 + DRAWN_SLACK) { g += `<text x="${(at + 3).toFixed(1)}" y="${height - 4}">${esc(dayWord(t.at))}</text>`; labelled = at; }
+  days.forEach(({ x, text }, i) => {
+    g += `<line x1="${X(x)}" x2="${X(x)}" y1="0" y2="${bottom + 3}" stroke="var(--line)"/>`;
+    const at = toStrip(range, width, x);
+    if (i % every === 0 && at + axisLabelRoom(text) <= width && at - labelled >= 56 + DRAWN_SLACK) { g += `<text x="${(at + 3).toFixed(1)}" y="${height - 4}">${esc(text)}</text>`; labelled = at; }
   });
-  gaps.forEach(list => { for (const s of list) g += `<path d="M${X(s[0].x)} ${Y(s[0].y)} L${X(s[s.length - 1].x)} ${Y(s[s.length - 1].y)}" fill="none" stroke="var(--est)" stroke-width="1" stroke-dasharray="3 3"/>`; });
+  for (const list of gaps) {
+    const path = list.map(s => `M${X(s[0].x)} ${Y(s[0].y)} L${X(s.at(-1).x)} ${Y(s.at(-1).y)}`).join(' ');
+    if (path) g += `<path d="${path}" fill="none" stroke="var(--est)" stroke-width="1" stroke-dasharray="3 3"/>`;
+  }
   m.models.forEach((d, i) => {
     let path = '', pen = false;
     for (const p of lines[i]) { if (p.v === null) { pen = false; continue; } path += `${pen ? 'L' : 'M'}${X(p.x)} ${Y(p.v)}`; pen = true; }
@@ -708,8 +764,8 @@ function announceWindow() {
 }
 // A preset: its span (Fit all: everything kept) ending at the newest time.
 export function historyPreset(preset) {
+  cancelInteractions();
   glide();
-  lastScale?.setWindowAnnouncement(null);
   HS.preset = preset; HS.view = null; HS.follow = true;
 }
 // Follow on keeps the window's width and moves it to the newest time; off
@@ -725,7 +781,8 @@ const fitAll = () => { gestured(); historyPreset('all'); input.schedule?.('histo
 
 export function cancelInteractions() {
   clearTimeout(input.touch?.timer);
-  input.touch = input.drag = null; input.pinned = false; motion.from = null;
+  input.touch = input.drag = input.lastTap = null; input.pinned = false; motion.from = null;
+  lastScale?.setWindowAnnouncement(null);
   input.cancelPointers?.();
 }
 
@@ -757,12 +814,12 @@ export function initHistoryInput({ schedule }) {
     else setView(panWindow(HS.full, base, (e.shiftKey && Math.abs(dy) > Math.abs(dx) ? dy : dx) * (base[1] - base[0]) / plotWidth()));
   };
   chart.addEventListener('wheel', e => wheel(e, chartTime), { passive: false });
-  track.addEventListener('wheel', e => wheel(e, stripTime), { passive: false });
+  track.addEventListener('wheel', e => { if (track.clientWidth) wheel(e, stripTime); }, { passive: false });
   // Safari reports a trackpad pinch as gesture events, not as a Ctrl wheel
   // (on a phone the pointer pinch below handles it).
   const touches = new Map();
   let gesture = null;
-  input.cancelPointers = () => { touches.clear(); gesture = null; };
+  input.cancelPointers = () => { touches.clear(); gesture = null; chart.classList.remove('panning'); track.classList.remove('dragging'); };
   chart.addEventListener('gesturestart', e => { if (!HS.shown || touches.size) return; const start = current(); e.preventDefault(); stop(); gesture = { start, at: chartTime(e.clientX, start) }; });
   chart.addEventListener('gesturechange', e => { if (!gesture) return; e.preventDefault(); setView(zoomWindow(HS.full, gesture.start, 1 / Math.max(0.05, e.scale), gesture.at)); });
   chart.addEventListener('gestureend', () => { gesture = null; });
@@ -873,7 +930,7 @@ export function initHistoryInput({ schedule }) {
   // The strip: drag the window to pan, drag an edge to resize, click beside
   // the window to centre it there; a drag on the background pans too.
   track.addEventListener('pointerdown', e => {
-    if (!HS.full || !HS.shown || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (!HS.full || !HS.shown || !track.clientWidth || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const edge = e.target.closest('[data-edge]')?.dataset.edge ?? null, start = current();
     stop();
     input.drag = { kind: edge ? 'edge' : e.target.closest('#histWin') ? 'window' : 'strip', edge, id: e.pointerId, x: e.clientX, start, moved: false };
@@ -881,7 +938,7 @@ export function initHistoryInput({ schedule }) {
   });
   track.addEventListener('pointermove', e => {
     const d = input.drag;
-    if (!d || d.kind === 'chart' || d.id !== e.pointerId) return;
+    if (!d || d.kind === 'chart' || d.id !== e.pointerId || !track.clientWidth) return;
     const dx = e.clientX - d.x;
     if (!d.moved && Math.abs(dx) < 3) return;
     if (!d.moved) { d.moved = true; track.classList.add('dragging'); }
@@ -892,7 +949,7 @@ export function initHistoryInput({ schedule }) {
     const d = input.drag;
     if (!d || d.kind === 'chart' || d.id !== e.pointerId) return;
     input.drag = null; track.classList.remove('dragging');
-    if (d.moved || d.kind !== 'strip' || e.type !== 'pointerup') return;
+    if (d.moved || d.kind !== 'strip' || e.type !== 'pointerup' || !track.clientWidth) return;
     glide();
     setView(placeWindow(HS.full, d.start[1] - d.start[0], stripTime(e.clientX), 0.5));
   };
@@ -1017,10 +1074,15 @@ function capturedHtml(desk) {
   const backfill = desk?.backfill;
   const captured = backfill?.capturedSubtotal;
   if (!captured) return '';
-  const cur = captured.realizedPnl?.currency ?? captured.points[0]?.realizedPnl.currency ?? 'USD';
-  const pts = captured.points.map(p => ({ x: Date.parse(p.at), v: amountOf(p.realizedPnl) }));
+  const points = Array.isArray(captured.points) ? captured.points : [];
+  const currency = captured.realizedPnl?.currency ?? points[0]?.realizedPnl?.currency;
+  const cur = /^[A-Z]{3}$/.test(currency) ? currency : null;
+  // Don't join the two sides of an invalid point or mix currencies on
+  // one scale. The independent subtotal and coverage can still be shown.
+  const pts = points.map(p => ({ x: validInstant(p?.at) ? Date.parse(p.at) : NaN, v: amountOf(p?.realizedPnl) }));
+  const total = cur && amountOf(captured.realizedPnl) !== null ? decimalUnits(captured.realizedPnl.amount) : null;
   let chart = '';
-  if (pts.length) {
+  if (cur && pts.length && pts.every((p, i) => Number.isFinite(p.x) && Number.isFinite(p.v) && points[i].realizedPnl.currency === cur)) {
     const W = 320, H = 96, xs = pts.map(p => p.x), vs = pts.map(p => p.v).concat(0);
     const lo = Math.min(...vs), hi = Math.max(...vs), span = hi - lo || 1, t0 = Math.min(...xs), t1 = Math.max(...xs);
     const cx = x => 10 + (t1 === t0 ? (W - 20) / 2 : (x - t0) / (t1 - t0) * (W - 20)), cy = v => 8 + (hi - v) / span * (H - 16);
@@ -1029,35 +1091,38 @@ function capturedHtml(desk) {
     const firstMoney = decimalUnits(captured.points[0].realizedPnl.amount), lastMoney = decimalUnits(captured.points.at(-1).realizedPnl.amount);
     chart = `<svg class="capt" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" data-zero="1" data-ylo="${lo}" data-yhi="${hi}" role="img" aria-label="Captured J results in ${cur === 'USD' ? 'dollars' : esc(cur)}: from ${money(firstMoney, cur, true)} to ${money(lastMoney, cur, true)}"><defs><linearGradient id="ga-capt" x1="0" y1="${last < 0 ? 1 : 0}" x2="0" y2="${last < 0 ? 0 : 1}"><stop offset="0" style="stop-color:var(--${tint});stop-opacity:.22"/><stop offset="1" style="stop-color:var(--${tint});stop-opacity:0"/></linearGradient></defs><line x1="0" x2="${W}" y1="${cy(0).toFixed(1)}" y2="${cy(0).toFixed(1)}" stroke="var(--line-2)" vector-effect="non-scaling-stroke"/>${pts.length > 1 ? `<path d="M${pts.map(p => `${cx(p.x).toFixed(1)} ${cy(p.v).toFixed(1)}`).join(' L')} L${cx(pts[pts.length - 1].x).toFixed(1)} ${cy(0).toFixed(1)} L${cx(pts[0].x).toFixed(1)} ${cy(0).toFixed(1)} Z" fill="url(#ga-capt)"/><polyline points="${pts.map(p => `${cx(p.x).toFixed(1)},${cy(p.v).toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="1.8" vector-effect="non-scaling-stroke"/>` : `<circle cx="${cx(pts[0].x)}" cy="${cy(pts[0].v)}" r="3" fill="${color}"/>`}</svg>`;
   }
-  const curWord = cur === 'USD' ? 'dollars' : cur === 'EUR' ? 'euros' : cur;
-  const span = (from, to) => (viennaDay(from) === viennaDay(to) ? `${dayDM(from)}, ${viennaTimeHM(from)} to ${viennaTimeHM(to)}` : `${dayDM(from)}, ${viennaTimeHM(from)} to ${dayDM(to)}, ${viennaTimeHM(to)}`);
+  const curWord = cur === 'USD' ? 'dollars' : cur === 'EUR' ? 'euros' : cur ?? 'original currency';
+  const span = (from, to) => !validInstant(from) || !validInstant(to) ? 'Not reported'
+    : viennaDay(from) === viennaDay(to) ? `${dayDM(from)}, ${viennaTimeHM(from)} to ${viennaTimeHM(to)}` : `${dayDM(from)}, ${viennaTimeHM(from)} to ${dayDM(to)}, ${viennaTimeHM(to)}`;
+  const count = n => Number.isSafeInteger(n) && n >= 0 ? n : '—';
+  const coverage = backfill.coverage;
   const partial = backfill.status === 'COMPLETE' ? 'complete' : 'partial';
   return `<div class="sec-h small"><h2>${term('captured')}, ${partial}</h2><span class="sub">In ${curWord}, on their own scale; never added to the euro totals</span></div>
     ${chart}
     <dl class="facts-dl">
-      <dt>Captured result</dt><dd>${pl(captured.realizedPnl ? decimalUnits(captured.realizedPnl.amount) : null, cur)} from ${captured.executionCount}${NB}fills and ${captured.commissionCount}${NB}commissions</dd>
+      <dt>Captured result</dt><dd>${pl(total, cur)} from ${count(captured.executionCount)}${NB}fills and ${count(captured.commissionCount)}${NB}commissions</dd>
       <dt>How it is counted</dt><dd>${captured.method === 'captured-fifo-matched-roundtrips' ? 'Buys and sells matched, oldest first' : 'Not reported'}</dd>
       <dt>Covers</dt><dd>${span(captured.fromInclusive, captured.throughInclusive)}${captured.pointsTruncated ? ' · only part of the curve is kept' : ''}</dd>
-      <dt>Record checked</dt><dd>${span(backfill.coverage.fromInclusive, backfill.coverage.toExclusive)} · ${backfill.coverage.gapCount} gap${backfill.coverage.gapCount === 1 ? '' : 's'}</dd>
+      <dt>Record checked</dt><dd>${span(coverage?.fromInclusive, coverage?.toExclusive)} · ${count(coverage?.gapCount)} gap${coverage?.gapCount === 1 ? '' : 's'}</dd>
       <dt>Currency</dt><dd>Kept in ${curWord}${cur === 'EUR' ? '' : ': no euro rate from that time is known'}</dd>
-      <dt>Gaps in the record</dt><dd>${backfill.missingOpeningLotCount} opening purchase${backfill.missingOpeningLotCount === 1 ? '' : 's'} missing · ${backfill.orphanCommissionCount} commission${backfill.orphanCommissionCount === 1 ? '' : 's'} without its trade</dd>
+      <dt>Gaps in the record</dt><dd>${count(backfill.missingOpeningLotCount)} opening purchase${backfill.missingOpeningLotCount === 1 ? '' : 's'} missing · ${count(backfill.orphanCommissionCount)} commission${backfill.orphanCommissionCount === 1 ? '' : 's'} without its trade</dd>
     </dl>`;
 }
 
 function bookkeepingHtml(ctx) {
   const data = ctx.feeds.data?.value;
-  const desk = data?.desks.find(d => d.id === 'j');
+  const desk = boardDesks(data).find(d => d?.id === 'j');
   if (!desk) return `<p class="empty-line">${icon('info')}<span>J’s bookkeeping arrives with the first valid snapshot.</span></p>`;
   const acc = desk.accounting;
   const cell = ctx.states['desks.j.totalPnl'];
-  const since = acc ? dayDM(acc.periodStart, NY) : null;
+  const since = validInstant(acc?.periodStart) ? dayDM(acc.periodStart, NY) : null;
   const caption = stateCaption(cell, 'jacct', '');
   const result = exactCell(cell);
   const value = `${result !== null ? pl(result) : '<span class="muted">—</span>'}${caption ? ` <span class="cap" data-state="${cell?.state ?? 'not reported'}">· ${caption}</span>` : ''}`;
   return `<dl class="facts-dl">
       <dt>Counted from</dt><dd>${since ? `${since} (New York date)` : 'Not reported'}</dd>
       <dt>How it is counted</dt><dd>${acc ? `${term('bookkeeping')}: oldest purchase first, after fees, dollars turned into euros at the rate seen at the time` : 'Not reported'}</dd>
-      <dt>Note</dt><dd>${acc ? esc(acc.detail) : 'No bookkeeping detail in this snapshot.'}</dd>
+      <dt>Note</dt><dd>${acc?.detail ? esc(acc.detail) : 'No bookkeeping detail in this snapshot.'}</dd>
       <dt>J ${since ? `since ${since}` : 'since start'}</dt><dd class="jtotal">${value}</dd>
     </dl>${capturedHtml(desk)}`;
 }
@@ -1081,10 +1146,10 @@ export function renderHistory(ctx) {
   if (hint && chartHintSeen() && hint.getAttribute('data-seen') === null) hint.setAttribute('data-seen', '');
   syncAxisControls();
   const cell = ctx.states.history;
-  const cols = cell?.value?.columns ?? EMPTY;
+  const cols = columnsOf(cell);
   const moved = patch($('#histStatus'), statusLine(cell));
   let pressed = HS.view ? null : HS.preset;
-  if (ctx.now) {
+  if (Number.isFinite(Date.parse(ctx.now))) {
     const endAt = Date.parse(ctx.now), range = keptRange(cols, endAt), bounds = resolveView(range, HS);
     pressed = windowPreset(range, bounds, HS.preset);
     patch($('#histCompare'), compareLine(cols, bounds, endAt).html);

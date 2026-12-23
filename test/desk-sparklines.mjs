@@ -49,3 +49,24 @@ test('calendar slots skip closed dates but preserve an unknown result and an obs
   assert.match(links[1].getAttribute('aria-label'), /unavailable/);
   assert.equal(render(bars.slice(-1)).querySelector('.bars').getAttribute('style'), '--days:1');
 });
+
+test('losing session totals removes the chart and its previous hover reading together', async t => {
+  const { drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
+  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.document = htmlDocument('<div id="heroChart"><div class="ctip"></div></div><div id="sessAxis"></div>');
+  globalThis.matchMedia = () => ({ matches: true });
+  const el = document.getElementById('heroChart'), tip = el.querySelector('.ctip');
+  Object.assign(el, { clientWidth: 450, clientHeight: 80 });
+  const ctx = { now: iso(1000), states: {} }, history = { columns: toColumns([point(0, 10)]) };
+  assert.equal(drawHeroChart(ctx, history), true);
+  el.onpointermove({ clientX: 2, target: { closest: () => null } });
+  assert.equal(tip.classList.contains('on'), true);
+  assert.equal(drawHeroChart(ctx, { columns: {} }), false);
+  assert.equal(el.hidden, true);
+  assert.equal(tip.classList.contains('on'), false);
+  assert.equal(el.onpointermove, null);
+  assert.equal(document.getElementById('sessAxis').textContent, '');
+  assert.equal(drawHeroChart(ctx, history), true);
+  assert.equal(tip.classList.contains('on'), false);
+});
