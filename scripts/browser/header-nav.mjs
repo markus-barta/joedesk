@@ -13,7 +13,7 @@
 // belongs to CI; Node tests cover the route and place rules (test/header-nav.mjs).
 import { scenario, NOW, at } from './board.mjs';
 import { THEMES, configure, load, settle, waitFor } from './shots.mjs';
-import { WIDE_FONT } from './gate.mjs';
+import { clickAndPaint, WIDE_FONT } from './gate.mjs';
 
 const J = JSON.stringify;
 const STATE = `(() => ({ screen: document.body.dataset.screen, hash: location.hash, length: history.length, query: window.__joedesk.route().query, scroll: scrollY,
@@ -199,6 +199,8 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   check('routes', '#history/j-accounting opens J’s bookkeeping in Results Curve and scrolls it into view', anchored.query === historyView && inView, anchored);
 
   // 4 · Phones, 320–390 px: the bottom bar and the header, on every screen.
+  // The reading nav and gear render the screen synchronously. Take each
+  // layout after its paint. Keep the route and resize waits separate.
   const phoneDesk = createHeaderView(page, b.url);
   for (const width of [320, 360, 390]) for (const theme of THEMES) {
     const viewport = { name: String(width), width, height: 844, mobile: true }, tag = `${width} ${theme}`;
@@ -206,8 +208,8 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     await phoneDesk(viewport, theme, { capture: captureDesk || captureSettings });
     const seen = [];
     for (const screen of ['desk', 'results', 'history', 'settings']) {
-      if (screen === 'history') await click('#resultsViews [data-view="curve"]');
-      else if (screen !== 'desk') await click(screen === 'settings' ? '#settingsBtn' : `.bottom-nav [data-go="${screen}"]`);
+      if (screen === 'history') await clickAndPaint(page, '#resultsViews [data-view="curve"]');
+      else if (screen !== 'desk') await clickAndPaint(page, screen === 'settings' ? '#settingsBtn' : `.bottom-nav [data-go="${screen}"]`);
       seen.push(await page.evaluate(LAYOUT));
       if (captureDesk && screen === 'desk') await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
       if (captureSettings && screen === 'settings') await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
@@ -271,7 +273,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${J(font)})`); await settle(page); }
     const seen = [];
     for (const screen of ['desk', 'settings']) {
-      if (screen === 'settings') await click('#settingsBtn');
+      if (screen === 'settings') await clickAndPaint(page, '#settingsBtn');
       seen.push(await page.evaluate(LAYOUT));
     }
     check('header', `${tag}: no bottom bar; the header row holds brand, PAPER, Desk · Results, the light, the gear and the theme button without overlap, every control a 44 px target, and the page keeps no bar reserve`,

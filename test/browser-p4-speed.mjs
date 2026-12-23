@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { clickAndPaint } from '../scripts/browser/gate.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures, createResultsView, designResults } from '../scripts/browser/results.mjs';
@@ -9,6 +11,30 @@ import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
 
 const allViews = createP4Views(realResultsFixtures().map(f => f.name));
 const groups = views => new Set(views.map(view => view.group));
+
+test('P4 synchronous controls get one CDP call and a complete frame per click, including repeats', async () => {
+  const events = [], selector = '#deskSeg [data-desk="joe"]';
+  const page = {
+    async evaluate(source) {
+      events.push('evaluate');
+      return runInNewContext(source, {
+        document: { querySelector(key) {
+          assert.equal(key, selector);
+          return { click() {
+            events.push('click');
+            queueMicrotask(() => events.push('text'));
+          } };
+        } },
+        requestAnimationFrame(fn) { queueMicrotask(() => { events.push('frame'); fn(); }); },
+        setTimeout(fn, ms) { assert.equal(ms, 0); queueMicrotask(() => { events.push('task'); fn(); }); },
+      });
+    },
+  };
+  for (let i = 0; i < 2; i++) {
+    await clickAndPaint(page, selector);
+    assert.deepEqual(events.splice(0), ['evaluate', 'click', 'text', 'frame', 'task']);
+  }
+});
 
 test('P4 builds the fixed scenario once and isolates board and record edits', () => {
   let builds = 0;

@@ -11,6 +11,7 @@
 // spacing and the phone's one row) is historyDesignChecks.
 // Reduced motion disables glides. Input can still schedule a later draw.
 import { waitFor, load } from './shots.mjs';
+import { clickAndPaint } from './gate.mjs';
 
 const MOD = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
 const CODE = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, Tab: 9, Escape: 27, '+': 187, '-': 189, 0: 48 };
@@ -148,8 +149,7 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
   // their own heights): presets and desk switches move nothing around them.
   const SHIFT = ['.hist-tools', '#histMeasure', '#histRange', '#histFollow', '.hcard', '#histChart', '#histCompare', '#histMini', '.hist-foot', '#histCtl', '.hist-help', '.hist-cols', 'footer.foot'];
   for (const measure of ['change', 'money']) {
-    await page.evaluate(`document.querySelector('#histMeasure [data-measure="${measure}"]').click()`);
-    await settle(page);
+    await clickAndPaint(page, `#histMeasure [data-measure="${measure}"]`);
     const before = await rects(SHIFT), shifts = [];
     const readings = await page.evaluate(`(${readHistorySwitches})(${JSON.stringify(SHIFT)})`);
     for (const { step, expected, shiftKey, desk, boxes } of readings) {
@@ -160,8 +160,7 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     }
     check('no-shift', `${tag}: in ${measure === 'change' ? 'Change' : 'Money'}, switching presets and desks moves nothing`, !shifts.length, shifts.slice(0, 6));
   }
-  await page.evaluate(`document.querySelector('#histMeasure [data-measure="change"]').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#histMeasure [data-measure="change"]');
   // One desk, all, none and all again: the checks below draw every desk.
   check('JOED-145', `${tag}: all three desks are chosen again`, await page.evaluate(`document.querySelector('.hist-tools [data-hdesk="all"]').getAttribute('aria-pressed')`) === 'true');
 
@@ -202,8 +201,7 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     s = await state(v => v.follow === 'false' && v.x1 < v.k1);
     check('JOED-145', `${tag}: before resuming Follow, the window is parked earlier at the same width`, s.follow === 'false' && s.x1 < s.k1 && near(s.x1 - s.x0, width, 1000), s);
     // Follow: one click returns to the newest time with the same width.
-    await page.evaluate(`document.getElementById('histFollow').click()`);
-    await settle(page);
+    await clickAndPaint(page, '#histFollow');
     t = await state(v => v.follow === 'true' && near(v.x1, v.k1, 1000));
     check('JOED-145', `${tag}: Follow returns the window to the newest time, same width, pressed`, t.follow === 'true' && near(t.x1, t.k1, 1000) && near(t.x1 - t.x0, width, 1000), { s, t });
 
@@ -426,21 +424,18 @@ export async function historyFollowGrowthChecks({ page, viewport, theme, check, 
     await settle(page);
     return when;
   };
-  await page.evaluate(`document.querySelector('#histRange [data-range="1d"]').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#histRange [data-range="1d"]');
   let s = await state(), when = await arrive(), t = await state();
   check('JOED-145', `${tag}: following, a later observation moves the Day window to the new newest time, same width`, s.follow === 'true' && t.follow === 'true' &&
     t.k1 >= when && t.x1 > s.x1 + HOUR && near(t.x1, t.k1, 1000) && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.pressed.join() === '1d', { s, t, when });
-  await page.evaluate(`document.getElementById('histFollow').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#histFollow');
   s = await state();
   when = await arrive();
   t = await state();
   const scale = (s.k1 - s.k0) / (t.k1 - t.k0);
   check('JOED-145', `${tag}: parked, the window stays where it is while the kept range and the strip grow`, s.follow === 'false' && t.follow === 'false' &&
     t.x0 === s.x0 && t.x1 === s.x1 && t.k1 >= when && t.k1 > s.k1 + HOUR && t.win.left < s.win.left - 1 && near(t.win.width, s.win.width * scale, 1), { s, t, when });
-  await page.evaluate(`document.getElementById('histFollow').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#histFollow');
   t = await state();
   check('JOED-145', `${tag}: Follow on again takes the window to the new newest time, same width`, t.follow === 'true' && near(t.x1, t.k1, 1000) && near(t.x1 - t.x0, s.x1 - s.x0, 1000), t);
 }

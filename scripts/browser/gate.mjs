@@ -13,6 +13,17 @@ export const ACTION = /\b(place|cancel|flatten|pause|restart|buy|sell|liquidate|
 // The wide font that stands in for Linux's in the layout checks.
 export const WIDE_FONT = 'Verdana, "DejaVu Sans", sans-serif';
 
+// For synchronous changes on a settled page, let text mutations and one
+// paint finish in the same CDP call. Keep settle() for work that schedules
+// another frame, such as a viewport resize followed by header fitting.
+function paintAfter(page, action) {
+  return page.evaluate(`${action}; new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)))`);
+}
+
+export function clickAndPaint(page, selector) {
+  return paintAfter(page, `document.querySelector(${JSON.stringify(selector)}).click()`);
+}
+
 export function createGate(QA_DIR) {
   const results = [];
   const shots = [];
@@ -32,12 +43,10 @@ export function createGate(QA_DIR) {
       const probe = document.createElement('i'); probe.style.color = 'var(--paper-bg)'; document.body.append(probe); const want = getComputedStyle(probe).color; probe.remove();
       return { text: m.textContent.trim(), icon: Boolean(m.querySelector('use[href="#i-paper"]')), bg: cs.backgroundColor, want, inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth }; })()`);
     check('AC-1', `${tag}: PAPER label at the top`, label.text === 'PAPER' && label.icon && label.bg === label.want && label.inView, label);
-    await page.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)');
-    await settle(page);
+    await paintAfter(page, 'window.scrollTo(0, document.documentElement.scrollHeight)');
     const bottom = await page.evaluate(`(() => { const r = document.getElementById('modeLabel').getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`);
     check('AC-1', `${tag}: PAPER label after scrolling to the end`, bottom);
-    await page.evaluate('window.scrollTo(0, 0)');
-    await settle(page);
+    await paintAfter(page, 'window.scrollTo(0, 0)');
     // The LIVE label renders only inside Settings › Mode's locked option, never in the header.
     const live = await page.evaluate(`({ live: [...document.querySelectorAll('.mode-label.live')].filter(e => !e.closest('#set-mode .mode-opt.locked')).length, header: document.querySelector('header.top').innerText })`);
     check('AC-2', `${tag}: no LIVE treatment outside Mode's locked option`, live.live === 0 && !/LIVE/.test(live.header), live);
