@@ -70,6 +70,57 @@ test('preview pair reports both errors in capture order', async () => {
   });
 });
 
+test('preview negatives fill free slots without waiting for both full captures', async () => {
+  const cases = ['proxy', 'actor', 'non-loopback', 'network', 'worker', 'nested worker', 'redirect',
+    'errors', 'empty', 'post', 'worker post', 'nested worker post'];
+  for (const cpus of [3, 4, 6]) {
+    const started = [], logs = [], proxy = Promise.withResolvers(), actor = Promise.withResolvers();
+    const capture = name => async write => {
+      started.push(name);
+      if (name === 'proxy') await proxy.promise;
+      if (name === 'actor') await actor.promise;
+      write(name);
+    };
+    const pending = runPreviewPair(capture('proxy'), capture('actor'), {
+      cpus, negatives: cases.slice(2).map(capture), write: text => logs.push(text),
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, cpus === 3 ? ['proxy'] : cpus === 4 ? ['proxy', 'actor'] : cases);
+    assert.deepEqual(logs, []);
+    proxy.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(started, cpus === 3 ? ['proxy', 'actor'] : cases);
+    actor.resolve();
+    await pending;
+    assert.deepEqual(started, cases);
+    assert.deepEqual(logs, cases);
+  }
+});
+
+test('a negative failure stops new captures and joins both previews before reporting errors in order', async () => {
+  const hold = Promise.withResolvers(), started = [], logs = [];
+  const actor = new Error('actor failed'), negative = new Error('negative failed');
+  const pending = runPreviewPair(
+    async write => { await hold.promise; write('proxy closed'); },
+    async write => { await hold.promise; write('actor closed'); throw actor; },
+    { cpus: 8, write: text => logs.push(text), negatives: [
+      async write => { started.push(1); write('first'); },
+      async write => { started.push(2); write('second'); throw negative; },
+      () => started.push(3),
+    ] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, [1, 2]);
+  assert.deepEqual(logs, []);
+  hold.resolve();
+  await assert.rejects(pending, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [actor, negative]);
+    return true;
+  });
+  assert.deepEqual(started, [1, 2]);
+  assert.deepEqual(logs, ['proxy closed', 'actor closed', 'first', 'second']);
+});
+
 test('preview CI rejects aliased outputs before either browser can write', t => {
   const root = scratch('joed-preview-alias-');
   t.after(() => discard(root, 'preview output alias test'));

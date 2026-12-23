@@ -9,7 +9,7 @@ import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { startBoard, ACTOR, NOW, at, read } from './browser/board.mjs';
 import { designFleet, designActions, designSnapshot } from './browser/settings-fixtures.mjs';
-import { runPreviewCaptures, runPreviewPair } from './browser/preview-pair.mjs';
+import { runPreviewPair } from './browser/preview-pair.mjs';
 import { scratch, discard } from './browser/scratch.mjs';
 import { assertValueFree, passed } from './preview-capture.mjs';
 
@@ -104,19 +104,22 @@ try {
   assert.equal((await board.push(snapshot)).status, 200);
   board.setNow(at(NOW, 9));
   // No results push: feed_not_received is the sole allowed empty record.
-  await runPreviewPair(async write => {
+  const proxy = async write => {
     assert.equal(await runProxy(out, [], { write }), 0);
     checkCapture(out, null);
     write('synthetic preview: 16 PNGs, Results not received, value-free summary and 0600 files: ok\n');
-  }, async write => {
+  };
+  const actor = async write => {
     assert.equal(await run(actorOut, ['--actor', 'joedesk-qa'], { baseUrl: board.url, write }), 0);
     checkCapture(actorOut, 'joedesk-qa');
     write('synthetic actor tunnel: direct board, every section including worker History, Results not received: ok\n');
-  });
+  };
 
-  const nonLoopback = scratch('joed-preview-non-loopback-'); scratchDirs.push(nonLoopback);
-  assert.equal(await run(nonLoopback, ['--actor', 'joedesk-qa'], { baseUrl: 'http://example.invalid/joe/' }), 2);
-  assert.deepEqual(readdirSync(nonLoopback), []);
+  const nonLoopback = async write => {
+    const dir = scratch('joed-preview-non-loopback-'); scratchDirs.push(dir);
+    assert.equal(await run(dir, ['--actor', 'joedesk-qa'], { baseUrl: 'http://example.invalid/joe/', write }), 2);
+    assert.deepEqual(readdirSync(dir), []);
+  };
 
   // Real CDP negatives on the runner; these files are never uploaded.
   foreign = `http://127.0.0.1:${external.address().port}/?account=SYNTHETIC_PRIVATE`;
@@ -150,7 +153,7 @@ try {
     assert.ok(rejected.counts.writeBlocked >= 1);
     assert.equal(writes, 0, 'no write may reach the proxy or board');
   });
-  await runPreviewCaptures([...checks, ...writeChecks]);
+  await runPreviewPair(proxy, actor, { negatives: [nonLoopback, ...checks, ...writeChecks] });
   assert.equal(egress, 0, 'no request may reach the foreign origin');
   assert.equal(writes, 0, 'no write may reach the proxy or board');
   console.log('synthetic actor negatives: non-loopback exit 2 with no files; page/worker/nested-worker POST blocked with exit 1: ok');
