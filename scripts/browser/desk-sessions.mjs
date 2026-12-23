@@ -7,7 +7,7 @@
 import { scenario, NOW, at, ACTOR } from './board.mjs';
 import { createResultsFixtures, designResults, openResultsBoard, withTradeSummaries } from './results.mjs';
 import { VIEWPORTS, THEMES, configure, settle, waitFor } from './shots.mjs';
-import { setDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
+import { clickDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
 import { controlCentre } from './settings-run.mjs';
 import { sessionDayName } from '../../time.mjs';
 import { decimalUnits } from '../../contracts/decimal.mjs';
@@ -215,14 +215,13 @@ const STALE_BARS = `[...document.querySelectorAll('.dcard')].map(c => {
     labels: t ? t.querySelectorAll('.bl').length : -1, name: t?.getAttribute('aria-label') ?? null, past: bars.slice(0, -1).map(a => a.getAttribute('aria-label')) };
 })`;
 
-// As in Phase B, let the disclosure clicks settle the load or resize too.
+// Check and open the real disclosure controls in the task that starts the
+// two-frame wait, even when the resize or refresh left them all open.
 export async function readSessionView(page, url, { viewport, theme, reload }, ready, probe) {
   await configure(page, viewport, theme);
   if (reload) await openResultsBoard(page, url, 'desk');
-  else await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
-  const opening = await page.evaluate(`Boolean(document.querySelector('[data-desk-disclosure]:not([aria-expanded="true"])'))`);
-  if (opening) await setDeskDisclosures(page, true);
-  else await settle(page);
+  const refresh = reload ? '' : "window.scrollTo(0, 0); await window.__joedesk.refresh('state');";
+  await settle(page, `${refresh} (${clickDeskDisclosures})(true)`);
   return readReadyLayout(page, ready, probe);
 }
 
@@ -260,12 +259,12 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
       const tag = `${viewport.name} ${theme} sessions ${phase}`;
       const r = await readSessionView(page, b.url, view, BARS_READY, DESK);
       // Check details are logged as JSON: no BigInt in them.
-      const facts = id => ({ id, bars: r.desks[id].bars.map(x => ({ href: x.href, name: x.name, text: x.text, today: x.today, label: x.label })),
-        want: want.bars[id].map(w => ({ ...w, units: String(w.units) })) });
+      const facts = DESKS.map(id => ({ id, bars: r.desks[id].bars.map(x => ({ href: x.href, name: x.name, text: x.text, today: x.today, label: x.label })),
+        want: want.bars[id].map(w => ({ ...w, units: String(w.units) })) }));
       check('M4', `${tag}: every card draws its last ten sessions, each opening Results for that day and desk`,
-        DESKS.every(id => r.desks[id].bars.length === 10 && r.desks[id].bars.every((x, i) => x.href === want.bars[id][i].href && x.today === want.bars[id][i].today)), DESKS.map(facts));
+        DESKS.every(id => r.desks[id].bars.length === 10 && r.desks[id].bars.every((x, i) => x.href === want.bars[id][i].href && x.today === want.bars[id][i].today)), facts);
       check('M4', `${tag}: each bar is Results’ Day figure for its desk, today’s the desk’s live Today`,
-        DESKS.every(id => r.desks[id].bars.every((x, i) => x.name === want.bars[id][i].name && x.text === want.bars[id][i].label)), DESKS.map(facts));
+        DESKS.every(id => r.desks[id].bars.every((x, i) => x.name === want.bars[id][i].name && x.text === want.bars[id][i].label)), facts);
       // Own scale, sign colours, from one zero line: gains end on it, losses start on it.
       const scale = DESKS.map(id => {
         const d = r.desks[id], ws = want.bars[id];

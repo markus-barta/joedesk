@@ -3,10 +3,27 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures } from '../scripts/browser/results.mjs';
-import { MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import './fixtures/preview-dom.mjs';
 
 const { quietJoelResults, readSessionView, sessionViews } = await import('../scripts/browser/desk-sessions.mjs');
+const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
+
+test('journey normalizes the phone captions without walking unrelated snapshot data', () => {
+  const ui = {
+    cells: {
+      'hero.day': { state: 'broken', cap: 'Not exact\u00a0· waiting on the start-of-day value' },
+      'hero.open': { state: 'broken', cap: 'Waiting on prices' },
+      'hero.since': { state: 'broken', cap: 'Unavailable\u00a0· desk total incomplete' },
+      'hero.equity': { state: 'fresh' },
+    },
+    account: { state: 'fresh', line: null }, say: 'No desk has an exact result for today.',
+    get cards() { assert.fail('unrelated snapshot traversal'); },
+  };
+  assert.equal(brokenJourneyTotalsOk(ui), true);
+  ui.cells['hero.day'].cap = 'Not exact · waiting';
+  assert.equal(brokenJourneyTotalsOk(ui), false);
+});
 
 test('Desk checks stale bars once at 1440 light, between the last live desktop and a fresh phone', () => {
   const views = sessionViews(true);
@@ -19,16 +36,18 @@ test('Desk checks stale bars once at 1440 light, between the last live desktop a
 
 test('Desk reuses settled loads, settles resizes and waits for late layouts before measuring', async () => {
   const events = [], url = 'http://fixture/joe/';
-  let expanded = false, late = false;
+  let expanded = false, late = false, calls = 0;
   const button = {
     getAttribute: () => String(expanded),
     click() { expanded = true; events.push('click'); },
   };
   const context = {
-    document: { querySelector: () => expanded ? null : button, querySelectorAll: () => [button] },
+    document: { querySelectorAll: () => [button] },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, ms) { events.push(ms); fn(); },
     window: {
       scrollTo(x, y) { events.push([x, y]); },
-      __joedesk: { refresh(kind) { events.push(kind); } },
+      __joedesk: { async refresh(kind) { await Promise.resolve(); events.push(kind); } },
     },
     ready() {
       events.push('ready');
@@ -48,20 +67,26 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
       if (source.includes('location.origin')) return false;
       if (source.includes('location.href') || source.includes('dataset.ready')) return true;
       if (source.includes('document.fonts.ready')) return events.push('fonts');
-      if (source.includes('requestAnimationFrame')) return events.push('settle');
+      calls++;
+      if (source.includes('requestAnimationFrame')) events.push('settle');
       if (source.includes('ready()') && source.includes('measure()')) events.push('combined');
       return runInNewContext(source, context);
     },
   };
+  functionalWaits(page);
   const [first, dark, narrow] = sessionViews(true);
+  const paint = ['frame', 'frame', 0];
   const show = view => readSessionView(page, url, view, 'ready()', 'measure()');
   assert.equal(await show(first), true);
-  assert.deepEqual(events.splice(0), [1440, 'light', url + '#desk', 'fonts', 'click', 'settle', 'combined', 'ready', 'measure']);
+  assert.equal(calls, 2, 'one disclosure/paint call and one ready layout read after load');
+  calls = 0;
+  assert.deepEqual(events.splice(0), [1440, 'light', url + '#desk', 'fonts', 'settle', 'click', ...paint, 'combined', 'ready', 'measure']);
   assert.equal(await show(dark), true);
-  assert.deepEqual(events.splice(0), [1440, 'dark', [0, 0], 'state', 'settle', 'combined', 'ready', 'measure']);
+  assert.equal(calls, 2, 'reused views await refresh inside the disclosure/paint call');
+  assert.deepEqual(events.splice(0), [1440, 'dark', 'settle', [0, 0], 'state', ...paint, 'combined', 'ready', 'measure']);
   late = true;
   assert.equal(await show(narrow), true);
-  assert.deepEqual(events, [1024, 'light', [0, 0], 'state', 'settle', 'combined', 'ready', 'ready', 'settle', 'measure']);
+  assert.deepEqual(events, [1024, 'light', 'settle', [0, 0], 'state', ...paint, 'combined', 'ready', 'ready', 'settle', ...paint, 'measure']);
 });
 
 test('quiet Joel reuses the live design without rewriting its trade summaries', () => {

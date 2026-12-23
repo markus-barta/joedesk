@@ -28,14 +28,18 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
             error.staleLock = true;
             throw error;
           }
-        } catch (statError) { if (statError.code !== 'ENOENT') throw statError; }
+        } catch (statError) {
+          if (statError.code === 'ENOENT') continue; // already released, retry now
+          throw statError;
+        }
         await setTimeout(10);
       }
     }
     try {
-      let state, source = 'existing';
+      let state, before, source = 'existing';
       try {
-        state = JSON.parse(await io.readFile(file, 'utf8'));
+        before = await io.readFile(file, 'utf8');
+        state = JSON.parse(before);
         if (!state || !Number.isFinite(state.remainingSeconds) || state.remainingSeconds < 0
           || state.remainingSeconds > QUIET_WAIT_SECONDS || typeof state.failed !== 'boolean') {
           throw new SyntaxError('invalid quiet-wait budget');
@@ -45,13 +49,24 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
         state = fresh();
         source = error.code === 'ENOENT' ? 'created' : 'corrupt (reset to 300 s)';
       }
+      // Skipping an exhausted or failed allowance leaves it unchanged.
+      // Missing and corrupt budgets must still be written on first use.
       const result = change(state, source);
+      const updated = JSON.stringify(state);
+      if (source === 'existing' && updated === before) return result;
       const temporary = `${file}.${randomUUID()}.tmp`;
+      let written = false;
       try {
-        await io.writeFile(temporary, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
+        await io.writeFile(temporary, updated, { flag: 'wx', mode: 0o600 });
+        written = true;
         await io.rename(temporary, file);
-      } finally {
-        await io.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+      } catch (error) {
+        // A successful rename already consumed the temporary file. On
+        // exclusive-create failure the existing file belongs to someone else.
+        if (written || error.code !== 'EEXIST') {
+          await io.unlink(temporary).catch(e => { if (e.code !== 'ENOENT') throw e; });
+        }
+        throw error;
       }
       return result;
     } finally { await io.rmdir(lock); }
