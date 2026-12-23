@@ -22,6 +22,7 @@ import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createGate } from '../scripts/browser/gate.mjs';
 import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
 import './browser-settled.mjs';
+import './browser-budget-speed.mjs';
 import './browser-group-timing.mjs';
 import './browser-p6-viewports.mjs';
 import './browser-machine-load.mjs';
@@ -2712,7 +2713,7 @@ async function simulatedBudget({ cold = [{}], live = [{}], viewports = ['390'], 
         return { timings: reads === 2 ? [...timings('data', sample.pushes ?? 5, sample.patchMs ?? 10),
           ...timings('account-worker', sample.accountReads ?? sample.pushes ?? 5, 7), ...timings('account-accept', sample.mainThreadAccount ?? 0, 30)] : [], end: reads * 100 };
       }
-      if (source.includes("filter(t => t.reason === 'history').length")) return 0;
+      if (source.includes("filter(t => t.reason === 'history').length")) return { reads: 0, redraws: 0 };
       if (source.includes("filter(t => t.reason === 'account-worker').length")) return 0;
       assert.ok(source.includes('.click()') || source === 'window.__joedesk.refresh()' || source === 'window.__joedesk.refresh(); window.__joedesk.refreshAccount?.()', source);
     },

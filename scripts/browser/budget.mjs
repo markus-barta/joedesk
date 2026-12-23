@@ -151,17 +151,21 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     };
     const firstMark = `document.querySelector('#positions .prow[data-desk="j"] .c-px')?.textContent.replace(/\\s/g, '')`;
     await pushWide();
-    await loadObserved(b.url, 'desk', `document.querySelectorAll('#positions .prow:not(.hd)').length === 254`);
+    // Board readiness covers the main feeds, but not the independent
+    // account worker. A push must never join a still-pending startup read.
+    await loadObserved(b.url, 'desk', `document.querySelectorAll('#positions .prow:not(.hd)').length === 254 &&
+      window.__joedesk.timings.some(t => t.reason === 'history-worker') &&
+      window.__joedesk.timings.some(t => t.reason === 'account-worker')`);
     const deskSetup = await page.evaluate('({ timings: window.__joedesk.timings.splice(0), end: performance.now() })');
     const accountReads = `window.__joedesk.timings.filter(t => t.reason === 'account-worker').length`;
     for (let i = 0; i < pushes; i++) {
       const mark = await pushWide();
       // Sample and trigger in the same task so a scheduled poll can't slip
-      // between the counter read and the manual refresh.
+      // between the counter read and the manual refresh. Await both: the
+      // price and account can arrive while the history read is still busy.
       const reads = await page.evaluate(`(async () => {
         const before = ${accountReads};
-        window.__joedesk.refresh();
-        await window.__joedesk.refreshAccount?.();
+        await Promise.all([window.__joedesk.refresh(), window.__joedesk.refreshAccount?.()]);
         return before;
       })()`);
       await waitFor(page, `${firstMark} === ${JSON.stringify(mark)}`);
@@ -177,14 +181,19 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // only after both have settled. Never drop a task overlapping a push.
     const historySetup = await page.evaluate('({ timings: window.__joedesk.timings.splice(0), end: performance.now() })');
     const historyRenders = `window.__joedesk.timings.filter(t => t.reason === 'history').length`;
+    const historyReads = `window.__joedesk.timings.filter(t => t.reason === 'history-worker').length`;
     for (let i = 0; i < historyPushes; i++) {
       await pushWide();
-      const redraws = await page.evaluate(`(async () => {
-        const before = ${historyRenders};
-        await window.__joedesk.refresh();
+      // The app coalesces changes into one frame with the last feed's
+      // reason. Keep all five reads inside the measured window, but finish
+      // the other feeds' renders before asking for this History redraw.
+      const before = await page.evaluate(`(async () => {
+        await Promise.all(['fleet', 'state', 'results', 'actions'].map(kind => window.__joedesk.refresh(kind)));
+        const before = { reads: ${historyReads}, redraws: ${historyRenders} };
+        await window.__joedesk.refresh('history');
         return before;
       })()`);
-      await waitFor(page, `${historyRenders} > ${redraws}`, 30000);
+      await waitFor(page, `${historyReads} > ${before.reads} && ${historyRenders} > ${before.redraws}`, 30000);
       await settle(page);
     }
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.splice(0), end: performance.now(), tasks: window.__budgetTasks.snapshot(), worker: window.__joedesk.worker(),
