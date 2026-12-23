@@ -42,18 +42,22 @@ export async function waitForTouchConfirmation(page, viewport) {
   await settle(page);
 }
 
-// Keep both themes on the same page. Reserve two CPUs per browser and
-// split only at the first viewport boundary, even if more views are added.
+// Reserve two CPUs per browser. A third browser lets the two phone
+// themes wait for their real touch confirmations at the same time.
 export async function runP6Viewports(run, cpus = availableParallelism()) {
   const views = VIEWPORTS.filter(v => v.name !== '1024')
     .flatMap(viewport => THEMES.map(theme => ({ viewport, theme })));
   const split = THEMES.length;
-  const batches = cpus >= 4 && views.length > split
-    ? [views.slice(0, split), views.slice(split)] : [views];
+  const starts = [0];
+  if (cpus >= 4 && views.length > split) starts.push(split);
+  if (cpus >= 6 && views[split]?.viewport.mobile && views[split + 1]?.viewport.mobile) {
+    starts.push(split + 1);
+  }
 
-  // Keep the host lock through both teardowns on failure. Reports stay in
+  // Keep the host lock through all teardowns on failure. Reports stay in
   // the original viewport/theme order regardless of which browser finishes first.
-  const outcomes = await Promise.allSettled(batches.map(async (batch, i) => run(batch, i * split)));
+  const outcomes = await Promise.allSettled(starts.map(async (offset, i) =>
+    run(views.slice(offset, starts[i + 1]), offset)));
   const failures = outcomes.filter(r => r.status === 'rejected').map(r => r.reason);
   if (failures.length === 1) throw failures[0];
   if (failures.length) throw new AggregateError(failures, 'P6 browsers failed');

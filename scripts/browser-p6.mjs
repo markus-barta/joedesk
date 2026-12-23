@@ -44,7 +44,7 @@ async function checkViews(page, board, views, offset) {
   board.setNow(NOW);
   assert.equal((await board.push(snapshot)).status, 200);
   // Each earlier view advanced the clock once and pushed a halt and recovery.
-  // Seed the second board with that same last recovery before loading the page.
+  // Seed each board with that same last recovery before loading the page.
   let statusSeconds = 9 + offset;
   board.setNow(at(NOW, statusSeconds));
   if (offset) {
@@ -184,5 +184,5 @@ async function checkViews(page, board, views, offset) {
 
 const { checks, shots, browsers } = await runP6Viewports(runBatch);
 writeFileSync(join(output, 'results.json'), JSON.stringify({ checks, shots, presentation: 'integrated', candidate: active.version }, null, 2) + '\n');
-writeFileSync(join(output, 'index.md'), `# JOED-26 P6a local screenshots\n\nSynthetic fixtures; ${browsers === 1 ? 'one headless browser' : 'two headless browsers'}, no production connection. ${checks.length} regression checks passed.\n\nCandidate ${active.version}, sequence ${active.release_sequence}. Shared global presentation pinned to INSPR-486's reviewed 01b3080948c21899cbbacbfa3447da6799af1b56 bundle. Pretty draws six segments; canonical copy/UTC accessibility, SemVer, reduced motion and keyboard/touch are tested. Tick/coordinator review, producer/OPS compatibility and Markus's cutover remain outstanding.\n\n${shots.map(s => `- [${s}](./${s})`).join('\n')}\n`);
+writeFileSync(join(output, 'index.md'), `# JOED-26 P6a local screenshots\n\nSynthetic fixtures; ${browsers === 1 ? 'one headless browser' : `${browsers} headless browsers`}, no production connection. ${checks.length} regression checks passed.\n\nCandidate ${active.version}, sequence ${active.release_sequence}. Shared global presentation pinned to INSPR-486's reviewed 01b3080948c21899cbbacbfa3447da6799af1b56 bundle. Pretty draws six segments; canonical copy/UTC accessibility, SemVer, reduced motion and keyboard/touch are tested. Tick/coordinator review, producer/OPS compatibility and Markus's cutover remain outstanding.\n\n${shots.map(s => `- [${s}](./${s})`).join('\n')}\n`);
 console.log(JSON.stringify({ checks: checks.length, screenshots: shots.length, presentation: 'integrated' }));

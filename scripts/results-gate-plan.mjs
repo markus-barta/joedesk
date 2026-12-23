@@ -248,9 +248,11 @@ export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
   if (focused || cpus < 4) return [];
   let batches;
   if (zoneSubset) {
+    // On three browsers, pair partial-days with the short fixture and
+    // missing-day checks. States fits beside r1 on the parent instead.
     batches = cpus < 6
       ? [['design', 'states', 'partial-days', 'missing-days']]
-      : [['states', 'vienna', 'partial-days'], ['design', 'ingress']];
+      : [['fixtures', 'vienna', 'partial-days', 'missing-days'], ['design', 'ingress']];
   } else {
     const design = ['design', 'fixtures', 'cards', 'missing-days'];
     batches = cpus < 6
