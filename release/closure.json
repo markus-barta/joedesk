@@ -194,8 +194,8 @@
     },
     {
       "path": "public/joe/format.js",
-      "size": 9507,
-      "sha256": "d6c820760c70c880332f716d90e110c5897d46d2e7c6501fb77a4be5d3dd7d31"
+      "size": 10602,
+      "sha256": "81555c6caef7b9d4b17800a84948748429751aad4597a8748c070bb65b4754d7"
     },
     {
       "path": "public/joe/health.js",
@@ -239,8 +239,8 @@
     },
     {
       "path": "public/joe/performance.js",
-      "size": 4221,
-      "sha256": "a9a02c6197c6ff92df120dc738ecea27ebf9f7d65271d40a19e1c3c91663c212"
+      "size": 4511,
+      "sha256": "882222a93a8d9d50c8bc070f31dc4de1898965ddd50fdc19b19de319aea7b326"
     },
     {
       "path": "public/joe/presentation.js",
@@ -249,8 +249,8 @@
     },
     {
       "path": "public/joe/results-model.js",
-      "size": 48504,
-      "sha256": "a66db3a9b7168760b006e699496c2d258a54cd8bd5d98b3ba3fc0aecef81ac9a"
+      "size": 50629,
+      "sha256": "a91b1c907fa28713ddacbd351a47fe15611c1800b7c87c4c17980673ba881f51"
     },
     {
       "path": "public/joe/results.js",

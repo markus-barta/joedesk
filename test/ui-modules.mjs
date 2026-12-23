@@ -141,6 +141,58 @@ test('format: Austrian digits, true minus, joined units, zero without sign', () 
   assert.equal(format.timeHM('2026-10-28T13:30:00.000Z'), '14:30');
 });
 
+test('format: group extreme numbers, round decimal ties once and never sign displayed zero', () => {
+  assert.equal(format.digits(1e21), '1.000.000.000.000.000.000.000,00');
+  assert.equal(format.pct(-1e24, 1, true), '−1.000.000.000.000.000.000.000.000,0 %');
+  assert.match(format.money(Number.MAX_VALUE), /^€ 179(?:\.\d{3}){102},00$/);
+  assert.equal(format.eur(-1.005, true), '−€ 1,01');
+  assert.equal(format.pct(1.005, 2, true), '+1,01 %');
+  for (const n of [-0.0000005, decimalUnits('-0.00000050')]) {
+    assert.equal(format.eur(n, true, 6), '−€ 0,000001');
+    assert.equal(format.eur(n, true, 5), '€ 0,00000');
+  }
+  for (const n of [-0, -Number.MIN_VALUE, -1n, 0n]) {
+    assert.equal(format.eur(n, true), '€ 0,00');
+    assert.equal(format.arrowOf(n), 'flat');
+    assert.equal(format.tone(n), '');
+  }
+  assert.equal(format.amountOf({ amount: '-0.00000000' }), 0);
+  assert.equal(format.quantity('-0.00000000'), '0,00000000');
+  assert.equal(format.quantity('-123456789012345678901.00000001'), '−123.456.789.012.345.678.901,00000001');
+});
+
+test('format: unavailable values cannot become zero, an arrow or a partial currency sum', () => {
+  for (const n of [null, undefined, NaN, Infinity, -Infinity, '']) {
+    assert.equal(format.digits(n), '—');
+    assert.equal(format.money(n), '—');
+    assert.equal(format.pct(n), '—');
+    assert.equal(format.isZero(n), false);
+    assert.equal(format.tone(n), '');
+    assert.equal(format.arrowOf(n), null);
+    assert.equal(format.quantity(n), '—');
+  }
+  const good = Object.freeze({ amount: '1.00000001', currency: 'EUR' });
+  for (const amount of [null, undefined, '', ' ', 'NaN', 'Infinity', '1e500', '0x10', '0.000000001']) {
+    const bad = { ...good, amount };
+    assert.equal(format.amountOf(bad), null);
+    assert.deepEqual(format.cashAmount(bad), { text: '—', title: 'Cash: —' });
+    assert.equal(format.sumByCurrency([good, bad]), null);
+  }
+  assert.equal(format.sumByCurrency([good, , good]), null);
+  assert.deepEqual(format.sumByCurrency(Object.freeze([good, { ...good, amount: '-1.00000001' }])), [{ currency: 'EUR', units: 0n }]);
+});
+
+test('format: Vienna day labels handle year zero, padded years and the five-digit rollover', () => {
+  for (const [instant, key, label] of [
+    ['0000-02-29T11:00:00.000Z', '0000-02-29', 'Tue 29 Feb 0000'],
+    ['0999-06-15T10:00:00.000Z', '0999-06-15', 'Sat 15 Jun 0999'],
+    ['9999-12-31T23:30:00.000Z', '10000-01-01', 'Sat 1 Jan 10000'],
+  ]) {
+    assert.equal(format.localDay(instant), key);
+    assert.equal(format.dayFull(instant), label);
+  }
+});
+
 for (const [instant, hm, hms] of [
   ['0000-01-01T12:00:00.000Z', '13:05', '13:05:21'],
   ['0999-06-15T10:00:00.000Z', '11:05', '11:05:21'],

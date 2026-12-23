@@ -8,7 +8,7 @@ import { panelStates } from '../contracts/panel-state.mjs';
 const { boardStates } = await import('../public/joe/board-state.js');
 import { copyText } from '../scripts/browser/shots.mjs';
 const { joinUnits, eur } = await import('../public/joe/format.js');
-const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
+const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayBase, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
 const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk, healthPop, desksEyebrow, deskScopeDetails, renderDesk } = await import('../public/joe/desk.js');
 // JOED-156: the whole account (with Cash) has its own renderer.
 const { accountSkeleton, cashPart } = await import('../public/joe/account.js');
@@ -76,6 +76,40 @@ test('unknown, not-exact, retained, mismatched and estimated Today inputs omit %
   assert.equal(todayPercent(states, { method: 'session-open-estimate' }), null);
   const stale = Object.fromEntries(Object.entries(states).map(([k, c]) => [k, { ...c, state: 'stale', reason: 'snapshot_stale' }]));
   assert.equal(todayPercent(stale), null, 'a stopped feed keeps its state caption but cannot supply a percentage');
+});
+
+test('performance on a sparse snapshot preserves desk order and withholds unsupported percentages', () => {
+  const order = Object.freeze(['joel', 'j', 'joe']);
+  for (const states of [null, undefined, {}]) {
+    assert.equal(todayBase(states), null);
+    assert.equal(todayPercent(states), null);
+    assert.equal(sincePercent(states), null);
+    assert.deepEqual(rankDesks(states, order), order);
+  }
+  const states = Object.freeze({
+    'desks.joel.totalPnl': cell('9999', { valueSource: { status: 'unavailable' } }),
+    'desks.joe.totalPnl': cell('-0.00000001'),
+  });
+  assert.deepEqual(rankDesks(states, order), ['joe', 'joel', 'j']);
+  const desks = Object.freeze([null, { id: 'joe', accounting: { periodStart: 'invalid' } },
+    { id: 'j', accounting: { periodStart: '2026-09-11T03:59:59.999Z' } }]);
+  const start = sinceStarts({ data: { value: { desks } } });
+  assert.deepEqual(start.own, { j: SINCE_START, joe: null, joel: null });
+  assert.equal(start.common, SINCE_START);
+  const early = { id: 'j', accounting: { periodStart: '0999-01-01T04:30:00.000Z' } };
+  assert.equal(sinceStarts({ data: { value: { desks: [early] } } }).own.j, '0998-12-31');
+});
+
+test('performance checks source availability and estimates on both the day cell and feed', () => {
+  const states = { 'today.dayPnl': cell('1'), 'today.equity': cell('33') };
+  const exact = { status: 'available', method: 'ib-daily-pnl' };
+  assert.equal(todayPercent(states, exact), 313n);
+  for (const source of [{ status: 'unavailable' }, { ...exact, reason: 'sod_missing' }, { ...exact, method: 'session-open-estimate' }]) {
+    assert.equal(todayBase(states, source), null);
+    const derived = { ...states, 'today.dayPnl': cell('1', { valueSource: source }) };
+    assert.equal(todayPercent(derived), null);
+    assert.equal(todayPercent(derived, exact), null);
+  }
 });
 
 test('Since start retains established aggregate capital and suppresses unknown results', () => {

@@ -322,7 +322,7 @@ export function indexResults(value) {
     missingDays: new Set(value.missingDays ?? []),
     partialDays: new Set(value.days.filter(d => d.coverage === 'partial').map(d => d.date)),
     partialDetails: new Map(value.days.filter(d => d.coverage === 'partial').map(d => [d.date,
-      { partialReasons: d.partialReasons, unattributedCount: d.unattributedCount }])),
+      { partialReasons: d.partialReasons?.slice(), unattributedCount: d.unattributedCount }])),
     dates, agg, close, netPrefix, trades, symbols: [...symbols.keys()], symbolDesks: Uint8Array.from(symbols.values()),
   };
 }
@@ -355,24 +355,38 @@ function closeDate(ix, desk, k) {
 // € 5.000 before tracking starts or before its first close. Null when the
 // record says the close is unknown.
 export function closeUnits(ix, desk, k) {
-  if (compareDates(k, ix.meta.trackingStart) < 0) return START_EQUITY;
-  const i = upper(ix.dates, k) - 1;
+  if (!Number.isInteger(desk) || desk < 0 || desk >= DESK_IDS.length) return null;
+  return closeAt(ix, desk, compareDates(k, ix.meta.trackingStart) < 0 ? -1 : upper(ix.dates, k) - 1);
+}
+function closeAt(ix, desk, i) {
   const at = i < 0 ? -1 : ix.close.entry[i * 3 + desk];
   if (at < 0) return START_EQUITY;
   return ix.close.state[at * 3 + desk] === 1 ? ix.close.amount[at * 3 + desk] : null;
 }
 
-const deskIdx = desks => desks.map(d => DESK_INDEX[d]);
+// A stale or duplicate selection cannot stand for a smaller set of desks.
+// Resolve once per range, including for trade reports and calendar totals.
+function deskIdx(desks) {
+  if (!Array.isArray(desks) || !desks.length || desks.length > DESK_IDS.length) return [];
+  const ids = DESK_IDS.filter(id => desks.includes(id));
+  return ids.length === desks.length ? ids.map(id => DESK_INDEX[id]) : [];
+}
 
 // E(d) of the selected desks. Today it is now: the snapshot's current desk
 // equity (ctx.todayUnits) and nothing else. Without it, or with only a
 // retained one (the page passes null), E(today) is unknown: a close in the
 // record never stands in for the money now.
 export function equityAt(ix, desks, k, ctx) {
+  return selectedEquity(ix, deskIdx(desks), k, ctx);
+}
+function selectedEquity(ix, sel, k, ctx, row) {
+  if (!sel.length) return null;
+  const live = k === ctx.today;
+  const i = live || compareDates(k, ix.meta.trackingStart) < 0 ? -1 : row ?? upper(ix.dates, k) - 1;
   let sum = 0n;
-  for (const desk of deskIdx(desks)) {
-    const v = k === ctx.today ? ctx.todayUnits?.[desk] ?? null : closeUnits(ix, desk, k);
-    if (v === null) return null;
+  for (const desk of sel) {
+    const v = live ? ctx.todayUnits?.[desk] : closeAt(ix, desk, i);
+    if (typeof v !== 'bigint') return null;
     sum += v;
   }
   return sum;
@@ -386,21 +400,36 @@ export function equityAt(ix, desks, k, ctx) {
 // closes is on the basis of that date's last observation. A cut is one desk's
 // change between two observations: rows up to `from` are on the old basis,
 // rows from `at` on the new one.
+function lastObservation(cols, id, before) {
+  if (!cols.desks[id]) return -1;
+  for (let i = before - 1; i >= 0; i--) {
+    if (Number.isFinite(cols.t[i]) && meaningful(cols, id, i)) return i;
+  }
+  return -1;
+}
 function cutsIn(cols, ids, r0, r1) {
   const cuts = [];
   for (const id of ids) {
-    const b = cols.desks[id].basis;
-    let prev = -1;
-    for (let i = r0 - 1; i >= 0 && prev < 0; i--) if (meaningful(cols, id, i)) prev = i;
+    const b = cols.desks[id]?.basis;
+    if (!b) continue;
+    let prev = lastObservation(cols, id, r0);
     for (let i = r0; i < r1; i++) {
-      if (!meaningful(cols, id, i)) continue;
+      if (!Number.isFinite(cols.t[i]) || !meaningful(cols, id, i)) continue;
       if (prev >= 0 && b[i] !== b[prev]) cuts.push({ desk: id, from: cols.t[prev], at: cols.t[i] });
       prev = i;
     }
   }
   return cuts;
 }
-const cutOf = cuts => ({ desks: DESK_IDS.filter(d => cuts.some(c => c.desk === d)), at: Math.min(...cuts.map(c => c.at)) });
+function cutOf(cuts) {
+  const desks = new Set();
+  let at = Infinity;
+  for (const cut of cuts) {
+    desks.add(cut.desk);
+    if (cut.at < at) at = cut.at;
+  }
+  return { desks: DESK_IDS.filter(id => desks.has(id)), at };
+}
 
 // Every cut in History (once per accepted History), plus one at now for each
 // desk whose current snapshot (`current[id]`, given only while its money now
@@ -411,33 +440,41 @@ export function basisCuts(cols, current = {}, nowMs = null) {
   let h = historyCuts.get(cols);
   if (!h) {
     h = { cuts: cutsIn(cols, DESK_IDS, 0, cols.n), last: {} };
-    for (const id of DESK_IDS) for (let i = cols.n - 1; i >= 0; i--) if (meaningful(cols, id, i)) { h.last[id] = i; break; }
+    for (const id of DESK_IDS) h.last[id] = lastObservation(cols, id, cols.n);
     historyCuts.set(cols, h);
   }
-  const cuts = h.cuts.slice();
+  const cuts = h.cuts.map(c => ({ ...c }));
   for (const id of DESK_IDS) {
-    const i = h.last[id], now = current?.[id];
-    if (i === undefined || !now || nowMs === null || nowMs <= cols.t[i]) continue;
+    const now = current?.[id];
+    if (!now || !Number.isFinite(nowMs)) continue;
+    // History may extend past the board clock. Compare the snapshot only
+    // with an observation already visible at that instant.
+    let i = h.last[id];
+    if (i >= 0 && cols.t[i] > nowMs) i = lastObservation(cols, id, rowAt(cols, Math.floor(nowMs) + 1));
+    if (i < 0 || nowMs <= cols.t[i]) continue;
     if (cols.basisKeys[cols.desks[id].basis[i]] !== basisKey(now)) cuts.push({ desk: id, from: cols.t[i], at: nowMs, now: true });
   }
-  return cuts.sort((a, b) => a.at - b.at);
+  return cuts.sort((a, b) => a.at - b.at || DESK_INDEX[a.desk] - DESK_INDEX[b.desk]);
 }
 
 // Observed intraday equity of the selected desks on one Vienna date, from the
 // History columns' exact equity (observed rows only; estimates never enter
 // Results). Every observation's basis is checked: across a change of basis
 // (from the last observation before the date on) there are no points, only the cut.
-export function intraday(cols, k, desks) {
-  if (!cols?.n) return { pts: [], cut: null };
-  const r0 = rowAt(cols, viennaMidnight(k)), r1 = rowAt(cols, viennaMidnight(addDays(k, 1)));
+export function intraday(cols, k, desks, nowMs = null) {
+  if (!cols?.n || !deskIdx(desks).length) return { pts: [], cut: null };
+  const until = Number.isFinite(nowMs) ? Math.floor(nowMs) + 1 : Infinity;
+  const r0 = rowAt(cols, viennaMidnight(k)), r1 = rowAt(cols, Math.min(until, viennaMidnight(addDays(k, 1))));
+  if (r0 >= r1) return { pts: [], cut: null };
   const cuts = cutsIn(cols, desks, r0, r1);
   if (cuts.length) return { pts: [], cut: cutOf(cuts) };
   const pts = [];
   for (let i = r0; i < r1; i++) {
+    if (!Number.isFinite(cols.t[i])) continue;
     let sum = 0n, ok = true;
     for (const id of desks) {
-      const v = cols.desks[id].equityUnits[i];
-      if (v === null) { ok = false; break; }
+      const desk = cols.desks[id], v = desk?.equityUnits?.[i];
+      if (typeof v !== 'bigint' || !Number.isFinite(desk.equity[i])) { ok = false; break; }
       sum += v;
     }
     if (ok) pts.push({ t: cols.t[i], units: sum });
@@ -451,20 +488,26 @@ export function intraday(cols, k, desks) {
 // for each desk, after the close E(S−1) stands on and up to the close E(end)
 // stands on, or now. The page and the browser gate both build it here.
 export function moneyContext(ix, inputs, per, desks) {
-  const ctx = { today: inputs.today, todayUnits: inputs.todayUnits, nowMs: inputs.nowMs ?? null, intraday: null, cut: null };
+  const nowMs = Number.isFinite(inputs.nowMs) ? inputs.nowMs : null;
+  const ctx = { today: inputs.today, todayUnits: inputs.todayUnits, nowMs, intraday: null, cut: null };
   const end = compareDates(per.end, ctx.today) > 0 ? ctx.today : per.end;
-  if (compareDates(per.start, end) > 0) return ctx;
-  const hits = [];
+  if (compareDates(per.start, end) > 0 || !deskIdx(desks).length) return ctx;
+  const hits = [], live = end === ctx.today;
   for (const desk of desks) {
     const d0 = closeDate(ix, DESK_INDEX[desk], addDays(per.start, -1));
     const from = viennaMidnight(d0 ? addDays(d0, 1) : per.start);
-    let to = from;
-    if (end === ctx.today) to = ctx.nowMs === null ? Infinity : ctx.nowMs + 1;
-    else { const d1 = closeDate(ix, DESK_INDEX[desk], end); if (d1) to = viennaMidnight(addDays(d1, 1)); }
-    for (const c of inputs.cuts ?? []) if (c.desk === desk && c.at >= from && c.at < to) hits.push(c);
+    const d1 = live ? null : closeDate(ix, DESK_INDEX[desk], end);
+    if (!live && !d1) continue;
+    const through = live ? nowMs ?? Infinity : viennaMidnight(addDays(d1, 1)) - 1;
+    // Only the earliest change per desk can affect this period.
+    let first = null;
+    for (const c of inputs.cuts ?? []) {
+      if (c.desk === desk && Number.isFinite(c.at) && c.at >= from && c.at <= through && (!first || c.at < first.at)) first = c;
+    }
+    if (first) hits.push(first);
   }
   if (hits.length) ctx.cut = cutOf(hits);
-  else if (per.p === 'day') ({ pts: ctx.intraday, cut: ctx.cut } = intraday(inputs.cols, per.start, desks));
+  else if (per.p === 'day') ({ pts: ctx.intraday, cut: ctx.cut } = intraday(inputs.cols, per.start, desks, live ? nowMs : null));
   return ctx;
 }
 
@@ -477,7 +520,7 @@ const hundredths = (num, den) => Number(divRound(num * 100n, den)) / 100;
 // The index owns the immutable prefix; one binary search replaces a full
 // rollup on every switch. Live money and basis cuts are checked on every call.
 export function periodBase(ix, inputs, per, desks) {
-  if (!ix || desks.length !== DESK_IDS.length || !DESK_IDS.every(id => desks.includes(id))) return null;
+  if (!ix || deskIdx(desks).length !== DESK_IDS.length) return null;
   if (per.p === 'all' || compareDates(per.start, ix.meta.trackingStart) <= 0) return STARTING_MONEY;
   const before = { p: 'all', start: ix.meta.trackingStart, end: addDays(per.start, -1) };
   const ctx = moneyContext(ix, inputs, before, desks);
@@ -500,7 +543,7 @@ export function periodBase(ix, inputs, per, desks) {
 
 // The percentage and the base it divides by, from one prefix search.
 export function periodQuote(ix, inputs, per, desks, result) {
-  if (!result || result.cut || result.empty || result.net == null || typeof result.units?.net !== 'bigint') return { percent: null, base: null };
+  if (!result || result.cut || result.empty || !Number.isFinite(result.net) || typeof result.units?.net !== 'bigint') return { percent: null, base: null };
   const base = periodBase(ix, inputs, per, desks);
   const percent = percentOf(result.units.net, base);
   return { percent, base: percent === null ? null : base };
@@ -512,8 +555,12 @@ export function periodPercent(ix, inputs, per, desks, result) {
 
 // Desk and Results share the same denominators and single rounding step.
 // Flat closes count in the average, but have no bearing on the win rate.
-export const meanTrade = (units, count) => count ? meanCents(units, count) * CENT : null;
-export const winRate = (won, lost) => won + lost ? Number(divRound(BigInt(won) * 100n, BigInt(won + lost))) : null;
+export const meanTrade = (units, count) => typeof units === 'bigint' && Number.isSafeInteger(count) && count > 0
+  ? meanCents(units, count) * CENT : null;
+export function winRate(won, lost) {
+  if (!Number.isSafeInteger(won) || !Number.isSafeInteger(lost) || won < 0 || lost < 0 || !(won || lost)) return null;
+  return Number(divRound(BigInt(won) * 100n, BigInt(won) + BigInt(lost)));
+}
 
 // Every §4.2 number for one period and desk set. Display values are rounded
 // once from exact sums; the exact sums ride along as units. Day uses the
@@ -547,27 +594,25 @@ export function rollup(ix, per, desks, ctx) {
   }
   // The money: E(S−1) and E(end). Across a change of bookkeeping basis no
   // result is derived (cut); a value that is not known stays unknown.
-  const startE = cut ? null : equityAt(ix, desks, addDays(per.start, -1), ctx);
-  const endE = cut ? null : compareDates(per.start, end) > 0 ? startE : equityAt(ix, desks, end, ctx);
+  const startE = cut ? null : selectedEquity(ix, sel, addDays(per.start, -1), ctx, i0 - 1);
+  const endE = cut ? null : compareDates(per.start, end) > 0 ? startE : selectedEquity(ix, sel, end, ctx, i1 - 1);
   const net = startE !== null && endE !== null ? endE - startE : null;
   // Drawdown path: E(S−1), each session's close (Day: every observed intraday
   // point), then E(end). One unknown value on it leaves the drawdown unknown.
-  let known = net !== null;
-  const path = known ? [startE] : [];
-  if (known && day) for (const p of ctx.intraday ?? []) path.push(p.units);
-  else if (known) for (let i = i0; i < i1; i++) {
-    if (ix.dates[i] === ctx.today || !sel.some(desk => ix.close.state[i * 3 + desk])) continue;
-    const e = equityAt(ix, desks, ix.dates[i], ctx);
-    if (e === null) { known = false; break; }
-    path.push(e);
-  }
-  if (known && compareDates(per.start, end) <= 0) path.push(endE);
-  let peak = null, dd = 0n, ddPeak = null;
-  for (const v of path) {
-    if (peak === null || v > peak) peak = v;
+  let drawn = net !== null && compareDates(per.start, end) <= 0;
+  let peak = startE, dd = 0n, ddPeak = null;
+  function observe(v) {
+    if (typeof v !== 'bigint') { drawn = false; return; }
+    if (v > peak) peak = v;
     if (v - peak < dd) { dd = v - peak; ddPeak = peak; }
   }
-  const drawn = known && path.length > 1;
+  if (drawn && day) for (const p of ctx.intraday ?? []) observe(p.units);
+  else for (let i = i0; drawn && i < i1; i++) {
+    if (ix.dates[i] === ctx.today || !sel.some(desk => ix.close.state[i * 3 + desk])) continue;
+    observe(selectedEquity(ix, sel, ix.dates[i], ctx, i));
+  }
+  if (drawn) observe(endE);
+  const dipPercent = dd === 0n ? 0n : percentOf(dd, ddPeak);
   const decided = won + lost;
   const empty = trades === 0 && net !== null && (net < SCRATCH && net > -SCRATCH);
   return {
@@ -582,7 +627,7 @@ export function rollup(ix, per, desks, ctx) {
     avgWin: won ? centsOf(winSum, won) : null, avgLoss: lost ? centsOf(lossSum, lost) : null,
     sizeRatio: won && lost ? hundredths(winSum * BigInt(lost), -lossSum * BigInt(won)) : null,
     best: best >= 0 ? trade(ix, best) : null, worst: worst >= 0 ? trade(ix, worst) : null,
-    dd: drawn ? cents(dd) : null, ddPct: drawn && ddPeak ? Number(divRound(dd * 10000n, ddPeak)) / 100 : drawn ? 0 : null,
+    dd: drawn ? cents(dd) : null, ddPct: drawn && dipPercent !== null ? Number(dipPercent) / 100 : null,
     bestDay, worstDay,
   };
 }
@@ -633,9 +678,11 @@ function visitCloses(ix, per, desks, today, visit) {
   // An open day normally starts partial. An explicit gap can hide trades
   // even when a particular desk has no recorded closes at all.
   const inRange = k => compareDates(k, start) >= 0 && compareDates(k, end) <= 0;
-  const incomplete = [...ix.missingDays].some(inRange) || [...ix.partialDays].some(k =>
-    inRange(k) && (k !== today || ix.partialDetails.get(k)?.partialReasons?.length));
-  return { start, incomplete };
+  for (const k of ix.missingDays) if (inRange(k)) return { start, incomplete: true };
+  for (const k of ix.partialDays) {
+    if (inRange(k) && (k !== today || ix.partialDetails.get(k)?.partialReasons?.length)) return { start, incomplete: true };
+  }
+  return { start, incomplete: false };
 }
 
 // Classify the combined net of each active Vienna day before rounding.
@@ -784,10 +831,11 @@ export function dayResult(ix, k, desks) {
 // The largest single-day result (either sign) over every tracked day for the
 // selected desks: the calendar's tint scale.
 export function maxAbsDay(ix, desks) {
+  const sel = deskIdx(desks);
   let max = 0n;
   for (let i = 0; i < ix.dates.length; i++) {
     let v = 0n;
-    for (const desk of deskIdx(desks)) v += ix.agg.net[i * 3 + desk];
+    for (const desk of sel) v += ix.agg.net[i * 3 + desk];
     if (v < 0n) v = -v;
     if (v > max) max = v;
   }
@@ -816,7 +864,7 @@ export function curve(ix, per, desks, ctx) {
   if (day) {
     const pts = dayWindow((ctx.intraday ?? []).map(p => ({ x: p.t, v: cents(p.units - startE), u: p.units - startE, at: p.t })), per.start);
     const endE = equityAt(ix, desks, end, ctx);
-    if (end === ctx.today && endE !== null && ctx.nowMs && (!pts.length || ctx.nowMs > pts[pts.length - 1].x)) pts.push({ x: ctx.nowMs, v: cents(endE - startE), u: endE - startE, at: ctx.nowMs, now: true });
+    if (end === ctx.today && endE !== null && Number.isFinite(ctx.nowMs) && (!pts.length || ctx.nowMs > pts[pts.length - 1].x)) pts.push({ x: ctx.nowMs, v: cents(endE - startE), u: endE - startE, at: ctx.nowMs, now: true });
     if (pts.length < 2 && endE !== null) {
       return { pts: [{ x: 0, v: 0, u: 0n, edge: 'start' }, { x: 1, v: cents(endE - startE), u: endE - startE, edge: end === ctx.today ? 'now' : 'close' }], startE, day: true, edges: true, domain: [0, 1] };
     }
@@ -830,7 +878,7 @@ export function curve(ix, per, desks, ctx) {
   }
   const live = end === ctx.today, ts = ix.meta.trackingStart, sel = deskIdx(desks);
   const x0 = viennaMidnight(per.start);
-  const x1 = live && ctx.nowMs !== null ? Math.max(ctx.nowMs, x0 + 1) : viennaMidnight(addDays(end, 1));
+  const x1 = live && Number.isFinite(ctx.nowMs) ? Math.max(ctx.nowMs, x0 + 1) : viennaMidnight(addDays(end, 1));
   const tracking = compareDates(per.start, ts) <= 0 && compareDates(ts, end) <= 0 ? viennaMidnight(ts) : null;
   const pts = [{ x: x0, v: 0, u: 0n, edge: 'start', k: per.start }];
   let prev = addDays(per.start, -1);
@@ -846,7 +894,7 @@ export function curve(ix, per, desks, ctx) {
   for (let i = i0; i < i1; i++) {
     const k = ix.dates[i];
     if (k === ctx.today || !sel.some(desk => ix.close.state[i * 3 + desk])) continue;
-    point(k, Number.isNaN(ix.close.at[i]) ? viennaMidnight(addDays(k, 1)) : ix.close.at[i], equityAt(ix, desks, k, ctx));
+    point(k, Number.isNaN(ix.close.at[i]) ? viennaMidnight(addDays(k, 1)) : ix.close.at[i], selectedEquity(ix, sel, k, ctx, i));
   }
   if (live) point(end, x1, equityAt(ix, desks, end, ctx), { now: true });
   return { pts, startE, day: false, domain: [x0, x1], tracking };
@@ -861,7 +909,7 @@ function dayWindow(pts, k) {
   let lo = Date.parse(s.openAt), hi = Date.parse(s.closeAt);
   const open = lo, close = hi;
   for (let i = 1; i < pts.length; i++) {
-    if (pts[i].v === pts[i - 1].v) continue;
+    if (pts[i].u === pts[i - 1].u) continue;
     if (pts[i].x < open) lo = Math.min(lo, pts[i - 1].x);
     if (pts[i].x > close) hi = Math.max(hi, pts[i].x);
   }
