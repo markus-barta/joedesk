@@ -40,6 +40,16 @@ test('rank before rounding, keeping the first of equal ratios and sub-cent losse
   assert.equal(words(figure(tiny).textContent), '<0,01 % · −€ 0,00000001');
 });
 
+test('invalid window edges cannot silently use the entire account history', () => {
+  const s = snapshots('100', '90', '0');
+  for (const shown of [[NaN, Infinity], [null, s.t[2]], [s.t[0], NaN], [s.t[1], s.t[0]], null]) {
+    assert.deepEqual(windowFigures(s, shown), {
+      summary: { count: 0, high: null, low: null, drawdown: null }, maxDrawdown: null, fromHigh: null,
+    });
+  }
+  assert.deepEqual(drawdown(s), { change: units('-100'), pct: -10000n });
+});
+
 test('a positive high needs a later observation, while flat and rising windows show zero', () => {
   for (const s of [snapshots(), snapshots('5', null), snapshots('0', '-1'), snapshots('-1', '10')]) {
     assert.equal(drawdown(s), null);

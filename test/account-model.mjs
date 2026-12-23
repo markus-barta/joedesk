@@ -105,6 +105,7 @@ test('JOED-156 model: the endpoint becomes two compact series; anything off the 
     b => { b.points[3].account.equity = { amount: '100', currency: 'USD' }; },
     b => { b.points[3].t = '2026-10-12 10:00'; },
     b => { b.dailyCloses.days.reverse(); },
+    b => { b.dailyCloses.days[0] = { day: '2026-02-30', equity: null, cash: { amount: '0', currency: 'EUR' } }; },
     b => { b.dailyCloses.days[2].equityAt = b.dailyCloses.days[3].equityAt; },
     b => { delete b.dailyCloses; },
   ];
@@ -379,6 +380,32 @@ test('Account fallback-hour axis labels stay inside the right edge', () => {
 const T10 = Date.parse('2026-10-14T08:00:00.000Z'); // 10:00 Vienna
 const atMin = m => T10 + m * MIN;
 const shortOf = points => M.acceptAccountHistory(body(points, [])).short;
+
+test('a window deep inside a long run of unavailable samples keeps both gap edges', () => {
+  const end = 10008;
+  const s = shortOf(Array.from({ length: end + 1 }, (_, i) =>
+    point(atMin(i), i === 0 ? '100' : i === end ? '90' : null)));
+  const shown = [atMin(end - 5), atMin(end - 1)];
+  assert.deepEqual(M.chartPoints(s, shown, atMin(end)).bands, [[atMin(0), atMin(end)]]);
+  assert.equal(M.rangeChange(s, shown), null);
+  assert.equal(M.pointNear(s, shown[0]).stands, false);
+  const stopped = M.sliceSeries(s, 0, end);
+  assert.deepEqual(M.chartPoints(stopped, shown, atMin(end)).bands, [[atMin(0), atMin(end)]]);
+});
+
+test('range changes require exact amounts at both ends and cannot look back through a broken observation', () => {
+  const s = shortOf(['900', '1', '100', '90', '2'].map((amount, i) => point(atMin(i), amount)));
+  for (const bad of [null, undefined, NaN, Infinity, 42]) {
+    s.u[1] = s.u[4] = bad;
+    for (const left of [atMin(0) + 1, atMin(1), atMin(1) + 1]) {
+      assert.deepEqual(M.rangeChange(s, [left, atMin(4)]), {
+        from: atMin(2), to: atMin(3), startUnits: decimalUnits('100'), endUnits: decimalUnits('90'),
+        change: decimalUnits('-10'), pct: -1000n, fromStart: false,
+      });
+    }
+    assert.equal(M.rangeChange(s, [atMin(3), atMin(4)]), null);
+  }
+});
 
 test('Account tooltip keeps exact gap edges and refuses a skipped-unavailable interior', () => {
   const series = shortOf([

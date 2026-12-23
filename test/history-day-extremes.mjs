@@ -4,7 +4,7 @@ import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
-const { DESK_IDS, GAP_MS, toColumns, visibleDayExtremes } = await import('../public/joe/history-model.js');
+const { DESK_IDS, GAP_MS, toColumns, visibleDayExtremes, windowDailyMoves } = await import('../public/joe/history-model.js');
 const at = day => Date.parse('2026-10-10T12:00:00Z') + day * 864e5;
 const money = amount => amount === null ? null : { amount: String(amount), currency: 'EUR' };
 function point(day, j, joe = 20, joel = 30) {
@@ -78,6 +78,34 @@ test('a full day at the reporting limit counts, one longer intraday interval bre
   assert.deepEqual([result.best.changeUnits, result.worst.changeUnits], [units('72'), units('-72')]);
   rows[36].t = new Date(start + 36 * GAP_MS + 1).toISOString();
   assert.equal(measure(), null);
+});
+
+test('a broken desk or total column invalidates both adjacent moves even with proven continuity', () => {
+  const rows = series(10, 15, 999, 12, 9), bounds = [at(0), at(4)];
+  for (const column of ['equity', 'equityUnits']) {
+    for (const bad of [NaN, Infinity, -Infinity, undefined]) {
+      for (const total of [false, true]) {
+        const cols = toColumns(rows, claims(rows));
+        (total ? cols.totals : cols.desks.j)[column][2] = bad;
+        const readDays = ids => visibleDayExtremes(cols, ids, bounds, at(4));
+        const moves = readDays(DESK_IDS);
+        assert.deepEqual([moves.best.at, moves.worst.at, moves.averageUnits], [at(1), at(4), units('1')]);
+        assert.equal(readDays(['j']).up, total ? 2 : 1);
+        assert.equal(readDays(['joe']).flat, 4);
+        // The fallback still compares successive observed dates across the missing day.
+        const observed = windowDailyMoves(cols, DESK_IDS, bounds, at(4));
+        assert.deepEqual([observed.up, observed.down, observed.flat], [1, 2, 0]);
+      }
+    }
+  }
+});
+
+test('unknown or repeated selections cannot double a desk or accidentally select the family', () => {
+  const rows = series(100, 101, 102);
+  for (const ids of [['j', 'retired'], ['j', 'j'], ['j', 'joe', 'j']]) {
+    assert.equal(read(rows, ids), null);
+    assert.equal(windowDailyMoves(toColumns(rows), ids, [at(0), at(2)], at(2)), null);
+  }
 });
 
 test('the last visible Vienna observation sets the daily change across short and long clock-change days', () => {
