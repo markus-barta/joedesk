@@ -2,7 +2,8 @@ import { CONTRACTS, SCHEMAS, validateContract } from '../contracts/index.mjs';
 import { MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { viennaDay, GAP_MS } from '../time.mjs';
-import { emptyContinuity, continuityClaims } from '../public/joe/history-continuity.js';
+import { emptyContinuity, continuityClaims, validContinuity } from '../public/joe/history-continuity.js';
+import { isImmutableJson } from './account-store.mjs';
 
 // Keep the pinned v2 read contract and its compaction trigger independent
 // of the full on-disk budget. Only stores larger than a v2 read need v3.
@@ -51,13 +52,26 @@ export function historyPoint(snapshot, states) {
 // or last observation can be swallowed by a neighbouring day. Older days
 // use the Vienna date itself, including 23- and 25-hour days.
 const DAY = 86400000;
+// Large read projections can take two passes on every new receipt. Reuse
+// civil dates and bookkeeping identities only for unchanged model rows.
+const rowMetadata = new WeakMap();
+function metadata(point) {
+  let info = rowMetadata.get(point);
+  if (!info) {
+    info = { at: Date.parse(point.t), day: viennaDay(point.t),
+      bases: DESKS.map(id => point.desks[id] ? deskBasis(point.desks[id]) : null) };
+    if (isImmutableJson(point)) rowMetadata.set(point, info);
+  }
+  return info;
+}
+
 export const HISTORY_BUCKET_MS = Object.freeze([4 * 3600000, 12 * 3600000, DAY]);
 export function compactHistory(points, { now = points.at(-1)?.t, continuity = null, dailyView = false,
   summarizeGaps = false, preserve = null } = {}) {
   if (!points.length) return { points: [], intervals: [] };
   const keep = new Set([0, points.length - 1]);
   const claims = continuityClaims(continuity);
-  const at = points.map(p => Date.parse(p.t));
+  const at = new Float64Array(points.length);
   const today = Math.floor(Date.parse(now) / DAY) * DAY;
   const bucket = (t, day) => {
     const age = today - Math.floor(t / DAY) * DAY;
@@ -77,13 +91,15 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
     for (const e of extrema.values()) keepExtrema(e);
   };
   for (let i = 0; i < points.length; i++) {
+    const p = points[i], info = metadata(p);
+    at[i] = info.at;
     // The importer orders and resolves duplicates before compaction. A
     // backwards step must never be treated as evidence of continuous time.
     if (i && at[i] <= at[i - 1]) throw new Error('history_write_failed');
     if (preserve?.has(points[i].t)) keep.add(i);
     const connected = i && (at[i] - at[i - 1] <= GAP_MS || claims.has(`${points[i - 1].t}/${points[i].t}`));
     breaks[i] = (breaks[i - 1] ?? 0) + (i && !connected ? 1 : 0);
-    const p = points[i], day = viennaDay(p.t), key = bucket(at[i], day);
+    const day = info.day, key = bucket(at[i], day);
     const summarize = dailyView && today - Math.floor(at[i] / DAY) * DAY >= 7 * DAY;
     const gap = !connected && !(summarize && summarizeGaps);
     if (i && (gap || key !== previousBucket)) {
@@ -92,7 +108,7 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
     if (i && gap) keep.add(i);
     // Absence differs from a present, untyped desk reporting no amounts.
     // A household amount depends on all three bookkeeping identities.
-    const bases = DESKS.map(id => p.desks[id] ? deskBasis(p.desks[id]) : null);
+    const bases = info.bases;
     const changed = bases.map((basis, desk) => basis !== previousBasis[desk]);
     changed.push(changed.some(Boolean));
     if (previousDay && day !== previousDay) {
@@ -132,9 +148,11 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
       intervals.push([points[a].t, points[b].t]);
     }
   }
-  // The optional v1 sidecar accepts 10,000 claims. Unproven intervals
-  // remain gaps. Never discard an observation to make provenance fit.
-  return { points: indices.map(i => points[i]), intervals: intervals.slice(-10000) };
+  // Pairs within the normal reporting cadence need no proof. Do not let
+  // thousands of these displace the only evidence for a longer interval.
+  const needed = intervals.length > 10000
+    ? intervals.filter(([a, b]) => Date.parse(b) - Date.parse(a) > GAP_MS) : intervals;
+  return { points: indices.map(i => points[i]), intervals: needed.slice(-10000) };
 }
 
 // Compatibility for callers needing only the unchanged rows. Without a
@@ -143,46 +161,82 @@ export const compactPoints = points => compactHistory(points).points;
 
 // Retain claims only for exact adjacent pairs still in the retained store.
 export function retainedContinuity(points, continuity, historySeq) {
-  const claims = continuityClaims(continuity), intervals = [];
-  for (let i = 1; i < points.length; i++) if (claims.has(`${points[i - 1].t}/${points[i].t}`)) intervals.push([points[i - 1].t, points[i].t]);
-  return { ...emptyContinuity(historySeq), intervals };
+  // Both lists are sorted. Walk them once without constructing a new
+  // timestamp string and hash set entry for every pair in the store.
+  const retained = emptyContinuity(historySeq);
+  if (!validContinuity(continuity)) return retained;
+  let i = 1;
+  for (const [a, b] of continuity.intervals) {
+    while (i < points.length && points[i].t < b) i++;
+    if (i >= points.length) break;
+    if (points[i].t === b && points[i - 1].t === a) retained.intervals.push([a, b]);
+  }
+  return retained;
 }
 
-export function measureHistory(value) {
-  // sizeBytes measures the persisted UTF-8 envelope, including this field.
-  value.sizeBytes = 0;
-  const fixed = Buffer.byteLength(JSON.stringify(historyEnvelope(value))) - 1;
+// Only server-owned immutable rows can reuse an earlier measurement or
+// contract check. Offline backfill edits rows in place and always rechecks.
+const sizes = new WeakMap(), checked = new WeakSet();
+function pointBytes(point) {
+  const cached = sizes.get(point);
+  if (cached !== undefined) return cached;
+  const size = Buffer.byteLength(JSON.stringify(point));
+  if (isImmutableJson(point)) sizes.set(point, size);
+  return size;
+}
+
+function envelopeOverhead(value) {
+  // The v2 and v3 format tags have equal byte lengths. The empty array
+  // includes both brackets. Account separately for the sizeBytes digits.
+  return Buffer.byteLength(JSON.stringify(historyEnvelope({ ...value, points: [], sizeBytes: 0 }))) - 1;
+}
+function measuredBytes(fixed) {
   let bytes = fixed;
-  do { value.sizeBytes = bytes; bytes = fixed + String(bytes).length; }
-  while (value.sizeBytes !== bytes);
+  while (bytes !== fixed + String(bytes).length) bytes = fixed + String(bytes).length;
   return bytes;
 }
 
+export function measureHistory(value) {
+  let fixed = envelopeOverhead(value) + Math.max(0, value.points.length - 1);
+  for (const point of value.points) fixed += pointBytes(point);
+  value.sizeBytes = measuredBytes(fixed);
+  return value.sizeBytes;
+}
+
 // A large store still consists entirely of v2 observations. Validate every
-// row with the shared contract, including ordering across page boundaries.
+// new row with the shared contract in bounded batches. Always check the
+// current header and ordering, including across cached and batch boundaries.
 export function validateHistory(value) {
+  if (!Array.isArray(value.points) || !Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 0)
+    throw new Error('history_write_failed');
   if (value.sizeBytes > HISTORY_CAP || value.points.length > HISTORY_POINTS) throw new Error('history_size_limit');
-  function check(page) {
-    if (fitsRead(page)) {
-      if (!validateContract('history', page).ok) throw new Error('history_write_failed');
-      return;
-    }
-    const mid = Math.floor(page.points.length / 2);
-    if (!mid || page.points[mid - 1].t >= page.points[mid].t) throw new Error('history_write_failed');
-    for (const points of [page.points.slice(0, mid), page.points.slice(mid)]) {
-      const part = { ...page, points };
-      measureHistory(part);
-      check(part);
-    }
+  const overhead = envelopeOverhead(value);
+  let batch = [], bytes = overhead, previous;
+  function check() {
+    const page = { ...value, points: batch, sizeBytes: measuredBytes(bytes) };
+    if (!validateContract('history', page).ok) throw new Error('history_write_failed');
+    for (const point of batch) if (isImmutableJson(point)) checked.add(point);
+    batch = []; bytes = overhead;
   }
-  check(value);
+  for (const point of value.points) {
+    if (!point || (previous !== undefined && point.t <= previous)) throw new Error('history_write_failed');
+    previous = point.t;
+    if (checked.has(point)) continue;
+    const size = pointBytes(point);
+    if (batch.length && (batch.length >= READ_POINTS || measuredBytes(bytes + 1 + size) > READ_BYTES)) check();
+    bytes += size + (batch.length ? 1 : 0);
+    batch.push(point);
+  }
+  check();
   return value;
 }
 
 // The sealed client accepts a single v2 page. Thin older extrema for
 // display only, keeping both edges of outages whenever the page permits.
 export function historyRead(value, continuity) {
-  if (!value || fitsRead(value)) return { value, continuity };
+  if (!value) return { value, continuity: emptyContinuity() };
+  if (continuity?.historySeq !== value.seq) continuity = emptyContinuity(value.seq);
+  if (fitsRead(value)) return { value, continuity: retainedContinuity(value.points, continuity, value.seq) };
   const options = { now: value.generatedAt, continuity, dailyView: true };
   let compacted = compactHistory(value.points, options);
   const page = { ...value, points: compacted.points, compactedThrough: value.points.at(-1).t };
@@ -196,8 +250,18 @@ export function historyRead(value, continuity) {
   }
   if (!fitsRead(page)) {
     page.reason = 'history_size_limit';
-    page.points = page.points.slice(-READ_POINTS);
-    while (measureHistory(page) > READ_BYTES) page.points = page.points.slice(Math.ceil(page.points.length / 4));
+    // Take the largest complete suffix that fits. Repeated percentage cuts
+    // could discard years of sparse dates for a one-byte overrun.
+    let start = page.points.length, bytes = envelopeOverhead(page);
+    const first = Math.max(0, start - READ_POINTS);
+    while (start > first) {
+      const next = bytes + pointBytes(page.points[start - 1]) + (start < page.points.length ? 1 : 0);
+      if (measuredBytes(next) > READ_BYTES) break;
+      bytes = next; start--;
+    }
+    if (start === page.points.length) throw new Error('history_size_limit');
+    page.points = page.points.slice(start);
+    page.sizeBytes = measuredBytes(bytes);
   }
   return { value: validateHistory(page), continuity: retainedContinuity(page.points,
     { ...emptyContinuity(value.seq), intervals: compacted.intervals }, value.seq) };
@@ -218,22 +282,30 @@ export function boundHistory(value, continuity = emptyContinuity()) {
   // Allow another hour of raw samples before thinning it again, unless a
   // hard limit is reached first.
   const due = !value.compactedThrough || Date.parse(value.points.at(-1)?.t) - Date.parse(value.compactedThrough) >= 3600000;
+  let evidence = continuity;
   if (bytes > HISTORY_CAP || value.points.length > HISTORY_POINTS ||
       (due && (bytes >= HISTORY_WARNING || value.points.length > READ_POINTS))) {
     const compacted = compactHistory(value.points, { now: value.generatedAt, continuity });
     value.points = compacted.points;
-    continuity.intervals = compacted.intervals;
+    evidence = { ...emptyContinuity(value.seq), intervals: compacted.intervals };
     value.compactedThrough = value.points.at(-1)?.t ?? value.generatedAt;
     measureHistory(value);
   }
-  Object.assign(continuity, retainedContinuity(value.points, continuity, value.seq));
-  return validateHistory(value);
+  validateHistory(value);
+  Object.assign(continuity, retainedContinuity(value.points, evidence, value.seq));
+  return value;
 }
 
 export function appendHistory(previous, snapshot, states, now, continuity = emptyContinuity()) {
   if (previous && Date.parse(snapshot.generatedAt) <= Date.parse(previous.points.at(-1)?.t)) return previous;
+  // A stale or orphaned pair must not spring to life when its endpoint
+  // happens to arrive in the next generation.
+  const evidence = retainedContinuity(previous?.points ?? [],
+    continuity.historySeq === previous?.seq ? continuity : null, previous?.seq ?? null);
   const points = [...(previous?.points ?? []), historyPoint(snapshot, states)];
-  return boundHistory({ schema: CONTRACTS.contracts.history, seq: (previous?.seq ?? 0) + 1,
+  const next = boundHistory({ schema: CONTRACTS.contracts.history, seq: (previous?.seq ?? 0) + 1,
     generatedAt: now, receivedAt: now, points, sizeBytes: 0,
-    ...(previous?.compactedThrough ? { compactedThrough: previous.compactedThrough } : {}) }, continuity);
+    ...(previous?.compactedThrough ? { compactedThrough: previous.compactedThrough } : {}) }, evidence);
+  Object.assign(continuity, evidence);
+  return next;
 }

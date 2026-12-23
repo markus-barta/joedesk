@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { lstatSync } from 'node:fs';
+import { types } from 'node:util';
 import { readJson, atomicWrite } from './storage.mjs';
 import { boardSettingsDiagnostics } from '../public/joe/board-settings-validation.js';
 
@@ -7,6 +9,7 @@ export const BOARD_SETTINGS_MAX_BYTES = 4096;
 // In-process callers can supply getters or toJSON hooks that change the
 // amount, date or even the clear operation between validation and storage.
 function plainRecord(value) {
+  if (types.isProxy(value)) return false;
   const proto = Object.getPrototypeOf(value);
   return (proto === Object.prototype || proto === null) && Reflect.ownKeys(value).every(key => {
     const field = Object.getOwnPropertyDescriptor(value, key);
@@ -15,10 +18,10 @@ function plainRecord(value) {
 }
 
 function firstIssue(value) {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
+  if (value && typeof value === 'object') {
     if (!plainRecord(value)) return { path: '$', reason: 'Expected only accountStart.' };
-    const start = value.accountStart;
-    if (start && typeof start === 'object' && !Array.isArray(start) && !plainRecord(start))
+    const start = Object.getOwnPropertyDescriptor(value, 'accountStart')?.value;
+    if (start && typeof start === 'object' && (types.isProxy(start) || (!Array.isArray(start) && !plainRecord(start))))
       return { path: 'accountStart', reason: 'Use only amountEur and date for the account start.' };
   }
   return boardSettingsDiagnostics(value)[0];
@@ -45,6 +48,10 @@ export function createBoardSettingsStore({ dataDir, write = atomicWrite }) {
       const issue = firstIssue(value);
       if (issue) throw Object.assign(new TypeError(issue.reason), { path: issue.path });
       const accountStart = value.accountStart === null ? null : { ...value.accountStart };
+      // Match the no-follow read policy. A failed read through a link must
+      // never turn a save into a silent replacement of that directory entry.
+      const target = lstatSync(file, { throwIfNoEntry: false });
+      if (target && !target.isFile()) throw new Error('storage_not_regular');
       write(file, { accountStart }, BOARD_SETTINGS_MAX_BYTES, 0o600);
       return { accountStart, reason: accountStart === null ? 'unset' : null };
     },

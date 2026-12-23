@@ -221,11 +221,12 @@ const systemFacts = async expected => onSystem(async () => {
 });
 
 // ---------- Checks shared by the screens ----------
-async function keyChecks(tag) {
-  const read = () => ev(`({ keys: [...document.querySelectorAll('.screen.on .set-main [data-key]')].filter(__audit.visible)
+const screenKeys = () => ev(`({ keys: [...document.querySelectorAll('.screen.on .set-main [data-key]')].filter(__audit.visible)
     .map(e => ({ key: e.dataset.key, text: e.textContent, mono: /mono|Menlo|Consolas|monospace/i.test(getComputedStyle(e).fontFamily) })),
     order: [...document.querySelectorAll('.screen.on .set-main > .set-sec')].map(s => s.id) })`);
-  const settings = await read(), system = await onSystem(read);
+async function keyChecks(tag, system) {
+  const settings = await screenKeys();
+  system ??= await onSystem(screenKeys);
   const keys = [...settings.keys, ...system.keys];
   // An array's item keys read as their own names ("id"); data-key holds the full key.
   const missing = LEAVES.filter(k => !keys.some(e => e.key === k && (e.text === k || (k.includes('[].') && e.text === M.itemName(k))) && e.mono));
@@ -233,7 +234,10 @@ async function keyChecks(tag) {
   check('AC-22', `${tag}: Settings starts with Mode and Account start, System with Runtime state`, J(settings.order) === J(SECTION_IDS) && J(system.order) === J(SYSTEM_SECTION_IDS), [settings.order, system.order]);
 }
 
-async function editabilityChecks(tag, viewport, fleet) {
+const screenControls = () => ev(`[...document.querySelectorAll('.screen.on .set-main [data-row]')].map(r => ({ key: r.dataset.row,
+    controls: [...r.querySelectorAll('input, select, textarea, [role=switch], [data-bump], .tog, #wwAdd, [data-wwdel]')].filter(__audit.visible).length,
+    lock: [...r.querySelectorAll('.ro use')].some(u => /#i-(lock|ring)$/.test(u.getAttribute('href')) && __audit.visible(u.closest('.ro'))), why: r.querySelector('.ro-why')?.textContent.trim() ?? '' }))`);
+async function editabilityChecks(tag, viewport, fleet, systemRows) {
   if (viewport.mobile) {
     const ph = await ev(`({ inputs: [...document.querySelectorAll('#scr-settings input, #scr-settings select, #scr-settings textarea, #scr-settings [role=switch], #scr-settings [data-bump], #scr-settings .tog, #scr-settings [data-wwdel], #wwAdd')].filter(__audit.visible).length,
       note: __audit.visible(document.querySelector('.set-phone-note')) ? document.querySelector('.set-phone-note').innerText.trim() : null, bar: __audit.visible(document.getElementById('editbar')),
@@ -248,10 +252,7 @@ async function editabilityChecks(tag, viewport, fleet) {
     check('AC-23', `${tag}: phones show every editable value read-only, as saved`, !wrong.length, wrong);
     return;
   }
-  const read = () => ev(`[...document.querySelectorAll('.screen.on .set-main [data-row]')].map(r => ({ key: r.dataset.row,
-    controls: [...r.querySelectorAll('input, select, textarea, [role=switch], [data-bump], .tog, #wwAdd, [data-wwdel]')].filter(__audit.visible).length,
-    lock: [...r.querySelectorAll('.ro use')].some(u => /#i-(lock|ring)$/.test(u.getAttribute('href')) && __audit.visible(u.closest('.ro'))), why: r.querySelector('.ro-why')?.textContent.trim() ?? '' }))`);
-  const rows = [...await read(), ...await onSystem(read)];
+  const rows = [...await screenControls(), ...systemRows];
   const bad = rows.filter(r => r.key !== 'routine-health' && (M.EDITABLE.includes(r.key) ? r.controls === 0 : r.controls > 0 || !r.lock || !r.why));
   check('AC-23', `${tag}: today's ${M.EDITABLE.length} editable settings have controls; every other one is read-only with a lock and its reason`, !bad.length && rows.length === M.FIELDS.length + 1, bad);
 }
@@ -267,7 +268,13 @@ async function leakChecks(tag) {
 // Tick's visual check of 2d29200 (A–C, E): the wake windows on a phone, the
 // item keys' line, the expected connections, and no caption under a reserve.
 const MONO = /mono|Menlo|Consolas|monospace/i;
-async function settingFormChecks(tag, viewport, theme, fleet) {
+const readConnections = () => ev(`(() => {
+    const mono = e => ${MONO}.test(getComputedStyle(e).fontFamily);
+    const why = document.querySelector('#systemMain [data-row="tools.entries"] .ro-why');
+    return { why: why.innerText.trim(), whyMono: mono(why), whyLeaves: [...why.querySelectorAll('[data-key]')].map(e => [e.dataset.key, e.textContent, mono(e)]),
+      entries: [...document.querySelectorAll('#systemMain [data-row="tools.entries"] .entry')].map(e => ({ text: e.innerText.replace(/\\s+/g, ' ').trim(), id: e.querySelector('.mono').textContent, idMono: mono(e.querySelector('.mono')), restMono: mono(e), display: getComputedStyle(e).display })) };
+  })()`);
+async function settingFormChecks(tag, viewport, theme, fleet, connections) {
   const f = await ev(`(() => { const mono = e => ${MONO}.test(getComputedStyle(e).fontFamily);
     const probe = v => { const i = document.createElement('i'); i.style.color = v; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
     const ww = document.querySelector('#setMain [data-row="cadence.wakeWindows"]'), key = ww.querySelector('.f-k code.key'), each = ww.querySelector('.key-each');
@@ -280,12 +287,6 @@ async function settingFormChecks(tag, viewport, theme, fleet) {
   const names = ['id', 'days', 'from', 'until', 'desks'];
   check('AC-22', `${tag}: the wake windows' keys read "cadence.wakeWindows · each window: id · days · from · until · desks" (each item key a mono data-key, the words in the body font), on ${viewport.name === '1440' ? 'one line' : 'at most two lines'}`,
     f.keyLine === 'cadence.wakeWindows · each window: id · days · from · until · desks' && !f.eachMono && J(f.leaves) === J(names.map(n => [`cadence.wakeWindows[].${n}`, n, true])) && f.rows <= (viewport.name === '1440' ? 1 : 2), { keyLine: f.keyLine, rows: f.rows, leaves: f.leaves });
-  const connections = await onSystem(() => ev(`(() => {
-    const mono = e => ${MONO}.test(getComputedStyle(e).fontFamily);
-    const why = document.querySelector('#systemMain [data-row="tools.entries"] .ro-why');
-    return { why: why.innerText.trim(), whyMono: mono(why), whyLeaves: [...why.querySelectorAll('[data-key]')].map(e => [e.dataset.key, e.textContent, mono(e)]),
-      entries: [...document.querySelectorAll('#systemMain [data-row="tools.entries"] .entry')].map(e => ({ text: e.innerText.replace(/\\s+/g, ' ').trim(), id: e.querySelector('.mono').textContent, idMono: mono(e.querySelector('.mono')), restMono: mono(e), display: getComputedStyle(e).display })) };
-  })()`));
   check('AC-22', `${tag}: Expected connections reads "Read-only · id and label per connection", id and label as mono data-keys`,
     connections.why === 'Read-only · id and label per connection' && !connections.whyMono && J(connections.whyLeaves) === J([['tools.entries[].id', 'id', true], ['tools.entries[].label', 'label', true]]), { why: connections.why, leaves: connections.whyLeaves });
   const entries = fleet.tools.entries.map(e => `${e.id} · ${e.label}`);
@@ -314,9 +315,13 @@ try {
       await openSettings(b, viewport, theme);
       await auditScreen(page, viewport, theme, 'settings');
       await shot(page, viewport, `${viewport.name}-${theme}-settings`, 'Settings, design fleet settings (version 12): clean');
-      await keyChecks(tag);
-      await editabilityChecks(tag, viewport, fleet);
-      await settingFormChecks(tag, viewport, theme, fleet);
+      // Collect all three reads while System is visible on the same board.
+      const fields = await onSystem(async () => ({
+        keys: await screenKeys(), rows: viewport.mobile ? [] : await screenControls(), connections: await readConnections(),
+      }));
+      await keyChecks(tag, fields.keys);
+      await editabilityChecks(tag, viewport, fleet, fields.rows);
+      await settingFormChecks(tag, viewport, theme, fleet, fields.connections);
       await leakChecks(tag);
       const settings = await ev(`({ app: [...document.querySelectorAll('#set-appearance [data-themeopt]')].map(b => [b.innerText.trim(), b.getAttribute('aria-pressed')]),
         appIntro: document.querySelector('#set-appearance .sec-head p').innerText.trim(), sub: document.getElementById('setSub').innerText.trim() })`);
@@ -325,16 +330,18 @@ try {
       const system = await ev(`({ hash: location.hash, current: document.querySelector('.top-in [aria-current="page"]')?.dataset.go,
         bar: __audit.visible(document.getElementById('editbar')), inputs: (${fleetSettingsControls.toString()})(document.getElementById('scr-system')).length })`);
       check('AC-23', `${tag}: System is read-only under the gear`, system.hash === '#system' && system.current === 'settings' && !system.bar && !system.inputs, system);
+      const rt = await runtime();
+      // The audit and capture can run during the real frozen-clock interval.
+      const tick = viewport === VIEWPORTS[0] && theme === 'light' ? new Promise(resolve => setTimeout(resolve, 1500)) : null;
       await auditScreen(page, viewport, theme, 'system');
       await shot(page, viewport, `${viewport.name}-${theme}-system`, 'System, runtime state and read-only fleet details');
-      const rt = await runtime();
       const want = ['Paper · the board data and the fleet settings both say paper', 'Off · paper trading is not paused', 'Answering · checked 18 s ago (19:42:13)',
         'Running · broker reachable · brakes off · checked 19:42:13', 'Last numbers 19:42:22 · 9 s old · refreshes every 15 s', 'Board OK · numbers are up to date', 'DU…0597 · € 31.482,75 · checked 9 s ago Cash cash · as the broker reports it no data received yet'];
       const srcs = ['mode', 'safety.halt', 'safety.gateway', 'GET /v1/health on hsb0', 'generatedAt', 'boardHealth', 'brokerAccount.accountHint'];
       check('AC-25', `${tag}: Runtime state shows the seven rows with their sources`, J(rt.map(r => r.lab)) === J(RT_LABELS) && rt.every((r, i) => N(r.val) === N(want[i]) && r.src === srcs[i]), rt);
-      if (viewport === VIEWPORTS[0] && theme === 'light') {
+      if (tick) {
         // Past the page's one-second tick, with both clocks frozen, the ages stand still.
-        await new Promise(r => setTimeout(r, 1500)); await settle(page);
+        await tick; await settle(page);
         const later = await runtime();
         check('AC-25', `${tag}: with the board's and the page's clocks frozen, the ages read the same 1.5 s later (any runner speed)`, J(later) === J(rt), later.map(r => r.val));
       }
@@ -817,7 +824,8 @@ try {
         check('executor-health', `${tag}: the real inbox accepts the state`, pushed.status === 200, pushed);
         await refreshExecutor();
         await waitFor(page, `document.getElementById('hdrHealth').dataset.tone === ${J(c.headerTone)} && document.querySelector('#rtRows .rt-row:nth-child(4) .val').innerText.includes(${J(c.start.split(' · ')[0])})`);
-        await settle(page);
+        // geometry already waits for fonts and two matching frame reads.
+        const boxes = await geometry();
         const seen = await ev(`(() => {
           const row = document.querySelector('#rtRows .rt-row:nth-child(4)'), status = row.querySelector('.rt-reserve > .st'), h = document.getElementById('hdrHealth'), ledger = row.querySelector('[role="group"]');
           const probe = document.createElement('span'); probe.style.color = 'var(--${c.tone === 'ok' ? 'ok' : c.tone === 'bad' ? 'bad' : 'warn'})'; document.body.append(probe); const want = getComputedStyle(probe).color; probe.remove();
@@ -833,7 +841,7 @@ try {
         check('executor-health', `${tag}: header keeps board health's semantic colour`, seen.headerColour === seen.headerWant, seen);
         check('executor-health', `${tag}: exact bytes in the ledger title and accessible name, only when reported`, c.ledger ? seen.ledger?.title === c.ledger && seen.ledger?.name === c.ledger : seen.ledger === null && !text.includes('ledger'), seen.ledger);
         if (c.name === 'healthy') check('executor-health', `${tag}: healthy copy is unchanged`, text === c.start, seen);
-        const moved = exactMoves(baseline, await geometry());
+        const moved = exactMoves(baseline, boxes);
         check('executor-health', `${tag}: exactly 0 px shift including the reserved status in the same page and broker state; header keeps its class`, !moved.length && seen.headerClass === headerClass && seen.brokerWord === brokerWord, { moved, brokerWord, seen: seen.brokerWord });
         const bounds = await ev(`({ horizontal: __audit.horizontal(), clipping: __audit.clipping() })`);
         check('executor-health', `${tag}: no overflow or clipping`, bounds.horizontal.scroll <= bounds.horizontal.client && !bounds.clipping.length, bounds);
@@ -842,7 +850,9 @@ try {
           await crop('#rtRows .rt-row:nth-child(4)', `${viewport.name}-${theme}-settings-executor-${c.name}`);
           await crop('header.top', `${viewport.name}-${theme}-header-executor-${c.name}`);
         }
-        await click('.nav [data-go="desk"]');
+        // Navigation renders synchronously. Settle the destination with
+        // Details open, and again after returning through Settings to System.
+        await ev(`document.querySelector('.nav [data-go="desk"]').click()`);
         await click('#hdrHealth');
         const desk = await ev(`(() => {
           const pop = document.getElementById('healthPop');
@@ -853,7 +863,7 @@ try {
         check('executor-health', `${tag}: Desk explains executor health without changing the board tone`, desk.open && N(desk.problem) === (c.problem ?? 'No current problems.') && desk.headerTone === c.headerTone, desk);
         check('executor-health', `${tag}: Desk explanation has no overflow or clipping`, desk.horizontal.scroll <= desk.horizontal.client && !desk.clipping.length, desk);
         if (['capture-degraded', 'ledger-full'].includes(c.name)) await crop('#healthPop', `${viewport.name}-${theme}-desk-executor-${c.name}`);
-        await click('#settingsBtn');
+        await ev(`document.querySelector('#settingsBtn').click()`);
         await go(page, 'system');
       }
       // The production status renderer: every ranked reason, in the same
@@ -1289,10 +1299,26 @@ try {
   if (run('long')) {
     const fleet = longFleet(), b = await designBoard({ fleet });
     const KEEP_SAVED = `Saved: ${M.display(M.FIELD['desks.keep'], M.keepExtras(fleet.desks.keep).join(','))}`;
+    // Each regular-font case starts fresh and finishes back on the same
+    // clean Settings form after Discard or Escape. Reuse it for its wide
+    // font pass only. All screenshot cases still get a fresh document.
+    let previous;
+    const showLong = async (viewport, theme, font) => {
+      if (!font || previous !== viewport) await openSettings(b, viewport, theme, { font });
+      else {
+        await configure(page, viewport, theme);
+        await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+        await ev('document.activeElement?.blur(); window.scrollTo(0, 0)');
+        await setFont(font);
+        await waitFor(page, `document.body.dataset.screen === 'settings' && document.querySelector('#grp-amy [data-row]') &&
+          document.getElementById('editNote').dataset.state !== 'loading' && !__audit.visible(document.getElementById('editbar'))`);
+      }
+      previous = viewport;
+    };
     const combos = [[VIEWPORTS[0], 'light', null], [VIEWPORTS[0], 'dark', WIDE_FONT], [VIEWPORTS[1], 'dark', null], [VIEWPORTS[1], 'light', WIDE_FONT]];
     for (const [viewport, theme, font] of combos) {
       const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''} long values`;
-      await openSettings(b, viewport, theme, { font });
+      await showLong(viewport, theme, font);
       const movements = await measureDraft();
       const moved = [];
       const still = async what => { const m = await movements(); if (m.length) moved.push({ what, m: m.slice(0, 3) }); };
@@ -1325,7 +1351,7 @@ try {
     // Phones: the long values are shown whole, read-only; the gate and its toast move nothing.
     for (const [theme, font] of [['light', null], ['dark', WIDE_FONT]]) {
       const tag = `390 ${theme}${font ? ' wide font' : ''} long values`;
-      await openSettings(b, PHONE, theme, { font });
+      await showLong(PHONE, theme, font);
       const shown = await ev(`Object.fromEntries([...document.querySelectorAll('#setMain [data-row]')].map(r => [r.dataset.row, [...r.querySelectorAll('.phone-only [data-value]')].filter(__audit.visible).map(e => e.innerText.trim()).join('')]))`);
       check('AC-23', `${tag}: phones show the long values whole, read-only`, N(shown['desks.keep']) === N(KEEP_SAVED.slice('Saved: '.length)) && shown['cadence.deskWatch'] === fleet.cadence.deskWatch && shown['amy.routines.close'] === fleet.amy.routines.close, Object.fromEntries(Object.entries(shown).map(([k, v]) => [k, v.slice(0, 60)])));
       await auditScreen(page, PHONE, theme, 'settings (long values)');
@@ -1406,8 +1432,11 @@ try {
       await configure(page, viewport, theme);
       await load(page, broken.url, 'settings');
       await waitFor(page, `document.getElementById('setSub').innerText.includes('unavailable')`);
-      const hidden = await onSystem(() => ev(`({ inputs: (${fleetSettingsControls.toString()})(document.getElementById('systemMain')).length,
-        values: [...document.querySelectorAll('#systemMain .field .ro [data-value]')].filter(__audit.visible).map(e => e.innerText.trim()) })`));
+      const hidden = await onSystem(async () => ({
+        keys: await screenKeys(),
+        ...await ev(`({ inputs: (${fleetSettingsControls.toString()})(document.getElementById('systemMain')).length,
+          values: [...document.querySelectorAll('#systemMain .field .ro [data-value]')].filter(__audit.visible).map(e => e.innerText.trim()) })`),
+      }));
       const s = await ev(`({ sub: document.getElementById('setSub').innerText.trim(), bar: __audit.visible(document.getElementById('editbar')),
         note: document.getElementById('fleetNotice').innerText.trim(), buttons: ['discardBtn', 'savePreview', 'reviewBtn', 'sendBtn'].map(id => document.getElementById(id).disabled),
         inputs: (${fleetSettingsControls.toString()})(document.getElementById('setMain')).length, floor: document.querySelector('#set-desks .kfloor').innerText.trim(),
@@ -1415,7 +1444,7 @@ try {
       check('AC-24', `${tag}: fleet settings are unavailable: fleet values hidden, no fleet controls, every fleet edit-bar button off`, N(s.sub) === 'Fleet settings unavailable · paper only' && !s.bar && s.inputs === 0 && hidden.inputs === 0 && s.buttons.every(Boolean) &&
         N(s.note) === 'Fleet settings unavailable · values are hidden and editing is disabled. Reopen Settings to retry.' && [...s.values, ...hidden.values].every(v => /^(Not available|Other kept symbols are hidden|Not reported yet)$/.test(v)), s);
       check('KEEP', `${tag}: SXR8 and TSLA are named as always kept`, s.floor === 'SXR8 and TSLA are always kept' && s.mode === 'PAPER', s.floor);
-      await keyChecks(tag);
+      await keyChecks(tag, hidden.keys);
       await auditScreen(page, viewport, theme, 'settings (unavailable)');
       await shot(page, viewport, `${viewport.name}-${theme}-settings-unavailable`, 'Settings when the stored fleet settings cannot be read: values hidden, editing off, the SXR8/TSLA floor named');
       // Desk keeps the safety floor: SXR8 and TSLA only under Kept holdings.
@@ -1638,45 +1667,45 @@ try {
       ['Not sent', 'version 13 was not confirmed as written: the board server did not answer. Version 14 was saved meanwhile; review your 14 changes against it. Saved draft from version 12 not shown.'],
       ['Sent version 14', 'saved to the shared file, but the change log could not record it. The desks’ reload is not confirmed. Fleet settings unavailable · showing last good. Saved draft from version 12 not shown.'],
       ['Fleet settings unavailable · showing last good', 'version 14, saved meanwhile, could not be revalidated: sign-in required. Your changes are kept; reopen Settings to retry. Saved draft from version 12 not shown.']];
-    for (const theme of THEMES) for (const font of [null, WIDE_FONT]) for (const screen of ['settings', 'system']) {
+    // Probe the edit bar in the same task as the width audit. Reuse the
+    // nodes, but measure everything again after each change of copy.
+    function editBarFaults(notes) {
+      const note = document.querySelector('#editNote .note-t'), keep = [...note.childNodes];
+      const toolbar = document.getElementById('editbar'), nav = document.querySelector('.bottom-nav');
+      const buttons = [...toolbar.querySelectorAll('.btn')], range = document.createRange(), faults = [];
+      try {
+        for (const [lead, rest] of notes) {
+          note.innerHTML = '<b>' + lead + '</b> · ' + rest;
+          range.selectNodeContents(note);
+          const bar = toolbar.getBoundingClientRect(), text = range.getBoundingClientRect();
+          const nr = nav.getBoundingClientRect(), navOn = getComputedStyle(nav).display !== 'none';
+          const btns = buttons.map(b => b.getBoundingClientRect());
+          if (text.top < bar.top - 0.5 || text.bottom > bar.bottom + 0.5 || text.right > bar.right + 0.5) faults.push(lead + ': note leaves the bar');
+          if (bar.left < -0.5 || bar.right > innerWidth + 0.5 || bar.bottom > innerHeight + 0.5) faults.push(lead + ': bar leaves the window');
+          if (navOn && bar.bottom > nr.top + 0.5) faults.push(lead + ': bar over the bottom bar');
+          if (btns.some(b => b.left < bar.left - 0.5 || b.right > bar.right + 0.5 || b.top < bar.top - 0.5 || b.bottom > bar.bottom + 0.5)) faults.push(lead + ': a button leaves the bar');
+          if (btns.some((b, i) => i && b.left < btns[i - 1].right - 0.5 && b.top < btns[i - 1].bottom - 0.5)) faults.push(lead + ': buttons overlap');
+        }
+        return faults;
+      } finally { note.replaceChildren(...keep); }
+    }
+    const barProbe = `(${editBarFaults.toString()})(${J(LONGEST)})`;
+    const sweepScreen = async (theme, font, screen, resize) => {
       const tag = `${theme}${font ? ' wide font' : ''} ${screen}`;
-      await openSettings(b, VIEWPORTS[0], theme, { font });
-      if (screen === 'system') await go(page, 'system');
-      else await click('[data-switch="quota.behavior.amber"]');
       const fail = { scroll: [], past: [], header: [], nav: [], targets: [], overlaps: [], bar: [], pointer: [] };
-      const resize = await createSettingsSweep(page, theme);
       for (const width of widths) {
         // The pointer right after the resize, the phone↔desktop changes included.
         const media = await resize(width);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
-        const r = await ev(`__audit.sweep(480, null)`);
+        const fit = screen === 'settings' && width > 700 ? barProbe : '[]';
+        const r = await ev(`({ ...__audit.sweep(480, null), fit: ${fit} })`);
         if (r.scroll > r.inner) fail.scroll.push({ width, scroll: r.scroll });
         if (r.past.length) fail.past.push({ width, past: r.past.slice(0, 3) });
         if (r.header.length) fail.header.push({ width, header: r.header });
         if (!r.nav) fail.nav.push(width);
         if (r.targets.length) fail.targets.push({ width, targets: r.targets });
         if (r.overlaps.length) fail.overlaps.push({ width, overlaps: r.overlaps.slice(0, 3) });
-        if (screen === 'settings' && width > 700) {
-          // The edit bar with its longest notes: inside the bar, the bar inside the window, clear of a bottom bar (phones only).
-          const fit = await ev(`(() => { const n = document.getElementById('editNote'), keep = n.innerHTML, faults = [];
-            for (const [lead, rest] of ${J(LONGEST)}) {
-              n.querySelector('.note-t').innerHTML = '<b>' + lead + '</b> · ' + rest;
-              const bar = document.getElementById('editbar').getBoundingClientRect(), t = document.createRange(); t.selectNodeContents(n.querySelector('.note-t'));
-              const text = t.getBoundingClientRect(), nav = document.querySelector('.bottom-nav'), nr = nav.getBoundingClientRect(), navOn = getComputedStyle(nav).display !== 'none';
-              const btns = [...document.querySelectorAll('#editbar .btn')].map(b => b.getBoundingClientRect());
-              if (text.top < bar.top - 0.5 || text.bottom > bar.bottom + 0.5 || text.right > bar.right + 0.5) faults.push(lead + ': note leaves the bar');
-              if (bar.left < -0.5 || bar.right > innerWidth + 0.5 || bar.bottom > innerHeight + 0.5) faults.push(lead + ': bar leaves the window');
-              if (navOn && bar.bottom > nr.top + 0.5) faults.push(lead + ': bar over the bottom bar');
-              if (btns.some(b => b.left < bar.left - 0.5 || b.right > bar.right + 0.5 || b.top < bar.top - 0.5 || b.bottom > bar.bottom + 0.5)) faults.push(lead + ': a button leaves the bar');
-              if (btns.some((b, i) => i && b.left < btns[i - 1].right - 0.5 && b.top < btns[i - 1].bottom - 0.5)) faults.push(lead + ': buttons overlap');
-            }
-            n.innerHTML = keep; return faults; })()`);
-          if (fit.length) fail.bar.push({ width, fit });
-        }
-      }
-      if (screen === 'settings') {
-        await configure(page, VIEWPORTS[0], theme);
-        await click('#discardBtn');
+        if (r.fit.length) fail.bar.push({ width, fit: r.fit });
       }
       const n = `${widths.length} widths from 390 to 1440 px`;
       check('AC-28', `sweep ${tag}: no horizontal page scroll at any of ${n}`, !fail.scroll.length, fail.scroll.slice(0, 6));
@@ -1686,6 +1715,18 @@ try {
       check('AC-36', `sweep ${tag}: no text overlaps other text at any of ${n}`, !fail.overlaps.length, fail.overlaps.slice(0, 4));
       if (screen === 'settings') check('no-shift', `sweep ${tag}: from 710 px the edit bar holds its longest notes and its buttons inside it, inside the window and above the bottom bar`, !fail.bar.length, fail.bar.slice(0, 4));
       check('touch', `sweep ${tag}: read right after each resize, the pointer is touch up to 700 px (no hover, coarse) and a mouse above (hover, fine) at every one of ${n}`, !fail.pointer.length, fail.pointer.slice(0, 8));
+    };
+    for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
+      // One fresh document per theme/font. Exercise System before editing so
+      // neither the draft nor its discard toast can cover a measured control.
+      await openSettings(b, VIEWPORTS[0], theme, { font });
+      const resize = await createSettingsSweep(page, theme);
+      await onSystem(() => sweepScreen(theme, font, 'system', resize));
+      await configure(page, VIEWPORTS[0], theme);
+      await click('[data-switch="quota.behavior.amber"]');
+      await sweepScreen(theme, font, 'settings', resize);
+      await configure(page, VIEWPORTS[0], theme);
+      await click('#discardBtn');
     }
     // For the visual check: the edit bar above the bottom bar at a tablet width.
     await openSettings(b, { name: '820', width: 820, height: 1000, mobile: false }, 'light');
