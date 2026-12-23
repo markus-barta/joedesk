@@ -16,6 +16,7 @@ const failures = [];
 const required = (ok, message) => { if (!ok) failures.push(message); };
 
 const GLYPHS = /[▲▼►◄✓✔✕✖★☆⚠ⓘ◷⏸⛔→←↑↓↗↘•›‹»«÷]/;
+const COPY_MARKER = /\b(TODO|FIXME|HOSTD-\d+|JOED-\d+|NIX-\d+|OPS-\d+)\b/;
 for (const [name, text] of sources) {
   const glyph = text.match(GLYPHS)?.[0];
   required(!glyph, `${name}: text glyph used as an icon (${glyph})`);
@@ -60,8 +61,9 @@ for (const [name, text] of modules) {
     './board-settings-validation.js': ['validateBoardSettings'],
     './board-settings-write.js': ['accountStart', 'boardSettingsState', 'refreshBoardSettings', 'onBoardSettingsChange'],
   };
-  required(readExports.length === 2 && readExports.every(([, names, path]) =>
-    expected[path] && JSON.stringify(names.split(',').map(name => name.trim()).sort()) === JSON.stringify([...expected[path]].sort())) &&
+  required(readExports.length === 2 && new Set(readExports.map(([, , path]) => path)).size === 2 &&
+    readExports.every(([, names, path]) => Object.hasOwn(expected, path) &&
+      JSON.stringify(names.split(',').map(name => name.trim()).sort()) === JSON.stringify([...expected[path]].sort())) &&
     facade.replace(/export\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]\s*;/g, '').trim() === '',
     'board-settings.js: only Settings may access saves; the page facade exports only the named read APIs and validation');
   const display = files[DISPLAY_WRITER] ?? '';
@@ -84,8 +86,11 @@ for (const [name, text] of modules) {
     required(/THEME_KEY|OBSERVED_EVENTS_KEY|PREVIEW_KEY|joe-board-theme-v1/.test(key) || name === 'chart.js' && /^(CHART_AXES_KEY|CHART_HINT_KEY)\b/.test(key), `${name}: only theme, observed events, the fleet settings draft and the charts' vertical axis and first-visit hint use browser storage (${key})`);
   }
   const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  // Strip comments first: removing a block comment can join two halves of a marker.
+  // Quote delimiters are non-word characters, so the same boundaries apply here.
+  if (!COPY_MARKER.test(code)) continue;
   for (const [, quote, body] of code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)) {
-    required(!/\b(TODO|FIXME|HOSTD-\d+|JOED-\d+|NIX-\d+|OPS-\d+)\b/.test(body) || name === "terms.js" && /OPS-266/.test(body), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
+    required(!COPY_MARKER.test(body) || name === "terms.js" && /OPS-266/.test(body), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
   }
 }
 // None of these markers can span the newline between files.
@@ -108,9 +113,13 @@ for (const key of used) required(TERMS[key], `term "${key}" has no explanation`)
 const { isCanonicalJoeHost } = await import(pathToFileURL(join(root, "host.js")).href);
 required(isCanonicalJoeHost("cs0.barta.cm") && isCanonicalJoeHost("hsb1.lan") && !isCanonicalJoeHost("example.com"), "host gate: the production host is canonical");
 
-const kept = files["desk.js"].slice(files["desk.js"].indexOf("function keptHtml"), files["desk.js"].indexOf("const chartKeys"));
-const row = kept.slice(kept.indexOf("data-keep"));
-required(!/<button|<a |term\(|title=|href=|tabindex|role=/.test(row), "kept rows stay inert");
+const desk = files["desk.js"] ?? "";
+const kept = desk.indexOf("function keptHtml");
+const marker = desk.indexOf("data-keep", kept);
+const row = desk.lastIndexOf("<", marker);
+const end = desk.indexOf("const chartKeys", kept);
+required(kept >= 0 && row >= kept && marker > row && end > marker && desk.startsWith("data-keep=", marker) &&
+  !/<button|<a |term\(|title=|href=|tabindex|role=/.test(desk.slice(row, end)), "kept rows stay inert");
 
 if (failures.length) { console.error(failures.map(f => `check-joe-ui: ${f}`).join("\n")); process.exit(1); }
 console.log(JSON.stringify({ ok: true, files: names.length, terms: used.size }, null, 2));

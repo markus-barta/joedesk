@@ -5,8 +5,6 @@ import assert from 'node:assert/strict';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as nodeModule from 'node:module';
-import { largeResults } from './browser/results.mjs';
-import { NOW, scenario } from './browser/board.mjs';
 
 // Conventional median and nearest-rank p95, rounded only for reporting.
 export function stats(rows, key) {
@@ -14,13 +12,17 @@ export function stats(rows, key) {
   if (!values.length || values.some(ms => !Number.isFinite(ms) || ms < 0)) throw new Error('invalid_timing_sample');
   values.sort((a, b) => a - b);
   const mid = Math.floor(values.length / 2);
-  const median = values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+  const median = values.length % 2 ? values[mid] : values[mid - 1] / 2 + values[mid] / 2;
   const p95 = values[Math.ceil(values.length * 0.95) - 1];
   const round = ms => Number(ms.toFixed(4));
   return { median: round(median), p95: round(p95), max: round(values.at(-1)) };
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
+  // Importing stats alone must not load the board server and its fixtures.
+  const [{ largeResults }, { NOW, scenario }] = await Promise.all([
+    import('./browser/results.mjs'), import('./browser/board.mjs'),
+  ]);
   // Mirror the server's shared-module routes, as test/results-model.mjs does.
   const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
     (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))

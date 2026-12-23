@@ -4,9 +4,21 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { waitForQuietHost, machineLoadTable, quietWaitCells } from '../scripts/browser/machine-load.mjs';
 import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
+
+test('period timing statistics load without the browser fixtures and keep finite samples finite', async t => {
+  const dir = scratch('joed-period-stats-');
+  t.after(() => discard(dir, 'standalone timing statistics'));
+  const file = join(dir, 'benchmark-period-base.mjs');
+  await filesystem.copyFile(new URL('../scripts/benchmark-period-base.mjs', import.meta.url), file);
+  const { stats } = await import(pathToFileURL(file));
+  const ms = Number.MAX_VALUE;
+  assert.deepEqual(stats([{ ms }, { ms }], 'ms'), { median: ms, p95: ms, max: ms });
+  assert.throws(() => stats([{ ms }, { ms: Infinity }], 'ms'), /invalid_timing_sample/);
+});
 
 function host(samples, parallelism = () => 26) {
   let elapsed = 0, reads = 0;

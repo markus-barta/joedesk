@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -14,10 +14,38 @@ function fixture(t) {
   cpSync(new URL('../public/joe/', import.meta.url), board, { recursive: true });
   cpSync(new URL('../scripts/check-joe-ui.mjs', import.meta.url), script);
   return {
+    read: name => readFileSync(join(board, name), 'utf8'),
     put: (name, text) => writeFileSync(join(board, name), text),
     run: () => spawnSync(process.execPath, [script], { encoding: 'utf8' }),
   };
 }
+
+test('copy scan keeps comment stripping, quote boundaries and the terms-only exception', t => {
+  const { put, run } = fixture(t);
+  put('probe.js', `// "TODO"
+const FIXME = 'TODO_more';
+const a = "TO/* removed */DO";
+const b = 'JOED-123';
+const c = \`OPS-266\`;`);
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.stderr.trimEnd().split('\n'), ['"TODO', "'JOED-123", '`OPS-266'].map(
+    body => `check-joe-ui: probe.js: implementer string in copy (${body})`));
+});
+
+test('the facade must export both read APIs and inert rows must include their opening tag', t => {
+  const { read, put, run } = fixture(t);
+  const desk = read('desk.js');
+  const validation = "export { validateBoardSettings } from './board-settings-validation.js';\n";
+  put('board-settings.js', validation.repeat(2));
+  put('desk.js', desk.replace('<div class="prow" data-keep=', '<button class="prow" data-keep='));
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /page facade exports only/);
+  assert.match(result.stderr, /kept rows stay inert/);
+  put('desk.js', desk.replace('data-keep=', 'data-renamed='));
+  assert.match(run().stderr, /kept rows stay inert/);
+});
 
 test('one diagnostic per file names its first glyph and layout errors still follow', t => {
   const { put, run } = fixture(t);
