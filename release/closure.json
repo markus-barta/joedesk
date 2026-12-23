@@ -364,18 +364,18 @@
     },
     {
       "path": "server/account-history.mjs",
-      "size": 10355,
-      "sha256": "f1a1915142a138cc1871c96ba8c7bd01558996090a25f6b0336818ad9533af13"
+      "size": 12023,
+      "sha256": "ec38ee879c75cc8fdb1c556bcd88a278fa16d5c8f2c31ddc67d20bb3cc48e858"
     },
     {
       "path": "server/account-store.mjs",
-      "size": 5782,
-      "sha256": "e872496de835c953ee740f05c882f34f5d77a72afdfb980dfbc6343e8d651f5d"
+      "size": 8294,
+      "sha256": "f8bf1de237cd3ebe07672e4717eeb2f514bafb83291e03a2814d2e8257b1360d"
     },
     {
       "path": "server/board-settings.mjs",
-      "size": 2311,
-      "sha256": "833eefa9ced9d56e3b70175ada60ce37cb171ad50e38a46676d8e8359756ac78"
+      "size": 2768,
+      "sha256": "754cd9d8b33f1b364a99d322cec4bba19e60b5e450133fe5f7373139725b0c50"
     },
     {
       "path": "server/fleet-audit.mjs",
@@ -389,8 +389,8 @@
     },
     {
       "path": "server/health.mjs",
-      "size": 3126,
-      "sha256": "00b02d7b67dfbadb760fd6b82feb3a7087e4cd42a176efd8b4f1876281babb59"
+      "size": 3662,
+      "sha256": "ce57101a081c53ebb98387191b05d9b37d132c43f06028646d122735531bb87b"
     },
     {
       "path": "server/history-continuity.mjs",
@@ -399,13 +399,13 @@
     },
     {
       "path": "server/history.mjs",
-      "size": 12354,
-      "sha256": "abce67af4249ab75bfdc39de26a7156d3e38669720f74673f535d5d80485ecab"
+      "size": 15669,
+      "sha256": "5210b05609f1e751481423a04dff0bb23de4972f85fa3f9472ed78f596b29023"
     },
     {
       "path": "server/read-model.mjs",
-      "size": 33784,
-      "sha256": "3274e5efc762db8cac7467b883fcbb94ee8578f9e397b61312aa84694576819b"
+      "size": 39201,
+      "sha256": "97d1b6617e3f5097f32ca666ded74b9200bffb311565e732cf91cb4f2e47c6fa"
     },
     {
       "path": "server/storage.mjs",
