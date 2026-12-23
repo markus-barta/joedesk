@@ -404,13 +404,13 @@
     },
     {
       "path": "server/read-model.mjs",
-      "size": 33219,
-      "sha256": "9aac42f1fd7fab1ad6ad8c19a1208f75ede723285921352fd387d209d128cf4e"
+      "size": 33784,
+      "sha256": "3274e5efc762db8cac7467b883fcbb94ee8578f9e397b61312aa84694576819b"
     },
     {
       "path": "server/storage.mjs",
-      "size": 1283,
-      "sha256": "a0d6912999919aa859f0c58c7763fe718ad72cb6fc090002e8f3a03fd103e37d"
+      "size": 1960,
+      "sha256": "6cc2e615f15c6a2f7cce4aeaf36f00b3beb68b3bcdcf791a057fc1e6be9f0f5e"
     },
     {
       "path": "time.mjs",

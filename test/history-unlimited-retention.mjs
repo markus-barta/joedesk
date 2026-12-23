@@ -207,6 +207,114 @@ test('backfill previews JSON and JSONL, writes ordered private stores, and is by
   assert.deepEqual(model.accountHistory().points, value(accountName).points);
 });
 
+test('backfill counts unique timestamps, exact desk coverage and only fully bridged reporting gaps', t => {
+  const { run, contents, file, value } = importer(t);
+  const time = m => at(m * minute);
+  const first = row(time(0));
+  first.account.cash = null; first.account.reasons = { cash: 'source_unavailable' };
+  run([first, ...[60, 120, 180, 240].map(m => row(time(m)))], apply);
+  const seq = value(historyName).seq;
+  const sidecar = file('history-continuity.json');
+  // Only the first pair actually existed. Inserting 210 must not activate
+  // an orphaned claim, even with the right sequence.
+  writeFileSync(sidecar, JSON.stringify({ ...emptyContinuity(seq),
+    intervals: [[time(120), time(180)], [time(180), time(210)]] }));
+  const repair = row(time(0));
+  repair.desks.joe = { money: { equity: eur('0') } };
+  const partial = { t: time(20), desks: { joe: repair.desks.joe,
+    joel: { money: { equity: null, reasons: { equity: 'desk_unmapped' } } } } };
+  const rows = [row(time(210)), row(time(40)), repair, row(time(90)), partial, row(time(20)),
+    row(time(60), '99'), repair];
+  const before = contents();
+  const preview = run(rows, ['--dry-run', '--fill-null-gaps'], { jsonl: true });
+  assert.deepEqual(contents(), before);
+  const counts = { added: 4, updated: 1, unchanged: 1, compacted: 0, gapsBridged: 1 };
+  assert.deepEqual(preview.summary, {
+    history: { ...counts, gapsRemaining: 4, desksCovered: { j: 6, joe: 2, joel: 0 } },
+    accountHistory: { ...counts, gapsRemaining: 5 },
+  });
+  assert.deepEqual(run(rows, fill), { ...preview, mode: 'apply' });
+  assert.deepEqual(read(sidecar), { ...emptyContinuity(seq + 1), intervals: [[time(120), time(180)]] });
+  const repaired = contents(), replay = run(rows, fill);
+  assert.deepEqual(replay.files, []);
+  for (const key of ['history', 'accountHistory']) {
+    assert.deepEqual(replay.summary[key], { ...preview.summary[key], added: 0, updated: 0, unchanged: 6, gapsBridged: 0 });
+  }
+  assert.deepEqual(contents(), repaired);
+});
+
+test('a skipped broker timestamp cannot select an unrelated Vienna date for close recovery', t => {
+  const { run, file, value } = importer(t);
+  const first = row(at(0)), last = row(at(day));
+  run([last, first], apply);
+  const daily = read(file(accountDays));
+  daily.value.days = [];
+  writeFileSync(file(accountDays), JSON.stringify(daily));
+  last.account.observedAt = first.t;
+  run([last], fill);
+  assert.deepEqual(value(accountDays).days.map(d => d.day), [viennaDay(at(day))]);
+  assert.deepEqual(run([last], fill).files, []);
+});
+
+test('a full store retains new continuity proof even when the bridging sample is thinned', t => {
+  const { run, contents, file, value } = importer(t);
+  const point = m => deskRow(row(at(m * minute)));
+  const points = Array.from({ length: HISTORY_POINTS }, (_, i) => point(i ? i + 39 : 0));
+  const receipt = points.at(-1).t;
+  const initial = { schema: CONTRACTS.contracts.history, seq: 5, generatedAt: receipt, receivedAt: receipt, points };
+  measureHistory(initial);
+  writeFileSync(file(historyName), JSON.stringify(historyEnvelope(initial)));
+  const result = run([point(20)], apply);
+  assert.equal(result.summary.history.compacted, 1);
+  assert.equal(result.summary.history.added, 0);
+  assert.equal(result.summary.history.gapsBridged, 1);
+  assert.equal(result.summary.history.gapsRemaining, 0);
+  const saved = value(historyName);
+  assert.equal(saved.seq, 6);
+  assert.equal(saved.receivedAt, receipt);
+  assert.deepEqual(saved.points, points);
+  assert.deepEqual(read(file('history-continuity.json')), { ...emptyContinuity(saved.seq),
+    intervals: [[points[0].t, points[1].t]] });
+  const before = contents(), replay = run([point(20)], apply);
+  assert.equal(replay.summary.history.gapsBridged, 0);
+  assert.deepEqual(replay.files, []);
+  assert.deepEqual(contents(), before);
+});
+
+test('backfill follows interrupted account recovery and refuses invalid loss journals before writes', t => {
+  const { run, file, contents, data } = importer(t);
+  const name = 'account-history-state.json', journal = file(`${name}.discontinuity.json`);
+  const marker = { at: at(0), reason: 'contract_invalid', preservedAs: `${name}.damaged-${at(0)}` };
+  writeFileSync(journal, JSON.stringify(marker));
+  writeFileSync(file(`${deskDays}.discontinuity.json`), '{}');
+  const before = contents();
+  run([row(at(day))], apply, { reject: true });
+  assert.deepEqual(contents(), before);
+  writeFileSync(file(`${deskDays}.discontinuity.json`), JSON.stringify({ ...marker,
+    preservedAs: `${deskDays}.damaged-${at(0)}` }));
+  assert.ok(run([row(at(day))], apply).files.includes(name));
+  assert.equal(Object.hasOwn(contents(), accountName), false);
+  assert.deepEqual(read(file(name)).discontinuity, marker);
+  assert.deepEqual(createReadModel({ dataDir: data }).accountHistory().discontinuity, marker);
+  assert.deepEqual(run([row(at(day))], apply).files, []);
+  writeFileSync(journal, JSON.stringify({ ...marker, at: at(day) }));
+  const mismatch = contents();
+  run([row(at(2 * day))], apply, { reject: true });
+  assert.deepEqual(contents(), mismatch);
+});
+
+test('the recorder resumes the offline account filename after an interrupted recovery', t => {
+  const { data, file } = importer(t);
+  const marker = { at: at(0), reason: 'contract_invalid', preservedAs: `${accountName}.damaged-${at(0)}` };
+  writeFileSync(file(`${accountName}.discontinuity.json`), JSON.stringify(marker));
+  const model = createReadModel({ dataDir: data, clock: () => at(day) });
+  assert.deepEqual(model.accountHistory().discontinuity, marker);
+  const candidate = snapshot(at(day)); delete candidate.receivedAt;
+  assert.equal(model.accept(candidate).ok, true);
+  assert.deepEqual(read(file(accountName)).discontinuity, marker);
+  assert.ok(!readdirSync(data).includes('account-history-state.json'));
+});
+
 test('only explicit gap filling changes nulls, never existing money, clocks, basis or independent closes', t => {
   const { run, contents, value } = importer(t);
   const partial = row(at(0), '0');

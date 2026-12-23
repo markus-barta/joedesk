@@ -879,8 +879,8 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
         if (name === 'openSync' && files.has(String(key))) { const fd = nextFd++; fds.set(fd, String(key)); return fd; }
         if (fds.has(key)) {
           const body = files.get(fds.get(key));
-          if (name === 'fstatSync') return { size: Buffer.byteLength(body) };
-          if (name === 'readFileSync') return body;
+          if (name === 'fstatSync') return { size: Buffer.byteLength(body), isFile: () => true };
+          if (name === 'readFileSync') return args[0] === 'utf8' ? body : Buffer.from(body);
           if (name === 'closeSync') return fds.delete(key);
         }
         return original(key, ...args);
@@ -1209,7 +1209,7 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
         if (name === 'existsSync') return files.has(key);
         if (!files.has(key)) return missing();
         if (name === 'openSync') { const n = fd++; fds.set(n, key); return n; }
-        if (name === 'fstatSync') return { size: Buffer.byteLength(files.get(key)) };
+        if (name === 'fstatSync') return { size: Buffer.byteLength(files.get(key)), isFile: () => true };
         if (name === 'closeSync') return fds.delete(p);
         return args[0] === 'utf8' ? files.get(key) : Buffer.from(files.get(key));
       });
