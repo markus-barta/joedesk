@@ -1644,12 +1644,11 @@ try {
       if (screen === 'system') await go(page, 'system');
       else await click('[data-switch="quota.behavior.amber"]');
       const fail = { scroll: [], past: [], header: [], nav: [], targets: [], overlaps: [], bar: [], pointer: [] };
-      const resize = createSettingsSweep(page, theme);
+      const resize = await createSettingsSweep(page, theme);
       for (const width of widths) {
         // The pointer right after the resize, the phone↔desktop changes included.
         const media = await resize(width);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
-        await settle(page);
         const r = await ev(`__audit.sweep(480, null)`);
         if (r.scroll > r.inner) fail.scroll.push({ width, scroll: r.scroll });
         if (r.past.length) fail.past.push({ width, past: r.past.slice(0, 3) });
