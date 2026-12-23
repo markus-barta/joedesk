@@ -942,15 +942,15 @@ test('continuity stays read-only on an unclassified read failure and reopens rep
   const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
   const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
   writeFileSync(file, JSON.stringify(claims));
-  const read = fs.readFileSync;
-  const fault = t.mock.method(fs, 'readFileSync', () => { throw new Error('device unavailable'); });
+  const read = fs.readSync;
+  const fault = t.mock.method(fs, 'readSync', () => { throw new Error('device unavailable'); });
   assert.deepEqual(openHistoryContinuity(file), { value: emptyContinuity(), writable: false });
   assert.equal(fault.mock.callCount(), 2);
   fault.mock.restore();
   assert.deepEqual(JSON.parse(readFileSync(file)), claims);
 
   writeFileSync(file, '{');
-  t.mock.method(fs, 'readFileSync', function(fd, ...args) {
+  t.mock.method(fs, 'readSync', function(fd, ...args) {
     const bytes = read.call(this, fd, ...args);
     atomicWrite(file, claims, 4096);
     return bytes;
