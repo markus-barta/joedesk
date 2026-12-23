@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
-import { Readable } from 'node:stream';
+import { linkSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { PassThrough, Readable } from 'node:stream';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createJoeServer } from '../server.mjs';
-import { validateContract } from '../contracts/index.mjs';
+import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
 const T0 = '2026-10-24T21:59:59.000Z';
@@ -21,20 +21,114 @@ function snapshot() {
 }
 
 const headers = { 'x-auth-request-user': 'synthetic-account-reader' };
-function requests(dataDir) {
-  const server = createJoeServer({ dataDir, clock: () => T0, inboxToken: 'synthetic-account-test-inbox' });
+const post = { method: 'POST', headers: { authorization: 'Bearer synthetic-account-test-inbox' } };
+function requests(dataDir, now = T0) {
+  const server = createJoeServer({ dataDir, clock: () => now, inboxToken: 'synthetic-account-test-inbox' });
   // Exercise the actual handler without a listening socket, as board-state
   // tests do. Every persisted path belongs to this disposable fixture.
   return async (url, { method = 'GET', headers = {}, body } = {}) => {
-    const req = Readable.from(body === undefined ? [] : [Buffer.from(body)]);
+    const req = body instanceof Readable ? body : Readable.from(body === undefined ? [] : [Buffer.from(body)]);
     Object.assign(req, { url, method, headers });
     let status, responseHeaders, responseBody;
-    const res = { writeHead(code, values) { status = code; responseHeaders = new Headers(values); },
+    const res = { writeHead(code, values) { assert.equal(status, undefined); status = code; responseHeaders = new Headers(values); },
       end(value) { responseBody = value; } };
     await server.listeners('request')[0](req, res);
     return { status, headers: responseHeaders, json: async () => JSON.parse(responseBody) };
   };
 }
+
+test('a concurrent incomplete inbox upload cannot replace or degrade a completed snapshot', { timeout: 5000 }, async t => {
+  const dir = scratch('inbox-overlap-'); t.after(() => discard(dir, 'inbox fixture'));
+  const request = requests(dir);
+  const body = new PassThrough();
+  const pending = request('/joe/inbox', { ...post, body });
+  body.write('{"schema":');
+  const accepted = await request('/joe/inbox', { ...post, body: JSON.stringify(snapshot()) });
+  assert.equal(accepted.status, 200);
+  const before = await (await request('/joe/healthz')).json();
+  body.destroy();
+  assert.equal((await pending).status, 400);
+  const short = await request('/joe/inbox', { ...post, headers: { ...post.headers, 'content-length': '55' }, body: '{}' });
+  assert.equal(short.status, 400);
+  assert.deepEqual(await (await request('/joe/healthz')).json(), before);
+  assert.equal(readdirSync(dir).includes('feed-rejections.json'), false);
+  const reopened = await (await requests(dir)('/joe/account-history.json', { headers })).json();
+  assert.equal(reopened.points.length, 1);
+  assert.equal(reopened.dailyCloses.days.length, 1);
+});
+
+test('the inbox releases its body listeners after completion, failure and early size rejection', async t => {
+  const dir = scratch('inbox-listeners-'); t.after(() => discard(dir, 'inbox fixture'));
+  const request = requests(dir);
+  for (const [payload, status] of [[JSON.stringify(snapshot()), 200], ['{', 400], ['x'.repeat(CONTRACTS.limits.data + 1), 413]]) {
+    const body = new PassThrough();
+    const pending = request('/joe/inbox', { ...post, body });
+    body.end(payload);
+    assert.equal((await pending).status, status);
+    for (const event of ['data', 'end', 'aborted', 'error', 'close']) assert.equal(body.listenerCount(event), 0, event);
+  }
+});
+
+test('health cannot confirm a gateway watermark later than the stored snapshot receipt', async t => {
+  const dir = scratch('health-progress-'); t.after(() => discard(dir, 'health fixture'));
+  assert.equal((await requests(dir)('/joe/inbox', { ...post, body: JSON.stringify(snapshot()) })).status, 200);
+  const file = join(dir, 'data-state.json'), stored = JSON.parse(readFileSync(file));
+  stored.gatewayProgress.advancedAt = new Date(Date.parse(T0) + 1000).toISOString();
+  const bytes = JSON.stringify(stored);
+  writeFileSync(file, bytes);
+  for (const now of [T0, stored.gatewayProgress.advancedAt]) {
+    const response = await requests(dir, now)('/joe/healthz');
+    assert.equal(response.status, 200);
+    const health = await response.json();
+    assert.equal(validateContract('healthz', health).ok, true);
+    assert.deepEqual(health.gateway, { confirmed: false, checkAgeSeconds: null, reason: 'contract_invalid' });
+    assert.equal(health.feeds.history.state, 'fresh');
+  }
+  assert.equal(readFileSync(file, 'utf8'), bytes);
+});
+
+test('malformed targets and disallowed methods return bounded JSON and route-specific headers', async t => {
+  const dir = scratch('inbox-routing-'); t.after(() => discard(dir, 'routing fixture'));
+  const request = requests(dir);
+  const malformed = await request('/joe/healthz', { headers: { host: '[invalid' } });
+  assert.equal(malformed.status, 400);
+  assert.deepEqual(await malformed.json(), { ok: false, reason: 'contract_invalid' });
+  for (const [path, method, allow] of [['healthz', 'POST', 'GET, HEAD'], ['history.json', 'PUT', 'GET, HEAD'],
+    ['inbox', 'GET', 'POST'], ['inbox/results', 'GET', 'POST']]) {
+    const response = await request('/joe/' + path, { method, headers });
+    assert.equal(response.status, 405);
+    assert.equal(response.headers.get('allow'), allow);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.headers.get('x-joedesk-origin'), 'app');
+  }
+  assert.deepEqual(readdirSync(dir), []);
+});
+
+test('audit retries replace a partial file and refuse links to account history', async t => {
+  t.mock.method(console, 'error', () => {});
+  for (const link of [linkSync, symlinkSync, null]) {
+    const dir = scratch('linked-audit-'); t.after(() => discard(dir, 'linked audit fixture'));
+    const request = requests(dir);
+    assert.equal((await request('/joe/inbox', { ...post, body: JSON.stringify(snapshot()) })).status, 200);
+    const file = join(dir, 'account-history-state.json'), before = readFileSync(file);
+    const audit = join(dir, 'fleet-config-actions.json');
+    if (link) link(file, audit + '.next');
+    else writeFileSync(audit + '.next', '{"entries":[' + ' '.repeat(2048));
+    const response = await request('/joe/fleet-config/propagate', { method: 'POST',
+      headers: { ...headers, host: 'board.invalid', origin: 'https://board.invalid', 'content-type': 'application/json' },
+      body: Buffer.from([0x22, 0xff, 0x22]) });
+    assert.equal(response.status, 400);
+    assert.deepEqual(readFileSync(file), before);
+    if (link) {
+      assert.deepEqual((await response.json()).audit, { recorded: false });
+      assert.equal(readdirSync(dir).includes('fleet-config-actions.json'), false);
+    } else {
+      assert.deepEqual(JSON.parse(readFileSync(audit)).entries, [(await response.json()).action]);
+      assert.equal(statSync(audit).mode & 0o777, 0o600);
+      assert.equal(readdirSync(dir).includes('fleet-config-actions.json.next'), false);
+    }
+  }
+});
 
 test('read-only account endpoint exposes both stores with existing auth, cache and CSP; desk endpoint stays v2', async t => {
   const dataDir = scratch('joed-150-http-'); t.after(() => discard(dataDir, 'JOED-150 HTTP fixture'));
@@ -47,8 +141,7 @@ test('read-only account endpoint exposes both stores with existing auth, cache a
     const response = await request(route, { method, headers });
     assert.equal(response.status, 405); assert.equal(response.headers.get('allow'), 'GET');
   }
-  assert.equal((await request('/joe/inbox', { method: 'POST',
-    headers: { authorization: 'Bearer synthetic-account-test-inbox' }, body: JSON.stringify(snapshot()) })).status, 200);
+  assert.equal((await request('/joe/inbox', { ...post, body: JSON.stringify(snapshot()) })).status, 200);
   const response = await request(route, { headers }), body = await response.json();
   assert.equal(body.schema, 'inspr.joe.account-history.v1');
   assert.deepEqual(body.points, [{ t: T0, account: { observedAt: T0, equity: eur('28000'), cash: eur('100.00000001') } }]);
