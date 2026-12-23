@@ -1,10 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 
 function pathValue(source, dottedPath) {
-  return dottedPath.split('.').reduce(
-    (value, key) => (value !== null && typeof value === 'object' ? value[key] : undefined),
-    source,
-  );
+  let value = source;
+  for (const key of dottedPath.split('.')) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype' ||
+        value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return undefined;
+    value = value[key];
+  }
+  return value;
 }
 
 export function changedAuditKeys(before, after, auditPaths) {
