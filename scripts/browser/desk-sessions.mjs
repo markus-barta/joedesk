@@ -5,8 +5,8 @@
 // importing it launches nothing. Import it after the page-module resolve
 // hooks (browser-p3.mjs registers them): it reads the page's own model.
 import { scenario, NOW, at, ACTOR } from './board.mjs';
-import { createResultsFixtures, designResults, withTradeSummaries } from './results.mjs';
-import { VIEWPORTS, THEMES, configure, load, settle, waitFor } from './shots.mjs';
+import { createResultsFixtures, designResults, openResultsBoard, withTradeSummaries } from './results.mjs';
+import { VIEWPORTS, THEMES, configure, settle, waitFor } from './shots.mjs';
 import { setDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
 import { controlCentre } from './settings-run.mjs';
 import { sessionDayName } from '../../time.mjs';
@@ -179,7 +179,8 @@ export async function touchChecks({ page, check, tag, want }) {
   await tapOn(page, bar);
   await page.s('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await page.s('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await settle(page);
+  // Escape hides the tip synchronously on keydown. The follow-link timer
+  // belongs to the second tap above, which still gets both frames.
   const escaped = await page.evaluate(TAP_STATE);
   await tapOn(page, bar);
   await tapOn(page, '#desk-joe .desk-detail header h3');
@@ -214,14 +215,18 @@ const STALE_BARS = `[...document.querySelectorAll('.dcard')].map(c => {
     labels: t ? t.querySelectorAll('.bl').length : -1, name: t?.getAttribute('aria-label') ?? null, past: bars.slice(0, -1).map(a => a.getAttribute('aria-label')) };
 })`;
 
-// load and disclosure clicks already settle their renders. A reused view
-// needs the resize to settle and its clock reset after the previous audit.
+// As in Phase B, let the disclosure clicks settle the load or resize too.
 export async function readSessionView(page, url, { viewport, theme, reload }, ready, probe) {
   await configure(page, viewport, theme);
-  if (reload) await load(page, url, 'desk');
+  if (reload) await openResultsBoard(page, url, 'desk');
   else await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
-  await setDeskDisclosures(page, true);
-  if (!reload) await settle(page);
+  const opening = await page.evaluate(`Boolean(document.querySelector('[data-desk-disclosure]:not([aria-expanded="true"])'))`);
+  if (opening) await setDeskDisclosures(page, true);
+  else await settle(page);
+  return readReadyLayout(page, ready, probe);
+}
+
+async function readReadyLayout(page, ready, probe) {
   // Read the ready layout in the same round trip. If it arrives late,
   // retain the normal timeout and wait for its own pair of frames.
   const view = await page.evaluate(`(${ready}) ? (${probe}) : null`);
@@ -364,9 +369,7 @@ async function quietJoelChecks({ page, newBoard, check, fixtures }) {
     // snapshot, history and Results.
     b.setNow(at(NOW, 75));
     await page.evaluate("window.__joedesk.refresh('state')");
-    await waitFor(page, STALE);
-    await settle(page);
-    const stale = await page.evaluate(row);
+    const stale = await readReadyLayout(page, STALE, row);
     check('M5', `${tag}: positions going stale change the row’s words, never the layout or the grid’s columns`,
       stale.layout === fresh.layout && stale.rows === fresh.rows && stale.columns === fresh.columns && /· positions not current$/.test(stale.joel ?? ''), { fresh, stale });
   }
