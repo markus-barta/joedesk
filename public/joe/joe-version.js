@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261223102446.0.0",
+    APP_VERSION: "261223205457.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 83,
+    RELEASE_SEQUENCE: 84,
     VERSION_HISTORY: [
+      {
+        version: "261223205457.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-23",
+        title: "Release 84 · #364, #367, #365, #370, #371, #372, #376, #379, #378, #369, #368, #373, #374, #375, #377",
+        changes: [
+          "Release 84: Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261223102446.0.0",
         versionScheme: "inspr-calver-3",
