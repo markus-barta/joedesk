@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261222092530.0.0",
+    APP_VERSION: "261223102446.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 82,
+    RELEASE_SEQUENCE: 83,
     VERSION_HISTORY: [
+      {
+        version: "261223102446.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-23",
+        title: "Release 83 · #350, #351, #349, #352, #353, #354, #355, #357, #356, #359, #358, #360, #362, #363, #361",
+        changes: [
+          "Release 83: Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261222092530.0.0",
         versionScheme: "inspr-calver-3",
