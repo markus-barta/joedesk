@@ -2,7 +2,7 @@
 // Verify source evidence using Git objects, never the potentially dirty checkout.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -17,7 +17,7 @@ function keys(value, expected, name) {
   requireThat(value && typeof value === 'object' && !Array.isArray(value) &&
     JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort()), `${name}: exact keys required`);
 }
-function text(value) { return typeof value === 'string' && value.length > 0 && !/[\x00-\x1f\x7f]/.test(value); }
+function text(value) { return typeof value === 'string' && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value); }
 export function validateReleaseSet(m) {
   keys(m, ['schema', 'version', 'version_scheme', 'release_channel', 'release_sequence', 'source', 'contracts',
     'closure_sha256', 'image', 'sbom', 'provenance', 'reproducible', 'validation_run', 'generated_at'], 'release-set');
@@ -52,42 +52,104 @@ export function validateReleaseSet(m) {
   keys(m.validation_run, ['id', 'attempt', 'workflow', 'url', 'jobs'], 'validation_run');
   for (const k of ['id', 'attempt']) requireThat(typeof m.validation_run[k] === 'string' && /^[1-9]\d*$/.test(m.validation_run[k]), `validation_run.${k}: positive decimal string required`);
   requireThat(text(m.validation_run.workflow), 'validation_run.workflow: name required');
-  let url;
-  try { url = new URL(m.validation_run.url); } catch { throw new Error('validation_run.url: valid URL required'); }
-  requireThat(url.protocol === 'https:' && url.origin === 'https://github.com' && !url.username && !url.password && !url.search && !url.hash &&
-    url.pathname === `/${m.source.repository}/actions/runs/${m.validation_run.id}`, 'validation_run.url: must identify this repository and run');
+  const path = `/${m.source.repository}/actions/runs/${m.validation_run.id}`;
+  requireThat(m.validation_run.url === `https://github.com${path}` && new URL(m.validation_run.url).pathname === path,
+    'validation_run.url: must identify this repository and run');
   requireThat(JSON.stringify(m.validation_run.jobs) === JSON.stringify(JOBS), 'validation_run.jobs: package, browser, docker required');
   requireThat(typeof m.generated_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(m.generated_at) &&
     Number.isFinite(Date.parse(m.generated_at)) && new Date(m.generated_at).toISOString() === m.generated_at, 'generated_at: UTC instant required');
   return m;
 }
 
-function git(root, args) {
-  return execFileSync('git', args, { cwd: root, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+const MAX_BYTES = 16 * 1024 * 1024;
+export function parseJSON(bytes, name) {
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)); }
+  catch { throw new Error(`${name}: invalid JSON`); }
+}
+export function readEvidenceJSON(file, name) {
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    requireThat(stat.isFile() && stat.size <= MAX_BYTES, `${name}: expected regular file up to 16 MiB`);
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    let size = 0;
+    for (let n; (n = readSync(fd, bytes, size, bytes.length - size)) > 0;) size += n;
+    requireThat(size === stat.size, `${name}: file size changed while reading`);
+    return parseJSON(bytes.subarray(0, size), name);
+  } finally { closeSync(fd); }
+}
+
+function git(root, args, input) {
+  return execFileSync('git', ['--no-replace-objects', ...args], { cwd: root, input, maxBuffer: MAX_BYTES, stdio: ['pipe', 'pipe', 'pipe'] });
+}
+
+// Request by object ID, never by a newline-delimited path. Frame by byte
+// length so binary blobs, repeated objects and embedded newlines stay exact.
+function committedBlobs(root, commit) {
+  const metadata = ['release.json', 'release/preparation.json', 'release/contracts.json', 'release/closure.json', 'scripts/check-release.mjs'];
+  const listing = git(root, ['ls-tree', '-rlz', '--full-tree', commit, '--', 'contracts/', ...metadata]);
+  const files = new Map(), entries = [];
+  function record(path, bytes) {
+    if (path.startsWith('contracts/')) entries.push({ path, size: bytes.length, sha256: sha256(bytes) });
+    // Keep only metadata after hashing each batch. Copy slices to allow the
+    // rest of the batch to be released even when it contains the manifest.
+    if (metadata.includes(path) || path === 'contracts/manifest.json') files.set(path, Buffer.from(bytes));
+  }
+  let batch = [], batchSize = 0;
+  function flush() {
+    if (!batch.length) return;
+    const bytes = git(root, ['cat-file', '--batch'], batch.map(f => f.id + '\n').join(''));
+    let offset = 0;
+    for (const { id, size, name } of batch) {
+      const header = `${id} blob ${size}\n`;
+      const start = offset + header.length, end = start + size;
+      requireThat(bytes.toString('utf8', offset, start) === header && bytes[end] === 10, 'source: invalid Git blob response');
+      record(name, bytes.subarray(start, end));
+      offset = end + 1;
+    }
+    requireThat(offset === bytes.length, 'source: unexpected Git blob data');
+    batch = [];
+    batchSize = 0;
+  }
+  for (const line of new TextDecoder('utf-8', { fatal: true }).decode(listing).split('\0')) {
+    if (!line) continue;
+    const tab = line.indexOf('\t'), name = line.slice(tab + 1);
+    const [mode, type, id, length] = line.slice(0, tab).split(/ +/);
+    const size = Number(length);
+    requireThat(['100644', '100755'].includes(mode) && type === 'blob', 'contracts and release metadata: regular files required');
+    requireThat(oid.test(id) && Number.isSafeInteger(size) && size >= 0 && size <= MAX_BYTES, 'source: invalid Git blob size or ID');
+    // Keep the old per-blob limit even if the batch header puts a single
+    // blob over the subprocess output limit.
+    const framedSize = size + `${id} blob ${size}\n\n`.length;
+    if (batchSize + framedSize > MAX_BYTES) flush();
+    if (framedSize > MAX_BYTES) record(name, git(root, ['cat-file', 'blob', id]));
+    else { batch.push({ id, size, name }); batchSize += framedSize; }
+  }
+  flush();
+  for (const name of [...metadata, 'contracts/manifest.json']) requireThat(files.has(name), `${name}: missing at commit`);
+  return { files, entries };
 }
 export function readCommitMetadata(root, commit) {
   requireThat(typeof commit === 'string' && oid.test(commit), 'source.commit: full Git SHA required');
-  try { requireThat(git(root, ['cat-file', '-t', commit]).toString().trim() === 'commit', 'source.commit: not a commit'); }
+  let type;
+  try { type = git(root, ['cat-file', '-t', commit]).toString().trim(); }
   catch { throw new Error('source.commit: commit does not exist locally'); }
-  const blob = name => git(root, ['show', `${commit}:${name}`]);
-  const json = name => JSON.parse(blob(name));
+  requireThat(type === 'commit', 'source.commit: not a commit');
+  const { files, entries } = committedBlobs(root, commit);
+  const json = name => parseJSON(files.get(name), name);
   const release = json('release.json'), prep = json('release/preparation.json');
+  requireThat(release && prep?.reservation && prep.runtime?.image, 'release: committed reservation and runtime required');
   for (const k of ['version', 'version_scheme', 'release_channel', 'release_sequence']) {
     requireThat(release[k] === prep.reservation[k], `${k}: release.json and reservation disagree at commit`);
   }
-  const contractBytes = blob('release/contracts.json'), contracts = JSON.parse(contractBytes);
-  const entries = git(root, ['ls-tree', '-rz', '--full-tree', commit, '--', 'contracts/']).toString().split('\0').filter(Boolean).map(line => {
-    const tab = line.indexOf('\t'), [mode, type] = line.slice(0, tab).split(' '), name = line.slice(tab + 1);
-    requireThat(['100644', '100755'].includes(mode) && type === 'blob', 'contracts: regular files required');
-    const bytes = blob(name);
-    return { path: name, size: bytes.length, sha256: sha256(bytes) };
-  }).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  const contractBytes = files.get('release/contracts.json'), contracts = json('release/contracts.json');
+  entries.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   const contractSet = sha256(JSON.stringify(entries));
-  requireThat(entries.length > 0 && contractSet === contracts.contract_set_sha256, 'contracts.contract_set_sha256: committed contracts/ do not match');
+  requireThat(entries.length > 0 && contractSet === contracts?.contract_set_sha256, 'contracts.contract_set_sha256: committed contracts/ do not match');
   const manifest = json('contracts/manifest.json');
-  requireThat(manifest.revision === contracts.manifest_revision, 'contracts.manifest_revision: committed manifest disagrees');
-  const pin = blob('scripts/check-release.mjs').toString().match(/^export const CLOSURE_SHA256 = '([a-f0-9]{64})';$/m)?.[1];
-  requireThat(pin && pin === sha256(blob('release/closure.json')), 'closure_sha256: committed closure does not match CLOSURE_SHA256 pin');
+  requireThat(manifest?.revision === contracts.manifest_revision && Number.isSafeInteger(manifest?.revision), 'contracts.manifest_revision: committed manifest disagrees');
+  const pin = files.get('scripts/check-release.mjs').toString().match(/^export const CLOSURE_SHA256 = '([a-f0-9]{64})';$/m)?.[1];
+  requireThat(pin && pin === sha256(files.get('release/closure.json')), 'closure_sha256: committed closure does not match CLOSURE_SHA256 pin');
   return {
     release, tree: git(root, ['rev-parse', `${commit}^{tree}`]).toString().trim(),
     contracts: { manifest_revision: manifest.revision, contract_set_sha256: contractSet, contracts_json_sha256: sha256(contractBytes) },
@@ -107,11 +169,11 @@ export function verifyReleaseSet(manifest, { root = process.cwd(), commit } = {}
   return manifest;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try {
     const [file, flag, commit, ...extra] = process.argv.slice(2);
     requireThat(file && !extra.length && (flag === undefined || (flag === '--commit' && commit)), 'usage: verify-release-set.mjs <release-set.json> [--commit <sha>]');
-    const manifest = verifyReleaseSet(JSON.parse(readFileSync(file)), { commit });
+    const manifest = verifyReleaseSet(readEvidenceJSON(file, 'manifest'), { commit });
     console.log(`release-set: verified ${manifest.source.commit} (${manifest.version})`);
   } catch (error) { console.error(`release-set: ${error.message}`); process.exitCode = 1; }
 }

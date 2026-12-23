@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 /** Focused HOSTD-32 position contract checks (synthetic fixtures only). */
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 import { validateHouseholdSnapshot, validIsoTimestamp } from "../validate.mjs";
 
-const repoRoot = resolve(new URL("..", import.meta.url).pathname);
-const sample = JSON.parse(
-  await readFile(resolve(repoRoot, "docs/examples/joe-data.sample.json"), "utf8"),
-);
+const sampleFile = new URL("../docs/examples/joe-data.sample.json", import.meta.url);
+const text = await readFile(sampleFile, "utf8");
+let checks = 0;
+let sample;
+try { sample = JSON.parse(text); }
+catch { throw new Error("joe-data.sample.json: invalid JSON"); }
+assertOk(sample, "joe-data.sample.json");
+if (!sample.brokerAccount || !sample.pnlSources?.day || !sample.pnlSources?.open ||
+    !["j", "joe", "joel"].every((id, i) => sample.desks[i]?.id === id)) {
+  throw new Error("joe-data.sample.json: expected broker account, DAY and OPEN sources and desks j, joe, joel in order");
+}
 
 const legacyBoardHealth = structuredClone(sample);
 delete legacyBoardHealth.boardHealth;
@@ -33,6 +39,7 @@ for (const [label, mutate, expected] of [
 }
 
 function assertOk(snapshot, label) {
+  checks++;
   const { ok, errors } = validateHouseholdSnapshot(snapshot);
   if (!ok) {
     throw new Error(`${label}: expected acceptance, got ${JSON.stringify(errors)}`);
@@ -40,6 +47,7 @@ function assertOk(snapshot, label) {
 }
 
 function assertFail(snapshot, pattern, label) {
+  checks++;
   const { ok, errors } = validateHouseholdSnapshot(snapshot);
   if (ok) {
     throw new Error(`${label}: expected rejection`);
@@ -48,6 +56,11 @@ function assertFail(snapshot, pattern, label) {
   if (pattern && !pattern.test(joined)) {
     throw new Error(`${label}: expected ${pattern}, got ${JSON.stringify(errors)}`);
   }
+}
+
+function assertCoverage(condition, message) {
+  checks++;
+  if (!condition) throw new Error(message);
 }
 
 function coverageStates(snapshot) {
@@ -70,6 +83,7 @@ function coverageStates(snapshot) {
 }
 
 function assertTimestamp(value, expected, label) {
+  checks++;
   if (validIsoTimestamp(value) !== expected) {
     throw new Error(`${label}: validIsoTimestamp(${JSON.stringify(value)}) expected ${expected}`);
   }
@@ -266,6 +280,17 @@ curvedBackfill.desks[0].backfill.capturedSubtotal.points = [
 curvedBackfill.desks[0].backfill.capturedSubtotal.pointsTruncated = true;
 assertOk(curvedBackfill, "nonuniform native-currency captured history curve");
 
+const longBackfill = structuredClone(curvedBackfill);
+const subtotal = longBackfill.desks[0].backfill.capturedSubtotal;
+const start = Date.parse(subtotal.fromInclusive);
+subtotal.points = Array.from({ length: 2048 }, (_, i) => ({
+  at: new Date(start + i * 100).toISOString(),
+  realizedPnl: i === 2047 ? subtotal.realizedPnl : i,
+}));
+assertOk(longBackfill, "captured curve at the 2048-point limit");
+subtotal.points[2046] = null;
+assertFail(longBackfill, /points\[2046\] must be object/, "missing observation near the end of a long curve");
+
 const nullMethodBackfill = structuredClone(partialJBackfill);
 nullMethodBackfill.desks[0].backfill.capturedSubtotal.method = null;
 assertOk(nullMethodBackfill, "captured subtotal with unavailable calculation method");
@@ -374,6 +399,15 @@ syntheticPerDesk.desks[1].positions = [];
 syntheticPerDesk.desks[2].positions = [];
 assertOk(syntheticPerDesk, "synthetic per-desk rows with optional extensions");
 
+const sparseDesks = structuredClone(syntheticPerDesk);
+delete sparseDesks.desks[2].positions;
+assertOk(sparseDesks, "a missing desk position list can coexist with reported positions and a known empty list");
+const { desks } = coverageStates(sparseDesks);
+assertCoverage(desks.j === "present" && desks.joe === "empty" && desks.joel === "absent",
+  "mixed per-desk coverage must preserve each desk's reporting state");
+delete sparseDesks.desks[0].positions[0];
+assertFail(sparseDesks, /positions\[0\] must be object/, "sparse position row");
+
 const syntheticTopLevel = structuredClone(sample);
 syntheticTopLevel.source.label = "Synthetic top-level position fixture";
 syntheticTopLevel.positions = [
@@ -458,48 +492,26 @@ assertFail(
   "unknown accountingScope rejected",
 );
 
-const knownEmptyTop = validateHouseholdSnapshot(
-  Object.assign(structuredClone(sample), { positions: [] }),
-);
-if (!knownEmptyTop.ok) {
-  throw new Error("top-level positions:[] must remain valid complete-empty coverage");
-}
+assertOk({ ...sample, positions: [] }, "top-level positions:[] must remain valid complete-empty coverage");
 const knownEmptyDesk = structuredClone(sample);
 knownEmptyDesk.desks.forEach((desk) => {
   desk.positions = [];
 });
-const knownEmptyDeskResult = validateHouseholdSnapshot(knownEmptyDesk);
-if (!knownEmptyDeskResult.ok) {
-  throw new Error("per-desk positions:[] must remain valid complete-empty coverage");
-}
+assertOk(knownEmptyDesk, "per-desk positions:[] must remain valid complete-empty coverage");
 
-const missingCoverage = coverageStates(structuredClone(sample));
-if (missingCoverage.top !== "absent") {
-  throw new Error("missing positions key must stay absent, not empty");
-}
-if (Object.values(missingCoverage.desks).some((state) => state !== "absent")) {
-  throw new Error("missing per-desk positions keys must stay absent");
-}
-
-const invalidCoverage = coverageStates(
-  Object.assign(structuredClone(sample), { positions: null }),
-);
-if (invalidCoverage.top !== "invalid") {
-  throw new Error("positions:null must classify as invalid, not absent or empty");
-}
-
-const emptyCoverage = coverageStates(
-  Object.assign(structuredClone(sample), { positions: [] }),
-);
-if (emptyCoverage.top !== "empty") {
-  throw new Error("positions:[] must classify as empty, not absent");
-}
+const missingCoverage = coverageStates(sample);
+assertCoverage(missingCoverage.top === "absent", "missing positions key must stay absent, not empty");
+assertCoverage(Object.values(missingCoverage.desks).every(state => state === "absent"),
+  "missing per-desk positions keys must stay absent");
+assertCoverage(coverageStates({ ...sample, positions: null }).top === "invalid",
+  "positions:null must classify as invalid, not absent or empty");
+assertCoverage(coverageStates({ ...sample, positions: [] }).top === "empty", "positions:[] must classify as empty, not absent");
 
 console.log(
   JSON.stringify(
     {
       ok: true,
-      checks: 84,
+      checks,
       note: "Synthetic fixtures only — not live broker evidence",
       accepted: {
         legacy: true,
@@ -514,6 +526,8 @@ console.log(
         partialJBackfill: true,
         eurBackfill: true,
         curvedBackfill: true,
+        longBackfill: true,
+        sparseDesks: true,
         singletonBackfill: true,
         emptyBackfill: true,
         nullMethodBackfill: true,

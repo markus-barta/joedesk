@@ -1,0 +1,246 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { dirname, join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { CONTRACTS } from '../contracts/index.mjs';
+import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { readOCI } from '../scripts/release-set.mjs';
+import { APP_ORIGIN_HEADER, smokeRelease } from '../scripts/smoke-release.mjs';
+import { PROVENANCE_FORMAT, SBOM_FORMAT, readCommitMetadata, sha256, validateReleaseSet } from '../scripts/verify-release-set.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const json = file => JSON.parse(fs.readFileSync(join(root, file)));
+const sample = json('fixtures/valid.json'), release = json('release.json');
+function temporary(t) {
+  const dir = scratch('joed verification #-');
+  t.after(() => discard(dir, 'script verification test'));
+  return dir;
+}
+function cli(name, args = [], { checkout = root, cwd = checkout, env = {} } = {}) {
+  const result = spawnSync(process.execPath, [join(checkout, 'scripts', name + '.mjs'), ...args],
+    { cwd, env: { ...process.env, ...env }, encoding: 'utf8', timeout: 10000 });
+  assert.ifError(result.error);
+  return result;
+}
+function write(file, value) {
+  fs.mkdirSync(dirname(file), { recursive: true });
+  fs.writeFileSync(file, typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value));
+}
+
+test('offline migration rejects unsafe, oversized and clock-ahead inputs before creating a store', t => {
+  const dir = temporary(t), source = join(dir, 'source'), backup = join(dir, 'backup'), dest = join(dir, 'store');
+  write(join(source, 'data.json'), { schema: 'inspr.joe.household.v1' });
+  const prep = (...args) => cli('prepare-data', args);
+  assert.match(prep('backup', '--offline', source, backup, 'constructor').stderr, /backup_schema_required/);
+  assert.equal(prep('backup', '--offline', source, backup, 'v1').status, 0);
+  assert.deepEqual(JSON.parse(prep('verify', '--offline', backup).stdout), { boardSchema: 'v1', verified: true });
+  const { receivedAt, ...snapshot } = sample.data;
+  const file = join(dir, 'PRIVATE_INPUT'), alias = file + '-alias';
+  const migrate = (input, time = receivedAt) => prep('migrate-v2', '--offline', backup, dest, input, time);
+  function rejected(result, code) {
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, '');
+    assert.equal(result.stderr.trim(), 'Data preparation failed: ' + code);
+    assert.equal(fs.existsSync(dest), false);
+  }
+  rejected(migrate(file), 'ENOENT');
+  rejected(migrate(dir), 'snapshot_file_invalid');
+  write(file, Buffer.from([0x22, 0xff, 0x22]));
+  rejected(migrate(file), 'input_json_invalid');
+  write(file, JSON.stringify(snapshot).padEnd(CONTRACTS.limits.data + 1));
+  rejected(migrate(file), 'snapshot_size_limit');
+  fs.truncateSync(file, CONTRACTS.limits.data);
+  fs.symlinkSync(file, alias);
+  rejected(migrate(alias), 'ELOOP');
+  rejected(migrate(file, '2000-01-01T00:00:00.000Z'), 'migration_acceptance_failed');
+  const ok = migrate(file);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).seq, snapshot.seq);
+  assert.equal(fs.existsSync(join(source, 'history.json')), false);
+});
+
+test('offline and fleet reads fail without waiting for a pipe writer', { skip: process.platform === 'win32' }, t => {
+  const dir = temporary(t), destination = join(temporary(t), 'backup');
+  execFileSync('mkfifo', [join(dir, 'fleet-config.json')]);
+  for (const args of [['check-fleet', dir], ['backup', '--offline', dir, destination, 'v1']]) {
+    const result = cli('prepare-data', args);
+    assert.equal(result.status, 1);
+    assert.equal(result.stderr.trim(), 'Data preparation failed: backup_file_invalid');
+  }
+  assert.equal(fs.existsSync(destination), false);
+});
+
+test('static checks work in escaped paths, identify broken inputs and stop after the first failing check', t => {
+  const checkout = temporary(t);
+  for (const name of ['package.json', 'release.json', 'release/preparation.json', 'Dockerfile', 'default.nix',
+    'fleet-config.mjs', 'validate.mjs', 'server.mjs', 'time.mjs', 'market-calendar.json', 'contracts', 'public/joe',
+    'docs/examples', 'docs/joe-fleet-config-secrets.md', 'docs/fleet-config-human.md', 'docs/fleet-config-scatter-map.md',
+    ...['static', 'package', 'fleet-config', 'joe-ui', 'position-contract'].map(check => 'scripts/check-' + check + '.mjs')]) {
+    fs.cpSync(join(root, name), join(checkout, name), { recursive: true });
+  }
+  const check = () => cli('check-static', [], { checkout, cwd: root });
+  const ok = check();
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /"sparseDesks": true/);
+  assert.match(ok.stdout, /"longBackfill": true/);
+  write(join(checkout, 'docs/examples/joe-data.sample.json'), 'PRIVATE_MALFORMED_SAMPLE');
+  assert.equal(check().stderr.trim(), 'check-position-contract: joe-data.sample.json: invalid JSON');
+  const actions = 'public/joe/fleet-config-actions.schema.json', schema = json(actions);
+  delete schema.properties.entries.items;
+  write(join(checkout, actions), schema);
+  assert.match(check().stderr, /^check-fleet-config: Fleet action log must be bounded[^\n]*\n$/);
+  write(join(checkout, 'server.mjs'), 'const UI_MODULES = null;');
+  assert.match(check().stderr, /^check-package: server.mjs must declare UI_MODULES/);
+  const asset = join(checkout, 'public/joe/vendor/calver/display.json');
+  fs.renameSync(asset, asset + '.original');
+  fs.mkdirSync(asset);
+  fs.unlinkSync(join(checkout, 'contracts/history.schema.json'));
+  const failed = check();
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /missing or unreadable required file: contracts\/history.schema.json/);
+  assert.match(failed.stderr, /nonempty regular file required: public\/joe\/vendor\/calver\/display.json/);
+  assert.equal(failed.stdout, '');
+});
+
+test('smoke refuses malformed readiness options and health bodies before access probes', async () => {
+  const base = 'https://board.example.invalid/joe/';
+  const headers = { [APP_ORIGIN_HEADER]: 'app' };
+  for (const options of [{ allowUnreported: 'false' }, { maxSnapshotAgeSeconds: Infinity }, { maxSnapshotAgeSeconds: 0 }]) {
+    await assert.rejects(smokeRelease(base, release, { ...options, fetcher: () => assert.fail('unexpected fetch') }), /smoke_readiness_invalid/);
+  }
+  for (const body of [null, 'PRIVATE_RESPONSE', Buffer.from([0xff])]) {
+    await assert.rejects(smokeRelease(base, release, { fetcher: () => new Response(body, { headers }) }),
+      { message: 'health_contract_invalid' });
+  }
+  let cancelled = 0;
+  for (const status of [503, 200]) {
+    const body = new ReadableStream({
+      start(c) { c.enqueue(new Uint8Array(CONTRACTS.limits.healthz)); c.enqueue(new Uint8Array(1)); },
+      cancel() { cancelled++; },
+    });
+    await assert.rejects(smokeRelease(base, release, { fetcher: () => new Response(body, { status, headers }) }),
+      { message: status === 503 ? 'health_unavailable' : 'health_size_limit' });
+  }
+  assert.equal(cancelled, 2);
+});
+
+test('smoke checks the entire fragmented health response and still requires reported history', async () => {
+  const health = { ...structuredClone(sample.healthz), version: release.version, versionScheme: release.version_scheme };
+  health.feeds.history = { state: 'not reported', ageSeconds: null, reason: 'feed_not_received' };
+  const bytes = Buffer.from(JSON.stringify(health).padEnd(CONTRACTS.limits.healthz));
+  const body = new ReadableStream({
+    start(c) {
+      for (let i = 0; i < bytes.length; i += 17) c.enqueue(bytes.subarray(i, i + 17));
+      c.close();
+    },
+  });
+  const fetcher = url => {
+    assert.equal(url.pathname, '/joe/healthz');
+    return new Response(body, { headers: { [APP_ORIGIN_HEADER]: 'app' } });
+  };
+  await assert.rejects(smokeRelease('https://board.example.invalid/joe/', release, { fetcher, maxWaitSeconds: 0 }),
+    { message: 'feeds_not_ready' });
+});
+
+test('OCI rejects bad wrappers, malformed descriptors and symlinked blob directories', t => {
+  const dir = temporary(t), blobs = join(dir, 'blobs/sha256');
+  fs.mkdirSync(blobs, { recursive: true });
+  write(join(dir, 'oci-layout'), { imageLayoutVersion: '1.0.0' });
+  const index = join(dir, 'index.json');
+  const descriptor = { mediaType: 'application/vnd.oci.image.index.v1+json', size: 2, digest: 'sha256:' + sha256('{}') };
+  write(index, { schemaVersion: 1, manifests: [descriptor] });
+  assert.throws(() => readOCI(dir), /image index required/);
+  write(index, { schemaVersion: 2, manifests: [null] });
+  assert.throws(() => readOCI(dir), /image index required/);
+  write(index, { schemaVersion: 2, manifests: [{ ...descriptor, digest: [descriptor.digest] }] });
+  assert.throws(() => readOCI(dir), /invalid descriptor/);
+  write(index, 'PRIVATE_INVALID_JSON');
+  assert.throws(() => readOCI(dir), { message: 'OCI: image index: invalid JSON' });
+  fs.renameSync(blobs, blobs + '.original');
+  fs.symlinkSync(blobs + '.original', blobs);
+  assert.throws(() => readOCI(dir), /real directory required/);
+});
+
+// A tiny independent repository exercises both CLIs without requiring a clean
+// developer checkout. Two paths share an object, with binary bytes and newlines.
+function committedFixture(dir) {
+  const cwd = join(dir, 'fixture');
+  fs.mkdirSync(cwd);
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const repeated = Buffer.from([0, 10, 0xff, 13, 10]);
+  const entries = [['contracts/a\nb', repeated], ['contracts/manifest.json', Buffer.from('{"revision":1}')],
+    ['contracts/nested/other', repeated]].map(([path, bytes]) => {
+    write(join(cwd, path), bytes);
+    return { path, size: bytes.length, sha256: sha256(bytes) };
+  });
+  const contractSet = sha256(JSON.stringify(entries));
+  write(join(cwd, 'release/contracts.json'), { manifest_revision: 1, contract_set_sha256: contractSet });
+  write(join(cwd, 'release.json'), release);
+  write(join(cwd, 'release/preparation.json'), json('release/preparation.json'));
+  for (const name of ['release/closure.json', 'scripts/check-release.mjs']) fs.cpSync(join(root, name), join(cwd, name));
+  git('add', '.');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture');
+  const commit = git('rev-parse', 'HEAD');
+  const env = { GITHUB_SHA: commit, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'push', GITHUB_RUN_ID: '19',
+    GITHUB_RUN_ATTEMPT: '1', GITHUB_WORKFLOW: 'ci', GITHUB_REPOSITORY: 'test/repo', GITHUB_SERVER_URL: 'https://github.com' };
+  return { cwd, git, commit, env, contractSet };
+}
+
+test('batched Git verification preserves binary payloads and ignores replacement objects', t => {
+  const { cwd, git, commit, contractSet } = committedFixture(temporary(t));
+  assert.equal(readCommitMetadata(cwd, commit).contracts.contract_set_sha256, contractSet);
+  const id = git('rev-parse', 'HEAD:contracts/nested/other');
+  const replacement = git('rev-parse', 'HEAD:release.json');
+  git('replace', id, replacement);
+  assert.equal(readCommitMetadata(cwd, commit).contracts.contract_set_sha256, contractSet);
+  assert.throws(() => readCommitMetadata(cwd, id), /not a commit/);
+});
+
+test('release-set publishes exact checksums without overwriting existing paths or leaving partial outputs', t => {
+  const dir = temporary(t), { cwd, commit, env } = committedFixture(dir);
+  const digest = 'sha256:' + 'a'.repeat(64), input = join(dir, 'input.json');
+  const file = join(dir, 'release-set.json'), sum = file + '.sha256';
+  write(input, { source_commit: commit, image: { digest, index_digest: digest, config_digest: digest, platform: 'linux/amd64' },
+    sbom: { format: SBOM_FORMAT, digest }, provenance: { format: PROVENANCE_FORMAT, digest }, reproducible: { checked: true, identical: false } });
+  const publish = () => cli('release-set', ['manifest', input, file], { cwd, env });
+  write(sum, 'existing');
+  assert.match(publish().stderr, /EEXIST/);
+  assert.equal(fs.readFileSync(sum, 'utf8'), 'existing');
+  assert.equal(fs.existsSync(file), false);
+  fs.unlinkSync(sum);
+  fs.symlinkSync(input, file);
+  assert.match(publish().stderr, /EEXIST/);
+  assert.equal(fs.readlinkSync(file), input);
+  assert.equal(fs.existsSync(sum), false);
+  fs.unlinkSync(file);
+  const result = publish();
+  assert.equal(result.status, 0, result.stderr);
+  const bytes = fs.readFileSync(file);
+  assert.equal(fs.readFileSync(sum, 'utf8'), sha256(bytes) + '  release-set.json\n');
+  assert.equal(fs.readdirSync(dir).some(name => name.startsWith('.release-set-')), false);
+  const verify = () => cli('verify-release-set', [file, '--commit', commit], { cwd });
+  assert.equal(verify().status, 0);
+  fs.symlinkSync(file, file + '.link');
+  assert.equal(cli('verify-release-set', [file + '.link'], { cwd }).status, 1);
+  const manifest = JSON.parse(bytes), url = manifest.validation_run.url;
+  for (const invalid of [[url], url + '?', url.replace('/test/', '/other/../test/')]) {
+    manifest.validation_run.url = invalid;
+    assert.throws(() => validateReleaseSet(manifest), /validation_run.url/);
+  }
+  write(file, 'PRIVATE_MALFORMED_MANIFEST');
+  assert.equal(verify().stderr.trim(), 'release-set: manifest: invalid JSON');
+  fs.truncateSync(file, 16 * 1024 * 1024 + 1);
+  assert.match(verify().stderr, /regular file up to 16 MiB/);
+});
+
+test('server contract runner fails before spawning with an unpinned test image', t => {
+  const checkout = temporary(t);
+  fs.cpSync(join(root, 'scripts/run-server-contract.mjs'), join(checkout, 'scripts/run-server-contract.mjs'));
+  write(join(checkout, 'release/preparation.json'), { runtime: { test_image: 'node:latest' } });
+  const result = cli('run-server-contract', [], { checkout, env: { PATH: '' } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /immutable runtime.test_image required/);
+});
