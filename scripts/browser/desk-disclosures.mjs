@@ -5,21 +5,26 @@ import { settle } from './shots.mjs';
 // Empty captions take no space. Compare the rest of the layout across
 // state transitions after subtracting the lines of actual explanatory text.
 // The two primary captions share one grid row, so count only the taller one.
+// Can also run inside a larger page read, so Phase B's amounts and
+// adjusted boxes describe exactly the same render.
+export function readDeskRects(selectors) {
+  const boxes = __audit.rects(selectors);
+  const [caption] = __audit.rects(['#heroL .primary-caption', '#heroL .phone-primary-note']).sort((a, b) => b.height - a.height);
+  const lines = __audit.rects(['#heroL .board-caption', '#accountDetail .account-state',
+    '#scr-desk .position-notes', '#scr-desk .position-mobile', '#scr-desk .position-summary',
+    '#positions .pstate', '#kept .pstate', '#kept .keep-cap']);
+  if (caption) lines.push(caption);
+  const [warning] = __audit.rects(['#acctHero:has(#wholeDetail[hidden]) #acctChange']);
+  if (warning) lines.push({ top: warning.top - 2, height: warning.height + 2 });
+  const offset = y => lines.reduce((sum, line) => line.top + line.height <= y ? sum + line.height : sum, 0);
+  return boxes.filter(r => r.key !== '#heroL .board-caption#0').map(r => {
+    const above = offset(r.top);
+    return { ...r, top: r.top - above, height: r.height - offset(r.top + r.height) + above };
+  });
+}
+
 export function deskRects(page, selectors) {
-  return page.evaluate(`(() => {
-    const boxes = __audit.rects(${JSON.stringify(selectors)});
-    const [caption] = __audit.rects(['#heroL .primary-caption', '#heroL .phone-primary-note']).sort((a, b) => b.height - a.height);
-    const lines = __audit.rects(['#heroL .board-caption', '#accountDetail .account-state',
-      '#scr-desk .position-notes', '#scr-desk .position-mobile', '#scr-desk .position-summary',
-      '#positions .pstate', '#kept .pstate', '#kept .keep-cap']);
-    if (caption) lines.push(caption);
-    const [warning] = __audit.rects(['#acctHero:has(#wholeDetail[hidden]) #acctChange']);
-    if (warning) lines.push({ top: warning.top - 2, height: warning.height + 2 });
-    const offset = y => lines.filter(line => line.top + line.height <= y).reduce((sum, line) => sum + line.height, 0);
-    return boxes.filter(r => r.key !== '#heroL .board-caption#0').map(r => ({
-      ...r, top: r.top - offset(r.top), height: r.height - offset(r.top + r.height) + offset(r.top),
-    }));
-  })()`);
+  return page.evaluate(`(${readDeskRects})(${JSON.stringify(selectors)})`);
 }
 
 // JOED-157: the household summary names its faulty desks. The complete
@@ -37,16 +42,20 @@ export function collapsedMoneySummariesOk(snapshot, neutral) {
   }) && snapshot.horizontal.scroll <= snapshot.horizontal.inner;
 }
 
+// Serialized into the page. A changed disclosure renders synchronously,
+// then its caller waits for any resulting layout work.
+export function clickDeskDisclosures(open) {
+  let clicked = false;
+  for (const button of document.querySelectorAll('[data-desk-disclosure]')) {
+    if (button.getAttribute('aria-expanded') === String(open)) continue;
+    button.click();
+    clicked = true;
+  }
+  return clicked;
+}
+
 export async function setDeskDisclosures(page, open) {
-  const changed = await page.evaluate(`(() => {
-    let clicked = false;
-    for (const b of document.querySelectorAll('[data-desk-disclosure]')) {
-      if (b.getAttribute('aria-expanded') !== ${JSON.stringify(String(open))}) { b.click(); clicked = true; }
-    }
-    return clicked;
-  })()`);
-  // The width sweep already settled the resize. Only a click can schedule
-  // another render here.
+  const changed = await page.evaluate(`(${clickDeskDisclosures})(${JSON.stringify(open)})`);
   if (changed) await settle(page);
 }
 
