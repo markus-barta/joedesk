@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createP4ViewRecorder, createP4Views, p4WorkerBatches, parseResultsGateArgs,
   selectP4Views, summarizeP4Views } from '../scripts/results-gate-plan.mjs';
 import { planZoneRuns } from '../scripts/run-results-gate.mjs';
@@ -10,18 +13,27 @@ test('contract smoke starts every browser read with storage unavailable and wait
   const script = readFileSync(new URL('../scripts/smoke-contracts-browser.mjs', import.meta.url), 'utf8');
   const [, source] = script.match(/<script type="module">([\s\S]*?)<\/script>/);
   const paths = ['/contracts/accept.mjs', '/contracts/index.mjs', '/contracts/panel-state.mjs', '/fixtures/valid.json'];
-  for (const invalid of [false, true]) {
+  for (const [scenario, outcome] of [
+    ['valid', 'contract-browser-ok'],
+    ['invalid', 'FAILED: data rejected in browser'],
+    ['missing', 'FAILED: fixture does not cover every contract'],
+    ['extra', 'FAILED: fixture does not cover every contract'],
+    ['http error', 'FAILED: fixture request failed'],
+  ]) {
     const window = {}, document = { body: { textContent: 'pending' } };
     const started = [], ready = Promise.withResolvers();
-    const request = async path => {
+    const request = async (path, options) => {
       assert.throws(() => window.localStorage, /unavailable/);
       started.push(path);
       await ready.promise;
       const url = new URL('..' + path, import.meta.url);
       if (path.endsWith('.mjs')) return import(url);
+      assert.equal(options.redirect, 'error');
       const samples = JSON.parse(readFileSync(url));
-      if (invalid) samples.data.schema = 'old.v0';
-      return { json: () => samples };
+      if (scenario === 'invalid') samples.data.schema = 'old.v0';
+      if (scenario === 'missing') delete samples.history;
+      if (scenario === 'extra') samples.extra = samples.history;
+      return { ok: scenario !== 'http error', json: () => samples };
     };
     // Hold every request open. Serial imports would stall before the fixture fetch.
     const done = runInNewContext(`(async () => { ${source.replaceAll('import(', 'request(')} })()`, {
@@ -31,7 +43,43 @@ test('contract smoke starts every browser read with storage unavailable and wait
     assert.equal(document.body.textContent, 'pending');
     ready.resolve();
     await done;
-    assert.equal(document.body.textContent, invalid ? 'FAILED: data rejected in browser' : 'contract-browser-ok');
+    assert.equal(document.body.textContent, outcome);
+  }
+});
+
+test('contract smoke requires both the exact DOM and a clean browser exit, then removes its profile', t => {
+  const dir = scratch('joed-contract-smoke-');
+  t.after(() => discard(dir, 'contract browser CLI fixture'));
+  const browser = join(dir, 'browser');
+  // Answer the real DevTools pipe so the CLI must wait for process exit after a good DOM.
+  writeFileSync(browser, `#!/usr/bin/env node
+const { Socket } = require('node:net');
+const { writeSync } = require('node:fs');
+let partial = '';
+new Socket({ fd: 3 }).setEncoding('utf8').on('data', chunk => {
+  const frames = (partial + chunk).split('\\0');
+  partial = frames.pop();
+  for (const frame of frames) {
+    const { id, method, params } = JSON.parse(frame);
+    if (method === 'Browser.close') process.exit(Number(process.env.EXIT_CODE));
+    const result = method === 'Runtime.evaluate'
+      ? { result: { value: params.expression === 'document.body.outerHTML' ? process.env.DOM : true } }
+      : { targetId: 'target', sessionId: 'session' };
+    writeSync(4, JSON.stringify({ id, result }) + '\\0');
+  }
+});
+`, { mode: 0o700 });
+  const valid = '<body>contract-browser-ok</body>';
+  for (const [DOM, EXIT_CODE, expected] of [[valid, '0', 0], [valid, '7', 1], [valid + 'junk', '0', 1]]) {
+    const result = spawnSync(process.execPath, ['scripts/smoke-contracts-browser.mjs'], {
+      timeout: 5000, encoding: 'utf8', env: { ...process.env, CI: 'true', TMPDIR: dir, BROWSER_PATH: browser, DOM, EXIT_CODE },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, expected, result.stderr);
+    if (expected) assert.equal(result.stdout, '');
+    else assert.match(result.stdout, /^contract-browser-ok:/);
+    if (EXIT_CODE === '7') assert.match(result.stderr, /Browser exited 7/);
+    assert.deepEqual(readdirSync(dir), ['browser']);
   }
 });
 

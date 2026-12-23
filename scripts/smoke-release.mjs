@@ -10,13 +10,14 @@ export const PROTECTED_READS = ['data.json', 'history.json', 'results.json', 'st
 // add it to its own denials. A bare app's 401 is not SSO evidence.
 export const APP_ORIGIN_HEADER = 'x-joedesk-origin';
 const AUTH_STATUSES = [301, 302, 303, 307, 308, 401, 403];
+const PROBE_BATCH_SIZE = 5;
 export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnapshotAgeSeconds = 60, allowUnreported = false,
   maxWaitSeconds = 150, clock = () => performance.now(), wait = sleep } = {}) {
   parseVersion(expected);
   if (!Number.isInteger(maxWaitSeconds) || maxWaitSeconds < 0 || maxWaitSeconds > 600) throw new Error('smoke_wait_invalid');
   if (!Number.isFinite(maxSnapshotAgeSeconds) || maxSnapshotAgeSeconds <= 0 || typeof allowUnreported !== 'boolean') throw new Error('smoke_readiness_invalid');
   const base = new URL(baseURL);
-  if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/joe/') throw new Error('smoke_base_invalid');
+  if (!['http:', 'https:'].includes(base.protocol) || base.href !== `${base.origin}/joe/`) throw new Error('smoke_base_invalid');
   // No cookie jar or authorization. Identity is sent only as an explicit
   // synthetic spoof probe. Never follow an SSO redirect or log response bodies.
   const request = (url, headers = {}, timeout = 10000) => fetcher(url, { redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(timeout), headers: { accept: 'application/json', ...headers } });
@@ -63,8 +64,8 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
     if (delay <= 0) throw new Error('feeds_not_ready');
     await wait(Math.min(10000, delay));
   }
-  const surfaces = ['', `app.js?v=${encodeURIComponent(expected.version)}`, 'healthz/', 'healthz-extra'];
-  for (const spoof of [false, true]) for (const route of [...PROTECTED_READS, ...surfaces]) {
+  const routes = [...PROTECTED_READS, '', `app.js?v=${encodeURIComponent(expected.version)}`, 'healthz/', 'healthz-extra'];
+  async function probe(route, spoof) {
     const read = await request(new URL(route, base), spoof ? {
       'x-auth-request-user': 'joedesk-smoke-spoof', 'x-forwarded-user': 'joedesk-smoke-spoof',
     } : {});
@@ -72,6 +73,16 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
       if (!AUTH_STATUSES.includes(read.status) || read.redirected) throw new Error(spoof ? 'spoofed_identity_exposed' : PROTECTED_READS.includes(route) ? 'protected_read_exposed' : 'protected_ui_exposed');
       if (read.headers.has(APP_ORIGIN_HEADER) || (read.status < 400 && !read.headers.get('location'))) throw new Error('sso_not_proven');
     } finally { await read.body?.cancel(); }
+  }
+  // Finish anonymous probes before spoofing. Drain the entire batch, including
+  // body cancellations, and report the first failure in the original route order.
+  for (const spoof of [false, true]) {
+    for (let i = 0; i < routes.length; i += PROBE_BATCH_SIZE) {
+      const batch = routes.slice(i, i + PROBE_BATCH_SIZE);
+      const results = await Promise.allSettled(batch.map(route => probe(route, spoof)));
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    }
   }
   return { ok: true, version: health.version, versionScheme: health.versionScheme, schemaVersion: health.schemaVersion,
     snapshotAgeSeconds: health.snapshotAgeSeconds, feeds: health.feeds, protectedReads: 'sso-rejected', protectedUI: 'sso-rejected',

@@ -113,6 +113,30 @@ test('browser lock acquisition timeout fails clearly without launching phases', 
   assert.doesNotMatch(result.stderr, /::warning::|UNLOCKED/);
 });
 
+test('cancelling the waiter or its wrapper cannot start unlocked phases or leave a queued child', t => {
+  const dir = scratch('joed-browser-lock-signal-');
+  t.after(() => discard(dir, 'browser lock signal test'));
+  const local = hostWrapper(dir), summary = join(dir, 'summary'), pid = join(dir, 'pid');
+  for (const target of ['$$', '$PPID']) {
+    writeFileSync(join(dir, 'flock'), `#!/bin/sh
+echo "$$" > "$WAITER_PID"
+kill -TERM "${target}"
+exec /bin/sleep 10
+`, { mode: 0o700 });
+    writeFileSync(summary, '');
+    const result = spawnSync(bash, [local, '--shared', '-c', 'echo PHASE_STARTED'], {
+      encoding: 'utf8', timeout: 5000, env: { ...process.env, PATH: dir, RUNNER_ENVIRONMENT: 'self-hosted',
+        GITHUB_STEP_SUMMARY: summary, JOED_TEST_LOCK: join(dir, 'lock'), WAITER_PID: pid },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 143, result.stderr);
+    assert.doesNotMatch(result.stdout + result.stderr, /PHASE_STARTED|UNLOCKED/);
+    assert.match(readFileSync(summary, 'utf8'), /acquisition failed.*exit 143.*no browser phases started/);
+    const waiter = Number(readFileSync(pid, 'utf8'));
+    assert.throws(() => process.kill(waiter, 0), { code: 'ESRCH' });
+  }
+});
+
 test('functional shards can overlap but cannot overlap exclusive measurements on the same inode', t => {
   const flock = spawnSync(bash, ['-c', 'command -v flock'], { encoding: 'utf8' });
   if (flock.status !== 0) { t.skip('requires flock'); return; }
@@ -120,6 +144,9 @@ test('functional shards can overlap but cannot overlap exclusive measurements on
   t.after(() => discard(dir, 'browser shared lock test'));
   const local = hostWrapper(dir);
   symlinkSync(flock.stdout.trim(), join(dir, 'flock'));
+  const lock = join(dir, 'lock');
+  writeFileSync(lock, 'previous run\n');
+  const inode = statSync(lock).ino;
   for (const mode of [[], ['--shared']]) {
     // fd 8 is a second open file description, just like another runner's.
     const result = spawnSync(bash, [local, ...mode, '-c', `
@@ -130,8 +157,10 @@ test('functional shards can overlap but cannot overlap exclusive measurements on
       flock --shared --nonblock 8 || status=$?
       test "$status" -eq ${mode.length ? 0 : 1}
     `], { encoding: 'utf8', env: { ...process.env, RUNNER_ENVIRONMENT: 'self-hosted',
-      PATH: dir, JOED_TEST_LOCK: join(dir, 'lock'), GITHUB_STEP_SUMMARY: join(dir, 'summary') } });
+      PATH: dir, JOED_TEST_LOCK: lock, GITHUB_STEP_SUMMARY: join(dir, 'summary') } });
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(statSync(lock).ino, inode);
+    assert.equal(readFileSync(lock, 'utf8'), 'previous run\n');
   }
 });
 

@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { parse } from 'yaml';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { parseResultsGateArgs } from '../scripts/results-gate-plan.mjs';
+import { APP_ORIGIN_HEADER, PROTECTED_READS, smokeRelease } from '../scripts/smoke-release.mjs';
 // Both lightweight suites join the existing contracts/CI path.
 import './results-gate.mjs';
 import './browser-lock.mjs';
@@ -14,6 +17,91 @@ const GUARDED_RUNNER = '${{ (vars.JOEDESK_AGM2 == \'on\' && (github.event_name !
 const directory = new URL('../.github/workflows/', import.meta.url);
 const files = readdirSync(directory).filter(name => /\.ya?ml$/i.test(name)).sort();
 assert.ok(files.length, 'At least one workflow must be checked');
+
+test('release evidence binds one run to the committed tree even with local Git overrides', t => {
+  const cwd = scratch('joed-release-evidence-');
+  t.after(() => discard(cwd, 'release evidence checkout'));
+  const root = new URL('../', import.meta.url);
+  const closure = JSON.parse(readFileSync(new URL('release/closure.json', root)));
+  const script = 'scripts/release-evidence.mjs';
+  for (const file of [...closure.files.map(f => f.path), 'release/closure.json', 'scripts/check-release.mjs', script]) {
+    cpSync(new URL(file, root), join(cwd, file));
+  }
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', ...args],
+    { cwd, encoding: 'utf8' }).trim();
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-qm', 'candidate');
+  const commit = git('rev-parse', 'HEAD'), tree = git('rev-parse', 'HEAD^{tree}');
+  const result = run('ci-123');
+  assert.equal(result.status, 0, result.stderr);
+  const evidence = JSON.parse(result.stdout);
+  assert.equal(evidence.validation_run, 'ci-123');
+  assert.equal(evidence.source_commit, commit);
+  assert.equal(evidence.source_tree, tree);
+  assert.equal(evidence.preparation_sha256, createHash('sha256').update(readFileSync(join(cwd, 'release/preparation.json'))).digest('hex'));
+  for (const args of [[], ['bad run'], ['ci-123', 'extra']]) {
+    const invalid = run(...args);
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, '');
+    assert.equal(invalid.stderr, 'release-evidence: validation_run_required\n');
+  }
+  git('config', 'status.showUntrackedFiles', 'no');
+  writeFileSync(join(cwd, 'untracked'), 'other tree');
+  const dirty = run('ci-123');
+  assert.equal(dirty.status, 1);
+  assert.equal(dirty.stdout, '');
+  assert.equal(dirty.stderr, 'release-evidence: clean_committed_source_required\n');
+  git('add', 'untracked');
+  git('commit', '-qm', 'next');
+  const head = git('rev-parse', 'HEAD'), nextTree = git('rev-parse', 'HEAD^{tree}');
+  git('replace', head, commit);
+  const replaced = run('ci-123');
+  assert.equal(replaced.status, 0, replaced.stderr);
+  assert.equal(JSON.parse(replaced.stdout).source_tree, nextTree);
+});
+
+test('release smoke overlaps bounded probes, drains cancellations and keeps anonymous checks first', async () => {
+  const { healthz } = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+  const expected = { version: healthz.version, version_scheme: healthz.versionScheme };
+  const base = 'https://board.example.invalid/joe/';
+  const routes = [...PROTECTED_READS, '', `app.js?v=${expected.version}`, 'healthz/', 'healthz-extra'];
+  for (const suffix of ['?', '#']) {
+    await assert.rejects(smokeRelease(base + suffix, expected, { fetcher: () => assert.fail('unexpected fetch') }),
+      { message: 'smoke_base_invalid' });
+  }
+  for (const fail of [false, true]) {
+    const calls = [], batches = [];
+    let active = 0, cancelled = 0;
+    const fetcher = async (url, init) => {
+      if (url.pathname === '/joe/healthz') return Response.json(healthz, { headers: { [APP_ORIGIN_HEADER]: 'app' } });
+      const spoof = !!init.headers['x-auth-request-user'];
+      assert.equal(init.headers['x-forwarded-user'], init.headers['x-auth-request-user']);
+      if (active === 0) batches.push(0);
+      active++;
+      batches[batches.length - 1]++;
+      const index = calls.push([url.href, spoof]);
+      // Route 2 can fail first, but the diagnostic must still come from route 1.
+      if (index === 1) await nextTurn();
+      const body = new ReadableStream({ async cancel() {
+        await nextTurn();
+        active--;
+        cancelled++;
+      } });
+      if (fail && index === 1) return new Response(body, { status: 401, headers: { [APP_ORIGIN_HEADER]: 'app' } });
+      return new Response(body, { status: fail && index === 2 ? 200 : 403 });
+    };
+    const result = smokeRelease(base, expected, { fetcher });
+    if (fail) await assert.rejects(result, { message: 'sso_not_proven' });
+    else assert.equal((await result).ok, true);
+    assert.equal(active, 0);
+    assert.equal(cancelled, calls.length);
+    const all = [false, true].flatMap(spoof => routes.map(route => [base + route, spoof]));
+    assert.deepEqual(calls, fail ? all.slice(0, 5) : all);
+    assert.deepEqual(batches, fail ? [5] : [5, 5, 5, 5]);
+  }
+});
 
 function runnerPolicy(source, name) {
   const workflow = parse(source, { version: '1.2', uniqueKeys: true });

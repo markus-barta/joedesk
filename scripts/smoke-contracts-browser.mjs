@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
-import { access, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { scratch, discard } from './browser/scratch.mjs';
+import { tmpdir } from 'node:os';
+import { launch, openPage } from './browser/cdp.mjs';
+import { functionalWaits, waitFor } from './browser/shots.mjs';
 
-const browser = process.env.BROWSER_PATH || (process.platform === 'darwin'
-  ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/usr/bin/google-chrome');
 const contracts = ['index.mjs', 'schema-validator.mjs', 'semantics.mjs', 'vienna-date.mjs', 'decimal.mjs', 'gateway.mjs', 'accept.mjs', 'panel-state.mjs',
   'manifest.json', 'data.schema.json', 'history.schema.json', 'results.schema.json',
   'fleet-config.schema.json', 'healthz.schema.json', 'common.schema.json', 'reason.schema.json'];
 const paths = [...contracts.map(name => '/contracts/' + name), '/fixtures/valid.json'];
-await access(browser);
 const files = new Map(await Promise.all(paths.map(async path => [
   path, await readFile(new URL('..' + path, import.meta.url)),
 ])));
@@ -20,12 +19,18 @@ const page = `<!doctype html><body>pending<script type="module">
 try {
   // Product telemetry modules must not depend on layout or storage access.
   Object.defineProperty(window, 'localStorage', {get() {throw new Error('unavailable');}});
-  const [{validateContract}, {acceptSnapshot}, {panelStates}, samples] = await Promise.all([
+  const [{CONTRACTS, validateContract}, {acceptSnapshot}, {panelStates}, samples] = await Promise.all([
     import('/contracts/index.mjs'),
     import('/contracts/accept.mjs'),
     import('/contracts/panel-state.mjs'),
-    fetch('/fixtures/valid.json').then(response => response.json()),
+    fetch('/fixtures/valid.json', {redirect: 'error'}).then(response => {
+      if (!response.ok) throw new Error('fixture request failed');
+      return response.json();
+    }),
   ]);
+  const kinds = Object.keys(CONTRACTS.contracts);
+  if (Object.keys(samples).length !== kinds.length || !kinds.every(kind => Object.hasOwn(samples, kind)))
+    throw new Error('fixture does not cover every contract');
   for (const [kind, payload] of Object.entries(samples)) {
     if (!validateContract(kind, payload).ok) throw new Error(kind + ' rejected in browser');
     const old = validateContract(kind, {...payload, schema:'old.v0'});
@@ -49,33 +54,46 @@ try {
 } catch (error) { document.body.textContent = 'FAILED: ' + error.message; }
 </script>`;
 const server = createServer((req, res) => {
-  const path = new URL(req.url, 'http://localhost').pathname;
+  const path = req.url;
   if (path === '/') { res.writeHead(200, {'Content-Type':'text/html'}); res.end(page); return; }
   const file = files.get(path);
   if (!file) { res.writeHead(404); res.end(); return; }
   res.writeHead(200, {'Content-Type': path.endsWith('.mjs') ? 'text/javascript' : 'application/json'});
   res.end(file);
 });
-const profile = scratch('joed-contract-browser-');
-let proc;
+async function verify(browser, url) {
+  const tab = await openPage(browser);
+  functionalWaits(tab);
+  const navigation = await tab.s('Page.navigate', { url });
+  if (navigation.errorText) throw new Error('Browser navigation failed');
+  await waitFor(tab, `location.href === ${JSON.stringify(url)} && document.readyState === 'complete' &&
+    (document.body.textContent === 'contract-browser-ok' || document.body.textContent.startsWith('FAILED:'))`);
+  assert.equal(await tab.evaluate('document.body.outerHTML'), '<body>contract-browser-ok</body>');
+  assert.deepEqual(tab.errors, []);
+}
+
+let browser, chrome, timer;
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const output = await new Promise((resolve, reject) => {
-    proc = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-      '--disable-background-networking', `--user-data-dir=${profile}`, '--dump-dom', '--virtual-time-budget=5000',
-      `http://127.0.0.1:${server.address().port}/`], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    const timer = setTimeout(() => { proc.kill('SIGTERM'); reject(new Error('Browser smoke timed out')); }, 20000);
-    proc.stdout.on('data', data => { stdout += data; });
-    proc.stderr.on('data', () => {});
-    proc.on('error', error => { clearTimeout(timer); reject(error); });
-    proc.on('close', code => { clearTimeout(timer); code === 0 ? resolve(stdout) : reject(new Error(`Browser exited ${code}`)); });
-  });
-  assert.match(output, /<body>contract-browser-ok<\/body>/);
-  console.log('contract-browser-ok: five schemas, full-day/partial/unreported dates, 422 + last-good, panel selectors, storage unavailable');
+  // The shared client waits for exit but does not expose the exit status.
+  // Observe only the one child created during this CLI's browser launch.
+  const children = channel('child_process');
+  const track = ({ process }) => { chrome = process; };
+  children.subscribe(track);
+  try { browser = await launch({ profileParent: tmpdir(), commandTimeout: 20000 }); }
+  finally { children.unsubscribe(track); }
+  // Wait for the actual module result. Chrome can leave --dump-dom pending
+  // even after every module and the fixture have finished loading.
+  await Promise.race([
+    verify(browser, `http://127.0.0.1:${server.address().port}/`),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Browser smoke timed out')), 20000); }),
+  ]);
 } finally {
-  if (proc && proc.exitCode === null) proc.kill('SIGTERM');
-  await new Promise(resolve => server.close(resolve));
-  await discard(profile, 'browser profile', { strict: true });
+  clearTimeout(timer);
+  const closed = new Promise(resolve => server.close(resolve));
+  server.closeAllConnections();
+  await Promise.all([closed, browser?.close()]);
 }
+if (chrome.exitCode !== 0) throw new Error(`Browser exited ${chrome.signalCode ?? chrome.exitCode}`);
+console.log('contract-browser-ok: five schemas, full-day/partial/unreported dates, 422 + last-good, panel selectors, storage unavailable');

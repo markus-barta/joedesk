@@ -18,6 +18,24 @@ lock_unavailable() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$warning" >> "$GITHUB_STEP_SUMMARY"; fi
 }
 
+acquisition_failed() {
+  local failure="Browser host lock acquisition failed after $SECONDS seconds (exit $1; wait limit 3600 seconds); no browser phases started."
+  printf '::error::%s\n' "$failure" >&2
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$failure" >> "$GITHUB_STEP_SUMMARY"; fi
+  exit "$1"
+}
+
+cancel_wait() {
+  trap '' HUP INT TERM
+  # The sole background job is flock. Reap it so a cancelled runner cannot
+  # leave a waiter holding fd 9 in the queue for the rest of the hour.
+  if [ -n "${!:-}" ]; then
+    kill -KILL "$!" 2>/dev/null || :
+    wait "$!" 2>/dev/null || :
+  fi
+  acquisition_failed "$1"
+}
+
 runner_kind=${RUNNER_ENVIRONMENT:-}
 case "$runner_kind" in
   self-hosted)
@@ -38,13 +56,17 @@ case "$runner_kind" in
       printf '%s\n' "$waiting"
       if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$waiting" >> "$GITHUB_STEP_SUMMARY"; fi
       status=0
-      flock "$lock_mode" --wait 3600 --conflict-exit-code 75 9 || status=$?
+      # Bash defers signal traps during a foreground command. The wait builtin
+      # is interruptible even when the runner signals just the wrapper.
+      trap 'cancel_wait 129' HUP
+      trap 'cancel_wait 130' INT
+      trap 'cancel_wait 143' TERM
+      flock "$lock_mode" --wait 3600 --conflict-exit-code 75 9 &
+      wait "$!" || status=$?
+      trap - HUP INT TERM
       JOED_BROWSER_LOCK_WAIT_SECONDS=$SECONDS
-      if [ "$status" -eq 75 ]; then
-        failure="Browser host lock acquisition failed after $JOED_BROWSER_LOCK_WAIT_SECONDS seconds (exit $status; wait limit 3600 seconds); no browser phases started."
-        echo "::error::$failure" >&2
-        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$failure" >> "$GITHUB_STEP_SUMMARY"; fi
-        exit "$status"
+      if [ "$status" -eq 75 ] || [ "$status" -ge 128 ]; then
+        acquisition_failed "$status"
       elif [ "$status" -ne 0 ]; then
         exec 9>&-
         lock_unavailable "flock failed (exit $status)"
