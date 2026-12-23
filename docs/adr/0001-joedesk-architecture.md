@@ -2971,3 +2971,31 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 83: Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 84 candidate
+
+Reserved `261223205457.0.0` at `2026-12-23T20:54:57Z` using `inspr-calver-3`, stable sequence 84.
+The release ticket is `null`. The base is `a35d7e245634926c88ba784571a68a4d13c6e511`.
+
+- #364 Harden client routing, theme persistence, CalVer display, and sign-out handling (`8ccc3e1fa9bc1718823b15e60f07f056bdc42e04`)
+- #367 Trim redundant frame waits in P4 and interactive browser checks (`f4e24b99639a6cf1747830d922654c1b9379f697`)
+- #365 Harden dashboard workers and keep gaps accurate across long histories (`22e96b2759012a89f458c13387805bb9499000c1`)
+- #370 Speed up P3 layout checks and stabilize browser orchestration (`3c8548cb4efd633924c2ec0a76c20e38fb789366`)
+- #371 Harden long-history recording, recovery and server read consistency (`9c004682186aa8592975b2abd249d37e133d6770`)
+- #372 Stabilize Board History timings and speed up P5 and P6 browser checks (`5409b51fab9eae0cb9b3a0bc618561312dbf1679`)
+- #376 Trim redundant browser waits and navigations in Results, Settings and Desk (`4e27baa1e49af37d59c2ecec0f2466d002d4f7e8`)
+- #379 Speed up Board fixtures, Phase B browser checks and PNG capture (`310e6641ad243fec644c21386a396eea9ef113ac`)
+- #378 Speed up signed-out browser reloads, P3 navigation and preview CI (`f88e914346c3f6aa2dbba3249064062e82cfe1b3`)
+- #369 Harden Desk and chart rendering for sparse histories and fast filter changes (`43c9d9f098d0d3f8f64247bfaa82439f77b67ded`)
+- #368 Preserve retained History through backup and harden release and Results tools (`5e51cdb717dd1e4b0b353d335cb6f6ec488a39d1`)
+- #373 Harden Results for long histories and Settings for concurrent saves (`6ddaf4e1fd0e44d67726155353b0ed5fa90c8ab6`)
+- #374 Retain decision history and harden client navigation and fleet writes (`c3e5c3efe73f60bbfcfcc6a6bde76933187a8bf2`)
+- #375 Harden fleet audits, atomic storage and replayable history backfills (`645e030abdda3c493e72e6a91f7117790f7eb5e8`)
+- #377 Harden offline data preparation and speed up release-set verification (`9b921ede29566ed5649c6f783e05b377d922396a`)
+
+Sequence 83 (`261223102446.0.0`) was published on `main` at `d5a9af750d3702a654a05677e43370053c349804` by PR #366 and live on csb0 since 2026-12-23 21:21 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 84: Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). The contract set is unchanged.
+
+Publication and deployment require separate approval.
