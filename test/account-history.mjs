@@ -590,7 +590,8 @@ for (const [name, format, cap] of [
   });
 
   test(`${name}: invalid recovery journals stay read-only until an operator restores them`, t => {
-    for (const body of ['{', JSON.stringify({ invalid: true })]) {
+    const invalidName = { at: T0, reason: 'contract_invalid', preservedAs: `${name}.damaged-untrusted` };
+    for (const body of ['{', JSON.stringify({ invalid: true }), JSON.stringify(invalidName)]) {
       const { dataDir, model } = setup(t), file = join(dataDir, name), journal = `${file}.discontinuity.json`;
       model.accept(snapshot());
       const before = readFileSync(file, 'utf8');
@@ -601,6 +602,35 @@ for (const [name, format, cap] of [
       assert.equal(readFileSync(file, 'utf8'), before);
       assert.equal(readFileSync(journal, 'utf8'), body);
     }
+  });
+
+  test(`${name}: conflicting recovery records retain the readable series and block replacement`, t => {
+    const { dataDir, model } = setup(t), file = join(dataDir, name), journal = `${file}.discontinuity.json`;
+    model.accept(snapshot());
+    const marker = at => ({ at, reason: 'contract_invalid', preservedAs: `${name}.damaged-${at}` });
+    const stored = JSON.stringify({ ...JSON.parse(readFileSync(file)), discontinuity: marker(T0) });
+    const other = JSON.stringify(marker(at(1)));
+    writeFileSync(file, stored);
+    writeFileSync(journal, other);
+    const restarted = createReadModel({ dataDir, clock: () => at(2) });
+    assert.equal(series(restarted).reason, 'contract_invalid');
+    assert.equal(restarted.accept(snapshot(102, at(2))).status, 200);
+    assert.equal(length(series(restarted)), 1);
+    assert.equal(readFileSync(file, 'utf8'), stored);
+    assert.equal(readFileSync(journal, 'utf8'), other);
+  });
+
+  test(`${name}: unexpected envelope metadata is never silently discarded`, t => {
+    const { dataDir, model } = setup(t), file = join(dataDir, name);
+    model.accept(snapshot());
+    const stored = JSON.stringify({ ...JSON.parse(readFileSync(file)), unknown: 'unrecognized metadata' });
+    writeFileSync(file, stored);
+    const restarted = createReadModel({ dataDir, clock: () => at(1) });
+    assert.equal(restarted.accept(snapshot(102, at(1))).status, 200);
+    assert.equal(series(restarted).reason, 'contract_invalid');
+    assert.equal(length(series(restarted)), 1);
+    assert.equal(readFileSync(file, 'utf8'), stored);
+    assert.equal(Object.hasOwn(series(restarted), 'unknown'), false);
   });
 
   test(`${name}: a later corruption receives a new loss timestamp and preserved name`, t => {
@@ -667,6 +697,19 @@ for (const [name, format, cap] of [
     }
   });
 
+  test(`${name}: a complete future format header protects a truncated or non-UTF-8 payload`, t => {
+    const header = Buffer.from(`{"format":"${format.replace(/v1$/, 'v20')}","value":`);
+    for (const body of [header, Buffer.concat([header, Buffer.from([0xff])])]) {
+      const { dataDir } = setup(t), file = join(dataDir, name);
+      writeFileSync(file, body);
+      const model = createReadModel({ dataDir, clock: () => T0 });
+      assert.equal(series(model).reason, 'store_version_unsupported');
+      assert.equal(model.accept(snapshot()).status, 200);
+      assert.deepEqual(readFileSync(file), body);
+      assert.ok(!readdirSync(dataDir).some(n => n.startsWith(name + '.')));
+    }
+  });
+
   test(`${name}: recovery journal survives interruption after preserving damaged bytes`, t => {
     const { dataDir } = setup(t), file = join(dataDir, name), body = '{';
     writeFileSync(file, body);
@@ -695,8 +738,29 @@ for (const [name, format, cap] of [
     } });
     assert.equal(model.accept(snapshot()).status, 200);
     assert.equal(series(model).reason, 'history_write_failed');
+    assert.equal(series(model).discontinuity, undefined);
     assert.equal(readFileSync(file, 'utf8'), body);
     assert.equal(model.feeds().history.reason, null);
+  });
+
+  test(`${name}: a recovery retry cannot overwrite a newly occupied preservation name`, t => {
+    const { dataDir } = setup(t), file = join(dataDir, name);
+    writeFileSync(file, '{partial');
+    let now = T0;
+    const model = createReadModel({ dataDir, clock: () => now, write: (target, ...args) => {
+      if (target === `${file}.discontinuity.json` && now === T0) throw new Error('interrupted');
+      atomicWrite(target, ...args);
+    } });
+    assert.equal(model.accept(snapshot()).status, 200);
+    const occupied = `${file}.damaged-${T0}`;
+    writeFileSync(occupied, 'prior damage');
+    now = at(1);
+    assert.equal(model.accept(snapshot(102, now)).status, 200);
+    assert.equal(readFileSync(occupied, 'utf8'), 'prior damage');
+    const marker = series(model).discontinuity;
+    assert.equal(marker.at, T0);
+    assert.equal(readFileSync(join(dataDir, marker.preservedAs), 'utf8'), '{partial');
+    assert.deepEqual(JSON.parse(readFileSync(`${file}.discontinuity.json`)), marker);
   });
 }
 

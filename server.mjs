@@ -71,16 +71,20 @@ function validateDeskCloses(value) {
 // unavailable values never erase or renew a close, and no date is filled by
 // carrying another date's money.
 function appendDeskCloses(previous, historyPoints, snapshot, states) {
-  const days = new Map(previous.days.map(day => [day.date, structuredClone(day)]));
+  const days = new Map(previous.days.map(day => [day.date, day]));
+  // Unlimited History can reach further back than this bounded Results
+  // cache. Replaying a date that would be evicted immediately is a no-op.
+  const oldest = previous.days.length === DESK_CLOSES_DAYS ? previous.days[0].date : null;
   let changed = false;
   const observe = (observedAt, id, equityClose, source) => {
     const normalized = equityClose && { amount: equityClose.amount, currency: equityClose.currency };
     if (!validInstant(observedAt) || !exactEUR(normalized)) return;
-    const date = viennaDay(observedAt), oldDay = days.get(date), old = oldDay?.desks[id];
-    if (old && Date.parse(old.observedAt) >= Date.parse(observedAt)) return;
-    const day = oldDay ?? { date, desks: {} };
-    day.desks[id] = { equityClose: normalized, observedAt, basis: deskBasis(source) };
-    days.set(date, day); changed = true;
+    const date = viennaDay(observedAt);
+    if (oldest && date < oldest) return;
+    const desks = days.get(date)?.desks;
+    if (desks?.[id] && desks[id].observedAt >= observedAt) return;
+    days.set(date, { date, desks: { ...desks, [id]: { equityClose: normalized, observedAt, basis: deskBasis(source) } } });
+    changed = true;
   };
   for (const point of historyPoints ?? []) for (const id of DESK_IDS) {
     const desk = point.desks?.[id];
@@ -272,7 +276,14 @@ function atomicWriteJson(file, obj, mode = 0o644) {
   ensureDataDir();
   const text = JSON.stringify(obj, null, 2) + "\n";
   const tmp = `${file}.next`;
-  fs.writeFileSync(tmp, text, { mode });
+  // Only retire a regular interrupted write. Exclusive creation prevents
+  // truncating a linked store even if the temporary path changes meanwhile.
+  const pending = fs.lstatSync(tmp, { throwIfNoEntry: false });
+  if (pending) {
+    if (!pending.isFile() || pending.nlink !== 1) throw new Error("unsafe_temporary_file");
+    fs.unlinkSync(tmp);
+  }
+  fs.writeFileSync(tmp, text, { flag: "wx", mode, flush: true });
   fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, file);
 }
@@ -517,26 +528,47 @@ function sendJson(res, status, obj, headers = {}) {
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    // A valid Content-Length is complete size evidence. Reject it before
-    // waiting for an oversized producer to finish (or even start) its upload;
-    // keep draining so a cooperative client can still receive the response.
-    let size = 0, oversized = Number(req.headers["content-length"]) > limit;
-    req.on("data", chunk => {
-      size += chunk.length;
-      if (size > limit) {
-        if (!oversized) { oversized = true; chunks.length = 0; reject(Object.assign(new Error("body too large"), { code: "TOO_LARGE" })); }
-        return;
-      }
-      if (!oversized) chunks.push(chunk);
-    });
-    req.on("end", () => { if (!oversized) resolve(Buffer.concat(chunks)); });
-    req.on("error", reject);
-    req.on("aborted", () => reject(new Error("body aborted")));
-    if (oversized) {
-      reject(Object.assign(new Error("body too large"), { code: "TOO_LARGE" }));
+    const declared = req.headers["content-length"];
+    let size = 0;
+    function finish(error) {
+      req.off("data", collect);
+      req.off("end", end);
+      req.off("error", finish);
+      req.off("aborted", interrupted);
+      req.off("close", interrupted);
+      if (error) reject(error);
+      else resolve(Buffer.concat(chunks, size));
+      chunks.length = 0;
+    }
+    function interrupted() { finish(new Error("body aborted")); }
+    function tooLarge() {
+      finish(Object.assign(new Error("body too large"), { code: "TOO_LARGE" }));
+      // Stop buffering immediately but drain so the client can receive 413.
       req.resume();
     }
+    function collect(chunk) {
+      size += chunk.length;
+      if (size > limit) return tooLarge();
+      chunks.push(chunk);
+    }
+    function end() {
+      if (req.complete === false || (declared !== undefined && Number(declared) !== size)) return interrupted();
+      finish();
+    }
+    if (req.aborted || req.destroyed) return interrupted();
+    if (Number(declared) > limit) return tooLarge();
+    req.once("error", finish);
+    req.once("aborted", interrupted);
+    req.once("close", interrupted);
+    req.once("end", end);
+    req.on("data", collect);
   });
+}
+
+function parseJsonBody(raw) {
+  // Buffer decoding alone replaces malformed bytes with U+FFFD.
+  if (!isUtf8(raw)) throw new SyntaxError("invalid UTF-8");
+  return JSON.parse(raw.toString("utf8"));
 }
 
 function bearerToken(req) {
@@ -550,7 +582,7 @@ function bearerToken(req) {
 }
 
 async function handleInbox(req, res, kind = 'data') {
-  if (req.method !== "POST") return sendJson(res, 405, { ok: false, reason: "route_not_found" });
+  if (req.method !== "POST") return sendJson(res, 405, { ok: false, reason: "route_not_found" }, { Allow: "POST" });
   const expected = inboxToken ?? resolveInboxToken();
   if (!expected) return sendJson(res, 503, { ok: false, reason: "auth_required" });
   if (!safeEqualStr(bearerToken(req), expected)) return sendJson(res, 401, { ok: false, reason: "auth_required" });
@@ -568,12 +600,7 @@ async function handleInbox(req, res, kind = 'data') {
     return;
   }
   let candidate;
-  try {
-    // Buffer decoding normally replaces malformed bytes with U+FFFD. Reject
-    // them first so the persisted snapshot always matches the wire payload.
-    if (!isUtf8(raw)) throw new SyntaxError("invalid UTF-8");
-    candidate = JSON.parse(raw.toString("utf8"));
-  }
+  try { candidate = parseJsonBody(raw); }
   catch {
     const rejected = model.reject("contract_invalid", 400, kind);
     return sendJson(res, rejected.status, rejected);
@@ -628,7 +655,7 @@ function sendFleetActions(res) {
 async function handleBoardSettings(req, res) {
   // Mirror handleFleetPropagate: same trusted proxy identity, browser origin
   // check, JSON content type and bounded body. No machine-token write path.
-  if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method not allowed" });
+  if (req.method !== "POST") return sendJson(res, 405, { ok: false, error: "method not allowed" }, { Allow: "GET, HEAD, POST" });
   const actor = fleetActor(req);
   if (!actor) return sendJson(res, 403, { ok: false, error: "Zitadel-authenticated user required" });
   const log = (outcome, reason) => console.info(JSON.stringify({ event: "board_settings_write", at: clock(), actor,
@@ -644,7 +671,7 @@ async function handleBoardSettings(req, res) {
   catch (err) { return fail(err.code === "TOO_LARGE" ? 413 : 400, err.code === "TOO_LARGE" ? "body too large" : "bad body",
     err.code === "TOO_LARGE" ? "body_too_large" : "body_rejected"); }
   let body;
-  try { body = JSON.parse(raw.toString("utf8")); }
+  try { body = parseJsonBody(raw); }
   catch { return fail(400, "invalid json", "json_rejected"); }
   const error = validateBoardSettings(body);
   if (error) return fail(422, error, "validation_rejected");
@@ -660,7 +687,7 @@ async function handleBoardSettings(req, res) {
 
 async function handleFleetPropagate(req, res) {
   if (req.method !== "POST") {
-    sendJson(res, 405, { ok: false, error: "method not allowed" });
+    sendJson(res, 405, { ok: false, error: "method not allowed" }, { Allow: "POST" });
     return;
   }
   // Traefik strips the incoming identity header and oauth2-proxy supplies this
@@ -694,7 +721,7 @@ async function handleFleetPropagate(req, res) {
 
   let body;
   try {
-    body = JSON.parse(raw.toString("utf8"));
+    body = parseJsonBody(raw);
   } catch {
     sendFleetFailure(res, 400, "invalid json", { actor, reason: "json_rejected" });
     return;
@@ -952,7 +979,9 @@ if (fs.existsSync(FLEET_CONFIG_FILE) || model.feeds()["fleet-config"].value) {
 const server = http.createServer(async (req, res) => {
   try {
     const host = req.headers.host || "localhost";
-    const u = new URL(req.url || "/", `http://${host}`);
+    let u;
+    try { u = new URL(req.url || "/", `http://${host}`); }
+    catch { return sendJson(res, 400, { ok: false, reason: "contract_invalid" }); }
     const urlPath = u.pathname;
 
     // POST authenticates inside its handler, matching Fleet Config's 403
@@ -973,7 +1002,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (urlPath === "/joe/healthz") {
-      if (!["GET", "HEAD"].includes(req.method)) return sendJson(res, 405, { ok: false, reason: "route_not_found" });
+      if (!["GET", "HEAD"].includes(req.method)) return sendJson(res, 405, { ok: false, reason: "route_not_found" }, { Allow: "GET, HEAD" });
       sendJson(res, 200, healthProjection(model, release, clock()));
       return;
     }
@@ -1003,7 +1032,7 @@ const server = http.createServer(async (req, res) => {
 
     if (urlPath.startsWith("/joe/")) {
       if (req.method !== "GET" && req.method !== "HEAD") {
-        sendJson(res, 405, { ok: false, error: "method not allowed" });
+        sendJson(res, 405, { ok: false, error: "method not allowed" }, { Allow: "GET, HEAD" });
         return;
       }
       // A surviving tab must not receive another release's bytes under its

@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { panelStates, stateTable, PANELS } from '../contracts/panel-state.mjs';
 import { validateContract } from '../contracts/index.mjs';
+import { healthProjection } from '../server/health.mjs';
+import release from '../release.json' with { type: 'json' };
 
 const read = file => JSON.parse(readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
 const valid = read('valid.json');
@@ -12,6 +14,25 @@ const baseline = () => Object.fromEntries(['data', 'history', 'results', 'fleet-
   value: structuredClone(valid[kind]), receivedAt: valid.data.receivedAt,
   generatedAdvancedAt: valid.data.receivedAt, status: 200, reason: null,
 }]));
+
+test('health isolates missing feeds, malformed receipts and unknown diagnostics', () => {
+  const feeds = baseline(), now = valid.data.receivedAt;
+  delete feeds.results;
+  delete feeds.history.value.receivedAt;
+  delete feeds.history.receivedAt;
+  feeds['fleet-config'].reason = 'private failure detail';
+  const model = { feeds: () => feeds, panels: () => ({ gateway: { ageSeconds: 0, reason: null } }) };
+  const health = healthProjection(model, release, now);
+  assert.equal(validateContract('healthz', health).ok, true);
+  assert.deepEqual(health.feeds.results, { state: 'not reported', ageSeconds: null, reason: 'feed_not_received' });
+  assert.deepEqual(health.feeds.history, { state: 'broken', ageSeconds: null, reason: 'contract_invalid' });
+  assert.deepEqual(health.feeds['fleet-config'], { state: 'broken', ageSeconds: 0, reason: 'contract_invalid' });
+  assert.equal(health.gateway.confirmed, true);
+  delete feeds.data;
+  const cold = healthProjection(model, release, now);
+  assert.deepEqual(cold.gateway, { confirmed: false, checkAgeSeconds: null, reason: 'gateway_unconfirmed' });
+  assert.equal(cold.snapshotAgeSeconds, null);
+});
 
 test('fixture table is exhaustive for a–j and declares every panel', () => {
   assert.deepEqual(table.panels, PANELS);
