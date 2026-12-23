@@ -33,6 +33,7 @@ import './theme-copy.mjs';
 import './board-sweep-plan.mjs';
 import './signed-out-plan.mjs';
 import './feed-robust.mjs';
+import './history-worker.mjs';
 import './signed-out-presentation.mjs';
 import './signed-out-pages.mjs';
 import './position-claims.mjs';
