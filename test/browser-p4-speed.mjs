@@ -98,6 +98,14 @@ for (const zoneSubset of [false, true]) {
   });
 }
 
+function browserSeconds(seconds, cpus, zoneSubset) {
+  const names = Object.keys(seconds);
+  const batches = p4WorkerBatches({ cpus, zoneSubset }, new Set(names));
+  const delegated = batches.flat();
+  const parent = names.filter(name => !delegated.includes(name));
+  return [parent, ...batches].map(batch => batch.reduce((sum, name) => sum + seconds[name], 0));
+}
+
 test('P4 balances the measured functional work for both CPU tiers and both zone modes', () => {
   // Local group seconds from the original three-browser gate. Replay the
   // profile without depending on CI load, budget retries or wall-clock sleeps.
@@ -106,14 +114,25 @@ test('P4 balances the measured functional work for both CPU tiers and both zone 
   const subset = { design: 10.9, fixtures: 2.9, states: 4.9, vienna: 3.1, r1: 11.1,
     'trade-amount': 1.8, ingress: 9.4, 'period-hint': 3.6, 'partial-days': 12.8, 'missing-days': 2.5 };
   for (const [zoneSubset, seconds] of [[false, full], [true, subset]]) {
-    const names = Object.keys(seconds);
     for (const cpus of [4, 6]) {
-      const batches = p4WorkerBatches({ cpus, zoneSubset }, new Set(names));
-      const delegated = batches.flat();
-      const parent = names.filter(name => !delegated.includes(name));
-      const loads = [parent, ...batches].map(batch => batch.reduce((sum, name) => sum + seconds[name], 0));
+      const loads = browserSeconds(seconds, cpus, zoneSubset);
       const average = loads.reduce((a, b) => a + b) / loads.length;
       assert.ok(Math.max(...loads) <= 1.05 * average, `cpus=${cpus} subset=${zoneSubset} seconds=${loads}`);
     }
+  }
+});
+
+test('P4 three-browser subsets keep the measured UTC and New York workloads within one second', () => {
+  // Replay local group seconds, excluding startup, worker join and teardown.
+  const profiles = [
+    { design: 11.19, fixtures: 2.80, states: 5.69, vienna: 3.53, r1: 8.57, 'trade-amount': 2.04,
+      ingress: 8.59, 'period-hint': 3.62, 'partial-days': 11.86, 'missing-days': 2.03 },
+    { design: 11.09, fixtures: 2.04, states: 4.98, vienna: 3.52, r1: 8.63, 'trade-amount': 1.79,
+      ingress: 8.19, 'period-hint': 3.41, 'partial-days': 11.79, 'missing-days': 2.05 },
+  ];
+  for (const seconds of profiles) {
+    const loads = browserSeconds(seconds, 6, true);
+    assert.equal(loads.length, 3);
+    assert.ok(Math.max(...loads) - Math.min(...loads) < 1, `subset seconds=${loads}`);
   }
 });
