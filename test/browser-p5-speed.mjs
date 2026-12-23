@@ -18,11 +18,13 @@ test('P5 configures each sweep and pointer change, then verifies the pointer twi
         pointer = params.enabled ? TOUCH : MOUSE;
       }
     },
-    async evaluate() { reads.push(widths.at(-1)); return pointer; },
+    async evaluate(source) {
+      if (source.includes('matchMedia')) { reads.push(widths.at(-1)); return pointer; }
+    },
   };
   const sample = [390, 400, 700, 710, 720, 1440];
   for (const theme of ['light', 'dark']) {
-    const resize = createSettingsSweep(page, theme);
+    const resize = await createSettingsSweep(page, theme);
     for (const width of sample) assert.equal(await resize(width), width <= 700 ? TOUCH : MOUSE);
     pointer = TOUCH;
     await assert.rejects(resize(1430), /pointer/);
@@ -32,6 +34,60 @@ test('P5 configures each sweep and pointer change, then verifies the pointer twi
   assert.deepEqual(themes, ['light', 'light', 'dark', 'dark']);
   assert.deepEqual(touch, [true, false, true, false]);
   assert.deepEqual(reads, widths.flatMap(width => width === 1430 ? [width] : [width, width]));
+});
+
+test('P5 overlaps paint with pointer reads only when the width changes and the pointer stays the same', async () => {
+  const events = [];
+  let onResize, touch, deliver = true, holdTask = false, finish;
+  const context = {
+    window: { addEventListener(type, fn) { assert.equal(type, 'resize'); onResize = fn; } },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, delay) {
+      events.push(delay);
+      if (holdTask) finish = fn;
+      else fn();
+    },
+  };
+  const page = {
+    s(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') {
+        context.innerWidth = params.width;
+        context.innerHeight = params.height;
+        if (deliver) onResize();
+      }
+      if (method === 'Emulation.setTouchEmulationEnabled') touch = params.enabled;
+    },
+    evaluate(source) {
+      if (source.includes('matchMedia')) { events.push('read'); return touch ? TOUCH : MOUSE; }
+      return runInNewContext(source, context);
+    },
+  };
+  functionalWaits(page);
+  const resize = await createSettingsSweep(page, 'light');
+  const frames = ['frame', 'frame', 0], reads = ['read', 'read'];
+  await resize(390);
+  assert.deepEqual(events.splice(0), [...frames, ...reads, ...frames], 'initial touch and theme');
+  holdTask = true;
+  let done = false;
+  const pending = resize(400).then(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false, 'the audit still waits for the task after both frames');
+  assert.deepEqual(events.splice(0), [...frames, ...reads], 'no second wait for an observed resize');
+  finish();
+  await pending;
+  holdTask = false;
+  await resize(710);
+  assert.deepEqual(events.splice(0), [...frames, ...reads, ...frames], 'switch back to the mouse');
+  deliver = false;
+  await resize(720);
+  assert.deepEqual(events.splice(0), [...reads, ...frames], 'the last resize belongs to another width');
+  context.innerWidth = 730;
+  context.innerHeight = 800;
+  onResize();
+  await resize(730);
+  assert.deepEqual(events.splice(0), [...frames, ...reads, ...frames], 'a different height cannot satisfy the wait');
+  await resize(740);
+  assert.deepEqual(events.splice(0), [...reads, ...frames], 'no resize event yet');
 });
 
 test('P5 uses fast lossless PNGs for both the current viewport and unscrolled document crops', async () => {

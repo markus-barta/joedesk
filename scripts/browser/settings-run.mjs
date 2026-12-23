@@ -4,15 +4,41 @@ import { configure as configureSweep } from './board-run.mjs';
 import { pointerMedia, settle } from './shots.mjs';
 import { designSnapshot, NOW } from './settings-fixtures.mjs';
 
+// Serialized into one sweep document. Chrome can start painting the new
+// width before the pointer checks return. Count both frames from resize,
+// including the header fit queued by ResizeObserver, then yield a task.
+function watchSweepResize() {
+  const afterPaint = () => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  });
+  let paint;
+  window.addEventListener('resize', () => {
+    paint = { width: innerWidth, height: innerHeight, ready: afterPaint() };
+  });
+  window.__settleSweep = (width, height) => {
+    const current = paint;
+    paint = undefined;
+    // If the event is still pending, wait both frames from here as usual.
+    return current?.width === width && current.height === height ? current.ready : afterPaint();
+  };
+}
+
 // Touch and theme persist across resizes of one document. Start fresh for
 // each screen/font/theme and keep the sweep's read after configure's guard.
-export function createSettingsSweep(page, theme) {
+export async function createSettingsSweep(page, theme) {
+  await page.evaluate(`(${watchSweepResize.toString()})()`);
   let previous;
   return async width => {
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
     await configureSweep(page, viewport, theme, { sweepFrom: previous });
+    const media = await pointerMedia(page);
+    // Theme and touch changes happen after the resize, so start both
+    // frames after configuration on the first width and pointer changes.
+    if (previous?.mobile === viewport.mobile && previous.width !== width) {
+      await page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`);
+    } else await settle(page);
     previous = viewport;
-    return pointerMedia(page);
+    return media;
   };
 }
 
