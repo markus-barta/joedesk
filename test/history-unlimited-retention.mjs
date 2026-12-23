@@ -385,8 +385,8 @@ test('invalid input, conflicting options and damaged stores fail before any repl
   assert.deepEqual(contents(), before);
 });
 
-test('imports keep dates beyond the Results cache capacity and report uncached closes', t => {
-  const { run, value } = importer(t);
+test('imports keep dates beyond the Results cache capacity without rewriting it on frozen pushes', async t => {
+  const { run, value, data, file } = importer(t);
   const rows = Array.from({ length: 2200 }, (_, i) => row(at((i - 2200) * day)));
   const result = run(rows, apply);
   assert.equal(result.history.added, 2200);
@@ -396,6 +396,24 @@ test('imports keep dates beyond the Results cache capacity and report uncached c
   assert.equal(value(historyName).points[0].t, rows[0].t);
   assert.equal(value(accountName).points[0].t, rows[0].t);
   assert.deepEqual(run(rows, apply).files, []);
+
+  const server = createJoeServer({ dataDir: data, clock: () => at(0), inboxToken: 'isolated-history-test' });
+  const candidate = snapshot(at(0)); delete candidate.receivedAt;
+  const push = async () => {
+    const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(candidate))]), { url: '/joe/inbox',
+      method: 'POST', headers: { authorization: 'Bearer isolated-history-test' } });
+    let status;
+    await server.listeners('request')[0](req, { writeHead(code) { status = code; }, end() {} });
+    assert.equal(status, 200);
+  };
+  await push();
+  assert.equal(value(deskDays).days.at(-1).date, viennaDay(at(0)));
+  const inode = statSync(file(deskDays)).ino;
+  candidate.seq++;
+  await push();
+  assert.equal(statSync(file(deskDays)).ino, inode);
+  assert.equal(value(accountName).points.length, rows.length + 1);
+  assert.equal(value(accountDays).days.length, rows.length + 1);
 });
 
 test('a conflicting household total cannot block an exact independent desk repair', t => {

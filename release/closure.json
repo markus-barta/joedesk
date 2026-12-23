@@ -359,8 +359,8 @@
     },
     {
       "path": "server.mjs",
-      "size": 43630,
-      "sha256": "360cf1b817e0fc40a9aa50a3f54405cedf0dbfc96e920ff2971769b0258182aa"
+      "size": 44681,
+      "sha256": "4fd5fa435158ce4157279a1ae730e50986c05f2037b1da9b2a62d3099f5a2fc4"
     },
     {
       "path": "server/account-history.mjs",
@@ -369,8 +369,8 @@
     },
     {
       "path": "server/account-store.mjs",
-      "size": 4935,
-      "sha256": "75b186dcee434a74855d8b991d5faadfe438890b3c429c7c57d8a2d00cf8d6d5"
+      "size": 5782,
+      "sha256": "e872496de835c953ee740f05c882f34f5d77a72afdfb980dfbc6343e8d651f5d"
     },
     {
       "path": "server/board-settings.mjs",
@@ -389,8 +389,8 @@
     },
     {
       "path": "server/health.mjs",
-      "size": 2182,
-      "sha256": "31c9b4661a7a01a1da335898d32ca14a3c71b5494da61265c7e3744278ee5af9"
+      "size": 3126,
+      "sha256": "00b02d7b67dfbadb760fd6b82feb3a7087e4cd42a176efd8b4f1876281babb59"
     },
     {
       "path": "server/history-continuity.mjs",

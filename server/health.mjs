@@ -1,34 +1,49 @@
-import { CONTRACTS, validateContract } from '../contracts/index.mjs';
+import { CONTRACTS, REASONS, validateContract } from '../contracts/index.mjs';
 import { feedAge, panelState } from '../contracts/panel-state.mjs';
-import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
+import { gatewayCheckAgeMs, GATEWAY_CHECK_MAX_AGE_MS } from '../contracts/gateway.mjs';
 import { receiptAhead } from './read-model.mjs';
+
+const unknownReason = reason => reason != null && !REASONS.includes(reason);
+
+function feedHealth(name, feed, now) {
+  if (!feed?.value && !feed?.reason) return {
+    state: 'not reported', ageSeconds: null, reason: 'feed_not_received' };
+  const ageSeconds = feedAge(feed, now);
+  if (ageSeconds !== null && receiptAhead(feed, now)) return {
+    state: 'broken', ageSeconds: null, reason: 'clock_regressed' };
+  // Keep one partial receipt or unrecognized diagnostic from invalidating
+  // the entire public health document. Never forward arbitrary text.
+  if ((feed.value && ageSeconds === null) || unknownReason(feed.reason) || unknownReason(feed.value?.reason))
+    return { state: 'broken', ageSeconds, reason: 'contract_invalid' };
+  // Configuration has no producer cadence. Its age describes the revision.
+  if (name === 'fleet-config' && feed.value && !feed.reason) return validateContract(name, feed.value).ok
+    ? { state: 'current', ageSeconds, reason: null }
+    : { state: 'broken', ageSeconds, reason: 'contract_invalid' };
+  const panel = panelState(feed, feed.value, feed.value?.reason, now);
+  return { state: panel.state, ageSeconds: panel.ageSeconds, reason: panel.reason };
+}
 
 export function healthProjection(model, release, now) {
   const source = model.feeds();
   const feeds = {};
-  for (const name of ['data', 'history', 'results', 'fleet-config']) {
-    const feed = source[name];
-    let state = panelState(feed, feed.value, feed.value?.reason, now);
-    if (!feed.value && !feed.reason) state = {
-      state: 'not reported', ageSeconds: null, reason: feed.reason ?? 'feed_not_received' };
-    // Configuration remains current until rejected or replaced. Its receipt
-    // age describes the stored revision, not a producer update cadence, so do
-    // not call an arbitrarily old revision "fresh".
-    if (name === 'fleet-config' && feed.value && !feed.reason && validateContract(name, feed.value).ok) state = {
-      state: 'current', ageSeconds: feedAge(feed, now), reason: null };
-    if (receiptAhead(feed, now)) state = {
-      state: 'broken', ageSeconds: null, reason: 'clock_regressed' };
-    feeds[name] = { state: state.state, ageSeconds: state.ageSeconds, reason: state.reason };
-  }
-  const gateway = model.panels(now).gateway;
-  const data = source.data.value;
-  const snapshotAgeSeconds = receiptAhead(source.data, now) ? null : feedAge(source.data, now);
-  const age = snapshotAgeSeconds === null || gatewayCheckAgeMs(data?.safety.gateway, data?.generatedAt) === null ? null : gateway.ageSeconds;
-  const confirmed = Boolean(source.data.value?.safety.gateway?.apiSessionReady &&
-    !gateway.reason && age !== null && age < 60);
+  for (const name of ['data', 'history', 'results', 'fleet-config']) feeds[name] = feedHealth(name, source[name], now);
+
+  const data = source.data?.value;
+  const snapshotAgeSeconds = !data || receiptAhead(source.data, now) ? null : feedAge(source.data, now);
+  const check = data?.safety?.gateway;
+  const gateway = data && model.panels(now)?.gateway;
+  const progress = source.data?.gatewayProgress;
+  // A saved check cannot have advanced after the snapshot that recorded
+  // it. Waiting for the wall clock to catch up cannot fix this ordering.
+  const invalidProgress = progress && progress.advancedAt > data?.receivedAt;
+  const age = !invalidProgress && snapshotAgeSeconds !== null && gatewayCheckAgeMs(check, data.generatedAt) !== null &&
+    Number.isFinite(gateway?.ageSeconds) && gateway.ageSeconds >= 0 ? gateway.ageSeconds : null;
+  const confirmed = check?.apiSessionReady === true && feeds.data.state === 'fresh' &&
+    !gateway?.reason && age !== null && age * 1000 < GATEWAY_CHECK_MAX_AGE_MS;
+  const reason = invalidProgress || unknownReason(gateway?.reason) ? 'contract_invalid' : gateway?.reason ?? 'gateway_unconfirmed';
   const result = { schema: CONTRACTS.contracts.healthz, version: release.version, versionScheme: release.version_scheme,
     schemaVersion: CONTRACTS.schema, serverNow: now, snapshotAgeSeconds, feeds,
-    gateway: { confirmed, checkAgeSeconds: age, reason: confirmed ? null : !data ? 'gateway_unconfirmed' : gateway.reason ?? 'gateway_unconfirmed' } };
+    gateway: { confirmed, checkAgeSeconds: age, reason: confirmed ? null : reason } };
   if (!validateContract('healthz', result).ok) throw new Error('contract_invalid');
   return result;
 }
