@@ -21,7 +21,7 @@ function harness(t, options = {}) {
   });
   t.after(stop);
   runInNewContext(app.slice(start, end), {
-    boardSession: session, startAuthProbe: board => { assert.equal(board, session); return stop; },
+    signal: new AbortController().signal, boardSession: session, startAuthProbe: board => { assert.equal(board, session); return stop; },
     addEventListener(type, fn, config) {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push({ fn, once: config?.once });
@@ -144,4 +144,30 @@ test('JOED-175 expiry while paused schedules nothing until persisted pageshow', 
   pause(h); expire(h);
   assert.equal(h.queue.size, 0); assert.equal(h.session.signedOut(), true);
   resume(h); assert.equal(h.queue.size, 1); assert.deepEqual(h.delays, [30000]);
+});
+
+test('the shell keeps its resources while cached and releases them once on permanent exit', () => {
+  const events = new EventTarget(), lifetime = new AbortController(), calls = [];
+  const track = name => () => calls.push(name);
+  runInNewContext(app.slice(end, app.lastIndexOf('\n}')), {
+    lifetime, signal: lifetime.signal, addEventListener: events.addEventListener.bind(events),
+    feed: { start: track('start'), stop: track('feed') }, freeze: { stop: track('freeze') },
+    headerFrame: 42, accountPoll: 17, clearFrame: track('render'),
+    cancelAnimationFrame: id => calls.push(id), clearInterval: id => calls.push(id),
+    headerFit: { disconnect: track('header') }, units: { disconnect: track('units') },
+    stopVersion: track('version'), stopDialogs: track('dialogs'), cancelAccountInteractions: track('account'),
+    cancelHistoryInteractions: track('history'), cancelBarInteractions: track('bar'), places: { abandon: track('scroll') },
+    tips: { cancel: track('tips') }, events: { dispose: track('filters') },
+    onRoute: (name, reader) => { assert.equal(name, 'results'); assert.equal(reader, null); },
+    onAddress: writer => assert.equal(writer, null),
+  });
+  const hide = persisted => events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+  hide(true);
+  assert.deepEqual(calls, ['start']);
+  assert.equal(lifetime.signal.aborted, false);
+  hide(false);
+  hide(false);
+  assert.equal(lifetime.signal.aborted, true);
+  assert.deepEqual(calls, ['start', 'render', 42, 17, 'header', 'units', 'feed', 'freeze', 'version',
+    'dialogs', 'account', 'history', 'bar', 'scroll', 'tips', 'filters']);
 });

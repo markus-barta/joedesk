@@ -20,7 +20,7 @@ export function dashWords(reason) {
 }
 export const $ = (selector, root = document) => root.querySelector(selector);
 export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
-export const icon = (id, cls = 'i') => `<svg class="${cls}" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+export const icon = (id, cls = 'i') => `<svg class="${esc(cls)}" aria-hidden="true"><use href="#i-${esc(id)}"/></svg>`;
 // Entries added at run time (each fleet setting's Learn tip) beside the fixed dictionary.
 const added = new Map();
 export const addTerms = entries => { for (const [key, entry] of Object.entries(entries)) added.set(key, entry); };
@@ -47,7 +47,7 @@ export const learnBtn = key => `<button type="button" class="learn" data-term="$
 // Keep scope help separate from the phone's section toggle.
 export const scopeInfo = (key, { id, label = `Learn about ${TERMS[key][0]}` } = {}) =>
   `<button type="button" class="learn scope-info"${id ? ` id="${esc(id)}"` : ''} data-term="${esc(key)}" data-learn="1" aria-expanded="false" aria-label="${esc(label)}">${icon('info')}</button>`;
-export const term = (key, text) => `<button type="button" class="term" data-term="${key}">${esc(text ?? TERMS[key][0])}</button>`;
+export const term = (key, text) => `<button type="button" class="term" data-term="${esc(key)}">${esc(text ?? TERMS[key]?.[0] ?? key)}</button>`;
 
 const ST_ICON = { ok: 'ok', warn: 'half', bad: 'stop', none: 'ring' };
 export const st = (tone, html, symbol = ST_ICON[tone]) => `<span class="st ${tone}">${icon(symbol)}<span>${html}</span></span>`;
@@ -110,10 +110,19 @@ export function setTermDetails(el, html) {
 // keyboard focus; hovering it shows nothing, as its words are already in view.
 const TRIGGER = '[data-term], [data-say]';
 export function initTips({ now = () => null, since = () => null } = {}) {
-  const tip = $('#tip');
+  rebuilt.tip?.cancel();
+  const tip = $('#tip'), body = document.body, listeners = [];
+  function listen(target, type, fn, options) {
+    target.addEventListener(type, fn, options);
+    listeners.push(() => target.removeEventListener?.(type, fn, options));
+  }
   let anchor = null, pinned = false, quiet = null, at = null, dismissal = null;
   let restoreFocus = null;
   let focusPlacement = null;
+  function cancelPlacement() {
+    if (focusPlacement) globalThis.cancelAnimationFrame?.(focusPlacement.frame);
+    focusPlacement = null;
+  }
   const cancelDismissal = () => { clearTimeout(dismissal); dismissal = null; };
   const overTip = el => el === tip || el?.closest?.('#tip') === tip;
   const inHoverRegion = el => overTip(el) || Boolean(anchor && el && anchor.contains(el));
@@ -155,7 +164,7 @@ export function initTips({ now = () => null, since = () => null } = {}) {
   function show(el, pin) {
     if (boardSession.signedOut()) return;
     if (!fill(el)) return;
-    focusPlacement = null;
+    cancelPlacement();
     restoreFocus?.();
     cancelDismissal();
     // Inside an open dialog the tip joins it, so it shows above the dialog.
@@ -172,15 +181,14 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     el.setAttribute('aria-expanded', 'true'); el.setAttribute('aria-describedby', 'tip');
   }
   function hide(force) {
-    if (boardSession.signedOut()) return;
     cancelDismissal();
     if (pinned && !force) return;
-    focusPlacement = null;
+    cancelPlacement();
     restoreFocus?.();
     tip.classList.remove('on', 'pinned');
     if (anchor) { anchor.setAttribute('aria-expanded', 'false'); anchor.removeAttribute('aria-describedby'); }
-    anchor = null; pinned = false;
-    if (tip.parentElement !== document.body) document.body.append(tip);
+    anchor = null; pinned = false; at = null;
+    if (tip.parentElement !== body) body.append(tip);
   }
   function showFocused(el) {
     show(el, false);
@@ -190,7 +198,7 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     // still dismisses a moved anchor. Layout can also retarget a stationary
     // pointer during this handoff, which is not a new hover interaction.
     const placement = focusPlacement = {};
-    requestAnimationFrame(() => {
+    placement.frame = requestAnimationFrame(() => {
       if (focusPlacement !== placement) return;
       if (anchor && document.activeElement === anchor) place(anchor);
       focusPlacement = null;
@@ -213,8 +221,16 @@ export function initTips({ now = () => null, since = () => null } = {}) {
         return result;
       } });
   }
+  function cancel() {
+    if (rebuilt.tip !== controller) return;
+    for (const remove of listeners) remove();
+    listeners.length = 0;
+    hide(true);
+    rebuilt.tip = null;
+  }
   // A rebuilt section hands an open tip to the same term in the new markup.
-  rebuilt.tip = {
+  const controller = rebuilt.tip = {
+    cancel,
     anchor: () => anchor,
     refresh(el) {
       const focused = tip.contains(document.activeElement);
@@ -229,6 +245,8 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     },
     moved(el) {
       if (!el || el.dataset.term !== anchor?.dataset.term || el.dataset.say !== anchor?.dataset.say) { hide(true); return; }
+      anchor.setAttribute('aria-expanded', 'false');
+      anchor.removeAttribute('aria-describedby');
       anchor = el;
       if (el.dataset.say) fill(el);
       el.setAttribute('aria-expanded', 'true'); el.setAttribute('aria-describedby', 'tip');
@@ -238,7 +256,7 @@ export function initTips({ now = () => null, since = () => null } = {}) {
   const hover = e => {
     if (e.pointerType === 'touch') return;
     if (focusPlacement && e.type === 'pointerover') return;
-    focusPlacement = null;
+    cancelPlacement();
     const el = e.target.closest?.('[data-term]');
     // Unpinned tips pass events through. Another trigger beneath the tip wins
     // immediately; otherwise its visible box still belongs to the hover region.
@@ -248,44 +266,44 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     else if (inGap(e)) delayDismissal();
     else hide(false);
   };
-  document.addEventListener('pointerover', hover);
+  listen(document, 'pointerover', hover);
   // A scroll can dismiss a tip while the pointer remains over its term.
-  document.addEventListener('pointermove', hover);
-  document.addEventListener('pointerout', e => {
+  listen(document, 'pointermove', hover);
+  listen(document, 'pointerout', e => {
     if (focusPlacement) return;
     if (!anchor || pinned || !inHoverRegion(e.target) || inHoverRegion(e.relatedTarget) || overTipBox(e)) return;
     // Leave time to cross the positioning gap between the term and its tip.
     delayDismissal();
   });
-  document.addEventListener('pointerdown', e => {
-    focusPlacement = null;
+  listen(document, 'pointerdown', e => {
+    cancelPlacement();
     if (anchor && !pinned && !inHoverRegion(e.target)) hide(false);
   }, true);
   // Capture native focus before a section can rebuild its focused term.
-  document.addEventListener('focus', e => {
+  listen(document, 'focus', e => {
     const el = e.target.closest?.(TRIGGER);
     if (quiet === e.target) return;
     if (el && el !== anchor) showFocused(el);
   }, true);
-  document.addEventListener('focusout', e => {
+  listen(document, 'focusout', e => {
     // A rebuild removing the focused term is not the user leaving it.
     if (rebuilt.busy) return;
     restoreFocus?.();
     const el = e.target.closest?.(TRIGGER);
     if (el && el === anchor) hide(false);
   });
-  addEventListener('scroll', () => {
+  listen(globalThis, 'scroll', () => {
     if (!anchor || !at) return;
     if (focusPlacement && document.activeElement === anchor) { place(anchor); return; }
     const r = anchor.getBoundingClientRect();
     if (Math.abs(r.left - at.x) > 1 || Math.abs(r.top - at.y) > 1) hide(true);
   }, { passive: true, capture: true });
-  document.addEventListener('click', e => {
+  listen(document, 'click', e => {
     const el = e.target.closest(TRIGGER);
     if (el) { if (anchor === el && pinned) hide(true); else show(el, true); e.preventDefault(); return; }
     if (!overTip(e.target)) hide(true);
   }, true);
-  document.addEventListener('keydown', e => {
+  listen(document, 'keydown', e => {
     // The pinned account tip lives at the end of the document. Put its
     // Settings link next to the button in the keyboard sequence.
     if (e.key === 'Tab' && pinned && tip.role === 'group') {
@@ -307,8 +325,10 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     if (el.closest('dialog[open]')) e.preventDefault();
     e.stopImmediatePropagation();
   }, true);
-  return { hide: root => { if (!root || root.contains(anchor)) hide(true); },
-    cancel: () => { cancelDismissal(); focusPlacement = null; anchor = null; pinned = false; restoreFocus = null; } };
+  listen(document, 'close', e => {
+    if (anchor && !e.target.open && e.target.contains(anchor)) hide(true);
+  }, true);
+  return { hide: root => { if (rebuilt.tip === controller && (!root || root.contains(anchor))) hide(true); }, cancel };
 }
 
 // Dialogs open modal. Opened by a pointer, focus goes to the dialog's heading
@@ -333,28 +353,36 @@ export function openDialog(dialog, { pointer = false, scrollBody = null } = {}) 
 }
 // A click from a mouse, pen or touch; a keyboard's click has no pointer type.
 export const fromPointer = event => (typeof event?.pointerType === 'string' ? ['mouse', 'pen', 'touch'].includes(event.pointerType) : Boolean(event && event.detail > 0));
-let dialogTrap = false;
-export function trapDialogs() {
-  if (dialogTrap) return;
-  dialogTrap = true;
-  document.addEventListener('keydown', e => {
-    if (e.key !== 'Tab') return;
-    const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
+const dialogTraps = new WeakMap();
+export function trapDialogs(doc = document) {
+  if (dialogTraps.has(doc)) return dialogTraps.get(doc);
+  const trap = e => {
+    if (e.key !== 'Tab' || e.defaultPrevented) return;
+    const dialog = [...doc.querySelectorAll('dialog[open]')].at(-1);
     if (!dialog) return;
     const items = controlsOf(dialog);
     if (!items.length) return;
-    const first = items[0], last = items[items.length - 1], active = document.activeElement;
+    const first = items[0], last = items[items.length - 1], active = doc.activeElement;
     if (!dialog.contains(active) || active === dialog || active.matches('h2[tabindex="-1"]')) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
     else if (e.shiftKey && active === first) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
-  });
+  };
+  const stop = () => {
+    if (dialogTraps.get(doc) !== stop) return;
+    doc.removeEventListener('keydown', trap);
+    dialogTraps.delete(doc);
+  };
+  doc.addEventListener('keydown', trap);
+  dialogTraps.set(doc, stop);
+  return stop;
 }
 
 // Ages tick every second without rebuilding a section: structure changes
 // replace the section, otherwise only the age texts are patched in place.
 // A rebuild keeps keyboard focus and an open tip on the same control.
-export const ageSpan = (key, text) => `<span class="age" data-age="${key}">${esc(text)}</span>`;
-const AGE_RE = /<span class="age" data-age="([^"]+)">([^<]*)<\/span>/g;
+export const ageSpan = (key, text) => `<span class="age" data-age="${esc(key)}">${esc(text)}</span>`;
+const AGE_RE = /<span class="age" data-age="([^"]*)">([^<]*)<\/span>/g;
+const entities = { amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
 const structure = new WeakMap();
 const rebuilt = { tip: null, busy: false };
 // Keep an interacting region stationary, even when a pointer-pinned tip has
@@ -394,14 +422,21 @@ export function patch(el, html) {
     if (again) rebuilt.tip?.focus(again);
     return true;
   }
-  // A sentence shown whole in the tip ticks there too.
+  // Structure is unchanged, so the spans still follow markup order. Walk
+  // once, including repeated keys, without building selectors from the keys.
+  if (!html.includes('data-age=')) return false;
+  const ages = el.querySelectorAll('span.age[data-age]');
   const tipAnchor = rebuilt.tip?.anchor();
-  const copy = tipAnchor?.dataset.say && el.contains(tipAnchor) ? $('#tip') : null;
-  for (const [, name, text] of html.matchAll(AGE_RE)) {
-    const plain = text.replace(/&amp;/g, '&');
-    for (const node of [el.querySelector(`[data-age="${name}"]`), copy?.querySelector(`[data-age="${name}"]`)]) {
-      if (node && node.textContent !== plain) node.textContent = plain;
-    }
+  const clamp = tipAnchor?.dataset.say && el.contains(tipAnchor) ? tipAnchor.querySelector('[data-clamp]') : null;
+  const copies = clamp && $('#tip').querySelectorAll('span.age[data-age]');
+  let i = 0, j = 0;
+  for (const [, , text] of html.matchAll(AGE_RE)) {
+    const plain = text.replace(/&(amp|lt|gt|quot|#39);/g, (_, key) => entities[key]);
+    const node = ages[i++];
+    if (!node) continue;
+    if (node.textContent !== plain) node.textContent = plain;
+    const copy = clamp?.contains(node) && copies[j++];
+    if (copy && copy.textContent !== plain) copy.textContent = plain;
   }
   return false;
 }

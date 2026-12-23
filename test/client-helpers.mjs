@@ -162,3 +162,141 @@ test('versions: Pretty, SemVer and copy agree on the canonical coordinate even w
   await Promise.resolve();
   assert.deepEqual(copies, [canonical]);
 });
+
+test('canonical hosts match exact labels and reject malformed or coerced names', async () => {
+  const { isCanonicalJoeHost } = await import('../public/joe/host.js');
+  for (const host of ['CS0', 'hsb1.ts.net', 'HSB1.tail-123.ts.net', 'desk.hsb1.ts.net', '100.64.1.1', '[::1]'])
+    assert.equal(isCanonicalJoeHost(host), true, host);
+  for (const host of ['[localhost]', '[100.64.1.1]', 'not-hsb1.ts.net', 'hsb10.ts.net', 'hsb1..ts.net',
+    'hsb1.-test.ts.net', 'hsb1@test.ts.net', 'hsb1.ts.net/path', 'hsb1.ts.net:443', ' hsb1.ts.net',
+    `hsb1.${'a'.repeat(64)}.ts.net`, ['localhost'], null, Object.create(null)])
+    assert.equal(isCanonicalJoeHost(host), false);
+});
+
+const { sendFleetDraft } = await import('../public/joe/fleet-write.js');
+const { freshPageSession } = await import('./fixtures/board-session.mjs');
+const draft = { mode: 'paper', rev: 'fc-000012' };
+
+test('fleet sends share identical in-flight requests, reject competing changes and recover after failure', async t => {
+  t.after(freshPageSession());
+  let release, calls = 0;
+  t.mock.method(globalThis, 'fetch', () => {
+    calls++;
+    return new Promise(resolve => { release = resolve; });
+  });
+  const first = sendFleetDraft(draft.rev, draft);
+  const duplicate = sendFleetDraft(draft.rev, { ...draft });
+  const busy = await sendFleetDraft(draft.rev, { ...draft, label: 'Different' });
+  assert.equal(busy.status, 409);
+  assert.match(busy.body.error, /being sent/);
+  assert.equal(calls, 1);
+  release(Response.json({ currentRev: 'fc-000013' }, { status: 500 }));
+  const outcome = await first;
+  assert.deepEqual(outcome, { status: 500, body: { currentRev: 'fc-000013' } });
+  assert.deepEqual(await duplicate, outcome);
+  const retry = sendFleetDraft(draft.rev, draft);
+  assert.equal(calls, 2);
+  release(Response.json({ ok: true }));
+  assert.deepEqual(await retry, { status: 200, body: { ok: true } });
+});
+
+test('fleet sends check the encoded paper draft and release a failed transport for retry', async t => {
+  t.after(freshPageSession());
+  const fetcher = t.mock.method(globalThis, 'fetch', async () => { throw new Error('offline'); });
+  await assert.rejects(sendFleetDraft('', { ...draft, rev: '' }), /refused/);
+  await assert.rejects(sendFleetDraft(draft.rev, { ...draft, toJSON: () => ({ ...draft, rev: 'fc-999999' }) }), /refused/);
+  const circular = { ...draft };
+  circular.other = circular;
+  assert.equal((await sendFleetDraft(draft.rev, circular)).status, 400);
+  assert.equal(fetcher.mock.callCount(), 0);
+  assert.deepEqual(await sendFleetDraft(draft.rev, draft), { status: 0, body: null });
+  fetcher.mock.mockImplementation(async () => new Response('{broken'));
+  assert.deepEqual(await sendFleetDraft(draft.rev, draft), { status: 200, body: null });
+});
+
+for (const reason of ['expiry', 'unload']) test(`fleet sends abort a stalled response on ${reason} and remove listeners`, async t => {
+  t.after(freshPageSession());
+  const { boardSession } = await import('../public/joe/transport.js');
+  const listeners = new Set();
+  browserGlobals(t, {
+    addEventListener(type, fn) { if (type === 'pagehide') listeners.add(fn); },
+    removeEventListener(type, fn) { if (type === 'pagehide') listeners.delete(fn); },
+  });
+  let signal, finish;
+  t.mock.method(globalThis, 'fetch', (_, init) => {
+    signal = init.signal;
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const pending = sendFleetDraft(draft.rev, draft);
+  const [hide] = listeners;
+  hide({ persisted: true });
+  assert.equal(signal.aborted, false);
+  if (reason === 'expiry') boardSession.observe('state', { status: 401 });
+  else hide({ persisted: false });
+  assert.equal(signal.aborted, true);
+  assert.deepEqual(await pending, { abandoned: true });
+  assert.equal(listeners.size, 0);
+  finish(new Response('', { status: 401 }));
+  await Promise.resolve();
+  assert.equal(boardSession.signedOut(), reason === 'expiry');
+});
+
+test('shared tips retire old listeners, pending placement and the Escape focus override', async t => {
+  const { initTips, trapDialogs } = await import('../public/joe/ui.js');
+  const doc = htmlDocument('<body><button data-term="today"></button><div id="tip"></div></body>');
+  doc.body = doc.querySelector('body');
+  const button = doc.querySelector('button'), tip = doc.getElementById('tip');
+  const focus = button.focus = () => { doc.activeElement = button; };
+  button.closest = selector => selector.includes('[data-term]') ? button : null;
+  const listeners = new Map(), frames = new Map();
+  doc.addEventListener = (type, fn) => {
+    if (!listeners.has(type)) listeners.set(type, new Set());
+    listeners.get(type).add(fn);
+  };
+  doc.removeEventListener = (type, fn) => listeners.get(type).delete(fn);
+  const emit = (type, key) => {
+    for (const fn of listeners.get(type)) fn({ target: button, key, preventDefault() {}, stopImmediatePropagation() {} });
+  };
+  browserGlobals(t, { document: doc, innerWidth: 700, innerHeight: 500,
+    requestAnimationFrame(fn) { frames.set(1, fn); return 1; }, cancelAnimationFrame(id) { frames.delete(id); },
+    addEventListener: doc.addEventListener, removeEventListener: doc.removeEventListener });
+  const stop = trapDialogs();
+  assert.equal(trapDialogs(), stop);
+  const first = initTips();
+  button.focus();
+  emit('focus');
+  assert.equal(frames.size, 1);
+  const next = initTips();
+  t.after(next.cancel);
+  assert.equal(button.getAttribute('aria-describedby'), null);
+  assert.equal(frames.size, 0);
+  assert.equal(listeners.get('keydown').size, 2);
+  first.cancel();
+  emit('click');
+  assert.ok(tip.classList.contains('pinned'));
+  emit('keydown', 'Escape');
+  assert.notEqual(button.focus, focus);
+  next.cancel();
+  assert.equal(button.focus, focus);
+  stop();
+  assert.ok([...listeners.values()].every(group => !group.size));
+  const stopAgain = trapDialogs();
+  stop();
+  assert.equal(listeners.get('keydown').size, 1);
+  stopAgain();
+});
+
+test('patch ticks repeated and escaped age keys in order without replacing their DOM nodes', async t => {
+  const { ageSpan, patch } = await import('../public/joe/ui.js');
+  const doc = htmlDocument('<div></div>'), root = doc.querySelector('div');
+  browserGlobals(t, { document: doc });
+  const render = value => patch(root, [value, 'other ' + value].map(text => ageSpan('x"]><img>', text)).join(''));
+  assert.ok(render('first'));
+  const nodes = root.querySelectorAll('span');
+  assert.equal(nodes.length, 2);
+  assert.equal(root.querySelector('img'), null);
+  const text = 'second < " & >';
+  assert.equal(render(text), false);
+  assert.equal(root.querySelector('span'), nodes[0]);
+  assert.deepEqual(nodes.map(n => n.textContent), [text, 'other ' + text]);
+});
