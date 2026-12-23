@@ -1107,3 +1107,141 @@ test('JOED-173 fix15 cold account expiry stays at its prior loading render after
   assert.equal(document.querySelector('#acctHero').innerHTML, before);
   assert.equal(boardSession.signedOut(), true);
 });
+
+test('collapsed account summary follows the selected store and latest snapshot', async t => {
+  const p = page(t);
+  await p.render();
+  p.chart.clientWidth = 0;
+  A.chooseRange('1D');
+  await p.render(snapshotAt(SNAP + 10 * SEC, '28050'));
+  assert.equal(p.text('#acctChange .acct-rng'), '1D');
+  const collapsed = p.text('#acctChange');
+  assert.match(collapsed, /\+€762,00/);
+  p.chart.clientWidth = 900;
+  await p.render(snapshotAt(SNAP + 10 * SEC, '28050'));
+  assert.equal(p.text('#acctChange'), collapsed);
+  assert.equal(p.svg().dataset.source, 'short');
+});
+
+test('queued account range switches discard stale strip drags and old source windows', async t => {
+  const p = page(t);
+  withStrip(p);
+  await p.render();
+  const track = p.$('#acctTrack');
+  track.listeners.pointerdown({ pointerId: 1, clientX: 400, target: p.$('#acctWin') });
+  track.listeners.pointermove({ pointerId: 1, clientX: 300 });
+  assert.equal(track.classList.contains('dragging'), true);
+  A.chooseRange('5D');
+  A.chooseRange('1D');
+  track.listeners.pointermove({ pointerId: 1, clientX: 200 });
+  assert.equal(track.classList.contains('dragging'), false);
+  assert.equal(A.AS.view, null);
+  assert.equal(A.AS.full, null);
+  await p.render();
+  assert.equal(p.svg().dataset.range, '1D');
+  assert.equal(A.AS.shown[1] - A.AS.shown[0], DAY);
+  A.chooseRange('1M');
+  A.chooseRange('1D');
+  await p.render();
+  assert.equal(A.AS.shown[1] - A.AS.shown[0], DAY);
+  assert.ok(p.chart.onkeydown);
+  track.listeners.pointerdown({ pointerId: 2, clientX: 400, target: track });
+  track.clientWidth = 0;
+  track.listeners.pointermove({ pointerId: 2, clientX: 100 });
+  track.listeners.pointerup({ type: 'pointerup', pointerId: 2, clientX: 100 });
+  assert.equal(A.AS.view, null, 'hiding the strip mid-click cannot move the window');
+});
+
+test('All labels the full account timeline beyond 400 months', async t => {
+  const data = history();
+  data.dailyCloses.days.unshift(close('1940-06-05', '1940-06-05T12:00:00.000Z', '20345'));
+  const p = page(t, { body: data });
+  A.chooseRange('All');
+  await p.render();
+  const labels = p.svg().querySelectorAll('text').filter(node => /^\d{4}$/.test(node.textContent));
+  assert.ok(labels.length > 3 && labels.length <= p.chart.clientWidth / 56);
+  assert.ok(Number(labels[0].textContent) < 1950 && Number(labels.at(-1).textContent) >= 2010);
+  const xs = labels.map(node => Number(node.getAttribute('x')));
+  for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= 56);
+});
+
+test('account window announcements survive redraw, and Escape cancels a queued announcement', async t => {
+  const p = page(t);
+  await p.render();
+  document.activeElement = p.chart;
+  const key = (key, shiftKey = false) => {
+    const event = { key, shiftKey, target: p.chart, preventDefault() {} };
+    p.chart.listeners.keydown(event);
+    p.chart.onkeydown(event);
+  };
+  key('Home');
+  key('ArrowLeft', true);
+  await p.render();
+  const moved = p.text('#acctLive');
+  assert.match(moved, /^Showing .* Vienna time$/);
+  p.chart.clientWidth--;
+  await p.render();
+  assert.equal(p.text('#acctLive'), moved);
+  key('ArrowRight');
+  assert.match(p.text('#acctLive'), /€ /);
+  key('+');
+  key('Escape');
+  await p.render();
+  assert.equal(p.text('#acctLive'), '');
+  assert.equal(p.$('#acctTip').classList.contains('on'), false);
+});
+
+test('keyboard End tracks in-place live timestamps next to another snapshot', async t => {
+  const p = page(t, { body: body([point(SNAP - DAY, '26000'), point(SNAP - SEC, '27500')], []) });
+  A.chooseRange('1D');
+  await p.render(snapshotAt(SNAP, '28000'));
+  const svg = p.svg();
+  await p.render(snapshotAt(SNAP + 10 * SEC, '28000'));
+  assert.equal(p.svg(), svg, 'the end moved without rebuilding the chart');
+  p.chart.onkeydown({ key: 'End', target: p.chart, preventDefault() {} });
+  assert.match(p.text('#acctLive'), /€ 28\.000,00/);
+  assert.match(p.text('#acctTip'), /€ 28\.000,00/);
+});
+
+test('partial worker replies retain both good series, report a failure and allow recovery', async t => {
+  for (const key of ['Worker', 'JoeVersion']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+  let value = M.acceptAccountHistory(history());
+  globalThis.JoeVersion = { APP_VERSION: 'test' };
+  globalThis.Worker = class {
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: 'account', status: 200, value } })); }
+    terminate() {}
+  };
+  const p = page(t);
+  await p.render();
+  const before = shown(p.svg());
+  for (const partial of [{ daily: value.daily }, { ...value, short: { ...value.short, u: [] } }]) {
+    value = partial;
+    assert.equal(await A.refreshAccountHistory(), false);
+    assert.deepEqual(shown(p.svg()), before);
+    assert.equal(p.$('#acctHero').dataset.history, 'contract_invalid');
+    assert.match(p.text('#acctNote'), /Update failed/);
+  }
+  value = M.acceptAccountHistory(history());
+  assert.equal(await A.refreshAccountHistory(), true);
+  assert.equal(p.$('#acctHero').dataset.history, 'ok');
+});
+
+test('invalid board time clears account interaction, and partial account data cannot imply a euro gain', async t => {
+  const p = page(t), ctx = await p.render();
+  withStrip(p);
+  await p.render({ ...ctx, now: 'invalid' });
+  assert.match(p.svg().textContent, /Waiting for the board/);
+  assert.equal(p.chart.onkeydown, null);
+  assert.equal(A.AS.shown, null);
+  await p.render(ctx);
+  assert.equal(p.svg().dataset.source, 'daily');
+  ctx.states.paperAccount.value = { amount: '32000', currency: 'USD' };
+  ctx.states.kept = { value: [null, { symbol: 'AAA' }] };
+  const parts = A.subParts(ctx, { amountEur: 30000, date: '2025-01-01' }, {});
+  assert.match(htmlDocument(parts.wide).textContent, /Since start .*—/);
+  assert.match(htmlDocument(parts.wide).textContent, /Kept holdings —/);
+  assert.equal(A.keptWorth({ value: {} }).rows, null);
+});

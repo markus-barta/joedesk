@@ -2164,7 +2164,7 @@ function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state }
   Object.assign(HS, { desks: hm.DESK_IDS.slice(), preset: '1d', view: null, follow: true, measure: 'money', ...state });
   const frame = () => { pending = 0; historyChart(ctx); return [...HS.shown]; };
   const target = { closest: () => null };
-  return { chart, tip, frame, pending: () => pending,
+  return { chart, tip, track, strip: on.track, frame, pending: () => pending,
     key(key, shiftKey = false) {
       const event = { key, shiftKey, target: chart, preventDefault() {} };
       on.chart.keydown(event);
@@ -2175,6 +2175,28 @@ function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state }
     hover(x) { chart.onpointermove({ clientX: x, target }); return tip.innerHTML; } };
 }
 const threeDays = () => Array.from({ length: 145 }, (_, i) => pt(iso(i * 30), { j: 10 + i, joe: 20, joel: 30 }));
+
+test('History cancels stale overview input on a route, preset or hidden strip', t => {
+  const h = historyInput(t, threeDays());
+  h.frame();
+  const event = { pointerId: 1, clientX: 600, target: h.track };
+  for (const change of [() => readHistoryRoute('range=day&desk=j'), () => historyPreset('1d')]) {
+    h.strip.pointerdown(event);
+    h.strip.pointermove({ ...event, clientX: 450 });
+    assert.ok(h.track.classList.contains('dragging'));
+    change();
+    assert.equal(h.track.classList.contains('dragging'), false);
+    h.strip.pointermove({ ...event, clientX: 200 });
+    assert.equal(HS.view, null);
+    h.frame();
+  }
+  h.strip.pointerdown(event);
+  h.track.clientWidth = 0;
+  h.strip.pointermove({ ...event, clientX: 200 });
+  h.strip.pointerup({ ...event, type: 'pointerup' });
+  assert.equal(HS.view, null);
+  assert.equal(h.pending(), 0);
+});
 
 test('JOED-145 input: redraws and hover preserve the keyboard window announcement until inspection resumes', t => {
   const h = historyInput(t, threeDays()), live = document.querySelector('#histLive');
