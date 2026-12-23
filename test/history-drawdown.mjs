@@ -4,7 +4,7 @@ import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { builders } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
-const { DESK_IDS, GAP_MS, toColumns, transferables, windowDrawdown } = await import('../public/joe/history-model.js');
+const { DESK_IDS, GAP_MS, observedInterval, toColumns, transferables, windowDrawdown } = await import('../public/joe/history-model.js');
 const at = minute => Date.parse('2026-10-14T16:00:00Z') + minute * 60000;
 const money = amount => amount === null ? null : { amount: String(amount), currency: 'EUR' };
 const desk = equity => ({ money: { equity: money(equity) } });
@@ -106,6 +106,40 @@ test('a long interval requires the exact, sequence-matched continuity claim', ()
   assert.equal(pan(0, 45, sidecar).recovery, 'below', 'a proven interval does not use a later value');
   assert.equal(pan(30, 51).gaps, true, 'the left edge is inside a known outage');
   assert.equal(pan(30, 51, sidecar).state, 'no-drop', 'the high before the left edge stays excluded');
+});
+
+test('a panned edge inside an explicit desk outage cannot confirm an ongoing loss', () => {
+  const rows = [point(0, 100), point(1, 90), point(2, null), point(3, 110), point(4, 115)];
+  delete rows[2].desks.j;
+  const pan = (left, right, ids = ['j'], now = at(4)) => read(rows, ids, [left, right], now);
+  assert.equal(pan(at(0), at(1)).recovery, 'below');
+  const inside = pan(at(0), at(1) + 1);
+  assert.deepEqual([inside.gaps, inside.recovery, inside.lastAt], [true, 'unknown', null]);
+  assert.equal(pan(at(0), at(1) + 1, ['j'], at(1) + 1).recovery, 'below', 'a future missing row is invisible');
+  assert.equal(pan(at(2) + 1, at(4)).gaps, true);
+  assert.equal(pan(at(3), at(4)).gaps, false);
+  assert.equal(pan(at(0), at(1) + 1, ['joe']).gaps, false);
+  assert.equal(pan(at(0), at(1) + 1, DESK_IDS).recovery, 'unknown');
+});
+
+test('a window wholly inside a months-long reporting gap stays sparse even with a continuity claim', () => {
+  const rows = [point(0, 100), point(180 * 1440, 50)];
+  const sidecar = { ...emptyContinuity(7), intervals: [[rows[0].t, rows[1].t]] };
+  const pan = seq => windowDrawdown(toColumns(rows, sidecar, seq), ['j'], [at(1), at(100)], at(180 * 1440));
+  assert.deepEqual(pan(8), { state: 'sparse', reset: false, gaps: true });
+  assert.deepEqual(pan(7), { state: 'sparse', reset: false, gaps: false });
+});
+
+test('a continuity flag cannot make a missing or non-increasing timestamp comparable', () => {
+  const rows = series(100, 50);
+  const cols = toColumns(rows, { ...emptyContinuity(7), intervals: [[rows[0].t, rows[1].t]] });
+  assert.equal(cols.continuous[1], 1);
+  assert.deepEqual(windowDrawdown(cols, ['j'], [-Infinity, Infinity], Infinity), read(rows));
+  for (const bad of [NaN, Infinity, -Infinity, at(0), at(0) - 1]) {
+    cols.t[1] = bad;
+    assert.equal(observedInterval(cols, 1), false);
+    assert.equal(windowDrawdown(cols, ['j'], [at(0), at(1)], at(1)).state, 'sparse');
+  }
 });
 
 test('sparse and unselected windows are distinct from flat or rising observations', () => {

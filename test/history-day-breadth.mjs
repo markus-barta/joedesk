@@ -4,7 +4,7 @@ import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
-const { DESK_IDS, toColumns, visibleDayBreadth } = await import('../public/joe/history-model.js');
+const { DESK_IDS, toColumns, visibleDayBreadth, visibleDaySummary, windowDailyMoves } = await import('../public/joe/history-model.js');
 const at = day => Date.parse('2026-10-10T12:00:00Z') + day * 864e5;
 const money = amount => amount === null ? null : { amount: String(amount), currency: 'EUR' };
 function point(day, j, joe = 20, joel = 30) {
@@ -77,6 +77,47 @@ test('a reporting gap breaks the run but keeps valid steps on both sides', () =>
   assert.deepEqual(read([...rows.slice(0, 3), point(2.1, null), ...rows.slice(3)]), want);
   assert.equal(read(series(1, 2, 3, null)).streak, null);
   assert.equal(read([...rows.slice(0, 3), point(4, 4)]).streak, null);
+});
+
+test('a retired desk stops shared steps without shortening a year of exact sibling history', () => {
+  const rows = Array.from({ length: 366 }, (_, i) => point(i, i, 0, i < 90 ? 0 : null));
+  for (const row of rows.slice(90)) delete row.desks.joel;
+  const cols = toColumns(rows, claims(rows)), before = structuredClone(cols);
+  const bounds = Object.freeze([at(0), at(365)]), pair = Object.freeze(['joe', 'j']);
+  const summary = ids => visibleDaySummary(cols, ids, bounds, bounds[1]);
+  const family = summary(DESK_IDS);
+  assert.deepEqual(family.breadth, { up: 89, down: 0, flat: 0, days: 89, streak: null });
+  assert.equal(family.moves.best.at, at(1));
+  assert.equal(windowDailyMoves(cols, DESK_IDS, [at(90), at(365)], at(365)), null);
+  assert.deepEqual(summary(pair).breadth, { up: 365, down: 0, flat: 0, days: 365, streak: { direction: 'up', count: 365 } });
+  assert.equal(summary(pair).moves.averageUnits, units('1'));
+  assert.deepEqual(summary(['joe']).breadth, { up: 0, down: 0, flat: 365, days: 365, streak: null });
+  assert.deepEqual(summary(DESK_IDS), family);
+  assert.deepEqual(cols, before);
+});
+
+test('a fractional board clock excludes a later basis even when the visible range extends past it', () => {
+  const rows = series(10, 11, 12, 1);
+  rows[3].desks.j.historyBasis = 'j.new';
+  const want = { up: 2, down: 0, flat: 0, days: 2, streak: { direction: 'up', count: 2 } };
+  assert.deepEqual(read(rows, ['j'], [at(0), at(3)], at(3) - 0.5), want);
+  assert.equal(read(rows, ['j'], [at(0), at(2)], at(3)), null);
+  assert.equal(read(rows, ['j'], [NaN, at(2)]), null);
+});
+
+test('a new accounting period cuts the same named basis, and a retained tail cannot reset it again', () => {
+  const rows = series(900, 600, null, 10, 11, 12, 999);
+  delete rows[2].desks.j;
+  for (const i of [0, 1, 3, 4, 5]) {
+    rows[i].desks.j.historyBasis = 'j.paper';
+    rows[i].desks.j.accounting = { periodStart: rows[i < 2 ? 0 : 3].t, method: 'execution-fifo-net-current-fx' };
+  }
+  rows[6].desks.j.money.reasons = { equity: 'retained_values' };
+  const want = { up: 2, down: 0, flat: 0, days: 2, streak: null };
+  assert.deepEqual(read(rows), want);
+  assert.deepEqual(read(rows, ['j', 'joe']), want);
+  assert.equal(read(rows, ['joe']).flat, 6);
+  assert.equal(read(rows, ['j'], [at(0), at(4)], at(6)), null);
 });
 
 test('fewer than two steps on the current basis, no selection or no window have no summary', () => {

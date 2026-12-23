@@ -24,9 +24,22 @@ export function rangeSpanMs(range, endAt) {
   return endAt - Date.parse(zonedInstant(`${year}-01-01`, '00:00:00', VIENNA));
 }
 
-const number = money => (money && typeof money.amount === 'string' ? Number(money.amount) : NaN);
-const exactEquity = money => typeof money?.equity?.amount === 'string' && !money.reasons?.equity
-  ? decimalUnits(money.equity.amount) : null;
+// Keep unavailable readings out of both the drawing and exact columns.
+// In particular, a retained number must not start a new legacy basis.
+function putMoney(col, i, money) {
+  for (const field of FIELDS) {
+    const m = money?.[field];
+    const value = m?.currency === 'EUR' && typeof m.amount === 'string' && !money.reasons?.[field] ? Number(m.amount) : NaN;
+    col[field][i] = Number.isFinite(value) ? value : NaN;
+  }
+  col.equityUnits[i] = null;
+  if (Number.isFinite(col.equity[i])) {
+    try { col.equityUnits[i] = decimalUnits(money.equity.amount); }
+    catch { col.equity[i] = NaN; }
+  }
+}
+const equityAt = (col, i) => Number.isFinite(col?.equity?.[i]) && typeof col.equityUnits?.[i] === 'bigint'
+  ? col.equityUnits[i] : null;
 
 // A desk's bookkeeping basis identity (contract: an explicit historyBasis adds
 // to, never replaces, its accounting period and method). History rows and the
@@ -48,12 +61,10 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
     const p = points[i];
     t[i] = Date.parse(p.t);
     if (i && claims.has(`${points[i - 1].t}/${p.t}`)) continuous[i] = 1;
-    for (const f of FIELDS) totals[f][i] = number(p.totals?.[f]);
-    totals.equityUnits[i] = exactEquity(p.totals);
+    putMoney(totals, i, p.totals);
     for (const id of DESK_IDS) {
       const d = p.desks?.[id], c = desks[id];
-      for (const f of FIELDS) c[f][i] = number(d?.money?.[f]);
-      c.equityUnits[i] = exactEquity(d?.money);
+      putMoney(c, i, d?.money);
       const key = basisKey(d);
       if (!basisIndex.has(key)) { basisIndex.set(key, basisKeys.length); basisKeys.push(key); }
       c.basis[i] = basisIndex.get(key);
@@ -66,16 +77,17 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
 // The last exact equity observation of each desk on each Vienna date. These
 // are observations, not market-close estimates: an unavailable desk is simply
 // absent, and a later exact row replaces only that desk's earlier row. The
-// server persists the same shape beyond History's 14-day chart retention so
+// server persists the same shape independently of History compaction so
 // Results can fill a daily close only where the executor supplied none.
 export function dailyEquityCloses(cols) {
   if (!cols?.n) return [];
   const days = new Map();
   for (let i = 0; i < cols.n; i++) {
+    if (!Number.isFinite(cols.t[i])) continue;
     const observedAt = new Date(cols.t[i]).toISOString(), date = viennaDay(observedAt);
     let day = days.get(date);
     for (const id of DESK_IDS) {
-      const units = cols.desks[id].equityUnits[i];
+      const units = equityAt(cols.desks[id], i);
       if (units === null) continue;
       day ??= { date, desks: {} };
       day.desks[id] = { equityClose: { amount: unitsDecimal(units), currency: 'EUR' }, observedAt,
@@ -93,13 +105,14 @@ export const transferables = cols => [cols.t.buffer, cols.continuous.buffer, ...
 // All-null rows without calculation metadata are unknown, not a new basis.
 export const meaningful = (cols, id, i) => {
   const d = cols.desks[id];
-  return d.identified[i] === 1 || FIELDS.some(field => !Number.isNaN(d[field][i]));
+  return Boolean(d && (d.identified[i] === 1 || FIELDS.some(field => Number.isFinite(d[field][i]))));
 };
 export const compatibleBasis = (cols, id, a, b) => cols.desks[id].basis[a] === cols.desks[id].basis[b];
 
 // Only the latest comparable bookkeeping basis is drawn for each desk; rows
 // [from, to) are the window considered.
 export function latestCompatibleBasis(cols, id, from = 0, to = cols.n) {
+  if (!cols.desks[id]) return { start: from, identified: false };
   let anchor = -1;
   for (let i = to - 1; i >= from; i--) if (meaningful(cols, id, i)) { anchor = i; break; }
   if (anchor < 0) return { start: from, identified: false };
@@ -118,15 +131,23 @@ export function rowAt(cols, at) {
   while (lo < hi) { const mid = (lo + hi) >> 1; if (cols.t[mid] < at) lo = mid + 1; else hi = mid; }
   return lo;
 }
+// Observations are whole milliseconds. A pan or the board clock can stop
+// between two of them, so adding one to an unrounded edge admits a future row.
+const rowAfter = (cols, at) => rowAt(cols, Math.floor(at) + 1);
 // Day, Week and Month are fixed spans. The year starts at Vienna midnight
 // on January 1, bounded by the observations still available.
-export const keptRange = (cols, endAt) => [rowAt(cols, endAt + 1) ? cols.t[0] : endAt - 864e5, endAt];
+export const keptRange = (cols, endAt) => [rowAfter(cols, endAt) ? cols.t[0] : endAt - 864e5, endAt];
 export function rangeWindow(cols, range, endAt) {
   if (range === 'ytd') return presetWindow(keptRange(cols, endAt), range);
   const span = rangeSpanMs(range, endAt);
   return span ? [endAt - span, endAt] : keptRange(cols, endAt);
 }
-const windowRows = (cols, [from, to]) => [rowAt(cols, from), rowAt(cols, to + 1)];
+function windowRows(cols, bounds, endAt) {
+  const left = bounds?.[0], right = bounds?.[1];
+  if (!cols?.n || typeof left !== 'number' || typeof right !== 'number' || typeof endAt !== 'number' ||
+      !(left <= right && left <= endAt)) return [0, 0];
+  return [rowAt(cols, left), rowAfter(cols, Math.min(right, endAt))];
+}
 
 // ---------- The shown window (History's overview strip and chart) ----------
 // Windows are [from, to] in milliseconds inside the kept range [first kept
@@ -264,7 +285,7 @@ export function missingBands(gapsByDesk, minMs = OBSERVATION_INTERVAL_MS) {
 // chart, the comparison and the basis notice all read exactly these rows, so
 // a zoom never compares an observation the chart left out.
 export function chartRows(cols, id, endAt) {
-  const last = rowAt(cols, endAt + 1);
+  const last = rowAfter(cols, endAt);
   return { start: latestCompatibleBasis(cols, id, 0, last).start, last };
 }
 
@@ -273,8 +294,11 @@ export function chartRows(cols, id, endAt) {
 // damaged, future or sequence-mismatched provenance contributes no claims.
 // Legacy compacted intervals remain coverage unknown, never inferred from
 // adjacent cadence or the mere presence of compactedThrough.
-export const observedInterval = (cols, i) => i > 0 && i < cols.n &&
-  (cols.t[i] - cols.t[i - 1] <= GAP_MS || cols.continuous?.[i] === 1);
+export function observedInterval(cols, i) {
+  if (!(i > 0 && i < cols.n)) return false;
+  const span = cols.t[i] - cols.t[i - 1];
+  return Number.isFinite(span) && span > 0 && (span <= GAP_MS || cols.continuous?.[i] === 1);
+}
 // Inside a stretch without rows, ending at or before compactedThrough.
 export function coverageUnknownAt(cols, x, thinnedThrough) {
   if (!Number.isFinite(thinnedThrough)) return false;
@@ -351,13 +375,23 @@ export function continuitySeries(cols, id, range, endAt) {
   return { observed: observed.filter(p => p.x <= endAt), gaps: groups.map(g => clipGap(g, startAt, endAt)).filter(g => g.length > 1), startAt, endAt };
 }
 
+// Only a selection of distinct known desks can stand for the family.
+const validSelection = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= DESK_IDS.length &&
+  ids.every((id, i) => DESK_IDS.includes(id) && ids.indexOf(id) === i);
+
 // Daily moves and drawdown use exact equity at a shared instant. Never
 // reconstruct a withheld family total or silently drop a missing desk.
 function selectedEquity(cols, ids) {
   const desks = ids.map(id => cols.desks[id]), all = ids.length === DESK_IDS.length;
   return i => {
-    if (desks.some(d => d.equityUnits[i] === null)) return null;
-    return all ? cols.totals.equityUnits[i] : desks.reduce((sum, d) => sum + d.equityUnits[i], 0n);
+    if (!Number.isFinite(cols.t[i])) return null;
+    let sum = 0n;
+    for (const desk of desks) {
+      const units = equityAt(desk, i);
+      if (units === null) return null;
+      if (!all) sum += units;
+    }
+    return all ? equityAt(cols.totals, i) : sum;
   };
 }
 
@@ -371,13 +405,11 @@ function continuousDay(cols, equity, i, day, later) {
   return true;
 }
 
-// Compare the last exact values on successive observed Vienna dates. Skip
-// back to midnight after each one, so even a dense day costs one date lookup.
+// Compare the last exact values on successive observed Vienna dates.
 // The later date owns the move. Walking backwards, ties keep the earlier day.
 function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
-  if (!cols?.n || !ids.length || !bounds) return null;
-  const [left, right] = bounds;
-  const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
+  const [from, to] = windowRows(cols, bounds, endAt);
+  if (to - from < 2 || !validSelection(ids)) return null;
   const start = Math.max(from, ...ids.map(id => chartRows(cols, id, endAt).start));
   if (start >= to) return null;
   const equity = selectedEquity(cols, ids);
@@ -386,12 +418,18 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
   // The newest visible Vienna day owns the streak. Its last shared reading
   // can precede an incomplete snapshot, but a day with no shared reading breaks the run.
   const dayAt = i => viennaDay(new Date(cols.t[i]).toISOString());
-  const newestDay = dayAt(to - 1);
+  const newestDay = Number.isFinite(cols.t[to - 1]) ? dayAt(to - 1) : null;
   let streak = null, streakStart = newestDay;
   for (let i = to - 1; i >= start; i--) {
     const baseUnits = equity(i);
     if (baseUnits === null) continue;
     const day = i === to - 1 ? newestDay : dayAt(i);
+    // Older history often has just one close per date. Only resolve local
+    // midnight to skip a day's remaining rows once we see a second reading.
+    if (day === later?.day) {
+      i = rowAt(cols, Date.parse(zonedInstant(day, '00:00:00', VIENNA)));
+      continue;
+    }
     if (later && (!continuousOnly || continuousDay(cols, equity, i, day, later))) {
       const changeUnits = later.units - baseUnits;
       const move = { at: later.at, changeUnits, baseUnits };
@@ -409,7 +447,6 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
       totalUnits += changeUnits;
     }
     later = { at: cols.t[i], units: baseUnits, row: i, day };
-    i = rowAt(cols, Date.parse(zonedInstant(day, '00:00:00', VIENNA)));
   }
   const days = counts.up + counts.down + counts.flat;
   if (!best || (continuousOnly && days < 2)) return null;
@@ -435,10 +472,10 @@ export const visibleDayBreadth = (cols, ids, bounds, endAt) => visibleDaySummary
 // basis as the chart, even when panned into older history. A gap starts a
 // new peak search and ends any pending recovery. Equal falls keep the first
 // trough, equal highs use the last observation before the fall.
-export function windowDrawdown(cols, ids, [left, right], endAt) {
-  if (!ids.length) return { state: 'unselected' };
-  const end = Math.floor(Math.min(right, endAt));
-  const [from, to] = windowRows(cols, [left, end]);
+export function windowDrawdown(cols, ids, bounds, endAt) {
+  if (!validSelection(ids)) return { state: 'unselected' };
+  const [from, to] = windowRows(cols, bounds, endAt);
+  if (!to) return { state: 'sparse', reset: false, gaps: false };
   const equity = selectedEquity(cols, ids);
   let start = from, reset = false, gaps = false;
   for (const id of ids) {
@@ -450,9 +487,15 @@ export function windowDrawdown(cols, ids, [left, right], endAt) {
     }
   }
 
-  // A panned edge can fall inside an outage. Only the rows inside the
-  // window can contribute money, even when both outside neighbours exist.
-  if (from > 0 && from < to && cols.t[from] > left && !observedInterval(cols, from)) gaps = true;
+  // Neighbours outside the window can prove an outage, never a peak or
+  // recovery. A continuity claim proves reporting, not a missing desk value.
+  const gapAtEdge = (x, next) => {
+    if (!next || !Number.isFinite(x) || x === cols.t[next - 1] || x === cols.t[next]) return false;
+    if (equity(next - 1) === null) return true;
+    if (next < cols.n && cols.t[next] <= endAt) return !observedInterval(cols, next) || equity(next) === null;
+    return x - cols.t[next - 1] > GAP_MS;
+  };
+  if (gapAtEdge(bounds[0], from)) gaps = true;
   let runStart = null, peakAt = null, high = null, value = null, comparable = false, best = null;
   for (let i = start; i < to; i++) {
     value = equity(i);
@@ -471,10 +514,7 @@ export function windowDrawdown(cols, ids, [left, right], endAt) {
   }
   // A held value at the right edge cannot prove a recovery or an ongoing
   // loss through an outage. A proven thinned interval is still continuous.
-  if (runStart !== null && end > cols.t[to - 1]) {
-    const gap = to < cols.n && cols.t[to] <= endAt ? !observedInterval(cols, to) : end - cols.t[to - 1] > GAP_MS;
-    if (gap) { gaps = true; runStart = null; }
-  }
+  if (gapAtEdge(Math.min(bounds[1], endAt), to)) { gaps = true; runStart = null; }
   if (!best) return { state: comparable ? 'no-drop' : 'sparse', reset, gaps };
   const throughEnd = runStart !== null && best.troughAt >= runStart;
   return { state: 'drop', reset, gaps, ...best,
@@ -494,14 +534,13 @@ export function windowDrawdown(cols, ids, [left, right], endAt) {
 // when the stretch starts with the window's first row): 'gap' for a stretch
 // without rows, 'incomplete-coverage' for missing numbers.
 export function sharedWindowCompare(cols, ids, bounds, endAt) {
-  if (ids.length < 2) return { ok: false, reason: 'insufficient-selection' };
-  if (!cols.n) return { ok: false, reason: 'insufficient-points' };
-  const [from, to] = windowRows(cols, bounds);
+  if (!validSelection(ids) || ids.length < 2) return { ok: false, reason: 'insufficient-selection' };
+  const [from, to] = windowRows(cols, bounds, endAt);
   if (to - from < 2) return { ok: false, reason: 'insufficient-points' };
   const kept = ids.map(id => chartRows(cols, id, endAt));
   let runStart = -1, runEnd = -1, lastBreak = 'incomplete-coverage';
   for (let i = from; i < to; i++) {
-    if (!ids.every(id => !Number.isNaN(cols.desks[id].equity[i]))) { runStart = -1; lastBreak = 'incomplete-coverage'; continue; }
+    if (ids.some(id => equityAt(cols.desks[id], i) === null)) { runStart = -1; lastBreak = 'incomplete-coverage'; continue; }
     if (kept.some(k => i < k.start || i >= k.last)) { runStart = -1; lastBreak = 'incompatible-basis'; continue; }
     if (runStart >= 0 && !observedInterval(cols, i)) { runStart = -1; lastBreak = 'gap'; }
     if (runStart < 0) runStart = i;
@@ -510,8 +549,9 @@ export function sharedWindowCompare(cols, ids, bounds, endAt) {
   if (runStart < 0 || runEnd <= runStart) return { ok: false, reason: lastBreak };
   // Both ends also exactly (BigInt units), for figures in euros.
   return { ok: true, startAt: new Date(cols.t[runStart]).toISOString(), endAt: new Date(cols.t[runEnd]).toISOString(), after: runStart > from ? lastBreak : null, desks: ids.map(id => {
-    const start = cols.desks[id].equity[runStart], end = cols.desks[id].equity[runEnd], units = cols.desks[id].equityUnits;
-    return { id, start, end, startUnits: units?.[runStart] ?? null, endUnits: units?.[runEnd] ?? null, pct: start === 0 ? null : (end - start) / start * 100 };
+    const { equity, equityUnits } = cols.desks[id], startUnits = equityUnits[runStart], endUnits = equityUnits[runEnd];
+    return { id, start: equity[runStart], end: equity[runEnd], startUnits, endUnits,
+      pct: startUnits > 0n ? Number(endUnits - startUnits) / Number(startUnits) * 100 : null };
   }) };
 }
 
@@ -519,19 +559,17 @@ export function sharedWindowCompare(cols, ids, bounds, endAt) {
 // A desk without two exact values at the end sits out. Of the remaining
 // desks, the last to start sets the baseline for everyone.
 export function windowDeskBreakdown(cols, ids, bounds, endAt) {
-  if (!cols?.n || ids.length < 2 || !bounds) return null;
-  const [left, right] = bounds;
-  const [from, to] = windowRows(cols, [left, Math.floor(Math.min(right, endAt))]);
-  if (to - from < 2) return null;
+  const [from, to] = windowRows(cols, bounds, endAt);
+  if (to - from < 2 || !validSelection(ids) || ids.length < 2) return null;
   const comparable = [], skipped = [];
   let start = from;
   for (const id of DESK_IDS) {
     if (!ids.includes(id)) continue;
-    const units = cols.desks[id].equityUnits;
+    const desk = cols.desks[id];
     const first = Math.max(from, chartRows(cols, id, endAt).start);
     let i = to - 1;
-    if (units[i] !== null) {
-      while (i > first && units[i - 1] !== null && observedInterval(cols, i)) i--;
+    if (equityAt(desk, i) !== null) {
+      while (i > first && equityAt(desk, i - 1) !== null && observedInterval(cols, i)) i--;
     }
     if (i === to - 1) { skipped.push(id); continue; }
     start = Math.max(start, i);
@@ -550,10 +588,11 @@ export function windowDeskBreakdown(cols, ids, bounds, endAt) {
 // The desks with observations inside the window that the chart leaves out
 // because they sit on an older bookkeeping basis.
 export function basisNotice(cols, ids, bounds, endAt) {
-  const [from, to] = windowRows(cols, bounds);
+  const [from, to] = windowRows(cols, bounds, endAt);
+  if (from >= to || !validSelection(ids)) return [];
   return ids.filter(id => {
-    const { start } = chartRows(cols, id, endAt), eq = cols.desks[id].equity;
-    for (let i = from; i < Math.min(to, start); i++) if (!Number.isNaN(eq[i])) return true;
+    const { start } = chartRows(cols, id, endAt);
+    for (let i = from; i < Math.min(to, start); i++) if (equityAt(cols.desks[id], i) !== null) return true;
     return false;
   });
 }
