@@ -8,7 +8,9 @@ const ISO_INSTANT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-
 const DAYS = new Set(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]);
 
 function object(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
 }
 
 function exactObject(value, keys, at, errors) {
@@ -19,9 +21,7 @@ function exactObject(value, keys, at, errors) {
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) errors.push(`${at}.${key} is required`);
   }
-  for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) errors.push(`${at}.${key} is not allowed`);
-  }
+  if (Object.keys(value).some(key => !keys.includes(key))) errors.push(`${at} has an unexpected key`);
   return true;
 }
 
@@ -43,13 +43,14 @@ function uniqueStrings(value, pattern, maxItems, maxLength, at, errors, allowed)
     return;
   }
   const seen = new Set();
-  value.forEach((entry, index) => {
+  for (const [index, entry] of value.entries()) {
     if (typeof entry !== "string" || entry.length < 1 || entry.length > maxLength || !pattern.test(entry) || (allowed && !allowed.has(entry))) {
       errors.push(`${at}[${index}] is invalid`);
+      continue;
     }
     if (seen.has(entry)) errors.push(`${at}[${index}] is duplicated`);
     seen.add(entry);
-  });
+  }
 }
 
 function validateReserve(value, at, errors) {
@@ -57,10 +58,17 @@ function validateReserve(value, at, errors) {
   integer(value.reservePct, 0, 100, `${at}.reservePct`, errors);
 }
 
-function validateWakeWindow(value, index, errors) {
+function uniqueId(id, seen, at, errors) {
+  text(id, ROUTINE_ID, 64, `${at}.id`, errors);
+  if (typeof id !== "string") return;
+  if (seen.has(id)) errors.push(`${at}.id is duplicated`);
+  seen.add(id);
+}
+
+function validateWakeWindow(value, index, seen, errors) {
   const at = `fleetConfig.cadence.wakeWindows[${index}]`;
   if (!exactObject(value, ["id", "days", "from", "until", "desks"], at, errors)) return;
-  text(value.id, ROUTINE_ID, 64, `${at}.id`, errors);
+  uniqueId(value.id, seen, at, errors);
   if (Array.isArray(value.days) && value.days.length < 1) errors.push(`${at}.days must not be empty`);
   uniqueStrings(value.days, /^[a-z]{3}$/, 7, 3, `${at}.days`, errors, DAYS);
   text(value.from, HHMM, 5, `${at}.from`, errors);
@@ -94,7 +102,7 @@ export function validateFleetConfig(config) {
     integer(config.desks.maxBusyDesks, 1, 32, "fleetConfig.desks.maxBusyDesks", errors);
     if (exactObject(config.desks.stage0, ["capEur"], "fleetConfig.desks.stage0", errors)) {
       const cap = config.desks.stage0.capEur;
-      if (typeof cap !== "number" || !Number.isFinite(cap) || cap < 0 || cap > 1000000) errors.push("fleetConfig.desks.stage0.capEur is invalid");
+      if (!Number.isFinite(cap) || cap < 0 || cap > 1000000) errors.push("fleetConfig.desks.stage0.capEur must be a number from 0 to 1000000");
     }
     uniqueStrings(config.desks.keep, SYMBOL, 64, 16, "fleetConfig.desks.keep", errors);
   }
@@ -104,7 +112,10 @@ export function validateFleetConfig(config) {
     text(config.cadence.usOpenArm, HHMM, 5, "fleetConfig.cadence.usOpenArm", errors);
     for (const key of ["deskWatch", "darwin", "quotaGovernor"]) text(config.cadence[key], ROUTINE_ID, 64, `fleetConfig.cadence.${key}`, errors);
     if (!Array.isArray(config.cadence.wakeWindows) || config.cadence.wakeWindows.length > 32) errors.push("fleetConfig.cadence.wakeWindows is invalid");
-    else config.cadence.wakeWindows.forEach((window, index) => validateWakeWindow(window, index, errors));
+    else {
+      const ids = new Set();
+      for (const [index, window] of config.cadence.wakeWindows.entries()) validateWakeWindow(window, index, ids, errors);
+    }
   }
 
   if (exactObject(config.amy, ["routines"], "fleetConfig.amy", errors) && exactObject(config.amy.routines, ["morning", "review", "close"], "fleetConfig.amy.routines", errors)) {
@@ -124,16 +135,13 @@ export function validateFleetConfig(config) {
     if (config.tools.statusSource !== "/joe/data.json") errors.push("fleetConfig.tools.statusSource is invalid");
     if (!Array.isArray(config.tools.entries) || config.tools.entries.length < 1 || config.tools.entries.length > 32) errors.push("fleetConfig.tools.entries is invalid");
     else {
-      const toolEntries = new Set();
-      config.tools.entries.forEach((entry, index) => {
+      const ids = new Set();
+      for (const [index, entry] of config.tools.entries.entries()) {
         const at = `fleetConfig.tools.entries[${index}]`;
-        if (!exactObject(entry, ["id", "label"], at, errors)) return;
-        text(entry.id, ROUTINE_ID, 64, `${at}.id`, errors);
+        if (!exactObject(entry, ["id", "label"], at, errors)) continue;
+        uniqueId(entry.id, ids, at, errors);
         text(entry.label, /^[\x20-\x7e]+$/, 80, `${at}.label`, errors);
-        const serialized = JSON.stringify(entry);
-        if (toolEntries.has(serialized)) errors.push(`${at} is duplicated`);
-        toolEntries.add(serialized);
-      });
+      }
     }
   }
 

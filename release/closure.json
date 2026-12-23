@@ -89,8 +89,8 @@
     },
     {
       "path": "fleet-config.mjs",
-      "size": 8663,
-      "sha256": "e4828c26bf676b4776a3322a91c263afbbd94e46e49bb4b8adf85e49ee9bc0ea"
+      "size": 8881,
+      "sha256": "f449fc183cd0edac2283e6e4d50380fba5164cc15b26d0781e7a66556cc86bf5"
     },
     {
       "path": "market-calendar.json",
@@ -374,18 +374,18 @@
     },
     {
       "path": "server/board-settings.mjs",
-      "size": 1161,
-      "sha256": "bfea920974f58e6298388a21180203c3c5543313d19020e17670ff04d516b996"
+      "size": 2311,
+      "sha256": "833eefa9ced9d56e3b70175ada60ce37cb171ad50e38a46676d8e8359756ac78"
     },
     {
       "path": "server/fleet-audit.mjs",
-      "size": 561,
-      "sha256": "0a06295c2d0ed192905909fbb689095c31ffca290088d41d4bd1b69cb67a43b1"
+      "size": 704,
+      "sha256": "2a9f9fdf61582669fca369733948f405c14f0a001af361f545e5242615bf4127"
     },
     {
       "path": "server/fleet-normalization.mjs",
-      "size": 3160,
-      "sha256": "c239abefde0a08855ca6d7c5755fa9c886cfeaf3811cdc78e964bbef5bce1ab3"
+      "size": 5184,
+      "sha256": "d83d59335c3a73a94ec34bbc10856dfa10140602102477745c1ef97e88ee8b35"
     },
     {
       "path": "server/health.mjs",
@@ -419,8 +419,8 @@
     },
     {
       "path": "validate.mjs",
-      "size": 24556,
-      "sha256": "730499df1cdbf83f43367d28be3ec7133f0b5e962ae8b0f37e55c42586f533c8"
+      "size": 26488,
+      "sha256": "83f15059abe4134fb5601f8853c4c55a452def8eb634def99229804ab2160f9f"
     }
   ]
 }

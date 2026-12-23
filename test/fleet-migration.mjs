@@ -9,7 +9,7 @@ import { createReadModel } from '../server/read-model.mjs';
 import { createJoeServer } from '../server.mjs';
 import { validateContract } from '../contracts/index.mjs';
 import { checkSchema } from '../contracts/schema-validator.mjs';
-import { inspectFleetConfig } from '../server/fleet-normalization.mjs';
+import { inspectFleetConfig, normalizeFleetConfig } from '../server/fleet-normalization.mjs';
 import actionSchema from '../public/joe/fleet-config-actions.schema.json' with { type: 'json' };
 
 const json = file => JSON.parse(fs.readFileSync(new URL('../' + file, import.meta.url)));
@@ -38,6 +38,60 @@ function fleet(keep = ['SXR8', 'TSLA']) {
   value.secretSlots = { agenix: [], janus: [] };
   return value;
 }
+
+test('inspection only offers KEEP changes for otherwise valid, writable configurations', () => {
+  for (const [change, path, rule] of [
+    [c => { delete c.desks; }, '$.desks', 'required'],
+    [c => { c.desks = null; }, '$.desks', 'type'],
+    [c => { delete c.desks.keep; Object.setPrototypeOf(c.desks, { keep: [] }); }, '$.desks.keep', 'required'],
+    [c => { c.desks.keep = ['AAA', 'AAA']; }, '$.desks.keep', 'uniqueItems'],
+    [c => { c.desks.keep = Array.from({ length: 63 }, (_, i) => 'X' + i); }, '$.desks.keep', 'maxItems'],
+    [c => { c.rev = 'fc-999999'; }, '$.rev', 'revisionExhausted'],
+    [c => { c.tools.entries = Array(1); }, '$.tools.entries[0]', 'required'],
+    [c => { c.cadence.wakeWindows = Array(1); }, '$.cadence.wakeWindows[0]', 'required'],
+    [c => { c.quota.grok.reservePct = false; }, '$.quota.grok.reservePct', 'type'],
+  ]) {
+    const config = fleet([]);
+    change(config);
+    const inspected = inspectFleetConfig(config);
+    assert.equal(inspected.ok, false, path);
+    assert.equal(inspected.value, config);
+    assert.deepEqual(inspected.added, []);
+    assert.deepEqual(inspected.errors, [{ path, rule }]);
+    assert.throws(() => normalizeFleetConfig(config, NOW), { message: 'migration_fleet_invalid', detail: inspected.errors });
+  }
+});
+
+test('preflight reports each path and rule once in stable order without echoing unexpected keys', () => {
+  const config = fleet([]);
+  config.desks.maxBusyDesks = 0;
+  config.quota.codex.reservePct = 101;
+  config.mode = 'PRIVATE_FIELD_SENTINEL';
+  Object.assign(config.desks, { constructor: {}, PRIVATE_KEY_SENTINEL: true });
+  const expected = [
+    { path: '$.desks', rule: 'additionalProperties' },
+    { path: '$.desks.maxBusyDesks', rule: 'minimum' },
+    { path: '$.mode', rule: 'const' },
+    { path: '$.quota.codex.reservePct', rule: 'maximum' },
+  ];
+  assert.deepEqual(inspectFleetConfig(config).errors, expected);
+  assert.deepEqual(inspectFleetConfig(Object.fromEntries(Object.entries(config).reverse())).errors, expected);
+});
+
+test('normalization requires an exact UTC receipt only when committing a new revision', () => {
+  const config = fleet(['EXAMPLE']);
+  for (const receivedAt of [null, 0, 'not-a-date', '2026-02-29T00:00:00.000Z', '2026-02-28']) {
+    assert.throws(() => normalizeFleetConfig(config, receivedAt), {
+      message: 'migration_fleet_invalid', detail: [{ path: '$.updatedAt', rule: 'date-time' }],
+    });
+  }
+  const { value } = normalizeFleetConfig(config, NOW);
+  assert.equal(value.updatedAt, NOW);
+  assert.deepEqual(config, fleet(['EXAMPLE']));
+  assert.equal(normalizeFleetConfig(value, null).value, value);
+  value.rev = 'fc-999999';
+  assert.equal(inspectFleetConfig(value).ok, true);
+});
 function pendingNormalization(config) {
   const keep = [...config.desks.keep];
   for (const symbol of ['SXR8', 'TSLA']) if (!keep.includes(symbol)) keep.push(symbol);

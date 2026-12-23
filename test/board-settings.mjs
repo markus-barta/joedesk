@@ -50,6 +50,37 @@ test('unreadable storage is unset with a distinct reason', t => {
   assert.deepEqual(createBoardSettingsStore({ dataDir }).read(), { accountStart: null, reason: 'unreadable' });
 });
 
+test('invalid board writes identify the field and leave the last saved bytes intact', t => {
+  const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
+  const store = createBoardSettingsStore({ dataDir });
+  const draft = structuredClone(value);
+  const receipt = store.save(draft);
+  const before = fs.readFileSync(file);
+  draft.accountStart.amountEur = 0;
+  assert.deepEqual(receipt, { ...value, reason: null });
+  const hidden = { ...value.accountStart };
+  Object.defineProperty(hidden, 'toJSON', { value: () => null });
+  const inherited = Object.assign(Object.create({ toJSON: () => null }), value.accountStart);
+  for (const [bad, path] of [
+    [{ accountStart: { date: '2024-01-01' } }, 'accountStart.amountEur'],
+    [{ accountStart: { ...value.accountStart, amountEur: true } }, 'accountStart.amountEur'],
+    [{ accountStart: { amountEur: 1 } }, 'accountStart.date'],
+    [{ accountStart: hidden }, 'accountStart'],
+    [{ accountStart: inherited }, 'accountStart'],
+    [{ get accountStart() { throw new Error('must not be read'); } }, '$'],
+    [JSON.parse('{"accountStart":null,"__proto__":{"private":true}}'), '$'],
+    [{ accountStart: { ...value.accountStart, constructor: { prototype: {} } } }, 'accountStart'],
+  ]) {
+    const message = validateBoardSettings(bad);
+    assert.ok(message);
+    assert.throws(() => store.save(bad), { name: 'TypeError', message, path });
+    assert.deepEqual(fs.readFileSync(file), before);
+  }
+  const start = Object.assign(Object.create(null), value.accountStart);
+  assert.deepEqual(store.save({ accountStart: start }), receipt);
+  assert.deepEqual(store.read(), receipt);
+});
+
 test('amount and calendar validation is strict, timezone independent and never rounds input', () => {
   for (const amountEur of [0.01, 0.29, 1, 12.34, 100.1]) assert.equal(validateBoardSettings({ accountStart: { ...value.accountStart, amountEur } }), null);
   for (const amountEur of [0, -1, -0, NaN, Infinity, '12.34', null, 0.001, 1.001, 1.0000000000000002, 1e21, 9007199254740991]) {
