@@ -234,3 +234,51 @@ test('JOED-168 page: modern output outside the regrouped stats remains byte-iden
     c.restore();
   }
 });
+
+test('Results retries an interrupted render and ignores obsolete desk clicks during route changes', t => {
+  const c = capture(t), date = '2026-10-14', now = date + 'T12:00:00.000Z';
+  const ctx = context(record(date, now), now);
+  ctx.feeds.data = { value: { desks: [null, { id: 'joe' }] } };
+  ctx.feeds['fleet-config'] = { value: {} };
+  ctx.states['desks.joe.equity'] = { state: 'fresh', value: { amount: '5000', currency: 'EUR' } };
+  page.requestResultsRoute('period=day&desk=joe');
+  page.chooseDesk('retired');
+  assert.equal(page.resultsRoutePending(), true);
+  const title = c.node('#bdTitle');
+  Object.defineProperty(title, 'textContent', { configurable: true, set() { throw new Error('interrupted'); } });
+  assert.throws(() => page.renderResults(ctx), /interrupted/);
+  delete title.textContent;
+  assert.equal(page.renderResults(ctx), '#results?period=day&date=2026-10-14&desk=joe');
+  assert.equal(title.textContent, 'By desk · today');
+  assert.match(c.dom('#daypanel').textContent, /No trades/);
+  const view = page.resultsView(ctx);
+  for (const [period, desk] of [['week', 'j'], ['all', 'joel'], ['month', 'joe'], ['day', 'j']]) {
+    page.choosePeriod(period, view);
+    page.chooseDesk(desk);
+    assert.equal(page.renderResults(ctx), `#results?period=${period}&date=${date}&desk=${desk}`);
+    assert.equal(c.dom('#daypanel').textContent.includes('KO'), desk === 'j');
+  }
+});
+
+test('Results redraws when the board clock reaches a retained observation without a new feed', async t => {
+  const c = capture(t), date = '2026-10-14', now = date + 'T12:00:00.000Z';
+  const ctx = context(record(date, now), now);
+  const { toColumns } = await import('../public/joe/history-model.js');
+  const row = (second, historyBasis) => ({ t: date + 'T12:00:0' + second + '.000Z',
+    desks: { j: { historyBasis, money: { equity: { amount: '5001', currency: 'EUR' } } } } });
+  ctx.feeds.history = { value: { columns: toColumns([row(0, 'old'), row(1, 'new')]) } };
+  page.chooseDesk('j');
+  page.renderResults(ctx);
+  assert.doesNotMatch(c.dom('#rheroL').querySelector('.say').textContent, /basis changed/);
+  ctx.now = date + 'T12:00:01.000Z';
+  page.renderResults(ctx);
+  assert.match(c.dom('#rheroL').querySelector('.say').textContent, /basis changed/);
+});
+
+test('A future close in the selected month cannot inflate the visible calendar total', t => {
+  const c = capture(t), now = '2026-10-14T12:00:00.000Z';
+  const ctx = context(record('2026-10-15', '2026-10-15T12:00:00.000Z', { trackingStart: '2026-10-01' }), now);
+  page.renderResults(ctx);
+  assert.match(c.dom('#calSum').textContent, /No trades this month/);
+  assert.equal(c.cell('2026-10-15').hasAttribute('disabled'), true);
+});

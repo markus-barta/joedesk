@@ -2986,3 +2986,62 @@ test('JOED-151 r1 sheet: the phone day sheet ends above the home indicator', () 
   assert.match(maxWidthRules(resultsCss(), 700), /\.sheet \.dlg-b\s*\{\s*padding-bottom:\s*20px;\s*padding-bottom:\s*calc\(20px \+ var\(--safe-bottom\)\);\s*\}/);
   assert.match(resultsCss(), /--safe-bottom:\s*env\(safe-area-inset-bottom, 0px\);/);
 });
+
+test('Sparse All-time charts keep both ends and bound the grid across the full date range', () => {
+  const start = '0000-01-01', end = '10000-01-01';
+  const x0 = M.viennaMidnight(start), x1 = M.viennaMidnight(end);
+  const marks = page.timeMarks(start, x0, x1);
+  assert.ok(marks.length <= 120 && marks.length > 1);
+  assert.ok(marks.every((x, i) => x > (marks[i - 1] ?? x0) && x < x1 && M.viennaDate(x).endsWith('-01-01')));
+  const ix = M.indexResults({ trackingStart: start, trades: [], days: [closeDay(start, '5001'), closeDay('9999-12-31', '5002')] });
+  const chart = M.curve(ix, { p: 'all', start, end }, ['j'], { today: end, todayUnits: [E('5003')], nowMs: x1 });
+  assert.deepEqual(chart.domain, [x0, x1]);
+  assert.deepEqual(chart.pts.map(p => p.v), [0, 1, null, 2, 3]);
+  const old = '1889-11-30';
+  assert.deepEqual(page.timeMarks(old, M.viennaMidnight(old), M.viennaMidnight('1890-05-01')),
+    ['1889-12-01', '1890-01-01', '1890-02-01', '1890-03-01', '1890-04-01'].map(M.viennaMidnight));
+});
+
+test('Range switches reuse ordered coverage and distinguish missing, closed partial and unflagged open days', () => {
+  const start = '1900-01-01';
+  const days = Array.from({ length: 10000 }, (_, i) => ({ date: M.addDays(start, i * 2), desks: {}, coverage: 'partial' }));
+  days.unshift({ date: today, desks: {}, coverage: 'partial' });
+  const ix = structuredClone(M.indexResults({ trackingStart: start, days, trades: [], missingDays: ['2026-10-12'] }));
+  const all = M.periodOf('all', today, today, start);
+  assert.equal(M.countPartialDays(ix, all, today), 10000);
+  assert.equal(M.feesBySymbol(ix, all, ALL, today).incomplete, true);
+  // A later desk or period switch must not iterate either whole set again.
+  for (const set of [ix.missingDays, ix.partialDays]) set[Symbol.iterator] = () => assert.fail('rescanned coverage');
+  for (const [k, count, incomplete] of [[start, 1, true], ['1900-01-02', 0, false], ['2026-10-12', 0, true], [today, 0, false]]) {
+    const per = M.periodOf('day', k, today);
+    assert.equal(M.countPartialDays(ix, per, today), count);
+    assert.equal(M.tradeProfile(ix, per, ['joe'], today).incomplete, incomplete);
+    assert.equal(M.symbolMovers(ix, per, ALL, today).incomplete, incomplete);
+  }
+  assert.equal(M.countPartialDays(ix, { start: today, end: start }, today), 0);
+  ix.partialDetails.get(today).partialReasons = ['history_gap'];
+  assert.equal(M.tradeProfile(ix, M.periodOf('day', today, today), ALL, today).incomplete, true);
+});
+
+test('Intraday chart attributes each tied close to its first visible observation exactly once', t => {
+  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.document = htmlDocument('<div id="curveLegend"></div><div id="curve"><div class="ctip"></div></div>');
+  globalThis.matchMedia = () => ({ matches: true });
+  const chart = document.querySelector('#curve'), tip = chart.querySelector('.ctip');
+  Object.assign(chart, { clientWidth: 600, clientHeight: 250 });
+  Object.assign(tip, { offsetWidth: 160, offsetHeight: 40 });
+  const time = minute => today + 'T14:0' + minute + ':00.000Z';
+  const trades = [['b', 0], ['a', 0], ['c', 1], ['d', 3]].map(([symbol, minute]) =>
+    ({ ...tradeOf('rt-' + symbol, 'j', time(minute), '1'), symbol: symbol.toUpperCase() }));
+  const ix = M.indexResults(record([closeDay(today, '5004')], trades));
+  const view = { ...ctxOf([E('5004')], { nowMs: Date.parse(time(4)) }), ix, trackingStart: ix.meta.trackingStart };
+  const per = M.periodOf('day', today, today);
+  const ctx = { ...view, intraday: [0, 2, 4].map(i => ({ t: Date.parse(time(i)), units: E(5000 + i) })) };
+  renderCurve(view, per, ['j'], M.rollup(ix, per, ['j'], ctx), ctx);
+  const right = Number(chart.querySelector('circle[r="4"]').getAttribute('cx'));
+  for (const [x, symbols] of [[right, 'D'], [300, 'C'], [60, 'A, B']]) {
+    chart.onpointermove({ clientX: x, target: { closest: () => null } });
+    assert.match(tip.textContent, new RegExp(' · ' + symbols + ' closed'));
+  }
+});

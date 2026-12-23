@@ -2,6 +2,12 @@
 import { validateBoardSettings } from './board-settings-validation.js';
 import { readJSON, boardSession } from './transport.js';
 
+// A rendering error is independent of the server receipt. Keep the saved
+// state, notify the other readers and surface the error to the browser.
+function notify(listener) {
+  try { listener(); } catch (error) { globalThis.reportError?.(error); }
+}
+
 // Non-auth failures hide the write base. Expired authentication freezes it;
 // saves still require an authenticated session.
 // A late read may never replace the result of a more recent save.
@@ -11,7 +17,7 @@ export function createBoardSettings({ fetcher = (...args) => fetch(...args), cha
     if (boardSession.signedOut()) { generation++; saving = false; }
   });
   const snapshot = () => structuredClone(state);
-  const publish = next => { state = next; changed(); };
+  const publish = next => { state = next; notify(changed); };
   async function request(method, value) {
     if (boardSession.signedOut()) return { ok: false, error: 'Sign-in expired. Reload to sign in.' };
     if (saving) return { ok: false, error: 'Account start is being saved.' };
@@ -19,6 +25,9 @@ export function createBoardSettings({ fetcher = (...args) => fetch(...args), cha
     saving = method === 'POST';
     const failureReason = 'refresh_failed';
     try {
+      // Bind the receipt to the request bytes, even if the caller reuses
+      // the draft object while the POST is in flight.
+      if (saving) value = structuredClone(value);
       const response = await readJSON('./board-settings.json', { method, credentials: 'same-origin',
         ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) } : {}) }, { fetcher, timeoutMs });
       if (current !== generation) return { ok: false, abandoned: method === 'POST', error: 'A newer request replaced this read.' };
@@ -32,10 +41,10 @@ export function createBoardSettings({ fetcher = (...args) => fetch(...args), cha
       if ((body.reason === null) !== (settings.accountStart !== null)) {
         throw new Error('Account start could not be checked.');
       }
-      if (method === 'POST' && (body.ok !== true || (value.accountStart === null ? settings.accountStart !== null :
+      if (method === 'POST' && (body.ok !== true || (value.accountStart === null ? body.reason !== 'unset' :
         settings.accountStart?.amountEur !== value.accountStart.amountEur || settings.accountStart?.date !== value.accountStart.date))) throw new Error('The saved account start could not be confirmed. Refresh before retrying.');
       if (current === generation) {
-        publish({ ...settings, reason: body.reason });
+        publish({ accountStart: settings.accountStart && { ...settings.accountStart }, reason: body.reason });
       }
       return { ok: true };
     } catch (error) {
@@ -53,7 +62,7 @@ export function createBoardSettings({ fetcher = (...args) => fetch(...args), cha
 }
 
 const listeners = new Set();
-const settings = createBoardSettings({ changed: () => { for (const listener of listeners) listener(); } });
+const settings = createBoardSettings({ changed: () => { for (const listener of listeners) notify(listener); } });
 export const accountStart = () => settings.accountStart();
 export const boardSettingsState = () => settings.snapshot();
 export const refreshBoardSettings = () => settings.refresh();

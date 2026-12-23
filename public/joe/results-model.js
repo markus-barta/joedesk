@@ -48,14 +48,20 @@ export function partialReasonLabel(day) {
   return reasons.length ? `${reasons[0].label}${reasons.length > 1 ? `, and ${reasons.length - 1} more` : ''}` : PARTIAL_REASON;
 }
 
+// Keep Set membership for calendar cells. Range queries share one ordered
+// view per immutable coverage set, even after worker transfer.
+const coverageDates = new WeakMap();
+function orderedDays(days) {
+  if (!days?.size) return [];
+  if (!coverageDates.has(days)) coverageDates.set(days, [...days].sort(compareDates));
+  return coverageDates.get(days);
+}
+
 // Coverage belongs to the whole Vienna day, independently of trades, desk
 // filters and escalation from Partial to Stale. The open day never counts.
 export function countPartialDays(ix, per, today) {
-  let count = 0;
-  for (const day of ix?.partialDays ?? []) {
-    if (compareDates(day, per.start) >= 0 && compareDates(day, per.end) <= 0 && compareDates(day, today) < 0) count++;
-  }
-  return count;
+  const days = orderedDays(ix?.partialDays);
+  return Math.max(0, Math.min(upper(days, per.end), lower(days, today)) - lower(days, per.start));
 }
 
 // ---------- Vienna dates ----------
@@ -335,12 +341,17 @@ export const transferables = ix => [...Object.values(ix.agg), ...Object.values(i
 // trades: the record is then not authoritative and no number is derived.
 export const keptInRecord = (ix, keep) => ix.symbols.filter(s => keep.includes(s));
 
-// First index with dates[i] > k, in the index's numeric calendar order.
-function upper(dates, k) {
+// First date >= k (lower) or > k (upper), in numeric calendar order.
+function lower(dates, k, after = false) {
   let lo = 0, hi = dates.length;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (compareDates(dates[mid], k) <= 0) lo = mid + 1; else hi = mid; }
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1, order = compareDates(dates[mid], k);
+    if (order < 0 || (after && order === 0)) lo = mid + 1;
+    else hi = mid;
+  }
   return lo;
 }
+const upper = (dates, k) => lower(dates, k, true);
 
 // The date of a desk's latest close on or before a Vienna date (null before
 // tracking starts or before its first close).
@@ -671,18 +682,20 @@ function visitCloses(ix, per, desks, today, visit) {
   const start = compareDates(per.start, ix.meta.trackingStart) < 0 ? ix.meta.trackingStart : per.start;
   const end = compareDates(per.end, today) > 0 ? today : per.end;
   const cutoff = reportCutoff(ix);
-  const from = firstTrade(ix, upper(ix.dates, addDays(start, -1))), until = upper(ix.dates, end);
+  const from = firstTrade(ix, lower(ix.dates, start)), until = upper(ix.dates, end);
   for (let k = from; k < t.n && t.date[k] < until && t.closedAt[k] <= cutoff; k++) {
     if (sel.has(t.desk[k])) visit(k);
   }
   // An open day normally starts partial. An explicit gap can hide trades
   // even when a particular desk has no recorded closes at all.
-  const inRange = k => compareDates(k, start) >= 0 && compareDates(k, end) <= 0;
-  for (const k of ix.missingDays) if (inRange(k)) return { start, incomplete: true };
-  for (const k of ix.partialDays) {
-    if (inRange(k) && (k !== today || ix.partialDetails.get(k)?.partialReasons?.length)) return { start, incomplete: true };
-  }
-  return { start, incomplete: false };
+  // Only the last possible day (today) can be partial without a warning.
+  const firstInRange = set => {
+    const days = orderedDays(set), k = days[lower(days, start)];
+    return k && compareDates(k, end) <= 0 ? k : null;
+  };
+  const partial = firstInRange(ix.partialDays);
+  return { start, incomplete: Boolean(firstInRange(ix.missingDays) ||
+    (partial && (partial !== today || ix.partialDetails.get(partial)?.partialReasons?.length))) };
 }
 
 // Classify the combined net of each active Vienna day before rounding.
