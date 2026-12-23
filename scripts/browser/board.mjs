@@ -3,6 +3,7 @@
 // never under public/; P1 fixtures drive the panel states.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deserialize, serialize } from 'node:v8';
 import { scratch, discard } from './scratch.mjs';
 import { createJoeServer } from '../../server.mjs';
 import { panelStates } from '../../contracts/panel-state.mjs';
@@ -72,14 +73,22 @@ export async function startBoard({ fleetConfig = null, history = null, fleetConf
   };
 }
 
-// Each worker builds and validates the fixed week once. Cases change both
-// the snapshot and the history, so clone them together (the last point
-// shares money with the snapshot). Custom clocks and workloads stay fresh.
-let design;
-export function scenario(now = NOW, options) {
-  if (now !== NOW || options !== undefined) return buildScenario(now, options);
-  return structuredClone(design ??= buildScenario(NOW));
+// Encode each fixed fixture once per worker, before the first caller can
+// mutate it. V8 preserves shared references (the snapshot and last point
+// share money) without serializing the entire week again for every copy.
+function fixedFixture(build) {
+  let encoded;
+  return (now = NOW, options) => {
+    if (now !== NOW || options !== undefined) return build(now, options);
+    if (encoded) return deserialize(encoded);
+    const first = build(NOW);
+    encoded = serialize(first);
+    return first;
+  };
 }
+
+export const scenario = fixedFixture(buildScenario);
+export const accountScenario = fixedFixture(buildAccountScenario);
 
 // Deterministic synthetic household: three desks, two desk positions, the two
 // kept holdings, a week of 4-minute history with one outage, and J's captured
@@ -177,7 +186,7 @@ function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinu
 // compaction line (80 % of 2 MiB, with room for the budget's pushes; under
 // 10.000 points and 14 days) and every one of the 2.196 days of closes.
 const euros = cents => ({ amount: (cents / 100).toFixed(2), currency: 'EUR' });
-export function accountScenario(now = NOW, { closeDays = 40, missingDay = 10, outage = ['2026-10-13T09:00:00.000Z', '2026-10-13T11:00:00.000Z'], largest = false } = {}) {
+function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = ['2026-10-13T09:00:00.000Z', '2026-10-13T11:00:00.000Z'], largest = false } = {}) {
   if (largest) { closeDays = ACCOUNT_CLOSES_DAYS + 1; missingDay = -1; outage = ['2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z']; }
   const R = random(20261029), nowMs = Date.parse(now), end = nowMs - 60000, raw = [];
   const outageStart = Date.parse(outage[0]), outageEnd = Date.parse(outage[1]);

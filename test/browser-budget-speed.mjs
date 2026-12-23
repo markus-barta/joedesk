@@ -120,12 +120,27 @@ test('Results batches all 11 switches per document with independent paints and t
 });
 
 test('Board builds nine inputs once and observes five Desk and three History updates per fresh live board', async () => {
-  const built = [], boards = [], refreshes = [], marks = [], timings = [];
-  let screen, mark, settles = 0;
+  const built = [], boards = [], refreshes = [], marks = [], timings = [], historyFeeds = [];
+  let screen, mark, settles = 0, pending = 0, verified = 0;
   const hooks = {
     timings, worker: () => true, accountWorker: () => true,
-    async refresh() {
+    async refresh(kind) {
+      // Desk's account read wins the race against the full feed. On Curve,
+      // a slower sibling feed would take the pending frame's render reason.
+      if (screen === 'history' && kind) {
+        historyFeeds.push(kind);
+        if (kind !== 'history') {
+          pending++;
+          await new Promise(resolve => setImmediate(resolve));
+          pending--;
+          return;
+        }
+        assert.equal(pending, 0, 'History must have its own render frame');
+      }
       refreshes.push(screen);
+      pending++;
+      await new Promise(resolve => setImmediate(resolve));
+      pending--;
       timings.push({ reason: 'history-worker', ms: 1 }, { reason: screen, ms: 1 });
     },
     async refreshAccount() { timings.push({ reason: 'account-worker', ms: 1 }); },
@@ -154,6 +169,7 @@ test('Board builds nine inputs once and observes five Desk and three History upd
       const pushed = [];
       if (accountHistory) boards.push(pushed);
       return { setNow() {}, async push({ seq, shift }) {
+        assert.equal(pending, 0, 'a previous read must not absorb the next push');
         pushed.push(seq);
         mark = `$${20 + shift},00`;
         return { status: 200 };
@@ -163,9 +179,36 @@ test('Board builds nine inputs once and observes five Desk and three History upd
       screen = panel;
       timings.length = 0;
       if (screen === 'history') await hooks.refresh();
-      else assert.match(ready, /#positions .*length === 254/);
+      else {
+        assert.match(ready, /#positions .*length === 254/);
+        const startup = (rows, ...reasons) => runInNewContext(ready, {
+          document: { querySelectorAll: () => Array(rows) },
+          window: { __joedesk: { timings: reasons.map(reason => ({ reason })) } },
+        });
+        assert.equal(startup(254, 'history-worker'), false);
+        assert.equal(startup(254, 'account-worker'), false);
+        assert.equal(startup(253, 'history-worker', 'account-worker'), false);
+        assert.equal(startup(254, 'history-worker', 'account-worker'), true);
+      }
     },
-    go: async (_, panel) => { screen = panel; },
+    go: async (_, panel) => {
+      assert.equal(pending, 0, 'no late Desk arrival during History setup');
+      screen = panel;
+    },
+    waitFor: async (_, expression, timeout) => {
+      assert.ok(await page.evaluate(expression), expression);
+      if (screen !== 'history' || !expression.includes('.filter(')) return;
+      assert.equal(timeout, 30000);
+      // Neither a worker arrival by itself nor a bare render can advance a
+      // push. All previous pushes' complete pairs are still in the trace.
+      for (const reason of ['history-worker', 'history']) {
+        const index = timings.findLastIndex(t => t.reason === reason);
+        const [last] = timings.splice(index, 1);
+        assert.equal(await page.evaluate(expression), false, reason);
+        timings.splice(index, 0, last);
+      }
+      verified++;
+    },
     settle: async () => { settles++; },
     fetch: async () => ({ json: async () => ({ points: Array(7209) }) }),
   });
@@ -174,5 +217,7 @@ test('Board builds nine inputs once and observes five Desk and three History upd
   assert.deepEqual(boards, [seq, seq, seq]);
   assert.deepEqual(marks, VIEWPORTS.flatMap(() => ['$80,00', '$110,00', '$140,00', '$170,00', '$200,00']));
   assert.deepEqual(refreshes.slice(3), VIEWPORTS.flatMap(() => [...Array(5).fill('desk'), ...Array(3).fill('history')]));
+  assert.deepEqual(historyFeeds, Array(3 * VIEWPORTS.length).fill(['fleet', 'state', 'results', 'actions', 'history']).flat());
+  assert.equal(verified, 3 * VIEWPORTS.length);
   assert.equal(settles, 3 * (1 + 5 + 1 + 3));
 });

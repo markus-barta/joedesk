@@ -4,8 +4,9 @@
 // back to € 5.000 per desk at the tracking start; trades sit in the regular
 // New York session, with exact FX arithmetic: gross = quantity × price move ×
 // close rate, net = gross − fees.
+import { deserialize, serialize } from 'node:v8';
 import { scenario, NOW, valid } from './board.mjs';
-import { configure, load, settle } from './shots.mjs';
+import { configure, settle, waitFor } from './shots.mjs';
 import { validateContract } from '../../contracts/index.mjs';
 import { marketSession, zonedInstant, viennaDay, NY } from '../../time.mjs';
 import { decimalUnits, unitsDecimal } from '../../contracts/decimal.mjs';
@@ -145,15 +146,32 @@ export function retainedPartialResults() {
   return { receivedAt, record };
 }
 
-// One validated design scenario per P4 worker. A board can edit its history
-// and a test can rewrite its trades without changing the next fixture.
+// Encode the validated week once per worker, as in Settings. Each copy
+// keeps the shared money objects of the snapshot and last history point.
 export function createResultsFixtures(build = scenario) {
-  let template, record;
+  let template, encoded, record;
   const design = () => template ??= build(NOW);
   return {
-    board: () => structuredClone(design()),
+    board: () => deserialize(encoded ??= serialize(design())),
     record: () => structuredClone(record ??= designResults(NOW, { history: design().history })),
   };
+}
+
+// Results and Desk use a separate origin per board. Only a return to the
+// same board needs a blank document to prevent a hash-only navigation.
+// Results writes its selection into the hash, so check the board and screen
+// separately. The caller settles the layout after any disclosure clicks.
+export async function openResultsBoard(page, url, screen) {
+  await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  if (await page.evaluate(`location.origin === ${JSON.stringify(new URL(url).origin)}`)) {
+    await page.s('Page.navigate', { url: 'about:blank' });
+    await waitFor(page, `location.href === 'about:blank'`);
+  }
+  await page.s('Page.navigate', { url: `${url}#${screen}` });
+  await waitFor(page, `location.href.split('#')[0] === ${JSON.stringify(url)} &&
+    document.documentElement.dataset.ready === '1' && document.readyState === 'complete' &&
+    document.body.dataset.screen === ${JSON.stringify(screen)}`);
+  await page.evaluate('document.fonts.ready.then(() => true)');
 }
 
 // Scope reuse to one frozen record. Phone text is fixed at startup and a
@@ -163,12 +181,18 @@ export function createResultsView(page, url, { opensDay = false } = {}) {
   return async (viewport, theme) => {
     await configure(page, viewport, theme);
     const reload = !previous || previous.mobile !== viewport.mobile || (opensDay && viewport.mobile);
-    if (reload) await load(page, url, 'results');
-    else {
-      // Re-anchor ages to the frozen state clock after the previous audit.
-      await page.evaluate("window.scrollTo(0, 0); window.__joedesk.refresh('state')");
-      await page.evaluate('document.fonts.ready.then(() => true)');
+    if (reload) {
+      await openResultsBoard(page, url, 'results');
       await settle(page);
+    } else {
+      // refresh waits for the state render. Let the following frame run
+      // the header fit queued by ResizeObserver, then yield after paint.
+      await page.evaluate(`(async () => {
+        window.scrollTo(0, 0);
+        await window.__joedesk.refresh('state');
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      })()`);
     }
     previous = viewport;
     return reload;

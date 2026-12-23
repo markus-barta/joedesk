@@ -50,6 +50,46 @@ test('unreadable storage is unset with a distinct reason', t => {
   assert.deepEqual(createBoardSettingsStore({ dataDir }).read(), { accountStart: null, reason: 'unreadable' });
 });
 
+test('board saves refuse linked destinations and changing or revoked proxy records', t => {
+  const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
+  const store = createBoardSettingsStore({ dataDir });
+  store.save(value);
+  const original = fs.readFileSync(file);
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const traps = { get() { throw new Error('must not inspect proxy'); } };
+  for (const [input, at] of [
+    [new Proxy(value, traps), '$'], [revoked.proxy, '$'],
+    [{ accountStart: new Proxy(value.accountStart, traps) }, 'accountStart'],
+    [{ accountStart: revoked.proxy }, 'accountStart'],
+  ]) {
+    assert.ok(validateBoardSettings(input));
+    assert.throws(() => store.save(input), { name: 'TypeError', path: at });
+    assert.deepEqual(fs.readFileSync(file), original);
+  }
+  const target = file + '.original';
+  fs.renameSync(file, target);
+  fs.symlinkSync(target, file);
+  assert.equal(store.read().reason, 'unreadable');
+  assert.throws(() => store.save({ accountStart: null }), /storage_not_regular/);
+  assert.equal(fs.readlinkSync(file), target);
+  assert.deepEqual(fs.readFileSync(target), original);
+});
+
+test('a concurrent board reader sees complete values on either side of the rename', t => {
+  const dataDir = temporary(t), reader = createBoardSettingsStore({ dataDir });
+  reader.save(value);
+  const rename = fs.renameSync;
+  const seen = [];
+  t.mock.method(fs, 'renameSync', (...args) => {
+    seen.push(reader.read());
+    rename(...args);
+    seen.push(reader.read());
+  });
+  const cleared = createBoardSettingsStore({ dataDir }).save({ accountStart: null });
+  assert.deepEqual(seen, [{ ...value, reason: null }, cleared]);
+});
+
 test('invalid board writes identify the field and leave the last saved bytes intact', t => {
   const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
   const store = createBoardSettingsStore({ dataDir });

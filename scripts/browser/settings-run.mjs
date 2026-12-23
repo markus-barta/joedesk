@@ -31,12 +31,14 @@ export async function createSettingsSweep(page, theme) {
   return async width => {
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
     await configureSweep(page, viewport, theme, { sweepFrom: previous });
-    const media = await pointerMedia(page);
-    // Theme and touch changes happen after the resize, so start both
-    // frames after configuration on the first width and pointer changes.
-    if (previous?.mobile === viewport.mobile && previous.width !== width) {
-      await page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`);
-    } else await settle(page);
+    // Queue the sweep's independent pointer read first, but don't wait for
+    // its reply to start the paint wait. Touch/theme changes still need
+    // both frames after configuration.
+    const resizeOnly = previous?.mobile === viewport.mobile && previous.width !== width;
+    const [media] = await Promise.all([
+      pointerMedia(page),
+      resizeOnly ? page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`) : settle(page),
+    ]);
     previous = viewport;
     return media;
   };
@@ -79,23 +81,22 @@ export function settingsBatches(cpus = availableParallelism()) {
 }
 
 export async function controlCentre(page, sel, scroll = true) {
-  const point = await page.evaluate(`(() => {
-    const e = document.querySelector(${JSON.stringify(sel)}), r = e.getBoundingClientRect();
-    const centre = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  return page.evaluate(`(async () => {
+    const control = () => document.querySelector(${JSON.stringify(sel)});
+    const centre = r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    const e = control(), r = e.getBoundingClientRect(), point = centre(r);
     if (${JSON.stringify(scroll)} && (r.top < 120 || r.bottom > innerHeight - 140)) {
       // Scrolling the page cannot centre a fixed bar or dialog button.
       // Keep the normal scroll for the dialog's scrollable review body.
       const panel = e.parentElement?.closest('#editbar, dialog[open]');
       if (panel && getComputedStyle(panel).position === 'fixed' && !e.closest('.dlg-b') &&
           r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth &&
-          e.contains(document.elementFromPoint(centre.x, centre.y))) return centre;
+          e.contains(document.elementFromPoint(point.x, point.y))) return point;
       e.scrollIntoView({ block: 'center' });
-      return null;
+      // Re-query after both frames in case the scroll replaced the control.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
+      return centre(control().getBoundingClientRect());
     }
-    return centre;
+    return point;
   })()`);
-  if (point) return point;
-  // Only a scroll needs another pair of frames and a fresh hit point.
-  await settle(page);
-  return controlCentre(page, sel, false);
 }

@@ -9,6 +9,7 @@
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
 import { returnToDesk } from './board-run.mjs';
+import { clickAndPaint } from './gate.mjs';
 import { waitFor } from './shots.mjs';
 import { phoneAccountInView } from './desk-disclosures.mjs';
 
@@ -17,7 +18,7 @@ const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 const MOD = { Ctrl: 2, Shift: 8 };
 // Serialized into the page. Read the range from the drawing itself. Only
 // gestures need the strip geometry, and only the initial view needs fonts.
-function accountState(view) {
+export function accountState(view) {
   const hero = document.getElementById('acctHero'), svg = document.querySelector('#acctChart > svg'), note = document.getElementById('acctNote');
   if (view !== 'paged') hero.scrollIntoView({ block: 'center', behavior: 'instant' });
   const text = el => (el?.innerText ?? '').replace(/\s+/g, ' ').trim();
@@ -35,6 +36,10 @@ function accountState(view) {
   if (view !== 'initial') return chart;
   const sub = __audit.visible(document.getElementById('acctSub')) ? document.getElementById('acctSub') : document.getElementById('acctSubN');
   return { ...chart, history: hero.dataset.history, value: text(document.getElementById('acctValue')), valueSize: parseFloat(getComputedStyle(document.getElementById('acctValue')).fontSize),
+    detailsClosed: document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !hero.querySelector('.acct-details'),
+    hintStored: (() => { try { return localStorage.getItem('joe-board-chart-hint-v1'); } catch { return 'unavailable'; } })(),
+    pointer: { coarse: matchMedia('(pointer: coarse)').matches, fine: __audit.visible(note.querySelector('.hint-fine')), touch: __audit.visible(note.querySelector('.hint-touch')) },
+    worker: window.__joedesk.accountWorker?.() === true && !window.__joedesk.timings.some(t => t.reason === 'account-accept'),
     eyebrow: text(hero.querySelector('.acct-eyebrow')), change: text(document.getElementById('acctChange')),
     state: document.querySelector('#acctChange [data-clamp]')?.innerText ?? null,
     sub: text(sub), keptActions: sub.querySelectorAll('b.nowrap button, b.nowrap a, b.nowrap [tabindex]').length,
@@ -79,7 +84,9 @@ async function press(page, key, modifiers = 0) {
 export async function accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url }) {
   const tag = `${viewport.name} ${theme} whole account`;
   const state = (view = 'chart') => page.evaluate(`(${accountState})(${JSON.stringify(view)})`);
-  const range = async r => { await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="${r}"]').click()`); await settle(page); return state(); };
+  // These gesture setups change only the drawing on an already sized
+  // chart. The layout sweep above still measures two frames per range.
+  const range = async r => { await clickAndPaint(page, `#acctRanges [data-acct-range="${r}"]`); return state(); };
   // Desk has already settled after the theme check. Only a late worker
   // response can require another wait before reading the initial view.
   const historyReady = "document.getElementById('acctHero').dataset.history === 'ok'";
@@ -91,7 +98,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
   check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks at every width, with its value from the feed`,
     s.history === 'ok' && s.hero.top > s.desks.bottom && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
-    s.eyebrow.startsWith('Paper account') && s.eyebrow.includes('· incl. SXR8, TSLA') && await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !document.querySelector('#acctHero .acct-details')`), s);
+    s.eyebrow.startsWith('Paper account') && s.eyebrow.includes('· incl. SXR8, TSLA') && s.detailsClosed, s);
   if (!viewport.mobile) check('JOED-156', `${tag}: Today is more prominent than the paper account`, s.others[0] > s.valueSize, { valueSize: s.valueSize, others: s.others });
   else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
@@ -99,12 +106,11 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     s.range === '1M' && s.source === 'daily' && s.pressed.join() === '1M' && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
   // The hint until the first drag, zoom or key press on any chart (one memory
   // for every chart, chart.js), remembered in this browser.
-  const hintStored = await page.evaluate(`(() => { try { return localStorage.getItem('joe-board-chart-hint-v1'); } catch { return 'unavailable'; } })()`);
-  const pointer = await page.evaluate(`({ coarse: matchMedia('(pointer: coarse)').matches, fine: __audit.visible(document.querySelector('#acctNote .hint-fine')), touch: __audit.visible(document.querySelector('#acctNote .hint-touch')) })`);
+  const { hintStored, pointer } = s;
   check('JOED-156', `${tag}: the first-visit hint shows until the first move, then stays gone, in this pointer's words only`,
     hintStored === '1' ? s.noteKind !== 'hint' : s.noteKind === 'hint' && pointer.coarse === viewport.mobile && pointer.fine === !viewport.mobile && pointer.touch === viewport.mobile &&
       (viewport.mobile ? s.note === 'Swipe · pinch · double-tap' : /^Drag to move · (Ctrl|⌘)-scroll to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
-  check('JOED-156', `${tag}: the account history is read and converted in a worker`, await page.evaluate(`window.__joedesk.accountWorker?.() === true && !window.__joedesk.timings.some(t => t.reason === 'account-accept')`));
+  check('JOED-156', `${tag}: the account history is read and converted in a worker`, s.worker);
   check('JOED-156', `${tag}: Since start asks for the account start in Settings; Cash; kept holdings each in its own currency, never actionable`,
     /Account start not set · set in Settings/.test(s.sub) && /Cash/.test(s.sub) && s.keptActions === 0 &&
     (viewport.mobile || /incl\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(s.sub)), s);
@@ -196,8 +202,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await page.evaluate(`document.getElementById('acctCtl').click()`);
   const held = await axisChoose('max');
   const wider = await axisAfter(`document.querySelector('#acctRanges [data-acct-range="6M"]').click()`);
-  await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="1M"]').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#acctRanges [data-acct-range="1M"]');
   check('JOED-156', `${tag}: Max holds everything loaded while the window changes, remembered for this chart`, held.axis === 'max' && held.pressed.join() === 'max' &&
     wider.axis === 'max' && wider.ylo === held.ylo && wider.yhi === held.yhi && held.saved?.mode === 'max', { held, wider });
   let axis = await axisChoose('custom');
@@ -283,8 +288,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   s = await state();
   const controls = ['#acctDetailsBtn', '#acctRanges button', '#acctChart', '#deskHero'];
   const beforeDetails = await rects(controls);
-  await page.evaluate(`document.getElementById('acctDetailsBtn').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#acctDetailsBtn');
   const details = await page.evaluate(`(() => {
     const b = document.getElementById('acctDetailsBtn'), tip = document.querySelector('#tip.on.pinned .acct-details');
     return { expanded: b.getAttribute('aria-expanded'), described: b.getAttribute('aria-describedby'), visible: __audit.visible(tip),

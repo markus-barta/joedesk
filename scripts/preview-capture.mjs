@@ -6,7 +6,7 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { launch, openPage } from './browser/cdp.mjs';
-import { VIEWPORTS, THEMES, configure, functionalWaits, load, go, settle, screenshot } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, functionalWaits, load, go, settle, screenshot, waitFor } from './browser/shots.mjs';
 import { setDeskDisclosures } from './browser/desk-disclosures.mjs';
 
 const SCREENS = ['desk', 'positions', 'settings', 'results', 'history'];
@@ -88,6 +88,24 @@ export function viewportFor(width) {
   return VIEWPORTS.find(v => v.width === width) ?? { name: String(width), width, height: width <= 700 ? 844 : 1000, mobile: width <= 700 };
 }
 const namesFor = options => options.screens.flatMap(screen => options.widths.flatMap(width => options.themes.map(theme => `${screen}-${width}-${theme}.png`))).concat('summary.json');
+
+// On the fixed synthetic board walk Desk, its crop and Results together.
+// Keep Settings separate: its freshness table needs the initial fleet
+// receipt and its header can change the next phone capture's edge pixels.
+// Private previews keep a fresh document for every image.
+export function* previewCases({ screens, widths, themes }, frozen) {
+  if (frozen) {
+    const reading = screens.filter(screen => screen !== 'settings');
+    for (const width of widths) for (const theme of themes) {
+      for (const screen of reading) yield { screen, width, theme, reuse: screen !== reading[0] };
+      if (screens.includes('settings')) yield { screen: 'settings', width, theme, reuse: false };
+    }
+  } else {
+    for (const screen of screens) for (const width of widths) for (const theme of themes) {
+      yield { screen, width, theme, reuse: false };
+    }
+  }
+}
 
 export function privateOutput(out, names) {
   const check = dir => {
@@ -265,7 +283,9 @@ export async function capture(options, { launchBrowser = launch, log = console.l
     browser.on(onError);
     step = 'restrict-origin';
     restriction = await restrictOrigin(browser, page, options.baseUrl, counts, actor);
-    for (const screen of options.screens) for (const width of options.widths) for (const theme of options.themes) {
+    const frozen = process.env.CI === 'true' && process.env.JOED_PREVIEW_FROZEN_BOARD === '1';
+    let loaded = false;
+    for (const { screen, width, theme, reuse } of previewCases(options, frozen)) {
       const before = { ...counts };
       const check = { screen, width, theme, sections: [] };
       try {
@@ -274,8 +294,19 @@ export async function capture(options, { launchBrowser = launch, log = console.l
         const viewport = viewportFor(width);
         step = 'configure';
         await configure(page, viewport, theme);
-        step = 'load';
-        await load(page, options.baseUrl, screen === 'positions' ? 'desk' : screen);
+        if (!reuse || !loaded) {
+          step = 'load';
+          await load(page, options.baseUrl, screen === 'positions' ? 'desk' : screen);
+          loaded = true;
+        } else {
+          // As on a fresh load, clear hover and anchor displayed ages to
+          // this fixture's clock before navigating and reading sections.
+          step = 'refresh';
+          await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+          await page.evaluate("window.__joedesk.refresh('state')");
+          await waitFor(page, "document.documentElement.dataset.ready === '1' && document.readyState === 'complete'");
+          await page.evaluate('document.fonts.ready.then(() => true)');
+        }
         step = 'health';
         health = await readHealth(page, options.baseUrl);
         const table = sectionsFor(screen);
@@ -298,6 +329,7 @@ export async function capture(options, { launchBrowser = launch, log = console.l
         step = 'write-png';
         output.write(`${screen}-${width}-${theme}.png`, bytes);
       } catch (error) {
+        loaded = false;
         if (error instanceof CaptureError && error.exitCode === 2) throw error;
         counts.checkErrors++;
         logCheckError(log, step, error);

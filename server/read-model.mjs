@@ -2,18 +2,18 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { CONTRACTS, REASONS, validateContract } from '../contracts/index.mjs';
+import { CONTRACTS, REASONS, SCHEMAS, SCHEMA_FILES, validateContract } from '../contracts/index.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { panelStates, panelState, DATA_PANELS, MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
-import { validInstant } from '../contracts/schema-validator.mjs';
+import { checkSchema, validInstant } from '../contracts/schema-validator.mjs';
 import { viennaDay } from '../contracts/vienna-date.mjs';
 import { atomicWrite, readJson } from './storage.mjs';
 import { appendHistory, historyEnvelope, HISTORY_CAP, storedHistory, historyRead, retainedContinuity } from './history.mjs';
 import { accountObservation, emptyAccountCloses, appendAccountClose, validateAccountCloses,
   ACCOUNT_CLOSES_FORMAT, ACCOUNT_CLOSES_CAP, emptyAccountHistory, appendAccountHistory,
   validateAccountHistory, ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP } from './account-history.mjs';
-import { openAccountStore } from './account-store.mjs';
+import { fileRevision, immutableJson, openAccountStore } from './account-store.mjs';
 import { openHistoryContinuity } from './history-continuity.mjs';
 import { CONTINUITY_CAP } from '../public/joe/history-continuity.js';
 
@@ -27,9 +27,38 @@ const ROLLOVER_RESEND_MAX_SKEW_MS = 5 * 60 * 1000;
 const isMissing = error => error.code === 'ENOENT';
 const failed = (status, reason) => ({ ok: false, status, reason });
 
+// Last-good cells live outside the validated snapshot. Check their own
+// shapes before a later outage can expose a malformed value to readers.
+function validStoredCell(name, cell, receipt) {
+  if (!cell || !Object.hasOwn(cell, 'value') || !Object.hasOwn(cell, 'valueReceivedAt')) return false;
+  if (cell.value === null) return cell.valueReceivedAt === null;
+  if (!validInstant(cell.valueReceivedAt) || cell.valueReceivedAt > receipt) return false;
+  const props = SCHEMAS.data.properties;
+  const matches = (schema, value) => !checkSchema(schema, value, SCHEMA_FILES, [], '$', SCHEMAS.data).length;
+  if (name === 'positions' || name === 'kept') return matches(props.positions.properties.rows, cell.value);
+  if (['halt', 'executor', 'gateway'].includes(name)) return matches(props.safety.properties[name], cell.value);
+  if (cell.value.currency !== 'EUR' || !matches(props.totals.properties.equity, cell.value)) return false;
+  if (!name.endsWith('.dayPnl')) return true;
+  return (cell.valueObservedAt == null || validInstant(cell.valueObservedAt)) &&
+    (cell.valueSource == null || matches(props.pnlSources.properties.day, cell.valueSource) ||
+      matches(props.desks.items.properties.pnlSources.properties.day, cell.valueSource));
+}
+
 // Receipts and serverNow are canonical UTC instants on the same clock.
 // A read during a rollback must not persist a rejection or renew the feed.
 export const receiptAhead = (feed, now) => (feed.value?.receivedAt ?? feed.receivedAt) > now;
+
+// Older stores can lag the latest check, and outages can omit it. A saved
+// watermark can never be newer than the last usable check or its receipt.
+export function validGatewayProgress(data, progress) {
+  if (progress == null) return true;
+  const age = gatewayCheckAgeMs(data?.safety?.gateway, data?.generatedAt);
+  return validInstant(progress.advancedAt) && progress.advancedAt <= data?.receivedAt &&
+    validInstant(progress.checkedAt) && progress.checkedAt <= data?.generatedAt &&
+    Number.isSafeInteger(progress.initialAgeMs) && progress.initialAgeMs >= 0 &&
+    progress.initialAgeMs <= Date.parse(data.generatedAt) - Date.parse(progress.checkedAt) &&
+    (age === null || progress.checkedAt <= data.safety.gateway.checkedAt);
+}
 
 // Board retention policy, independent of the immutable rev-10 selector.
 // Keep aligned with public/joe/board-state.js, including rev-9 missing SOD.
@@ -151,13 +180,56 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   const resultsFile = path.join(dataDir, 'results-state.json');
   const rejectionFile = path.join(dataDir, 'feed-rejections.json');
   const fleetFile = path.join(dataDir, 'fleet-receipt.json');
+  // An old model (for example during a rolling restart) must not overwrite
+  // a newer sequence or an operator-restored file with its cached snapshot.
+  const revisions = new Map();
+  function load(file, cap) {
+    // Retry a transient read or a rename overlapping startup once. Never
+    // classify an observed entry as an empty store on a stray ENOENT.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        revisions.set(file, fileRevision(file));
+        const value = readJson(file, cap);
+        unchanged(file);
+        return value;
+      } catch (error) {
+        if (isMissing(error) && !revisions.get(file)) throw error;
+        if (!error.code || attempt) {
+          if (isMissing(error)) throw new Error('storage_changed');
+          throw error;
+        }
+      }
+    }
+  }
+  function unchanged(file) {
+    if (revisions.get(file) !== fileRevision(file)) throw Object.assign(new Error('storage_changed'), { code: 'ESTALE' });
+  }
+  function save(file, value, cap) {
+    unchanged(file);
+    try { write(file, value, cap); }
+    catch (error) {
+      // An injected writer can throw even a non-Error after rename. Only
+      // adopt a changed file if the complete intended envelope is there.
+      const failure = error instanceof Error ? error : Object.assign(new Error('write_failed'), { committed: error?.committed });
+      try {
+        const revision = fileRevision(file);
+        if (failure.committed || (revision !== revisions.get(file) && isDeepStrictEqual(readJson(file, cap), value))) {
+          revisions.set(file, revision);
+          if (!failure.committed) failure.committed = true;
+        }
+      } catch { /* Leave the prior revision guarded for the next attempt. */ }
+      throw failure;
+    }
+    try { revisions.set(file, fileRevision(file)); }
+    catch (error) { error.committed = true; throw error; }
+  }
   let state = null, history = null, rejections = {}, fleet = null, storageInvalid = false, historyStorageInvalid = false;
   let fleetReceiptPending = false;
   let results = null, resultsStorageInvalid = false;
   // One exemption until a successful results acceptance; restart re-arms it.
   let rolloverResendPending = false;
   try {
-    state = readJson(stateFile, STATE_CAP);
+    state = load(stateFile, STATE_CAP);
     // Rev 7 stores have every original cell and no cash observation. Accept
     // that exact older shape without discarding the sequence or last-goods.
     if (state.format === FORMAT && state.cells && !Object.hasOwn(state.cells, 'paperCash') &&
@@ -167,11 +239,8 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     if (state.format !== FORMAT || !validateContract('data', state.feed?.value).ok ||
         !validInstant(state.feed.generatedAdvancedAt) || Date.parse(state.feed.generatedAdvancedAt) > Date.parse(state.feed.value.receivedAt) || !state.cells ||
         Object.keys(state.cells).length !== DATA_PANELS.length ||
-        DATA_PANELS.some(name => !state.cells[name] || !Object.hasOwn(state.cells[name], 'value') ||
-          !Object.hasOwn(state.cells[name], 'valueReceivedAt') || (state.cells[name].value != null &&
-            (!validInstant(state.cells[name].valueReceivedAt) || Date.parse(state.cells[name].valueReceivedAt) > Date.parse(state.feed.value.receivedAt)))) ||
-        (state.gatewayProgress && (!validInstant(state.gatewayProgress.checkedAt) ||
-          !validInstant(state.gatewayProgress.advancedAt) || !Number.isFinite(state.gatewayProgress.initialAgeMs) || state.gatewayProgress.initialAgeMs < 0))) {
+        DATA_PANELS.some(name => !validStoredCell(name, state.cells[name], state.feed.value.receivedAt)) ||
+        !validGatewayProgress(state.feed.value, state.gatewayProgress)) {
       throw new Error('contract_invalid');
     }
     // Pre-34 stores have no Today provenance and cannot prove the exactness
@@ -211,12 +280,13 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
       });
       // Best effort: keep the cleaned memory if storage fails. The next
       // accepted snapshot persists it; otherwise next boot repeats the clean.
-      try { write(stateFile, state, STATE_CAP); }
+      try { save(stateFile, state, STATE_CAP); }
       catch (error) { console.error('read-model: upgrade_write_failed', error?.code ?? 'unknown'); }
     }
+    immutableJson(state);
   } catch (error) { state = null; if (!isMissing(error)) { storageInvalid = true; rejections.data = 'contract_invalid'; } }
   try {
-    history = storedHistory(readJson(historyFile, HISTORY_CAP));
+    history = immutableJson(storedHistory(load(historyFile, HISTORY_CAP)));
   } catch (error) {
     history = null;
     if (!isMissing(error)) { historyStorageInvalid = true; rejections.history = 'history_write_failed'; }
@@ -224,41 +294,51 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   const accountFile = path.join(dataDir, 'account-history-state.json');
   const accountAlias = path.join(dataDir, 'account-history.json');
   // The journal can be the only file left between preservation and recovery.
-  const useAlias = !existsSync(accountFile) && (existsSync(accountAlias) || existsSync(`${accountAlias}.discontinuity.json`));
+  const present = file => fileRevision(file) || fileRevision(`${file}.discontinuity.json`);
+  let useAlias = false;
+  try { useAlias = !present(accountFile) && Boolean(present(accountAlias)); }
+  catch { /* The store checks both paths again before any append. */ }
   const accountShort = openAccountStore({ file: useAlias ? accountAlias : accountFile,
+    alternate: useAlias ? accountFile : accountAlias,
     format: ACCOUNT_HISTORY_FORMAT, cap: ACCOUNT_HISTORY_CAP, empty: emptyAccountHistory,
     validate: validateAccountHistory, clock, write });
   const accountDaily = openAccountStore({ file: path.join(dataDir, 'account-closes-state.json'),
     format: ACCOUNT_CLOSES_FORMAT, cap: ACCOUNT_CLOSES_CAP, empty: emptyAccountCloses,
     validate: validateAccountCloses, clock, write });
   const openedContinuity = openHistoryContinuity(continuityFile);
+  try { revisions.set(continuityFile, fileRevision(continuityFile)); }
+  catch { openedContinuity.writable = false; }
   let continuity = retainedContinuity(history?.points ?? [],
     openedContinuity.value.historySeq === history?.seq ? openedContinuity.value : null, history?.seq ?? null);
-  let historyView = historyRead(history, continuity);
+  let historyView = immutableJson(historyRead(history, continuity));
   try {
-    results = readJson(resultsFile, RESULTS_CAP);
+    results = load(resultsFile, RESULTS_CAP);
     if (results.format !== RESULTS_FORMAT || !validateContract('results', results.feed?.value).ok ||
         !validInstant(results.feed.generatedAdvancedAt) ||
         Date.parse(results.feed.generatedAdvancedAt) > Date.parse(results.feed.value.receivedAt)) throw new Error('contract_invalid');
+    immutableJson(results);
   } catch (error) {
     results = null;
     if (!isMissing(error)) { resultsStorageInvalid = true; rejections.results = 'contract_invalid'; }
   }
   try {
-    const stored = readJson(rejectionFile, 16384);
-    if (Object.keys(stored).some(k => !['data', 'history', 'results'].includes(k)) || Object.values(stored).some(r => !REASONS.includes(r))) throw new Error('contract_invalid');
+    const stored = load(rejectionFile, 16384);
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored) ||
+        Object.keys(stored).some(k => !['data', 'history', 'results'].includes(k)) ||
+        Object.values(stored).some(r => !REASONS.includes(r))) throw new Error('contract_invalid');
     rejections = { ...stored, ...rejections };
   } catch (error) { if (!isMissing(error)) rejections.data = 'contract_invalid'; }
   try {
-    fleet = readJson(fleetFile, CONTRACTS.limits['fleet-config'] + 4096);
+    fleet = load(fleetFile, CONTRACTS.limits['fleet-config'] + 4096);
     if (!validInstant(fleet.receivedAt) || !validateContract('fleet-config', fleet.value).ok) throw new Error('contract_invalid');
+    immutableJson(fleet);
   } catch (error) { fleet = null; if (!isMissing(error)) rejections['fleet-config'] = 'contract_invalid'; }
   const durableReasons = () => Object.fromEntries(Object.entries(rejections).filter(([k]) => ['data', 'history', 'results'].includes(k)));
   let savedReasons = JSON.stringify(durableReasons());
 
   // Keep the accepted payload intact for exact retries. The board selects
   // from feeds.data.value as well as the server's own panel projection.
-  let dataValue = observedData(state?.feed.value);
+  let dataValue = immutableJson(observedData(state?.feed.value));
   // Surface a blocked writer immediately and a truncated read on every
   // endpoint. A display limit must not become a persisted write rejection.
   function historyFeedReason() {
@@ -291,9 +371,18 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     const reasons = durableReasons();
     const encoded = JSON.stringify(reasons);
     if (encoded === savedReasons) return;
-    write(rejectionFile, reasons, 16384); savedReasons = encoded;
+    try { save(rejectionFile, reasons, 16384); }
+    catch (error) {
+      // A committed rejection must also be cleared by the next success,
+      // even when flushing its directory failed.
+      if (error.committed) savedReasons = encoded;
+      throw error;
+    }
+    savedReasons = encoded;
   }
   function reject(reason, status = 422, kind = 'data') {
+    try { unchanged(kind === 'results' ? resultsFile : stateFile); }
+    catch { return failed(503, 'refresh_failed'); }
     rejections[kind] = reason;
     try { persistReasons(); } catch { return failed(kind === 'results' ? 503 : 500, 'refresh_failed'); }
     return failed(status, reason);
@@ -326,12 +415,13 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     const served = validateContract('results', accepted.value);
     if (!served.ok) return { ...reject(served.reason, 422, 'results'),
       errors: served.errors.slice(0, 20).map(({ path, rule }) => ({ path, rule })) };
-    const next = { format: RESULTS_FORMAT, feed: { value: accepted.value, generatedAdvancedAt: accepted.generatedAdvancedAt } };
-    try { write(resultsFile, next, RESULTS_CAP); }
+    const next = immutableJson({ format: RESULTS_FORMAT, feed: { value: accepted.value, generatedAdvancedAt: accepted.generatedAdvancedAt } });
+    try { save(resultsFile, next, RESULTS_CAP); }
     catch (error) {
       // A rename may have committed before the directory fsync failed. Honor
       // that sequence in memory too; never let a retry replace committed data.
       if (error.committed) results = next;
+      if (!error.committed && error.code === 'ESTALE') return failed(503, 'refresh_failed');
       return reject('refresh_failed', 503, 'results');
     }
     results = next; delete rejections.results;
@@ -388,17 +478,18 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
           : dayObservedAt(accepted.value, name),
           valueSource: cell.retained ? state?.cells[name]?.valueSource ?? null : daySource(accepted.value, name) } : {}) }];
     }));
-    const next = { format: FORMAT, feed: { value: accepted.value, generatedAdvancedAt: accepted.generatedAdvancedAt }, gatewayProgress, cells };
+    const next = immutableJson({ format: FORMAT, feed: { value: accepted.value, generatedAdvancedAt: accepted.generatedAdvancedAt }, gatewayProgress, cells });
     let stateSyncFailed = false;
-    try { write(stateFile, next, STATE_CAP); }
+    try { save(stateFile, next, STATE_CAP); }
     catch (error) {
+      if (!error.committed && error.code === 'ESTALE') return failed(503, 'refresh_failed');
       if (!error.committed) return reject('refresh_failed', 500);
       // Rename already advanced the durable sequence. Record its history point
       // before replying, since the producer's retry will be a replay.
       stateSyncFailed = true;
     }
     const generationAdvanced = !state || Date.parse(accepted.value.generatedAt) > Date.parse(state.feed.value.generatedAt);
-    state = next; dataValue = nextValue; delete rejections.data;
+    state = next; dataValue = immutableJson(nextValue); delete rejections.data;
     // All three series advance in the snapshot step, with independent failure
     // handling. Neither account store can change desk bytes or compaction.
     if (generationAdvanced) {
@@ -414,19 +505,37 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     // An unreadable history store stays untouched until operator recovery.
     // Its independent alarm must not prevent the money board from advancing.
     if (!historyStorageInvalid) try {
-      const nextContinuity = structuredClone(continuity);
-      const nextHistory = appendHistory(history, accepted.value, selected, now, nextContinuity);
+      const nextContinuity = { ...continuity };
+      const nextHistory = immutableJson(appendHistory(history, accepted.value, selected, now, nextContinuity));
       if (nextHistory !== history) {
         // Each file is atomically replaced. Publish provenance first, then its
         // history sequence: a crash between renames leaves a mismatched sidecar
         // which startup/clients ignore. No partial write can assert continuity
         // for another version of the points.
-        const nextView = historyRead(nextHistory, nextContinuity);
         if (!openedContinuity.writable) throw new Error('continuity_write_failed');
-        write(continuityFile, nextContinuity, CONTINUITY_CAP);
-        try { write(historyFile, historyEnvelope(nextHistory), HISTORY_CAP); }
+        unchanged(historyFile);
+        const nextView = immutableJson(historyRead(nextHistory, nextContinuity));
+        let published = false;
+        try {
+          save(continuityFile, nextContinuity, CONTINUITY_CAP);
+          published = true;
+          save(historyFile, historyEnvelope(nextHistory), HISTORY_CAP);
+        }
         catch (error) {
-          if (error.committed) { history = nextHistory; continuity = nextContinuity; historyView = nextView; }
+          if (published && error.committed) {
+            history = nextHistory; continuity = nextContinuity; historyView = nextView;
+          } else if ((published || error.committed) && continuity.intervals.length) {
+            // A failed second rename must not erase the previous proof on
+            // restart. If restoring it also fails, use the same conservative
+            // projection a cold reader sees with a mismatched sidecar.
+            try { unchanged(historyFile); save(continuityFile, continuity, CONTINUITY_CAP); }
+            catch (restore) {
+              if (!restore.committed) {
+                continuity = retainedContinuity([], null, history.seq);
+                historyView = immutableJson(historyRead(history, continuity));
+              }
+            }
+          }
           throw error;
         }
         continuity = nextContinuity; historyView = nextView;
@@ -459,11 +568,11 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
       // ancillary receipt cannot be saved. Never fall back to the old KEEP.
       // Record the actual observation time even if the clock moved backwards;
       // the previous policy's receipt must not delay enforcing this one.
-      fleet = { value, receivedAt: now };
+      fleet = immutableJson({ value: structuredClone(value), receivedAt: now });
       fleetReceiptPending = true;
     }
     // Retry the original observation without renewing its age.
-    try { write(fleetFile, fleet, CONTRACTS.limits['fleet-config'] + 4096); }
+    try { save(fleetFile, fleet, CONTRACTS.limits['fleet-config'] + 4096); }
     catch { rejections['fleet-config'] = 'refresh_failed'; return failed(503, 'refresh_failed'); }
     fleetReceiptPending = false; delete rejections['fleet-config']; return { ok: true };
   }

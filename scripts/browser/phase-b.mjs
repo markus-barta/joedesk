@@ -1,8 +1,8 @@
 // Shared P3/P5 CI scenarios. No browser is launched by importing this module.
 import { readFileSync } from 'node:fs';
-import { configure, load, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
+import { checkPointer, configure, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
 import { WIDE_FONT } from './gate.mjs';
-import { setDeskDisclosures, deskRects } from './desk-disclosures.mjs';
+import { clickDeskDisclosures, readDeskRects } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../../fixtures/phase-b.json', import.meta.url)));
@@ -39,25 +39,28 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
       const tag = `${viewport.name} ${theme} ${mode} ranking refresh`;
       const data = deskRankingInitial(index);
       b.setNow(data.generatedAt);
-      const [initial] = await Promise.all([b.push(data), configure(page, viewport, theme)]);
+      const setup = visits[index - 1]?.theme === theme ? checkPointer : configure;
+      const [initial] = await Promise.all([b.push(data), setup(page, viewport, theme)]);
       check('AC-33', `${tag}: initial snapshot accepted`, initial.status === 200);
-      if (index === 0) await load(page, b.url);
-      else await page.evaluate('window.scrollTo(0, 0)');
-      await setDeskDisclosures(page, mode !== 'phone-row');
-      // Clicking disclosures can leave focus in the grid; settle the initial
-      // ranking before deliberately taking ownership of the moving J card.
-      await page.evaluate(`document.activeElement.blur(); document.body.click(); window.__joedesk.refresh()`);
+      // Disclosures render synchronously. Release any focus in the grid
+      // before refreshing, then settle the scroll before taking focus.
+      if (index === 0) await openDesk(page, b.url);
+      await page.evaluate(`(async () => {
+        window.scrollTo(0, 0);
+        await document.fonts.ready;
+        (${clickDeskDisclosures})(${mode !== 'phone-row'});
+        document.activeElement.blur(); document.body.click();
+        await window.__joedesk.refresh();
+      })()`);
       await waitFor(page, `[...document.querySelector('.desk-grid').children].map(e => e.id).join() === 'desk-j,desk-joel,desk-joe'`);
       const selector = mode === 'phone-row' ? '#desk-j .desk-row' : '#desk-j [data-term="today"]';
-      await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
-      await settle(page);
-      await page.evaluate(`(() => {
+      await settle(page, `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
+      await settle(page, `
         window.__rankAnchor = document.querySelector(${JSON.stringify(selector)});
         if (${JSON.stringify(mode)} === 'pinned-tip') {
           document.activeElement.blur(); __rankAnchor.click();
         } else __rankAnchor.focus({preventScroll:true});
-      })()`);
-      await settle(page);
+      `);
       const inspect = () => page.evaluate(`(() => {
         const a = window.__rankAnchor, tip = document.getElementById('tip');
         const rect = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
@@ -134,25 +137,25 @@ export function phaseBViews(mixed) {
 
 // A new board has a unique origin. Wait for that URL explicitly so the
 // previous document can't satisfy readiness while Chrome is navigating.
+async function openDesk(page, url) {
+  const target = url + '#desk';
+  await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+  await page.s('Page.navigate', { url: target });
+  await waitFor(page, `location.href === ${JSON.stringify(target)} &&
+    document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
+}
+
 export async function showPhaseB(page, url, { reuse, font }) {
-  if (!reuse) {
-    const target = url + '#desk';
-    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-    await page.s('Page.navigate', { url: target });
-    await waitFor(page, `location.href === ${JSON.stringify(target)} &&
-      document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
-  }
-  // Reset the previous wide override before reading the normal font.
-  await page.evaluate(`window.scrollTo(0, 0);
-    document.documentElement.style.setProperty('--font', ${JSON.stringify(font ?? '')})`);
-  // The exact fixture's history, clock and Results are unchanged.
-  if (reuse) await page.evaluate("window.__joedesk.refresh('state')");
-  // Opening the disclosures already waits for both paint frames. When
-  // they're open, settle the font and viewport change ourselves.
-  const opening = await page.evaluate(`document.fonts.ready.then(() =>
-    Boolean(document.querySelector('[data-desk-disclosure][aria-expanded="false"]')))`);
-  if (!opening) await settle(page);
-  await setDeskDisclosures(page, true);
+  if (!reuse) await openDesk(page, url);
+  // The exact fixture's history, clock and Results are unchanged. Reset
+  // the font even on reuse and always paint after the last real click.
+  await settle(page, `
+    window.scrollTo(0, 0);
+    document.documentElement.style.setProperty('--font', ${JSON.stringify(font ?? '')});
+    ${reuse ? "await window.__joedesk.refresh('state');" : ''}
+    await document.fonts.ready;
+    (${clickDeskDisclosures})(true);
+  `);
 }
 
 export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, mixed = false }) {
@@ -160,7 +163,10 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
   for (const { viewport, theme, font, data, reuse } of phaseBViews(mixed)) {
     if (!reuse) b = await newBoard();
     b.setNow(data.generatedAt);
-    const [accepted] = await Promise.all([b.push(data), configure(page, viewport, theme)]);
+    // Both fonts use the same emulation, even on a fresh mixed document.
+    // The first capture restores the viewport. Verify the pointer again.
+    const setup = font ? checkPointer : configure;
+    const [accepted] = await Promise.all([b.push(data), setup(page, viewport, theme)]);
     const fontTag = font ? '-wide' : '';
     const tag = `${viewport.name} ${theme}${fontTag} Phase B ${mixed ? 'mixed' : 'exact'}`;
     check('phase-b', `${tag}: real ingress accepts rev 10`, accepted.status === 200, accepted.body);
@@ -168,21 +174,15 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
     // JOED-153 wraps exact Today/Since figures in Results links. Dashes
     // remain direct children: measure every amount in both states.
     const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
-    const geometry = () => deskRects(page, selectors);
-    const before = mixed ? await geometry() : null;
-    const moneyContained = async state => {
-      const money = await page.evaluate(`Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
+    const inspection = `(() => {
+      const text = selector => document.querySelector(selector)?.innerText.replace(/\\s/g, '') ?? '';
+      const money = Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
         const range = document.createRange(); range.selectNodeContents(el);
         const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
         return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
-      })`);
-      check('AC-36', `${tag} ${state}: every detail amount fits its own fixed line`, money.length === 9 &&
-        money.every(m => m.left >= 0 && m.right >= 0 && m.height === 26), money);
-    };
-    await moneyContained('initial');
-    const inspect = () => page.evaluate(`(() => {
-      const text = selector => document.querySelector(selector)?.innerText.replace(/\\s/g, '') ?? '';
+      });
       return {
+        money, boxes: ${mixed ? `(${readDeskRects})(${JSON.stringify(selectors)})` : 'null'},
         day: text('[data-cell="hero.day"] .bn'), since: text('[data-cell="hero.since"] .bn'),
         percentages: [...document.querySelectorAll('#heroL .performance-pct')].map(e => e.textContent.replace(/\\s/g, '')),
         j: document.querySelector('#desk-j .desk-detail')?.innerText,
@@ -202,8 +202,14 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
         headerReason: document.getElementById('hdrHealth')?.dataset.reason,
         details: document.getElementById('healthPop')?.textContent,
       };
-    })()`);
-    let result = await inspect();
+    })()`;
+    const inspect = async state => {
+      const { money, boxes, ...result } = await page.evaluate(inspection);
+      check('AC-36', `${tag} ${state}: every detail amount fits its own fixed line`, money.length === 9 &&
+        money.every(m => m.left >= 0 && m.right >= 0 && m.height === 26), money);
+      return { result, boxes };
+    };
+    let { result, boxes: before } = await inspect('initial');
     if (mixed) {
       // Amy's A3: the not-exact Today no longer warns; J's not-exact open result keeps the regular-hours warning.
       check('phase-b', `${tag}: withheld values keep the open-result warning, never a red header, with the not-exact status facts`, mixedHeaderOk(result), result);
@@ -222,9 +228,8 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
       await page.evaluate('window.__joedesk.refresh()');
       await waitFor(page, `document.querySelectorAll('#heroL .performance-pct').length === 2`);
       await settle(page);
-      result = await inspect();
-      await moneyContained('recovered');
-      const after = await geometry();
+      const { result: exact, boxes: after } = await inspect('recovered');
+      result = exact;
       check('no-shift', `${tag}: recovery moves detail money only by the removed warnings`,
         after.length === 27 && JSON.stringify(before) === JSON.stringify(after), { before, after });
     }

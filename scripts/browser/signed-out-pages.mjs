@@ -42,10 +42,11 @@ try {
   let settingsValue = { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null };
   const panels = () => Object.fromEntries(f.data.desks.flatMap(desk => ['equity', 'dayPnl', 'openPnl', 'totalPnl'].map(key =>
     [`desks.${desk.id}.${key}`, { value: desk.money[key], state: 'broken', reason, retained: false, ageSeconds: 125 }])));
-  // Every recovery still loads a new document and workers. Reuse just
-  // this fixture server's successful script and stylesheet responses,
-  // including their exact MIME and security headers, across reloads.
+  // Every recovery still loads a new document and workers. Let Chrome
+  // reuse immutable modules, styles and their static JSON imports between
+  // documents instead of resending their bodies on every probe reload.
   const assets = new Map();
+  const staticJSON = /^(?:v\/[^/]+\/)?(?:market-calendar|(?:contracts|vendor\/calver)\/[^/]+)\.json$/;
   let reloadReads = null;
   async function serveAsset({ params, sessionId }) {
     const { requestId, request, responseStatusCode, responseHeaders, responseErrorReason } = params;
@@ -57,7 +58,9 @@ try {
     }
     if (responseStatusCode === 200 && !responseErrorReason) {
       const { body, base64Encoded } = await browser.send('Fetch.getResponseBody', { requestId }, sessionId);
-      assets.set(request.url, { responseCode: 200, responseHeaders,
+      assets.set(request.url, { responseCode: 200,
+        responseHeaders: responseHeaders.map(header => header.name.toLowerCase() === 'cache-control'
+          ? { ...header, value: 'private, max-age=3600, immutable' } : header),
         body: base64Encoded ? body : Buffer.from(body).toString('base64') });
     }
     return browser.send('Fetch.continueRequest', { requestId }, sessionId);
@@ -84,7 +87,7 @@ try {
       }
       const path = url.pathname.slice('/joe/'.length);
       if (!endpoints.includes(path)) {
-        if (/\.(?:m?js|css)$/.test(path)) await serveAsset(m);
+        if (/\.(?:m?js|css)$/.test(path) || staticJSON.test(path)) await serveAsset(m);
         else await browser.send('Fetch.continueRequest', { requestId }, m.sessionId);
         return;
       }
