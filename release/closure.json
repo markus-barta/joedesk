@@ -344,8 +344,8 @@
     },
     {
       "path": "release/data-migration.mjs",
-      "size": 14217,
-      "sha256": "eabcbe142f996b785265c7d542ebe46d393179ab8473d00f3f8617452b177d4c"
+      "size": 19468,
+      "sha256": "e07b32b160de4fd49d7538e7a98b27810148c31f69e74ee667ec443a69fc5d2c"
     },
     {
       "path": "release/preparation.json",
@@ -354,8 +354,8 @@
     },
     {
       "path": "release/versioning.mjs",
-      "size": 4110,
-      "sha256": "5582bff82d1f2f5f5b9310d79fd8d6bb4b8ea559ca29556ab29fb7f25ed3b12d"
+      "size": 4465,
+      "sha256": "0eaf1112e52d276ba3a52c4f5af94d311db9eef456fd4464c32998f6e5d6d81d"
     },
     {
       "path": "server.mjs",
@@ -394,8 +394,8 @@
     },
     {
       "path": "server/history-continuity.mjs",
-      "size": 1142,
-      "sha256": "b630ae9e047b5ff7300903a5b0da3e8ee32b56824e4f208fb5a95d8f6876b492"
+      "size": 1770,
+      "sha256": "9963dac51a391e21f5cc2ba6a35e9216a3735ad967c60bbe377f2442ce1a281c"
     },
     {
       "path": "server/history.mjs",

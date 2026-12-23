@@ -12,6 +12,7 @@ import { closeBrowserProcess } from '../scripts/browser/cdp.mjs';
 import { parseVersion, reserveVersion, compareReleases } from '../release/versioning.mjs';
 import { backupStore, restoreStore, migrateToV2, verifyBackup } from '../release/data-migration.mjs';
 import { createReadModel } from '../server/read-model.mjs';
+import { historyEnvelope, measureHistory } from '../server/history.mjs';
 import { ACCOUNT_HISTORY_CAP, ACCOUNT_CLOSES_CAP } from '../server/account-history.mjs';
 import { createBoardSettingsStore } from '../server/board-settings.mjs';
 import { healthProjection } from '../server/health.mjs';
@@ -1079,4 +1080,212 @@ test('P6 normal build verifies pinned offline bundle/closure; corruption, extra,
   execFileSync('git', ['init', '-q', root], { stdio: 'pipe' });
   assert.equal(run().status, 1, 'working-tree builds reject untracked payloads even with matching hashes');
   fs.appendFileSync(join(root, 'release/closure.json'), '\n'); assert.equal(run().status, 1);
+});
+
+test('release reservations stop before unsafe sequences and enforce exact UTC and channel strings', () => {
+  const prior = { ...next, version: '991231235958.0.0', release_sequence: Number.MAX_SAFE_INTEGER - 1 };
+  const last = reserveVersion(prior, '2099-12-31T23:59:59Z');
+  assert.equal(last.release_sequence, Number.MAX_SAFE_INTEGER);
+  assert.equal(last.version, '991231235959.0.0');
+  assert.throws(() => reserveVersion({ ...prior, release_sequence: last.release_sequence }, '2099-12-31T23:59:59Z'), /sequence_required/);
+  for (const utc of [['2099-12-31T23:59:59Z'], '2099-12-31T23:59:59.000Z', '2100-01-01T00:00:00Z'])
+    assert.throws(() => reserveVersion(prior, utc), /reservation_utc_second/);
+  for (const channel of [true, {}, ' ', 'stable\n', 'stable beta']) {
+    const bad = { ...prior, release_channel: channel };
+    assert.throws(() => reserveVersion(bad, '2099-12-31T23:59:59Z'), /sequence_required/);
+    assert.throws(() => compareReleases(bad, bad), /channel_mismatch/);
+  }
+  for (const value of [null, undefined, {}, { version: 123 }]) assert.throws(() => parseVersion(value), /version_required/);
+});
+
+test('release anchor orders exactly one legacy era and forbids reusing either boundary at another sequence', () => {
+  const anchor = prep.anchor, legacy = legacyDeployed;
+  const first = { ...next, version: anchor.first_calendar_version, release_sequence: anchor.first_calendar_sequence };
+  const before = { ...legacy, release_sequence: legacy.release_sequence - 1, version: '26.09.14.17.40' };
+  const after = { ...first, release_sequence: first.release_sequence + 1, version: '261016151219.0.0' };
+  for (const [a, b] of [[legacy, first], [before, after], [before, first]]) {
+    assert.equal(compareReleases(a, b, anchor), -1);
+    assert.equal(compareReleases(b, a, anchor), 1);
+  }
+  for (const [a, b] of [[{ ...before, version: legacy.version }, first], [{ ...before, version: '26.10.01' }, first],
+    [legacy, { ...after, version: first.version }], [legacy, { ...first, version: after.version }]]) {
+    assert.throws(() => compareReleases(a, b, anchor), /anchor_mismatch/);
+    assert.throws(() => compareReleases(b, a, anchor), /anchor_mismatch/);
+  }
+  const old = { ...before, version_scheme: 'legacy', version: '9007199254740993.2.0' };
+  assert.throws(() => compareReleases(legacy, old, anchor), /migration_anchor_required/);
+  assert.throws(() => compareReleases(old, legacy, anchor), /migration_anchor_required/);
+  const oldAnchor = { ...anchor, legacy_scheme: 'legacy', last_legacy_version: '9007199254740993.10.0' };
+  assert.equal(compareReleases(old, after, oldAnchor), -1);
+  assert.throws(() => compareReleases({ ...old, version: '9007199254740994.0.0' }, after, oldAnchor), /anchor_mismatch/);
+});
+
+test('migration preflights the exact clock skew and leaves failed stages retryable without changing existing stores', t => {
+  const root = temporary(t), source = join(root, 'v1'), backup = join(root, 'backup'), destination = join(root, 'stage');
+  fs.mkdirSync(source);
+  fs.writeFileSync(join(source, 'data.json'), '{"schema":"inspr.joe.household.v1"}');
+  const manifest = backupStore({ source, destination: backup, boardSchema: 'v1' });
+  const migrate = receivedAt => migrateToV2({ backup, destination, snapshot: ingress(), receivedAt });
+  const earlier = ms => new Date(Date.parse(NOW) - ms).toISOString();
+  for (const invalid of [null, [NOW], '2026-02-29T00:00:00.000Z', '2026-10-14T17:42:22Z'])
+    assert.throws(() => migrate(invalid), /migration_receipt_required/);
+  assert.throws(() => migrate(earlier(5001)), /migration_requires_valid_v2_producer/);
+  assert.equal(fs.existsSync(destination), false);
+  const open = fs.openSync;
+  // Account stores absorb their own errors. A data-only restart would pass.
+  for (const name of ['account-history-state.json', 'account-closes-state.json', 'history-state.json']) {
+    const fault = t.mock.method(fs, 'openSync', function(file, ...args) {
+      if (file === join(destination, name + '.next')) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+      return open.call(this, file, ...args);
+    });
+    assert.throws(() => migrate(NOW), /migration_acceptance_failed/, name);
+    fault.mock.restore();
+    assert.equal(fs.existsSync(destination), false);
+    assert.deepEqual(verifyBackup(backup), manifest);
+  }
+  assert.equal(migrate(earlier(5000)).seq, ingress().seq);
+  const staged = fs.readFileSync(join(destination, 'data-state.json'));
+  assert.equal(JSON.parse(staged).feed.value.receivedAt, earlier(5000));
+  assert.throws(() => migrate(NOW), /EEXIST/);
+  assert.deepEqual(fs.readFileSync(join(destination, 'data-state.json')), staged);
+});
+
+test('verification rejects ambiguous schema names and restore consumes verified bytes once', t => {
+  const root = temporary(t), source = join(root, 'v1'), backup = join(root, 'backup'), destination = join(root, 'restore');
+  fs.mkdirSync(source);
+  const body = '{"schema":"inspr.joe.household.v1"}';
+  fs.writeFileSync(join(source, 'data.json'), body);
+  for (const boardSchema of [['v1'], 'constructor', '__proto__', null])
+    assert.throws(() => backupStore({ source, destination: backup, boardSchema }), /backup_schema_required/);
+  fs.symlinkSync(source, join(root, 'alias'));
+  assert.throws(() => backupStore({ source, destination: join(root, 'alias', 'child'), boardSchema: 'v1' }), /overlaps/);
+  fs.mkdirSync(join(source, 'subdir'));
+  fs.symlinkSync(join(source, 'subdir'), join(root, 'nested'));
+  assert.throws(() => backupStore({ source, destination: root + '/nested/../child', boardSchema: 'v1' }), /overlaps/);
+  fs.rmdirSync(join(source, 'subdir'));
+  const manifest = backupStore({ source, destination: backup, boardSchema: 'v1' });
+  const file = join(backup, 'backup-manifest.json');
+  for (const invalid of [null, { ...manifest, boardSchema: ['v1'] }, { ...manifest, boardSchema: '__proto__' }]) {
+    fs.writeFileSync(file, JSON.stringify(invalid));
+    assert.throws(() => verifyBackup(backup), /backup_manifest_invalid/);
+  }
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  const mkdir = fs.mkdirSync;
+  t.mock.method(fs, 'mkdirSync', function(dir, ...args) {
+    if (dir === destination) fs.writeFileSync(join(backup, 'data.json'), 'changed after verification');
+    return mkdir.call(this, dir, ...args);
+  });
+  restoreStore({ backup, destination, boardSchema: 'v1' });
+  assert.equal(fs.readFileSync(join(destination, 'data.json'), 'utf8'), body);
+  assert.throws(() => verifyBackup(backup), /backup_digest_mismatch/);
+});
+
+test('v2 backup and restore preserve full v3 history beyond one page and the old 16 MiB file limit', t => {
+  const root = temporary(t), { source } = release39Store(root), backup = join(root, 'backup'), destination = join(root, 'restore');
+  const at = i => new Date(Date.parse(NOW) - (10000 - i) * 1200000).toISOString();
+  const desk = { money: { equity: { amount: '1.00000001', currency: 'EUR' } },
+    accounting: { periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) } };
+  const points = Array.from({ length: 10001 }, (_, i) => ({ t: at(i), desks: { j: desk, joe: desk }, totals: {} }));
+  const history = { schema: samples.history.schema, seq: 5, generatedAt: NOW, receivedAt: NOW, points };
+  const save = () => {
+    measureHistory(history);
+    fs.writeFileSync(join(source, 'history-state.json'), JSON.stringify(historyEnvelope(history)));
+  };
+  // Both halves validate separately. The duplicate straddles the page split.
+  points[5000].t = points[4999].t;
+  save();
+  assert.throws(() => backupStore({ source, destination: backup, boardSchema: 'v2' }), /backup_schema_mismatch/);
+  points[5000].t = at(5000);
+  save();
+  assert.ok(history.sizeBytes > 16 * 1024 * 1024);
+  const manifest = backupStore({ source, destination: backup, boardSchema: 'v2' });
+  assert.equal(manifest.files.find(f => f.name === 'history-state.json').size, history.sizeBytes);
+  restoreStore({ backup, destination, boardSchema: 'v2' });
+  assert.deepEqual(fs.readFileSync(join(destination, 'history-state.json')), fs.readFileSync(join(source, 'history-state.json')));
+  const reopened = createReadModel({ dataDir: destination, clock: () => NOW }).feeds().history;
+  assert.equal(reopened.reason, null);
+  assert.equal(reopened.value.points[0].t, at(0));
+  assert.equal(reopened.value.points.at(-1).t, NOW);
+  fs.truncateSync(join(source, 'history-state.json'), 32 * 1024 * 1024 + 1);
+  assert.throws(() => backupStore({ source, destination: join(root, 'oversized'), boardSchema: 'v2' }), /backup_file_invalid/);
+});
+
+function closeLedger() {
+  const close = { equityClose: { amount: '0.00000001', currency: 'EUR' },
+    observedAt: '2026-10-24T22:00:00.000Z', basis: '[null,"period","method"]' };
+  return { format: 'joedesk.desk-closes-store.v1', value: { schema: 'inspr.joe.desk-closes.v1',
+    timeZone: 'Europe/Vienna', days: [{ date: '2026-10-25', desks: { joe: close } }] } };
+}
+
+test('backfilled account and sparse desk closes retain journals, retry files and damaged evidence byte for byte', t => {
+  const root = temporary(t), { source } = release39Store(root), backup = join(root, 'backup'), destination = join(root, 'restore');
+  fs.renameSync(join(source, 'account-history-state.json'), join(source, 'account-history.json'));
+  for (const name of ['account-history.json', 'desk-closes-state.json']) {
+    const store = name === 'account-history.json' ? JSON.parse(fs.readFileSync(join(source, name))) : closeLedger();
+    const marker = { at: NOW, reason: 'contract_invalid', preservedAs: name + '.damaged-' + NOW + '-2' };
+    fs.writeFileSync(join(source, name), JSON.stringify({ ...store, discontinuity: marker }));
+    fs.writeFileSync(join(source, name + '.discontinuity.json'), JSON.stringify(marker));
+    for (const evidence of [marker.preservedAs, name + '.next', name + '.discontinuity.json.next'])
+      fs.writeFileSync(join(source, evidence), Buffer.from([255, 0, 123]));
+  }
+  const manifest = backupStore({ source, destination: backup, boardSchema: 'v2' });
+  assert.deepEqual(verifyBackup(backup), manifest);
+  restoreStore({ backup, destination, boardSchema: 'v2' });
+  for (const name of fs.readdirSync(source))
+    assert.deepEqual(fs.readFileSync(join(destination, name)), fs.readFileSync(join(source, name)));
+  const account = createReadModel({ dataDir: destination }).accountHistory();
+  assert.equal(account.points.length, 1);
+  assert.equal(account.discontinuity.preservedAs, 'account-history.json.damaged-' + NOW + '-2');
+  fs.copyFileSync(join(source, 'account-history.json'), join(source, 'account-history-state.json'));
+  assert.throws(() => backupStore({ source, destination: join(root, 'ambiguous'), boardSchema: 'v2' }), /backup_schema_mismatch/);
+});
+
+test('desk close validation rejects invalid dates, basis, money, metadata and conflicting loss markers', t => {
+  const root = temporary(t), { source } = release39Store(root), name = 'desk-closes-state.json';
+  const marker = { at: NOW, reason: 'contract_invalid', preservedAs: name + '.damaged-' + NOW };
+  fs.writeFileSync(join(source, name + '.discontinuity.json'), JSON.stringify(marker));
+  for (const change of [
+    (s, day, close) => { close.observedAt = '2026-10-24T21:59:59.999Z'; },
+    (s, day, close) => { close.basis = '[]'; },
+    (s, day, close) => { close.basis = '{'; },
+    (s, day, close) => { close.equityClose.amount = '0.000000001'; },
+    (s, day) => { day.desks = {}; },
+    (s, day) => { s.value.days.push(day); },
+    s => { s.extra = true; },
+    s => { s.discontinuity = { ...marker, preservedAs: marker.preservedAs + '-1' }; },
+    s => { s.discontinuity = { ...marker, at: '2026-10-14T17:42:22.001Z' }; },
+  ]) {
+    const stored = closeLedger(), day = stored.value.days[0];
+    change(stored, day, day.desks.joe);
+    fs.writeFileSync(join(source, name), JSON.stringify(stored));
+    assert.throws(() => backupStore({ source, destination: join(root, 'bad'), boardSchema: 'v2' }), /contract_invalid|backup_schema_mismatch/);
+  }
+  assert.equal(fs.existsSync(join(root, 'bad')), false);
+});
+
+test('backup rejects invalid primary store metadata and invalid UTF-8 before creating any files', t => {
+  const root = temporary(t), { source } = release39Store(root), destination = join(root, 'invalid');
+  for (const [file, change] of [
+    ['data-state.json', s => { delete s.cells; }],
+    ['data-state.json', s => { s.gatewayProgress.initialAgeMs = -1; }],
+    ['data-state.json', s => { s.feed.generatedAdvancedAt = '2026-10-14T17:42:22.001Z'; }],
+    ['history-state.json', s => { s.value.sizeBytes++; }],
+    ['results-state.json', s => { delete s.feed.generatedAdvancedAt; }],
+    ['fleet-receipt.json', s => { s.receivedAt = 'bad'; }],
+    ['feed-rejections.json', s => { s.data = 'unknown'; }],
+    ['history-continuity.json', s => { s.historySeq = null; s.intervals = [[NOW, '2026-10-15T00:00:00.000Z']]; }],
+  ]) {
+    const path = join(source, file), before = fs.readFileSync(path), stored = JSON.parse(before);
+    change(stored);
+    fs.writeFileSync(path, JSON.stringify(stored));
+    assert.throws(() => backupStore({ source, destination, boardSchema: 'v2' }), /backup_schema_mismatch/, file);
+    fs.writeFileSync(path, before);
+  }
+  const file = join(source, 'data-state.json'), bytes = fs.readFileSync(file);
+  const offset = bytes.indexOf('"label":"');
+  assert.ok(offset > 0);
+  bytes[offset + 9] = 255;
+  fs.writeFileSync(file, bytes);
+  assert.throws(() => backupStore({ source, destination, boardSchema: 'v2' }), /invalid_utf8/);
+  assert.equal(fs.existsSync(destination), false);
 });

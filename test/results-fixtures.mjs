@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSync, symlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSync, symlinkSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { validateContract } from '../contracts/index.mjs';
 import { anonymizeResults, assertAlreadyAnonymous, nonIdentifyingProjection, resultsStringPolicies } from '../scripts/anonymize-results.mjs';
 import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
+import { stats } from '../scripts/benchmark-period-base.mjs';
 import { setDeploymentPins } from '../scripts/set-deployment-pins.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 
@@ -278,4 +279,77 @@ test('deployment pin output passes the repo release checker with only a temporar
     const result = check(invalid);
     assert.equal(result.status, 1); assert.match(result.stderr, /contract_set_mismatch/);
   }
+});
+
+test('Results CLI refuses shadowed identifiers and malformed UTF-8 before anonymizing or checking', t => {
+  const dir = temporary(t), file = join(dir, 'input.json'), output = join(dir, 'output.json');
+  const body = JSON.stringify(anonymizeResults(injected()).output);
+  const marker = '"id":"rt-anon-1"';
+  assert.ok(body.includes(marker));
+  const invalid = Buffer.from(body);
+  invalid[invalid.indexOf('company-1')] = 255;
+  for (const bytes of [invalid, body.replace(marker, '"id":"private-id",' + marker),
+    body.replace(marker, '"\\u0069d" : "private-id", ' + marker),
+    '{"trades":[{"company":"private-id"}],' + body.slice(1)]) {
+    writeFileSync(file, bytes);
+    for (const args of [[file, output], ['--check', file]]) {
+      const result = run(args);
+      assert.equal(result.status, 2);
+      assert.equal(result.stdout, '');
+      assert.match(result.stderr, /^(duplicate JSON key|invalid JSON) at \$\n$/);
+      assert.equal(existsSync(output), false);
+    }
+  }
+  const escaped = injected();
+  escaped.trades[0].company = 'synthetic{"id":"value"}\\';
+  writeFileSync(file, JSON.stringify(escaped, null, 2));
+  assert.equal(run([file, output]).status, 0);
+  assert.equal(run(['--check', output]).status, 0);
+  const link = join(dir, 'input-link.json');
+  symlinkSync(output, link);
+  const linked = run(['--check', link]);
+  assert.equal(linked.status, 1);
+  assert.equal(linked.stderr, 'input read failed at $\n');
+  assert.match(run(['--check', '--check']).stderr, /^usage:/);
+  truncateSync(file, 32 * 1024 * 1024 + 1);
+  const oversized = run(['--check', file]);
+  assert.equal(oversized.status, 2);
+  assert.equal(oversized.stderr, 'invalid results contract at $\n');
+});
+
+test('Results anonymizer rejects non-JSON inputs and removes only its own failed write', t => {
+  for (const change of [v => { delete v.trades[0]; }, v => { v.trades[0].company = v; }, v => { v.seq = 1n; }]) {
+    const value = injected();
+    change(value);
+    assert.throws(() => anonymizeResults(value), { message: 'invalid results contract at $', exitCode: 2 });
+  }
+  const dir = temporary(t), file = join(dir, 'input.json'), output = join(dir, 'output.json');
+  writeFileSync(file, JSON.stringify(injected()));
+  // Isolate the built-in fs fault from the test process and the CLI's reads.
+  const failure = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const write = fs.writeFileSync;
+    fs.writeFileSync = fd => { write(fd, 'partial'); throw new Error('private error'); };
+    syncBuiltinESMExports();
+    const { main } = await import('./scripts/anonymize-results.mjs');
+    try { main(process.argv.slice(1)); } catch (error) { console.error(error.message); process.exitCode = error.exitCode; }
+  `, file, output], { encoding: 'utf8' });
+  assert.equal(failure.status, 1);
+  assert.equal(failure.stderr, 'output write failed at $\n');
+  assert.equal(existsSync(output), false);
+  assert.equal(run([file, output]).status, 0);
+});
+
+test('period benchmark reports the median and nearest-rank p95 for the actual sample size', () => {
+  const measure = values => stats(values.map(ms => ({ ms })), 'ms');
+  assert.deepEqual(measure([0]), { median: 0, p95: 0, max: 0 });
+  assert.deepEqual(measure([2, 0, 1]), { median: 1, p95: 2, max: 2 });
+  assert.deepEqual(measure([0.12344, 1.12348]), { median: 0.6235, p95: 1.1235, max: 1.1235 });
+  for (const n of [20, 21, 200]) {
+    const values = Array.from({ length: n }, (_, i) => n - i);
+    assert.deepEqual(measure(values), { median: (n + 1) / 2, p95: Math.ceil(n * 0.95), max: n });
+  }
+  for (const values of [[], [NaN], [Infinity], [-1], [1, undefined], ['1']])
+    assert.throws(() => measure(values), /invalid_timing_sample/);
 });
