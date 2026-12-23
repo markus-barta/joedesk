@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, readdirSync, mkdtempSync, lstatSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, readdir, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 import { createJoeServer, resolveInboxToken } from '../server.mjs';
 import { viennaDay } from '../time.mjs';
@@ -1900,6 +1900,90 @@ test('account history headers: use the account receipt and reason across indepen
   next.brokerAccount.observedAt = next.generatedAt;
   assert.equal((await s.push(next)).body.accountClosesReason, 'history_write_failed');
   await check(at(90000), null);
+});
+
+test('storage refuses linked retry files before truncation and can reuse a regular interrupted write', async () => {
+  const dir = mkdtempSync(join(ROOT, 'retry-')), file = join(dir, 'history-state.json'), tmp = `${file}.next`;
+  atomicWrite(file, { seq: 1 }, 100, 0o644);
+  for (const create of [link, symlink]) {
+    await create(file, tmp);
+    assert.throws(() => atomicWrite(file, { seq: 2 }, 100));
+    assert.equal(await readFile(file, 'utf8'), '{"seq":1}');
+    assert.equal((await stat(file)).mode & 0o777, 0o644);
+    await unlink(tmp);
+  }
+  await writeFile(tmp, 'partial write with a longer tail');
+  atomicWrite(file, { seq: 2 }, 100);
+  assert.equal(await readFile(file, 'utf8'), '{"seq":2}');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(dir), ['history-state.json']);
+});
+
+test('startup rejects invalid UTF-8 inside a stored JSON string without changing the bytes', async t => {
+  const s = await setup(t), value = snapshot();
+  value.source.label = 'fixture-label';
+  assert.equal((await s.push(value)).status, 200);
+  await s.close();
+  const file = join(s.dataDir, 'data-state.json'), bytes = await readFile(file);
+  const offset = bytes.indexOf(value.source.label);
+  assert.ok(offset > 0);
+  bytes[offset] = 0xff;
+  await writeFile(file, bytes);
+  const cold = await setup(t, { dataDir: s.dataDir });
+  const health = (await cold.request('/joe/healthz')).body;
+  assert.deepEqual(health.feeds.data, { state: 'broken', reason: 'contract_invalid', ageSeconds: null });
+  assert.equal(health.gateway.confirmed, false);
+  assert.equal(health.feeds.history.state, 'fresh');
+  assert.equal((await cold.push(snapshot(102, 1000))).status, 503);
+  assert.deepEqual(await readFile(file), bytes);
+});
+
+test('an unreadable continuity file reports the blocked history writer before the next snapshot', async t => {
+  const s = await setup(t);
+  assert.equal((await s.push(snapshot())).status, 200);
+  await s.close();
+  const file = join(s.dataDir, 'history-continuity.json');
+  await rename(file, `${file}.saved`);
+  await mkdir(file);
+  const cold = await setup(t, { dataDir: s.dataDir });
+  const health = (await cold.request('/joe/healthz')).body;
+  assert.deepEqual(health.feeds.history, { state: 'broken', reason: 'history_write_failed', ageSeconds: 0 });
+  assert.equal(health.feeds.data.state, 'fresh');
+  const history = await cold.request('/joe/history.json');
+  assert.equal(history.headers.get('x-joe-feed-reason'), 'history_write_failed');
+  assert.equal(history.body.points.length, 1);
+  cold.time.ms = 1000;
+  assert.equal((await cold.push(snapshot(102, 1000))).body.historyReason, 'history_write_failed');
+  assert.equal(cold.model.feeds().data.value.seq, 102);
+  assert.equal(cold.model.feeds().history.value.seq, 1);
+  assert.ok((await stat(file)).isDirectory());
+});
+
+test('a limited v2 view reports the same reason on history, state and health without shortening the store', async t => {
+  const dataDir = mkdtempSync(join(ROOT, 'limited-')), file = join(dataDir, 'history-state.json');
+  const points = Array.from({ length: 10001 }, (_, i) => ({
+    t: at((i - 10000) * 900000), totals: {},
+    desks: { [i % 2 ? 'joe' : 'j']: { money: { equity: { amount: '0', currency: 'EUR' } } } },
+  }));
+  const value = { ...historySeries(0), points };
+  measureHistory(value);
+  atomicWrite(file, historyEnvelope(value), HISTORY_CAP);
+  const s = await setup(t, { dataDir });
+  const history = await s.request('/joe/history.json');
+  assert.equal(history.body.points.length, 10000);
+  assert.equal(history.body.reason, 'history_size_limit');
+  assert.equal(history.headers.get('x-joe-feed-reason'), 'history_size_limit');
+  const state = (await s.request('/joe/state.json')).body;
+  assert.equal(state.feeds.history.reason, 'history_size_limit');
+  assert.equal(state.panels.history.reason, 'history_size_limit');
+  assert.deepEqual((await s.request('/joe/healthz')).body.feeds.history,
+    { state: 'broken', reason: 'history_size_limit', ageSeconds: 0 });
+  s.time.ms = 1000;
+  assert.equal(s.model.accept(snapshot(101, 1000)).ok, true);
+  const saved = JSON.parse(await readFile(file)).value;
+  assert.equal(saved.points.length, 10002);
+  assert.deepEqual(saved.points[0], points[0]);
+  assert.equal(saved.reason, undefined);
 });
 
 test('P2 storage: data and history write failures are explicit and preserve independent last-good', async t => {

@@ -223,7 +223,9 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   }
   const accountFile = path.join(dataDir, 'account-history-state.json');
   const accountAlias = path.join(dataDir, 'account-history.json');
-  const accountShort = openAccountStore({ file: !existsSync(accountFile) && existsSync(accountAlias) ? accountAlias : accountFile,
+  // The journal can be the only file left between preservation and recovery.
+  const useAlias = !existsSync(accountFile) && (existsSync(accountAlias) || existsSync(`${accountAlias}.discontinuity.json`));
+  const accountShort = openAccountStore({ file: useAlias ? accountAlias : accountFile,
     format: ACCOUNT_HISTORY_FORMAT, cap: ACCOUNT_HISTORY_CAP, empty: emptyAccountHistory,
     validate: validateAccountHistory, clock, write });
   const accountDaily = openAccountStore({ file: path.join(dataDir, 'account-closes-state.json'),
@@ -257,8 +259,16 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   // Keep the accepted payload intact for exact retries. The board selects
   // from feeds.data.value as well as the server's own panel projection.
   let dataValue = observedData(state?.feed.value);
+  // Surface a blocked writer immediately and a truncated read on every
+  // endpoint. A display limit must not become a persisted write rejection.
+  function historyFeedReason() {
+    if (!openedContinuity.writable) return 'history_write_failed';
+    if (rejections.history) return rejections.history;
+    if (historyView.value?.reason === 'history_size_limit') return 'history_size_limit';
+    return history ? null : 'feed_not_received';
+  }
   const feeds = () => ({ data: { ...state?.feed, value: dataValue, gatewayProgress: state?.gatewayProgress, reason: rejections.data ?? (state ? null : 'feed_not_received') },
-    history: { value: historyView.value, reason: rejections.history ?? (history ? null : 'feed_not_received') },
+    history: { value: historyView.value, reason: historyFeedReason() },
     results: { ...results?.feed, reason: rejections.results ?? (results ? null : 'feed_not_received') },
     'fleet-config': { value: fleet?.value, receivedAt: fleet?.receivedAt, reason: rejections['fleet-config'] ?? (fleet ? null : 'feed_not_received') } });
   const readFeeds = now => {
