@@ -257,3 +257,85 @@ test('decision timeline: the heading follows visible decisions and returns to De
   assert.equal(page.title(), 'Desk changes');
   assert.match(page.list.parentElement.querySelector('.sub').textContent, /while JoeDesk was open/);
 });
+
+test('retained observations survive many appends, a storage outage and a reload with their context intact', () => {
+  const storage = stored([]), events = createObservedEvents(storage, null);
+  const write = storage.setItem;
+  events.observe(snapshot(0, desk));
+  for (let i = 1; i <= 350; i++) {
+    if (i === 100) storage.setItem = () => { throw new DOMException('Full', 'QuotaExceededError'); };
+    if (i === 300) storage.setItem = write;
+    events.observe(snapshot(i, { ...desk, action: `Change ${i}`, issues: [`Issue ${i}`] }));
+    assert.equal(events.recent(1)[0].summary, `Change ${i}\nIssue · Issue ${i}`);
+  }
+  assert.equal(events.recent().length, SHOWN_EVENTS);
+  assert.deepEqual(events.recent(0), []);
+  assert.equal(storage.records().length, 700);
+  const restored = createObservedEvents(storage, null).recent(Infinity);
+  assert.equal(restored.length, 350);
+  assert.equal(restored.at(-1).summary, 'Change 1\nIssue · Issue 1');
+  assert.deepEqual(events.recent(Infinity), restored);
+});
+
+test('sparse snapshots skip holes, preserve the last valid baseline and avoid no-change writes', () => {
+  const storage = stored([]), events = createObservedEvents(storage, null);
+  for (const data of [{ generatedAt: at(1) }, snapshot(2, null, {}, { ...desk, state: 'unknown' }),
+    { ...snapshot(3, desk), generatedAt: '2026-02-31T12:00:00.000Z' }]) events.observe(data);
+  assert.equal(events.baseline(), false);
+  events.observe(snapshot(1, desk));
+  events.observe(snapshot(2, null, desk));
+  events.observe(snapshot(5, null));
+  assert.equal(storage.writes(), 0);
+  events.observe(snapshot(3, undefined, { ...desk, action: 'New', issues: ['a|b'] }));
+  events.observe(snapshot(4, { ...desk, action: 'New', issues: ['a', 'b'] }));
+  assert.deepEqual(events.recent().map(e => e.summary), ['A · b', 'New\nIssue · A|b']);
+  const rows = [, null, ...events.recent(), undefined];
+  assert.deepEqual(filterTimeline(rows), events.recent());
+  assert.deepEqual(timelineCounts(rows), { moments: 2, decisions: 1, issues: 2, learning: 0 });
+});
+
+test('large sparse timeline keeps old matches across rapid switches and regroups a replay', t => {
+  const base = { deskId: 'j', snapshotAt: at(1), sourceLabel: 'Paper book' };
+  const raw = Array.from({ length: 10000 }, (_, i) => i % 2 ? null :
+    { ...base, deskId: 'joe', snapshotAt: at(i + 10), kind: 'issues', summary: String(i) });
+  raw.push({ ...base, kind: 'action', summary: 'Earliest' }, { ...base, kind: 'issues', summary: 'Wide spread' });
+  const page = interactiveView(t, stored(raw));
+  for (let i = 0; i < 5; i++) {
+    page.choose('joe', 'issues');
+    assert.match(page.status(), /^5000 moments · 0 decisions · 5000 issues/);
+    page.choose('joel', 'learning');
+    assert.ok(page.list.hidden);
+    page.choose('j', 'decisions');
+    assert.equal(page.list.querySelector('div > div').textContent, 'Earliest\nIssue · Wide spread');
+  }
+  page.events.observe(snapshot(0, desk));
+  page.events.observe(snapshot(1, { ...desk, action: 'Replay' }));
+  page.render();
+  assert.ok(page.list.hidden);
+  page.choose('j', 'all');
+  assert.match(page.status(), /^1 moment · 0 decisions · 1 issue/);
+  assert.deepEqual(page.events.recent().map(e => e.summary), ['Replay', 'Wide spread', 'Earliest']);
+  page.events.observe(snapshot(20000, { ...desk, action: 'Latest' }));
+  page.choose('all', 'decisions');
+  assert.deepEqual(page.events.recent().map(e => e.summary), ['Latest']);
+});
+
+test('remounting the events panel retires its previous filters and restores the original heading', t => {
+  const page = interactiveView(t, stored([]));
+  page.events.observe(snapshot(0, desk));
+  page.events.observe(snapshot(1, { ...desk, action: 'Waiting' }));
+  page.render();
+  assert.equal(page.title(), 'Decision timeline');
+  const next = createObservedEvents(null, page.list);
+  assert.equal(page.title(), 'Desk changes');
+  assert.equal(page.controls.onchange, null);
+  page.events.observe(snapshot(2, desk));
+  page.events.recent();
+  page.events.dispose();
+  const selectors = () => page.list.parentElement.querySelectorAll('select[aria-controls="events"]').length;
+  assert.equal(selectors(), 2);
+  assert.equal(page.title(), 'Desk changes');
+  next.dispose();
+  next.dispose();
+  assert.equal(selectors(), 0);
+});

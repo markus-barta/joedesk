@@ -164,12 +164,12 @@ function importer(t) {
   mkdirSync(data);
   const file = name => join(data, name);
   const contents = () => Object.fromEntries(readdirSync(data).map(name => [name, readFileSync(file(name), 'utf8')]));
-  function run(rows, flags = [], { jsonl = false, reject = false } = {}) {
+  function run(rows, flags = [], { jsonl = false, reject = false, raw = false } = {}) {
     const input = join(dir, jsonl ? 'input.jsonl' : 'input.json');
-    writeFileSync(input, jsonl ? rows.map(r => JSON.stringify(r)).join('\n') + '\n' : JSON.stringify(rows));
+    writeFileSync(input, raw ? rows : jsonl ? rows.map(r => JSON.stringify(r)).join('\n') + '\n' : JSON.stringify(rows));
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/backfill-history.mjs', import.meta.url)),
       '--data-dir', data, '--input', input, ...flags], { encoding: 'utf8' });
-    if (reject) { assert.notEqual(result.status, 0); return; }
+    if (reject) { assert.equal(result.status, 1); assert.equal(result.stdout, ''); return result.stderr.trim(); }
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout);
   }
@@ -178,6 +178,73 @@ function importer(t) {
 const historyName = 'history-state.json', accountName = 'account-history.json';
 const deskDays = 'desk-closes-state.json', accountDays = 'account-closes-state.json';
 const apply = ['--apply'], fill = ['--apply', '--fill-null-gaps'];
+
+test('JSONL preserves split UTF-8 and a final unterminated row, validating even the last duplicate before apply', t => {
+  const { run, value, contents } = importer(t);
+  const first = row(at(0)), last = row(at(minute));
+  first.desks.j.historyBasis = 'évidence';
+  const line = JSON.stringify(first);
+  const prefix = ' '.repeat(65535 - line.indexOf('é')) + line + '\r\n\n';
+  const raw = { raw: true, jsonl: true };
+  for (const [bad, reason] of [
+    ['{"private-sentinel":', 'invalid_json'],
+    [Buffer.from([0xc3]), 'invalid_utf8'],
+    [JSON.stringify({ ...first, desks: { j: { money: {} } } }), 'contract_invalid'],
+    [JSON.stringify({ ...first, desks: { j: { money: { equity: null } } } }), 'contract_invalid'],
+    [JSON.stringify({ ...first, account: { observedAt: last.t, equity: null, cash: null,
+      reasons: { equity: 'source_unavailable', cash: 'source_unavailable' } } }), 'contract_invalid'],
+  ]) {
+    const body = Buffer.concat([Buffer.from(prefix), Buffer.from(bad)]);
+    assert.equal(run(body, apply, { ...raw, reject: true }), 'backfill-history: ' + reason);
+    assert.deepEqual(contents(), {});
+  }
+  const body = prefix + (line + '\n').repeat(1000) + JSON.stringify(last);
+  const result = run(body, apply, raw);
+  assert.deepEqual(result.history, { added: 2, skipped: 1000, gapFilled: 0 });
+  assert.deepEqual(value(historyName).points, [deskRow(first), deskRow(last)]);
+  const before = contents();
+  assert.deepEqual(run(body, apply, raw).files, []);
+  assert.deepEqual(contents(), before);
+});
+
+test('repairing missing desk endpoints cannot extend a sibling’s continuity proof to unobserved values', t => {
+  const { run, file, value, contents } = importer(t);
+  const points = [0, 60, 120, 180, 240].map(m => deskRow(row(at(m * minute))));
+  points[2].desks.joe = { money: { equity: null, reasons: { equity: 'desk_unmapped' } } };
+  run(points, apply);
+  const seq = value(historyName).seq, sidecar = file('history-continuity.json');
+  const intervals = points.slice(1).map((point, i) => [points[i].t, point.t]);
+  writeFileSync(sidecar, JSON.stringify({ ...emptyContinuity(seq), intervals }));
+  const repairs = points.slice(1, 3).map(({ t }) => ({ t, desks: { joe: { money: { equity: eur('0') } } } }));
+  const before = contents();
+  assert.deepEqual(run(repairs, apply).files, []);
+  const preview = run(repairs, ['--fill-null-gaps']);
+  assert.equal(preview.summary.history.gapsRemaining, 3);
+  assert.deepEqual(contents(), before);
+  assert.deepEqual(run(repairs, fill), { ...preview, mode: 'apply' });
+  assert.deepEqual(read(sidecar), { ...emptyContinuity(seq + 1), intervals: intervals.slice(-1) });
+  assert.deepEqual(value(historyName).points.map(p => p.desks.j), points.map(p => p.desks.j));
+  assert.deepEqual(value(historyName).points.filter(p => p.desks.joe).map(p => p.t), repairs.map(p => p.t));
+  const repaired = contents();
+  assert.deepEqual(run(repairs, fill).files, []);
+  assert.deepEqual(contents(), repaired);
+});
+
+test('backfill requires the recorder’s exact loss timestamp and collision suffix before replacing any store', t => {
+  const { run, file, contents } = importer(t);
+  const journal = file(accountName + '.discontinuity.json');
+  const base = `${accountName}.damaged-`;
+  for (const name of [at(day), at(0) + '-0', at(0) + '-01', 'unknown']) {
+    writeFileSync(journal, JSON.stringify({ at: at(0), reason: 'contract_invalid', preservedAs: base + name }));
+    const before = contents();
+    run([row(at(day))], apply, { reject: true });
+    assert.deepEqual(contents(), before);
+  }
+  const marker = { at: at(0), reason: 'contract_invalid', preservedAs: base + at(0) + '-2' };
+  writeFileSync(journal, JSON.stringify(marker));
+  run([row(at(day))], apply);
+  assert.deepEqual(read(file(accountName)).discontinuity, marker);
+});
 
 test('backfill previews JSON and JSONL, writes ordered private stores, and is byte-idempotent', t => {
   const { run, contents, file, value, data } = importer(t);

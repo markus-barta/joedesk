@@ -1,6 +1,15 @@
 // Board display values only. Shared validation with the server; no policy or
 // broker settings live here. Dates are calendar dates, independent of timezone.
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Validate the same plain fields that will be sent. A getter or a hidden
+// toJSON hook could otherwise turn a reviewed amount into a clear operation.
+function object(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && Reflect.ownKeys(value).every(key => {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    return typeof key === 'string' && field.enumerable && Object.hasOwn(field, 'value');
+  });
+}
 const calendarDate = /^(?!0000)\d{4}-\d{2}-\d{2}$/;
 
 // Use only known paths, even for unexpected keys. Never echo arbitrary text or

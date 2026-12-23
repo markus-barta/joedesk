@@ -671,3 +671,83 @@ test('JOED-145 absolute-grid compaction is byte-idempotent, including the 2,880-
     assert.deepEqual(trimmed.points.slice(1), full.points.slice(1));
   }
 });
+
+test('multi-year Curve dates span the plot and overview without one grid line per day', async () => {
+  const { overviewSvg } = await builders('history.js', ['overviewSvg']);
+  const start = Date.parse('1990-04-04T11:00:00.000Z'), end = K0;
+  assert.equal(wallTicks(K0, K0 + 100 * DAY, 1440).length, 100);
+  assert.deepEqual(wallTicks(K0, K1, 0), []);
+  assert.deepEqual(wallTicks(NaN, K1, 60), []);
+  assert.deepEqual(axisLabels(K0, K0, 800), []);
+  for (const width of [240, 800]) {
+    const labels = axisLabels(start, end, width);
+    const px = x => (x - start) / (end - start) * width;
+    assert.ok(labels.length >= 2 && labels.length <= width / 56);
+    assert.ok(px(labels.at(-1).x) > width / 2);
+    for (const [i, label] of labels.entries()) {
+      assert.match(label.text, / (19|20)\d\d$/);
+      assert.equal(timeHM(new Date(label.x).toISOString()), '00:00');
+      if (i) assert.ok(px(label.x) - px(labels[i - 1].x) >= 56);
+      assert.ok(px(label.x) + label.text.length * 6.4 <= width);
+    }
+    const model = { models: [{ id: 'j', lines: [{ x: start, v: 50 }, { x: end, v: 52 }] }] };
+    const mini = htmlDocument(overviewSvg(model, [start, end], [[]], [], width, 54));
+    assert.deepEqual(mini.querySelectorAll('text').map(t => t.textContent), labels.map(l => l.text));
+    assert.ok(mini.querySelectorAll('line').length <= width / 56 + 1);
+  }
+});
+
+test('sparse Curve keeps gaps separate and attributes keyboard readings to the drawn selection', async t => {
+  const { chooseHistoryDesk } = await import('../public/joe/history.js');
+  const h = zoomedHistory(t, 4, 'money', 29);
+  const el = document.getElementById('histChart');
+  const columns = hm.toColumns([0, 1, 2, 3].map(i => row(K0 + i * DAY, { j: 50 + i, joe: 80 + i })));
+  delete columns.desks.joel;
+  Object.assign(HS, { preset: 'all', follow: true, view: null });
+  const ctx = { now: new Date(K0 + 3 * DAY).toISOString(), states: { history: { value: { columns } } } };
+  chooseHistoryDesk('j');
+  chooseHistoryDesk('future-desk');
+  assert.deepEqual(HS.desks, ['j']);
+  historyChart(ctx);
+  const estimates = el.querySelectorAll('[data-estimate]');
+  assert.equal(estimates.length, 1);
+  assert.equal(estimates[0].getAttribute('d').match(/M/g).length, 3);
+  assert.equal(el.querySelectorAll('linearGradient').length, 0);
+  assert.equal(el.querySelectorAll('[data-gap]').length, 3);
+  chooseHistoryDesk('joe');
+  assert.match(h.key('End'), /J €.53,00 observed/);
+  chooseHistoryDesk('joel', true);
+  historyChart(ctx);
+  assert.match(h.key('End'), /Joe €.83,00 observed\nJoel €.5\.000,00 estimated/);
+  assert.doesNotMatch(el.innerHTML, /NaN|undefined|Infinity/);
+  columns.desks.joel = { equity: columns.desks.joe.equity };
+  historyChart(ctx);
+  assert.match(h.key('End'), /Joe €.83,00 observed\nJoel €.5\.000,00 estimated/);
+  assert.ok(columns.desks.joel.equity, 'the source columns stay intact');
+  assert.equal(historyChart({ ...ctx, now: 'bad clock' }), null);
+  assert.equal(el.onkeydown, null);
+  assert.equal(HS.full, null);
+  assert.match(el.textContent, /Waiting for the board/);
+  assert.ok(historyChart({ ...ctx, states: { history: { value: { columns: {} } } } }));
+});
+
+test('a single new observation still shows the estimated baseline for an absent sibling', t => {
+  const h = zoomedHistory(t, 4, 'money', 29);
+  const columns = hm.toColumns([row(K0, { j: 0 })]);
+  historyChart({ now: new Date(K0).toISOString(), states: { history: { value: { columns } } } });
+  assert.match(h.key('End'), /J €.0,00 observed\nJoe €.5\.000,00 estimated/);
+});
+
+test('incomplete bookkeeping keeps the independent result without drawing through missing money', async () => {
+  const { bookkeepingHtml } = await builders('history.js', ['bookkeepingHtml']);
+  const render = desks => bookkeepingHtml({ feeds: { data: { value: { desks } } }, states: {} });
+  assert.match(render(undefined), /first valid snapshot/);
+  const realizedPnl = { amount: '1.23', currency: 'EUR' }, point = { at: new Date(K0).toISOString(), realizedPnl };
+  for (const points of [undefined, [point, null, point], [{ ...point, realizedPnl: {} }], [{ ...point, at: 'bad' }],
+    [{ ...point, realizedPnl: { ...realizedPnl, currency: 'USD' } }]]) {
+    const html = render([null, { id: 'j', accounting: {}, backfill: { capturedSubtotal: { points, realizedPnl } } }]);
+    assert.match(html, /\+€.1,23/);
+    assert.doesNotMatch(html, /class="capt"|NaN|undefined|Infinity/);
+    assert.match(html, /Record checked<\/dt><dd>Not reported/);
+  }
+});

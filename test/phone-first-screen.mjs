@@ -314,7 +314,7 @@ test('disclosures toggle independently without storage and survive a refresh', t
 test('native disclosure clicks use the real tooltip API and toggle the matching body without losing focus', async t => {
   const { initTips } = await builders('ui.js', []);
   const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
-  const click = app.match(/  document.addEventListener\('click', e => \{[\s\S]*?^  \}\);/m)?.[0];
+  const click = app.match(/  document.addEventListener\('click', e => \{[\s\S]*?^  \}, \{ signal \}\);/m)?.[0];
   assert.ok(click, 'exercise the production click handler');
   const body = {}, tip = { parentElement: body, classList: { remove() {} } };
   const control = { dataset: { deskDisclosure: 'j' }, attributes: { 'aria-controls': 'detail-j' },
@@ -332,7 +332,7 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
   }
   const tips = initTips(), listeners = [];
   let renders = 0;
-  runInNewContext(click, { document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
+  runInNewContext(click, { signal: new AbortController().signal, document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
     render: () => { renders++; syncDeskDisclosures(); } });
   syncDeskDisclosures();
   for (const open of [true, false]) {

@@ -631,13 +631,17 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   prepare(nextNarrowDoc, nextNarrowCount);
   const oldNarrow = switchesOf(legacy.page, legacy.model, oldNarrowDoc, oldNarrowCount, record);
   const nextNarrow = switchesOf(page, M, nextNarrowDoc, nextNarrowCount, record);
-  const narrowScanReads = nextNarrow.reduce((total, step) => total + step.scanReads, 0);
-  assert.ok(sum(nextNarrow) <= sum(oldNarrow) + narrowScanReads, 'total narrow overhead is bounded by early-exit reads');
+  // The first overflowing price takes five reads in this fixture (column
+  // width, bounds, scroll width, client width and ink). Count that exact
+  // overhead whether it was scanned in place or on a reset copy.
+  const firstOverflow = 5, withRows = [5, 6, 8, 9, 10];
+  assert.equal(sum(nextNarrow) - sum(oldNarrow), withRows.length * firstOverflow);
   assert.deepEqual(nextNarrow.map(s => s.sig), oldNarrow.map(s => s.sig), 'legacy identity at every narrow switch');
-  for (const i of [5, 6, 8, 9, 10]) {
-    assert.ok(nextNarrow[i].scanReads > 0, `overflowing switch ${i} scans a natural row on every fit`);
-    assert.ok(nextNarrow[i].reads - oldNarrow[i].reads <= nextNarrow[i].scanReads,
-      `overflowing switch ${i} overhead is bounded by its early-exit scan`);
+  for (const i of withRows) {
+    const refit = i === 6 || i === 8;
+    assert.equal(nextNarrow[i].reads - oldNarrow[i].reads, firstOverflow, `switch ${i} stops at the first overflow`);
+    assert.equal(nextNarrow[i].scanReads, refit ? firstOverflow : 0, `switch ${i} only scans a copy on refit`);
+    assert.equal(afterSwitches[i].scanReads > 0, refit, `switch ${i} measures fresh wide rows in place`);
     assert.ok(nextNarrow[i].transitions <= oldNarrow[i].transitions, 'scan adds no write/read transitions');
     assert.equal(nextNarrow[i].probeWrites, 0, 'overflow never restyles an attached trade copy');
   }
@@ -645,7 +649,7 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   console.log(`JOED-170 narrow per switch before=${oldNarrow.map(s => s.reads).join(',')} after=${nextNarrow.map(s => s.reads).join(',')}`);
   console.log(`JOED-170 narrow transitions before=${oldNarrow.map(s => s.transitions).join(',')} after=${nextNarrow.map(s => s.transitions).join(',')}`);
   console.log(`JOED-170 narrow transition totals before=${transitions(oldNarrow)} after=${transitions(nextNarrow)}`);
-  console.log(`JOED-170 narrow early scans=${nextNarrow.map(s => s.scanReads).join(',')} overhead=${nextNarrow.map((s, i) => s.reads - oldNarrow[i].reads).join(',')}`);
+  console.log(`JOED-170 narrow copy reads=${nextNarrow.map(s => s.scanReads).join(',')} overhead=${nextNarrow.map((s, i) => s.reads - oldNarrow[i].reads).join(',')}`);
 
   console.log(`JOED-170 ranges before=${beforeSwitches.map(s => s.rects).join(',')} after=${afterSwitches.map(s => s.rects).join(',')}`);
   console.log(`JOED-170 CSSOM reads after=${afterSwitches.map(s => s.styleReads).join(',')}`);

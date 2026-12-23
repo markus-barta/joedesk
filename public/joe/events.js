@@ -6,8 +6,8 @@ import { dayDDM, esc, NB, viennaTimeHM } from './format.js';
 import { icon, patch } from './ui.js';
 
 export const OBSERVED_EVENTS_KEY = 'joe-board-observed-events-v1';
-export const MAX_OBSERVED_EVENTS = 200;
 export const SHOWN_EVENTS = 20;
+const DESKS = ['j', 'joe', 'joel'];
 const STATE_WORD = { working: 'Working', 'sit-out': 'Sitting out', stuck: 'Stuck' };
 const NO_LEARNING = 'Learning update not supplied';
 // The paper pusher's own valuation sentences say nothing about what a desk is
@@ -17,15 +17,15 @@ const NO_LEARNING = 'Learning update not supplied';
 export const PUSHER_STATUS = new Set(['Paper desk values are available.', 'Some paper desk values are unavailable.',
   'Valuation is not exact yet.', 'Valuation unavailable pending exact source validation.']);
 // What a desk does, in its own sentence; nothing for a valuation sentence.
-const activity = action => (PUSHER_STATUS.has(action) ? '' : action);
+const activity = action => (typeof action === 'string' && !PUSHER_STATUS.has(action) ? action : '');
 // A v2 issue is a closed reason code and reads as the board words that reason
 // everywhere else; an older feed's own sentence stays as sent.
 const issueWords = issues => capital(issues.map(issue => (Object.hasOwn(CELL_REASON, issue) ? CELL_REASON[issue] : issue)).join(' · '));
 
 const fields = desk => ({
   state: desk.state, action: activity(desk.action),
-  learning: desk.learning ? [desk.learning.status, desk.learning.headline, desk.learning.detail, desk.learning.iteration].join('|') : '',
-  issues: Array.isArray(desk.issues) ? desk.issues.join('|') : '',
+  learning: desk.learning ? JSON.stringify([desk.learning.status, desk.learning.headline, desk.learning.detail, desk.learning.iteration]) : '',
+  issues: Array.isArray(desk.issues) && desk.issues.length ? JSON.stringify(desk.issues) : '',
 });
 
 export function learningLine(learning) {
@@ -37,7 +37,7 @@ export function learningLine(learning) {
 }
 
 export function diffDesk(previous, desk, at, source) {
-  if (!previous) return [];
+  if (!previous || !Object.hasOwn(STATE_WORD, desk?.state)) return [];
   const next = fields(desk), events = [];
   const base = { deskId: desk.id, snapshotAt: at, sourceLabel: source };
   if (previous.state !== next.state) events.push({ ...base, kind: 'state', summary: `Now ${STATE_WORD[desk.state].toLowerCase()}${next.action ? `: ${next.action}` : ''}` });
@@ -82,14 +82,14 @@ function decisionRows(group) {
 
 const momentKey = e => `${e.snapshotAt}|${e.deskId}|${e.sourceLabel}`;
 
-// Project the existing log only at read time. Group before limiting so the
-// oldest visible decision still has its context. ISO instants sort in UTC,
-// including across Vienna's repeated hour. Keep newest insertion first on ties.
+// Group before limiting so the oldest visible decision still has its context.
+// ISO instants sort in UTC across Vienna's repeated hour. Keep newest insertion
+// first on ties.
 function decisionTimeline(events) {
   const groups = new Map();
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
-    if (!validInstant(e?.snapshotAt) || !['j', 'joe', 'joel'].includes(e.deskId) ||
+    if (!validInstant(e?.snapshotAt) || !DESKS.includes(e.deskId) ||
         !['state', 'action', 'issues', 'learning'].includes(e.kind) ||
         typeof e.summary !== 'string' || typeof e.sourceLabel !== 'string') continue;
     const key = momentKey(e);
@@ -98,32 +98,44 @@ function decisionTimeline(events) {
     const { deskId, snapshotAt, sourceLabel, kind, summary } = e;
     groups.get(key).push({ deskId, snapshotAt, sourceLabel, kind, summary });
   }
-  return [...groups.values()].sort((a, b) => b[0].snapshotAt.localeCompare(a[0].snapshotAt)).flatMap(decisionRows);
+  // Keep the newest end appendable. Reverse only the requested slice on read.
+  return [...groups.values()].sort((a, b) => b[0].snapshotAt.localeCompare(a[0].snapshotAt)).flatMap(decisionRows).reverse();
 }
 
 // Match the whole decision, including diagnostics folded into its explanation.
 // Only unambiguous decisions qualify, even if a raw action has the same words.
 function hasKind(row, kind) {
   if (kind === 'decisions') return row.decision === true;
-  return row.kind === kind || row.contextKinds?.includes(kind);
+  return row.kind === kind || (Array.isArray(row.contextKinds) && row.contextKinds.includes(kind));
 }
 
-export function filterTimeline(rows, { deskId = 'all', kind = 'all' } = {}) {
-  return rows.filter(row => (deskId === 'all' || row.deskId === deskId) && (kind === 'all' || hasKind(row, kind)));
+function matches(row, { deskId = 'all', kind = 'all' }) {
+  return row && (deskId === 'all' || row.deskId === deskId) && (kind === 'all' || hasKind(row, kind));
 }
 
+export function filterTimeline(rows, filters = {}) {
+  return rows.filter(row => matches(row, filters));
+}
+
+const emptyCounts = () => ({ moments: 0, decisions: 0, issues: 0, learning: 0 });
+function countRow(counts, row) {
+  if (row.decision === true) counts.decisions++;
+  if (hasKind(row, 'issues')) counts.issues++;
+  if (hasKind(row, 'learning')) counts.learning++;
+}
 export function timelineCounts(rows) {
   // Echoes and ambiguous replays can occupy several rows at a single moment.
-  return {
-    moments: new Set(rows.map(momentKey)).size,
-    decisions: rows.filter(row => hasKind(row, 'decisions')).length,
-    issues: rows.filter(row => hasKind(row, 'issues')).length,
-    learning: rows.filter(row => hasKind(row, 'learning')).length,
-  };
+  const counts = emptyCounts(), moments = new Set();
+  for (const row of rows) {
+    if (!row) continue;
+    moments.add(momentKey(row));
+    countRow(counts, row);
+  }
+  counts.moments = moments.size;
+  return counts;
 }
 
-function summaryText(rows) {
-  const { moments, decisions, issues, learning } = timelineCounts(rows);
+function summaryText({ rows, counts: { moments, decisions, issues, learning } }) {
   const count = (n, word) => `${n}${NB}${word}${n === 1 ? '' : 's'}`;
   const parts = [count(moments, 'moment'), count(decisions, 'decision'), count(issues, 'issue'), count(learning, `learning${NB}item`)];
   if (rows.length > SHOWN_EVENTS) parts.push(`Newest ${SHOWN_EVENTS} entries shown`);
@@ -142,9 +154,12 @@ function filteredRowsHtml(rows) {
   }).join('');
 }
 
+const timelineViews = new WeakMap();
 function timelineView(list, select) {
   const panel = list?.parentElement;
   if (!panel) return;
+  timelineViews.get(list)?.dispose();
+  const { whiteSpace, overflowWrap } = list.style, hidden = list.hidden;
   list.style.whiteSpace = 'pre-line';
   list.style.overflowWrap = 'anywhere';
   const heading = panel.querySelector('.sec-h h2');
@@ -171,68 +186,113 @@ function timelineView(list, select) {
     patch(list, filteredRowsHtml(rows));
   };
   let showingDecisions = false, previousSummary = '';
-  return rows => {
+  function update(view) {
     // Keep the original Desk changes view until the log has a decision,
     // even one outside the visible 20. Once shown, filters stay available
     // through diagnostic-only results and empty selections.
-    if (controls.hidden && !rows.some(row => row.decision)) return;
+    if (controls.hidden && !view.counts.decisions) return;
     controls.hidden = false;
-    list.hidden = !rows.length;
-    const text = summaryText(rows);
+    list.hidden = !view.rows.length;
+    const text = summaryText(view);
     if (previousSummary !== text) {
       status.textContent = text;
       previousSummary = text;
     }
-    const decisions = rows.slice(0, SHOWN_EVENTS).some(row => row.decision);
+    const decisions = view.rows.slice(-SHOWN_EVENTS).some(row => row.decision);
     if (decisions === showingDecisions) return;
     showingDecisions = decisions;
     if (heading) heading.textContent = decisions ? 'Decision timeline' : title;
     if (subtitle) subtitle.textContent = decisions ? 'Seen in this browser · Vienna time, newest first' : note;
-  };
+  }
+  function dispose() {
+    if (timelineViews.get(list) !== api) return;
+    timelineViews.delete(list);
+    controls.onchange = null;
+    controls.remove();
+    list.hidden = hidden;
+    Object.assign(list.style, { whiteSpace, overflowWrap });
+    if (heading) heading.textContent = title;
+    if (subtitle) subtitle.textContent = note;
+  }
+  const api = { update, dispose };
+  timelineViews.set(list, api);
+  return api;
 }
 
 export function createObservedEvents(storage = (() => { try { return globalThis.localStorage; } catch { return null; } })(),
   list = globalThis.document?.getElementById?.('events')) {
-  let memory = null, last = null, timeline = null, matches = null, filters = {};
-  const updateView = timelineView(list, next => {
+  let memory = null, lastAt = null, timeline = null, encoded = null;
+  const previous = new Map(), views = new Map();
+  let selected = null, filters = { deskId: 'all', kind: 'all' };
+  const panel = timelineView(list, next => {
     filters = next;
-    matches = null;
     return recent();
   });
   function load() {
     if (memory) return memory;
     try {
       const parsed = JSON.parse(storage?.getItem(OBSERVED_EVENTS_KEY) ?? 'null');
-      if (parsed?.schema === 'inspr.joe.observed-events.v1' && Array.isArray(parsed.events)) return (memory = { ...parsed, events: withoutPusherStatus(parsed.events) });
+      if (parsed?.schema === 'inspr.joe.observed-events.v1' && Array.isArray(parsed.events)) return (memory = withoutPusherStatus(parsed.events));
     } catch { /* storage unavailable or unreadable: keep this session in memory */ }
-    return (memory = { schema: 'inspr.joe.observed-events.v1', events: [] });
+    return (memory = []);
   }
-  function save() { try { storage?.setItem(OBSERVED_EVENTS_KEY, JSON.stringify(memory)); } catch { /* memory only */ } }
-  function recent(limit = SHOWN_EVENTS) {
-    if (!timeline) timeline = decisionTimeline(load().events);
-    if (!matches) {
-      matches = filterTimeline(timeline, filters);
-      updateView?.(matches);
+  function append(batch) {
+    const events = load();
+    events.push(...batch);
+    if (timeline) {
+      // A restored log can include a later or replayed moment. Regroup in
+      // that case only, so an ambiguous replay never becomes two decisions.
+      if (timeline.at(-1)?.snapshotAt >= batch[0].snapshotAt) {
+        timeline = null;
+        views.clear();
+      } else timeline.push(...decisionTimeline(batch));
     }
-    return matches.slice(0, limit);
+    if (!storage) return;
+    try {
+      // Keep the existing v1 key and encode only new records after the first
+      // save. Storage quota failures leave the complete session log readable.
+      encoded = encoded === null ? JSON.stringify(events) : encoded.slice(0, -1) + ',' + JSON.stringify(batch).slice(1);
+      storage.setItem(OBSERVED_EVENTS_KEY, `{"schema":"inspr.joe.observed-events.v1","events":${encoded}}`);
+    } catch { /* Retry with the accumulated records on the next change. */ }
+  }
+  function recent(limit = SHOWN_EVENTS) {
+    timeline ??= decisionTimeline(load());
+    // Each filter scans each projected row once. A moment's rows are
+    // contiguous, so counts need no second copy of all moment keys.
+    const key = `${filters.deskId}|${filters.kind}`;
+    if (!views.has(key)) views.set(key, { rows: [], counts: emptyCounts(), scanned: 0 });
+    const view = views.get(key);
+    if (selected !== view || view.scanned < timeline.length) {
+      for (; view.scanned < timeline.length; view.scanned++) {
+        const row = timeline[view.scanned];
+        if (!matches(row, filters)) continue;
+        const prior = view.rows.at(-1);
+        if (!prior || momentKey(prior) !== momentKey(row)) view.counts.moments++;
+        countRow(view.counts, row);
+        view.rows.push(row);
+      }
+      selected = view;
+      if (panel && timelineViews.get(list) === panel) panel.update(view);
+    }
+    return limit > 0 ? view.rows.slice(Math.max(0, view.rows.length - Math.floor(limit))).reverse() : [];
   }
   return {
     observe(data) {
-      const at = Date.parse(data?.generatedAt ?? '');
-      if (!Number.isFinite(at)) return;
-      if (!last) { last = { at, desks: Object.fromEntries(data.desks.map(d => [d.id, fields(d)])) }; return; }
-      if (at <= last.at) return;
-      const store = load();
+      if (!validInstant(data?.generatedAt) || !Array.isArray(data.desks) || (lastAt && data.generatedAt <= lastAt)) return;
+      const batch = [], seen = new Set();
+      const source = typeof data.source?.label === 'string' ? data.source.label : 'snapshot';
       for (const desk of data.desks) {
-        store.events.push(...diffDesk(last.desks[desk.id], desk, data.generatedAt, data.source?.label ?? 'snapshot'));
-        last.desks[desk.id] = fields(desk);
+        if (!DESKS.includes(desk?.id) || seen.has(desk.id) || !Object.hasOwn(STATE_WORD, desk.state)) continue;
+        seen.add(desk.id);
+        batch.push(...diffDesk(previous.get(desk.id), desk, data.generatedAt, source));
+        previous.set(desk.id, fields(desk));
       }
-      last.at = at;
-      if (store.events.length > MAX_OBSERVED_EVENTS) store.events = store.events.slice(-MAX_OBSERVED_EVENTS);
-      timeline = matches = null;
-      save();
+      if (!seen.size) return;
+      lastAt = data.generatedAt;
+      if (batch.length) append(batch);
     },
-    baseline: () => Boolean(last),
+    baseline: () => lastAt !== null,
     recent,
+    dispose: () => panel?.dispose(),
   };
 }

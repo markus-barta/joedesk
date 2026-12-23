@@ -493,3 +493,76 @@ test('JOED-154 fix 10: an inspected value beyond a custom axis is marked by one 
   assert.deepEqual(shown(), [], 'and none once a value that fits is inspected');
   assert.equal(c.el.querySelector('.xd').getAttribute('visibility'), 'visible');
 });
+
+test('axis fits sparse arrays above the argument limit and nearly equal large balances', () => {
+  const values = new Float64Array(200000).fill(NaN);
+  values[0] = -36;
+  values[values.length - 1] = 123;
+  for (const fit of [chart.chartAxis({}, values, 220),
+    chart.chartAxis({ axis: { mode: 'max' }, maxValues: values }, [1], 220)]) {
+    assert.ok(fit.lo <= -36 && fit.hi >= 123);
+  }
+  for (const series of [[], [NaN, null, Infinity], [1e30], [1e16, 1e16 + 2]]) {
+    const fit = chart.chartAxis({ margin: 0.08 }, series, 220);
+    assert.ok(Number.isFinite(fit.hi - fit.lo) && fit.hi > fit.lo);
+    assert.ok(fit.ticks.length && fit.ticks.every(Number.isFinite));
+    for (const v of series.filter(Number.isFinite)) assert.ok(fit.lo <= v && v <= fit.hi);
+  }
+});
+
+test('invalid samples break paths and never become endpoints, axis values or hover targets', t => {
+  const c = canvas(t);
+  const pts = [{ x: 0, v: 5 }, null, { x: 1, v: NaN }, { x: 2, v: 2 }, { x: NaN, v: 1e6 },
+    { x: 4, v: 7 }, { x: 5, v: Infinity }];
+  const scale = drawChart(c.el, { series: [{ pts, color: 'red' }], xDomain: [0, 5], tipFmt: ([p]) => String(p.v) });
+  assert.doesNotMatch(c.svg().innerHTML, /NaN|Infinity/);
+  assert.ok(scale.ax.hi < 100);
+  assert.equal(c.svg().querySelectorAll('path').length, 0);
+  assert.equal(c.svg().querySelectorAll('circle[r="2"]').length, 3);
+  assert.equal(Number(c.svg().querySelector('circle[r="4"]').getAttribute('cx')), Number(scale.X(4).toFixed(1)));
+  assert.equal(scale.inspectAt(scale.X(5)), true);
+  assert.equal(c.el.querySelector('.ctip').textContent, '7');
+  drawChart(c.el, { series: line([NaN, null]), xDomain: [0, 1] });
+  assert.equal(c.svg().textContent, 'No data');
+  assert.equal(c.el.querySelector('.ctip').classList.contains('on'), false);
+  assert.equal(c.el.onpointermove, null);
+});
+
+test('hover stops at plot edges, clears missing hits and survives a temporarily undersized plot', t => {
+  const c = canvas(t), tip = c.el.querySelector('.ctip');
+  const o = { series: line([1, 2]), xDomain: [0, 1], hitTest: x => [x === 0 ? { x, v: 1 } : null],
+    tipFmt: ([p]) => String(p.x) };
+  const scale = drawChart(c.el, o);
+  assert.ok(scale.inspectAt(scale.X(0) - 3));
+  assert.equal(tip.textContent, '0');
+  assert.equal(scale.inspectAt(NaN), false);
+  assert.equal(scale.inspectAt(scale.X(1)), false);
+  assert.equal(tip.classList.contains('on'), false);
+  assert.equal(c.el.querySelector('.xh').getAttribute('visibility'), 'hidden');
+  for (const size of [{ w: 78, h: 300 }, { w: 600, h: 20 }]) {
+    drawChart(c.el, o);
+    assert.equal(drawChart(c.el, { ...o, size }), null);
+    assert.equal(c.el.onpointermove, null);
+    assert.equal(c.svg(), null);
+  }
+  assert.ok(drawChart(c.el, o).inspectAt(scale.X(0)));
+  assert.equal(drawChart(c.el, { ...o, xDomain: [0, NaN] }), null);
+  assert.equal(c.svg().textContent, 'No data');
+});
+
+test('a redraw without keyboard stops retires the previous cursor and live announcement', t => {
+  const { el } = canvas(t), live = { textContent: '' };
+  const draw = points => drawChart(el, { series: line([4, 5]), xDomain: [0, 1],
+    inspect: { points, live }, tipFmt: ([p]) => ({ text: String(p.v), html: String(p.v) }) });
+  document.activeElement = el;
+  draw([0, 1]);
+  el.onkeydown({ target: el, key: 'End', preventDefault() {} });
+  assert.equal(live.textContent, '5');
+  draw([null, NaN, 2]);
+  assert.equal(live.textContent, '');
+  assert.equal(el.getAttribute('tabindex'), '-1');
+  assert.equal(el.onkeydown, null);
+  draw([0, 1]);
+  assert.equal(live.textContent, '');
+  assert.equal(el.querySelector('.ctip').classList.contains('on'), false);
+});

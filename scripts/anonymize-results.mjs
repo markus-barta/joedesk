@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Offline only. Diagnostics contain paths/counts, never payloads or I/O errors.
-import { openSync, closeSync, fchmodSync, readFileSync, writeFileSync, realpathSync } from 'node:fs';
+import { constants, openSync, closeSync, fchmodSync, fstatSync, readFileSync, writeFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { isUtf8 } from 'node:buffer';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { SCHEMAS, SCHEMA_FILES, validateContract } from '../contracts/index.mjs';
+import { CONTRACTS, SCHEMAS, SCHEMA_FILES, validateContract } from '../contracts/index.mjs';
 import { resolveRef } from '../contracts/schema-validator.mjs';
 
 export class ResultsFixtureError extends Error {
@@ -47,9 +48,13 @@ function schemaPolicies() {
 
 const { policies, paths } = schemaPolicies();
 export function resultsStringPolicies() { return new Map(policies); }
+const invalidContract = () => new ResultsFixtureError('invalid results contract at $', 2);
 function walk(value, string, path = '$', shape = '$') {
   if (typeof value === 'string') return string(value, path, shape);
-  if (Array.isArray(value)) return value.map((v, i) => walk(v, string, `${path}[${i}]`, `${shape}[]`));
+  if (Array.isArray(value)) {
+    if (Object.keys(value).length !== value.length) throw invalidContract();
+    return value.map((v, i) => walk(v, string, `${path}[${i}]`, `${shape}[]`));
+  }
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) =>
     [key, walk(v, string, `${path}.${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`, `${shape}.${key}`)]));
   return value;
@@ -58,7 +63,10 @@ function walk(value, string, path = '$', shape = '$') {
 function validate(value) {
   // The producer emits ingress; captured board responses carry a server receipt.
   const stage = Object.hasOwn(value ?? {}, 'receivedAt') ? 'served' : 'ingress';
-  const result = validateContract('results', value, { stage });
+  let result;
+  try { result = validateContract('results', value, { stage }); }
+  catch { throw invalidContract(); }
+  if (result.errors.some(e => e.rule === 'json' || e.rule === 'maxBytes')) throw invalidContract();
   // Unknown strings take precedence over the contract rejection so the operator
   // gets the precise unclassified path. Unknown numeric fields remain invalid.
   walk(value, (v, path, shape) => {
@@ -66,7 +74,7 @@ function validate(value) {
       throw new ResultsFixtureError(`unclassified string at ${path}`);
     return v;
   });
-  if (!result.ok) throw new ResultsFixtureError('invalid results contract at $', 2);
+  if (!result.ok) throw invalidContract();
 }
 
 export function nonIdentifyingProjection(value) {
@@ -113,16 +121,51 @@ function getAtShape(value, path) {
   return path.slice(2).replace(/\[(\d+)\]/g, '.$1').split('.').reduce((v, key) => v?.[key], value);
 }
 
+// JSON.parse keeps only the last occurrence. A private identifier hidden
+// behind a second, canonical id must never pass --check in the original file.
+function checkUniqueKeys(text) {
+  const objects = [];
+  // Syntax is already validated. Skip complete string literals (including
+  // escaped quotes) and compare decoded member names in their own objects.
+  for (const [token, colon] of text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g)) {
+    if (token === '{') objects.push(new Set());
+    else if (token === '}') objects.pop();
+    else if (colon) {
+      const key = JSON.parse(token.slice(0, -colon.length));
+      const seen = objects.at(-1);
+      if (seen.has(key)) throw new ResultsFixtureError('duplicate JSON key at $', 2);
+      seen.add(key);
+    }
+  }
+}
+
 export function readResults(file) {
   let bytes;
-  try { bytes = readFileSync(file, 'utf8'); }
-  catch { throw new ResultsFixtureError('input read failed at $'); }
-  try { return JSON.parse(bytes); }
+  try {
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile()) throw new ResultsFixtureError('input read failed at $');
+      // Allow indentation of the CLI's own output while bounding raw input.
+      if (stat.size > 4 * CONTRACTS.limits.results) throw invalidContract();
+      bytes = readFileSync(fd);
+      if (bytes.length !== stat.size) throw new ResultsFixtureError('input read failed at $');
+    } finally { closeSync(fd); }
+  } catch (error) {
+    if (error instanceof ResultsFixtureError) throw error;
+    throw new ResultsFixtureError('input read failed at $');
+  }
+  if (!isUtf8(bytes)) throw new ResultsFixtureError('invalid JSON at $', 2);
+  const text = bytes.toString('utf8');
+  let value;
+  try { value = JSON.parse(text); }
   catch { throw new ResultsFixtureError('invalid JSON at $', 2); }
+  checkUniqueKeys(text);
+  return value;
 }
 
 export function main(args) {
-  if (args.length === 2 && args[0] === '--check') {
+  if (args.length === 2 && args[0] === '--check' && !args[1].startsWith('--')) {
     assertAlreadyAnonymous(readResults(args[1]));
     console.log('anonymous check passed at $');
     return;
@@ -134,10 +177,14 @@ export function main(args) {
   try {
     // Refuse existing outputs, symlinks and accidental in-place sanitization.
     fd = openSync(args[1], 'wx', 0o600);
-    fchmodSync(fd, 0o600);
-    writeFileSync(fd, JSON.stringify(output, null, 2) + '\n');
-  } catch { throw new ResultsFixtureError('output write failed at $'); }
-  finally { if (fd !== undefined) closeSync(fd); }
+    try {
+      fchmodSync(fd, 0o600);
+      writeFileSync(fd, JSON.stringify(output, null, 2) + '\n');
+    } finally { closeSync(fd); }
+  } catch {
+    if (fd !== undefined) try { unlinkSync(args[1]); } catch { /* keep diagnostics value-free */ }
+    throw new ResultsFixtureError('output write failed at $');
+  }
   console.log(`anonymized strings: ${replacements}`);
 }
 

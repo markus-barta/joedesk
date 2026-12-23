@@ -93,13 +93,14 @@ function coverageRange(from, to) {
 // Count Vienna dates with readings, including partial days. History already
 // knows which long intervals stayed continuous through compaction.
 export function historyCoverageSummary(historyState) {
+  if (historyState?.reason === 'auth_required' || historyState?.state === 'unavailable') return null;
   const { columns, points } = historyState?.value ?? {};
   const cols = columns ?? (Array.isArray(points) && points.every(p => validInstant(p?.t)) ? toColumns(points) : null);
   if (!cols?.n || cols.t?.length !== cols.n) return null;
 
   let days = 0, firstDate, lastDate, gapCount = 0;
   for (let i = 0; i < cols.n; i++) {
-    if (!Number.isFinite(cols.t[i])) return null;
+    if (!Number.isFinite(cols.t[i]) || (i && cols.t[i] <= cols.t[i - 1])) return null;
     const date = viennaDate(cols.t[i]);
     firstDate ??= date;
     if (date !== lastDate) days++;
@@ -125,7 +126,9 @@ export function resultsCoverageSummary(resultsState) {
 
   // Match Results' inclusive report window. A bare trade list can omit either bound.
   const { trackingStart, generatedAt, receivedAt } = index?.meta ?? value;
-  const start = validDate(trackingStart) ? viennaMidnight(trackingStart) : -Infinity;
+  if ((trackingStart !== undefined && !validDate(trackingStart)) ||
+      [generatedAt, receivedAt].some(t => t !== undefined && !validInstant(t))) return null;
+  const start = trackingStart ? viennaMidnight(trackingStart) : -Infinity;
   const cutoff = Math.min(generatedAt ? Date.parse(generatedAt) : Infinity, receivedAt ? Date.parse(receivedAt) : Infinity);
   const n = cols?.n ?? trades.length;
   const desks = new Set();
@@ -219,12 +222,20 @@ export function accountStartRow(snapshot) {
 export function accountStartDraft(start) {
   return { amount: start ? String(start.amountEur) : '', date: start?.date ?? '', clear: false };
 }
+// A new read can reorder JSON fields without changing the saved value.
+export const accountStartBase = start => JSON.stringify(start && [start.amountEur, start.date]);
 export function reviewAccountStart(draft, snapshot) {
   if (!accountStartRow(snapshot).editable) return { error: 'Refresh the saved account start before reviewing.' };
   const amount = String(draft.amount ?? '').trim().replace(',', '.');
   const amountEur = /^-?\d+(?:\.\d{1,2})?$/.test(amount) ? Number(amount) : null;
   const value = { accountStart: draft.clear ? null : { amountEur, date: draft.date } };
   const diagnostics = boardSettingsDiagnostics(value);
+  // Near the safe-cent limit, different decimal inputs can become the
+  // same Number. Require the exact cents to survive JSON serialization.
+  if (!draft.clear && !diagnostics.some(issue => issue.path === 'accountStart.amountEur')) {
+    if (canonicalDecimal(amount) !== String(amountEur)) diagnostics.unshift({ path: 'accountStart.amountEur',
+      reason: 'Enter a smaller EUR amount so the exact cents can be saved.' });
+  }
   if (diagnostics.length) {
     const errors = {};
     for (const issue of diagnostics) {
@@ -239,7 +250,7 @@ export function reviewAccountStart(draft, snapshot) {
   const changedFields = replacing || Boolean(value.accountStart) !== Boolean(snapshot.accountStart) ? ['accountStart']
     : ['amountEur', 'date'].filter(key => value.accountStart?.[key] !== snapshot.accountStart?.[key]).map(key => `accountStart.${key}`);
   if (!changedFields.length) return { error: 'Account start matches the saved value.' };
-  return { value, base: JSON.stringify(snapshot.accountStart), changedFields,
+  return { value, base: accountStartBase(snapshot.accountStart), baseReason: snapshot.reason, changedFields,
     before: draft.clear && replacing ? `Replace the ${snapshot.reason} account start with 'not set'.` : accountStartRow(snapshot).text,
     after: accountStartRow({ ...value, reason: value.accountStart ? null : 'unset' }).text };
 }
@@ -248,6 +259,7 @@ export const PREVIEW_KEY = 'joe-fleet-config-preview-v1';
 // The two kept holdings the settings format requires; never removable.
 export const KEEP_FLOOR = Object.freeze(['SXR8', 'TSLA']);
 export const MAX_WINDOWS = 32;
+export const MAX_WINDOW_DESKS = 32;
 const ROUTINE_ID = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 const SYMBOL = /^[A-Z0-9][A-Z0-9._-]{0,15}$/;
 const HHMM = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -256,6 +268,7 @@ export const DAYS = Object.freeze(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'su
 export const DAY_NAME = Object.freeze({ mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' });
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
 export const DESK_NAME = Object.freeze({ j: 'J', joe: 'Joe', joel: 'Joel' });
+export const deskName = id => Object.hasOwn(DESK_NAME, id) ? DESK_NAME[id] : id;
 export const POLICY = Object.freeze({ run_normally: 'Run normally', slow_nonessential: 'Slow down nonessential work', park_nonessential: 'Park nonessential work' });
 
 // Every group in the spec's order, with today's labels, help and editability
@@ -364,11 +377,16 @@ function set(o, path, value) {
   cursor[parts.at(-1)] = value;
 }
 export const vnum = rev => (typeof rev === 'string' && /^fc-\d{6}$/.test(rev) ? Number(rev.slice(3)) : null);
-export const nextRev = rev => (vnum(rev) === null ? null : `fc-${String(vnum(rev) + 1).padStart(6, '0')}`);
+export const nextRev = rev => (vnum(rev) === null || rev === 'fc-999999' ? null : `fc-${String(vnum(rev) + 1).padStart(6, '0')}`);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---------- Draft values: each editable field as the text its control holds ----------
 export const keepExtras = keep => (Array.isArray(keep) ? keep.filter(s => !KEEP_FLOOR.includes(s)) : []);
+function canonicalDecimal(text) {
+  const [whole, fraction = ''] = text.split('.');
+  const tail = fraction.replace(/0+$/, '');
+  return whole.replace(/^0+(?=\d)/, '') + (tail ? `.${tail}` : '');
+}
 // The complete normalized decimal for a cap, without exponent notation.
 function capDecimal(n) {
   const [coefficient, exponent = '0'] = String(n).split('e');
@@ -440,7 +458,7 @@ function parseWindows(key, value) {
     for (const part of ['from', 'until']) {
       if (typeof w[part] !== 'string' || !HHMM.test(w[part])) report(part, 'times must use 24-hour time like 15:25.', clockContext(w[part]));
     }
-    checkList('desks', 'desk', 32, routineId, DESK_IDS, 'Use a lowercase desk ID of up to 64 characters.');
+    checkList('desks', 'desk', MAX_WINDOW_DESKS, routineId, DESK_IDS, 'Use a lowercase desk ID of up to 64 characters.');
     if (Object.keys(w).some(k => !WINDOW_KEYS.includes(k))) report(null, 'accepts only id, days, from, until and desks.');
   });
   if (diagnostics.length) throw invalidField(diagnostics, at);
@@ -465,9 +483,10 @@ export function parseField(field, raw) {
   }
   if (field.type === 'num') {
     if (!/^-?(?:0|[1-9][0-9]*)(?:[.,][0-9]+)?$/.test(value)) fail(`${field.label} must be a number of euros, for example 250.`);
-    const n = Number(value.replace(',', '.'));
+    const decimal = value.replace(',', '.'), n = Number(decimal);
     if (!Number.isFinite(n) || value.startsWith('-') || n < field.x.min || n > field.x.max)
       fail(`${field.label} must be from ${digits(field.x.min, 0)} to ${digits(field.x.max, 0)} euros.`, Number.isFinite(n) ? n : undefined);
+    if (canonicalDecimal(decimal) !== capDecimal(n)) fail(`${field.label} needs fewer significant digits to save it without rounding.`);
     return n;
   }
   if (field.type === 'symbols') {
@@ -528,7 +547,7 @@ export function display(field, raw) {
   if (field.type === 'windows') {
     try {
       const ws = JSON.parse(value);
-      return ws.length ? ws.map(w => `${w.id}: ${w.days.map(d => DAY_NAME[d] ?? d).join(', ')}, ${w.from} to ${w.until}, desks ${w.desks.map(d => DESK_NAME[d] ?? d).join(', ')}`).join('; ') : 'No wake windows';
+      return ws.length ? ws.map(w => `${w.id}: ${w.days.map(d => DAY_NAME[d] ?? d).join(', ')}, ${w.from} to ${w.until}, desks ${w.desks.map(deskName).join(', ')}`).join('; ') : 'No wake windows';
     } catch { return 'Unreadable wake windows'; }
   }
   if (field.type === 'num') {
@@ -558,7 +577,7 @@ export function savedText(field, raw) {
 }
 // A wake window as a phone shows it: its name and times, then its days and desks.
 export const windowLines = w => ({ id: w.id, times: `${w.from} to ${w.until}`,
-  rest: `${w.days.map(d => DAY_NAME[d] ?? d).join(', ')} · desks ${w.desks.map(d => DESK_NAME[d] ?? d).join(', ')}` });
+  rest: `${w.days.map(d => DAY_NAME[d] ?? d).join(', ')} · desks ${w.desks.map(deskName).join(', ')}` });
 
 // ---------- The edit flow ----------
 // state: { config: the saved settings the draft is based on, base, draft,
@@ -572,7 +591,7 @@ export const windowLines = w => ({ id: w.id, times: `${w.from} to ${w.until}`,
 export function editState(config = null) {
   const values = config ? valuesOf(config) : null;
   return { config, base: values, draft: values ? { ...values } : null, readAvailable: Boolean(config), readReason: null,
-    reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [], stranded: null, busy: false, outcome: null };
+    reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [], stranded: null, busy: false, outcome: null, requiredRev: null };
 }
 export const changes = s => (s.base ? changedKeys(s.base, s.draft) : []);
 export const isDirty = s => changes(s).length > 0;
@@ -581,7 +600,10 @@ export const isDirty = s => changes(s).length > 0;
 export const hasUnsentChanges = s => isDirty(s) || Boolean(s.stranded);
 const current = s => (s.base ? fingerprint(s.base, s.draft) : null);
 export const isConfirmed = s => isDirty(s) && s.confirmed !== null && s.confirmed === current(s);
-export const canSend = s => s.readAvailable && !s.latest && isConfirmed(s) && !s.busy;
+// A conflict or a stored write can name a newer version before its values
+// arrive. Editing away the outcome message must not lift that requirement.
+const awaitingRead = s => vnum(s.requiredRev) > vnum((s.latest ?? s.config)?.rev);
+export const canSend = s => s.readAvailable && !s.latest && !awaitingRead(s) && Boolean(nextRev(s.config?.rev)) && isConfirmed(s) && !s.busy;
 
 // A newer saved version replaces a clean draft. Under a draft in progress
 // nothing moves: the newer version waits as `latest`, an earlier review no
@@ -591,13 +613,15 @@ export function adopt(s, config, reason = null) {
   if (s.readAvailable !== available || s.readReason !== reason) {
     s = { ...s, readAvailable: available, readReason: reason, reviewed: null, confirmed: null };
   }
-  if (!config || s.busy || s.config === config) return s;
+  if (!config || s.config === config) return s;
+  if (s.requiredRev && vnum(config.rev) < vnum(s.requiredRev)) return s;
+  if (s.requiredRev) s = { ...s, requiredRev: null };
   if (s.config && isDirty(s)) {
     if (vnum(config.rev) <= vnum((s.latest ?? s.config).rev)) return s;
     return { ...s, latest: config, reviewed: null, confirmed: null };
   }
   // Just written: an older read in flight never replaces the version written.
-  if ((s.outcome?.ok || s.outcome?.stored) && vnum(config.rev) < vnum(s.outcome.rev)) return s;
+  if ((s.outcome?.ok || s.outcome?.stored) && vnum(config.rev) < vnum(s.config.rev)) return s;
   const values = valuesOf(config);
   return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [] };
 }
@@ -720,7 +744,9 @@ export function edit(s, key, raw) {
 export function review(s) {
   if (!s.base || s.busy) return { s, error: null, rows: [] };
   if (!s.readAvailable) return { s, error: 'The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.', rows: [] };
+  if (awaitingRead(s)) return { s, error: `Wait for version ${vnum(s.requiredRev)} before reviewing.`, rows: [] };
   s = rebase(s);
+  if (!nextRev(s.config.rev)) return { s, error: 'The fleet version limit has been reached.', rows: [] };
   const { draft, errors, summary } = inspectChanges(s.base, s.draft);
   const [invalid] = Object.keys(errors);
   if (invalid) return { s: { ...s, reviewed: null, confirmed: null, errors }, error: errors[invalid].message, invalid, rows: [], summary };
@@ -731,31 +757,42 @@ export function review(s) {
     rows: keys.map(key => ({ key, label: FIELD[key].label, before: display(FIELD[key], next.base[key]), after: display(FIELD[key], draft[key]), overlap: next.overlap.includes(key) })) };
 }
 export function confirm(s, ticked) {
-  if (!s.readAvailable || !ticked || !s.reviewed || s.reviewed !== current(s) || !isDirty(s)) return s;
+  if (s.busy || s.latest || awaitingRead(s) || !s.readAvailable || !ticked || !s.reviewed || s.reviewed !== current(s) || !isDirty(s)) return s;
   return { ...s, confirmed: s.reviewed };
 }
-export const start = s => ({ ...s, busy: true, outcome: null });
+export const start = s => canSend(s) ? { ...s, busy: true, outcome: null } : s;
 // After a send: success adopts the written settings (validated by the caller
 // against the shared contract); failure keeps the draft, unconfirmed. Stored
 // with an unfinished change-log entry: the reviewed draft is what the shared
 // file now holds, so it shows as saved until that version is read back.
 export function finish(s, result) {
+  // Reads received during the write were held beside the locked draft.
+  // Never replace a newer read with an earlier POST receipt.
+  const latest = s.latest;
   if (result.ok) {
-    const values = valuesOf(result.config);
-    return { ...s, config: result.config, base: values, draft: { ...values }, reviewed: null, confirmed: null, latest: null, overlap: [], busy: false,
+    const config = vnum(latest?.rev) > vnum(result.config.rev) ? latest : result.config;
+    const values = valuesOf(config);
+    return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, latest: null, overlap: [], busy: false,
       outcome: { ok: true, rev: result.config.rev, keys: result.keys } };
   }
   if (result.stored) {
-    return { ...s, base: { ...s.draft }, busy: false, reviewed: null, confirmed: null, latest: null, overlap: [],
+    const stored = { ...s, base: { ...s.draft }, busy: false, reviewed: null, confirmed: null, latest: null, overlap: [], requiredRev: result.rev,
       outcome: { ok: false, stored: true, rev: result.rev, keys: result.keys, reason: result.reason } };
+    return latest ? adopt(stored, latest, s.readReason) : stored;
   }
-  return { ...s, busy: false, reviewed: null, confirmed: null, outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason, currentRev: result.currentRev ?? null } };
+  return { ...s, busy: false, reviewed: null, confirmed: null, requiredRev: result.currentRev ?? null,
+    outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason, currentRev: result.currentRev ?? null } };
 }
 // Discard throws away the changes on the page. A stranded stored draft is not
 // among them: it goes only when there is nothing else to discard. Right after a
 // send only it goes: the page keeps the version written, which may be unread.
 export function discard(s, config) {
+  if (s.busy) return s;
   if (!isDirty(s) && s.outcome) return { ...s, stranded: null };
+  const newest = s.latest ?? s.config;
+  if (vnum(newest?.rev) > vnum(config?.rev)) config = newest;
+  if (awaitingRead(s) && vnum(config?.rev) < vnum(s.requiredRev))
+    return { ...s, draft: { ...s.base }, errors: {}, reviewed: null, confirmed: null, overlap: [], outcome: null };
   const fresh = editState(config ?? s.config);
   return { ...fresh, readAvailable: s.readAvailable, readReason: s.readReason, stranded: isDirty(s) ? s.stranded : null, outcome: null };
 }
@@ -763,7 +800,8 @@ export function discard(s, config) {
 // What the server's answer means (status and body as received).
 export function sendOutcome(status, body, attemptedKeys) {
   if (status === 200 && body?.ok === true && body.config && typeof body.rev === 'string') {
-    const keys = Array.isArray(body.action?.changedKeys) && body.action.changedKeys.length ? body.action.changedKeys : attemptedKeys;
+    const changed = body.action?.changedKeys;
+    const keys = Array.isArray(changed) && changed.length && changed.every(key => typeof key === 'string') ? changed : attemptedKeys;
     return { ok: true, config: body.config, rev: body.rev, keys };
   }
   if (status === 0) return { ok: false, keys: attemptedKeys, reason: 'the board server did not answer' };
@@ -801,7 +839,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
   if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : 'editing starts once they arrive', buttons: off };
   if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: strandedNote(s), buttons: off };
   // A send refused for a newer version: Review waits until that one is read.
-  const newer = s.outcome?.currentRev ?? null, awaiting = newer !== null && vnum(newer) > vnum((s.latest ?? s.config).rev);
+  const newer = s.outcome?.currentRev ?? null, awaiting = awaitingRead(s);
   const buttons = { discard: n > 0 || Boolean(s.stranded), save: n > 0, review: n > 0 && !awaiting, send: canSend(s) };
   const noted = b => (s.stranded ? { ...b, rest: `${b.rest}${/[.!?]$/.test(b.rest) ? '' : '.'} ${strandedNote(s)}` } : b);
   const kept = rev => `${n === 1 ? 'your change is kept; review it' : `your ${n} changes are kept; review them`} against version ${vnum(rev)}`;
@@ -825,6 +863,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
       buttons: { ...off, discard: buttons.discard, save: buttons.save } });
   }
   if (outcome) return noted(outcome);
+  if (awaiting) return noted({ tone: 'warn', state: 'outdated', lead: `Waiting for version ${vnum(s.requiredRev)}`, rest: 'Reopen Settings to retry.', buttons });
   if (!n && s.stranded) return { tone: 'warn', state: 'stranded', lead: 'Saved draft not shown', rest: `${strandedWords(s)}. Kept in this browser until you discard or replace it.`, buttons: { ...off, discard: true } };
   if (!n) return { tone: 'ok', state: 'clean', lead: 'No changes', rest: `version ${v} is current`, buttons };
   const errors = Object.values(s.errors);
@@ -849,7 +888,7 @@ export function windowsOf(raw) {
   const line = v => typeof v === 'string' && LINE.test(v);
   const shaped = w => w && typeof w === 'object' && !Array.isArray(w) && Object.keys(w).length === WINDOW_KEYS.length && WINDOW_KEYS.every(k => Object.hasOwn(w, k)) &&
     line(w.id) && line(w.from) && line(w.until) && Array.isArray(w.days) && w.days.length <= DAYS.length && w.days.every(d => DAYS.includes(d)) &&
-    Array.isArray(w.desks) && w.desks.length <= 32 && w.desks.every(line);
+    Array.isArray(w.desks) && w.desks.length <= MAX_WINDOW_DESKS && w.desks.every(line);
   return Array.isArray(ws) && ws.length <= MAX_WINDOWS && ws.every(shaped) ? ws : null;
 }
 function draftValueOk(field, v) {

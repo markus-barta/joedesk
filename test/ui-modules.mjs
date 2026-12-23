@@ -738,20 +738,69 @@ test('header: capture leaves the header unchanged; ledger Needs fix carries its 
 function headerFrameHarness(onRender = () => {}) {
   const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
   const schedule = app.match(/^  function schedule\(reason = 'tick'\) \{[\s\S]*?^  \}/m)?.[0];
+  const clear = app.match(/^  function clearFrame\(\) \{[\s\S]*?^  \}/m)?.[0];
   assert.ok(schedule, 'use the production schedule(), not a rewritten copy');
   let next = 0;
-  const queued = [];
+  const queued = [], cancelled = [], lifetime = new AbortController();
   const board = runInNewContext(`(() => {
     let frame = 0, pending = null, renders = 0;
-    function render(reason) { frame = 0; renders++; onRender(reason); }
+    const waiting = new Set();
+    ${clear}
+    function render(reason) { clearFrame(); renders++; onRender(reason); }
     ${schedule}
-    return { schedule, state: () => ({ frame, renders }) };
-  })()`, { onRender, requestAnimationFrame: callback => { queued.push(callback); return ++next; } });
-  return { ...board, queued, due: (scriptsEnabled = true) => {
+    return { render, schedule, waiting, state: () => ({ frame, renders }) };
+  })()`, { signal: lifetime.signal, onRender, cancelAnimationFrame: id => cancelled.push(id),
+    requestAnimationFrame: callback => { queued.push(callback); return ++next; } });
+  return { ...board, queued, cancelled, lifetime, due: (scriptsEnabled = true) => {
     const callbacks = queued.splice(0);
     if (scriptsEnabled) for (const callback of callbacks) callback();
   } };
 }
+
+test('a background tab observes every accepted snapshot between frames and ignores late replies after teardown', () => {
+  const source = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
+  const setup = source.slice(source.indexOf('  const events = createObservedEvents();'), source.indexOf('  const tips = initTips('));
+  const events = createObservedEvents(null, null), lifetime = new AbortController();
+  const feed = { feeds: {}, now: () => '2026-10-14T17:42:22.000Z' };
+  let accept;
+  const reasons = [];
+  runInNewContext(setup, { createObservedEvents: () => events, createFeed(fn) { accept = fn; return feed; },
+    signal: lifetime.signal, JoeVersion: {}, boardSession: {}, schedule: reason => reasons.push(reason), guard: (_, fn) => fn() });
+  function snapshot(i) {
+    feed.feeds.data = { value: { generatedAt: new Date(Date.parse(feed.now()) + i * 1000).toISOString(),
+      desks: [{ id: 'j', state: 'working', action: `Change ${i}` }] } };
+    accept('data');
+  }
+  snapshot(0);
+  snapshot(1);
+  snapshot(2);
+  lifetime.abort();
+  snapshot(3);
+  assert.deepEqual(reasons, ['data', 'data', 'data']);
+  assert.deepEqual(events.recent().map(e => e.summary), ['Change 2', 'Change 1']);
+});
+
+test('a route render supersedes its frame and a late callback cannot consume a new Curve redraw', () => {
+  const reasons = [], board = headerFrameHarness(reason => reasons.push(reason));
+  board.schedule('history');
+  const stale = board.queued.shift();
+  let completed = 0;
+  board.waiting.add(() => completed++);
+  board.render('screen');
+  assert.deepEqual(board.cancelled, [1]);
+  assert.equal(completed, 1);
+  board.schedule('history-anim');
+  board.schedule('results');
+  board.schedule('tick');
+  stale();
+  assert.equal(board.state().frame, 2);
+  board.due();
+  assert.deepEqual(reasons, ['screen', 'history-anim']);
+  assert.equal(completed, 1);
+  board.lifetime.abort();
+  board.schedule('data');
+  assert.equal(board.queued.length, 0);
+});
 
 test('header crops: consuming a disabled rAF strands schedule(), deferring it preserves rendering', () => {
   const dropped = headerFrameHarness();
@@ -2166,7 +2215,7 @@ function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state }
   Object.assign(HS, { desks: hm.DESK_IDS.slice(), preset: '1d', view: null, follow: true, measure: 'money', ...state });
   const frame = () => { pending = 0; historyChart(ctx); return [...HS.shown]; };
   const target = { closest: () => null };
-  return { chart, tip, frame, pending: () => pending,
+  return { chart, tip, track, strip: on.track, frame, pending: () => pending,
     key(key, shiftKey = false) {
       const event = { key, shiftKey, target: chart, preventDefault() {} };
       on.chart.keydown(event);
@@ -2177,6 +2226,28 @@ function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state }
     hover(x) { chart.onpointermove({ clientX: x, target }); return tip.innerHTML; } };
 }
 const threeDays = () => Array.from({ length: 145 }, (_, i) => pt(iso(i * 30), { j: 10 + i, joe: 20, joel: 30 }));
+
+test('History cancels stale overview input on a route, preset or hidden strip', t => {
+  const h = historyInput(t, threeDays());
+  h.frame();
+  const event = { pointerId: 1, clientX: 600, target: h.track };
+  for (const change of [() => readHistoryRoute('range=day&desk=j'), () => historyPreset('1d')]) {
+    h.strip.pointerdown(event);
+    h.strip.pointermove({ ...event, clientX: 450 });
+    assert.ok(h.track.classList.contains('dragging'));
+    change();
+    assert.equal(h.track.classList.contains('dragging'), false);
+    h.strip.pointermove({ ...event, clientX: 200 });
+    assert.equal(HS.view, null);
+    h.frame();
+  }
+  h.strip.pointerdown(event);
+  h.track.clientWidth = 0;
+  h.strip.pointermove({ ...event, clientX: 200 });
+  h.strip.pointerup({ ...event, type: 'pointerup' });
+  assert.equal(HS.view, null);
+  assert.equal(h.pending(), 0);
+});
 
 test('JOED-145 input: redraws and hover preserve the keyboard window announcement until inspection resumes', t => {
   const h = historyInput(t, threeDays()), live = document.querySelector('#histLive');

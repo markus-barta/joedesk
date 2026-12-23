@@ -10,7 +10,7 @@ import { esc, eur, digits, pct, money, isZero, tone, MINUS, NB, viennaTimeHM, ag
 import { cellReason, STALE_AFTER_S } from './health.js';
 import { drawChart, eurAxis } from './chart.js';
 import { decimalUnits, divRound, UNIT } from './contracts/decimal.mjs';
-import { basisKey } from './history-model.js';
+import { basisKey, rowAt } from './history-model.js';
 import { percentHtml } from './desk.js';
 import { exactCell } from './performance.js';
 import { outageValue, trustedCurrent } from './board-state.js';
@@ -47,12 +47,12 @@ export function resultsView(ctx) {
   let ix = cell?.value?.index ?? null, reason = cell?.reason ?? (cell?.value ? null : 'feed_not_received');
   // The accepted kept-holdings policy wins: a record that still trades a kept
   // symbol is not authoritative, so nothing is derived from it.
-  const keep = [...new Set([...KEEP_FLOOR, ...(ctx.feeds['fleet-config']?.value?.desks.keep ?? [])])];
+  const keep = [...new Set([...KEEP_FLOOR, ...(ctx.feeds['fleet-config']?.value?.desks?.keep ?? [])])];
   if (ix && M.keptInRecord(ix, keep).length) { ix = null; reason = 'source_not_authoritative'; }
   const todayUnits = DESKS.map(id => exactCell(ctx.states[`desks.${id}.equity`]));
   const moneyCells = DESKS.map(id => ctx.states[`desks.${id}.equity`]);
-  const desksNow = ctx.feeds.data?.value?.desks ?? [];
-  const current = Object.fromEntries(DESKS.map((id, i) => [id, todayUnits[i] === null ? null : desksNow.find(d => d.id === id) ?? null]));
+  const desksNow = ctx.feeds.data?.value?.desks;
+  const current = Object.fromEntries(DESKS.map((id, i) => [id, todayUnits[i] === null || !Array.isArray(desksNow) ? null : desksNow.find(d => d?.id === id) ?? null]));
   const nowMs = ctx.now ? Date.parse(ctx.now) : null, cols = ctx.feeds.history?.value?.columns ?? null;
   const positionsCell = ctx.states.positions;
   // A current contribution note needs current, nonzero desk holdings. Retained
@@ -104,6 +104,7 @@ export function choosePeriod(period, view) {
 }
 
 export function chooseDesk(desk) {
+  if (desk !== 'all' && !DESKS.includes(desk)) return;
   pendingRoute = null;
   RS.desk = desk;
 }
@@ -258,12 +259,17 @@ export function renderResults(ctx) {
   // A waiting link applies against the authoritative today and tracking start.
   settleResultsRoute(view);
   const tradeStatus = feeProblem(view), feesOpen = $('#symbolFees')?.open;
-  const sig = [ix, view.cols, view.reason, view.cell?.state, today, tradeStatus, feesOpen, view.todayUnits.join(), view.moneyCells.map(c => c?.reason).join(), view.basis, view.positions.map(p => `${p.desk}|${p.symbol}|${p.company}|${p.openedAt}`).join(),
+  // An unchanged History may contain rows ahead of the board clock. Redraw
+  // when one becomes visible, even if the snapshot's equity hasn't changed.
+  const visibleRows = view.cols && view.clock ? rowAt(view.cols, Math.floor(view.nowMs) + 1) : 0;
+  const sig = [ix, view.cols, visibleRows, view.reason, view.cell?.state, today, tradeStatus, feesOpen, view.todayUnits.join(), view.moneyCells.map(c => c?.reason).join(), view.basis, view.positions.map(p => `${p.desk}|${p.symbol}|${p.company}|${p.openedAt}`).join(),
     JSON.stringify(RS), $('#curve').clientWidth, $('#daySheet')?.open];
   // While a link waits, the address keeps it (app.js writes nothing).
   const address = () => (pendingRoute === null ? resultsUrl(view) : '');
   if (last && sig.every((v, i) => v === last[i])) { renderStatus(view); return address(); }
-  last = sig;
+  // A failed render may have patched only some panels. Retry on the next tick.
+  if (!last) feeTable = tradeRequest = null;
+  last = null;
   const per = M.periodOf(RS.period, RS.anchor, today, view.trackingStart);
   const desks = deskSet();
   $$('#periodSeg button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.period === RS.period)));
@@ -285,6 +291,7 @@ export function renderResults(ctx) {
   renderCalendar(view, per, desks);
   renderStatus(view);
   renderCurve(view, per, desks, R, mctx);
+  last = sig;
   return address();
 }
 
@@ -687,8 +694,11 @@ export function renderCalendar(view, per, desks) {
   const max = ix ? maxDay(ix, desks) : 0n;
   const partialDays = M.countPartialDays(ix, { start: first, end: M.dateKey(y, m, M.daysIn(y, m)) }, today);
   let monthCount = 0, monthUnits = 0n, monthDays = 0;
-  if (ix) for (let d = 1; d <= M.daysIn(y, m); d++) {
-    const k = M.dateKey(y, m, d), r = M.dayResult(ix, k, desks);
+  const monthLength = M.daysIn(y, m);
+  if (ix) for (let d = 1; d <= monthLength; d++) {
+    const k = M.dateKey(y, m, d);
+    if (M.compareDates(k, today) > 0) break;
+    const r = M.dayResult(ix, k, desks);
     if (r.count) { monthCount += r.count; monthUnits += r.units; monthDays++; }
   }
   const monthSum = !ix ? 'Unavailable' : monthCount
@@ -725,15 +735,16 @@ export function renderCalendar(view, per, desks) {
     <span class="nowrap"><span class="ramp"><i style="background:var(--g1)"></i><i style="background:var(--g2)"></i><i style="background:var(--g3)"></i><i style="background:var(--g4)"></i></span> Gain</span>
     <span>${!ix ? 'Tints appear once results arrive' : max > 0n ? `Darkest: ${eur(max * 3n / 4n)} to ${eur(max)} in a day` : 'No trading day yet'}</span>`);
   const day = dayContent(view, RS.sel, desks);
-  patch($('#daypanel'), `<div class="dp-head"><h3>Trades on ${M.fmtDDM(RS.sel)}</h3><span class="dp-sum">${day.sum}</span></div><div class="dp-list">${day.body}${dayNote(day)}${currencyNote(day)}</div>`);
-  const roots = [$('#daypanel')];
+  const panel = $('#daypanel');
+  const rebuilt = patch(panel, `<div class="dp-head"><h3>Trades on ${M.fmtDDM(RS.sel)}</h3><span class="dp-sum">${day.sum}</span></div><div class="dp-list">${day.body}${dayNote(day)}${currencyNote(day)}</div>`);
+  const roots = [panel];
   const sheet = $('#daySheet');
   if (sheet?.open) {
     $('#sheetTitle').textContent = `Trades on ${M.fmtDDM(RS.sel)}`;
     patch($('#sheetBody'), `<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}${currencyNote(day)}`);
     roots.push($('#sheetBody'));
   }
-  fitLayouts(roots, $('#calSum'), sheet?.open ? sheet : null);
+  fitLayouts(roots, $('#calSum'), sheet?.open ? sheet : null, rebuilt ? panel : null);
 }
 
 // Measure full wording and the visible count on natural-state copies in
@@ -805,7 +816,7 @@ function tradeRows(ts) {
   </div>`).join('')}</div>`;
 }
 
-// Natural rows share their real scrolling container on a measurement copy.
+// Natural rows share their real scrolling container, including on a refit.
 // Every fit scans only through the first overflow; any overflow delegates
 // the entire live panel to the frozen legacy fitter, without simulation.
 const token = (el, name, on) => { if (el && el.classList.contains(name) !== on) el.classList.toggle(name, on); };
@@ -853,21 +864,24 @@ function applyPlan(columns, plan) {
     });
   });
 }
-function prepareTrades(root, copies) {
+function prepareTrades(root, copies, rebuilt) {
   const columns = [...root?.querySelectorAll?.('.trow') ?? []].map(columnOf);
   if (!columns.length) return () => () => {};
   // Non-browser markup callers have no CSSOM and cannot measure layout.
   if (!globalThis.getComputedStyle) return () => () => {
     for (const col of columns) { token(col.row, 'prices-below', false); token(col.px, 'small', false); token(col.px, 'wrap-fee', false); }
   };
-  // Preserve the full panel's fixed height and flex/overflow descendants.
-  // Restoring natural rows inside it restores the natural scrollbar too.
-  const copy = measurementCopy(root, copies, true);
-  const probe = [...copy.querySelectorAll('.trow')].map(columnOf);
-  for (const col of probe) {
-    token(col.row, 'prices-below', false);
-    token(col.px, 'small', false);
-    token(col.px, 'wrap-fee', false);
+  // Newly inserted rows already have natural sizes. A second layout of
+  // every trade on a busy day is needed only when resetting a prior fit.
+  let probe = columns;
+  if (!rebuilt) {
+    const copy = measurementCopy(root, copies, true);
+    probe = [...copy.querySelectorAll('.trow')].map(columnOf);
+    for (const col of probe) {
+      token(col.row, 'prices-below', false);
+      token(col.px, 'small', false);
+      token(col.px, 'wrap-fee', false);
+    }
   }
   return () => {
     // No attached-copy writes during this scan. Stop at the first witness:
@@ -919,10 +933,10 @@ function fitTradeRowsLegacy(root) {
   }
 }
 
-function fitLayouts(roots, month = null, sheet = null) {
+function fitLayouts(roots, month = null, sheet = null, rebuiltPanel = null) {
   const copies = [];
   try {
-    const read = roots.map(root => prepareTrades(root, copies));
+    const read = roots.map(root => prepareTrades(root, copies, root === rebuiltPanel));
     read.push(...roots.map(root => prepareDaySummary(root, copies)));
     read.push(prepareMonthSummary(month, copies));
     for (const [parent, copy] of copies) parent.appendChild(copy);
@@ -1101,17 +1115,20 @@ function renderCurve(view, per, desks, R, mctx) {
     drawResultChart(el, { empty: R.net === null && !R.empty ? 'The desks’ money is not available' : 'No change in this period', label: `Result so far, ${per.lab}: ${R.empty ? 'no change' : 'not known yet'}`, top });
     return;
   }
-  // Trades closed at each intraday point, for the crosshair.
+  // Both lists are chronological. Visit each close once, including all
+  // ties at the right edge of an interval, even on a busy intraday chart.
   const closes = c.day && !c.edges ? M.tradesOn(view.ix, per.start, desks) : [];
-  const lab = (p, i) => {
+  let nextClose = 0;
+  const lab = p => {
     if (c.day) {
       if (p.edge) return p.edge === 'start' ? 'Start of day' : p.edge === 'now' ? 'Now' : 'Close';
-      const prev = i > 0 ? pts[i - 1].at : -Infinity, sym = closes.filter(t => t.closedAt > prev && t.closedAt <= p.at).map(t => t.symbol);
+      const sym = [];
+      while (nextClose < closes.length && closes[nextClose].closedAt <= p.at) sym.push(closes[nextClose++].symbol);
       return `${viennaTimeHM(new Date(p.at).toISOString())}${p.now ? ', now' : ''}${sym.length ? ` · ${sym.join(', ')} closed` : ''}`;
     }
     return p.gap ? '' : p.edge === 'start' ? 'Start of period' : p.edge === 'tracking' ? `Tracking from ${M.fmtDM(p.k)}` : p.now ? 'Today, now' : M.fmtDDM(p.k);
   };
-  pts.forEach((p, i) => { p.lab = lab(p, i); });
+  pts.forEach(p => { p.lab = lab(p); });
   const axisText = p => (c.day ? (p.edge ? (p.edge === 'start' ? 'start' : p.edge) : viennaTimeHM(new Date(p.at).toISOString())) : p.edge === 'start' ? 'start' : M.fmtDM(p.k));
   // The axis is real time: the period's own span (Day: its points), labelled at
   // the first and last points and the point nearest the middle, if it is clear of both.
@@ -1133,20 +1150,22 @@ function renderCurve(view, per, desks, R, mctx) {
 }
 
 // The design's quiet time marks, at Vienna midnights inside the domain: every
-// day up to 16 days, every Monday up to 120 days, else every first of a month.
+// day up to 16 days, then Mondays, month starts and finally year boundaries.
 export function timeMarks(start, x0, x1) {
   const days = (x1 - x0) / 864e5, out = [];
-  // Outside the proven window retain daily traversal and exact midnights.
-  if (!M.isModernResultsDate(start) || !M.isModernResultsInstant(x0) || !M.isModernResultsInstant(x1)) {
-    for (let k = M.addDays(start, 1), x = M.viennaMidnight(k); x < x1; k = M.addDays(k, 1), x = M.viennaMidnight(k)) {
-      if (days <= 16 || (days <= 120 ? M.dowOf(k) === 1 : M.dayOf(k) === 1)) out.push(x);
+  const end = dateKeyAt(x1);
+  // Keep the full domain, limiting just the background lines. Historic
+  // Vienna midnights are expensive, so resolve only the marks we draw.
+  const [y, m] = M.ymOf(start), [ey, em] = M.ymOf(end);
+  if ((ey - y) * 12 + em - m > 120) {
+    const step = Math.ceil((ey - y) / 120);
+    for (let year = (Math.floor(y / step) + 1) * step; year <= ey; year += step) {
+      const x = M.viennaMidnight(M.dateKey(year, 0, 1));
+      if (x < x1) out.push(x);
     }
     return out;
   }
-  const end = dateKeyAt(x1);
   const nextMonth = k => M.addDays(M.dateKey(...M.ymOf(k), 1), M.daysIn(...M.ymOf(k)));
-  // Only resolve midnights that will be drawn. Walking every calendar day
-  // made the first All-time switch resolve a year's unmarked weekends too.
   let k = days <= 16 ? M.addDays(start, 1) : days <= 120 ? M.addDays(M.monday(start), 7) : nextMonth(start);
   while (M.compareDates(k, end) <= 0) {
     const x = M.viennaMidnight(k);
