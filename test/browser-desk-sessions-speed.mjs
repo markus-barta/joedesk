@@ -25,7 +25,7 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
     click() { expanded = true; events.push('click'); },
   };
   const context = {
-    document: { querySelectorAll: () => [button] },
+    document: { querySelector: () => expanded ? null : button, querySelectorAll: () => [button] },
     window: {
       scrollTo(x, y) { events.push([x, y]); },
       __joedesk: { refresh(kind) { events.push(kind); } },
@@ -45,6 +45,7 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
     },
     async evaluate(source) {
       if (source.includes('matchMedia')) return MOUSE;
+      if (source.includes('location.origin')) return false;
       if (source.includes('location.href') || source.includes('dataset.ready')) return true;
       if (source.includes('document.fonts.ready')) return events.push('fonts');
       if (source.includes('requestAnimationFrame')) return events.push('settle');
@@ -55,7 +56,7 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
   const [first, dark, narrow] = sessionViews(true);
   const show = view => readSessionView(page, url, view, 'ready()', 'measure()');
   assert.equal(await show(first), true);
-  assert.deepEqual(events.splice(0), [1440, 'light', 'about:blank', url + '#desk', 'fonts', 'settle', 'click', 'settle', 'combined', 'ready', 'measure']);
+  assert.deepEqual(events.splice(0), [1440, 'light', url + '#desk', 'fonts', 'click', 'settle', 'combined', 'ready', 'measure']);
   assert.equal(await show(dark), true);
   assert.deepEqual(events.splice(0), [1440, 'dark', [0, 0], 'state', 'settle', 'combined', 'ready', 'measure']);
   late = true;

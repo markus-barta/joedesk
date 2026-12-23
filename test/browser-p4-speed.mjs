@@ -45,12 +45,15 @@ test('P4 builds the fixed scenario once and isolates board and record edits', ()
   });
   assert.equal(builds, 0);
   const { snapshot, history } = fixtures.board();
+  assert.equal(snapshot.desks[0].money, history.points.at(-1).desks.j.money);
   snapshot.desks[0].money.equity = null;
   history.points[0].desks.j.historyBasis = 'j.paper.v1';
   const record = fixtures.record();
   delete record.receivedAt;
   record.trades[0].netEur.amount = '999';
   const next = fixtures.board();
+  assert.equal(next.snapshot.desks[0].money, next.history.points.at(-1).desks.j.money);
+  assert.notEqual(next.snapshot.desks[0].money, snapshot.desks[0].money);
   assert.ok(next.snapshot.desks[0].money.equity);
   assert.equal(next.history.points[0].desks.j.historyBasis, 'j.paper.v2');
   assert.deepEqual(fixtures.record(), designResults(NOW));

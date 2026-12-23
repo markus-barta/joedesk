@@ -18,12 +18,19 @@ const max = list => (list.length ? Math.max(...list) : NaN);
 // Answer the page's (and its worker's) results.json reads with one record, in
 // its served form, and the board's clock.
 export async function serveResults(browser, page, board, payload) {
-  const body = () => Buffer.from(JSON.stringify({ ...payload, receivedAt: at(board.clock(), -18) })).toString('base64');
+  // Only the wire bytes are shared across fresh pages. A clock change
+  // invalidates both the receipt in the body and the server time header.
+  let encodedAt, body;
   const handler = m => {
     if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
     const id = { requestId: m.params.requestId };
     if (!m.params.request.url.includes('results.json')) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
-    browser.send('Fetch.fulfillRequest', { ...id, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Server-Now', value: board.clock() }], body: body() }, m.sessionId).catch(() => {});
+    const now = board.clock();
+    if (now !== encodedAt) {
+      body = Buffer.from(JSON.stringify({ ...payload, receivedAt: at(now, -18) })).toString('base64');
+      encodedAt = now;
+    }
+    browser.send('Fetch.fulfillRequest', { ...id, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Server-Now', value: now }], body }, m.sessionId).catch(() => {});
   };
   browser.on(handler);
   await page.setFetch([{ urlPattern: '*results.json*' }]);
