@@ -17,11 +17,11 @@ import { focusTermTips } from './browser/term-focus.mjs';
 import { runBudget, budgetTable, CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
 import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs';
 import { TERMS } from '../public/joe/terms.js';
-import { createGate, proportional, shifted, WIDE_FONT } from './browser/gate.mjs';
+import { createGate, clickAndPaint, proportional, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { phaseBChecks, deskRankingFocusChecks } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
-import { boardBatches, configure } from './browser/board-run.mjs';
+import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines } from './browser/board-run.mjs';
 import { historyControlChecks, historyFollowGrowthChecks, historyDesignChecks } from './browser/history-controls.mjs';
 import { headerNavChecks } from './browser/header-nav.mjs';
 import { accountHeroChecks } from './browser/account-hero.mjs';
@@ -540,15 +540,7 @@ const run = name => {
   return selected;
 };
 
-const browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
-// The performance reference: this browser build on this machine, recorded with every trace.
-const engine = await browser.send('Browser.getVersion');
-const reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, Node ${process.version}`;
-const probeSource = { runId: process.env.GITHUB_RUN_ID ?? `local-${Date.now()}`, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
-  host: hostname(), chrome: engine.product };
-const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-functionalWaits(page);
-await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
+let browser, page, reference, probeSource;
 let board = null, current = null, budgetTrace = null;
 const deferredLight = [];
 const boards = [];
@@ -563,7 +555,7 @@ async function route(rules) {
     const rule = rules.find(r => m.params.request.url.includes(r.path));
     const id = { requestId: m.params.requestId };
     if (!rule) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
-    if (rule.delay) { setTimeout(() => browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}), rule.delay); return; }
+    if (rule.hold) { rule.hold(() => browser.send('Fetch.continueRequest', id, m.sessionId)); return; }
     if (rule.fail) { browser.send('Fetch.failRequest', { ...id, errorReason: rule.fail }, m.sessionId).catch(() => {}); return; }
     browser.send('Fetch.fulfillRequest', { ...id, responseCode: rule.status, responseHeaders: rule.headers ?? [{ name: 'Content-Type', value: 'application/json' }],
       body: Buffer.from(rule.body ?? '').toString('base64') }, m.sessionId).catch(() => {});
@@ -604,6 +596,17 @@ const parallelism = availableParallelism();
 const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : boardBatches(sweepPlan.mode, parallelism),
   { timing, results, shots, cpus: parallelism });
 try {
+  // Start all browsers together. Even a failed setup must join the workers.
+  browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
+  // The performance reference: this browser build on this machine, recorded with every trace.
+  const engine = await browser.send('Browser.getVersion');
+  reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, Node ${process.version}`;
+  probeSource = { runId: process.env.GITHUB_RUN_ID ?? `local-${Date.now()}`, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
+    host: hostname(), chrome: engine.product };
+  page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
+
   if (run('phase-b')) {
     await phaseBChecks({ page, newBoard, check, shot, auditScreen });
     await deskRankingFocusChecks({ page, newBoard, check });
@@ -629,13 +632,14 @@ try {
   }
   // Compare the actual view, desk and range buttons in both directions.
   // Include the tablet wrap and the wide layout with all tools on one row.
-  const targets = async (rangeId, click) => {
-    if (click) {
-      await page.evaluate(`document.querySelector('${click}').click()`);
-      await settle(page);
-    }
+  const targets = (rangeId, measure = '') => {
+    const view = measure ? 'curve' : 'summary';
     return page.evaluate(`(() => {
       const range = document.getElementById('${rangeId}'), tools = range.parentElement;
+      if (!document.querySelector('#resultsViews [data-view="${view}"][aria-pressed="true"]') ||
+          ('${view}' === 'curve' && !document.querySelector('#histMeasure [data-measure="${measure}"][aria-pressed="true"]'))) {
+        throw new Error('Results did not switch to ${view} ${measure}');
+      }
       const buttons = [...document.querySelectorAll('#resultsViews button'), ...tools.querySelectorAll(':scope > .seg button')]
         .filter(__audit.visible).map(b => {
           const { x, y, width, height } = b.getBoundingClientRect();
@@ -644,18 +648,26 @@ try {
       return { buttons, rightGap: tools.getBoundingClientRect().right - range.getBoundingClientRect().right };
     })()`);
   };
-  for (const width of [320, 360, 390, 430, 480, 768, 820, 960, 961, 1024, 1440]) for (const theme of THEMES) {
-    const mobile = width <= 700;
-    await configure(page, { ...VIEWPORTS[mobile ? 2 : 0], width }, theme);
-    await load(page, board.url, 'results');
-    const summary = await targets('periodSeg');
-    const curve = await targets('histRange', '#resultsViews [data-view=curve]');
-    const money = await targets('histRange', '#histMeasure [data-measure=money]');
-    const back = await targets('periodSeg', '#resultsViews [data-view=summary]');
-    check('no-shift', `${width} ${theme}: Summary → Curve → Money → Summary keeps every shared target fixed and the range right-aligned`,
-      summary.buttons.map(b => b.label).join('|') === `Summary|Curve|All desks|J|Joe|Joel|Day|Week|Month|${mobile ? 'Year' : 'This year'}|All` &&
-      (!mobile || summary.buttons.every(b => b.width >= 44 && b.height >= 44)) && summary.rightGap === 0 &&
-      [curve, money, back].every(layout => JSON.stringify(layout) === JSON.stringify(summary)), { summary, curve, money, back });
+  for (const theme of THEMES) {
+    const show = fixedBoardWidths(page, theme, () => load(page, board.url, 'results'));
+    for (const width of [320, 360, 390, 430, 480, 768, 820, 960, 961, 1024, 1440]) {
+      const mobile = width <= 700;
+      const reused = await show({ ...VIEWPORTS[mobile ? 2 : 0], width });
+      const summary = await targets('periodSeg');
+      await clickAndPaint(page, '#resultsViews [data-view=curve]');
+      // Curve remembers Money across view switches. Exercise the same
+      // Change → Money transition at every width, including reused pages.
+      if (reused) await clickAndPaint(page, '#histMeasure [data-measure=change]');
+      const curve = await targets('histRange', 'change');
+      await clickAndPaint(page, '#histMeasure [data-measure=money]');
+      const money = await targets('histRange', 'money');
+      await clickAndPaint(page, '#resultsViews [data-view=summary]');
+      const back = await targets('periodSeg');
+      check('no-shift', `${width} ${theme}: Summary → Curve → Money → Summary keeps every shared target fixed and the range right-aligned`,
+        summary.buttons.map(b => b.label).join('|') === `Summary|Curve|All desks|J|Joe|Joel|Day|Week|Month|${mobile ? 'Year' : 'This year'}|All` &&
+        (!mobile || summary.buttons.every(b => b.width >= 44 && b.height >= 44)) && summary.rightGap === 0 &&
+        [curve, money, back].every(layout => JSON.stringify(layout) === JSON.stringify(summary)), { summary, curve, money, back });
+    }
   }
   await go(page, 'desk');
   await setDeskDisclosures(page, false);
@@ -1535,37 +1547,29 @@ try {
   const longest = fmt.age(86399);
   const sentences = [...new Set(Object.values(CELL_REASON))].map(why => `Down ${fmt.eur(88888.88)} today. Last good value, ${longest} ago · ${why}.`)
     .concat([`Down ${fmt.eur(88888.88)} today across J, Joe and Joel. Estimated from the session open at 15:30.`, 'Flat today for J, Joe and Joel.']);
-  for (const width of [1440, 1181, 1180, 1024, 901, 900, 701, 700, 390]) for (const font of [null, WIDE_FONT]) {
-    const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
-    const tag = `${width}${font ? ' wide font' : ''}`;
-    await configure(page, viewport, 'light');
-    await load(page, b.url, 'desk');
-    if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
-    if (viewport.mobile) {
-      const info = await rects(['#scr-desk .scope-info']);
-      check('AC-43', `${tag}: all five Desk info buttons have 44px targets through the phone breakpoint`,
-        info.length === 5 && info.every(r => r.width >= 44 && r.height >= 44), info);
+  const probe = `(${probeStateLines})(${JSON.stringify(STATE_BOXES)}, ${JSON.stringify(HEALTH_LINES)}, ${JSON.stringify(sentences)})`;
+  for (const font of [null, WIDE_FONT]) {
+    const show = fixedBoardWidths(page, 'light', async () => {
+      await load(page, b.url, 'desk');
+      if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
+    });
+    for (const width of [1440, 1181, 1180, 1024, 901, 900, 701, 700, 390]) {
+      const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
+      const tag = `${width}${font ? ' wide font' : ''}`;
+      if (await show(viewport)) await setDeskDisclosures(page, true);
+      if (viewport.mobile) {
+        const info = await rects(['#scr-desk .scope-info']);
+        check('AC-43', `${tag}: all five Desk info buttons have 44px targets through the phone breakpoint`,
+          info.length === 5 && info.every(r => r.width >= 44 && r.height >= 44), info);
+      }
+      const r = await page.evaluate(probe);
+      const moved = r.out.flatMap(o => shifted(r.base, o.rects).map(m => ({ what: o.what, ...m })));
+      const bad = r.out.flatMap(o => o.clamps.filter(c => !c.ok).map(c => ({ what: o.what, ...c })));
+      const cut = r.out.map(o => o.clamps.filter(c => c.truncated).length).reduce((a, n) => a + n, 0);
+      check('lines', `${tag}: ${HEALTH_LINES.length} health reasons and ${sentences.length} sentences keep the design boxes of the health line and Today's sentence`, r.base.length === STATE_BOXES.length && r.out.length === HEALTH_LINES.length + sentences.length && !moved.length, moved.slice(0, 6));
+      check('lines', `${tag}: each shows whole lines with an ellipsis and gives its full text (${cut} clamped)`, r.out.every(o => o.clamps.length === 2) && !bad.length, bad.slice(0, 4));
+      check('lines', `${tag}: nothing overflows the health line`, !r.out.some(o => o.over), r.out.filter(o => o.over).map(o => o.what).slice(0, 4));
     }
-    const r = await page.evaluate(`(() => {
-      const strip = document.getElementById('statusAlert'), why = document.querySelector('#hdrHealth b'), say = document.querySelector('#heroL .say [data-clamp]');
-      const boxes = () => __audit.rects(${JSON.stringify(STATE_BOXES)});
-      const base = boxes();
-      const out = [];
-      const probe = what => {
-        say.closest('[data-say]').title = say.textContent;
-        const edge = strip.getBoundingClientRect().right + 0.5;
-        out.push({ what: what.slice(0, 50), rects: boxes(), clamps: __audit.clamps(), over: [...strip.children].some(c => c.getBoundingClientRect().right > edge) || strip.scrollWidth > strip.clientWidth + 0.5 });
-      };
-      for (const line of ${JSON.stringify(HEALTH_LINES)}) { why.querySelectorAll('span').forEach(e => e.textContent = line); why.title = line; probe(line); }
-      for (const text of ${JSON.stringify(sentences)}) { say.textContent = text; probe(text); }
-      return { base, out };
-    })()`);
-    const moved = r.out.flatMap(o => shifted(r.base, o.rects).map(m => ({ what: o.what, ...m })));
-    const bad = r.out.flatMap(o => o.clamps.filter(c => !c.ok).map(c => ({ what: o.what, ...c })));
-    const cut = r.out.map(o => o.clamps.filter(c => c.truncated).length).reduce((a, n) => a + n, 0);
-    check('lines', `${tag}: ${HEALTH_LINES.length} health reasons and ${sentences.length} sentences keep the design boxes of the health line and Today's sentence`, r.base.length === STATE_BOXES.length && r.out.length === HEALTH_LINES.length + sentences.length && !moved.length, moved.slice(0, 6));
-    check('lines', `${tag}: each shows whole lines with an ellipsis and gives its full text (${cut} clamped)`, r.out.every(o => o.clamps.length === 2) && !bad.length, bad.slice(0, 4));
-    check('lines', `${tag}: nothing overflows the health line`, !r.out.some(o => o.over), r.out.filter(o => o.over).map(o => o.what).slice(0, 4));
   }
   // For the visual check: the longest health reason and Today's longest
   // sentence put into the design state on a phone. Each ends in its ellipsis,
@@ -1799,19 +1803,30 @@ try {
     // as on a slower runner. Until it has, the page is not ready and does not
     // ask for desks that are already chosen; once ready, it compares the chart.
     await configure(page, VIEWPORTS[1], 'light');
-    const unroute = await route([{ path: 'history.json', delay: 1500 }]);
     await page.s('Page.navigate', { url: 'about:blank' });
     await waitFor(page, `location.href === 'about:blank'`);
-    await page.s('Page.navigate', { url: `${b.url}#history` });
-    await waitFor(page, `window.__joedesk?.renders > 0 && !/clock/.test(document.getElementById('histCompare').innerText)`);
-    const waiting = await page.evaluate(`({ ready: document.documentElement.dataset.ready ?? null, history: window.__joedesk.timings.some(t => t.reason === 'history-worker'), compare: document.getElementById('histCompare').innerText })`);
-    check('basis', 'slow history read: the page is not ready before History answers and never asks for desks already chosen', waiting.ready !== '1' && !waiting.history &&
-      waiting.compare === 'Not enough history in this window to compare.', waiting);
+    // Keep the real read pending until we have observed the loading state.
+    // A timer could let the worker answer before a busy host took the sample.
+    const paused = Promise.withResolvers();
+    const unroute = await route([{ path: 'history.json', hold: paused.resolve }]);
+    let timer;
+    try {
+      await page.s('Page.navigate', { url: `${b.url}#history` });
+      timer = setTimeout(() => paused.reject(new Error('History request was not intercepted')), 15000);
+      const resume = await paused.promise;
+      await waitFor(page, `window.__joedesk?.renders > 0 && !/clock/.test(document.getElementById('histCompare').innerText)`);
+      const waiting = await page.evaluate(`({ ready: document.documentElement.dataset.ready ?? null, history: window.__joedesk.timings.some(t => t.reason === 'history-worker'), compare: document.getElementById('histCompare').innerText })`);
+      check('basis', 'slow history read: the page is not ready before History answers and never asks for desks already chosen', waiting.ready !== '1' && !waiting.history &&
+        waiting.compare === 'Not enough history in this window to compare.', waiting);
+      await resume();
+    } finally {
+      clearTimeout(timer);
+      await unroute();
+    }
     await waitFor(page, `document.documentElement.dataset.ready === '1'`);
     await settle(page);
     const late = await page.evaluate(view), l = expected([late.x0, late.x1]);
     check('basis', 'slow history read: once ready, the week compares the chart’s own points and names J’s older records', l.r.ok && l.onChart && norm(late.compare) === norm(l.text) && NOTICE.test(late.basis.trim()) && !page.errors.length, { late, expected: l });
-    await unroute();
     page.errors.length = 0;
   }
   }
@@ -1865,10 +1880,8 @@ try {
   }
 } finally {
   timing.enter('cleanup');
-  try {
-    await browser.close();
-    for (const b of boards) await b.close();
-  } finally { await workers.join(); }
+  try { await closeBoardRun(browser, boards); }
+  finally { await workers.join(); }
 }
 const timePerGroup = workers.finish({ sweepRan, sweepErrors }, report => {
   sweepRan ||= report.sweepRan;
