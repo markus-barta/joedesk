@@ -18,7 +18,7 @@ import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, NOW, at, ACTOR, valid, measureHistory } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, configure, load, go, settle, waitFor, functionalWaits } from './browser/shots.mjs';
 import { setDeskDisclosures } from './browser/desk-disclosures.mjs';
-import { createGate, shifted, proportional, WIDE_FONT } from './browser/gate.mjs';
+import { createGate, clickAndPaint as click, shifted, proportional, WIDE_FONT } from './browser/gate.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
 import { CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
@@ -372,7 +372,15 @@ async function checkMetricGeometry(page, tag) {
   const geometry = await page.evaluate(`(${metricGeometry.toString()})()`);
   check('AC-36', `${tag}: both metric values fit inside their card and reserved rows without clipping or horizontal scroll`, geometry.length === 8 && geometry.every(g => g.ok), geometry.filter(g => !g.ok));
 }
-const click = async (page, selector) => { await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`); await settle(page); };
+
+// Period, desk, stepper and calendar buttons render in their click handler.
+// Phone sheets finish fitting in a microtask. Native details and dialog
+// events have their own timing, so keep the full wait for those controls.
+const clickAndSettle = async (page, selector) => {
+  await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  await settle(page);
+};
+
 // Use the same fast lossless PNG encoding as functional full-page shots.
 // Without a crop, keep the phone sheet at the bottom of the visible window.
 const viewShot = async (page, name, what, clip) => {
@@ -397,6 +405,7 @@ async function assertNarrowResults(page, viewport, theme) {
       // The 320 px desktop case is the CSS reflow equivalent of a 640 px
       // window at 200% zoom; 383 px desktop also covers a classic scrollbar.
       await configure(page, { name: String(width), width, height: 844, mobile }, theme, { scale });
+      await settle(page);
       let baseline = null;
       for (const period of ['day', 'week', 'month', 'ytd', 'all']) {
         await click(page, `#periodSeg [data-period="${period}"]`);
@@ -432,6 +441,7 @@ async function assertNarrowResults(page, viewport, theme) {
     }
   } finally {
     await configure(page, viewport, theme);
+    await settle(page);
     await reset();
     await page.evaluate('window.scrollTo(0, 0)');
     await settle(page);
@@ -637,6 +647,7 @@ async function assertNarrowSentence(page, viewport, theme, tag, want) {
   try {
     for (const width of [320, 390]) {
       await configure(page, { name: String(width), width, height: 844, mobile: true }, theme);
+      await settle(page);
       const tops = new Map();
       const fits = (g, why) => {
         assert.ok(g.last <= g.divider - 0.5 && g.box <= g.divider + 0.5, `${why}: the sentence ends above the split's divider (${N(g.text)})`);
@@ -668,6 +679,7 @@ async function assertNarrowSentence(page, viewport, theme, tag, want) {
     }
   } finally {
     await configure(page, viewport, theme);
+    await settle(page);
     await reset();
   }
   return said;
@@ -738,8 +750,7 @@ async function modelBoard(now = NOW, edit = null) {
   return { board, snapshot, inputs };
 }
 
-// Both handlers render synchronously. Keep both clicks, including repeated
-// selections, and wait for both paint frames at the state we actually inspect.
+// Keep both clicks, including repeated selections. Paint the state we inspect.
 async function selectResults(period, desk) {
   await page.evaluate(`document.querySelector('#periodSeg [data-period="${period}"]').click()`);
   await click(page, `#deskSeg [data-desk="${desk}"]`);
@@ -771,7 +782,7 @@ try {
       const visibleTiles = () => page.evaluate(`[...document.querySelectorAll('#tiles .tile')].filter(__audit.visible).map(el => el.dataset.tile)`);
       const headlines = ['trades', 'won', 'avgtrade', 'dip'];
       assert.deepEqual(await visibleTiles(), headlines, `${tag}: only headline stats start visible`);
-      await click(page, '#tiles summary');
+      await clickAndSettle(page, '#tiles summary');
       assert.deepEqual(await visibleTiles(), [...headlines, 'pf', 'typical', 'besttrade', 'bestday'], `${tag}: More stats shows all eight`);
       await auditScreen(page, viewport, theme, 'results');
       if (viewport.mobile) await assertNarrowResults(page, viewport, theme);
@@ -800,10 +811,10 @@ try {
       }
       await page.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0)');
       await settle(page);
-      await click(page, '#tiles summary');
+      await clickAndSettle(page, '#tiles summary');
       assert.deepEqual(await visibleTiles(), headlines, `${tag}: More stats collapses again`);
       await shot(page, viewport, `${viewport.name}-${theme}-results`, 'Results, design record: this week, all desks');
-      await click(page, '#tiles summary');
+      await clickAndSettle(page, '#tiles summary');
       const base = await rects(page, SHIFT), baseSay = await rects(page, SAY);
       let moved = [];
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
@@ -888,7 +899,7 @@ try {
       }
       if (viewport.mobile) {
         await click(page, `#cal [data-day="${days.at(-1).day}"]`);
-        await click(page, '#daySheet [data-close]');
+        await clickAndSettle(page, '#daySheet [data-close]');
         check('AC-15', `${tag}: the sheet's × closes it`, !(await page.evaluate(`document.getElementById('daySheet').open`)));
       } else check('AC-11', `${tag}: selecting days moves nothing (±0.5 px)`, !moved.length, moved.slice(0, 6));
       await reset();
@@ -925,7 +936,7 @@ try {
       await configure(page, viewport, theme);
       await load(page, board.url, 'results');
       await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
-      await click(page, '#tiles summary');
+      await clickAndSettle(page, '#tiles summary');
       await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(WIDE_FONT)})`);
       await settle(page);
       await auditScreen(page, viewport, theme, 'results (wide font)');
@@ -986,7 +997,7 @@ try {
         const fresh = await showFixture(viewport, theme);
         if (fresh) {
           await click(page, `#periodSeg [data-period="${period}"]`);
-          await click(page, '#tiles summary');
+          await clickAndSettle(page, '#tiles summary');
           // Step to the anchor's period.
           for (let i = 0; i < 12 && !(await page.evaluate(`document.querySelector('#cal [data-day="${anchor}"]')?.classList.contains('${period === 'month' ? 'cell' : 'inper'}')`)); i++) await click(page, '#prevPer');
           if (period === 'day') await click(page, `#cal [data-day="${anchor}"]`);
@@ -1341,7 +1352,7 @@ try {
         await configure(page, viewport, theme);
         await load(page, board.url, 'results');
         await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
-        await click(page, '#tiles summary');
+        await clickAndSettle(page, '#tiles summary');
         const j = await open('week', 'j');
         compare(`${tag} week j`, j, expected(ix, inputs, 'week', inputs.today, 'j'));
         check('r1-exact', `${tag}: J's € 100.000,12345678 trade reads +€ 100.000,12 everywhere, rounded once`, N(j.split[0]) === N('+€ 100.000,12') && N(tileOf(j, 'besttrade').val) === N('+€ 100.000,12/—') &&
@@ -2028,7 +2039,7 @@ try {
       await load(page, board.url, 'results');
       await selectResults('month', 'all');
       await waitFor(page, 'document.querySelector("#tiles .tval .num")');
-      await click(page, '#tiles summary');
+      await clickAndSettle(page, '#tiles summary');
       const geometry = await rects(page, fixed), reserve = await probe(), baselineChart = await chart();
       check('period-hint', `${tag}: baseline has no hint and no clipping`, !reserve.hint && !reserve.clipped, reserve);
       // JOED-151: the design's 300 px hero column (280 px up to 1180 px); up
@@ -2174,13 +2185,13 @@ try {
         if (accepted.status !== 200) throw new Error(`${label}: setup ingress rejected`);
       } else check('partial-days', `${label}: accepted ingress`, accepted.status === 200);
       // A reason on today changes the panel but leaves calendar HTML intact.
-      // refresh resolves after the worker/fallback read; then wait for paint.
+      // The named refresh awaits both acceptance and the scheduled render.
+      // Keep the cell check even when the previous record had the same count.
       await refreshResults();
       const count = record.trades.filter(t => t.closedAt.startsWith(partialTrade)).length;
       await waitFor(page, `document.querySelector('#cal [data-day="${partialTrade}"] .n').textContent === ${JSON.stringify(
         record === missing ? 'Stale' : record.days.find(d => d.date === partialTrade)?.coverage === 'partial' ? 'Partial' :
           count + '\u00a0' + (count === 1 ? 'trade' : 'trades'))}`);
-      await settle(page);
     };
     const inspect = () => page.evaluate(`(${(() => {
       const probe = document.createElement('span'); probe.style.color = 'var(--warn)'; document.body.append(probe);
