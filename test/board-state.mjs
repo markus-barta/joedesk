@@ -916,6 +916,10 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
 });
 
 // Memory-only server acceptance/restart checks run in the existing CI unit file.
+function readStoredBytes(body, buffer, offset, length, position) {
+  return Buffer.from(body).copy(buffer, offset, position, position + length);
+}
+
 {
   const read = file => JSON.parse(fs.readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
   const fixture = read('valid.json').data, exact = read('phase-b.json').exact;
@@ -925,7 +929,7 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
   function harness(t) {
     const files = new Map(), fds = new Map();
     let seconds = 0, nextFd = 1000000;
-    for (const name of ['openSync', 'fstatSync', 'readFileSync', 'closeSync']) {
+    for (const name of ['openSync', 'fstatSync', 'readSync', 'readFileSync', 'closeSync']) {
       const original = fs[name];
       t.mock.method(fs, name, (key, ...args) => {
         if (name === 'readFileSync' && files.has(String(key))) return files.get(String(key));
@@ -933,6 +937,7 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
         if (fds.has(key)) {
           const body = files.get(fds.get(key));
           if (name === 'fstatSync') return { size: Buffer.byteLength(body), isFile: () => true };
+          if (name === 'readSync') return readStoredBytes(body, ...args);
           if (name === 'readFileSync') return args[0] === 'utf8' ? body : Buffer.from(body);
           if (name === 'closeSync') return fds.delete(key);
         }
@@ -1254,7 +1259,7 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
     const faults = { receipt: false, finalize: false };
     const virtual = p => typeof p === 'string' && p.startsWith(`${root}/`);
     const missing = () => { throw Object.assign(new Error('synthetic missing'), { code: 'ENOENT' }); };
-    for (const name of ['existsSync', 'openSync', 'fstatSync', 'readFileSync', 'closeSync']) {
+    for (const name of ['existsSync', 'openSync', 'fstatSync', 'readSync', 'readFileSync', 'closeSync']) {
       const original = fs[name];
       t.mock.method(fs, name, (p, ...args) => {
         const key = fds.get(p) ?? p;
@@ -1263,6 +1268,7 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
         if (!files.has(key)) return missing();
         if (name === 'openSync') { const n = fd++; fds.set(n, key); return n; }
         if (name === 'fstatSync') return { size: Buffer.byteLength(files.get(key)), isFile: () => true };
+        if (name === 'readSync') return readStoredBytes(files.get(key), ...args);
         if (name === 'closeSync') return fds.delete(p);
         return args[0] === 'utf8' ? files.get(key) : Buffer.from(files.get(key));
       });

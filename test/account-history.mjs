@@ -7,7 +7,7 @@ import { readFileSync, writeFileSync, statSync, readdirSync, renameSync } from '
 import { basename, join } from 'node:path';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createReadModel } from '../server/read-model.mjs';
-import { atomicWrite } from '../server/storage.mjs';
+import { atomicWrite, readJson } from '../server/storage.mjs';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import { acceptSnapshot, MAX_CLOCK_AHEAD_MS } from '../contracts/accept.mjs';
@@ -276,6 +276,62 @@ test('compaction cannot hide duplicate or out-of-order input before store valida
     assert.throws(() => compactHistory(rows), /history_write_failed/);
     assert.throws(() => compactAccountPoints(rows.map(({ t }) => ({ t, account: accountAt(t) }))), /contract_invalid/);
   }
+});
+
+test('bounded store reads handle short reads and treat concurrent growth as an I/O failure', t => {
+  const { dataDir } = setup(t), file = join(dataDir, 'account-history.json');
+  const value = { seq: 1 }, original = JSON.stringify(value);
+  writeFileSync(file, original);
+  const read = fs.readSync;
+  let grow = false;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    assert.equal(buffer.length, original.length);
+    if (grow && !offset) fs.appendFileSync(file, ' ');
+    return read(fd, buffer, offset, Math.min(2, length), position);
+  });
+  assert.deepEqual(readJson(file, original.length), value);
+  grow = true;
+  assert.throws(() => readJson(file, original.length), { message: 'storage_changed', code: 'EIO' });
+  assert.throws(() => readJson(file, original.length), /storage_size_limit/);
+});
+
+test('failed staging and rename leave the committed file intact and retryable', t => {
+  const { dataDir } = setup(t), file = join(dataDir, 'account-history.json');
+  atomicWrite(file, { seq: 1 }, 100);
+  for (const method of ['writeFileSync', 'fsyncSync', 'renameSync']) {
+    const fail = t.mock.method(fs, method, () => { throw new Error('injected failure'); });
+    assert.throws(() => atomicWrite(file, { seq: 2 }, 100), { message: 'injected failure' });
+    fail.mock.restore();
+    assert.deepEqual(readJson(file, 100), { seq: 1 });
+    assert.deepEqual(readdirSync(dataDir), [basename(file)]);
+  }
+  const sync = fs.fsyncSync;
+  t.mock.method(fs, 'fsyncSync', fd => {
+    if (fs.fstatSync(fd).isDirectory()) throw new Error('directory sync');
+    sync(fd);
+  });
+  assert.throws(() => atomicWrite(file, { seq: 2 }, 100), { message: 'directory sync', committed: true });
+  assert.deepEqual(readJson(file, 100), { seq: 2 });
+  assert.deepEqual(readdirSync(dataDir), [basename(file)]);
+});
+
+test('an interrupted store uses a fresh inode and cannot publish or remove a swapped staging file', t => {
+  const { dataDir } = setup(t), file = join(dataDir, 'account-history.json'), tmp = file + '.next';
+  writeFileSync(tmp, 'incomplete');
+  const stale = fs.openSync(tmp, 'r');
+  try {
+    atomicWrite(file, { seq: 1 }, 100);
+    assert.equal(readFileSync(stale, 'utf8'), 'incomplete');
+  } finally { fs.closeSync(stale); }
+  const sync = fs.fsyncSync;
+  t.mock.method(fs, 'fsyncSync', fd => {
+    sync(fd);
+    fs.unlinkSync(tmp);
+    writeFileSync(tmp, 'unrelated');
+  });
+  assert.throws(() => atomicWrite(file, { seq: 2 }, 100), { code: 'EIO' });
+  assert.deepEqual(readJson(file, 100), { seq: 1 });
+  assert.equal(readFileSync(tmp, 'utf8'), 'unrelated');
 });
 
 test('a failed continuity read never quarantines or overwrites healthy gap evidence', t => {

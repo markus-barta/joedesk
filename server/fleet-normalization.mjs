@@ -28,30 +28,46 @@ export function fleetInvalid(errors) {
   return Object.assign(new Error('migration_fleet_invalid'), { detail: diagnostics(errors) });
 }
 
-// The schema validator uses forEach, which skips holes. A sparse array would
-// otherwise pass in memory and turn into invalid null entries on disk.
-function checkDenseArrays(value, path, errors) {
+// Schema checks skip array holes and non-enumerable fields. Neither can
+// safely satisfy a required field in the JSON we will persist.
+function checkJsonFields(value, path, errors) {
   if (!value || typeof value !== 'object' || errors.length) return;
+  if (typeof value.toJSON === 'function') {
+    errors.push({ path, rule: 'json' });
+    return;
+  }
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      if (!Object.hasOwn(value, i)) {
-        errors.push({ path: `${path}[${i}]`, rule: 'required' });
+      const field = Object.getOwnPropertyDescriptor(value, i);
+      if (!field || !Object.hasOwn(field, 'value')) {
+        errors.push({ path: `${path}[${i}]`, rule: field ? 'json' : 'required' });
         return;
       }
-      checkDenseArrays(value[i], `${path}[${i}]`, errors);
+      checkJsonFields(field.value, `${path}[${i}]`, errors);
     }
   } else {
-    for (const key of Object.keys(value)) checkDenseArrays(value[key], `${path}.${key}`, errors);
+    for (const key of Object.getOwnPropertyNames(value)) {
+      const field = Object.getOwnPropertyDescriptor(value, key);
+      if (!field.enumerable || !Object.hasOwn(field, 'value')) {
+        errors.push({ path, rule: 'json' });
+        return;
+      }
+      checkJsonFields(field.value, `${path}.${key}`, errors);
+    }
   }
 }
 
 export function inspectFleetConfig(config) {
   // Validate before copying. Spreading a partial record can promote an
   // inherited desks or keep field to an apparently valid own property.
-  const checked = validateContract('fleet-config', config);
-  const errors = checked.errors.filter(e => e.path !== '$.desks.keep' || e.rule !== 'contains');
-  checkDenseArrays(config, '$', errors);
+  let checked;
+  const errors = [];
   const invalid = () => ({ ok: false, value: config, added: [], errors: diagnostics(errors) });
+  try {
+    checked = validateContract('fleet-config', config);
+    errors.push(...checked.errors.filter(e => e.path !== '$.desks.keep' || e.rule !== 'contains'));
+    checkJsonFields(config, '$', errors);
+  } catch { errors.push({ path: '$', rule: 'json' }); }
   if (errors.length) return invalid();
   if (checked.ok) return { ok: true, value: config, added: [], errors };
 
@@ -76,11 +92,16 @@ export function normalizeFleetConfig(config, receivedAt) {
   return { ...result, value };
 }
 
+const actionsInvalid = errors => Object.assign(new Error('migration_fleet_actions_invalid'), { detail: diagnostics(errors) });
+const ownRevision = value => value && typeof value === 'object' && !Array.isArray(value)
+  ? Object.getOwnPropertyDescriptor(value, 'rev')?.value : undefined;
+
 export function validateFleetActions(log) {
   const errors = [];
-  try { checkSchema(auditSchema, log, {}, errors); }
-  catch { errors.push({ path: '$', rule: 'json' }); }
-  checkDenseArrays(log, '$', errors);
+  try {
+    checkSchema(auditSchema, log, {}, errors);
+    checkJsonFields(log, '$', errors);
+  } catch { errors.push({ path: '$', rule: 'json' }); }
   if (!errors.length) {
     const ids = new Set();
     for (const [index, entry] of log.entries.entries()) {
@@ -90,19 +111,33 @@ export function validateFleetActions(log) {
       if (entry.outcome !== outcome) errors.push({ path: `$.entries[${index}].reason`, rule: 'outcomeMismatch' });
     }
   }
-  if (errors.length) throw Object.assign(new Error('migration_fleet_actions_invalid'), { detail: diagnostics(errors) });
+  if (errors.length) throw actionsInvalid(errors);
 }
 
 export function appendFleetNormalizationAudit(log, before, after, receivedAt, { pending = false } = {}) {
   validateFleetActions(log);
+  // Ordinary failed actions allow null revisions. A normalization must
+  // identify exactly one revision step and a canonical receipt.
+  const revBefore = ownRevision(before), revAfter = ownRevision(after);
+  let expected;
+  try { expected = nextFleetRevision(revBefore); }
+  catch { throw actionsInvalid([{ path: '$.revBefore', rule: 'revision' }]); }
+  if (revAfter !== expected) throw actionsInvalid([{ path: '$.revAfter', rule: 'revision' }]);
+  if (!validInstant(receivedAt)) throw actionsInvalid([{ path: '$.at', rule: 'date-time' }]);
+
+  const last = log.entries.at(-1);
+  const outcome = pending ? 'pending' : 'success';
+  if (last?.actor === 'migration' && last.at === receivedAt && last.revBefore === revBefore &&
+      last.revAfter === revAfter && last.outcome === outcome && last.changedKeys.length === 1 &&
+      last.changedKeys[0] === 'desks.keep') return log;
   const next = { ...log, entries: [...log.entries, {
     id: `fa-${Date.parse(receivedAt)}-${randomUUID().slice(0, 8)}`,
     at: receivedAt,
     actor: 'migration',
-    revBefore: before.rev,
-    revAfter: after.rev,
+    revBefore,
+    revAfter,
     changedKeys: ['desks.keep'],
-    outcome: pending ? 'pending' : 'success',
+    outcome,
     reason: pending ? 'write_started' : 'propagated',
   }].slice(-FLEET_ACTION_LOG_MAX) };
   // Match the board's bounded ring, dropping only the oldest entries needed.
