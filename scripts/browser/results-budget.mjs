@@ -33,8 +33,12 @@ export async function serveResults(browser, page, board, payload) {
     browser.send('Fetch.fulfillRequest', { ...id, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Server-Now', value: now }], body }, m.sessionId).catch(() => {});
   };
   browser.on(handler);
-  await page.setFetch([{ urlPattern: '*results.json*' }]);
-  return async () => { await page.setFetch(null); browser.off(handler); };
+  try { await page.setFetch([{ urlPattern: '*results.json*' }]); }
+  catch (error) { browser.off(handler); throw error; }
+  return async () => {
+    try { await page.setFetch(null); }
+    finally { browser.off(handler); }
+  };
 }
 
 export async function runResultsBudget({ page, newBoard, check, limits, serve, sampleLoad = captureMachineLoad, waitForQuiet = waitForQuietHost, probe = runReferenceProbe, calibration = PROBE_CALIBRATION, runSource, traces = [] }) {
@@ -67,7 +71,9 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   const switches = `(async () => {
     const timings = window.__joedesk.timings;
     const start = timings.find(t => t.reason === 'results-worker')?.at ?? 0;
-    timings.length = 0;
+    // Discard initial renders, but a page-side acceptance during startup is
+    // already a breach even if a later worker read succeeded.
+    timings.splice(0, timings.length, ...timings.filter(t => t.reason === 'results-accept'));
     for (const selector of ${JSON.stringify(clicks)}) {
       document.querySelector(selector).click();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 30))));

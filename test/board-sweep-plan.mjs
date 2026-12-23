@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { readHistoryState } from '../scripts/browser/history-controls.mjs';
 import { parseBoardSweepArgs, createBoardSweepPlan, boardSweepErrors, boardSweepTable } from '../scripts/board-sweep-plan.mjs';
 
 const p3 = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
@@ -130,4 +131,105 @@ test('Board CI: only PRs choose subset; main pushes and workflow_dispatch choose
     assert.equal(result.status, 0, result.stderr);
     assert.equal(parseBoardSweepArgs([result.stdout]), event === 'pull_request' ? 'subset' : 'full');
   }
+});
+
+function pageAudit(context = {}) {
+  const window = {};
+  runInNewContext(readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'), { window, ...context });
+  return window.__audit;
+}
+
+test('sweep finds the same text pairs in DOM order while skipping vertically distant rows', () => {
+  const audit = pageAudit();
+  const box = (text, top, bottom, left = 0, right = 10, layer = false, node = text) =>
+    ({ text, node, layer, q: { left, right, top, bottom } });
+  const boxes = [
+    box('last', 30, 45), box('tall', 0, 100), box('line', 1, 25), box('line', 2, 26),
+    box('short', 5, 7), box('other layer', 5, 23, 0, 10, true), box('edge', 28, 32, 9, 15),
+    box('fractional', 27.5, 32.5, 8.75, 15), box('line', 4, 20, 0, 10, false, 'different node'),
+  ];
+  const expected = [];
+  for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1)) {
+    if (a.layer === b.layer && a.node !== b.node &&
+        Math.min(a.q.right, b.q.right) - Math.max(a.q.left, b.q.left) > 1 &&
+        Math.min(a.q.bottom, b.q.bottom) - Math.max(a.q.top, b.q.top) > 2) expected.push(`${a.text} × ${b.text}`);
+  }
+  assert.deepEqual([...audit.textOverlaps(boxes)], expected);
+  let reads = 0;
+  const rows = Array.from({ length: 500 }, (_, i) => {
+    const row = box(i, i * 20, i * 20 + 15);
+    Object.defineProperty(row.q, 'bottom', { get() { reads++; return i * 20 + 15; } });
+    return row;
+  });
+  assert.deepEqual([...audit.textOverlaps(rows)], []);
+  assert.ok(reads <= rows.length, `${reads} bottom reads for ${rows.length} separate rows`);
+});
+
+test('audit checks shared ancestor styles once per scan and rechecks them after a change', () => {
+  class Element {
+    constructor(parentElement, width) {
+      this.isConnected = true;
+      this.parentElement = parentElement;
+      this.childNodes = [];
+      this.nodeType = 1;
+      this.getBoundingClientRect = () => ({ width, height: 10 });
+      this.closest = () => null;
+    }
+  }
+  const body = new Element(null, 0);
+  for (const word of ['first', 'second']) {
+    const child = new Element(body, 20);
+    child.childNodes.push({ nodeType: 3, nodeValue: word, parentElement: child });
+    body.childNodes.push(child);
+  }
+  let reads = 0, opacity = 1;
+  const audit = pageAudit({ Element, document: { body }, getComputedStyle(el) {
+    if (el === body) reads++;
+    return { opacity: el === body ? opacity : 1 };
+  } });
+  assert.deepEqual(Array.from(audit.text(), part => part.text), ['first', 'second']);
+  assert.equal(reads, 1);
+  opacity = 0;
+  assert.equal(audit.text().length, 0);
+  assert.equal(reads, 2);
+});
+
+test('History reads one painted snapshot per attempt and never replays input on a delayed draw', async t => {
+  let now = 0, calls = 0, frames = 0, paints = 0;
+  t.mock.method(performance, 'now', () => now);
+  const el = { dataset: {}, getAttribute: () => '', querySelectorAll: () => [], matches: () => false,
+    querySelector: () => el, getBoundingClientRect: () => ({}) };
+  const page = { evaluate(source) {
+    calls++;
+    return runInNewContext(source, {
+      document: { getElementById: () => el, querySelector: () => el, querySelectorAll: () => [], documentElement: {} },
+      requestAnimationFrame(fn) { frames++; fn(); },
+      setTimeout(fn, ms) { assert.equal(ms, 0); el.dataset.x0 = ++paints; now += 500; fn(); },
+      scrollY: 0, innerWidth: 1440,
+    });
+  } };
+  const first = await readHistoryState(page, s => s.x0 === 1, assert.fail, true);
+  assert.equal(first.x0, 1);
+  assert.deepEqual([calls, frames, paints], [1, 1, 1]);
+  const late = await readHistoryState(page, s => s.x0 === 3, assert.fail, true);
+  assert.equal(late.x0, 3);
+  assert.deepEqual([calls, frames, paints], [3, 3, 3]);
+  let failure;
+  const last = await readHistoryState(page, () => false, (_, seen) => { failure = seen; }, true);
+  assert.equal(last, failure);
+  assert.equal(last.x0, 7, 'a stuck draw reports the last snapshot at the two-second host deadline');
+});
+
+test('sweep plans bracket fractional boundaries with real viewport widths and catch unsupported syntax', () => {
+  const options = { compact: 700, css: '@MEDIA (MAX-WIDTH: 700PX) {}', javascript: ["matchMedia('(Min-Width: 812.5px)')"] };
+  for (const mode of ['full', 'subset']) {
+    const sweep = createBoardSweepPlan({ ...options, mode });
+    assert.deepEqual(sweep.breakpoints, [700, 812.5]);
+    assert.ok(sweep.variants.every(variant => variant.widths.every(Number.isInteger)));
+    for (const width of [802, 803, 812, 813, 822, 823]) assert.ok(sweep.boundaryWidths.includes(width));
+  }
+  assert.throws(() => createBoardSweepPlan({ ...options, javascript: ['matchMedia(`${query}`)'] }), /Unsupported dynamic/);
+  assert.throws(() => createBoardSweepPlan({ ...options, javascript: ["matchMedia('(WIDTH >= 900px)')"] }), /Unsupported viewport/);
+  assert.throws(() => createBoardSweepPlan({ ...options, css: '@media (min-width: 700px) {}',
+    javascript: ["matchMedia('(max-width: 700px)')"] }), /COMPACT must match/);
 });

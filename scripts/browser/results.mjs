@@ -30,15 +30,23 @@ const fromU = u => dec(u / U, 6);
 // day/desk trade totals when a scenario replaces or expands the trade window.
 export function withTradeSummaries(record) {
   const days = new Map(record.days.map(day => [day.date, day]));
+  // Keep the running sums in exact units. Format only the final two amounts
+  // per desk and day, even for the 14,000-trade budget record.
+  const totals = new Map();
   for (const day of record.days) for (const d of Object.values(day.desks)) {
-    d.trades = 0; d.realisedNet = { amount: '0', currency: 'EUR' }; d.fees = { amount: '0', currency: 'EUR' };
+    totals.set(d, { count: 0, net: 0n, fees: 0n });
   }
   for (const t of record.trades) {
-    const d = days.get(viennaDay(t.closedAt))?.desks[t.desk];
-    if (!d) continue;
-    d.trades++;
-    d.realisedNet.amount = unitsDecimal(decimalUnits(d.realisedNet.amount) + decimalUnits(t.netEur.amount));
-    d.fees.amount = unitsDecimal(decimalUnits(d.fees.amount) + decimalUnits(t.feesEur.amount));
+    const total = totals.get(days.get(viennaDay(t.closedAt))?.desks[t.desk]);
+    if (!total) continue;
+    total.count++;
+    total.net += decimalUnits(t.netEur.amount);
+    total.fees += decimalUnits(t.feesEur.amount);
+  }
+  for (const [desk, total] of totals) {
+    desk.trades = total.count;
+    desk.realisedNet = { amount: unitsDecimal(total.net), currency: 'EUR' };
+    desk.fees = { amount: unitsDecimal(total.fees), currency: 'EUR' };
   }
   return record;
 }
@@ -73,7 +81,7 @@ export function tradeAmountResults(now = NOW) {
 
 // JOED-30: only yesterday can remain Partial under T+1. Capture the traded
 // and unattributed-only versions of that date as separate accepted snapshots.
-export function partialDaysResults(now = '2026-10-16T12:00:00.000Z') {
+function partialSnapshots(now) {
   const dates = { partial: '2026-10-15', escalated: '2026-10-14', missing: '2026-10-13',
     normal: '2026-10-12', emptyEscalated: '2026-10-11', today: '2026-10-16' };
   const baseline = withTradeSummaries({ ...structuredClone(valid.results), generatedAt: now,
@@ -91,6 +99,11 @@ export function partialDaysResults(now = '2026-10-16T12:00:00.000Z') {
     day.partialReasons = ['history_gap'];
     for (const desk of Object.values(day.desks)) desk.realisedNet = desk.fees = null;
   }
+  return { dates, baseline, partial };
+}
+
+export function partialDaysResults(now = '2026-10-16T12:00:00.000Z') {
+  const { dates, baseline, partial } = partialSnapshots(now);
   const empty = structuredClone(partial);
   empty.trades = empty.trades.filter(t => viennaDay(t.closedAt) !== dates.partial);
   empty.days.find(d => d.date === dates.partial).desks = {};
@@ -139,7 +152,7 @@ export function partialDaysResults(now = '2026-10-16T12:00:00.000Z') {
 // without sending a reasonless closed day or an enum-unknown reason.
 export function retainedPartialResults() {
   const receivedAt = '2026-10-15T21:59:50.000Z';
-  const { dates, partial: record } = partialDaysResults(receivedAt);
+  const { dates, partial: record } = partialSnapshots(receivedAt);
   record.days = record.days.filter(day => day.date <= dates.partial);
   record.trades = record.trades.filter(trade => viennaDay(trade.closedAt) <= dates.partial);
   delete record.days.find(day => day.date === dates.partial).partialReasons;
@@ -204,10 +217,10 @@ export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 4
   const today = viennaDay(now);
   // The last observed equity of each Vienna date in the History scenario.
   const observed = new Map();
-  for (const p of history.points) observed.set(viennaDay(p.t), Object.fromEntries(DESKS.map(id => [id, Math.round(Number(p.desks[id].money.equity.amount) * 100)])));
+  for (const p of history.points) observed.set(viennaDay(p.t), p);
+  const equity = point => Object.fromEntries(DESKS.map(id => [id, Math.round(Number(point.desks[id].money.equity.amount) * 100)]));
   const historyDays = [...observed.keys()].filter(k => k < today).sort();
-  const first = history.points[0];
-  const anchor = Object.fromEntries(DESKS.map(id => [id, Math.round(Number(first.desks[id].money.equity.amount) * 100)]));
+  const anchor = equity(history.points[0]);
   const sessions = [];
   for (let k = trackingStart; k < today; k = addDays(k, 1)) if (session(k)) sessions.push(k);
   const before = sessions.filter(k => k < historyDays[0]);
@@ -219,7 +232,7 @@ export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 4
     const w = walk[id], drift = (anchor[id] - w.at(-1)) * (i + 1) / before.length;
     return [id, w[i + 1] + Math.round(drift)];
   }))));
-  for (const k of historyDays) if (session(k)) closes.set(k, observed.get(k));
+  for (const k of historyDays) if (session(k)) closes.set(k, equity(observed.get(k)));
   const trades = [];
   const days = [];
   let id = 4000;
@@ -298,12 +311,10 @@ export function periodHintResults(now = '2026-10-16T12:00:00.000Z') {
 // render budget: a year of sessions with many trades a day.
 export function largeResults(now = NOW, trades = 14000, history) {
   const base = designResults(now, { history });
-  const out = structuredClone(base);
+  const out = { ...base, trackingStart: '2025-10-01', trades: [] };
   const R = random(7);
-  const sessions = [];
-  for (let k = '2025-10-01'; k < viennaDay(now); k = addDays(k, 1)) if (session(k)) sessions.push(k);
-  out.trackingStart = '2025-10-01';
-  out.trades = [];
+  const sessions = [], today = viennaDay(now);
+  for (let k = out.trackingStart; k < today; k = addDays(k, 1)) if (session(k)) sessions.push(k);
   for (let i = 0; i < trades; i++) {
     const t = structuredClone(base.trades[i % base.trades.length]);
     const k = sessions[Math.floor(i * sessions.length / trades)];

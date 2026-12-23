@@ -274,3 +274,32 @@ test('JOED-186 CPU evidence caps display strings without truncating the quota lo
   for (const row of rows) assert.equal(row.split('|').length - 2, 24, row);
   assert.match(rows[0], /availableParallelism \| cpusAllowed \| cgroup \| cpuMax/);
 });
+
+test('unavailable process and CPU evidence cannot abort a budget attempt or invent zero load', () => {
+  const unavailable = () => { throw new Error('resource unavailable'); };
+  const sample = captureMachineLoad({ ps: unavailable, cpuList: unavailable, load: unavailable,
+    platform: 'linux', parallelism: () => 4, readFile: unavailable });
+  assert.equal(sample.availableParallelism, 4);
+  assert.equal(sample.browserProcesses, null);
+  assert.equal(sample.cpuCount, null);
+  assert.equal(sample.loadavg, null);
+  assert.match(budgetAttemptLine('Results', { machineLoad: sample }), /load1=unavailable/);
+});
+
+test('missing host evidence ends polling, refunds unused time and never excuses a timing breach', async () => {
+  for (const missing of [() => [], () => [NaN], () => [Infinity], () => [-1], () => { throw new Error('load unavailable'); }]) {
+    const state = { remainingSeconds: 30, failed: false };
+    let elapsed = 0;
+    const wait = await waitForQuietHost({
+      load: () => elapsed ? missing() : [40], parallelism: () => 8,
+      budget: change => change(state, 'existing'), now: () => elapsed, sleep: async ms => { elapsed += ms; },
+    });
+    assert.equal(wait.quiet, null);
+    assert.equal(wait.endLoad1, null);
+    assert.deepEqual(state, { remainingSeconds: 25, failed: false });
+    assert.match(quietWaitCells(wait), /5\.0 \| unavailable \| 4/);
+    const row = { attempt: 2, attempts: 2, remeasured: true, quietWait: wait };
+    assert.match(budgetAttemptLine('Results', row), /quiet=unavailable/);
+    assert.equal(assessBudgetCheck('Results', { renderBudget: false }, row, TIMING_GUARDS).ok, false);
+  }
+});

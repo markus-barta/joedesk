@@ -10,29 +10,39 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
   const gridWidths = Array.from({ length: (1440 - 360) / 10 + 1 }, (_, i) => 360 + i * 10);
   // Only viewport queries belong here: card @container and history.js clientWidth thresholds
   // describe element boxes, not viewports. The full light grid still tests their geometry.
-  const queries = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/@media\b([^{}]+)/g)].map(m => m[1]);
+  const queries = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/@media\b([^{}]+)/gi)].map(m => m[1]);
   const cssQueryCount = queries.length;
   for (const source of javascript) {
     const calls = [...source.matchAll(/\bmatchMedia\s*\(/g)];
     const literals = [...source.matchAll(/\bmatchMedia\s*\(\s*(['"`])([^'"`]+)\1\s*\)/g)];
-    if (calls.length !== literals.length) throw new Error('Unsupported dynamic matchMedia query; declare its sweep boundary');
+    if (calls.length !== literals.length || literals.some(m => m[1] === '`' && m[2].includes('${'))) {
+      throw new Error('Unsupported dynamic matchMedia query; declare its sweep boundary');
+    }
     queries.push(...literals.map(m => m[2]));
   }
   const breakpoints = new Set([compact]);
-  for (const query of queries) {
-    const widths = [...query.matchAll(/\(\s*(?:min|max)-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/g)];
+  let compactFound = false;
+  for (const [index, query] of queries.entries()) {
+    const rest = query.replace(/\(\s*(min|max)-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/gi, (_, kind, value) => {
+      const width = Number(value);
+      if (index < cssQueryCount && kind.toLowerCase() === 'max' && width === compact) compactFound = true;
+      breakpoints.add(width);
+      return '';
+    });
     // A new unit/range syntax must be handled deliberately, never silently
     // omitted from the subset. Other media features do not affect this list.
-    if (/\bwidth\b/.test(query.replace(/\(\s*(?:min|max)-width\s*:\s*\d+(?:\.\d+)?px\s*\)/g, ''))) {
+    if (/\bwidth\b/i.test(rest)) {
       throw new Error(`Unsupported viewport width query: ${query}`);
     }
-    for (const match of widths) breakpoints.add(Number(match[1]));
   }
-  if (!Number.isFinite(compact) || !queries.slice(0, cssQueryCount).some(q =>
-    [...q.matchAll(/\(\s*max-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/g)].some(m => Number(m[1]) === compact))) {
+  if (!Number.isFinite(compact) || !compactFound) {
     throw new Error('COMPACT must match a CSS viewport breakpoint');
   }
-  const boundaryWidths = [...new Set([360, 1024, 1440, ...[...breakpoints].flatMap(w => [w - 10, w, w + 10])])]
+  // CDP accepts only integer viewport widths. Bracket fractional CSS pixels
+  // on both sides, including the two neighbouring measurements.
+  const boundaries = [...breakpoints].flatMap(w => [w - 10, w, w + 10])
+    .flatMap(w => [Math.floor(w), Math.ceil(w)]);
+  const boundaryWidths = [...new Set([360, 1024, 1440, ...boundaries])]
     .filter(w => w >= 360 && w <= 1440).sort((a, b) => a - b);
   const fullWidths = [...new Set([...gridWidths, ...boundaryWidths])].sort((a, b) => a - b);
   const variants = ['light', 'dark'].flatMap(theme => [false, true].flatMap(wide =>

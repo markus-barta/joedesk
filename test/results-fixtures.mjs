@@ -7,7 +7,8 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateContract } from '../contracts/index.mjs';
 import { anonymizeResults, assertAlreadyAnonymous, nonIdentifyingProjection, resultsStringPolicies } from '../scripts/anonymize-results.mjs';
-import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
+import { designResults, partialDaysResults, retainedPartialResults, withTradeSummaries } from '../scripts/browser/results.mjs';
+import { realResultsFixtureNames, realResultsFixtures } from '../scripts/results-fixtures.mjs';
 import { stats } from '../scripts/benchmark-period-base.mjs';
 import { setDeploymentPins } from '../scripts/set-deployment-pins.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
@@ -352,4 +353,50 @@ test('period benchmark reports the median and nearest-rank p95 for the actual sa
   }
   for (const values of [[], [NaN], [Infinity], [-1], [1, undefined], ['1']])
     assert.throws(() => measure(values), /invalid_timing_sample/);
+});
+
+test('Results gate names validate every file before discarding its payload', t => {
+  const dir = temporary(t);
+  const anonymous = JSON.stringify(anonymizeResults(injected()).output);
+  for (const name of ['z.json', 'a.json']) writeFileSync(join(dir, name), anonymous);
+  assert.deepEqual(realResultsFixtureNames(dir), ['real-1', 'real-2']);
+  writeFileSync(join(dir, 'z.json'), JSON.stringify(injected()));
+  assert.throws(() => realResultsFixtureNames(dir), /identifier at/);
+});
+
+test('Results builds only the anchor and closing equities for a day with many observations', () => {
+  let reads = 0;
+  const points = Array.from({ length: 60 }, (_, i) => ({
+    t: `2026-10-13T10:${String(i).padStart(2, '0')}:00.000Z`,
+    get desks() {
+      reads++;
+      return Object.fromEntries(['j', 'joe', 'joel'].map(id => [id, { money: { equity: { amount: String(5000 + i) } } }]));
+    },
+  }));
+  const record = designResults(undefined, { history: { points } });
+  assert.equal(record.days.at(-1).desks.j.equityClose.amount, '5059');
+  assert.ok(reads <= 6, 'only three desks at the anchor and the last Vienna observation need amounts');
+});
+
+test('trade summaries keep exact eight-place units across Vienna midnight and reset empty desks', () => {
+  const trade = (closedAt, amount) => ({ closedAt, desk: 'j', netEur: { amount }, feesEur: { amount: '0.00000001' } });
+  const record = { days: ['2026-10-13', '2026-10-14'].map(date => ({ date, desks: { j: {}, joe: { trades: 2 } } })),
+    trades: [trade('2026-10-13T21:59:59.000Z', '1'), trade('2026-10-13T22:00:00.000Z', '900719925.00000001'),
+      trade('2026-10-13T23:00:00.000Z', '-900719925'), trade('2026-10-15T12:00:00.000Z', '999')] };
+  for (let i = 0; i < 2; i++) {
+    assert.equal(withTradeSummaries(record), record);
+    assert.deepEqual(record.days.flatMap(day => Object.values(day.desks).map(d => [d.trades, d.realisedNet.amount, d.fees.amount])),
+      [[1, '1', '0.00000001'], [0, '0', '0'], [2, '0.00000001', '0.00000002'], [0, '0', '0']]);
+  }
+});
+
+test('retained midnight uses the same partial snapshot without cloning the 99-trade variants', t => {
+  const { partial } = partialDaysResults('2026-10-15T21:59:50.000Z');
+  partial.days.pop();
+  partial.trades.pop();
+  delete partial.days.at(-1).partialReasons;
+  const clone = t.mock.method(globalThis, 'structuredClone');
+  const { record } = retainedPartialResults();
+  assert.deepEqual(record, partial);
+  assert.ok(clone.mock.callCount() < 20);
 });

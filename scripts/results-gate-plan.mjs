@@ -196,9 +196,10 @@ export const P4_VIEWS = createP4Views();
 
 export function validateP4Views(views) {
   validateP4Scenarios(P4_SCENARIOS);
-  const names = new Set();
+  const byName = new Map();
+  const groups = new Set(P4_SCENARIOS.map(s => s.name));
   for (const view of views) {
-    if (!view || !view.name || names.has(view.name) || !P4_SCENARIOS.some(s => s.name === view.group) ||
+    if (!view || !view.name || byName.has(view.name) || !groups.has(view.group) ||
       view.name !== p4ViewKey(view.group, view.family, view.width, view.theme)) throw new Error('Every P4 view needs a unique declared name and group');
     if (!Object.hasOwn(view, 'zoneSensitive') || typeof view.zoneSensitive !== 'boolean') {
       throw new Error(`P4 view ${view.name} must explicitly declare zoneSensitive: true or false`);
@@ -207,20 +208,20 @@ export function validateP4Views(views) {
     if (!['host', 'date', 'layout', 'budget'].includes(view.coverage) || !view.reason) throw new Error(`Missing coverage/reason for ${view.name}`);
     if (view.coverage === 'host' && !view.zoneSensitive) throw new Error(`Host view must be zoneSensitive: ${view.name}`);
     if (view.group === 'budget' && view.zoneSensitive) throw new Error('P4 budget runs only in the full gate');
-    names.add(view.name);
+    byName.set(view.name, view);
   }
   if (!views.some(v => v.group === 'host-timezone' && v.zoneSensitive)) throw new Error('P4 host-timezone must always run');
   for (const path of P4_DATE_PATHS) {
-    if (!views.some(v => v.name === path.representative && v.zoneSensitive && v.datePaths?.includes(path.name))) {
+    const view = byName.get(path.representative);
+    if (!view?.zoneSensitive || !view.datePaths?.includes(path.name)) {
       throw new Error(`P4 date path ${path.name} needs its declared representative: ${path.representative}`);
     }
   }
   for (const name of P4_ZONE_VARIANTS) {
-    if (!views.some(v => v.name === name && v.zoneSensitive)) throw new Error(`P4 measured zone variant must run: ${name}`);
+    if (!byName.get(name)?.zoneSensitive) throw new Error(`P4 measured zone variant must run: ${name}`);
   }
   for (const dependency of P4_VIEW_DEPENDENCIES) {
-    if (views.some(v => v.name === dependency.view && v.zoneSensitive) &&
-      !views.some(v => v.name === dependency.requires && v.zoneSensitive)) {
+    if (byName.get(dependency.view)?.zoneSensitive && !byName.get(dependency.requires)?.zoneSensitive) {
       throw new Error(`P4 ${dependency.view} requires ${dependency.requires}`);
     }
   }
@@ -264,12 +265,15 @@ export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
 
 export function summarizeP4Views(views, full = P4_VIEWS) {
   const checks = views.reduce((n, v) => n + v.checks, 0);
-  const fullChecks = full.reduce((n, v) => n + v.checks, 0);
-  return { views: views.length, checks, fullChecks, share: checks / fullChecks,
-    groups: P4_SCENARIOS.map(s => ({ name: s.name,
-      sensitive: full.filter(v => v.group === s.name && v.zoneSensitive).length,
-      independent: full.filter(v => v.group === s.name && !v.zoneSensitive).length,
-    })) };
+  const groups = new Map(P4_SCENARIOS.map(({ name }) => [name, { name, sensitive: 0, independent: 0 }]));
+  let fullChecks = 0;
+  for (const view of full) {
+    fullChecks += view.checks;
+    const group = groups.get(view.group);
+    if (view.zoneSensitive) group.sensitive++;
+    else group.independent++;
+  }
+  return { views: views.length, checks, fullChecks, share: checks / fullChecks, groups: [...groups.values()] };
 }
 
 // Reconcile declared counts against the real gate, including checks emitted

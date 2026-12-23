@@ -57,12 +57,18 @@ export async function runReferenceProbe(page) {
 // Evidence failures must never prevent that attempt or change its decisions.
 export async function captureReferenceProbe(page, probe, waitFor, clock = () => new Date()) {
   try {
-    await page.s('Page.navigate', { url: 'about:blank' });
+    const navigation = await page.s('Page.navigate', { url: 'about:blank' });
+    if (navigation?.errorText) throw new Error(navigation.errorText);
     await waitFor(page, `location.href === 'about:blank' && document.readyState === 'complete'`);
     const probeCapturedAt = clock().toISOString();
     const result = await probe(page);
     if (!result || !['layoutMedianMs', 'jsMedianMs', 'medianMs', 'minMs', 'maxMs', 'reps'].every(field => Number.isFinite(result[field]))) {
       throw new Error('Invalid reference probe: fields must be finite numbers');
+    }
+    const { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps } = result;
+    if (reps !== 7 || minMs <= 0 || minMs > medianMs || medianMs > maxMs ||
+        layoutMedianMs <= 0 || layoutMedianMs > medianMs || jsMedianMs <= 0 || jsMedianMs > medianMs) {
+      throw new Error('Invalid reference probe: inconsistent sample');
     }
     return { probe: result, probeMs: result.medianMs, probeCapturedAt };
   } catch (error) {
