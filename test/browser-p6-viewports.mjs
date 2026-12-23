@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { runP6Viewports } from '../scripts/browser/p6-viewports.mjs';
+import { runInNewContext } from 'node:vm';
+import { refreshP6Status, runP6Viewports, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
 
 const tags = ['1440-light', '1440-dark', '390-light', '390-dark'];
 const names = views => views.map(({ viewport, theme }) => `${viewport.name}-${theme}`);
@@ -102,4 +103,74 @@ test('P6 rejects browser errors from any page and duplicate screenshot names', a
   await assert.rejects(runP6Viewports(views => ({
     ...report(views), shots: ['same.png'],
   }), 4), /duplicate P6 screenshot/);
+});
+
+test('P6 refresh awaits the state render and both frames in a single browser call', async () => {
+  const events = [];
+  await refreshP6Status({ evaluate(source) {
+    events.push('evaluate');
+    return runInNewContext(source, {
+      window: { __joedesk: { async refresh(kind) { await Promise.resolve(); events.push(kind); } } },
+      requestAnimationFrame(fn) { events.push('frame'); fn(); },
+      setTimeout(fn) { fn(); },
+    });
+  } });
+  assert.deepEqual(events, ['evaluate', 'state', 'frame', 'frame']);
+});
+
+test('P6 waits for the real touch feedback mutation without polling and always disconnects', async () => {
+  for (const outcome of ['already clear', 'delayed', 'stuck']) {
+    const version = { dataset: outcome === 'already clear' ? {} : { copyState: 'copied' } };
+    let reads = 0, frames = 0, notify, expire, disconnected = 0, cancelled = false;
+    const page = { evaluate(source) {
+      reads++;
+      return runInNewContext(source, {
+        document: { getElementById(id) { assert.equal(id, 'appVersion'); return version; } },
+        MutationObserver: class {
+          constructor(callback) { notify = callback; }
+          observe(target, options) {
+            assert.equal(target, version);
+            assert.deepEqual(structuredClone(options), { attributes: true, attributeFilter: ['data-copy-state'] });
+          }
+          disconnect() { disconnected++; }
+        },
+        requestAnimationFrame(fn) { frames++; fn(); },
+        setTimeout(fn, ms) {
+          if (ms === 30) return fn();
+          assert.equal(ms, 2150);
+          expire = fn;
+          return 123;
+        },
+        clearTimeout(id) { assert.equal(id, 123); cancelled = true; },
+      });
+    } };
+    const pending = waitForTouchConfirmation(page, { mobile: true });
+    if (outcome === 'stuck') {
+      expire();
+      await assert.rejects(pending, /timed out waiting/);
+      assert.deepEqual([reads, disconnected, frames], [1, 1, 0]);
+      continue;
+    }
+    if (outcome === 'delayed') {
+      notify();
+      assert.equal(disconnected, 0);
+      assert.equal(frames, 0);
+      delete version.dataset.copyState;
+      notify();
+      assert.ok(cancelled);
+      assert.equal(disconnected, 1);
+    } else assert.equal(notify, undefined);
+    await pending;
+    assert.deepEqual([reads, frames], [2, 2]);
+  }
+});
+
+test('P6 refuses a clean worker exit missing checks or screenshots for one assigned theme', async () => {
+  for (const cpus of [2, 4, 6]) for (const field of ['checks', 'shots']) {
+    await assert.rejects(runP6Viewports(views => {
+      const result = report(views);
+      result[field] = result[field].filter(name => !name.startsWith('390-dark'));
+      return result;
+    }, cpus), /missing P6 .* for 390-dark/);
+  }
 });

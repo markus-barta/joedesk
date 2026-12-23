@@ -128,3 +128,19 @@ test('JOED-187: malformed probe results become unavailable inside capture, befor
     }
   }
 });
+
+test('failed blank navigation skips the readiness timeout and cannot reuse a previous probe', async () => {
+  const result = await captureReferenceProbe({ s: () => ({ errorText: 'navigation failed' }) }, assert.fail, assert.fail);
+  assert.deepEqual(result, { probe: null, probeMs: null, probeReason: 'navigation failed' });
+});
+
+test('only seven positive and consistently ordered probe samples can scale CI limits', async () => {
+  const good = { layoutMedianMs: 5, jsMedianMs: 7, medianMs: 12, minMs: 10, maxMs: 14, reps: 7 };
+  for (const change of [{ reps: 6 }, { reps: 7.5 }, { minMs: 0 }, { minMs: 13 }, { maxMs: 11 },
+    { layoutMedianMs: -1 }, { layoutMedianMs: 13 }, { jsMedianMs: 0 }, { jsMedianMs: 13 }]) {
+    const result = await captureReferenceProbe({ s() {} }, () => ({ ...good, ...change }), () => {});
+    assert.equal(result.probe, null, JSON.stringify(change));
+    assert.equal(result.probeMs, null);
+    assert.match(result.probeReason, /inconsistent sample/);
+  }
+});

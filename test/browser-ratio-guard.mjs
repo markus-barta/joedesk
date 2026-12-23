@@ -392,3 +392,12 @@ test('JOED-187 (j): summary groups all widths and kinds and retains the worst ov
       `Host too slow to judge: ${width} ${kind}, k = 4.23× (cap 3×); absolute guards applied`)));
   assert.equal(JSON.stringify(traces), before);
 });
+
+test('a busy-host exception requires the real second attempt with both counters present', () => {
+  for (const change of [{ attempt: undefined, attempts: undefined }, { attempt: 1, attempts: 1 },
+    { attempt: 3, attempts: 3 }, { attempt: '2', attempts: '2' }, { remeasured: 'false' }]) {
+    const check = guardCheck('Results', { renderBudget: false }, { ...busyFinalAttempt(), ...change }, TIMING_GUARDS);
+    assert.equal(check.ok, false);
+    assert.equal(check.inconclusive, false);
+  }
+});

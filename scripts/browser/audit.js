@@ -1,16 +1,23 @@
 // Injected into the page: measurements for the craft rules and the AC scans.
 // Returns plain data; the runner decides pass or fail.
 (() => {
-  const visible = el => {
+  // Only share ancestor styles within a single synchronous, read-only scan.
+  // A zero-size ancestor can have visible children, so never cache its box test.
+  function shown(el, styles) {
+    if (!el || el === document.documentElement) return true;
+    if (styles?.has(el)) return styles.get(el);
+    const cs = getComputedStyle(el);
+    const result = cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0 &&
+      !el.hidden && shown(el.parentElement, styles);
+    styles?.set(el, result);
+    return result;
+  }
+  const visible = (el, styles) => {
     if (!(el instanceof Element) || !el.isConnected) return false;
     const r = el.getBoundingClientRect();
     if (r.width < 0.5 || r.height < 0.5) return false;
-    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-      const cs = getComputedStyle(n);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
-      if (n.hidden) return false;
-    }
-    return true;
+    // Array.filter and Array.find pass a numeric index as the second argument.
+    return shown(el, styles instanceof Map ? styles : null);
   };
   function parseColor(value) {
     const s = String(value).trim();
@@ -94,13 +101,14 @@
         overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth };
     },
     contrast() {
+      const styles = new Map();
       const failures = [];
       for (const el of document.querySelectorAll('body *')) {
         if (el.closest('svg') && el.tagName.toLowerCase() !== 'text') continue;
         const text = el.tagName.toLowerCase() === 'text' ? el.textContent.trim() : ownText(el);
         // Shared version separators are decorative (aria-hidden); the digits
         // and the canonical accessible name are covered by P6.
-        if (!text || !visible(el) || el.closest('.coordinate .separator')) continue;
+        if (!text || !visible(el, styles) || el.closest('.coordinate .separator')) continue;
         const cs = getComputedStyle(el);
         const fg = parseColor(el.tagName.toLowerCase() === 'text' ? cs.fill : cs.color);
         if (!fg) continue;
@@ -112,10 +120,11 @@
       return failures;
     },
     clipping() {
+      const styles = new Map();
       const failures = [];
       for (const el of document.querySelectorAll('body *')) {
         // The two clamped state lines (data-clamp) are measured by clamps().
-        if (el.closest('svg') || !visible(el) || el.closest('[data-clamp]')) continue;
+        if (el.closest('svg') || !visible(el, styles) || el.closest('[data-clamp]')) continue;
         // P6 Saved captions have an explicit one-line contract, checked by the
         // P6 browser suite (full title and the field control's description;
         // the Saved line itself never takes focus).
@@ -230,10 +239,11 @@
       return failures;
     },
     text() {
+      const styles = new Map();
       const parts = [];
       const walk = node => {
         for (const child of node.childNodes) {
-          if (child.nodeType === 3) { if (child.parentElement && visible(child.parentElement)) parts.push({ text: child.nodeValue,
+          if (child.nodeType === 3) { if (child.parentElement && visible(child.parentElement, styles)) parts.push({ text: child.nodeValue,
             term: Boolean(child.parentElement.closest('.term, .learn, code, .mono, #tip, [data-value]')),
             sourcePath: Boolean(child.parentElement.closest('#srcFacts dd .mono')?.textContent.startsWith('/')) }); }
           else if (child.nodeType === 1 && !['SCRIPT', 'STYLE'].includes(child.tagName)) walk(child);
@@ -243,12 +253,13 @@
       return parts;
     },
     gui27() {
+      const styles = new Map();
       const out = { italics: [], borders: [], pills: [], uppercase: [], cards: [], boxes: [] };
       // By desk is one of Results' primary objects in the approved design (JOED-151);
       // the whole account is Desk's first (JOED-156).
       const primary = ['hero', 'dcard', 'rhero', 'tile', 'bdcard', 'calcard', 'hcard', 'mode-panel', 'acct-hero'];
       for (const el of document.querySelectorAll('body *')) {
-        if (!visible(el) || el.closest('svg')) continue;
+        if (!visible(el, styles) || el.closest('svg')) continue;
         const cs = getComputedStyle(el), r = el.getBoundingClientRect();
         if (cs.fontStyle === 'italic' && ownText(el)) out.italics.push(el.className);
         const widths = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(cs[`border${k}Width`]));
@@ -321,6 +332,26 @@
       }
       return faults;
     },
+    // Visit potential overlaps in vertical order. Once the next top is
+    // within 2 px of this bottom, no later box can overlap by more than 2 px.
+    // Report every matching pair in the original DOM order, including repeats.
+    textOverlaps(boxes) {
+      const order = boxes.map((_, i) => i).sort((a, b) => boxes[a].q.top - boxes[b].q.top);
+      const hits = [];
+      for (let i = 0; i < order.length; i++) {
+        const a = boxes[order[i]];
+        for (let j = i + 1; j < order.length; j++) {
+          const b = boxes[order[j]];
+          if (a.q.bottom - b.q.top <= 2) break;
+          if (a.layer !== b.layer || a.node === b.node) continue;
+          if (Math.min(a.q.right, b.q.right) - Math.max(a.q.left, b.q.left) > 1 &&
+              Math.min(a.q.bottom, b.q.bottom) - b.q.top > 2) {
+            hits.push([Math.min(order[i], order[j]), Math.max(order[i], order[j])]);
+          }
+        }
+      }
+      return hits.sort(([i, j], [k, l]) => i - k || j - l).map(([i, j]) => `${boxes[i].text} × ${boxes[j].text}`);
+    },
     // One width of the width sweep: the page's right edge, the header's row,
     // the one nav (in the header above barMax px, the bottom bar up to it)
     // with Settings as the header's gear, 44 px targets and aligned icons,
@@ -390,26 +421,21 @@
       // Text on text: any two visible text boxes of the same layer (the page,
       // or the header and bottom bar above it) that overlap.
       const texts = () => {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.nodeValue.trim() && !n.parentElement.closest('svg, .vh, #tip, .ctip, .pop') && visible(n.parentElement) ? 1 : 2) });
+        const styles = new Map();
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.nodeValue.trim() && !n.parentElement.closest('svg, .vh, #tip, .ctip, .pop') && visible(n.parentElement, styles) ? 1 : 2) });
         const boxes = [];
         for (let n; (n = walker.nextNode());) {
           const range = document.createRange();
           range.selectNodeContents(n);
           // The page, or the fixed chrome above it (header, bottom bar, Settings' edit bar).
           const layer = Boolean(n.parentElement.closest('header.top, .bottom-nav, .editbar'));
+          const clamp = n.parentElement.closest('[data-clamp], .disclosure-warning .summary-text, .dcard .state > span[title], .cut-line[title], .primary-caption.day-caption[title]')?.getBoundingClientRect();
           for (const raw of range.getClientRects()) {
-            const clamp = n.parentElement.closest('[data-clamp], .disclosure-warning .summary-text, .dcard .state > span[title], .cut-line[title], .primary-caption.day-caption[title]')?.getBoundingClientRect();
             const q = clamp ? { left: Math.max(raw.left, clamp.left), right: Math.min(raw.right, clamp.right), top: Math.max(raw.top, clamp.top), bottom: Math.min(raw.bottom, clamp.bottom), width: Math.min(raw.right, clamp.right) - Math.max(raw.left, clamp.left), height: Math.min(raw.bottom, clamp.bottom) - Math.max(raw.top, clamp.top) } : raw;
             if (q.width > 0.5 && q.height > 0.5) boxes.push({ node: n, text: n.nodeValue.trim().slice(0, 30), layer, q });
           }
         }
-        const hits = [];
-        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-          const a = boxes[i], c = boxes[j];
-          if (a.layer !== c.layer || a.node === c.node) continue;
-          if (Math.min(a.q.right, c.q.right) - Math.max(a.q.left, c.q.left) > 1 && Math.min(a.q.bottom, c.q.bottom) - Math.max(a.q.top, c.q.top) > 2) hits.push(`${a.text} × ${c.text}`);
-        }
-        return hits;
+        return this.textOverlaps(boxes);
       };
       const out = { scroll: document.documentElement.scrollWidth, inner: innerWidth, past, header: headerFaults(), nav: navOk, targets, icons, overlaps: texts(), labels: [], cards: [] };
       if (!light) return out;

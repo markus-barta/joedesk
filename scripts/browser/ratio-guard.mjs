@@ -80,7 +80,9 @@ export function guardCheck(name, conditions, row, timingKeys) {
   if (!failed.length || !failed.every(key => timingKeys.includes(key))) return check;
   const label = row.hostTooSlowToJudge ? `${name}; k = ${row.k.toFixed(2)}× (cap ${row.cap}×)` : name;
   const wait = row.quietWait;
-  if (row.remeasured && row.attempt === row.attempts && wait?.quiet === false) {
+  // Only the single allowed retry can be inconclusive. Missing attempt
+  // counters (undefined === undefined) must never turn a breach green.
+  if (row.remeasured === true && row.attempt === 2 && row.attempts === 2 && wait?.quiet === false) {
     const load1 = wait.endLoad1 ?? row.machineLoad?.loadavg?.[0] ?? wait.startLoad1;
     const status = wait.skipped ? `skipped${wait.skipReason ? `: ${wait.skipReason}` : ''}` : 'expired';
     const reason = `host too busy to judge (quiet wait ${status} at load1=${Number.isFinite(load1) ? load1.toFixed(2) : 'unavailable'}, threshold ${wait.threshold ?? 'unavailable'})`;

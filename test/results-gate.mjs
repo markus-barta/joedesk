@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { runResultsBudget, serveResults } from '../scripts/browser/results-budget.mjs';
+import { CI_GUARD, decideTaskGuard, TIMING_GUARDS } from '../scripts/browser/budget.mjs';
+import { assessBudgetCheck, budgetAttemptLine } from '../scripts/browser/machine-load.mjs';
+import * as guards from '../scripts/browser/ratio-guard.mjs';
 import { P4_SCENARIOS, P4_VIEWS, P4_DATE_PATHS, P4_ZONE_VARIANTS, P4_VIEW_DEPENDENCIES, createP4Views, createP4ViewRecorder, p4ViewKey, validateP4Scenarios, validateP4Views, selectP4Scenarios, selectP4Views, summarizeP4Views, parseResultsGateArgs } from '../scripts/results-gate-plan.mjs';
 import { runResultsGate } from '../scripts/run-results-gate.mjs';
 import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
@@ -316,5 +321,61 @@ test('Results gate validates all zones before launch and stops with the failing 
     assert.ok(index.includes(`| Europe/Vienna | full | ${full.views} | ${full.checks} | 100.00% | failed |`));
     const subset = summarizeP4Views(selectP4Views({ zoneSubset: true }, fullViews), fullViews);
     assert.ok(index.includes(`| UTC | subset | ${subset.views} | ${subset.checks} | ${(100 * subset.share).toFixed(2)}% | not run |`));
+  }
+});
+
+test('Results plan counts each view once regardless of the number of groups', () => {
+  let reads = 0;
+  const tracked = fullViews.map(view => ({ ...view, get group() { reads++; return view.group; } }));
+  assert.deepEqual(summarizeP4Views(fullViews, tracked), summarizeP4Views(fullViews, fullViews));
+  assert.equal(reads, fullViews.length);
+});
+
+test('Results index fails a child with a spawn error or signal even with a zero status', t => {
+  const qaRoot = scratch('joed-results-interrupted-');
+  t.after(() => discard(qaRoot, 'interrupted Results test'));
+  t.mock.method(console, 'error', () => {});
+  for (const failure of [{ error: new Error('spawn failed') }, { signal: 'SIGTERM' }]) {
+    let calls = 0;
+    assert.equal(runResultsGate(prArgs, { qaRoot, spawn() { calls++; return { status: 0, ...failure }; } }), 1);
+    assert.equal(calls, 1);
+    assert.match(readFileSync(join(qaRoot, 'index.md'), 'utf8'), /Europe\/Vienna .*\| failed \|/);
+  }
+});
+
+test('Results budget rejects page-side acceptance before worker arrival without counting startup renders', async () => {
+  const timings = [{ reason: 'results-accept', ms: 1 }, { reason: 'results-worker', at: 100 }, { reason: 'results-period', ms: 99 }];
+  const page = {
+    s: async () => ({ identifier: 'observer' }),
+    evaluate: source => runInNewContext(source, {
+      window: { __joedesk: { timings, worker: () => true }, __longTasks: () => [] },
+      document: { querySelector: () => ({ click: () => timings.push({ reason: 'results-period', ms: 1 }) }) },
+      requestAnimationFrame: fn => fn(), setTimeout: fn => fn(),
+    }),
+  };
+  const run = runInNewContext(`(${runResultsBudget})`, {
+    ...guards, CI_GUARD, decideTaskGuard, TIMING_GUARDS, assessBudgetCheck, budgetAttemptLine,
+    NOW: '', at: () => '', scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }),
+    VIEWPORTS: [VIEWPORTS[0]], configure() {}, load() {}, waitFor() {}, captureReferenceProbe: () => ({}),
+    max: values => Math.max(...values), TextEncoder, console: { log() {} },
+  });
+  const failures = [];
+  const [row] = await run({ page, limits: CI_GUARD, newBoard: () => ({ setNow() {}, push: () => ({ status: 200 }) }),
+    probe: assert.fail, sampleLoad: () => ({}), waitForQuiet: assert.fail, serve: () => () => {},
+    check(group, name, ok, detail) { if (!ok) failures.push(...detail.failed); } });
+  assert.deepEqual(failures, ['noMainThreadResults']);
+  assert.deepEqual([row.mainThreadResults, row.switches, row.switchWorst, row.attempts], [1, 11, 1, 1]);
+});
+
+test('Results interception detaches its listener on setup and teardown failures', async () => {
+  for (const setup of [true, false]) {
+    const listeners = new Set();
+    const browser = { on: handler => listeners.add(handler), off: handler => listeners.delete(handler) };
+    const page = { async setFetch(patterns) { if (Boolean(patterns) === setup) throw new Error('disconnected'); } };
+    await assert.rejects(async () => {
+      const stop = await serveResults(browser, page, {}, {});
+      await stop();
+    }, /disconnected/);
+    assert.equal(listeners.size, 0);
   }
 });

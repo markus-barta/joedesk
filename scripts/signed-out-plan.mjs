@@ -104,15 +104,17 @@ export function signedOutCaseTags(plan) {
 // the shards concatenate to exactly the unsharded execution order.
 export function shardSignedOutPlan(plan, index, count) {
   if (plan.mode !== 'full') throw new Error('Signed-out shards require the full matrix');
-  const units = plan.views.flatMap((view, v) => view.matrix.map((_, m) => ({ v, m })));
-  if (!Number.isInteger(count) || count < 2 || count > Math.min(MAX_SHARDS, units.length)) throw new Error(`Signed-out shard count must be 2..${Math.min(MAX_SHARDS, units.length)}`);
+  const units = plan.views.reduce((n, view) => n + view.matrix.length, 0);
+  if (!Number.isInteger(count) || count < 2 || count > Math.min(MAX_SHARDS, units)) throw new Error(`Signed-out shard count must be 2..${Math.min(MAX_SHARDS, units)}`);
   if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Signed-out shard index must be 1..${count}`);
-  const lo = Math.floor((index - 1) * units.length / count), hi = Math.floor(index * units.length / count);
-  const views = plan.views.flatMap((view, v) => {
-    const matrix = units.slice(lo, hi).filter(unit => unit.v === v).map(unit => view.matrix[unit.m]);
-    if (!matrix.length) return [];
-    const last = units.findLastIndex(unit => unit.v === v);
-    return [{ ...view, matrix, opaque: last >= lo && last < hi ? view.opaque : [], invariant: [] }];
+  const lo = Math.floor((index - 1) * units / count), hi = Math.floor(index * units / count);
+  let end = 0;
+  const views = plan.views.flatMap(view => {
+    const start = end;
+    end += view.matrix.length;
+    if (end <= lo || start >= hi) return [];
+    const matrix = view.matrix.slice(Math.max(0, lo - start), hi - start);
+    return [{ ...view, matrix, opaque: end <= hi ? view.opaque : [], invariant: [] }];
   });
   const matrixCases = views.reduce((n, view) => n + view.matrix.reduce((m, entry) => m + entry.reasons.length * plan.screens.length, 0), 0);
   const opaqueCases = views.reduce((n, view) => n + view.opaque.length, 0);
@@ -131,16 +133,23 @@ export function assertSignedOutTransportCoverage(visited, shapes, endpoints) {
 export function mergeSignedOutShards(plan, reports, { shapes, endpoints }) {
   const expected = signedOutCaseTags(plan);
   if (new Set(expected).size !== expected.length) throw new Error('Signed-out plan tags must be unique');
-  const seen = new Map();
-  reports.forEach((report, i) => {
+  // Compare directly against both the local shard and the unsharded order.
+  // Avoid serializing two entire tag lists for each shard.
+  let position = 0;
+  const visited = new Set();
+  for (const [i, report] of reports.entries()) {
     const label = `${i + 1}/${reports.length}`;
     if (report?.schema !== 'joedesk.signed-out-shard.v1' || report.shard !== label) throw new Error(`shard ${label}: missing or foreign report`);
     const planned = signedOutCaseTags(shardSignedOutPlan(plan, i + 1, reports.length));
-    if (report.caseCount !== planned.length || JSON.stringify(report.tags) !== JSON.stringify(planned)) throw new Error(`shard ${label}: did not execute exactly its planned cases in order`);
-    for (const tag of report.tags) seen.set(tag, (seen.get(tag) ?? 0) + 1);
-  });
-  for (const tag of expected) if (seen.get(tag) !== 1) throw new Error(`${tag}: must run exactly once across shards (ran ${seen.get(tag) ?? 0})`);
-  if (seen.size !== expected.length) throw new Error('an unplanned signed-out case ran');
-  assertSignedOutTransportCoverage(new Set(reports.flatMap(report => report.visited)), shapes, endpoints);
+    if (report.caseCount !== planned.length || !Array.isArray(report.tags) || report.tags.length !== planned.length ||
+        planned.some((tag, j) => report.tags[j] !== tag || tag !== expected[position + j])) {
+      throw new Error(`shard ${label}: did not execute exactly its planned cases in order`);
+    }
+    position += planned.length;
+    if (!Array.isArray(report.visited)) throw new Error(`shard ${label}: missing transport visits`);
+    for (const visit of report.visited) visited.add(visit);
+  }
+  if (position !== expected.length || position !== plan.caseCount) throw new Error('every planned case must run exactly once across shards');
+  assertSignedOutTransportCoverage(visited, shapes, endpoints);
   return expected.length;
 }

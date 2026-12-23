@@ -10,8 +10,7 @@ export async function prepareP6Page(page) {
 // All P6 pushes share generatedAt. Once loaded, history and the other
 // fixtures stay fixed. Only state.json carries the clock, halt and recovery.
 export async function refreshP6Status(page) {
-  await page.evaluate("window.__joedesk.refresh('state')");
-  await settle(page);
+  await settle(page, "await window.__joedesk.refresh('state')");
 }
 
 // The phone finishes back on Settings in Pretty mode. Desktop edits and
@@ -26,8 +25,7 @@ export function createP6View(page, url) {
     } else {
       await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
       await page.evaluate("window.__copies.length = 0; window.scrollTo(0, 0); window.__joedesk.refresh('state')");
-      await page.evaluate('document.fonts.ready.then(() => true)');
-      await settle(page);
+      await settle(page, 'await document.fonts.ready');
     }
     await waitFor(page, `document.body.dataset.screen === 'settings' && matchMedia('(prefers-color-scheme: ${theme})').matches && document.querySelector('#grp-amy [data-row]')`);
     previous = viewport;
@@ -38,7 +36,28 @@ export function createP6View(page, url) {
 // follows focus, so desktop can blur and test hover immediately.
 export async function waitForTouchConfirmation(page, viewport) {
   if (!viewport.mobile) return;
-  await waitFor(page, `document.getElementById('appVersion').dataset.copyState === undefined`, 2150);
+  const timeout = 2150;
+  const cleared = "document.getElementById('appVersion').dataset.copyState === undefined";
+  // Feedback often clears during the screenshot. Check and arm the listener
+  // in one task so a late confirmation never needs a round trip per poll.
+  const observed = await page.evaluate(`(() => {
+    if (${cleared}) return true;
+    if (typeof MutationObserver !== 'function') return false;
+    return new Promise((resolve, reject) => {
+      const observer = new MutationObserver(() => {
+        if (!(${cleared})) return;
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve(true);
+      });
+      observer.observe(document.getElementById('appVersion'), { attributes: true, attributeFilter: ['data-copy-state'] });
+      const timer = setTimeout(() => {
+        observer.disconnect();
+        reject(new Error('timed out waiting for touch confirmation'));
+      }, ${timeout});
+    });
+  })()`);
+  if (!observed) await waitFor(page, cleared, timeout);
   await settle(page);
 }
 
@@ -67,6 +86,15 @@ export async function runP6Viewports(run, cpus = availableParallelism()) {
   const shots = reports.flatMap(r => r.shots);
   assert.equal(new Set(shots).size, shots.length, 'duplicate P6 screenshot');
   assert.ok(reports.every(r => !r.errors.length), 'no browser errors');
+  // A worker can exit cleanly with an incomplete report. Check each assigned
+  // view against its own worker, even when both themes share that worker.
+  for (const [i, report] of reports.entries()) {
+    for (const { viewport, theme } of views.slice(starts[i], starts[i + 1])) {
+      const tag = `${viewport.name}-${theme}`;
+      assert.ok(report.checks.some(name => name.startsWith(tag)), `missing P6 checks for ${tag}`);
+      assert.ok(report.shots.some(file => file.startsWith(tag)), `missing P6 screenshots for ${tag}`);
+    }
+  }
   checks.push('no browser errors');
   return { checks, shots, browsers: reports.length };
 }

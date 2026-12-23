@@ -9,11 +9,26 @@ import { quietWaitBudget, QUIET_WAIT_SECONDS } from './quiet-wait-budget.mjs';
 import { probeCell } from './reference-probe.mjs';
 import { guardCheck, ratioCells } from './ratio-guard.mjs';
 
+// A missing load reading is neither a quiet host nor evidence of overload.
+// In particular, it cannot excuse a timing failure on the final attempt.
+function readLoad(load) {
+  try {
+    return load().map(n => Number.isFinite(n) && n >= 0 ? n : null);
+  } catch { return null; }
+}
+const quietCell = quiet => quiet == null ? 'unavailable' : quiet ? 'yes' : 'no';
+
 // Only the runners' timing-only CI retry branch calls this helper. Load
 // polling stays outside measured page work and never inspects process argv.
 export async function waitForQuietHost({ load = os.loadavg, parallelism = os.availableParallelism,
   cpuList = os.cpus, now = () => performance.now(), sleep = setTimeout, budget = quietWaitBudget } = {}) {
-  const threshold = (typeof parallelism === 'function' ? parallelism() : cpuList().length) / 2;
+  let threshold = null;
+  try {
+    const count = typeof parallelism === 'function' ? parallelism() : cpuList().length;
+    if (Number.isSafeInteger(count) && count > 0) threshold = count / 2;
+  } catch {}
+  const sample = () => readLoad(load)?.[0] ?? null;
+  const isQuiet = value => value === null || threshold === null ? null : value <= threshold;
   let reservation;
   try {
     reservation = await budget((state, budgetState) => {
@@ -24,22 +39,22 @@ export async function waitForQuietHost({ load = os.loadavg, parallelism = os.ava
       return { budgetBeforeSeconds, budgetState, skipped: !!skipReason, skipReason };
     });
   } catch (error) {
-    const startLoad1 = load()[0];
-    return { waitedSeconds: 0, quiet: startLoad1 <= threshold, threshold, startLoad1, endLoad1: startLoad1,
+    const startLoad1 = sample();
+    return { waitedSeconds: 0, quiet: isQuiet(startLoad1), threshold, startLoad1, endLoad1: startLoad1,
       budgetBeforeSeconds: null, budgetAfterSeconds: null, skipped: true,
       skipReason: error.staleLock ? 'abandoned quiet-wait budget lock (>10 s)' : 'quiet-wait budget unavailable',
       budgetState: `unavailable (${error.code ?? 'unknown'})` };
   }
-  const started = now(), startLoad1 = load()[0];
+  const started = now(), startLoad1 = sample();
   let load1 = startLoad1;
-  while (!reservation.skipped && load1 > threshold) {
+  while (!reservation.skipped && isQuiet(load1) === false) {
     const remaining = reservation.budgetBeforeSeconds * 1000 - (now() - started);
     if (remaining <= 0) break;
     await sleep(Math.min(5000, remaining));
-    load1 = load()[0];
+    load1 = sample();
   }
   const waitedSeconds = reservation.skipped ? 0 : (now() - started) / 1000;
-  const quiet = load1 <= threshold;
+  const quiet = isQuiet(load1);
   let budgetAfterSeconds = reservation.budgetBeforeSeconds, refundBudgetState, refundReason;
   if (!reservation.skipped) {
     try {
@@ -49,7 +64,7 @@ export async function waitForQuietHost({ load = os.loadavg, parallelism = os.ava
         const remaining = source === 'existing' || source === 'per-process' ? state.remainingSeconds : 0;
         state.remainingSeconds = Math.min(QUIET_WAIT_SECONDS,
           remaining + Math.max(0, reservation.budgetBeforeSeconds - waitedSeconds));
-        state.failed ||= !quiet;
+        state.failed ||= quiet === false;
         return state.remainingSeconds;
       });
     } catch (error) {
@@ -64,7 +79,7 @@ export async function waitForQuietHost({ load = os.loadavg, parallelism = os.ava
 
 const loadCell = n => Number.isFinite(n) ? n.toFixed(2) : 'unavailable';
 export function quietWaitCells(wait) {
-  return wait ? ` ${wait.waitedSeconds.toFixed(1)} | ${wait.quiet ? 'yes' : 'no'} | ${wait.threshold} | ${loadCell(wait.startLoad1)} | ${wait.budgetBeforeSeconds?.toFixed(1) ?? 'unavailable'} | ${wait.budgetAfterSeconds?.toFixed(1) ?? 'unavailable'} | ${wait.skipped ? 'yes' : 'no'} | ${wait.skipReason ?? '—'} | ${wait.budgetState ?? 'unavailable'}${wait.refundBudgetState ? `; refund: ${wait.refundBudgetState}${wait.refundReason ? ` (${wait.refundReason})` : ''}` : ''} |`
+  return wait ? ` ${wait.waitedSeconds.toFixed(1)} | ${quietCell(wait.quiet)} | ${wait.threshold ?? 'unavailable'} | ${loadCell(wait.startLoad1)} | ${wait.budgetBeforeSeconds?.toFixed(1) ?? 'unavailable'} | ${wait.budgetAfterSeconds?.toFixed(1) ?? 'unavailable'} | ${wait.skipped ? 'yes' : 'no'} | ${wait.skipReason ?? '—'} | ${wait.budgetState ?? 'unavailable'}${wait.refundBudgetState ? `; refund: ${wait.refundBudgetState}${wait.refundReason ? ` (${wait.refundReason})` : ''}` : ''} |`
     : ' — | — | — | — | — | — | — | — | — |';
 }
 
@@ -88,9 +103,11 @@ function cpuEvidence({ platform, parallelism, readFile }) {
 
 export function captureMachineLoad({ clock = () => new Date(), cpuList = os.cpus, load = os.loadavg, ps = spawnSync,
   platform = process.platform, parallelism = os.availableParallelism, readFile = readFileSync } = {}) {
-  const processes = ps('ps', ['-A', '-o', 'comm='], { encoding: 'utf8', timeout: 2000, maxBuffer: 4 * 1024 * 1024 });
-  const known = !processes.error && processes.status === 0 && typeof processes.stdout === 'string';
-  return { sampledAt: clock().toISOString(), loadavg: load(), cpuCount: cpuList().length,
+  let processes, cpuCount = null;
+  try { processes = ps('ps', ['-A', '-o', 'comm='], { encoding: 'utf8', timeout: 2000, maxBuffer: 4 * 1024 * 1024 }); } catch {}
+  try { cpuCount = cpuList().length; } catch {}
+  const known = processes?.status === 0 && !processes.error && typeof processes.stdout === 'string';
+  return { sampledAt: clock().toISOString(), loadavg: readLoad(load), cpuCount,
     ...cpuEvidence({ platform, parallelism, readFile }),
     browserProcesses: known ? processes.stdout.split('\n').filter(line =>
       /^(?:chrome(?:[-_].*)?|chromium(?:[-_].*)?|headless_shell|Google Chrome(?: Helper.*)?|Chromium(?: Helper.*)?)$/i.test(basename(line.trim()))).length : null };
@@ -138,7 +155,7 @@ export function budgetAttemptLine(name, row) {
   const m = row.machineLoad, p = row.probe, w = row.quietWait;
   const ms = n => Number.isFinite(n) ? n.toFixed(1) : 'unavailable';
   const quiet = w ? [
-    `waitedSeconds=${ms(w.waitedSeconds)}, quiet=${w.quiet ? 'yes' : 'no'}, threshold=${w.threshold ?? 'unavailable'}, startLoad1=${loadCell(w.startLoad1)}`,
+    `waitedSeconds=${ms(w.waitedSeconds)}, quiet=${quietCell(w.quiet)}, threshold=${w.threshold ?? 'unavailable'}, startLoad1=${loadCell(w.startLoad1)}`,
     `budgetBeforeSeconds=${ms(w.budgetBeforeSeconds)}, budgetAfterSeconds=${ms(w.budgetAfterSeconds)}, skipped=${w.skipped ? 'yes' : 'no'}`,
     `skipReason=${w.skipReason ?? 'none'}, budgetState=${w.budgetState ?? 'unavailable'}`,
     `refundBudgetState=${w.refundBudgetState ?? 'unavailable'}, refundReason=${w.refundReason ?? 'none'}`,

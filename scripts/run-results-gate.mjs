@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createP4Views, parseResultsGateArgs, selectP4Views, summarizeP4Views, P4_DATE_PATHS } from './results-gate-plan.mjs';
-import { realResultsFixtures } from './results-fixtures.mjs';
+import { realResultsFixtureNames } from './results-fixtures.mjs';
 
 const script = fileURLToPath(new URL('./browser-p4.mjs', import.meta.url));
 
@@ -37,7 +37,7 @@ export function runResultsGate(args, {
   spawn = spawnSync,
 } = {}) {
   const zones = parseResultsGateArgs(args);
-  const allViews = createP4Views(realResultsFixtures().map(f => f.name));
+  const allViews = createP4Views(realResultsFixtureNames());
   const { plan, subset } = planZoneRuns(zones, allViews, {
     only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean),
     deferBudget: process.env.JOED_DEFER_BUDGET === '1',
@@ -72,10 +72,12 @@ ${subset.groups.map(g => `| ${g.name} | ${g.sensitive} | ${g.independent} |`).jo
       stdio: 'inherit',
       env: { ...process.env, TZ: run.timeZone, JOED_QA_DIR: join(qaRoot, run.directory) },
     });
-    run.status = result.status === 0 ? 'passed' : 'failed';
+    const passed = result.status === 0 && !result.error && !result.signal;
+    run.status = passed ? 'passed' : 'failed';
     index();
     if (result.error) console.error(result.error.message);
-    if (result.status !== 0) return result.status ?? 1;
+    if (result.signal) console.error(`Results gate: ${run.timeZone} terminated by ${result.signal}`);
+    if (!passed) return result.status || 1;
   }
   return 0;
 }

@@ -599,3 +599,19 @@ process.exit(await runSignedOutShards({ count: 4, plan: full, shapes: ${JSON.str
   assert.deepEqual(await exited, { code: 143, signal: null }, 'SIGTERM fails the phase with 143 after every group is empty');
   assert.equal(noSurvivors(terminated, 'SIGTERM').length, 8);
 });
+
+test('shard merge compares tags directly, requires transport reports and checks the declared full count', () => {
+  const full = plan('full'), endpoints = [...new Set(full.views[0].opaque.map(c => c.endpoint))];
+  const options = { shapes: nativeAuthShapes, endpoints };
+  const reports = [1, 2].map(index => {
+    const tags = signedOutCaseTags(shardSignedOutPlan(full, index, 2));
+    return { schema: 'joedesk.signed-out-shard.v1', shard: `${index}/2`, caseCount: tags.length, tags,
+      visited: nativeAuthShapes.flatMap(shape => endpoints.map(endpoint => `${shape}/${endpoint}`)) };
+  });
+  for (const { tags } of reports) tags.toJSON = () => assert.fail('must not encode the tag arrays');
+  assert.equal(mergeSignedOutShards(full, reports, options), 3120);
+  assert.throws(() => mergeSignedOutShards({ ...full, caseCount: 3119 }, reports, options), /exactly once/);
+  assert.throws(() => mergeSignedOutShards(full, [reports[0], { ...reports[1], visited: null }], options), /transport visits/);
+  delete reports[1].tags[0];
+  assert.throws(() => mergeSignedOutShards(full, reports, options), /planned cases/);
+});
