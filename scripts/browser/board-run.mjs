@@ -1,19 +1,19 @@
 import { configure as configurePage, go, pointerMedia, MOUSE, TOUCH } from './shots.mjs';
 import { setDeskDisclosures } from './desk-disclosures.mjs';
 
-// The sweep took ~105 s on PRs and ~163 s in full, against ~315 s for the
-// remaining groups. Keep design on the parent and give the sweep more work
-// when there are only two browsers. workerPlan still enforces the CPU cap.
+// The PR sweep has room for the no-data cases once header checks stop
+// rescanning the page. Keep design on the parent and leave a full sweep
+// on its own with three browsers. workerPlan still enforces the CPU cap.
 export function boardBatches(mode, cpus) {
   const subset = mode === 'subset';
   if (cpus < 6) {
     const sweep = ['fixtures', 'journey', 'sweep'];
     return [subset ? ['sessions', ...sweep] : sweep];
   }
-  const cases = ['sessions', 'fixtures', 'journey', 'lines', 'nav'];
+  const cases = ['sessions', 'fixtures', 'passthrough', 'journey', 'lines', 'nav'];
   return subset
-    ? [['phase-b', 'sweep', 'history', 'basis'], cases]
-    : [['sweep'], [...cases, 'passthrough', 'history', 'basis']];
+    ? [['phase-b', 'nodata', 'sweep', 'history', 'basis'], cases]
+    : [['sweep'], [...cases, 'history', 'basis']];
 }
 
 // Within a live sweep, touch and media emulation persist across width
