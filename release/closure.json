@@ -109,8 +109,8 @@
     },
     {
       "path": "public/joe/account-worker.js",
-      "size": 3496,
-      "sha256": "3053282ae7504bf18b62fb27cbb06613241334d31872fe3a6dc1aeb9d06fc50b"
+      "size": 4011,
+      "sha256": "090307112aa94c5a807958e0bc2d9fd397f623409d9199ea0504a89b883211d9"
     },
     {
       "path": "public/joe/account.js",
@@ -204,8 +204,8 @@
     },
     {
       "path": "public/joe/history-continuity.js",
-      "size": 1365,
-      "sha256": "42fbbd58708226cf152975396dc16504c00ae66a9b1fd26dc3aab415f4c3c26c"
+      "size": 1574,
+      "sha256": "cb1abf2086c08926fa1a7874cb8b7ede3a3de2457dfda5366fde44452794750e"
     },
     {
       "path": "public/joe/history-model.js",
@@ -214,8 +214,8 @@
     },
     {
       "path": "public/joe/history-worker.js",
-      "size": 7046,
-      "sha256": "e4b26fbff77fd71c590b52082934421719f071d91a9519318679187decf5c3af"
+      "size": 6968,
+      "sha256": "23803c4451021ce8f5f8cf7dfcc8247b72715aef07d557ccd57314c4b05a6f90"
     },
     {
       "path": "public/joe/history.js",

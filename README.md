@@ -1026,11 +1026,11 @@ a screenshot alone.
 | `open-today-partial` | results.js: dayWarning, dayContent | `partial-days/today-reason/1440/light` |
 | `missing-closed-and-open-days` | results.js: missingDayText, dayWarning, dayState | `missing-days/closed-open-recovery/1440/light` |
 | `period-partial-day-hints` | results.js: renderHero, renderCalendar; results-model.js: countPartialDays | `period-hint/partial/1440/light` |
-| `trade-open-close-and-held` | results.js: held, tradeRows; format.js: timeHM | `trade-amount/rows/1440/light` |
+| `trade-open-close-and-held` | results.js: held, tradeRows; format.js: viennaTimeHM | `trade-amount/rows/1440/light` |
 | `open-position-today-time` | results.js: dayContent; results-model.js: viennaDate | `partial-days/desk-filtered-reasoned/1440/light` |
 | `receipt-ingress-clock` | transport.js: serverClock, readJSON; feed.js: createFeed; history-worker.js: clockNow | `ingress/live-stale-recovery/1440/light` |
 | `stale-retained-ago` | results.js: renderStatus; format.js: age; ui.js: ageSpan | `states/stale-retained/1440/light` |
-| `worker-date-indexing` | history-worker.js: pollResults; results-model.js: indexResults, viennaDate | `ingress/live-stale-recovery/1440/light` |
+| `worker-date-indexing` | feed.js: pollResults; history-worker.js: poll, indexResults; results-model.js: indexResults, viennaDate | `ingress/live-stale-recovery/1440/light` |
 | `today-rollover-retained-receipt` | results.js: resultsToday, renderResults; results-model.js: addDays | `partial-days/retained-midnight/1440/light` |
 | `vienna-dst-and-2027-04-01` | results-model.js: viennaDate, marketHoliday; results.js: renderCalendar, tradeRows | `vienna/dst-calendar/1440/light` |
 

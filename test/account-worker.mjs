@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { history } from './fixtures/account-fixtures.mjs';
+import { body, close, history, point } from './fixtures/account-fixtures.mjs';
 
 const M = await import('../public/joe/account-model.js');
 // The worker's global: its own postMessage, kept for every call it makes.
@@ -134,6 +134,40 @@ test('JOED-156 worker: a failed read or a body off the contract posts its reason
   await send('poll');
   await send({ read: 'history' });
   assert.equal(posted.length, 0, 'other messages are not the account worker’s');
+});
+
+test('account worker discards a late read without replacing the last delivered fingerprint', async t => {
+  const send = worker(t), first = Promise.withResolvers();
+  const years = ['2010-01-01', '2018-05-01', '2026-10-15'];
+  const points = years.map((day, i) => point(Date.parse(day), i === 1 ? null : String(i)));
+  const current = body(points, [close(years[0], points[0].t, '0'), close(years[2], points[2].t, '2')]);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(current));
+  fetch.mock.mockImplementationOnce(() => first.promise);
+  const old = send({ read: 'account' });
+  await send({ read: 'account' });
+  assert.equal(fetch.mock.calls[0].arguments[1].signal.aborted, true);
+  first.resolve(Response.json(body([], [])));
+  await old;
+  assert.equal(posted.length, 1);
+  const { value, key } = posted[0].message;
+  assert.deepEqual([...value.short.v], [0, NaN, 2]);
+  assert.deepEqual(value.daily.day, [years[0], years[2]]);
+  await send({ read: 'account', have: key });
+  assert.equal(posted.at(-1).message.kind, 'unchanged');
+});
+
+test('account worker retries an undelivered empty series after a transfer failure', async t => {
+  const send = worker(t), empty = body([], []), key = W.fingerprint(JSON.stringify(empty));
+  answer(t, empty);
+  t.mock.method(workerSelf, 'postMessage').mock.mockImplementationOnce(() => { throw new DOMException('clone', 'DataCloneError'); });
+  await send({ read: 'account' });
+  assert.deepEqual([posted[0].message.reason, posted[0].message.value, posted[0].transfer], ['refresh_failed', null, []]);
+  await send({ read: 'account', have: key });
+  const { message, transfer } = posted[1];
+  assert.equal(message.kind, 'account');
+  assert.equal(message.value.short.t.length, 0);
+  assert.equal(message.value.daily.t.length, 0);
+  assert.equal(transfer.length, 6);
 });
 
 test('JOED-156 worker: every module it imports is served under the release’s own path', () => {
