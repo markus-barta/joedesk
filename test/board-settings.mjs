@@ -5,6 +5,7 @@ import path from 'node:path';
 import './register-browser-contracts.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createBoardSettingsStore, validateBoardSettings, BOARD_SETTINGS_MAX_BYTES } from '../server/board-settings.mjs';
+import { boardSettingsDiagnostics } from '../public/joe/board-settings-validation.js';
 
 const { accountStart } = await import('../public/joe/board-settings.js');
 const { createBoardSettings } = await import('../public/joe/board-settings-write.js');
@@ -60,6 +61,42 @@ test('amount and calendar validation is strict, timezone independent and never r
   for (const date of ['0001-01-01', '2024-03-31', '2024-11-03', '9999-12-31']) assert.equal(validateBoardSettings({ accountStart: { amountEur: 1, date } }), null);
   for (const bad of [null, [], {}, { accountStart: {} }, { accountStart: [] }, { accountStart: { ...value.accountStart, extra: true } }, { ...value, reason: null }]) assert.ok(validateBoardSettings(bad));
   assert.equal(validateBoardSettings({ accountStart: null }), null);
+});
+
+test('board diagnostics name every invalid leaf in form order without changing the saved value', () => {
+  const start = Object.freeze({ date: '2025-02-29', amountEur: -2 });
+  const draft = Object.freeze({ accountStart: start });
+  const issues = boardSettingsDiagnostics(draft);
+  assert.deepEqual(issues, [
+    { path: 'accountStart.amountEur', reason: 'Enter a positive EUR amount greater than zero.', value: -2 },
+    { path: 'accountStart.date', reason: 'Enter a real calendar date as YYYY-MM-DD.', value: '2025-02-29' },
+  ]);
+  assert.equal(validateBoardSettings(draft), issues[0].reason);
+  assert.deepEqual(boardSettingsDiagnostics({ accountStart: { amountEur: -2, date: start.date } }), issues);
+  assert.deepEqual(boardSettingsDiagnostics({ accountStart: {} }).map(issue => issue.path), ['accountStart.amountEur', 'accountStart.date']);
+  assert.deepEqual(boardSettingsDiagnostics(value), []);
+  assert.deepEqual(boardSettingsDiagnostics({ accountStart: null }), []);
+  for (const [amountEur, reason] of [[1.001, /two decimal places/], [1e21, /smaller/], [Infinity, /number/]]) {
+    const [issue] = boardSettingsDiagnostics({ accountStart: { ...start, amountEur } });
+    assert.match(issue.reason, reason);
+    assert.equal(Object.hasOwn(issue, 'value'), Number.isFinite(amountEur));
+  }
+});
+
+test('unexpected keys, objects and arbitrary text stay out of board diagnostics and server errors', () => {
+  const secret = 'private-test-value';
+  for (const [draft, path] of [
+    [{ ...value, [secret]: secret }, '$'],
+    [{ [secret]: secret }, 'accountStart'],
+    [{ accountStart: { ...value.accountStart, [secret]: secret } }, 'accountStart'],
+    [{ accountStart: { date: secret, amountEur: { password: secret } } }, 'accountStart.amountEur'],
+    [{ accountStart: { date: [secret], amountEur: 1 } }, 'accountStart.date'],
+  ]) {
+    const issues = boardSettingsDiagnostics(draft);
+    assert.equal(issues[0].path, path);
+    assert.equal(validateBoardSettings(draft), issues[0].reason);
+    assert.ok(!JSON.stringify(issues).includes(secret));
+  }
 });
 
 const response = (body, status = 200) => ({ status, json: async () => body });

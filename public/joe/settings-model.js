@@ -9,7 +9,7 @@ import { observedInterval, toColumns } from './history-model.js';
 import { fmtDM, viennaDate, viennaMidnight } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { validDate, validInstant } from './contracts/schema-validator.mjs';
-import { validateBoardSettings } from './board-settings-validation.js';
+import { boardSettingsDiagnostics, validateBoardSettings } from './board-settings-validation.js';
 
 const FRESHNESS_LABELS = {
   data: 'Board data', history: 'History', results: 'Results', 'fleet-config': 'Fleet config', gateway: 'Broker check',
@@ -222,21 +222,24 @@ export function accountStartDraft(start) {
 export function reviewAccountStart(draft, snapshot) {
   if (!accountStartRow(snapshot).editable) return { error: 'Refresh the saved account start before reviewing.' };
   const amount = String(draft.amount ?? '').trim().replace(',', '.');
-  const errors = {};
-  if (!draft.clear) {
-    if (!/^\d+(?:\.\d{1,2})?$/.test(amount)) errors.amount = 'Enter a positive EUR amount with at most two decimal places; use a decimal point or comma, without grouping.';
-    else {
-      const error = validateBoardSettings({ accountStart: { amountEur: Number(amount), date: '2000-01-01' } });
-      if (error) errors.amount = error;
+  const amountEur = /^-?\d+(?:\.\d{1,2})?$/.test(amount) ? Number(amount) : null;
+  const value = { accountStart: draft.clear ? null : { amountEur, date: draft.date } };
+  const diagnostics = boardSettingsDiagnostics(value);
+  if (diagnostics.length) {
+    const errors = {};
+    for (const issue of diagnostics) {
+      const field = issue.path === 'accountStart.amountEur' ? 'amount' : 'date';
+      if (field === 'amount' && amountEur === null)
+        issue.reason = 'Enter a positive EUR amount with at most two decimal places. Use a decimal point or comma, without grouping.';
+      errors[field] = issue.reason;
     }
-    const error = validateBoardSettings({ accountStart: { amountEur: 1, date: draft.date } });
-    if (error) errors.date = error;
+    return { error: diagnostics[0].reason, errors, diagnostics };
   }
-  if (Object.keys(errors).length) return { error: Object.values(errors)[0], errors };
-  const value = { accountStart: draft.clear ? null : { amountEur: Number(amount), date: draft.date } };
   const replacing = ['missing', 'invalid', 'unreadable'].includes(snapshot.reason);
-  if (!replacing && JSON.stringify(value.accountStart) === JSON.stringify(snapshot.accountStart)) return { error: 'Account start matches the saved value.' };
-  return { value, base: JSON.stringify(snapshot.accountStart),
+  const changedFields = replacing || Boolean(value.accountStart) !== Boolean(snapshot.accountStart) ? ['accountStart']
+    : ['amountEur', 'date'].filter(key => value.accountStart?.[key] !== snapshot.accountStart?.[key]).map(key => `accountStart.${key}`);
+  if (!changedFields.length) return { error: 'Account start matches the saved value.' };
+  return { value, base: JSON.stringify(snapshot.accountStart), changedFields,
     before: draft.clear && replacing ? `Replace the ${snapshot.reason} account start with 'not set'.` : accountStartRow(snapshot).text,
     after: accountStartRow({ ...value, reason: value.accountStart ? null : 'unset' }).text };
 }
@@ -383,27 +386,73 @@ export function rawOf(field, config) {
 }
 export const valuesOf = config => Object.fromEntries(EDITABLE.map(key => [key, rawOf(FIELD[key], config)]));
 
-// Today's validation (parsedFleetFieldValue): a parsed value, or an Error
-// with the message its field shows. A wake window's Error also says which
-// window and which of its controls (`at`).
+// Diagnostics use zero-based paths into the candidate. Only pass known-safe
+// context here, never a raw draft, free text, unknown key or JSON parse error.
+function diagnostic(path, reason, value) {
+  return value === undefined ? { path, reason } : { path, reason, value };
+}
+function invalidField(diagnostics, at = null) {
+  return Object.assign(new Error(diagnostics[0].reason), { diagnostics, at });
+}
+const routineId = v => typeof v === 'string' && v.length <= 64 && ROUTINE_ID.test(v);
+const clockContext = v => typeof v === 'string' && /^\d{1,2}:\d{1,2}$/.test(v) ? v : undefined;
+const WINDOW_KEYS = Object.freeze(['id', 'days', 'from', 'until', 'desks']);
+
+function parseWindows(key, value) {
+  let windows;
+  try { windows = JSON.parse(value); } catch {
+    throw invalidField([diagnostic(key, 'The wake windows could not be read. Reload Settings and try again.')]);
+  }
+  if (!Array.isArray(windows)) throw invalidField([diagnostic(key, 'Wake windows must be a list.')]);
+  if (windows.length > MAX_WINDOWS) throw invalidField([diagnostic(key, `Use at most ${MAX_WINDOWS} wake windows.`, windows.length)]);
+
+  const diagnostics = [], ids = new Map();
+  let at = null;
+  windows.forEach((w, i) => {
+    const name = `Wake window ${i + 1}`, path = `${key}[${i}]`;
+    function report(part, reason, context, index) {
+      if (!diagnostics.length && part) at = { window: i, part };
+      const target = part ? `${path}.${part}` : path;
+      diagnostics.push(diagnostic(index === undefined ? target : `${target}[${index}]`, `${name} ${reason}`, context));
+    }
+    if (!w || typeof w !== 'object' || Array.isArray(w)) {
+      report(null, 'must be an object with a name, days, times and desks.');
+      return;
+    }
+    if (!routineId(w.id)) report('id', 'needs a lowercase name, for example us-session.');
+    else if (ids.has(w.id)) report('id', `has the same name as wake window ${ids.get(w.id) + 1}. Choose a unique name.`);
+    else ids.set(w.id, i);
+
+    function checkList(part, item, limit, valid, safeValues, hint) {
+      const entries = w[part];
+      if (!Array.isArray(entries)) return report(part, `needs a list of ${part}.`);
+      if (!entries.length) return report(part, `needs at least one ${item}.`);
+      if (entries.length > limit) return report(part, `can have at most ${limit} ${part}.`, entries.length);
+      const seen = new Map();
+      entries.forEach((entry, j) => {
+        if (!valid(entry)) report(part, `has an invalid ${item} at position ${j + 1}. ${hint}`, undefined, j);
+        else if (seen.has(entry)) report(part, `repeats the ${item} at position ${seen.get(entry) + 1}. Remove the duplicate at position ${j + 1}.`,
+          safeValues.includes(entry) ? entry : undefined, j);
+        else seen.set(entry, j);
+      });
+    }
+    checkList('days', 'day', DAYS.length, d => DAYS.includes(d), DAYS, 'Use mon, tue, wed, thu, fri, sat or sun.');
+    for (const part of ['from', 'until']) {
+      if (typeof w[part] !== 'string' || !HHMM.test(w[part])) report(part, 'times must use 24-hour time like 15:25.', clockContext(w[part]));
+    }
+    checkList('desks', 'desk', 32, routineId, DESK_IDS, 'Use a lowercase desk ID of up to 64 characters.');
+    if (Object.keys(w).some(k => !WINDOW_KEYS.includes(k))) report(null, 'accepts only id, days, from, until and desks.');
+  });
+  if (diagnostics.length) throw invalidField(diagnostics, at);
+  return windows.map(w => ({ id: w.id, days: DAYS.filter(d => w.days.includes(d)), from: w.from, until: w.until, desks: w.desks.slice() }));
+}
+
+// Preserve the first message and control for the editor. Review can also
+// show all the problems in one schedule without reparsing the draft.
 export function parseField(field, raw) {
   const value = String(raw ?? '').trim();
-  const fail = (message, at = null) => { throw Object.assign(new Error(message), { at }); };
-  if (field.type === 'windows') {
-    let windows;
-    try { windows = JSON.parse(value); } catch { fail('The wake windows could not be read. Reload Settings and try again.'); }
-    if (!Array.isArray(windows)) fail('The wake windows could not be read. Reload Settings and try again.');
-    if (windows.length > MAX_WINDOWS) fail(`Use at most ${MAX_WINDOWS} wake windows.`);
-    windows.forEach((w, i) => {
-      const name = `Wake window ${i + 1}`;
-      if (!w || typeof w !== 'object' || Array.isArray(w) || typeof w.id !== 'string' || w.id.length > 64 || !ROUTINE_ID.test(w.id)) fail(`${name} needs a lowercase name, for example us-session.`, { window: i, part: 'id' });
-      if (!Array.isArray(w.days) || !w.days.length || w.days.length > 7 || new Set(w.days).size !== w.days.length || w.days.some(d => !DAYS.includes(d))) fail(`${name} needs at least one day.`, { window: i, part: 'days' });
-      if (!HHMM.test(w.from ?? '') || !HHMM.test(w.until ?? '')) fail(`${name} times must use 24-hour time like 15:25.`, { window: i, part: HHMM.test(w.from ?? '') ? 'until' : 'from' });
-      if (!Array.isArray(w.desks) || !w.desks.length || w.desks.length > 32 || new Set(w.desks).size !== w.desks.length || w.desks.some(d => typeof d !== 'string' || d.length > 64 || !ROUTINE_ID.test(d))) fail(`${name} needs at least one desk.`, { window: i, part: 'desks' });
-      if (Object.keys(w).some(k => !['id', 'days', 'from', 'until', 'desks'].includes(k))) fail(`${name} could not be read. Reload Settings and try again.`);
-    });
-    return windows.map(w => ({ id: w.id, days: DAYS.filter(d => w.days.includes(d)), from: w.from, until: w.until, desks: w.desks.slice() }));
-  }
+  const fail = (reason, context, path = field.key) => { throw invalidField([diagnostic(path, reason, context)]); };
+  if (field.type === 'windows') return parseWindows(field.key, value);
   if (field.type === 'switch') {
     if (![field.x.on, field.x.off].includes(value)) fail(`${field.label} is invalid.`);
     return value;
@@ -411,24 +460,31 @@ export function parseField(field, raw) {
   if (field.type === 'int' || field.type === 'pct') {
     if (!/^-?[0-9]+$/.test(value)) fail(`${field.label} must be a whole number.`);
     const n = Number(value);
-    if (!Number.isSafeInteger(n) || n < field.x.min || n > field.x.max) fail(`${field.label} must be from ${field.x.min} to ${field.x.max}.`);
+    if (!Number.isSafeInteger(n) || n < field.x.min || n > field.x.max) fail(`${field.label} must be from ${field.x.min} to ${field.x.max}.`, Number.isSafeInteger(n) ? n : undefined);
     return n;
   }
   if (field.type === 'num') {
-    if (!/^(?:0|[1-9][0-9]*)(?:[.,][0-9]+)?$/.test(value)) fail(`${field.label} must be a number of euros, for example 250.`);
+    if (!/^-?(?:0|[1-9][0-9]*)(?:[.,][0-9]+)?$/.test(value)) fail(`${field.label} must be a number of euros, for example 250.`);
     const n = Number(value.replace(',', '.'));
-    if (!Number.isFinite(n) || n < field.x.min || n > field.x.max) fail(`${field.label} must be from ${digits(field.x.min, 0)} to ${digits(field.x.max, 0)} euros.`);
+    if (!Number.isFinite(n) || value.startsWith('-') || n < field.x.min || n > field.x.max)
+      fail(`${field.label} must be from ${digits(field.x.min, 0)} to ${digits(field.x.max, 0)} euros.`, Number.isFinite(n) ? n : undefined);
     return n;
   }
   if (field.type === 'symbols') {
     const extras = value.split(',').map(s => s.trim()).filter(Boolean);
-    if (extras.some(s => KEEP_FLOOR.includes(s))) fail(`SXR8 and TSLA are always kept; list only the other symbols.`);
-    if (extras.some(s => !SYMBOL.test(s)) || new Set(extras).size !== extras.length) fail(`${field.label} must be unique uppercase symbols separated by commas.`);
-    if (extras.length + KEEP_FLOOR.length > 64) fail(`${field.label} can hold at most 64 symbols.`);
+    const count = extras.length + KEEP_FLOOR.length;
+    if (count > 64) fail(`${field.label} can hold at most 64 symbols.`, count);
+    const seen = new Set();
+    extras.forEach((symbol, i) => {
+      const path = `${field.key}[${KEEP_FLOOR.length + i}]`;
+      if (KEEP_FLOOR.includes(symbol)) fail('SXR8 and TSLA are always kept; list only the other symbols.', symbol, path);
+      if (!SYMBOL.test(symbol) || seen.has(symbol)) fail(`${field.label} must be unique uppercase symbols separated by commas.`, undefined, path);
+      seen.add(symbol);
+    });
     return extras;
   }
-  if (field.type === 'time' && !HHMM.test(value)) fail(`${field.label} must use 24-hour time like 15:35.`);
-  if (field.type === 'routine' && (value.length > 64 || !ROUTINE_ID.test(value))) fail(`${field.label} must be a lowercase routine name, for example desk-watch.`);
+  if (field.type === 'time' && !HHMM.test(value)) fail(`${field.label} must use 24-hour time like 15:35.`, clockContext(value));
+  if (field.type === 'routine' && !routineId(value)) fail(`${field.label} must be a lowercase routine name, for example desk-watch.`);
   if (!value || value.length > 80 || !PRINTABLE.test(value)) fail(`${field.label} must be 1 to 80 plain characters.`);
   return value;
 }
@@ -562,10 +618,86 @@ function rebase(s) {
   return { ...s, config: s.latest, base: values, draft: moved.draft, latest: null,
     overlap: [...new Set([...s.overlap, ...moved.overlap])], reviewed: null, confirmed: null, outcome: null };
 }
-// What is wrong with one draft value ({ message, at }), or null.
-function fieldError(key, raw) {
-  try { parseField(FIELD[key], raw); return null; }
-  catch (error) { return { message: error.message, at: error.at ?? null }; }
+function inspectField(key, raw) {
+  try { return { parsed: parseField(FIELD[key], raw) }; }
+  catch (error) {
+    if (!error.diagnostics) throw error;
+    return { error: { message: error.message, at: error.at }, diagnostics: error.diagnostics };
+  }
+}
+
+function membershipChanges(before, after) {
+  return {
+    added: after.filter(id => !before.includes(id)).sort(),
+    removed: before.filter(id => !after.includes(id)).sort(),
+  };
+}
+
+// Wake-window membership is the fleet format's per-desk schedule. Match by
+// ID so moving a window doesn't reassign any desk. Only a change of days or
+// times affects desks that stay in the same window.
+function scheduleChanges(before, after) {
+  const previous = new Map(before.map(w => [w.id, w]));
+  const current = new Map(after.map(w => [w.id, w]));
+  const changed = [];
+  for (const id of [...current.keys()].sort()) {
+    if (!previous.has(id)) continue;
+    const from = previous.get(id), to = current.get(id);
+    const fields = ['days', 'from', 'until', 'desks'].filter(part => Array.isArray(from[part])
+      ? from[part].length !== to[part].length || from[part].some(item => !to[part].includes(item))
+      : from[part] !== to[part]);
+    if (fields.length) changed.push({ id, fields });
+  }
+  const wakeWindows = { ...membershipChanges([...previous.keys()], [...current.keys()]), changed };
+  const deskOverrides = [];
+  const desks = new Set([...before, ...after].flatMap(w => w.desks));
+  const assigned = (windows, desk) => windows.filter(w => w.desks.includes(desk)).map(w => w.id);
+  for (const desk of [...desks].sort()) {
+    const oldIds = assigned(before, desk), newIds = assigned(after, desk);
+    const { added, removed } = membershipChanges(oldIds, newIds);
+    const updated = changed.filter(({ id, fields }) => oldIds.includes(id) && newIds.includes(id) && fields.some(f => f !== 'desks'));
+    if (added.length || removed.length || updated.length)
+      deskOverrides.push({ desk, added, removed, changed: updated.map(w => w.id) });
+  }
+  return { wakeWindows, deskOverrides };
+}
+
+// Review and the standalone summary share one validation and normalization
+// pass. Keep rejected controls as typed, but never copy them into the summary.
+function inspectChanges(base, raw) {
+  const draft = { ...raw }, errors = {}, diagnostics = [];
+  let keptSymbols = membershipChanges([], []);
+  let schedule = scheduleChanges([], []);
+  for (const key of changedKeys(base, raw)) {
+    const result = inspectField(key, raw[key]);
+    if (result.error) {
+      errors[key] = result.error;
+      diagnostics.push(...result.diagnostics);
+    } else draft[key] = rawFromParsed(FIELD[key], result.parsed);
+
+    const field = FIELD[key];
+    if (field.type !== 'windows' && field.type !== 'symbols') continue;
+    // Older saved schedules can contain duplicate IDs. Do not silently pick
+    // a winner, or prevent the operator from replacing an ambiguous list.
+    const saved = inspectField(key, base[key]);
+    if (saved.error) diagnostics.push(...saved.diagnostics.map(issue => ({ ...issue, source: 'base' })));
+    if (saved.error || result.error) {
+      if (field.type === 'symbols') keptSymbols = null;
+      else schedule = { wakeWindows: null, deskOverrides: null };
+    } else if (rawFromParsed(field, saved.parsed) === draft[key]) {
+      draft[key] = base[key]; // Same values, e.g. JSON properties in a different order.
+    } else if (field.type === 'symbols') keptSymbols = membershipChanges(saved.parsed, result.parsed);
+    else schedule = scheduleChanges(saved.parsed, result.parsed);
+  }
+  const summary = { changedFields: changedKeys(base, draft), keptSymbols, ...schedule, diagnostics };
+  return { draft, errors, summary };
+}
+
+// Inputs are the two editable value maps from editState. Field order follows
+// Settings, list differences use lexical ID order and exclude the kept floor.
+// A null list diff means a diagnostic prevented comparison on that field.
+export function summarizeChanges(base, draft) {
+  return inspectChanges(base, draft).summary;
 }
 // An edit never adds an error to a field Review changes has not refused; a
 // refused one keeps its error, in its current words, until its value is valid
@@ -575,7 +707,7 @@ export function edit(s, key, raw) {
   const draft = { ...s.draft, [key]: String(raw) };
   let errors = s.errors;
   if (errors[key]) {
-    const error = draft[key] === s.base[key] ? null : fieldError(key, draft[key]);
+    const error = draft[key] === s.base[key] ? null : inspectField(key, draft[key]).error;
     errors = Object.fromEntries(Object.entries({ ...errors, [key]: error }).filter(([, e]) => e));
   }
   return { ...s, draft, reviewed: null, confirmed: null, errors, outcome: null };
@@ -589,18 +721,13 @@ export function review(s) {
   if (!s.base || s.busy) return { s, error: null, rows: [] };
   if (!s.readAvailable) return { s, error: 'The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.', rows: [] };
   s = rebase(s);
-  const draft = { ...s.draft }, errors = {};
-  for (const key of changedKeys(s.base, s.draft)) {
-    const error = fieldError(key, draft[key]);
-    if (error) errors[key] = error;
-    else draft[key] = rawFromParsed(FIELD[key], parseField(FIELD[key], draft[key]));
-  }
+  const { draft, errors, summary } = inspectChanges(s.base, s.draft);
   const [invalid] = Object.keys(errors);
-  if (invalid) return { s: { ...s, reviewed: null, confirmed: null, errors }, error: errors[invalid].message, invalid, rows: [] };
+  if (invalid) return { s: { ...s, reviewed: null, confirmed: null, errors }, error: errors[invalid].message, invalid, rows: [], summary };
   const next = { ...s, draft, confirmed: null, errors };
-  const keys = changedKeys(next.base, draft);
-  if (!keys.length) return { s: { ...next, reviewed: null }, error: 'Your draft matches the saved settings.', rows: [] };
-  return { s: { ...next, reviewed: fingerprint(next.base, draft) }, error: null,
+  const keys = summary.changedFields;
+  if (!keys.length) return { s: { ...next, reviewed: null }, error: 'Your draft matches the saved settings.', rows: [], summary };
+  return { s: { ...next, reviewed: fingerprint(next.base, draft) }, error: null, summary,
     rows: keys.map(key => ({ key, label: FIELD[key].label, before: display(FIELD[key], next.base[key]), after: display(FIELD[key], draft[key]), overlap: next.overlap.includes(key) })) };
 }
 export function confirm(s, ticked) {
@@ -716,7 +843,6 @@ export const previewPayload = s => JSON.stringify({ baseRev: s.config.rev, base:
 // the switch's two values, or a list of wake windows the editor can draw.
 // Review changes still validates the content.
 const LINE = /^[^\x00-\x1f\x7f]*$/;
-const WINDOW_KEYS = Object.freeze(['id', 'days', 'from', 'until', 'desks']);
 export function windowsOf(raw) {
   let ws;
   try { ws = JSON.parse(raw); } catch { return null; }
