@@ -106,7 +106,7 @@ test('the phone session label wraps and only an empty board warning collapses', 
 });
 
 test('JOED-163: switch-set collapsed summaries keep attributed faults and one complete accessible reason', () => {
-  // The builder also generates a week of History. Only the snapshot varies here.
+  // Only the reason varies. Keep the fixture independent across iterations.
   const baseline = switchSetSnapshot();
   for (const reason of ['not_exact_yet', 'source_unavailable', 'not_exact_yet']) {
     const data = structuredClone(baseline); data.receivedAt = data.generatedAt;
@@ -333,6 +333,7 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
   };
   installGlobals(t, { document: doc, addEventListener() {} });
   const tips = initTips(), listeners = [];
+  t.after(tips.cancel);
   let renders = 0;
   runInNewContext(click, { signal: new AbortController().signal, document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
     render: () => { renders++; syncDeskDisclosures(); } });
@@ -386,7 +387,9 @@ test('real patches retain disclosure visibility and pin/focus on a rebuilt visib
   installGlobals(t, { document: doc, CSS: { escape: value => value }, innerWidth: 390, innerHeight: 844,
     requestAnimationFrame() {},
     addEventListener: (type, fn) => doc.addEventListener(type, fn) });
-  const tips = initTips(), ctx = context();
+  const tips = initTips();
+  t.after(tips.cancel);
+  const ctx = context();
   patch(root, heroLeft(ctx)); syncDeskDisclosures();
   t.after(() => { if (!doc.getElementById('accountDetail').hidden) toggleDeskDisclosure('account'); });
   // A closed body must remain closed before the primary term is measured.
