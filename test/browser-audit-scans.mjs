@@ -34,6 +34,7 @@ test('Desk rects retain DOM indices and measure each box once, refreshing visibi
   assert.deepEqual([boxes, parentReads], [9, 3], 'one measurement per element, including zero-sized ancestors');
   children[1].width = 10.001;
   assert.equal(page.rects(['.detail'])[0].width, 10.001, 'the next frame takes a fresh measurement');
+  assert.deepEqual(children.filter(page.visible), children.slice(1), 'array callback arguments cannot replace the measured box');
 });
 
 test('contrast composites a shared translucent background once per scan for HTML and SVG text', () => {
@@ -65,6 +66,32 @@ test('contrast composites a shared translucent background once per scan for HTML
   assert.deepEqual(failures(), [['axis', 1]]);
   assert.equal(reads, 2);
   assert.equal(labelStyles, labels.length * 2, 'one style per label per scan, including visibility and background');
+});
+
+test('standalone and full clipping scans enforce the same caption height tolerance and visibility', () => {
+  let height = 32.5;
+  class Element {
+    isConnected = true;
+    title = 'Unavailable for J';
+    textContent = this.title;
+    closest() { return null; }
+    matches(selector) { return selector === '.primary-caption.day-caption'; }
+    getAttribute() { return null; }
+    getBoundingClientRect() { return { width: 120, height }; }
+  }
+  const caption = new Element();
+  const context = {
+    document: { querySelectorAll: () => [caption] }, matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({ opacity: 1, webkitLineClamp: '2', overflowY: 'hidden', lineHeight: '16px' }),
+  };
+  const page = audit({ Element, ...context });
+  const standalone = runInNewContext(`({ ${page.clipping} })`, { ...context, visible: el => !el.hidden });
+  const failures = () => [page.clipping().length, standalone.clipping().length];
+  assert.deepEqual(failures(), [0, 0]);
+  height = 32.51;
+  assert.deepEqual(failures(), [1, 1]);
+  caption.hidden = true;
+  assert.deepEqual(failures(), [0, 0]);
 });
 
 test('clipping measures each visible label once per scan and catches a transient fractional overhang', () => {

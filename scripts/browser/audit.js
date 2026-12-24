@@ -13,14 +13,14 @@
     styles?.set(el, result);
     return result;
   }
-  const visibleBox = (el, styles) => {
+  const visibleBox = (el, styles, box) => {
     if (!(el instanceof Element) || !el.isConnected) return null;
-    const r = el.getBoundingClientRect();
+    const r = box ?? el.getBoundingClientRect();
     if (r.width < 0.5 || r.height < 0.5) return null;
-    // Array.filter and Array.find pass a numeric index as the second argument.
-    return shown(el, styles instanceof Map ? styles : null) ? r : null;
+    return shown(el, styles) ? r : null;
   };
-  const visible = (el, styles) => Boolean(visibleBox(el, styles));
+  // Array.filter and Array.find pass the index and array instead of a style cache and box.
+  const visible = (el, styles, box) => Boolean(styles instanceof Map ? visibleBox(el, styles, box) : visibleBox(el));
   function parseColor(value) {
     const s = String(value).trim();
     let m = s.match(/^rgba?\(([^)]+)\)$/);
@@ -137,9 +137,10 @@
         // P6 browser suite (full title and the field control's description;
         // the Saved line itself never takes focus).
         if (el.matches('[data-saved]')) continue;
-        const box = visibleBox(el, styles);
-        if (!box) continue;
-        const cs = styles.get(el);
+        const box = el.getBoundingClientRect();
+        if (!visible(el, styles, box)) continue;
+        // A standalone visibility predicate may not populate the style cache.
+        const cs = styles.get(el) ?? getComputedStyle(el);
         // Household faults may name three independent desk reasons. The
         // capped caption retains its complete accessible text and hover title.
         if (el.matches('.primary-caption.day-caption')) {
