@@ -67,6 +67,30 @@ test('one phone audit retains target, clamp, text, chart and action failures in 
     ['AC-30', 'AC-43', 'clamp', 'AC-38', 'AC-32', 'AC-42', 'AC-5']);
 });
 
+test('screen text checks return only matches and preserve node boundaries and exemptions', async t => {
+  t.mock.method(console, 'error', () => {});
+  const gate = createGate('unused'), page = auditPage();
+  const parts = Array(2000).fill({ text: 'Reference text', term: false, sourcePath: false });
+  parts.push({ text: 'Gateway', term: true }, { text: '/build/JOED-123', sourcePath: true });
+  page.context.__audit.text = () => parts;
+  const evaluate = page.evaluate;
+  page.evaluate = async source => {
+    const report = await evaluate(source);
+    assert.ok(JSON.stringify(report).length < 2000, 'no text array or joined copy crosses the pipe');
+    return report;
+  };
+  const audit = async () => {
+    await gate.auditScreen(page, VIEWPORTS[0], 'light', 'desk');
+    return gate.results.splice(0).filter(r => !r.ok).map(r => [r.ac, r.detail]);
+  };
+  assert.deepEqual(await audit(), []);
+  parts.push({ text: 'Wk' }, { text: '3' }, { text: '✓ →' }, { text: '12 ' }, { text: 'min.' },
+    { text: 'heute', sourcePath: true });
+  assert.deepEqual(await audit(), [['AC-38', 'Wk 3'], ['AC-40', '✓'], ['AC-47', '2 min'], ['AC-32', 'heute']]);
+  parts.push({ text: 'TODO', term: true });
+  assert.deepEqual((await audit()).at(-1), ['AC-32', 'TODO']);
+});
+
 test('proportional keeps the per-currency extrema, absolute amounts and strict 3% threshold', () => {
   const bars = [{ cur: 'EUR', w: 97, v: -1 }, { cur: 'USD', w: 90, v: 1 }, { cur: 'EUR', w: 100, v: 1 },
     { cur: 'USD', w: 100, v: 0 }];
@@ -77,7 +101,7 @@ test('proportional keeps the per-currency extrema, absolute amounts and strict 3
 
 test('LIVE gate keeps wide shots and phone startup fresh and settles every reused view', async () => {
   const events = [];
-  let pointer = MOUSE, mismatch = false;
+  let pointer = MOUSE, mismatch = false, calls = 0, missing = false;
   const page = {
     async s(method, params) {
       if (method === 'Emulation.setDeviceMetricsOverride') events.push(params.width);
@@ -87,12 +111,13 @@ test('LIVE gate keeps wide shots and phone startup fresh and settles every reuse
     },
     async evaluate(source) {
       if (source.includes('matchMedia')) { events.push('pointer'); return mismatch ? TOUCH : pointer; }
+      calls++;
       return runInNewContext(source, {
         document: {
           activeElement: { blur() { events.push('blur'); } },
           fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
           querySelector: selector => { events.push(selector); return {}; },
-          getElementById: id => { events.push(id); return { dataset: { state: 'clean' } }; },
+          getElementById: id => { events.push(id); if (missing) { missing = false; return null; } return { dataset: { state: 'clean' } }; },
         },
         window: { scrollTo(x, y) { events.push(['scroll', x, y]); } },
         requestAnimationFrame(fn) { events.push('frame'); fn(); },
@@ -115,8 +140,12 @@ test('LIVE gate keeps wide shots and phone startup fresh and settles every reuse
     reuse(1024, 'light'), reuse(1024, 'dark'),
     [['load', 390, 'light']], reuse(390, 'dark'),
   ]);
+  assert.equal(calls, 3, 'one paint and readiness call per reused view');
   await show(VIEWPORTS[1], 'light');
   assert.deepEqual(events.splice(0), [['load', 1024, 'light']]);
+  missing = true;
+  await show(VIEWPORTS[1], 'dark');
+  assert.deepEqual(events.splice(0), [...reuse(1024, 'dark'), '#grp-amy [data-row]', 'editNote']);
   mismatch = true;
   await assert.rejects(show(VIEWPORTS[1], 'dark'), /pointer/);
 });

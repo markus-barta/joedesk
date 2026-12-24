@@ -7,6 +7,7 @@
 import { scenario, NOW, at, ACTOR } from './board.mjs';
 import { createResultsFixtures, designResults, openResultsBoard, withTradeSummaries } from './results.mjs';
 import { VIEWPORTS, THEMES, configure, settle, waitFor } from './shots.mjs';
+import { readAfterPaint } from './gate.mjs';
 import { clickDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
 import { controlCentre } from './settings-run.mjs';
 import { sessionDayName } from '../../time.mjs';
@@ -112,9 +113,10 @@ const DESK = `(() => {
 
 // The tip of one bar under keyboard focus: focus its neighbour, then Tab or
 // Shift+Tab onto it, so the bar matches :focus-visible as a keyboard user's would.
-async function focusBar(page, id, index) {
-  const from = index === 0 ? 1 : index - 1;
-  await page.evaluate(`document.querySelectorAll('#desk-${id} .bars a.b')[${from}].focus()`);
+const prepareFocus = (id, index) => index === undefined ? 'document.activeElement?.blur()'
+  : `document.querySelectorAll('#desk-${id} .bars a.b')[${index === 0 ? 1 : index - 1}].focus()`;
+
+async function focusBar(page, id, index, next) {
   const shift = index === 0;
   await page.s('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 });
   await page.s('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 });
@@ -125,18 +127,20 @@ async function focusBar(page, id, index) {
     const outer = a.querySelector('.bl.out'), inner = a.querySelector('.bl.in');
     const shown = e => Boolean(e && e.getClientRects().length && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility === 'visible');
     const r = tip.getBoundingClientRect(), c = card.getBoundingClientRect();
-    return { focused: document.activeElement === a && a.matches(':focus-visible'), tip: shown(tip), text: tip.textContent.replace(/\\s+/g, ' ').trim(),
+    const reading = { focused: document.activeElement === a && a.matches(':focus-visible'), tip: shown(tip), text: tip.textContent.replace(/\\s+/g, ' ').trim(),
       label: shown(outer) || shown(inner), inside: r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.left >= 0 && r.right <= document.documentElement.clientWidth };
+    ${prepareFocus(id, next)};
+    return reading;
   })()`);
 }
 
 // One touch tap at the centre of an element (CDP touch, as a finger would).
-async function tapOn(page, selector) {
+async function tapOn(page, selector, probe) {
   // As in P5, remeasure after scrolling only when outside the safe area.
   const r = await controlCentre(page, selector);
   await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [r] });
   await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  await settle(page);
+  return probe ? readAfterPaint(page, '', probe) : settle(page);
 }
 const TAP_STATE = `(() => {
   const tip = document.querySelector('#desk-joe .bars-tap'), bar = document.querySelectorAll('#desk-joe .bars a.b')[4], card = document.getElementById('desk-joe');
@@ -159,13 +163,11 @@ export async function touchChecks({ page, check, tag, want }) {
   const bar = '#desk-joe .bars a.b:nth-of-type(5)', w = want.bars.joe[4];
   const words5 = words(w.units === null ? sessionDayName(w.day) : `${sessionDayName(w.day)} · ${eur(w.units, true)}`);
   await page.evaluate(`window.__barNav = []; addEventListener('hashchange', e => __barNav.push(new URL(e.newURL).hash))`);
-  await tapOn(page, bar);
-  const first = await page.evaluate(TAP_STATE);
+  const first = await tapOn(page, bar, TAP_STATE);
   check('M4', `${tag} touch: a first tap on a bar shows its tip (date, exact amount, Open in Results) and its label, and stays on Desk`,
     first.shown && first.text.startsWith(words5) && first.text.endsWith('Open in Results') && first.link === w.href && first.icon === '#i-chev-r' &&
     first.tapped && first.label && first.inside && !first.navigated.length && first.screen === 'desk', { ...first, want: words5, href: w.href });
-  await tapOn(page, bar);
-  const second = await page.evaluate(TAP_STATE);
+  const second = await tapOn(page, bar, TAP_STATE);
   // A plain hash link changes the address; JOED-152's router opens the
   // screen itself (a history entry, no hashchange). Either way: that day.
   const went = second.navigated[0] ?? (second.screen === 'results' ? second.hash : null);
@@ -183,8 +185,7 @@ export async function touchChecks({ page, check, tag, want }) {
   // belongs to the second tap above, which still gets both frames.
   const escaped = await page.evaluate(TAP_STATE);
   await tapOn(page, bar);
-  await tapOn(page, '#desk-joe .desk-detail header h3');
-  const elsewhere = await page.evaluate(TAP_STATE);
+  const elsewhere = await tapOn(page, '#desk-joe .desk-detail header h3', TAP_STATE);
   check('M4', `${tag} touch: Escape or a tap elsewhere closes the tip without opening Results`,
     !escaped.shown && !escaped.tapped && !elsewhere.shown && !elsewhere.tapped && !elsewhere.navigated.length, { escaped, elsewhere });
 }
@@ -221,18 +222,17 @@ export async function readSessionView(page, url, { viewport, theme, reload }, re
   await configure(page, viewport, theme);
   if (reload) await openResultsBoard(page, url, 'desk');
   const refresh = reload ? '' : "window.scrollTo(0, 0); await window.__joedesk.refresh('state');";
-  await settle(page, `${refresh} (${clickDeskDisclosures})(true)`);
-  return readReadyLayout(page, ready, probe);
+  return readReadyLayout(page, ready, probe, `${refresh} (${clickDeskDisclosures})(true)`);
 }
 
-async function readReadyLayout(page, ready, probe) {
+async function readReadyLayout(page, ready, probe, action) {
   // Read the ready layout in the same round trip. If it arrives late,
   // retain the normal timeout and wait for its own pair of frames.
-  const view = await page.evaluate(`(${ready}) ? (${probe}) : null`);
+  const expression = `(${ready}) ? (${probe}) : null`;
+  const view = action ? await readAfterPaint(page, action, expression) : await page.evaluate(expression);
   if (view !== null) return view;
   await waitFor(page, ready);
-  await settle(page);
-  return page.evaluate(probe);
+  return readAfterPaint(page, '', probe);
 }
 
 export async function deskSessionChecks({ page, newBoard, check, shot, auditScreen }) {
@@ -305,15 +305,17 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
       if (viewport.width !== 360) await auditScreen(page, viewport, theme, `desk sessions ${phase}`);
       await shot(page, viewport, `${viewport.name}-${theme}-desk-sessions-${live ? 'live' : 'before-open'}`, `Desk with the design Results record, ${phase}`);
       // Keyboard focus shows the date and the exact amount, on the card.
-      const tips = [];
-      for (const index of [0, 4, 9]) {
-        const t = await focusBar(page, 'joe', index), w = want.bars.joe[index];
+      // Prepare the next neighbour (or blur) only after recording the
+      // current tip. Each bar still gets a real keyDown and keyUp.
+      const tips = [], indices = [0, 4, 9];
+      await page.evaluate(prepareFocus('joe', indices[0]));
+      for (const [i, index] of indices.entries()) {
+        const t = await focusBar(page, 'joe', index, indices[i + 1]), w = want.bars.joe[index];
         const when = w.today ? `Today · ${sessionDayName(w.day)}` : sessionDayName(w.day);
         tips.push({ index, ...t, want: words(w.units === null ? when : `${when} · ${eur(w.units, true)}`) });
       }
       check('M4', `${tag}: keyboard focus on a bar shows its label and a tip with the date and the exact amount, inside the card`,
-        tips.every((t, k) => t.focused && t.tip && (t.label || want.bars.joe[[0, 4, 9][k]].units === null) && t.inside && t.text.startsWith(t.want)), tips);
-      await page.evaluate('document.activeElement?.blur()');
+        tips.every(t => t.focused && t.tip && (t.label || want.bars.joe[t.index].units === null) && t.inside && t.text.startsWith(t.want)), tips);
       // Touch (gate finding 5): a first tap shows the tip with the way to
       // Results and stays on Desk; a second tap on the bar opens Results; Escape
       // or a tap elsewhere closes the tip.

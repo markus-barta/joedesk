@@ -8,9 +8,11 @@ import { groupTimingTable, reportedGroups } from './group-timing.mjs';
 
 export function workerPlan(batches, cpus = availableParallelism()) {
   const names = batches.flat();
-  if (new Set(names).size !== names.length || names.includes('budget')) throw new Error('Invalid functional browser groups');
+  if (!batches.every(Array.isArray) || new Set(names).size !== names.length ||
+      names.some(name => typeof name !== 'string' || !name.trim() || name === 'budget')) throw new Error('Invalid functional browser groups');
   // Reserve two logical CPUs per browser and never exceed three browsers.
-  return batches.slice(0, Math.max(0, Math.min(3, Math.floor(cpus / 2)) - 1));
+  // A filtered-out batch should neither launch Chrome nor occupy a slot.
+  return batches.filter(batch => batch.length).slice(0, Math.max(0, Math.min(3, Math.floor(cpus / 2)) - 1));
 }
 
 async function runWorker(script, groups) {
@@ -34,6 +36,7 @@ async function runWorker(script, groups) {
   // sibling teardown instead of throwing an uncaught exception on exit.
   const names = reportedGroups(report);
   for (const name of groups) if (!names.has(name)) throw new Error(`Missing browser group: ${name}`);
+  if (names.has('budget')) throw new Error('Browser worker ran an isolated budget');
   for (const result of report.results) {
     if (typeof result?.ok !== 'boolean') throw new Error(`Invalid browser check: ${groups}`);
   }
@@ -43,7 +46,7 @@ async function runWorker(script, groups) {
 export function startGroupWorkers(script, batches, { timing, results, shots, cpus }) {
   const assigned = workerData?.groups;
   const plan = assigned ? [] : workerPlan(batches, cpus);
-  const delegated = new Set(plan.flat());
+  const groups = new Set(assigned ?? plan.flat());
   const done = Promise.allSettled(plan.map(groups => runWorker(script, groups)));
   let reports, joining;
 
@@ -60,13 +63,18 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
 
   return {
     worker: Boolean(assigned),
-    owns: name => assigned ? assigned.includes(name) : !delegated.has(name),
+    owns: name => assigned ? groups.has(name) : !groups.has(name),
     join: () => joining ??= collect(),
     finish(extra, merge) {
       const local = timing.finish();
       if (assigned) {
-        parentPort.postMessage({ results: results.map(r => r.ok === true ? { ac: r.ac, name: r.name, ok: true } : r),
-          shots, timing: local, extra });
+        // This thread exits after posting. Release passed snapshots in
+        // place instead of retaining two copies of the entire sweep log.
+        for (let i = 0; i < results.length; i++) {
+          const r = results[i];
+          if (r.ok === true) results[i] = { ac: r.ac, name: r.name, ok: true };
+        }
+        parentPort.postMessage({ results, shots, timing: local, extra });
         process.exit(0);
       }
       const tables = [groupTimingTable(local)];

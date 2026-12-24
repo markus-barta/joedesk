@@ -3,6 +3,57 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { runReferenceProbe, referenceProbeWorkload, captureReferenceProbe, probeCell } from '../scripts/browser/reference-probe.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
+import { analyzeProbeCalibration } from '../scripts/probe-calibrate.mjs';
+
+test('reference runner closes Chrome even on version failure and drains both boards after sequential measurements', async () => {
+  const source = readFileSync(new URL('../scripts/budget-reference.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('const device ='));
+  for (const failVersion of [true, false]) {
+    const events = [], first = Promise.withResolvers(), limits = {};
+    const browser = {
+      async send(method) { events.push(method); if (failVersion) throw Error('version failed'); return {}; },
+      async close() { events.push('browser close'); },
+    };
+    const measure = name => async options => {
+      assert.equal(options.limits, limits);
+      events.push(name);
+      await options.newBoard(name);
+    };
+    const run = runInNewContext(`(async () => { ${body} })()`, {
+      hostname: () => 'fixture', launch: () => browser, openPage: () => ({}), ACTOR: 'test',
+      REFERENCE_BUDGET: limits, REFERENCE_DEVICES: [], runBudget: measure('board'), runResultsBudget: measure('results'),
+      startBoard: name => ({ async close() { events.push(name + ' close'); if (name === 'board') await first.promise; } }),
+      closeBoardRun, cpus: () => { events.push('cpus'); return []; }, budgetTable: () => '', resultsBudgetTable: () => '',
+      console: { log() {} }, process: { exit: status => events.push(status) },
+    });
+    if (failVersion) {
+      await assert.rejects(run, /version failed/);
+      assert.deepEqual(events, ['Browser.getVersion', 'browser close']);
+    } else {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(events, ['Browser.getVersion', 'board', 'results', 'browser close', 'board close', 'results close']);
+      first.resolve();
+      await run;
+      assert.deepEqual(events.slice(6), ['cpus', 0]);
+    }
+  }
+});
+
+test('calibration validates and calculates the median and both extremes with one read per sample field', () => {
+  const evidence = JSON.parse(readFileSync(new URL('./fixtures/probe-quiet.json', import.meta.url), 'utf8'));
+  const row = evidence.traces[0];
+  let reads = 0;
+  for (const [i, value] of [19, 9, 11].entries()) {
+    const probe = { ...row.probe, minMs: value - 1, maxMs: value + 1, get medianMs() { reads++; return value; } };
+    evidence.traces.push({ ...row, probe, probeCapturedAt: new Date(Date.parse(row.probeCapturedAt) + 3 - i).toISOString() });
+  }
+  const { record, spread } = analyzeProbeCalibration([evidence]);
+  assert.equal(record.quiet['1440']['board-live'].medianMs, 10.5);
+  assert.deepEqual(spread['1440']['board-live'].medianMs, { min: 9, max: 19 });
+  assert.equal(record.source.capturedAt, '2026-11-04T10:00:00.003Z');
+  assert.equal(reads, 3);
+});
 
 // A DOM recorder exercises the serialized page workload itself, not a second
 // implementation. No browser, JoeDesk data, wall-clock timing or layout engine.

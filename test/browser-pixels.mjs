@@ -59,10 +59,40 @@ test('a single IDAT needs no compressed copy or full decoded pixel allocation', 
   assert.equal(alloc.mock.calls.some(c => c.arguments[0] === 3 * 3 * 5), false);
 });
 
+test('Sub and Up reconstruct complete rows including missing neighbours and wrapping differences', () => {
+  const image = png([
+    2, 255, 0, 0, 0, 0, 255,
+    2, 1, 0, 255, 255, 0, 1,
+    1, 255, 0, 0, 1, 0, 255,
+    2, 0, 0, 0, 0, 0, 0,
+  ], { width: 2, height: 4, split: true });
+  assert.deepEqual([...pngColours(image).colours], [['rgb(255, 0, 0)', 4], ['rgb(0, 0, 255)', 4]]);
+});
+
+test('one flat region costs one numeric map write and a single off-colour pixel still fails uniformity', t => {
+  const width = 256, height = 64, stride = width * 3 + 1;
+  const raw = Buffer.alloc(height * stride);
+  const flat = png(raw, { width, height });
+  raw[stride * 31 + 1] = 1;
+  const spot = png(raw, { width, height });
+  const set = t.mock.method(Map.prototype, 'set');
+  const uniform = pngColours(flat);
+  const speckled = pngColours(spot);
+  set.mock.restore();
+  assert.deepEqual(set.mock.calls.filter(call => typeof call.arguments[0] === 'number').map(call => call.arguments),
+    [[0, width * height], [0, width * 31], [65536, 1], [0, width * height - 1]]);
+  assert.deepEqual([...uniform.colours], [['rgb(0, 0, 0)', width * height]]);
+  assert.deepEqual([...speckled.colours], [['rgb(0, 0, 0)', width * height - 1], ['rgb(1, 0, 0)', 1]]);
+});
+
 test('invalid screenshot data cannot decode to a false single-colour pass', () => {
   assert.throws(() => pngColours(png([5, 0, 0, 0], { width: 1, height: 1 })), /filter/);
   assert.throws(() => pngColours(png(rgb.slice(0, -1))), /scanline/);
   assert.throws(() => pngColours(png([...rgb, 0])), { code: 'ERR_BUFFER_TOO_LARGE' });
   assert.throws(() => pngColours(png(rgb).subarray(0, -12)), /incomplete/);
   assert.throws(() => pngColours(png(rgb).subarray(0, -1)), /truncated/);
+  const bad = png(rgb);
+  bad[bad.length - 13] ^= 1;
+  assert.throws(() => pngColours(bad), /checksum/);
+  assert.throws(() => pngColours(Buffer.concat([png(rgb), Buffer.from([0])])), /invalid PNG end/);
 });

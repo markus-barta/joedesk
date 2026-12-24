@@ -10,16 +10,25 @@ const fresh = () => ({ remainingSeconds: QUIET_WAIT_SECONDS, failed: false });
 
 // Constructing a store performs no I/O; reference measurements never call it.
 export function createQuietWaitBudget(root = null, io = filesystem) {
-  let local = fresh();
+  if (!root) {
+    const local = fresh();
+    return async change => change(local, 'per-process');
+  }
+  const file = join(root, 'joedesk-quiet-wait-budget.json');
+  const lock = `${file}.lock`;
   return async change => {
-    if (!root) return change(local, 'per-process');
-    await io.mkdir(root, { recursive: true });
-    const file = join(root, 'joedesk-quiet-wait-budget.json');
-    const lock = `${file}.lock`;
     const deadline = performance.now() + 2000;
+    let createdRoot = false, delay = 1;
     for (;;) {
       try { await io.mkdir(lock); break; }
       catch (error) {
+        // The QA directory normally exists. Create it lazily, then retry
+        // the exclusive lock even if another caller created it first.
+        if (error.code === 'ENOENT' && !createdRoot) {
+          await io.mkdir(root, { recursive: true });
+          createdRoot = true;
+          continue;
+        }
         if (error.code !== 'EEXIST' || performance.now() >= deadline) throw error;
         // Transactions take milliseconds. Do not remove another process's
         // lock: record an abandoned one and let this re-measure skip waiting.
@@ -32,7 +41,8 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
           if (statError.code === 'ENOENT') continue; // already released, retry now
           throw statError;
         }
-        await setTimeout(10);
+        await setTimeout(delay);
+        delay = Math.min(10, delay * 2);
       }
     }
     try {

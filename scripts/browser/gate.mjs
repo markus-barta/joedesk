@@ -2,7 +2,7 @@
 // check log, screenshots, and the craft audit of one rendered screen (AC-1, 2,
 // 5, 28–30, 32, 33, 36, 38, 40, 42–44, 47). One browser, used sequentially.
 import { join } from 'node:path';
-import { configure, screenshot, settle, waitFor } from './shots.mjs';
+import { configure, screenshot, waitFor } from './shots.mjs';
 
 export const TERM_PATTERN = /\b(P&L|IB|HALT|FIFO|FX|KEEP|Stage 0|NAV|Gateway|Snapshot|Expectancy|Profit factor|drawdown|Realised|Unrealised|Heartbeat|agenix|Janus|Quota|OPS-\d+|Propagate|Fleet Config|SOD|YTD|Wk \d+)\b/;
 export const GLYPHS = /[▲▼►◄✓✔✕✖★☆⚠ⓘ◷⏸⛔→←↑↓↗↘•›‹»«÷]/;
@@ -24,9 +24,19 @@ export function clickAndPaint(page, selector) {
   return paintAfter(page, `document.querySelector(${JSON.stringify(selector)}).click()`);
 }
 
+// Functional Desk and Settings views only. Keep both frames and the
+// post-paint task, then read the result without another trip over the pipe.
+export function readAfterPaint(page, action, expression) {
+  return page.evaluate(`(async () => {
+    ${action};
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
+    return (${expression});
+  })()`);
+}
+
 // Serialized into Chrome. Keep both post-paint tasks, then collect all
 // measurements from the same render before the next tick can change it.
-async function readScreen(mobile) {
+async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, german) {
   const mode = document.getElementById('modeLabel'), box = mode.getBoundingClientRect();
   const probe = document.createElement('i');
   probe.style.color = 'var(--paper-bg)';
@@ -44,25 +54,37 @@ async function readScreen(mobile) {
   const end = document.getElementById('modeLabel').getBoundingClientRect();
   const bottom = end.top >= 0 && end.bottom <= innerHeight;
   await scroll(0);
+  // Return the first match for each check instead of serializing every
+  // text node. Only the placeholder scan exempts the displayed source path.
+  const text = __audit.text();
+  const plain = text.filter(t => !t.term).map(t => t.text).join(' ');
+  const parts = text.map(t => t.text), all = parts.join(' ');
+  const copy = text.filter(t => !t.sourcePath).map(t => t.text).join(' ');
+  const styles = new Map(), visible = el => __audit.visible(el, styles);
   return {
     label, bottom,
     live: { live: [...document.querySelectorAll('.mode-label.live')].filter(e => !e.closest('#set-mode .mode-opt.locked')).length,
       header: document.querySelector('header.top').innerText },
     h: __audit.horizontal(), contrast: __audit.contrast(),
     targets: mobile ? __audit.targets() : null,
-    termCount: mobile ? [...document.querySelectorAll('.term, .learn')].filter(__audit.visible).length : null,
+    termCount: mobile ? [...document.querySelectorAll('.term, .learn')].filter(visible).length : null,
     gui: __audit.gui27(), clipping: __audit.clipping(), clamps: __audit.clamps(),
     statusLine: Number(document.getElementById('statusAlert').hasAttribute('data-visible')),
     phoneCaption: Number(matchMedia('(max-width: 480px)').matches && Boolean(document.querySelector('#heroL .since-primary .primary-caption')?.textContent)),
-    accountLine: [...document.querySelectorAll('#acctHero [data-clamp]')].filter(__audit.visible).length,
-    text: __audit.text(), terms: __audit.terms(), charts: __audit.charts(),
-    icons: [...document.querySelectorAll('button')].filter(b => __audit.visible(b) && !b.textContent.trim() && !b.getAttribute('aria-label'))
+    accountLine: [...document.querySelectorAll('#acctHero [data-clamp]')].filter(visible).length,
+    hits: { term: plain.match(termPattern)?.[0], glyph: all.match(glyphs)?.[0], split: parts.join('').match(splitUnit)?.[0],
+      copy: copy.match(implementer)?.[0] ?? all.match(german)?.[0] },
+    terms: __audit.terms(), charts: __audit.charts(),
+    icons: [...document.querySelectorAll('button')].filter(b => visible(b) && !b.textContent.trim() && !b.getAttribute('aria-label'))
       .map(b => b.outerHTML.slice(0, 80)),
     actions: [...document.querySelectorAll('button, a[href], input, select')]
-      .filter(b => __audit.visible(b) && !b.closest('.term, .learn, dialog') && !b.matches('.term, .learn, #liveOpen'))
+      .filter(b => visible(b) && !b.closest('.term, .learn, dialog') && !b.matches('.term, .learn, #liveOpen'))
       .map(b => (b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()),
   };
 }
+
+const screenReads = [false, true].map(mobile =>
+  `(${readScreen})(${mobile}, ${TERM_PATTERN}, ${GLYPHS}, ${SPLIT_UNIT}, ${IMPLEMENTER}, ${GERMAN})`);
 
 export function createGate(QA_DIR) {
   const results = [];
@@ -80,7 +102,7 @@ export function createGate(QA_DIR) {
   async function auditScreen(page, viewport, theme, screen) {
     const tag = `${viewport.name} ${theme} ${screen}`;
     const { label, bottom, live, h, contrast, targets, termCount, gui, clipping, clamps, statusLine, phoneCaption,
-      accountLine, text, terms, charts, icons, actions } = await page.evaluate(`(${readScreen})(${Boolean(viewport.mobile)})`);
+      accountLine, hits, terms, charts, icons, actions } = await page.evaluate(screenReads[viewport.mobile ? 1 : 0]);
     check('AC-1', `${tag}: PAPER label at the top`, label.text === 'PAPER' && label.icon && label.bg === label.want && label.inView, label);
     check('AC-1', `${tag}: PAPER label after scrolling to the end`, bottom);
     // The LIVE label renders only inside Settings › Mode's locked option, never in the header.
@@ -100,18 +122,10 @@ export function createGate(QA_DIR) {
     // JOED-156: the whole account's own state line, shown while its value is not current and exact.
     if (screen.startsWith('desk')) check('clamp', `${tag}: the status, problem line when present, Today's sentence, phone Since start caption and the whole account's state line when present show whole lines, end in an ellipsis and give their full text`, clamps.length === 2 + statusLine + phoneCaption + accountLine && accountLine <= 1 && clamps.every(c => c.ok), clamps);
     else check('clamp', `${tag}: only the shared status and problem line clamp outside Desk`, clamps.length === 1 + statusLine && clamps.every(c => c.ok), clamps);
-    const plain = text.filter(t => !t.term).map(t => t.text).join(' ');
-    const all = text.map(t => t.text).join(' ');
-    // The deliberately displayed source filename may contain a ticket-named
-    // checkout directory. Exempt only that path from the placeholder scan;
-    // labels, descriptions, code values and other monospace text still count.
-    const copy = text.filter(t => !t.sourcePath).map(t => t.text).join(' ');
-    const termHit = plain.match(TERM_PATTERN);
-    check('AC-38', `${tag}: trade terms only inside Term or Learn`, !termHit, termHit?.[0]);
-    check('AC-40', `${tag}: no text glyph used as an icon`, !GLYPHS.test(all), all.match(GLYPHS)?.[0]);
-    const rendered = text.map(t => t.text).join('');
-    check('AC-47', `${tag}: numbers never part from their units`, !SPLIT_UNIT.test(rendered), rendered.match(SPLIT_UNIT)?.[0]);
-    check('AC-32', `${tag}: English only, no implementer strings`, !IMPLEMENTER.test(copy) && !GERMAN.test(all), copy.match(IMPLEMENTER)?.[0] ?? all.match(GERMAN)?.[0]);
+    check('AC-38', `${tag}: trade terms only inside Term or Learn`, !hits.term, hits.term);
+    check('AC-40', `${tag}: no text glyph used as an icon`, !hits.glyph, hits.glyph);
+    check('AC-47', `${tag}: numbers never part from their units`, !hits.split, hits.split);
+    check('AC-32', `${tag}: English only, no implementer strings`, !hits.copy, hits.copy);
     const badTerm = terms.find(t => t.style !== 'dotted' || t.thickness !== '1px' || t.offset !== '3px' || !(t.alpha >= 0.3 && t.alpha <= 0.6));
     check('AC-47', `${tag}: term underlines are faint, dotted, 1 px, offset 3 px`, (terms.length > 0 || screen === 'settings') && !badTerm, badTerm);
     const badChart = charts.find(c => (c.zero ? !(c.lo <= 0 && c.hi >= 0) : c.base !== null && !((c.hi - c.lo) >= Math.abs(c.base) * 0.01 - 1e-6)));
@@ -137,8 +151,10 @@ export function createLiveGateView(page, openSettings) {
     } else {
       await configure(page, viewport, theme);
       await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-      await settle(page, 'document.activeElement?.blur(); window.scrollTo(0, 0); await document.fonts.ready');
-      await waitFor(page, `document.querySelector('#grp-amy [data-row]') && document.getElementById('editNote').dataset.state !== 'loading'`);
+      const ready = `document.querySelector('#grp-amy [data-row]') &&
+        (note => note && note.dataset.state !== 'loading')(document.getElementById('editNote'))`;
+      const loaded = await readAfterPaint(page, 'document.activeElement?.blur(); window.scrollTo(0, 0); await document.fonts.ready', `Boolean(${ready})`);
+      if (!loaded) await waitFor(page, ready);
     }
     previous = viewport;
   };
