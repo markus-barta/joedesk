@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
-import { at, valid } from '../scripts/browser/board.mjs';
+import { at } from './board-http-fixture.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 
 const { resultsCoverageSummary } = await import('../public/joe/settings-model.js');
 const { indexResults } = await import('../public/joe/results-model.js');
@@ -84,11 +85,25 @@ test('Missing and malformed close times cannot add a day, desk or trade', () => 
   assert.deepEqual(resultsCoverageSummary({ trades: [...invalid, ...valid.results.trades] }), resultsCoverageSummary(valid.results));
 });
 
+test('A partial Results index cannot masquerade as an empty or complete record', () => {
+  const { index } = indexed(valid.results).value;
+  for (const patch of [{ n: 0 }, { n: 1.5 }, { desk: [] }, { closedAt: [] }, { closedAt: [NaN] }, { desk: [99] }]) {
+    const trades = { ...index.trades, ...patch };
+    assert.equal(resultsCoverageSummary({ index: { ...index, trades } }), null);
+  }
+  assert.deepEqual(resultsCoverageSummary({ index }), resultsCoverageSummary(valid.results));
+});
+
 test('Settings caches coverage across ticks, updates it on reads and retains it on a 302 to SSO', async t => {
-  const previous = globalThis.document;
+  const { freshPageSession } = await import('./fixtures/board-session.mjs');
+  t.after(freshPageSession());
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const doc = htmlDocument('');
   globalThis.document = doc;
-  t.after(() => { globalThis.document = previous; });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
   const { freshnessSection, renderFreshness, renderSettings } = await builders('settings.js', ['freshnessSection', 'renderFreshness'], 'results', 'feed = {};');
   doc.innerHTML = freshnessSection();
   const line = doc.querySelector('.sec-head #resultsCoverage');
@@ -96,15 +111,22 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   const render = (time = now) => renderFreshness({ feeds, states: boardStates(feeds, time), now: time });
   render();
   assert.equal(line.textContent, '');
-  const { index } = indexed(valid.results).value;
+  const accepted = indexed(valid.results);
+  const { index } = accepted.value;
+  const expectedLabel = resultsCoverageSummary(valid.results).label;
   let reads = 0;
   feeds.results = { value: { ...index.meta, get index() { reads++; return index; } } };
   render();
-  assert.equal(line.querySelector('.st.ok').textContent, resultsCoverageSummary(valid.results).label);
+  assert.equal(line.querySelector('.st.ok').textContent, expectedLabel);
   assert.ok(doc.querySelector('#historyCoverage').textContent);
   assert.equal(doc.querySelectorAll('#freshnessRows dt').length, 5);
   assert.equal(doc.querySelector('#freshnessSummary').textContent, '2 of 5 checks current.');
-  render(at(now, 60));
+  for (const [seconds, state] of [[60, 'late'], [180, 'stopped']]) {
+    render(at(now, seconds));
+    assert.equal(doc.querySelector('#freshnessSummary').textContent,
+      `0 of 5 checks current · History ${state}, Results ${state}.`);
+    assert.equal(line.querySelector('.st.ok').textContent, expectedLabel);
+  }
   assert.equal(reads, 1);
   feeds.results = { value: { ...valid.results, trades: [] } };
   render();
@@ -112,7 +134,7 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   feeds.results = { value: null, reason: 'feed_not_received' };
   render();
   assert.equal(line.textContent, '');
-  feeds.results = indexed(valid.results);
+  feeds.results = accepted;
   render();
   assert.ok(line.textContent);
   renderFreshness({ feeds, states: { session: 'signed-out' }, now });

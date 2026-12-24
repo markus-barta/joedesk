@@ -15,10 +15,20 @@ const feedsTemplate = Object.fromEntries(['data', 'history', 'results', 'fleet-c
   value: valid[kind], receivedAt: valid.data.receivedAt,
   generatedAdvancedAt: valid.data.receivedAt, status: 200, reason: null,
 }]));
-const baseline = () => structuredClone(feedsTemplate);
+// The table varies feed envelopes, never the accepted payloads or prior
+// panel values. Fail immediately if a case tries to mutate that baseline.
+function freezeTree(value) {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) freezeTree(child);
+  }
+  return value;
+}
+freezeTree(feedsTemplate);
+const previousPanels = freezeTree(panelStates(feedsTemplate, valid.data.receivedAt));
 
 test('health isolates missing feeds, malformed receipts and unknown diagnostics', () => {
-  const feeds = baseline(), now = valid.data.receivedAt;
+  const feeds = structuredClone(feedsTemplate), now = valid.data.receivedAt;
   delete feeds.results;
   delete feeds.history.value.receivedAt;
   delete feeds.history.receivedAt;
@@ -59,8 +69,7 @@ for (const entry of table.cases) test(`fixture ${entry.failureClass}: ${entry.id
   assert.equal(fixture.id, entry.id);
   assert.equal(fixture.failureClass, entry.failureClass);
   assert.deepEqual(Object.keys(fixture.expected).sort(), panelNames);
-  const feeds = baseline();
-  const previous = panelStates(feeds, valid.data.receivedAt);
+  const feeds = Object.fromEntries(Object.entries(feedsTemplate).map(([key, feed]) => [key, { ...feed }]));
   if (fixture.transportReason) {
     feeds[fixture.feed].reason = fixture.transportReason;
   } else {
@@ -81,7 +90,7 @@ for (const entry of table.cases) test(`fixture ${entry.failureClass}: ${entry.id
     feeds['fleet-config'].value = fixture.fleetConfig;
   }
   for (const kind of fixture.absentFeeds || []) delete feeds[kind];
-  const states = panelStates(feeds, fixture.now, previous);
+  const states = panelStates(feeds, fixture.now, previousPanels);
   assert.deepEqual(stateTable(states), fixture.expected);
   for (const [panel, symbols] of Object.entries(fixture.expectedRows || {})) {
     assert.deepEqual(states[panel].value.map(row => row.symbol), symbols);

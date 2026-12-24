@@ -1,15 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { TERMS, termLabel } from '../public/joe/terms.js';
 
-const { createBoardSession } = await import('../public/joe/transport.js');
+const { boardSession, createBoardSession } = await import('../public/joe/transport.js');
 const { createBoardFreeze } = await import('../public/joe/presentation.js');
 
 function browserGlobals(t, values) {
+  const saved = new Map();
+  t.after(() => {
+    for (const [key, old] of saved) {
+      if (old) Object.defineProperty(globalThis, key, old);
+      else delete globalThis[key];
+    }
+  });
   for (const [key, value] of Object.entries(values)) {
-    const old = Object.getOwnPropertyDescriptor(globalThis, key);
-    t.after(() => { if (old) Object.defineProperty(globalThis, key, old); else delete globalThis[key]; });
+    saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, value });
   }
 }
@@ -103,16 +110,17 @@ function versionPage(t, markup, matchMedia) {
   const doc = htmlDocument(`<html>${markup}</html>`);
   doc.documentElement = doc.querySelector('html');
   function prepare(node) {
-    const events = new EventTarget();
-    node.addEventListener = events.addEventListener.bind(events);
-    node.removeEventListener = events.removeEventListener.bind(events);
-    node.click = () => events.dispatchEvent(new Event('click'));
+    let events;
+    node.addEventListener = (...args) => (events ??= new EventTarget()).addEventListener(...args);
+    node.removeEventListener = (...args) => events?.removeEventListener(...args);
+    node.click = () => events?.dispatchEvent(new Event('click'));
     node.append = child => { child.parentElement = node; node.children.push(child); };
     node.replaceChildren = () => { node.children = []; };
     return node;
   }
   [doc, ...doc.querySelectorAll('*')].forEach(prepare);
-  doc.createElement = tag => prepare(htmlDocument(`<${tag}></${tag}>`).querySelector(tag));
+  // Create detached preview elements without parsing a document per digit.
+  doc.createElement = tag => prepare(new doc.constructor(tag));
   browserGlobals(t, { document: doc, matchMedia, getComputedStyle: () => ({ getPropertyValue: () => '#aa9900' }),
     MutationObserver: class { observe() {} } });
   return doc;
@@ -120,7 +128,7 @@ function versionPage(t, markup, matchMedia) {
 
 test('versions: a page with no version markup needs no style or media APIs', async t => {
   browserGlobals(t, { document: htmlDocument(''), matchMedia: undefined, getComputedStyle: undefined, MutationObserver: undefined });
-  const versions = await import('../public/joe/version-display.js?empty');
+  const versions = await import('../public/joe/version-display.js?read-only');
   t.after(versions.initVersionDisplay());
 });
 
@@ -131,7 +139,7 @@ test('versions: missing metadata keeps static text, unsupported schemes and impo
     <span data-product-version="v1.2.3" data-version-scheme="other"></span>
     <span data-product-version="260229000000.0.0" data-version-scheme="inspr-calver-3"></span>
     <span data-product-version="240229000000.0.0" data-version-scheme="inspr-calendar-v2"></span>`, () => ({ matches: false }));
-  const versions = await import('../public/joe/version-display.js?metadata');
+  const versions = await import('../public/joe/version-display.js?read-only');
   t.after(versions.initVersionDisplay());
   const hosts = doc.querySelectorAll('[data-product-version]');
   assert.deepEqual(hosts.slice(0, 4).map(n => n.textContent), ['fallback', '261030154842.0.0', 'v1.2.3', '260229000000.0.0']);
@@ -141,17 +149,26 @@ test('versions: missing metadata keeps static text, unsupported schemes and impo
 
 test('versions: Pretty, SemVer and copy agree on the canonical coordinate even with media queries blocked', async t => {
   const doc = versionPage(t, '<button id="versionMode"></button><span data-product-version="v261030154842.0.0" data-version-scheme="inspr-calver-3"></span>', denied);
-  const copies = [];
-  browserGlobals(t, { navigator: { clipboard: { writeText: value => copies.push(value) } } });
+  const copies = [], started = Promise.withResolvers(), clipboard = Promise.withResolvers();
+  const writeText = value => {
+    copies.push(value);
+    started.resolve();
+    return clipboard.promise;
+  };
+  browserGlobals(t, { navigator: { clipboard: { writeText } } });
   const versions = await import('../public/joe/version-display.js?canonical');
   t.after(versions.initVersionDisplay());
   const host = doc.querySelector('span'), canonical = '261030154842.0.0';
   assert.equal(host.dataset.canonical, canonical);
   assert.equal(host.getAttribute('aria-label'), `${canonical} · 2026-10-30 15:48:42 UTC — Copy version`);
   host.click();
-  await Promise.resolve();
+  await started.promise;
   assert.deepEqual(copies, [canonical]);
+  assert.equal(host.dataset.copyState, 'copying');
   doc.getElementById('versionMode').click();
+  clipboard.resolve();
+  await nextTurn();
+  assert.equal(host.dataset.copyState, undefined, 'late copy feedback cannot reach the replacement display');
   assert.equal(host.textContent, canonical);
   assert.equal(host.title, `${canonical} · 2026-10-30 15:48:42 UTC`);
   host.dataset.productVersion = 'not a version';
@@ -159,7 +176,7 @@ test('versions: Pretty, SemVer and copy agree on the canonical coordinate even w
   assert.equal(host.textContent, 'not a version');
   assert.equal(host.getAttribute('role'), null);
   host.click();
-  await Promise.resolve();
+  await nextTurn();
   assert.deepEqual(copies, [canonical]);
 });
 
@@ -216,16 +233,16 @@ test('fleet sends check the encoded paper draft and release a failed transport f
 
 for (const reason of ['expiry', 'unload']) test(`fleet sends abort a stalled response on ${reason} and remove listeners`, async t => {
   t.after(freshPageSession());
-  const { boardSession } = await import('../public/joe/transport.js');
   const listeners = new Set();
   browserGlobals(t, {
     addEventListener(type, fn) { if (type === 'pagehide') listeners.add(fn); },
     removeEventListener(type, fn) { if (type === 'pagehide') listeners.delete(fn); },
   });
-  let signal, finish;
+  let signal;
+  const reply = Promise.withResolvers();
   t.mock.method(globalThis, 'fetch', (_, init) => {
     signal = init.signal;
-    return new Promise(resolve => { finish = resolve; });
+    return reply.promise;
   });
   const pending = sendFleetDraft(draft.rev, draft);
   const [hide] = listeners;
@@ -236,9 +253,10 @@ for (const reason of ['expiry', 'unload']) test(`fleet sends abort a stalled res
   assert.equal(signal.aborted, true);
   assert.deepEqual(await pending, { abandoned: true });
   assert.equal(listeners.size, 0);
-  finish(new Response('', { status: 401 }));
-  await Promise.resolve();
+  reply.resolve(new Response('', { status: 401 }));
+  await nextTurn();
   assert.equal(boardSession.signedOut(), reason === 'expiry');
+  assert.equal(listeners.size, 0);
 });
 
 test('shared tips retire old listeners, pending placement and the Escape focus override', async t => {
@@ -261,8 +279,10 @@ test('shared tips retire old listeners, pending placement and the Escape focus o
     requestAnimationFrame(fn) { frames.set(1, fn); return 1; }, cancelAnimationFrame(id) { frames.delete(id); },
     addEventListener: doc.addEventListener, removeEventListener: doc.removeEventListener });
   const stop = trapDialogs();
+  t.after(stop);
   assert.equal(trapDialogs(), stop);
   const first = initTips();
+  t.after(first.cancel);
   button.focus();
   emit('focus');
   assert.equal(frames.size, 1);
@@ -281,6 +301,7 @@ test('shared tips retire old listeners, pending placement and the Escape focus o
   stop();
   assert.ok([...listeners.values()].every(group => !group.size));
   const stopAgain = trapDialogs();
+  t.after(stopAgain);
   stop();
   assert.equal(listeners.get('keydown').size, 1);
   stopAgain();

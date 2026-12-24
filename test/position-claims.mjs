@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { validateContract } from '../contracts/index.mjs';
+import phaseB from '../fixtures/phase-b.json' with { type: 'json' };
+import empty from '../fixtures/results/empty.json' with { type: 'json' };
+import decimals from '../fixtures/results/exact-decimals.json' with { type: 'json' };
+import valid from '../fixtures/valid.json' with { type: 'json' };
 
 const { boardStates } = await import('../public/joe/board-state.js');
 const { positionsHtml, keptHtml, renderDesk } = await import('../public/joe/desk.js');
@@ -12,10 +16,9 @@ const { resultsView } = await import('../public/joe/results.js');
 const { indexResults } = await import('../public/joe/results-model.js');
 const { quantity } = await import('../public/joe/format.js');
 const { dayContent, dayNote } = await builders('results.js', ['dayContent', 'dayNote']);
-const read = file => JSON.parse(readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
 const ALL = ['j', 'joe', 'joel'], DAY = '2026-10-14';
 function snapshot(q = '1') {
-  const data = read('phase-b.json').exact;
+  const data = structuredClone(phaseB.exact);
   const row = data.positions.rows.find(p => p.scope === 'stage0');
   row.quantity = q;
   row.openedAt = `${DAY}T15:00:00.000Z`;
@@ -30,33 +33,46 @@ function context(data, reason = null, seconds = 0) {
   assert.ok(checked.ok, JSON.stringify(checked.errors));
   const now = new Date(Date.parse(data.receivedAt) + seconds * 1000).toISOString();
   const feeds = { data: { value: data, reason } }, states = boardStates(feeds, now);
-  const record = read('results/empty.json');
-  record.receivedAt = record.generatedAt = data.receivedAt;
+  const record = { ...empty, receivedAt: data.receivedAt, generatedAt: data.receivedAt };
   assert.ok(validateContract('results', record).ok);
   states.results = { state: 'fresh', value: { index: indexResults(record) }, reason: null };
   return { feeds, states, now };
 }
-const notes = ctx => {
-  const day = dayContent(resultsView(ctx), DAY, ALL);
+const notes = (ctx, desks = ALL) => {
+  const day = dayContent(resultsView(ctx), DAY, desks);
   return [false, true].map(phone => htmlDocument(dayNote(day, phone)).textContent);
 };
 
-// Read the actual disclosure title, including the open count.
-function deskTitle(ctx) {
-  const previous = globalThis.document;
-  const doc = globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
-  try {
-    const grid = doc.querySelector('#desks');
-    grid.children = grid.children.filter(n => n.tagName);
-    doc.querySelector('#acctHero').innerHTML = accountSkeleton();
-    renderDesk(ctx);
-    return doc.querySelector('#positionsTitle').textContent;
-  } finally { globalThis.document = previous; }
-}
-
-test('JOED-132 zero: actual Desk title follows the same open eligibility as its list', () => {
-  assert.equal(deskTitle(context(snapshot('0'))), 'Positions · 0 open');
-  assert.equal(deskTitle(context(snapshot('0.00000001'))), 'Positions · 1 open');
+test('JOED-132 zero: actual Desk title follows the same open eligibility as its list', t => {
+  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const CSS = { escape(id) { assert.match(id, /^[a-zA-Z][\w-]*$/); return id; } };
+  for (const [key, value] of Object.entries({ document: doc, CSS })) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (prior) Object.defineProperty(globalThis, key, prior); else delete globalThis[key]; });
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  // The preview DOM collects every match. Stop at the first ID in the
+  // current tree since renderDesk moves and replaces disclosure nodes.
+  function byId(parent, id) {
+    for (const node of parent.children) {
+      if (typeof node === 'string') continue;
+      if (node.id === id) return node;
+      const child = byId(node, id);
+      if (child) return child;
+    }
+    return null;
+  }
+  const query = doc.querySelector.bind(doc);
+  doc.querySelector = selector => /^#[\w-]+$/.test(selector) ? byId(doc, selector.slice(1)) : query(selector);
+  const grid = doc.querySelector('#desks');
+  grid.children = grid.children.filter(n => n.tagName);
+  doc.querySelector('#acctHero').innerHTML = accountSkeleton();
+  // Exercise an update on the same page, including the return to zero.
+  for (const [q, count] of [['0', 0], ['0.00000001', 1], ['-0', 0]]) {
+    renderDesk(context(snapshot(q)));
+    assert.equal(doc.querySelector('#positionsTitle').textContent, `Positions · ${count} open`);
+    assert.equal(doc.querySelector('#positions').querySelectorAll('.prow:not(.hd)').length, count);
+  }
 });
 
 test('JOED-132 zero: confirmed decimal zero is absent from open counts, rows and both Results notes', () => {
@@ -71,10 +87,10 @@ test('JOED-132 zero: confirmed decimal zero is absent from open counts, rows and
 });
 
 test('JOED-132 zero: mixed lists retain unknown and smallest nonzero quantities with honest counts', () => {
-  const data = snapshot('0'), base = structuredClone(data.positions.rows[0]);
-  data.positions.rows.push({ ...structuredClone(base), symbol: 'TINY', quantity: '0.00000001' },
-    { ...structuredClone(base), symbol: 'SHORT', quantity: '-0.00000001', side: 'short' },
-    { ...structuredClone(base), symbol: 'UNKNOWN', quantity: null, reasons: { quantity: 'source_unavailable' } });
+  const data = snapshot('0'), [base] = data.positions.rows;
+  data.positions.rows.push({ ...base, symbol: 'TINY', quantity: '0.00000001' },
+    { ...base, symbol: 'SHORT', quantity: '-0.00000001', side: 'short' },
+    { ...base, symbol: 'UNKNOWN', quantity: null, reasons: { quantity: 'source_unavailable' } });
   const ctx = context(data), rendered = positionsHtml(ctx), doc = htmlDocument(rendered.html);
   assert.match(rendered.sub, /^3 open/);
   assert.equal(doc.querySelectorAll('.prow:not(.hd)').length, 3);
@@ -82,11 +98,39 @@ test('JOED-132 zero: mixed lists retain unknown and smallest nonzero quantities 
   assert.match(doc.textContent, /SHORT/);
   assert.match(doc.textContent, /UNKNOWN/);
   assert.doesNotMatch(doc.textContent, /Long 0(?:\s|$)/);
-  const unknown = htmlDocument(positionsHtml(context({ ...data, positions: { ...data.positions,
-    rows: [data.positions.rows.at(-1)] } })).html);
-  assert.match(unknown.textContent, /Quantity: not reported/);
+  for (const note of notes(ctx)) {
+    assert.match(note, /TINY/);
+    assert.match(note, /SHORT/);
+    assert.doesNotMatch(note, /DEMO|UNKNOWN/);
+  }
   const unknownCtx = context({ ...data, positions: { ...data.positions, rows: [data.positions.rows.at(-1)] } });
+  const unknown = htmlDocument(positionsHtml(unknownCtx).html);
+  assert.match(unknown.textContent, /Quantity: not reported/);
   for (const note of notes(unknownCtx)) assert.equal(note, '', 'unknown quantity is no verified current contribution');
+});
+
+test('Results claims a short only on the opening Vienna day, for its desk and while fresh', () => {
+  const data = snapshot('-0.00000001');
+  const [short] = data.positions.rows;
+  Object.assign(short, { side: 'short', openedAt: '2026-10-13T22:00:00.000Z' });
+  data.positions.rows.push({ ...short, symbol: 'PRIOR', openedAt: '2026-10-13T21:59:59.999Z' },
+    { ...short, symbol: 'UNMAPPED', desk: null, reasons: { desk: 'desk_unmapped' } });
+  const fresh = context(data, null, 59.999);
+  for (const note of notes(fresh, ['j'])) {
+    assert.match(note, /DEMO, J.*is still open/);
+    assert.doesNotMatch(note, /PRIOR|UNMAPPED/);
+  }
+  assert.deepEqual(notes(fresh, ['joe']), ['', '']);
+  const stale = context(data, null, 60);
+  assert.equal(stale.states.positions.reason, 'snapshot_stale');
+  assert.deepEqual(notes(stale), ['', '']);
+  const retained = context(data, 'refresh_failed', 3599.999);
+  assert.equal(retained.states.positions.retained, true);
+  assert.deepEqual(notes(retained), ['', '']);
+  const expired = context(data, 'refresh_failed', 3600);
+  assert.equal(expired.states.positions.outageExpired, true);
+  assert.equal(expired.states.positions.value, null);
+  assert.deepEqual(notes(expired), ['', '']);
 });
 
 test('JOED-132 retained: Results withholds current holding claims on retained and stopped-feed observations', () => {
@@ -111,7 +155,7 @@ test('JOED-132 scope: legacy and kept holdings never claim a desk Results contri
   }
   // A current KEEP policy also excludes an old desk-tagged observation.
   const ctx = context(snapshot());
-  const policy = read('valid.json')['fleet-config'];
+  const policy = structuredClone(valid['fleet-config']);
   policy.desks.keep.push(ctx.states.positions.value[0].symbol);
   assert.ok(validateContract('fleet-config', policy).ok);
   ctx.feeds['fleet-config'] = { value: policy };
@@ -127,16 +171,18 @@ test('JOED-132 quantity: exact accepted decimals share one display across Desk, 
     ['-1234.00000001', '−1.234,00000001'],
     ['0.00000001', '0,00000001'],
   ]) {
-    const data = read('phase-b.json').exact;
+    const data = structuredClone(phaseB.exact);
     for (const row of data.positions.rows) row.quantity = q;
     const ctx = context(data);
     assert.equal(quantity(q), expected);
     const desk = htmlDocument(positionsHtml(ctx).html), kept = htmlDocument(keptHtml(ctx));
-    for (const node of [...desk.querySelectorAll('.c-side:not(.sub)'), ...desk.querySelectorAll('.position-mobile'),
-      ...kept.querySelectorAll('.c-side'), ...kept.querySelectorAll('.position-summary')]) {
-      assert.ok(node.textContent.includes(expected), node.textContent);
+    for (const [doc, selector] of [[desk, '.c-side:not(.sub)'], [desk, '.position-mobile'],
+      [kept, '.c-side'], [kept, '.position-summary']]) {
+      const nodes = doc.querySelectorAll(selector);
+      assert.equal(nodes.length, 2, selector);
+      for (const node of nodes) assert.ok(node.textContent.includes(expected), node.textContent);
     }
-    const record = read('results/exact-decimals.json');
+    const record = structuredClone(decimals);
     // Closed trade quantities are positive; short direction is a separate field.
     record.trades[0].quantity = q.replace(/^-/, '');
     if (q.startsWith('-')) record.trades[0].side = 'short';
