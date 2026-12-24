@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { clickAndPaint } from '../scripts/browser/gate.mjs';
@@ -11,6 +12,29 @@ import { realResultsFixtureNames } from '../scripts/results-fixtures.mjs';
 
 const allViews = createP4Views(realResultsFixtureNames());
 const groups = views => new Set(views.map(view => view.group));
+
+test('one P4 design read returns the results, glyph checks, bars, hidden calendar slots and sentence separately', () => {
+  const script = readFileSync(new URL('../scripts/browser-p4.mjs', import.meta.url), 'utf8');
+  const layout = script.slice(script.indexOf('const SHIFT ='), script.indexOf('function checkMetricGeometry('));
+  const expression = runInNewContext(`${layout}\ndesignRead`, { RES: '"results"' });
+  const events = [];
+  const result = runInNewContext(expression, {
+    document: { querySelectorAll(selector) {
+      events.push(selector);
+      if (selector === '#tiles .tile') return [];
+      assert.equal(selector, '#cal > *');
+      return [{ getBoundingClientRect: () => ({ top: 1, left: 2, width: 3, height: 4 }) }];
+    } },
+    scrollY: 10,
+    __audit: {
+      bars(selector) { events.push(selector); return [42]; },
+      rects(selectors) { events.push(selectors[0]); return [selectors[0]]; },
+    },
+  });
+  assert.deepEqual(events, ['#tiles .tile', '#breakdown .track .b', '.res-tools', '#cal > *', '#rheroL .say']);
+  assert.deepEqual(structuredClone(result), { result: 'results', geometry: [], bars: [42],
+    rects: [['.res-tools', { key: 'slot#0', top: 11, left: 2, width: 3, height: 4 }], ['#rheroL .say']] });
+});
 
 test('P4 synchronous controls get one CDP call and a complete frame per click, including repeats', async () => {
   const events = [], selector = '#deskSeg [data-desk="joe"]';
@@ -37,11 +61,15 @@ test('P4 synchronous controls get one CDP call and a complete frame per click, i
 });
 
 test('P4 builds the fixed scenario once and isolates board and record edits', () => {
-  let builds = 0;
+  let builds = 0, original, expected;
   const fixtures = createResultsFixtures(now => {
     assert.equal(now, NOW);
     builds++;
-    return scenario(now);
+    original = scenario(now);
+    // Take the independent reference before the fixture cache can change
+    // anything. This also avoids parsing a second complete week.
+    expected = designResults(NOW, { history: original.history });
+    return original;
   });
   assert.equal(builds, 0);
   const { snapshot, history } = fixtures.board();
@@ -56,7 +84,11 @@ test('P4 builds the fixed scenario once and isolates board and record edits', ()
   assert.notEqual(next.snapshot.desks[0].money, snapshot.desks[0].money);
   assert.ok(next.snapshot.desks[0].money.equity);
   assert.equal(next.history.points[0].desks.j.historyBasis, 'j.paper.v2');
-  assert.deepEqual(fixtures.record(), designResults(NOW));
+  assert.notEqual(original.history, history);
+  assert.notEqual(original.history, next.history);
+  assert.deepEqual(original.snapshot.desks[0].money, next.snapshot.desks[0].money);
+  assert.equal(original.history.points[0].desks.j.historyBasis, 'j.paper.v2');
+  assert.deepEqual(fixtures.record(), expected);
   assert.equal(builds, 1);
 });
 
