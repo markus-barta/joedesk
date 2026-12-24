@@ -56,7 +56,7 @@ function headerLayout() {
 
 // Serialized with headerLayout. Drive the synchronous controls in order in
 // one browser call. Each click still gets its own frame and post-paint task.
-export async function walkHeaderScreens(screens, measure) {
+export async function walkHeaderScreens(screens, measure, viewport) {
   const seen = [];
   for (const screen of screens) {
     if (screen !== 'desk') {
@@ -68,6 +68,9 @@ export async function walkHeaderScreens(screens, measure) {
       await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
     }
     const layout = measure();
+    if (viewport && (layout.inner !== viewport.width || layout.innerHeight !== viewport.height)) {
+      throw new Error(`Header walk expected ${viewport.width}×${viewport.height} on ${screen}, got ${layout.inner}×${layout.innerHeight}`);
+    }
     const pane = screen === 'history' ? 'resultsCurve' : screen === 'results' ? 'resultsSummary' : null;
     if (layout.screen !== (pane ? 'results' : screen) || (pane && document.getElementById(pane)?.hidden !== false)) {
       throw new Error('Header walk expected ' + screen + ' at ' + innerWidth + 'px, got ' + layout.screen + ' ' + location.hash);
@@ -113,8 +116,9 @@ export async function reloadHeaderRoute(page) {
   await waitFor(page, 'history.state?.joeScrollY === scrollY', 5000);
   const reloading = await page.evaluate(`window.__headerReloading = true; ${STATE}`);
   await page.s('Page.reload', {});
-  await waitFor(page, `!window.__headerReloading && document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
-  await waitFor(page, `Math.abs(scrollY - ${J(reloading.scroll)}) <= 1`, 5000).catch(() => {});
+  await waitFor(page, `!window.__headerReloading && document.documentElement.dataset.ready === '1' && document.readyState === 'complete' &&
+    document.body.dataset.screen === 'results' && location.hash === ${J(reloading.hash)}`);
+  await waitFor(page, `Math.abs(scrollY - ${J(reloading.scroll)}) <= 1`, 5000);
   return { reloading, reloaded: await page.evaluate(STATE) };
 }
 
@@ -153,7 +157,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   check('routes', 'design snapshot accepted', (await b.push(snapshot)).status === 200);
   b.setNow(at(NOW, 9));
   const stateAfter = action => readAfterPaint(page, action, STATE);
-  const layouts = screens => page.evaluate(`(${walkHeaderScreens})(${J(screens)}, ${headerLayout})`);
+  const layouts = (screens, viewport) => page.evaluate(`(${walkHeaderScreens})(${J(screens)}, ${headerLayout}, ${J(viewport)})`);
   // Results names the view it shows in its address: this week, the board's
   // today and all desks on a fresh page (JOED-151 through route.js writeRoute).
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna' }).format(new Date(at(NOW, 9)));
@@ -257,10 +261,10 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     const captureDesk = width === 320 && theme === 'light', captureSettings = width === 390 && theme === 'dark';
     await phoneDesk(viewport, theme, { capture: captureDesk || captureSettings });
     const screens = ['desk', 'results', 'history', 'settings'];
-    const seen = await layouts(captureDesk ? screens.slice(0, 1) : screens);
+    const seen = await layouts(captureDesk ? screens.slice(0, 1) : screens, viewport);
     if (captureDesk) {
       await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
-      seen.push(...await layouts(screens.slice(1)));
+      seen.push(...await layouts(screens.slice(1), viewport));
     }
     if (captureSettings) await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
     check('bar', `${tag}: the bottom bar is a solid surface docked to the bottom edge with a 1 px hairline; the header has the gear and no nav`, seen.every(s => s.bar.visible &&
@@ -318,7 +322,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     const capture = width === 481 && Boolean(font);
     await headerDesk(viewport, theme, { capture });
     if (font) await settle(page, `document.documentElement.style.setProperty('--font', ${J(font)})`);
-    const seen = await layouts(['desk', 'settings']);
+    const seen = await layouts(['desk', 'settings'], viewport);
     check('header', `${tag}: no bottom bar; the header row holds brand, PAPER, Desk · Results, the light, the gear and the theme button without overlap, every control a 44 px target, and the page keeps no bar reserve`,
       seen.every(s => !s.bar.visible && s.headerNav && s.gear && rowOk(s.layout) && s.layout.items.some(i => i.selector === '.nav' && i.visible) && !s.targets.length && s.reserve === 0 && s.scroll <= s.inner),
       seen.map(s => ({ screen: s.screen, fit: s.fit, layout: s.layout, targets: s.targets, reserve: s.reserve })));

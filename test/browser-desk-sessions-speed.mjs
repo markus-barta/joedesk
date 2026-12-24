@@ -7,7 +7,7 @@ import { clickDeskDisclosures, phoneAccountInView } from '../scripts/browser/des
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import './fixtures/preview-dom.mjs';
 
-const { quietJoelResults, readSessionView, sessionViews, touchChecks } = await import('../scripts/browser/desk-sessions.mjs');
+const { quietJoelResults, readSessionView, sameAddress, sessionViews, touchChecks } = await import('../scripts/browser/desk-sessions.mjs');
 const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
 
 test('Desk names a malformed disclosure and restores both scroll axes after a failed scroll', async () => {
@@ -42,6 +42,16 @@ test('Desk drops the touch navigation listener even when the first contact fails
   await assert.rejects(touchChecks({ page, check: assert.fail, tag: 'phone', want }), /touch failed/);
   assert.equal(listeners.size, 0);
   assert.deepEqual(window, {});
+});
+
+test('a session tap must open one unambiguous Results day and desk in any query order', () => {
+  const href = '#results?period=day&date=2026-10-07&desk=joe';
+  assert.equal(sameAddress('#results?desk=joe&date=2026-10-07&period=day', href), true);
+  for (const hash of [undefined, '#results', '#desk', href.replace('day', 'week'), href.replace('joe', 'j'),
+    href + '&desk=j', href + '&view=curve', href + '?desk=j', href.replace('date=', 'missing=')]) {
+    assert.equal(sameAddress(hash, href), false, hash);
+  }
+  assert.equal(sameAddress('#results', '#results'), false);
 });
 
 test('Desk layout timeout preserves the wait error and reports the last card layout and bar count', async t => {
@@ -153,6 +163,7 @@ test('quiet Joel reuses the live design without rewriting its trade summaries', 
   let builds = 0;
   const fixtures = createResultsFixtures(when => { builds++; return scenario(when); });
   const live = fixtures.record();
+  const original = structuredClone(live);
   const quiet = quietJoelResults(NOW, when => {
     assert.equal(when, NOW);
     return { ...fixtures.record(), seq: live.seq + 1 };
@@ -162,5 +173,7 @@ test('quiet Joel reuses the live design without rewriting its trade summaries', 
   assert.deepEqual(quiet.trades, live.trades.filter(trade => trade.desk !== 'joel'));
   assert.ok(quiet.days.every(day => day.desks.joel.trades === 0 && day.desks.joel.realisedNet.amount === '0' && day.desks.joel.fees.amount === '0'));
   assert.deepEqual(fixtures.record(), live);
+  assert.deepEqual(quietJoelResults(NOW, () => live).days, quiet.days);
+  assert.deepEqual(live, original);
   assert.equal(builds, 1);
 });

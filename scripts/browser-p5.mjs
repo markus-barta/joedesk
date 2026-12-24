@@ -105,8 +105,12 @@ function handleRequest(m) {
 const intercept = async next => { route = next; await page.setFetch(next ? [{ urlPattern: `*${next.match}*` }] : null); };
 
 const fixtures = createSettingsFixtures();
+let designHistory;
 async function designBoard({ fleet = designFleet(), actions = designActions(), raw = null, noFleet = false, snapshot: snap } = {}) {
-  const { snapshot, history } = fixtures.board(snap);
+  // startBoard writes its own store from this read-only seed. Keep a
+  // private snapshot for every push, including the missing-fields case.
+  const { snapshot, history } = !snap && designHistory ? { snapshot: fixtures.snapshot(), history: designHistory } : fixtures.board(snap);
+  if (!snap) designHistory = history;
   const b = await startBoard({ history, fleetConfig: noFleet || raw !== null ? null : fleet, fleetConfigRaw: raw, fleetActions: actions });
   boards.push(b);
   b.setNow(NOW);
@@ -337,6 +341,7 @@ async function settingFormChecks(tag, viewport, theme, fleet, connections) {
 
 // ---------- 1 · Clean: the design settings at every viewport and theme ----------
 const workers = startGroupWorkers(import.meta.url, p5Batches(ONLY), { timing, results, shots });
+const runErrors = [];
 try {
   // Launch alongside the workers and cover partial setup with the same teardown.
   browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
@@ -381,7 +386,7 @@ try {
       check('AC-23', `${tag}: System is read-only under the gear`, system.hash === '#system' && system.current === 'settings' && !system.bar && !system.inputs, system);
       const rt = await runtime();
       // The audit and capture can run during the real frozen-clock interval.
-      const tick = viewport === VIEWPORTS[0] && theme === 'light' ? new Promise(resolve => setTimeout(resolve, 1500)) : null;
+      const tick = viewport === VIEWPORTS[0] && theme === 'light' ? performance.now() + 1500 : null;
       await auditScreen(page, viewport, theme, 'system');
       await shot(page, viewport, `${viewport.name}-${theme}-system`, 'System, runtime state and read-only fleet details');
       const want = ['Paper · the board data and the fleet settings both say paper', 'Off · paper trading is not paused', 'Answering · checked 18 s ago (19:42:13)',
@@ -392,7 +397,9 @@ try {
         // Prepare the independent missing-fields board during the remaining
         // real tick interval. The visible board and its clock stay untouched.
         bare = await designBoard({ fleet, snapshot: { hint: null, executor: false } });
-        await tick; await settle(page);
+        const remaining = tick - performance.now();
+        if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
+        await settle(page);
         const later = await runtime();
         check('AC-25', `${tag}: with the board's and the page's clocks frozen, the ages read the same 1.5 s later (any runner speed)`, J(later) === J(rt), later.map(r => r.val));
       }
@@ -1745,7 +1752,10 @@ try {
         const media = await resize(width);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
         const fit = screen === 'settings' && width > 700 ? barProbe : '[]';
-        const r = await ev(`({ ...__audit.sweep(480, null), fit: ${fit} })`);
+        const r = await ev(`({ ...__audit.sweep(480, null), height: innerHeight, scale: devicePixelRatio, fit: ${fit} })`);
+        if (r.inner !== width || r.height !== 900 || r.scale !== 1) {
+          throw new Error(`${tag}: expected ${width}×900 at 1×, measured ${r.inner}×${r.height} at ${r.scale}×`);
+        }
         if (r.scroll > r.inner) fail.scroll.push({ width, scroll: r.scroll });
         if (r.past.length) fail.past.push({ width, past: r.past.slice(0, 3) });
         if (r.header.length) fail.header.push({ width, header: r.header });
@@ -1791,10 +1801,11 @@ try {
     check('AC-5', `network: all ${writes.length} writes of the run were Send to the desks (${sends} sends): POST ${PROPAGATE}, a paper draft of a named version; nothing to the inbox`, !bad.length && writes.length === sends && !page.requests.some(r => /\/joe\/inbox/.test(r.url)), bad.slice(0, 3));
   }
   verifySelection();
+} catch (error) {
+  runErrors.push(error);
 } finally {
   timing.enter('cleanup');
-  try { await closeBoardRun(browser, boards); }
-  finally { await workers.join(); }
+  await closeBoardRun(browser, boards, { workers, runErrors });
 }
 const timePerGroup = workers.finish();
 

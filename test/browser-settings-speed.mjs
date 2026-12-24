@@ -49,6 +49,23 @@ test('Settings reads the week once across boards and preserves shared money only
   assert.equal(fixtures.snapshot().totals.equity.amount, '10');
 });
 
+test('Settings rejects malformed designs without poisoning retries or forcing snapshot-only reads', () => {
+  const valid = { snapshot: { seq: 1 }, history: { points: [{ t: 'one' }] } };
+  for (const snapshot of [null, [], 'invalid', undefined]) {
+    const builds = [{ snapshot }, valid];
+    const fixtures = createSettingsFixtures(() => builds.shift());
+    assert.throws(() => fixtures.snapshot(), /Settings snapshot/);
+    assert.deepEqual(fixtures.board(), valid);
+  }
+  for (const history of [null, {}, { points: [] }, { points: 'bad' }]) {
+    const builds = [{ snapshot: valid.snapshot, history }, valid];
+    const fixtures = createSettingsFixtures(() => builds.shift());
+    assert.deepEqual(fixtures.snapshot(), valid.snapshot);
+    assert.throws(() => fixtures.board(), /Settings board history/);
+    assert.deepEqual(fixtures.board(), valid);
+  }
+});
+
 test('Settings keeps the cached design isolated across real boards, snapshots and long-form edits', () => {
   const fleet = designFleet();
   fleet.cadence.wakeWindows[0].days.pop();
@@ -103,6 +120,17 @@ test('Settings rejects a missing or empty crop before requesting a screenshot', 
       s() { assert.fail('requested an invalid crop'); },
     };
     await assert.rejects(settingsPng(page, '#probe'), /missing or empty: #probe/);
+  }
+});
+
+test('Settings refuses empty PNGs and unusable control centres', async () => {
+  for (const data of ['', undefined, '!!!']) await assert.rejects(settingsPng({ s: () => ({ data }) }), /Empty screenshot/);
+  for (const fields of [{ left: NaN }, { width: 0 }, { height: Infinity }]) {
+    const box = { top: 200, bottom: 240, height: 40, left: 10, width: 60, ...fields };
+    const page = { evaluate: source => runInNewContext(source, {
+      innerHeight: 768, document: { querySelector: () => ({ getBoundingClientRect: () => box }) },
+    }) };
+    await assert.rejects(controlCentre(page, '#submit'), /Invalid control bounds: #submit/);
   }
 });
 

@@ -8,22 +8,41 @@ import { designSnapshot, NOW } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
-test('P5 joins its workers and closes Chrome even if page setup fails', async () => {
+function setupRun(context) {
   const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
-  const start = source.indexOf('try {', source.indexOf('const workers = startGroupWorkers('));
+  const start = source.indexOf('const runErrors', source.indexOf('const workers = startGroupWorkers('));
   const run = source.slice(start, source.indexOf('const timePerGroup = workers.finish()')).replaceAll('import.meta.url', 'moduleUrl');
+  return runInNewContext(`(async () => { let browser, page, reference; ${run} })()`, {
+    cpus: () => [], process: {}, ACTOR: 'fixture', closeBoardRun, boards: [], ...context,
+  });
+}
+
+test('P5 joins its workers and closes Chrome even if page setup fails', async () => {
   const events = [];
   const browser = {
     async send() { return { product: 'Chrome' }; },
     async close() { await Promise.resolve(); events.push('closed'); },
   };
-  await assert.rejects(runInNewContext(`(async () => { let browser, page, reference; ${run} })()`, {
+  await assert.rejects(setupRun({
     workers: { async join() { events.push('joined'); } },
-    launch: async () => browser, cpus: () => [], process: {}, ACTOR: 'fixture',
+    launch: async () => browser,
     openPage: async () => { throw Error('page setup failed'); },
-    timing: { enter: name => events.push(name) }, closeBoardRun, boards: [],
+    timing: { enter: name => events.push(name) },
   }), /page setup failed/);
   assert.deepEqual(events, ['cleanup', 'closed', 'joined']);
+});
+
+test('P5 reports the setup failure together with every independent cleanup failure', async () => {
+  const failures = ['setup', 'browser', 'store', 'worker'].map(name => Error(name));
+  await assert.rejects(setupRun({
+    launch: async () => ({ send() { throw failures[0]; }, close() { throw failures[1]; } }),
+    boards: [{ close() { throw failures[2]; } }],
+    workers: { join() { throw failures[3]; } }, timing: { enter() {} },
+  }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, failures);
+    return true;
+  });
 });
 
 test('P5 configures each sweep and pointer change, then verifies the pointer twice at every width', async () => {

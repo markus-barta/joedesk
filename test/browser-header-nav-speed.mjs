@@ -89,6 +89,11 @@ test('one header walk reads every layout after its own click, frame and task and
   screen = 'desk';
   context.document.getElementById = id => ({ hidden: id === 'resultsCurve' });
   await assert.rejects(runInNewContext(source, context), /expected history at 390px/);
+  screen = 'desk';
+  await assert.rejects(runInNewContext(`(${walkHeaderScreens})(['desk'], () => ({ screen: 'desk', inner: 390, innerHeight: 843 }), { width: 390, height: 844 })`, context),
+    /expected 390×844 on desk, got 390×843/);
+  context.document.querySelector = () => null;
+  await assert.rejects(runInNewContext(source, context), /Missing header walk control: .bottom-nav/);
 });
 
 test('header crop cleanup preserves both failures and runs even when mounting fails', async () => {
@@ -112,7 +117,9 @@ test('header crop cleanup preserves both failures and runs even when mounting fa
   assert.deepEqual(selectors, ['header.top', '[data-joedesk-header-crop]']);
 });
 
-test('Results reload ignores a ready old document and waits for the new page to grow to the saved place', async () => {
+test('Results reload ignores a ready old document and waits for the new page to grow to the saved place', async t => {
+  const delays = [];
+  t.mock.method(globalThis, 'setTimeout', (fn, delay) => { delays.push(delay); setImmediate(fn); });
   const view = query => ({ __joedesk: { route: () => ({ query }) } });
   const tab = {
     history: { state: { joeScrollY: 700 }, length: 2 }, scrollY: 700, location: { hash: '#results' },
@@ -141,9 +148,22 @@ test('Results reload ignores a ready old document and waits for the new page to 
   functionalWaits(page);
   const { reloading, reloaded } = await reloadHeaderRoute(page);
   assert.deepEqual(polls, [false, false, true, false, true]);
+  assert.deepEqual(delays, [10, 16, 10]);
   assert.equal(reloading.query, 'old');
   assert.equal(reloaded.query, 'new');
   assert.equal(reloaded.scroll, 700);
+});
+
+test('Results reload cannot swallow a disconnected session during scroll restoration', async () => {
+  const failure = Error('Browser disconnected');
+  const page = {
+    s() {},
+    evaluate(source) {
+      if (source.includes('Math.abs(scrollY')) throw failure;
+      return source.startsWith('Boolean(') ? true : { scroll: 400, hash: '#results' };
+    },
+  };
+  await assert.rejects(reloadHeaderRoute(page), error => error === failure);
 });
 
 test('PAPER grows in 8 px steps and audits each new fit after two frames', async () => {

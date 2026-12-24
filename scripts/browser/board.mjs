@@ -1,20 +1,18 @@
 // Test-only: the real P2 board server in a private temporary store with an
 // injected clock, fed through its inbox. The synthetic scenario lives here,
 // never under public/; P1 fixtures drive the panel states.
-import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { deserialize, serialize } from 'node:v8';
 import { scratch, discard } from './scratch.mjs';
 import { nextDeskFixture } from './hero-wording-fixtures.mjs';
-import { createJoeServer } from '../../server.mjs';
 import { panelStates } from '../../contracts/panel-state.mjs';
-import { validateContract } from '../../contracts/index.mjs';
+import { validInstant } from '../../contracts/schema-validator.mjs';
+import { SCHEMAS, validateContract } from '../../contracts/index.mjs';
 import { acceptSnapshot } from '../../contracts/accept.mjs';
 import { historyEnvelope, historyPoint, measureHistory, HISTORY_CAP } from '../../server/history.mjs';
 import { ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP, ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_DAYS, accountClosesEnvelope, validateAccountHistory, validateAccountCloses } from '../../server/account-history.mjs';
 import { atomicWrite } from '../../server/storage.mjs';
-import { marketSession, isRTH, viennaDay, zonedInstant, VIENNA } from '../../time.mjs';
+import { sessionBounds, viennaDay, zonedInstant, NY, VIENNA } from '../../time.mjs';
 
 const root = new URL('../../', import.meta.url);
 export const read = file => JSON.parse(readFileSync(new URL(file, root)));
@@ -41,8 +39,38 @@ export async function startBoard(options = {}) {
   // The runner can only register a board for teardown once startup returns.
   try { return await openBoard(dataDir, options); }
   catch (error) {
-    await discard(dataDir, 'board store');
+    try { await discard(dataDir, 'board store'); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Board startup and store cleanup failed'); }
     throw error;
+  }
+}
+
+function stopServer(server) {
+  return new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+}
+
+async function listen(server) {
+  const ready = Promise.withResolvers();
+  server.once('error', ready.reject);
+  server.once('listening', ready.resolve);
+  try {
+    server.listen(0, '127.0.0.1');
+    await ready.promise;
+    const port = server.address()?.port;
+    if (!port) throw new Error('Board did not bind a port');
+    return port;
+  } catch (error) {
+    if (server.listening) {
+      try { await stopServer(server); }
+      catch (cleanup) { throw new AggregateError([error, cleanup], 'Board startup and server shutdown failed'); }
+    }
+    throw error;
+  } finally {
+    server.off('error', ready.reject);
+    server.off('listening', ready.resolve);
   }
 }
 
@@ -57,12 +85,12 @@ async function openBoard(dataDir, { fleetConfig = null, history = null, fleetCon
     atomicWrite(join(dataDir, 'account-history-state.json'), { format: ACCOUNT_HISTORY_FORMAT, value: validateAccountHistory(accountHistory.short) }, ACCOUNT_HISTORY_CAP);
     atomicWrite(join(dataDir, 'account-closes-state.json'), accountClosesEnvelope(validateAccountCloses(accountHistory.daily)), ACCOUNT_CLOSES_CAP);
   }
+  // Fixture-only tests don't need to load the HTTP service.
+  const { createJoeServer } = await import('../../server.mjs');
   let base = Date.parse(NOW), real = performance.now(), frozen = false;
   const clock = () => new Date(Math.round(base + (frozen ? 0 : performance.now() - real))).toISOString();
   const server = createJoeServer({ dataDir, clock, inboxToken: TOKEN });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const port = server.address().port;
+  const port = await listen(server);
   const accepted = new Map();
   const push = async (payload, kind = 'data', expected) => {
     const fixed = frozen;
@@ -77,61 +105,109 @@ async function openBoard(dataDir, { fleetConfig = null, history = null, fleetCon
       if (fixed && body.receivedAt !== checked.value.receivedAt) {
         throw new Error(`browser ${kind} inbox: expected frozen receipt ${checked.value.receivedAt}, got ${body.receivedAt}`);
       }
+      if (!validInstant(body.receivedAt)) throw new Error(`browser ${kind} inbox: missing or invalid receipt`);
       accepted.set(kind, fixed ? checked : { ...checked, value: { ...checked.value, receivedAt: body.receivedAt } });
     }
     return { status: response.status, body };
   };
+  let closing;
+  async function close() {
+    // Stop accepting new connections before draining any remaining polls.
+    try { await stopServer(server); }
+    catch (error) {
+      if (!server.listening) {
+        try { await discard(dataDir, 'board store'); }
+        catch (cleanup) { throw new AggregateError([error, cleanup], 'Board shutdown and store cleanup failed'); }
+      }
+      throw error;
+    }
+    await discard(dataDir, 'board store');
+  }
   return {
     port, url: `http://127.0.0.1:${port}/joe/`, push, pushResults: (payload, expected) => push(payload, 'results', expected), clock, dataDir,
-    setNow(iso, { freeze = true } = {}) { base = Date.parse(iso); real = performance.now(); frozen = freeze; },
-    async close() {
-      // Stop accepting new connections before draining any remaining polls.
-      await new Promise(resolve => {
-        server.close(resolve);
-        server.closeAllConnections();
-      });
-      await discard(dataDir, 'board store');
+    setNow(iso, { freeze = true } = {}) {
+      if (!validInstant(iso)) throw new RangeError('Invalid board clock time');
+      base = Date.parse(iso); real = performance.now(); frozen = freeze;
     },
+    close: () => closing ??= close(),
   };
 }
 
-// Encode each fixed fixture once per worker, before the first caller can
-// mutate it. V8 preserves shared references (the snapshot and last point
-// share money) without serializing the entire week again for every copy.
-function fixedFixture(build) {
-  let encoded;
-  return (now = NOW, options) => {
-    if (now !== NOW || options !== undefined) return build(now, options);
-    if (encoded) return deserialize(encoded);
-    const first = build(NOW);
-    encoded = serialize(first);
-    return first;
+// Points advance on a fixed grid, even when two snapshots have different
+// receipt times. Cache only the validated default week. JSON copies are
+// independent, with J's one accounting record shared again within each week.
+const DEFAULT_STEP_MINUTES = 4;
+let week;
+export function scenario(now = NOW, options) {
+  if (!validInstant(now)) throw new RangeError('Invalid board scenario time');
+  const end = Date.parse(now) - 30000;
+  let history;
+  if (options === undefined && week && end >= week.last && end < week.last + DEFAULT_STEP_MINUTES * 60000) {
+    history = JSON.parse(week.json);
+    const accounting = history.points[0].desks.j.accounting;
+    for (const point of history.points) point.desks.j.accounting = accounting;
+  } else {
+    history = buildHistory(end, options);
+    if (options === undefined && now === NOW) week = { last: Date.parse(history.generatedAt), json: JSON.stringify(history) };
+  }
+  const snapshot = buildSnapshot(now, history.points.at(-1));
+  const check = validateContract('data', snapshot, { stage: 'ingress' });
+  if (!check.ok) throw new Error(`scenario invalid: ${JSON.stringify(check.errors.slice(0, 5))}`);
+  return { snapshot, history };
+}
+
+// Both generators walk forwards. Resolve the real session bounds once per
+// New York day, including holidays, early closes and changes of UTC offset.
+function sessions() {
+  let day, open, close, midnight;
+  return iso => {
+    if (!day || iso >= midnight) {
+      const session = sessionBounds(iso);
+      day = session.day;
+      open = session.openAt;
+      close = session.closeAt;
+      const tomorrow = new Date(Date.parse(day) + 864e5).toISOString().slice(0, 10);
+      midnight = zonedInstant(tomorrow, '00:00:00', NY);
+    }
+    return { day, rth: open !== null && iso >= open && iso < close };
   };
 }
 
-export const scenario = fixedFixture(buildScenario);
-export const accountScenario = fixedFixture(buildAccountScenario);
+function outageBounds(outage) {
+  if (!Array.isArray(outage) || outage.length !== 2 || !validInstant(outage[0]) ||
+      !validInstant(outage[1]) || outage[0] > outage[1]) throw new RangeError('Invalid fixture outage');
+  return outage.map(Date.parse);
+}
 
 // Deterministic synthetic household: three desks, two desk positions, the two
 // kept holdings, a week of 4-minute history with one outage, and J's captured
 // partial record. Values are cents, so family sums are exact decimals.
-const money = cents => ({ amount: (cents / 100).toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1'), currency: 'EUR' });
+const money = cents => ({ amount: String(cents / 100), currency: 'EUR' });
+const amounts = f => ({ equity: money(f.equity), dayPnl: money(f.dayPnl), openPnl: money(f.openPnl), totalPnl: money(f.totalPnl) });
 const usd = value => ({ amount: String(value), currency: 'USD' });
 function random(seed) { return () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
-function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinutes = 4, outage = ['2026-10-08T15:30:00.000Z', '2026-10-08T18:00:00.000Z'], compact = false } = {}) {
+function buildHistory(end, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinutes = DEFAULT_STEP_MINUTES, outage = ['2026-10-08T15:30:00.000Z', '2026-10-08T18:00:00.000Z'], compact = false } = {}) {
   const R = random(20261014), desks = ['j', 'joe', 'joel'];
   const drift = { j: 0.02, joe: -0.03, joel: 0.05 };
-  const start = Date.parse(historyFrom), end = Date.parse(now) - 30000;
-  const outageStart = Date.parse(outage[0]), outageEnd = Date.parse(outage[1]);
+  if (!validInstant(historyFrom) || Date.parse(historyFrom) > end) throw new RangeError('Invalid board history start');
+  const interval = stepMinutes * 60000;
+  if (!Number.isFinite(stepMinutes) || !Number.isSafeInteger(interval) || interval <= 0) throw new RangeError('Invalid board history step');
+  const start = Date.parse(historyFrom), session = sessions();
+  const [outageStart, outageEnd] = outageBounds(outage);
   const raw = [];
   const level = { j: 499000, joe: 500400, joel: 499500 };
-  for (let t = start; t <= end; t += stepMinutes * 60000) {
-    if (t >= outageStart && t < outageEnd) continue;
-    const iso = new Date(t).toISOString(), { day, rth } = marketSession(iso);
+  for (let t = start; t <= end; t += interval) {
+    if (t >= outageStart && t < outageEnd) {
+      t += (Math.ceil((outageEnd - t) / interval) - 1) * interval;
+      continue;
+    }
+    if (raw.length >= SCHEMAS.history.properties.points.maxItems) throw new RangeError('Too many board history points');
+    const iso = new Date(t).toISOString(), { day, rth } = session(iso);
     if (rth) for (const id of desks) level[id] += Math.round((R() - 0.5 + drift[id]) * 120);
     raw.push({ t: iso, day, cents: { ...level } });
   }
+  if (!raw.length) throw new RangeError('No board history points outside outage');
   const target = { j: 498742, joe: 498346, joel: 502630 };
   const shift = Object.fromEntries(desks.map(id => [id, target[id] - raw[raw.length - 1].cents[id]]));
   for (const r of raw) for (const id of desks) r.cents[id] += shift[id];
@@ -149,13 +225,21 @@ function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinu
     for (const id of desks) {
       const f = { equity: r.cents[id], dayPnl: r.cents[id] - m[id], openPnl: last ? open[id] : 0, totalPnl: r.cents[id] - 500000 };
       for (const k of Object.keys(totals)) totals[k] += f[k];
-      desksOut[id] = { money: Object.fromEntries(Object.entries(f).map(([k, v]) => [k, money(v)])), ...deskMeta[id] };
+      desksOut[id] = { money: amounts(f), ...deskMeta[id] };
     }
-    return { t: r.t, desks: desksOut, totals: Object.fromEntries(Object.entries(totals).map(([k, v]) => [k, money(v)])) };
+    return { t: r.t, desks: desksOut, totals: amounts(totals) };
   });
   const last = points[points.length - 1];
+  const history = { schema: 'inspr.joe.household.history.v2', seq: points.length, generatedAt: last.t, receivedAt: last.t, points, sizeBytes: 0 };
+  measureHistory(history);
+  const check = validateContract('history', history);
+  if (!check.ok) throw new Error(`scenario invalid: ${JSON.stringify(check.errors.slice(0, 5))}`);
+  return history;
+}
+
+function buildSnapshot(now, last) {
   const checked = at(now, -9);
-  const snapshot = {
+  return {
     schema: 'inspr.joe.household.v2', seq: 1001, generatedAt: now, mode: 'PAPER', currency: 'EUR',
     source: { kind: 'live-ib-api', label: 'The desks’ paper book' },
     safety: { halt: false, haltReason: null, gateway: { apiSessionReady: true, checkedAt: checked },
@@ -164,7 +248,7 @@ function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinu
       { id: 'j', label: 'J', state: 'working', stateSince: '2026-10-14T13:31:00.000Z', heartbeatAt: checked,
         action: 'Holding 5 Bank of America (BAC) since 16:05; the exit rule closes it before 21:55.',
         learning: { status: 'iterating', headline: 'Testing a smaller first position against yesterday’s rule', detail: 'A half-size entry is compared with the full-size one', iteration: 18 },
-        money: last.desks.j.money, ...deskMeta.j, moneyEvidence: { status: 'observed', observedAt: checked },
+        ...last.desks.j, moneyEvidence: { status: 'observed', observedAt: checked },
         backfill: { status: 'BEST_AVAILABLE', fullTotalAvailable: false,
           capturedSubtotal: { realizedPnl: usd('-37.13'), method: 'captured-fifo-matched-roundtrips', fromInclusive: '2026-09-10T08:00:00.000Z', throughInclusive: '2026-09-10T08:05:00.000Z',
             points: [[0, '0'], [40, '-4.5'], [95, '-9.2'], [150, '-16.4'], [200, '-21'], [245, '-28.75'], [300, '-37.13']].map(([s, v]) => ({ at: at('2026-09-10T08:00:00.000Z', s), realizedPnl: usd(v) })),
@@ -173,11 +257,11 @@ function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinu
       { id: 'joe', label: 'Joe', state: 'sit-out', stateSince: '2026-10-14T14:02:00.000Z', heartbeatAt: checked,
         action: 'The setup is not clean enough, so Joe is sitting out.',
         learning: { status: 'learning', headline: 'Writing down why the trade was skipped', detail: 'The next review checks if the warning repeats', iteration: 7 },
-        money: last.desks.joe.money, ...deskMeta.joe, moneyEvidence: { status: 'observed', observedAt: checked } },
+        ...last.desks.joe, moneyEvidence: { status: 'observed', observedAt: checked } },
       { id: 'joel', label: 'Joel', state: 'working', stateSince: '2026-10-09T19:45:00.000Z', heartbeatAt: at(now, -11),
         action: 'Holding 3 Coca-Cola (KO) since Fri 9 Oct; no change is planned.',
         learning: { status: 'steady', headline: 'Rule unchanged: Joel is practising patience, not hunting for a new entry', detail: 'Rule unchanged: Joel is practising patience, not hunting for a new entry', iteration: 31 },
-        money: last.desks.joel.money, ...deskMeta.joel, moneyEvidence: { status: 'observed', observedAt: checked } },
+        ...last.desks.joel, moneyEvidence: { status: 'observed', observedAt: checked } },
     ],
     totals: last.totals,
     pnlSources: {
@@ -192,11 +276,6 @@ function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinu
       { desk: null, symbol: 'TSLA', company: 'Tesla', side: 'long', quantity: '1', mark: usd('441.2'), marketValue: usd('441.2'), updatedAt: checked, scope: 'keep' },
     ] },
   };
-  const history = { schema: 'inspr.joe.household.history.v2', seq: points.length, generatedAt: last.t, receivedAt: last.t, points, sizeBytes: 0 };
-  measureHistory(history);
-  const checks = [validateContract('data', snapshot, { stage: 'ingress' }), validateContract('history', history)];
-  for (const check of checks) if (!check.ok) throw new Error(`scenario invalid: ${JSON.stringify(check.errors.slice(0, 5))}`);
-  return { snapshot, history };
 }
 
 // The whole account's recorded history for the design scenario (JOED-156):
@@ -208,10 +287,22 @@ function buildScenario(now, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinu
 // compaction line (80 % of 2 MiB, with room for the budget's pushes; under
 // 10.000 points and 14 days) and every one of the 2.196 days of closes.
 const euros = cents => ({ amount: (cents / 100).toFixed(2), currency: 'EUR' });
+let account;
+export function accountScenario(now = NOW, options) {
+  if (!validInstant(now)) throw new RangeError('Invalid account scenario time');
+  if (now !== NOW || options !== undefined) return buildAccountScenario(now, options);
+  if (account) return JSON.parse(account);
+  const first = buildAccountScenario(now);
+  account = JSON.stringify(first);
+  return first;
+}
+
 function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = ['2026-10-13T09:00:00.000Z', '2026-10-13T11:00:00.000Z'], largest = false } = {}) {
   if (largest) { closeDays = ACCOUNT_CLOSES_DAYS + 1; missingDay = -1; outage = ['2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z']; }
   const R = random(20261029), nowMs = Date.parse(now), end = nowMs - 60000, raw = [];
-  const outageStart = Date.parse(outage[0]), outageEnd = Date.parse(outage[1]);
+  if (!Number.isSafeInteger(closeDays) || closeDays < 1 || closeDays > ACCOUNT_CLOSES_DAYS + 1) throw new RangeError('Invalid account close days');
+  const [outageStart, outageEnd] = outageBounds(outage);
+  const session = sessions();
   const step = (largest ? 2 : 5) * 60000;
   const sample = JSON.stringify({ t: now, account: { observedAt: now, equity: euros(3110000), cash: euros(421277) } }).length + 1;
   const count = largest ? Math.min(9990, Math.floor((ACCOUNT_HISTORY_CAP * 0.8 - 65536) / sample)) : Math.floor(3 * 864e5 / step) + 1;
@@ -219,9 +310,10 @@ function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = [
   for (let t = end - (count - 1) * step; t <= end; t += step) {
     if (t >= outageStart && t < outageEnd) continue;
     const iso = new Date(t).toISOString();
-    if (isRTH(iso)) cents += Math.round((R() - 0.47) * 900);
+    if (session(iso).rth) cents += Math.round((R() - 0.47) * 900);
     raw.push({ iso, cents });
   }
+  if (!raw.length) throw new RangeError('No account history points outside outage');
   const shift = 3148275 - raw.at(-1).cents;
   const points = raw.map(r => ({ t: r.iso, account: { observedAt: r.iso, equity: euros(r.cents + shift), cash: euros(421277) } }));
   const days = [];
