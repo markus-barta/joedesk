@@ -1,10 +1,12 @@
 // JOED-145 fix3: bounded compaction, optional provenance, storage failure and
 // HTTP/worker transport. Synthetic data only; no browser or production store.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { test } from 'node:test';
 import { readFileSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createJoeServer } from '../server.mjs';
+import { immutableJson } from '../server/account-store.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import { compactHistory, appendHistory, measureHistory, historyEnvelope, HISTORY_CAP, HISTORY_WARNING } from '../server/history.mjs';
@@ -36,10 +38,23 @@ function appendLarge(previous, t, continuity) {
   return appendHistory(previous, { generatedAt: p.t, desks: hm.DESK_IDS.map(id => ({ id, ...p.desks[id] })) }, states, p.t, continuity);
 }
 const dirFor = t => { const dir = scratch('joed145-continuity-'); t.after(() => discard(dir, 'JOED-145 synthetic history')); return dir; };
-function seed(dir, count = 1231) {
+function assertHistory(value) {
+  const { ok, errors } = validateContract('history', value);
+  assert.equal(ok, true, JSON.stringify(errors));
+}
+// Share only the immutable seed. Every recovery scenario still writes and
+// reopens its own files, including the cases that fail after a rename.
+const seeds = new Map();
+function seedValue(count) {
+  if (seeds.has(count)) return seeds.get(count);
   const value = historyValue(Array.from({ length: count }, (_, i) => largePoint(START + i * 900e3)));
   measureHistory(value);
-  assert.equal(validateContract('history', value).ok, true, JSON.stringify(validateContract('history', value).errors));
+  assertHistory(value);
+  seeds.set(count, immutableJson(value));
+  return value;
+}
+function seed(dir) {
+  const value = seedValue(1231);
   atomicWrite(join(dir, 'history-state.json'), historyEnvelope(value), HISTORY_CAP);
   return value;
 }
@@ -58,14 +73,17 @@ test('JOED-145: the gate’s 1,231 large rows at 900 seconds keep recording beyo
   assert.ok(history.sizeBytes < HISTORY_CAP);
   t.diagnostic(`gate starting store: ${history.points.length} rows, ${history.sizeBytes} bytes`);
   for (let i = 1231; i <= 16 * 96; i++) {
-    history = appendLarge(history, START + i * 900e3, continuity);
-    assert.ok(history.sizeBytes < HISTORY_CAP);
-    assert.equal(history.points.at(-1).t, iso(START + i * 900e3));
-    assert.equal(history.points[0].t, iso(START));
-    assert.equal(validContinuity(continuity), true);
+    // Like createReadModel, freeze each committed snapshot so the next
+    // append can reuse validated rows. The new row is always checked.
+    history = immutableJson(appendLarge(history, START + i * 900e3, continuity));
+    const label = `append ${i} (seq ${history.seq})`;
+    assert.ok(history.sizeBytes < HISTORY_CAP, label);
+    assert.equal(history.points.at(-1).t, iso(START + i * 900e3), label);
+    assert.equal(history.points[0].t, iso(START), label);
+    assert.equal(validContinuity(continuity), true, label);
   }
   assert.ok(history.compactedThrough);
-  assert.equal(validateContract('history', history).ok, true);
+  assertHistory(history);
   assert.deepEqual(noData(hm.toColumns(history.points, continuity, history.seq)), []);
   t.diagnostic(`900 s append/retention: ${history.points.length} rows, ${history.sizeBytes} bytes (cap ${HISTORY_CAP})`);
 });
@@ -77,10 +95,11 @@ test('JOED-145: complete large-row fixtures at 30–900 s compact comfortably be
     const compacted = compactHistory(points), value = historyValue(compacted.points);
     const continuity = { ...emptyContinuity(1), intervals: compacted.intervals };
     assert.ok(measureHistory(value) < HISTORY_CAP / 4, `${cadence}s has ample headroom`);
-    assert.equal(validateContract('history', value).ok, true, JSON.stringify(validateContract('history', value).errors));
-    assert.ok(Buffer.byteLength(JSON.stringify(continuity)) < CONTINUITY_CAP);
+    assertHistory(value);
+    const bytes = Buffer.byteLength(JSON.stringify(continuity));
+    assert.ok(bytes < CONTINUITY_CAP);
     assert.deepEqual(noData(hm.toColumns(value.points, continuity, value.seq)), []);
-    t.diagnostic(`${cadence} s, ${points.length} raw -> ${value.points.length} kept, ${value.sizeBytes} bytes; sidecar ${Buffer.byteLength(JSON.stringify(continuity))} bytes`);
+    t.diagnostic(`${cadence} s, ${points.length} raw -> ${value.points.length} kept, ${value.sizeBytes} bytes; sidecar ${bytes} bytes`);
   }
 });
 
@@ -99,7 +118,7 @@ test('JOED-145: large rows with independent money extrema retain headroom at the
   const first = compactHistory(points), continuity = { ...emptyContinuity(1), intervals: first.intervals };
   const value = historyValue(first.points);
   assert.ok(measureHistory(value) < HISTORY_WARNING);
-  assert.equal(validateContract('history', value).ok, true);
+  assertHistory(value);
   assert.equal(JSON.stringify(compactHistory(first.points, { continuity })), JSON.stringify(first));
   assert.equal(JSON.stringify(compactHistory(first.points).points), JSON.stringify(first.points));
   assert.deepEqual(noData(hm.toColumns(first.points, continuity)), []);
@@ -110,17 +129,19 @@ test('JOED-145: sidecar persists atomically alongside unchanged v2 rows, survive
   const dir = dirFor(t), original = seed(dir), now = iso(Date.parse(original.points.at(-1).t) + 900e3), writes = [];
   const model = createReadModel({ dataDir: dir, clock: () => now, write(file, ...args) { writes.push(file); atomicWrite(file, ...args); } });
   assert.equal(model.accept(ingress(now)).historyReason, null);
-  const store = JSON.parse(readFileSync(join(dir, 'history-state.json'))), sidecar = JSON.parse(readFileSync(join(dir, 'history-continuity.json')));
+  const bytes = readFileSync(join(dir, 'history-state.json'));
+  const store = JSON.parse(bytes), sidecar = JSON.parse(readFileSync(join(dir, 'history-continuity.json')));
   assert.equal(store.format, 'joedesk.history-store.v2');
   assert.deepEqual(Object.keys(store.value).sort(), ['compactedThrough', 'generatedAt', 'points', 'receivedAt', 'schema', 'seq', 'sizeBytes']);
-  for (const p of store.value.points.slice(0, -1)) assert.equal(JSON.stringify(p), JSON.stringify(original.points.find(raw => raw.t === p.t)), 'point bytes/fields untouched');
-  assert.equal(validateContract('history', store.value).ok, true);
-  assert.equal(store.value.sizeBytes, readFileSync(join(dir, 'history-state.json')).length);
+  const byTime = new Map(original.points.map(p => [p.t, p]));
+  for (const p of store.value.points.slice(0, -1)) assert.equal(JSON.stringify(p), JSON.stringify(byTime.get(p.t)), `${p.t} point bytes/fields untouched`);
+  assertHistory(store.value);
+  assert.equal(store.value.sizeBytes, bytes.length);
   assert.equal(validContinuity(sidecar), true); assert.equal(sidecar.historySeq, store.value.seq);
   assert.ok(sidecar.intervals.length > 0);
-  assert.ok(writes.indexOf(join(dir, 'history-continuity.json')) < writes.indexOf(join(dir, 'history-state.json')));
+  const evidenceWrite = writes.indexOf(join(dir, 'history-continuity.json'));
+  assert.ok(evidenceWrite >= 0 && evidenceWrite < writes.indexOf(join(dir, 'history-state.json')));
   assert.equal(statSync(join(dir, 'history-continuity.json')).mode & 0o777, 0o600);
-  const bytes = readFileSync(join(dir, 'history-state.json'));
   const restart = createReadModel({ dataDir: dir, clock: () => now });
   assert.deepEqual(restart.historyContinuity(), sidecar);
   assert.deepEqual(readFileSync(join(dir, 'history-state.json')), bytes, 'opening provenance does not rewrite History');
@@ -133,7 +154,7 @@ test('JOED-145: sidecar persists atomically alongside unchanged v2 rows, survive
 });
 
 for (const kind of ['missing', 'corrupt', 'future', 'oversized', 'wrong-sequence']) test(`JOED-145: ${kind} sidecar fails closed, preserves damaged bytes and leaves History bytes intact`, t => {
-  const dir = dirFor(t), raw = seed(dir, 100), full = compactHistory(raw.points), history = historyValue(full.points);
+  const dir = dirFor(t), raw = seedValue(100), full = compactHistory(raw.points), history = historyValue(full.points);
   history.compactedThrough = raw.points.at(-1).t; measureHistory(history);
   atomicWrite(join(dir, 'history-state.json'), historyEnvelope(history), HISTORY_CAP);
   const sidecar = { ...emptyContinuity(1), intervals: full.intervals };
@@ -182,8 +203,9 @@ for (const failure of ['sidecar', 'sidecar-committed', 'history', 'history-commi
 test('JOED-145: sibling GET is protected, read-only, uncached and uses the History security headers', async t => {
   const dir = dirFor(t), value = seed(dir), now = iso(Date.parse(value.points.at(-1).t) + 900e3);
   const server = createJoeServer({ dataDir: dir, clock: () => now });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const base = `http://127.0.0.1:${server.address().port}/joe/`, headers = { 'x-auth-request-user': 'joed145-fixture' };
   const route = base + 'history-continuity.json';
   assert.equal((await fetch(route)).status, 401);
@@ -206,14 +228,19 @@ test('JOED-145: sibling GET is protected, read-only, uncached and uses the Histo
   assert.equal(imports['/joe/history-continuity.js'], `/joe/history-continuity.js?v=${release.version}`);
   const before = readFileSync(join(dir, 'history-continuity.json'));
   assert.equal((await fetch(route, { method: 'POST', headers, body: '{}' })).status, 405);
-  assert.equal(await (await fetch(route, { method: 'HEAD', headers })).text(), '');
+  const head = await fetch(route, { method: 'HEAD', headers });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
   assert.deepEqual(readFileSync(join(dir, 'history-continuity.json')), before);
 });
 
 test('JOED-145: real worker transfer and page fallback use the sidecar, including changes without a new History receipt', async t => {
-  const saved = { self: globalThis.self, Worker: globalThis.Worker, fetch: globalThis.fetch };
-  t.after(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete globalThis[key]; else globalThis[key] = value; });
-  const raw = Array.from({ length: 3 * 2880 }, (_, i) => ({ ...largePoint(START), t: iso(START + i * 30e3) }));
+  for (const key of ['self', 'Worker', 'fetch']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+  const base = immutableJson(largePoint(START));
+  const raw = Array.from({ length: 3 * 2880 }, (_, i) => ({ ...base, t: iso(START + i * 30e3) }));
   const full = compactHistory(raw), value = historyValue(full.points); value.compactedThrough = value.generatedAt; measureHistory(value);
   let sidecar = { ...emptyContinuity(value.seq), intervals: full.intervals }, status = 200;
   const calls = [];
@@ -222,10 +249,14 @@ test('JOED-145: real worker transfer and page fallback use the sidecar, includin
     const continuity = String(url).includes('history-continuity.json');
     return Response.json(continuity ? sidecar : value, { status: continuity ? status : 200, headers: { 'X-Joe-Server-Now': value.receivedAt } });
   };
-  let reply;
-  globalThis.self = { postMessage(data, transfer) { reply(structuredClone(data, { transfer })); } };
+  const replies = [];
+  globalThis.self = { postMessage(data, transfer) { replies.push(structuredClone(data, { transfer })); } };
   await import('../public/joe/history-worker.js?joed145-continuity');
-  const poll = () => new Promise(resolve => { reply = resolve; self.onmessage({ data: 'poll' }); });
+  const poll = async () => {
+    await self.onmessage({ data: 'poll' });
+    assert.equal(replies.length, 1, 'one worker reply per poll');
+    return replies.pop();
+  };
   let message = await poll();
   assert.deepEqual(noData(message.columns), []);
   assert.ok(message.columns.continuous.some(Boolean), 'claim flags survive worker buffer transfer');
@@ -242,7 +273,9 @@ test('JOED-145: real worker transfer and page fallback use the sidecar, includin
   assert.deepEqual(noData(feed.feeds.history.value.columns), []);
   sidecar = { ...sidecar, schema: 'joedesk.history-continuity.v99' };
   await feed.refreshHistory(); assert.ok(noData(feed.feeds.history.value.columns).length > 0);
-  for (const [url, init] of calls.filter(([url]) => url.includes('history-continuity'))) {
+  const reads = calls.filter(([url]) => url.includes('history-continuity'));
+  assert.equal(reads.length, 7, 'each worker poll and page refresh rechecks continuity');
+  for (const [, init] of reads) {
     assert.equal(init.cache, 'no-store'); assert.equal(init.credentials, 'same-origin'); assert.equal(init.redirect, 'manual');
   }
 });

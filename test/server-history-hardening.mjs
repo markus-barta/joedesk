@@ -15,7 +15,7 @@ import { appendHistory, compactHistory, historyEnvelope, historyRead, measureHis
   storedHistory, validateHistory } from '../server/history.mjs';
 import { ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, appendAccountClose, appendAccountHistory,
   emptyAccountCloses, emptyAccountHistory, validateAccountHistory, validateAccountCloses } from '../server/account-history.mjs';
-import { openAccountStore } from '../server/account-store.mjs';
+import { immutableJson, openAccountStore } from '../server/account-store.mjs';
 
 const dirFor = t => {
   const dir = scratch('joed-history-safety-');
@@ -23,7 +23,8 @@ const dirFor = t => {
   return dir;
 };
 const accountName = 'account-history-state.json';
-const at = seconds => new Date(Date.parse(valid.data.receivedAt) + seconds * 1000).toISOString();
+const start = Date.parse(valid.data.receivedAt);
+const at = seconds => new Date(start + seconds * 1000).toISOString();
 const eur = amount => ({ amount, currency: 'EUR' });
 const point = t => ({ t, desks: { joe: { money: { equity: eur('1') } } }, totals: {} });
 const account = observedAt => ({ observedAt, equity: eur('2'), cash: eur('-0.00000001') });
@@ -210,6 +211,18 @@ test('stale sequence and orphan claims cannot attach to a newly arriving timesta
   }
 });
 
+test('compaction proves exact 20-minute steps on both sides of a one-millisecond overrun', () => {
+  const base = Date.parse('2026-10-14T08:00:00.000Z'), interval = 20 * 60000;
+  const times = Array.from({ length: 6 }, (_, i) => new Date(base + i * interval + (i >= 3 ? 1 : 0)).toISOString());
+  const rows = times.map(point);
+  const compact = compactHistory(rows);
+  assert.deepEqual(compact.points, [rows[0], rows[2], rows[3], rows[5]]);
+  assert.deepEqual(compact.intervals, [[times[0], times[2]], [times[3], times[5]]]);
+  const proof = { ...emptyContinuity(7), intervals: compact.intervals };
+  assert.deepEqual(compactHistory(compact.points, { continuity: proof }), compact);
+  assert.deepEqual(compactHistory(compact.points).intervals, []);
+});
+
 for (const stage of ['history', 'sidecar-sync', 'restore']) test('history proof remains consistent after failed ' + stage, t => {
   const dataDir = dirFor(t), file = join(dataDir, 'history-state.json'), sidecar = join(dataDir, 'history-continuity.json');
   const value = series([point(at(0)), point(at(3600))]);
@@ -251,7 +264,7 @@ test('a byte-limited sparse page keeps the largest measured UTF-8 suffix with in
     return { t: at(i * 86400), desks: { [key]: { accounting: { detail: '界'.repeat(240), periodStart: at(0),
       method: 'execution-fifo-net-current-fx' }, money: { equity: eur('1.00000001') } } }, totals: {} };
   });
-  const stored = series(points);
+  const stored = immutableJson(series(points));
   assert.equal(historyEnvelope(stored).format, 'joedesk.history-store.v3');
   const { value, continuity } = historyRead(stored, emptyContinuity(stored.seq));
   assert.equal(value.reason, 'history_size_limit');
@@ -261,6 +274,7 @@ test('a byte-limited sparse page keeps the largest measured UTF-8 suffix with in
   assert.equal(value.points.at(-1), points.at(-1));
   const extra = { ...value, points: points.slice(-value.points.length - 1) };
   assert.ok(measureHistory(extra) > CONTRACTS.limits.history);
+  assert.equal(extra.sizeBytes, Buffer.byteLength(encode(extra)));
   assert.equal(stored.points.length, points.length);
   assert.equal(stored.reason, undefined);
   assert.deepEqual(continuity, emptyContinuity(stored.seq));
@@ -280,6 +294,10 @@ test('cached rows still enforce ordering and size, and mutable imports always re
   assert.throws(() => storedHistory(changed), /history_write_failed/);
   const base = { ...emptyAccountHistory(), generatedAt: at(4), receivedAt: at(4), points: a.points };
   assert.equal(validateAccountHistory(base), base);
+  const mutable = structuredClone(base);
+  assert.equal(validateAccountHistory(mutable), mutable);
+  mutable.points[1].account.equity.amount = '01';
+  assert.throws(() => validateAccountHistory(mutable), /contract_invalid/);
   assert.throws(() => validateAccountHistory({ ...base, receivedAt: at(5) }), /contract_invalid/);
   assert.throws(() => validateAccountHistory({ ...base, points: a.points.toReversed() }), /contract_invalid/);
   assert.throws(() => validateAccountHistory({ ...base, generatedAt: at(-3), receivedAt: at(-3) }), /contract_invalid/);
@@ -293,10 +311,12 @@ test('sparse account baselines batch repeat compaction and insert delayed exact 
     const t = at((i - 10000) * 86400);
     return { t, account: account(t) };
   });
-  let value = { ...emptyAccountHistory(), generatedAt: at(0), receivedAt: at(0), points };
+  // The recorder freezes the baseline and each successful append. Reuse
+  // those rows while still exercising both sides of the hourly trigger.
+  let value = immutableJson({ ...emptyAccountHistory(), generatedAt: at(0), receivedAt: at(0), points });
   for (const i of [1, 2, 3, 4, 3601]) {
     const sample = { ...snapshot(i), receivedAt: at(i) };
-    value = appendAccountHistory(value, sample, panelStates({ data: { value: sample } }, at(i)), at(i));
+    value = immutableJson(appendAccountHistory(value, sample, panelStates({ data: { value: sample } }, at(i)), at(i)));
     if (i === 4) assert.equal(value.points.length, 10004);
   }
   assert.ok(value.points.length < 10005);

@@ -23,13 +23,18 @@ function required(condition, message) {
   if (!condition) fail(message);
 }
 
-const closed = value => value?.type === "object" && value.additionalProperties === false && Array.isArray(value.required);
+const closed = value => value?.type === "object" && value.additionalProperties === false &&
+  Array.isArray(value.required) && new Set(value.required).size === value.required.length &&
+  value.required.every(key => typeof key === "string" && Object.hasOwn(value.properties ?? {}, key));
 const exactNames = (value, names) => Array.isArray(value) && value.length === names.length && names.every(name => value.includes(name));
+const revisionPattern = "^fc-[0-9]{6}$";
 
 required(typeof packageJson?.version === "string" && packageJson.version.trim(), "package.json must provide a version");
 required(closed(schema) && schema.$id === "urn:inspr:joe:fleet-config:v1" && schema.required.includes("schema") &&
   schema.properties?.schema?.const === FLEET_CONFIG_SCHEMA && schema.properties.mode?.const === "paper" &&
   schema.required.includes("mode"), "Fleet Config schema must be paper-only");
+required(schema.required.includes("rev") && schema.properties.rev?.type === "string" &&
+  schema.properties.rev.pattern === revisionPattern, "Fleet Config schema must require a six-digit revision");
 const slots = schema.properties.secretSlots, refs = schema.$defs?.secretRefs;
 required(schema.required.includes("secretSlots") && closed(slots) && exactNames(slots.required, ["agenix", "janus"]) &&
   exactNames(Object.keys(slots.properties ?? {}), ["agenix", "janus"]) &&
@@ -41,21 +46,38 @@ required(schema.required.includes("secretSlots") && closed(slots) && exactNames(
 required(closed(actionSchema) && actionSchema.properties?.schema?.const === "inspr.joe.fleet-config.actions.v1",
   "Fleet action-log schema id is invalid");
 const entries = actionSchema.properties.entries;
-required(Array.isArray(actionSchema.required) && actionSchema.required.includes("entries") && actionSchema.required.includes("schema") &&
+required(exactNames(actionSchema.required, ["schema", "entries"]) &&
   entries?.type === "array" && entries.maxItems === 200 && entries.items?.$ref === "#/$defs/action", "Fleet action log must be bounded and validate each action");
 const action = actionSchema.$defs?.action;
 required(closed(action) &&
   ["changedKeys", "outcome"].every(key => action.required.includes(key) && action.properties?.[key]),
   "Fleet action schema must require redacted changed keys and outcomes");
+const fields = ["id", "at", "actor", "revBefore", "revAfter", "changedKeys", "outcome", "reason"];
+required(exactNames(action.required, fields) && exactNames(Object.keys(action.properties), fields),
+  "Fleet action schema must require exactly the eight audit fields");
+for (const key of ["revBefore", "revAfter"]) {
+  const field = action.properties[key];
+  required(exactNames(field?.type, ["string", "null"]) && field.pattern === revisionPattern,
+    `Fleet action ${key} must allow only null or a six-digit revision`);
+}
 const keys = action.properties.changedKeys, names = keys.items?.enum;
 required(keys.type === "array" && keys.maxItems === 24 && keys.uniqueItems === true && keys.items?.type === "string" &&
-  Array.isArray(names) && names.every(name => typeof name === "string") && new Set(names).size === names.length &&
+  Array.isArray(names) && names.every(name => typeof name === "string" && name.length && name.trim() === name) &&
+  new Set(names).size === names.length &&
   exactNames(names.filter(name => /^(secretSlots|tools)\b/i.test(name)), ["secretSlots.[redacted]", "tools.[read-only]"]),
   "Fleet action changed keys must be bounded, unique and redacted");
 required(exactNames(action.properties.outcome.enum, ["pending", "success", "failure"]), "Fleet action outcomes are invalid");
 const validated = validateFleetConfig(example);
-required(validated.ok, `Fleet Config example is invalid: ${validated.errors.join("; ")}`);
+required(typeof validated?.ok === "boolean" && Array.isArray(validated.errors) && validated.ok === (validated.errors.length === 0),
+  "Fleet Config validator must return a boolean ok consistent with its errors array");
+if (!validated.ok) fail(`Fleet Config example is invalid: ${validated.errors.join("; ")}`);
 required(example.rev === "fc-000000" && nextFleetRevision(example.rev) === "fc-000001", "Fleet Config revision fixture is invalid");
+required(nextFleetRevision("fc-999998") === "fc-999999", "Fleet Config must reach its final revision");
+for (const rev of ["fc-999999", "fc-00001", "fc-1000000"]) {
+  let rejected = false;
+  try { nextFleetRevision(rev); } catch { rejected = true; }
+  required(rejected, `Fleet Config must reject advancing revision ${rev}`);
+}
 required(example.mode === "paper", "Fleet Config example must remain paper-only");
 required(!/(?:password|apiKey|tokenValue|secretValue)/i.test(JSON.stringify(example)), "Fleet Config example contains a plaintext-secret field");
 required(slots.required.every(name => Array.isArray(example.secretSlots?.[name]) &&

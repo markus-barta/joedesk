@@ -57,11 +57,23 @@ test('Only a matching continuity claim bridges a long interval after compaction'
   }
 });
 
+test('A claim spanning an inserted reading cannot hide either gap across the repeated Vienna hour', () => {
+  const times = ['2025-10-26T00:15:00.000Z', '2025-10-26T00:35:00.001Z', '2025-10-26T01:15:00.000Z'];
+  const proof = { ...emptyContinuity(7), intervals: [[times[0], times[2]]] };
+  assert.equal(historyCoverageSummary(sample([times[0], times[2]], proof)).gapCount, 0);
+  assert.deepEqual(historyCoverageSummary(sample(times, proof)), {
+    days: 1, firstDate: '2025-10-26', lastDate: '2025-10-26', gapCount: 2,
+    label: 'History · 1 day kept · 26 Oct 2025 · 2 gaps.',
+  });
+  const partial = { ...proof, intervals: [[times[1], times[2]]] };
+  assert.equal(historyCoverageSummary(sample(times, partial)).gapCount, 1);
+});
+
 test('Settings updates coverage separately from the five freshness checks and clears it on sign-out', async t => {
-  const previous = globalThis.document;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const doc = htmlDocument('');
   globalThis.document = doc;
-  t.after(() => { globalThis.document = previous; });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
   const { freshnessSection, renderFreshness } = await builders('settings.js', ['freshnessSection', 'renderFreshness']);
   doc.innerHTML = freshnessSection();
   const line = doc.querySelector('.sec-head #historyCoverage');
@@ -77,6 +89,14 @@ test('Settings updates coverage separately from the five freshness checks and cl
   assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · 1 gap.');
   assert.equal(doc.querySelectorAll('#freshnessRows dt').length, 5);
   assert.equal(doc.querySelector('#freshnessSummary').textContent, '1 of 5 checks current.');
+  // The sequence and receipt are unchanged while the proof appears and expires.
+  const pair = [at(now, -86400), now];
+  feeds.history = sample(pair, { ...emptyContinuity(7), intervals: [pair] });
+  render();
+  assert.equal(line.querySelector('.st.ok').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · continuous.');
+  feeds.history = sample(pair, { ...emptyContinuity(6), intervals: [pair] });
+  render();
+  assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · 1 gap.');
   feeds.history = sample([]);
   render();
   assert.equal(line.textContent, '');
