@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createP4Views, parseResultsGateArgs, selectP4Views, summarizeP4Views, P4_DATE_PATHS } from './results-gate-plan.mjs';
+import { createP4Views, inZoneSubset, parseResultsGateArgs, selectP4Views, summarizeP4Views, P4_DATE_PATHS } from './results-gate-plan.mjs';
 import { realResultsFixtureNames } from './results-fixtures.mjs';
 
 const script = fileURLToPath(new URL('./browser-p4.mjs', import.meta.url));
@@ -14,22 +14,23 @@ const script = fileURLToPath(new URL('./browser-p4.mjs', import.meta.url));
 // Only the status, host zone and output directory vary between runs of
 // the same mode. Always report the unfocused subset, even for focused runs.
 export function planZoneRuns(zones, allViews, { only = [], deferBudget = false } = {}) {
-  const inventory = options => {
-    const views = selectP4Views(options, allViews);
-    return {
-      summary: summarizeP4Views(views, allViews),
-      listing: views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`).join('\n'),
-    };
-  };
-  const baseline = inventory({ zoneSubset: true });
+  // Validate the inventory and focus once. Only build listings for modes
+  // that will actually run. Budget deferral cannot change the static subset.
+  const full = selectP4Views({ only, deferBudget }, allViews);
+  const baseline = allViews.filter(inZoneSubset);
+  const subset = summarizeP4Views(baseline, allViews);
   const modes = new Map();
-  // Budget is full-only, so deferral never changes the subset.
-  if (!only.length) modes.set('subset', baseline);
   const plan = zones.map(run => {
-    if (!modes.has(run.mode)) modes.set(run.mode, inventory({ zoneSubset: run.mode === 'subset', only, deferBudget }));
+    if (!modes.has(run.mode)) {
+      const views = run.mode === 'full' ? full : only.length ? full.filter(inZoneSubset) : baseline;
+      modes.set(run.mode, {
+        summary: views === baseline ? subset : summarizeP4Views(views, allViews),
+        listing: views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`).join('\n'),
+      });
+    }
     return { ...run, ...modes.get(run.mode), status: 'not run', directory: run.timeZone.replaceAll('/', '-') };
   });
-  return { plan, subset: baseline.summary };
+  return { plan, subset };
 }
 
 export function runResultsGate(args, {
@@ -68,14 +69,19 @@ ${subset.groups.map(g => `| ${g.name} | ${g.sensitive} | ${g.independent} |`).jo
   index();
   for (const run of plan) {
     console.log(`Results gate: ${run.mode} in ${run.timeZone} (${run.summary.views} views, ${run.summary.checks} static checks, ${(100 * run.summary.share).toFixed(2)}% of P4; server, page and worker)`);
-    const result = spawn(process.execPath, [script, ...(run.mode === 'subset' ? ['--zone-subset'] : [])], {
-      stdio: 'inherit',
-      env: { ...process.env, TZ: run.timeZone, JOED_QA_DIR: join(qaRoot, run.directory) },
-    });
+    let result;
+    try {
+      result = spawn(process.execPath, [script, ...(run.mode === 'subset' ? ['--zone-subset'] : [])], {
+        stdio: 'inherit',
+        env: { ...process.env, TZ: run.timeZone, JOED_QA_DIR: join(qaRoot, run.directory) },
+      });
+    } catch (error) {
+      result = { status: 1, error };
+    }
     const passed = result.status === 0 && !result.error && !result.signal;
     run.status = passed ? 'passed' : 'failed';
     index();
-    if (result.error) console.error(result.error.message);
+    if (result.error) console.error(`Results gate: ${run.timeZone} failed to start: ${result.error.message}`);
     if (result.signal) console.error(`Results gate: ${run.timeZone} terminated by ${result.signal}`);
     if (!passed) return result.status || 1;
   }

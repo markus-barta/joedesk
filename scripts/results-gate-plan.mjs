@@ -178,10 +178,13 @@ export function createP4Views(realFixtures = []) {
   date('missing-days', 'closed-open-recovery', STANDARD, w => 13 + auditChecks(w));
   add('budget', 'render', [['', '']], { zoneSensitive: false, coverage: 'budget', checks: 9,
     reason: 'Worker/render performance budget; measured only in full runs.' });
+  const paths = Map.groupBy(P4_DATE_PATHS, path => path.representative);
+  const variants = new Set(P4_ZONE_VARIANTS);
+  const setup = Map.groupBy(P4_VIEW_DEPENDENCIES, dependency => dependency.requires);
   for (const view of views) {
-    view.datePaths = P4_DATE_PATHS.filter(path => path.representative === view.name).map(path => path.name);
-    const measured = P4_ZONE_VARIANTS.includes(view.name);
-    const dependencies = P4_VIEW_DEPENDENCIES.filter(d => d.requires === view.name);
+    view.datePaths = paths.get(view.name)?.map(path => path.name) ?? [];
+    const measured = variants.has(view.name);
+    const dependencies = setup.get(view.name) ?? [];
     if (view.datePaths.length || measured || dependencies.length) {
       view.zoneSensitive = true;
       view.reason = [view.datePaths.length ? `Date paths: ${view.datePaths.join(', ')}.` : '',
@@ -227,13 +230,15 @@ export function validateP4Views(views) {
   }
 }
 
+export const inZoneSubset = view => view.group === 'host-timezone' || view.zoneSensitive;
+
 export function selectP4Views({ zoneSubset = false, only = [], deferBudget = false } = {}, views = P4_VIEWS) {
   validateP4Views(views);
   for (const name of only) {
     if (!P4_SCENARIOS.some(s => s.name === name)) throw new Error(`Unknown P4 scenario: ${name}`);
   }
   return views.filter(v => v.group === 'host-timezone' ||
-    ((!only.length || only.includes(v.group)) && (!zoneSubset || v.zoneSensitive) && !(deferBudget && v.group === 'budget')));
+    ((!only.length || only.includes(v.group)) && (!zoneSubset || inZoneSubset(v)) && !(deferBudget && v.group === 'budget')));
 }
 
 export function selectP4Scenarios(options = {}, views = P4_VIEWS) {

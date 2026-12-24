@@ -21,13 +21,18 @@ export function widthPlan(plan, width, part = 'all') {
   return { ...plan, views: [view], matrixCases, opaqueCases, invariantCases, caseCount: matrixCases + opaqueCases + invariantCases };
 }
 
-export function runWidth(width, part) {
+export function runWidth(width, part, script = new URL('./signed-out-pages.mjs', import.meta.url)) {
   return new Promise((resolve, reject) => {
-    const child = new Worker(new URL('./signed-out-pages.mjs', import.meta.url), {
+    const child = new Worker(script, {
       argv: ['--subset'], workerData: { width, part },
     });
-    let tags, failure;
-    child.once('message', report => { tags = report; });
+    let tags, failure, received = false;
+    child.on('message', report => {
+      if (received) failure = new Error(`Signed-out ${width}px ${part} worker sent duplicate reports`);
+      received = true;
+      tags = report;
+    });
+    child.once('messageerror', error => { failure = error; });
     child.once('error', error => { failure = error; });
     child.once('exit', code => {
       if (failure) reject(failure);

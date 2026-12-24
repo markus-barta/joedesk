@@ -98,23 +98,32 @@ export function signedOutCaseTags(plan) {
   ]);
 }
 
-// Contiguous, balanced split of the full matrix's (width, auth shape) blocks.
-// Every shard repeats its widths' preamble regressions (not counted as cases);
-// a width's opaque-only cases run in the shard that holds its last block, so
-// the shards concatenate to exactly the unsharded execution order.
+// Keep whole (width, auth shape) blocks when they divide evenly, including
+// the four CI shards. Otherwise split on complete screen sweeps, counting
+// opaque endpoints too. Every shard still runs its widths' preambles.
 export function shardSignedOutPlan(plan, index, count) {
   if (plan.mode !== 'full') throw new Error('Signed-out shards require the full matrix');
-  const units = plan.views.reduce((n, view) => n + view.matrix.length, 0);
-  if (!Number.isInteger(count) || count < 2 || count > Math.min(MAX_SHARDS, units)) throw new Error(`Signed-out shard count must be 2..${Math.min(MAX_SHARDS, units)}`);
+  const blocks = plan.views.reduce((n, view) => n + view.matrix.length, 0);
+  const limit = Math.min(MAX_SHARDS, blocks);
+  if (!Number.isInteger(count) || count < 2 || count > limit) throw new Error(`Signed-out shard count must be 2..${limit}`);
   if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Signed-out shard index must be 1..${count}`);
+  const whole = blocks % count === 0;
+  const units = whole ? blocks : (plan.matrixCases + plan.opaqueCases) / plan.screens.length;
   const lo = Math.floor((index - 1) * units / count), hi = Math.floor(index * units / count);
   let end = 0;
-  const views = plan.views.flatMap(view => {
+  function take(items, stride = 1) {
     const start = end;
-    end += view.matrix.length;
+    end += items.length / stride;
     if (end <= lo || start >= hi) return [];
-    const matrix = view.matrix.slice(Math.max(0, lo - start), hi - start);
-    return [{ ...view, matrix, opaque: end <= hi ? view.opaque : [], invariant: [] }];
+    return items.slice(Math.max(0, lo - start) * stride, (hi - start) * stride);
+  }
+  const views = plan.views.flatMap(view => {
+    const matrix = whole ? take(view.matrix) : view.matrix.flatMap(entry => {
+      const reasons = take(entry.reasons);
+      return reasons.length ? [{ ...entry, reasons }] : [];
+    });
+    const opaque = whole ? (matrix.length && end <= hi ? view.opaque : []) : take(view.opaque, plan.screens.length);
+    return matrix.length || opaque.length ? [{ ...view, matrix, opaque, invariant: [] }] : [];
   });
   const matrixCases = views.reduce((n, view) => n + view.matrix.reduce((m, entry) => m + entry.reasons.length * plan.screens.length, 0), 0);
   const opaqueCases = views.reduce((n, view) => n + view.opaque.length, 0);
@@ -141,9 +150,12 @@ export function mergeSignedOutShards(plan, reports, { shapes, endpoints }) {
     const label = `${i + 1}/${reports.length}`;
     if (report?.schema !== 'joedesk.signed-out-shard.v1' || report.shard !== label) throw new Error(`shard ${label}: missing or foreign report`);
     const planned = signedOutCaseTags(shardSignedOutPlan(plan, i + 1, reports.length));
-    if (report.caseCount !== planned.length || !Array.isArray(report.tags) || report.tags.length !== planned.length ||
-        planned.some((tag, j) => report.tags[j] !== tag || tag !== expected[position + j])) {
-      throw new Error(`shard ${label}: did not execute exactly its planned cases in order`);
+    if (report.caseCount !== planned.length || !Array.isArray(report.tags) || report.tags.length !== planned.length) {
+      throw new Error(`shard ${label}: expected ${planned.length} planned cases, received ${Array.isArray(report.tags) ? report.tags.length : 'no'} tags (declared ${report.caseCount})`);
+    }
+    const mismatch = planned.findIndex((tag, j) => report.tags[j] !== tag || tag !== expected[position + j]);
+    if (mismatch !== -1) {
+      throw new Error(`shard ${label}: planned cases out of order at #${mismatch + 1}, expected ${planned[mismatch]}`);
     }
     position += planned.length;
     if (!Array.isArray(report.visited)) throw new Error(`shard ${label}: missing transport visits`);
