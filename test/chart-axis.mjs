@@ -11,10 +11,22 @@ const { axis, fixedAxis, eurAxis, changeAxis, axisChoice, axisBound, customAxis,
   drawChart, AXIS_MODES, AXIS_LIMIT, CHART_AXES_KEY, CHART_HINT_KEY, DRAWN_SLACK } = chart;
 const NB = ' ', MINUS = '−';
 
+// A single range sweep builds dozens of independent canvases. Save the
+// original globals once so cleanup cannot reinstall an earlier fixture.
+const fixtures = new WeakSet();
+function saveGlobals(t) {
+  if (fixtures.has(t)) return;
+  fixtures.add(t);
+  for (const key of ['window', 'document', 'matchMedia']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+}
+
 // A browser's storage for one test: a Map, or one that throws like a blocked
 // or full storage. Charts read it through window, as a page does.
 function withStorage(t, store = new Map(), { throws = false } = {}) {
-  const saved = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  saveGlobals(t);
   const localStorage = {
     getItem: key => { if (throws) throw new Error('blocked'); return store.has(key) ? store.get(key) : null; },
     setItem: (key, value) => { if (throws) throw new Error('full'); store.set(key, String(value)); },
@@ -22,7 +34,7 @@ function withStorage(t, store = new Map(), { throws = false } = {}) {
   };
   Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true, writable: true });
   forgetChartMemory();
-  t.after(() => { if (saved) Object.defineProperty(globalThis, 'window', saved); else delete globalThis.window; forgetChartMemory(); });
+  t.after(forgetChartMemory);
   return store;
 }
 // Labels stay at least `gap` px apart on `px` of axis.
@@ -155,19 +167,22 @@ test('JOED-154 axis labels: Money and Change euros; a 2,5 step keeps its decimal
   assert.equal(eurAxis(0.25, 0.25), `€${NB}0,25`);
 });
 
-// drawChart on the Node test DOM. matchMedia answers reduced motion unless a
-// test says otherwise.
+// drawChart remembers first draws by element ID, even across documents.
+let chartId = 0;
 function canvas(t, { reduce = true, height = 300 } = {}) {
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; });
-  globalThis.document = htmlDocument(`<div id="axisChart${Math.random().toString(36).slice(2)}"><div class="ctip"></div></div>`);
+  saveGlobals(t);
+  globalThis.document = htmlDocument(`<div id="axisChart${++chartId}"><div class="ctip"></div></div>`);
   const motion = { reduce };
   globalThis.matchMedia = query => ({ matches: /reduce/.test(query) ? motion.reduce : false });
   const el = document.querySelector('div');
   Object.assign(el, { clientWidth: 600, clientHeight: height, getBoundingClientRect: () => ({ left: 0, top: 0 }) });
   Object.assign(el.querySelector('.ctip'), { offsetWidth: 80, offsetHeight: 40 });
   const svg = () => el.querySelector(':scope > svg');
-  return { el, motion, svg, range: () => [Number(svg().getAttribute('data-ylo')), Number(svg().getAttribute('data-yhi'))] };
+  function range() {
+    const plot = svg();
+    return [Number(plot.getAttribute('data-ylo')), Number(plot.getAttribute('data-yhi'))];
+  }
+  return { el, motion, svg, range };
 }
 const line = (values, x0 = 0) => [{ pts: values.map((v, i) => ({ x: x0 + i, v })), color: 'var(--desk-j)', area: false }];
 
@@ -228,9 +243,8 @@ test('JOED-154 drawChart: Custom is exactly its bounds, says so on the chart and
 
 test('JOED-154 drawChart: a new range glides over the ease time, landing exactly; reduced motion, the first drawing and a new key land at once', t => {
   const c = canvas(t, { reduce: true });
-  const clock = { now: 1000 }, realNow = performance.now;
-  performance.now = () => clock.now;
-  t.after(() => { performance.now = realNow; });
+  const clock = { now: 1000 };
+  t.mock.method(performance, 'now', () => clock.now);
   let again = 0;
   const draw = (values, key = 'change') => drawChart(c.el, { series: line(values), xDomain: [0, values.length - 1], zero: true, yFmt: changeAxis, tickGap: 56, ease: 180, easeKey: key, again: () => { again++; } });
   const first = draw([0, 10]).target;

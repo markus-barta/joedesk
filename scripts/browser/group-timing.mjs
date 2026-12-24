@@ -3,13 +3,14 @@
 export function createGroupTiming({ results, shots, now = () => performance.now() }) {
   const groups = new Map();
   const started = now();
-  let active = 'setup', since = started;
+  let active = 'setup', since = started, invalidClock = false;
   let checks = results.length, screenshots = shots.length, shrank = false, report;
 
   function close(at) {
     // Report this only at finish. Entering cleanup or the worker join
     // must still succeed so every browser gets torn down.
     shrank ||= results.length < checks || shots.length < screenshots;
+    invalidClock ||= !Number.isFinite(at - since) || at < since;
     const group = groups.get(active) ?? { name: active, ms: 0, checks: 0, screenshots: 0 };
     group.ms += at - since;
     group.checks += results.length - checks;
@@ -33,6 +34,7 @@ export function createGroupTiming({ results, shots, now = () => performance.now(
         const ended = now();
         close(ended);
         if (shrank) throw new Error('Browser gate logs must be append-only');
+        if (invalidClock) throw new Error('Browser group clock must be finite and monotonic');
         report = { totalMs: ended - started, groups: [...groups.values()].sort((a, b) => b.ms - a.ms) };
       }
       return report;

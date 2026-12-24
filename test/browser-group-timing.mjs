@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startGroupWorkers, workerPlan } from '../scripts/browser/group-workers.mjs';
 import { createGroupTiming, groupTimingTable } from '../scripts/browser/group-timing.mjs';
+// Include evaluation recovery in the browser orchestration tests run by test:ui.
+import './browser-cdp-promise-collected.mjs';
 
 test('group timing: sums separated blocks, including audit checks and direct screenshots', () => {
   let clock = 100;
@@ -127,6 +129,19 @@ test('group timing rejects a shrinking check or screenshot log', () => {
   }
 });
 
+test('a clock regression cannot hide inside repeated blocks or interrupt cleanup', () => {
+  for (const invalid of [-1, NaN, Infinity]) {
+    let clock = 0;
+    const timing = createGroupTiming({ results: [], shots: [], now: () => clock });
+    timing.enter('design');
+    clock = invalid;
+    timing.enter('design');
+    clock = 50;
+    timing.enter('cleanup');
+    assert.throws(() => timing.finish(), /finite and monotonic/);
+  }
+});
+
 test('functional browser concurrency gives each browser two CPUs, caps at three and never delegates budgets', () => {
   const batches = [['sweep'], ['design', 'lines'], ['other']];
   for (const [cpus, expected] of [[1, 0], [3, 0], [4, 1], [5, 1], [6, 2], [64, 2]]) {
@@ -136,6 +151,9 @@ test('functional browser concurrency gives each browser two CPUs, caps at three 
   assert.throws(() => workerPlan([['budget']]), /Invalid/);
   assert.throws(() => workerPlan(['design']), /Invalid/);
   assert.throws(() => workerPlan([['']]), /Invalid/);
+  for (const name of ['budget ', 'setup', 'cleanup', 'wait for workers', 'host-timezone', 'network']) {
+    assert.throws(() => workerPlan([[name]]), /Invalid/);
+  }
   assert.deepEqual(workerPlan([[], ['design'], [], ['lines']], 4), [['design']]);
   assert.deepEqual(workerPlan([[], []], 6), []);
 });
@@ -159,6 +177,7 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
     results.push({ ac: 'check', name, ok: name !== 'fail', detail: 'evidence' });
     if (name === 'invalid') results[0].ok = 'false';
     if (name === 'rogue') timing.enter('budget');
+    if (name === 'unexpected') timing.enter('a');
     shots.push({ file: name + '.png' });
     if (name === 'large') {
       for (let i = 1; i < 150000; i++) results.push(results[0]);
@@ -172,6 +191,8 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
     }
   }
   await workers.join();
+  timing.enter('network');
+  timing.enter('host-timezone');
   timing.enter('cleanup');
   if (workerData.groups.includes('bad-clock')) timing.finish().totalMs += 1;
   workers.finish(process.argv.slice(2));
@@ -187,12 +208,14 @@ test('browser workers preserve CLI, failures and screenshots, leaving new groups
   const { results, shots, timing, workers } = gate([['a', 'fail'], ['b']]);
   assert.ok(workers.owns('new') && workers.owns('budget'));
   assert.ok(!workers.owns('a') && !workers.owns('b') && !workers.owns('fail'));
+  assert.throws(() => workers.finish(), /must join/);
   await workers.join();
   timing.enter('budget');
   results.push({ name: 'measured', ok: true });
   await workers.join();
   const args = [];
   const table = workers.finish(null, extra => args.push(extra));
+  assert.throws(() => workers.finish(), /already finished/);
   assert.deepEqual(args, [process.argv.slice(2), process.argv.slice(2)]);
   assert.deepEqual(results.map(r => r.name), ['measured', 'a', 'fail', 'b']);
   assert.deepEqual(results[1], { ac: 'check', name: 'a', ok: true });
@@ -221,12 +244,13 @@ test('worker crashes, lost groups, missing reports and conflicting screenshot na
 
 test('worker report faults reject the shared join without an uncaught exit error or partial merge', async () => {
   for (const [name, reason] of [['malformed', /Invalid browser worker report/], ['duplicate', /Duplicate browser worker report/],
-    ['rogue', /isolated budget/], ['bad-clock', /times do not match/],
+    ['rogue', /isolated budget/], ['bad-clock', /times do not match/], ['unexpected', /Unassigned browser group: a/],
     ['invalid', /Invalid browser check/], ['lost-check', /counts do not match/], ['lost-shot', /counts do not match/]]) {
     const { workers, results, shots } = gate([['a'], [name]]);
     const joined = workers.join();
     assert.strictEqual(workers.join(), joined);
     await assert.rejects(joined, reason);
+    assert.throws(() => workers.finish(), /must join/);
     assert.deepEqual([results, shots], [[], []]);
   }
   const { workers, results, shots } = gate([['a'], ['b']]);

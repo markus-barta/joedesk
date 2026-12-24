@@ -3,18 +3,51 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 
 const wrapper = fileURLToPath(new URL('../scripts/with-browser-lock.sh', import.meta.url));
+const source = readFileSync(wrapper, 'utf8');
 const bash = spawnSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
 const date = spawnSync(bash, ['-c', 'command -v date'], { encoding: 'utf8' }).stdout.trim();
+
+test('local quiet-wait changes serialize reservations and roll back rejected updates', async () => {
+  const budget = createQuietWaitBudget(), release = Promise.withResolvers();
+  const first = budget(async state => {
+    const remaining = state.remainingSeconds;
+    await release.promise;
+    state.remainingSeconds = remaining - 20;
+  });
+  const next = budget(state => state.remainingSeconds);
+  release.resolve();
+  await first;
+  assert.equal(await next, 280);
+  await assert.rejects(budget(state => {
+    state.remainingSeconds = 0;
+    throw Error('reservation failed');
+  }), /reservation failed/);
+  assert.equal(await budget(state => state.remainingSeconds), 280);
+});
+
+test('a busy quiet-wait lock costs no extra sleep once inspection consumes the deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0, attempts = 0;
+  t.mock.method(performance, 'now', () => now);
+  const busy = Object.assign(Error('busy'), { code: 'EEXIST' });
+  const budget = createQuietWaitBudget('fixture', {
+    async mkdir() { attempts++; throw busy; },
+    async stat() { now = 2000; return { isDirectory: () => true, mtimeMs: Date.now() }; },
+  });
+  await assert.rejects(budget(assert.fail), error => error === busy);
+  assert.equal(attempts, 1);
+});
 
 function hostWrapper(dir) {
   // Exercise the production fd lifetime; translate only the Linux host path
   // into owned scratch space for macOS. No configurable production lock path.
-  const source = readFileSync(wrapper, 'utf8');
   assert.ok(source.includes('lock_path=/run/joedesk-browser/browser.lock'));
   assert.ok(source.includes('exec 9>> "$lock_path"'));
   const local = join(dir, 'wrapper.sh');
@@ -25,18 +58,16 @@ function hostWrapper(dir) {
 }
 
 test('browser lock defines only the group-shared host path once and never uses /dev/shm', () => {
-  const source = readFileSync(wrapper, 'utf8');
   assert.equal(source.match(/\/run\/joedesk-browser\/browser\.lock/g)?.length, 1);
   assert.match(source, /^lock_path=\/run\/joedesk-browser\/browser\.lock$/m);
   assert.doesNotMatch(source, /\/dev\/shm/);
 });
 
 test('browser lock cannot-open hint names group access', () => {
-  assert.ok(readFileSync(wrapper, 'utf8').includes('shared directory or group access may be missing'));
+  assert.ok(source.includes('shared directory or group access may be missing'));
 });
 
 test('browser lock opens under umask 007 and creates a group-readable and group-writable file', t => {
-  const source = readFileSync(wrapper, 'utf8');
   assert.match(source, /umask 007[\s\S]*exec 9>> "\$lock_path"/);
   const dir = scratch('joed-browser-lock-mode-');
   t.after(() => discard(dir, 'browser lock permissions test'));
@@ -177,25 +208,43 @@ test('exclusive browser shell queues four whole jobs without replacement, retain
   writeFileSync(join(dir, 'flock'), `#!${python.stdout.trim()}
 import fcntl, sys
 assert sys.argv[1:] == ['--exclusive', '--wait', '3600', '--conflict-exit-code', '75', '9']
-fcntl.flock(9, fcntl.LOCK_EX)
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print('queued', flush=True)
+    fcntl.flock(9, fcntl.LOCK_EX)
 `, { mode: 0o700 });
   const workload = join(dir, 'workload.mjs');
   writeFileSync(workload, `import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 const [log, id] = process.argv.slice(2);
-appendFileSync(log, id + ' enter\\n');
-await new Promise(resolve => setTimeout(resolve, 80));
-appendFileSync(log, id + ' middle\\n');
-await new Promise(resolve => setTimeout(resolve, 80));
+const releases = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+for (const phase of ['enter', 'middle']) {
+  appendFileSync(log, id + ' ' + phase + '\\n');
+  console.log(phase);
+  if ((await releases.next()).value !== 'continue') throw Error('missing phase release');
+}
 appendFileSync(log, id + ' exit\\n');
 process.exitCode = id === '1' ? 7 : 0;
 `);
   const step = join(dir, 'step');
   writeFileSync(step, 'test "$JOED_BROWSER_LOCK_STATE" = held\ntest -z "$JOED_BROWSER_LOCK_REASON"\n"$JOED_TEST_NODE" "$JOED_TEST_WORKLOAD" "$JOED_TEST_LOG" "$1"\n');
+  // Hold the first real workload until every other process has actually
+  // contended for fd 9. Release subsequent phases on their own signals.
+  const queued = new Set(), ready = Promise.withResolvers();
   const workers = Array.from({ length: 4 }, (_, id) => {
     const child = spawn(bash, [local, step, String(id)], {
       env: { ...process.env, PATH: dir, RUNNER_ENVIRONMENT: 'self-hosted', JOED_TEST_LOCK: lock, JOED_TEST_NODE: process.execPath,
         JOED_BROWSER_LOCK_REASON: 'stale reason',
-        GITHUB_STEP_SUMMARY: join(dir, `summary-${id}`), JOED_TEST_WORKLOAD: workload, JOED_TEST_LOG: log }, stdio: ['ignore', 'ignore', 'pipe'],
+        GITHUB_STEP_SUMMARY: join(dir, `summary-${id}`), JOED_TEST_WORKLOAD: workload, JOED_TEST_LOG: log }, stdio: ['pipe', 'pipe', 'pipe'], signal: t.signal,
+    });
+    t.after(() => child.stdin.end());
+    createInterface({ input: child.stdout }).on('line', line => {
+      if (line === 'queued') {
+        queued.add(id);
+        if (queued.size === 3) ready.resolve();
+      } else if (line === 'enter') ready.promise.then(() => child.stdin.write('continue\n'));
+      else if (line === 'middle') child.stdin.end('continue\n');
     });
     let stderr = '';
     child.stderr.on('data', chunk => { stderr += chunk; });
@@ -207,6 +256,7 @@ process.exitCode = id === '1' ? 7 : 0;
     });
   });
   await Promise.all(workers);
+  assert.equal(queued.size, 3, 'all other jobs waited on the first holder');
   const lines = readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(lines.length, 12, 'every waiting job executes all phases');
   const seen = new Set();
