@@ -13,7 +13,8 @@ import { scenario } from '../scripts/browser/board.mjs';
 const hm = await import('../public/joe/history-model.js');
 const { wheelIntent, createWheelLatch, wheelPixels, wheelZoomFactor, overviewTargets } = await import('../public/joe/chart.js');
 const { HS, historyChart, wallTicks, historyPointDetails } = await import('../public/joe/history.js');
-const { axisLabels, compareLine } = await builders('history.js', ['axisLabels', 'compareLine']);
+const { axisLabels, compareLine, overviewSvg, bookkeepingHtml } = await builders('history.js',
+  ['axisLabels', 'compareLine', 'overviewSvg', 'bookkeepingHtml']);
 const { compactPoints, compactHistory, boundHistory, measureHistory, HISTORY_WARNING } = await import('../server/history.mjs');
 const { emptyContinuity, continuityClaims } = await import('../public/joe/history-continuity.js');
 const { CONTRACTS, validateContract } = await import('../contracts/index.mjs');
@@ -517,24 +518,56 @@ test('JOED-145 bands: hatched only where every chosen desk lacks numbers for mor
 const row = (ms, values) => ({ t: new Date(ms).toISOString(), totals: {},
   desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, { money: values[id] === undefined ? {} : { equity: values[id] === null ? null : { amount: String(values[id]), currency: 'EUR' } } }])) });
 
+test('empty History shows only an estimate and never compares future rows', () => {
+  for (const cols of [hm.toColumns([]), hm.toColumns([row(K0 + 1, { j: 0, joe: 1 })])]) {
+    const bounds = hm.keptRange(cols, K0);
+    assert.deepEqual(bounds, [K0 - DAY, K0]);
+    const { observed, gaps } = hm.continuitySeries(cols, 'j', 'all', K0);
+    assert.deepEqual(observed, []);
+    assert.deepEqual(gaps.map(group => group.map(p => p.x)), [bounds]);
+    assert.ok(gaps[0].every(p => p.estimated && p.assumption === 'no-history-baseline'));
+    assert.deepEqual(hm.sharedWindowCompare(cols, ['j', 'joe'], bounds, K0), { ok: false, reason: 'insufficient-points' });
+  }
+});
+
+test('History compares real zeroes and keeps sub-cent changes on extreme balances exact', () => {
+  const end = K0 + MIN, ids = ['j', 'joe'];
+  const cols = hm.toColumns([row(K0, { j: 0, joe: '9007199254740993.00000001' }),
+    row(end, { j: 0, joe: '9007199254740993.00000000' })]);
+  const zeroes = hm.continuitySeries(cols, 'j', 'all', end);
+  assert.deepEqual(zeroes.observed, [{ x: K0, y: 0 }, { x: end, y: 0 }]);
+  assert.deepEqual(zeroes.gaps, []);
+  const comparison = hm.sharedWindowCompare(cols, ids, [K0, end], end);
+  assert.equal(comparison.ok, true);
+  const [flat, falling] = comparison.desks;
+  assert.deepEqual([flat.startUnits, flat.endUnits, flat.pct], [0n, 0n, null]);
+  assert.equal(falling.endUnits - falling.startUnits, -1n);
+  assert.ok(falling.pct < 0);
+  assert.deepEqual(hm.changeExtremes([0, NaN, -1e30, 1e30, 0]), [-1e30, 2e30]);
+});
+
 // The producer's stream: rows every 30 s, every 900 s overnight (22:00 to
 // 06:00 UTC, the scheduler's slowest regime) unless `night` is off, none
 // inside an outage. Through the server's own compaction (server/history.mjs)
 // a pass runs whenever the store holds more than `cap` rows, as boundHistory
 // does at its size warning, and marks the newest row it thinned. Money moves
 // a few cents every row, as on a trading day.
-function stream({ days = 2, cap = Infinity, outages = [], night = true } = {}) {
+function stream({ days = 2, cap = Infinity, outages = [], night = true, limit = Infinity } = {}) {
   let seed = 7, points = [], thinnedThrough = null, passes = 0;
   const continuity = emptyContinuity(1);
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const cents = { j: 500000, joe: 500000, joel: 500000 };
-  for (let t = K0; t < K0 + days * DAY;) {
+  const values = {};
+  for (let t = K0; t < K0 + days * DAY && points.length < limit;) {
     if (!outages.some(([a, b]) => t >= a && t < b)) {
-      for (const id of hm.DESK_IDS) cents[id] += Math.round((rand() - 0.5) * 40);
-      points.push(row(t, Object.fromEntries(hm.DESK_IDS.map(id => [id, cents[id] / 100]))));
+      for (const id of hm.DESK_IDS) {
+        cents[id] += Math.round((rand() - 0.5) * 40);
+        values[id] = cents[id] / 100;
+      }
+      points.push(row(t, values));
       if (points.length > cap) { const compacted = compactHistory(points, { continuity }); points = compacted.points; continuity.intervals = compacted.intervals; thinnedThrough = Date.parse(points.at(-1).t); passes++; }
     }
-    const hour = new Date(t).getUTCHours();
+    const hour = (t % DAY) / HOUR;
     t += night && (hour >= 22 || hour < 6) ? 900e3 : 30e3;
   }
   return { points, continuity, thinnedThrough, passes, end: Date.parse(points.at(-1).t) };
@@ -635,10 +668,10 @@ test('JOED-145 compaction: never across a gap, both ends of every run kept, ever
   let points = raw;
   const continuity = emptyContinuity(1);
   for (const pass of [1, 2, 3]) {
-    const before = points;
+    const before = new Set(points);
     const compacted = compactHistory(points, { continuity });
     points = compacted.points; continuity.intervals = compacted.intervals;
-    assert.ok(points.length < raw.length / 4 && points.every(p => before.includes(p)), `pass ${pass}: ${points.length} of the rows before it, unchanged`);
+    assert.ok(points.length < raw.length / 4 && points.every(p => before.has(p)), `pass ${pass}: ${points.length} of the rows before it, unchanged`);
     assert.deepEqual(gapsIn(points, continuity), gaps, `pass ${pass}: exactly the gaps the stream had, none merged across, none made by thinning`);
     for (const p of ends) assert.ok(points.includes(p), `pass ${pass}: ${p.t} ends a run and is kept`);
     assert.ok(continuity.intervals.length > 0, `pass ${pass}: explicit continuous thinned intervals`);
@@ -652,7 +685,8 @@ test('JOED-145 compaction: the size cap still holds, every gap kept', () => {
   // with two outages, until the store passes its size warning.
   const accounting = { periodStart: '2026-10-01T04:00:00.000Z', method: 'execution-fifo-net-current-fx', detail: 'é'.repeat(240) };
   const outages = [[K0 + 5 * HOUR, K0 + 6 * HOUR], [K0 + 20 * HOUR, K0 + 20 * HOUR + 25 * MIN]];
-  const points = stream({ days: 2, outages, night: false }).points.slice(0, 4000);
+  const points = stream({ days: 2, outages, night: false, limit: 4000 }).points;
+  assert.equal(points.length, 4000);
   for (const p of points) for (const id of hm.DESK_IDS) p.desks[id] = { ...p.desks[id], accounting, historyBasis: `${id}.paper.v2` };
   const value = { schema: CONTRACTS.contracts.history, seq: 1, generatedAt: points.at(-1).t, receivedAt: points.at(-1).t, points, sizeBytes: 0 };
   const original = points.slice(), gaps = gapsIn(original);
@@ -663,14 +697,18 @@ test('JOED-145 compaction: the size cap still holds, every gap kept', () => {
   assert.equal(value.compactedThrough, original.at(-1).t);
   assert.equal(validateContract('history', value).ok, true, 'the contract is unchanged and still holds');
   assert.deepEqual(gapsIn(value.points, continuity), gaps, 'both gaps kept');
-  assert.ok(value.points.every(p => original.includes(p)), 'kept rows are unchanged');
+  const originals = new Set(original);
+  assert.ok(value.points.every(p => originals.has(p)), 'kept rows are unchanged');
 });
 
 
 test('JOED-145 absolute-grid compaction is byte-idempotent, including the 2,880-row reproduction', () => {
+  // The runs are prefixes of one immutable stream. Only timestamps vary.
+  const flat = row(K0, { j: 5000, joe: 5000, joel: 5000 });
+  const stream = immutableJson(Array.from({ length: 14 * 2880 }, (_, i) =>
+    ({ ...flat, t: new Date(K0 + i * 30e3).toISOString() })));
   for (const days of [1, 3, 14]) {
-    const points = immutableJson(Array.from({ length: days * 2880 }, (_, i) =>
-      row(K0 + i * 30e3, { j: 5000, joe: 5000, joel: 5000 })));
+    const points = Object.freeze(stream.slice(0, days * 2880));
     const before = JSON.stringify(points), first = compactPoints(points);
     assert.equal(JSON.stringify(compactPoints(first)), JSON.stringify(first), `${days} days: no sidecar needed for row idempotence`);
     const full = compactHistory(points), continuity = { ...emptyContinuity(1), intervals: full.intervals };
@@ -683,8 +721,7 @@ test('JOED-145 absolute-grid compaction is byte-idempotent, including the 2,880-
   }
 });
 
-test('multi-year Curve dates span the plot and overview without one grid line per day', async () => {
-  const { overviewSvg } = await builders('history.js', ['overviewSvg']);
+test('multi-year Curve dates span the plot and overview without one grid line per day', () => {
   const start = Date.parse('1990-04-04T11:00:00.000Z'), end = K0;
   assert.equal(wallTicks(K0, K0 + 100 * DAY, 1440).length, 100);
   assert.deepEqual(wallTicks(K0, K1, 0), []);
@@ -749,8 +786,7 @@ test('a single new observation still shows the estimated baseline for an absent 
   assert.match(h.key('End'), /J €.0,00 observed\nJoe €.5\.000,00 estimated/);
 });
 
-test('incomplete bookkeeping keeps the independent result without drawing through missing money', async () => {
-  const { bookkeepingHtml } = await builders('history.js', ['bookkeepingHtml']);
+test('incomplete bookkeeping keeps the independent result without drawing through missing money', () => {
   const render = desks => bookkeepingHtml({ feeds: { data: { value: { desks } } }, states: {} });
   assert.match(render(undefined), /first valid snapshot/);
   const realizedPnl = { amount: '1.23', currency: 'EUR' }, point = { at: new Date(K0).toISOString(), realizedPnl };

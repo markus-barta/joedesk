@@ -6,14 +6,13 @@ import { runInNewContext } from 'node:vm';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import { cashSessionSnapshot, designSnapshot, switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
-import { preflightSnapshot } from '../scripts/browser/board.mjs';
+import { preflightSnapshot, valid } from '../scripts/browser/board.mjs';
 import { collapsedMoneySummariesOk } from '../scripts/browser/desk-disclosures.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
 const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft, renderDesk, marketBlock, marketTitle } = await import('../public/joe/desk.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 // JOED-156: the whole-account block has its own slot in the page.
 const A = await import('../public/joe/account.js');
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const cell = (state, reason = null, value = null, retained = false) => ({ state, reason, value, retained });
 function context() {
   const feeds = { data: { value: structuredClone(valid.data) } }, now = valid.data.receivedAt;
@@ -107,8 +106,10 @@ test('the phone session label wraps and only an empty board warning collapses', 
 });
 
 test('JOED-163: switch-set collapsed summaries keep attributed faults and one complete accessible reason', () => {
+  // The builder also generates a week of History. Only the snapshot varies here.
+  const baseline = switchSetSnapshot();
   for (const reason of ['not_exact_yet', 'source_unavailable', 'not_exact_yet']) {
-    const data = switchSetSnapshot(); data.receivedAt = data.generatedAt;
+    const data = structuredClone(baseline); data.receivedAt = data.generatedAt;
     for (const bag of [data.totals, ...data.desks.map(d => d.money)]) for (const field of Object.keys(bag.reasons)) bag.reasons[field] = reason;
     for (const source of Object.values(data.pnlSources)) source.reason = reason;
     const feeds = { data: { value: data } }, now = data.generatedAt, ctx = { feeds, now, states: boardStates(feeds, now) };
@@ -448,14 +449,15 @@ test('Today’s chart renders only with a line: no clock, a day without a sessio
   const session = { columns: toColumns([point('2026-10-13T15:00:00.000Z', '3'), point('2026-10-13T19:00:00.000Z', '4'),
     point('2026-10-14T14:00:00.000Z', '-1'), point('2026-10-14T17:30:00.000Z', '2')]), seq: 4 };
   const tuesday = { columns: toColumns([point('2026-10-13T15:00:00.000Z', '3'), point('2026-10-13T19:00:00.000Z', '4')]), seq: 2 };
-  const ctx = now => ({ ...context(), now });
+  const board = context();
+  const ctx = now => ({ ...board, now });
   // Wed 14 Oct: during the session the line draws; a later redraw after the line vanishes removes the box.
   assert.equal(drawHeroChart(ctx('2026-10-14T17:42:22.000Z'), session), true);
   assert.equal(chart.hidden, false);
   assert.equal(chart.querySelectorAll(':scope > svg').length, 1);
   assert.equal(drawHeroChart(ctx('2026-10-14T22:00:00.000Z'), session), true, 'after the close the session keeps its line');
   for (const [why, view, history] of [
-    ['no clock', { ...context(), now: null }, session],
+    ['no clock', ctx(null), session],
     ['before the open', ctx('2026-10-14T12:00:00.000Z'), tuesday],
     ['a weekend day', ctx('2026-10-17T15:00:00.000Z'), session],
     ['no result points', ctx('2026-10-14T17:42:22.000Z'), { columns: toColumns([]), seq: 0 }],

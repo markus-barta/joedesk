@@ -5,8 +5,9 @@ import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
-const { boardStates } = await import('../public/joe/board-state.js');
+import valid from '../fixtures/valid.json' with { type: 'json' };
 import { copyText } from '../scripts/browser/shots.mjs';
+const { boardStates } = await import('../public/joe/board-state.js');
 const { joinUnits, eur } = await import('../public/joe/format.js');
 const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayBase, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
 const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk, healthPop, desksEyebrow, deskScopeDetails, renderDesk } = await import('../public/joe/desk.js');
@@ -16,15 +17,18 @@ const { cellReason, boardHealthPresentation } = await import('../public/joe/heal
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { tile, two } = await builders('results.js', ['tile', 'two']);
 const { TERMS } = await import('../public/joe/terms.js');
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const money = amount => ({ amount, currency: 'EUR' });
 const cell = (amount, extra = {}) => ({ state: 'fresh', value: amount === null ? null : money(amount), retained: false, reason: null,
   valueReceivedAt: valid.data.receivedAt, ageSeconds: 9, ...extra });
-function context(seconds = 9) {
-  const feeds = { data: { value: structuredClone(valid.data) } };
+// Clone the entire selection so each case owns its edits while cells and
+// source amounts still refer to the same objects within a case.
+function selection(seconds) {
+  const feeds = { data: { value: valid.data } };
   const now = new Date(Date.parse(valid.data.receivedAt) + seconds * 1000).toISOString();
   return { feeds, now, states: panelStates(feeds, now) };
 }
+const fresh = selection(9), stale = selection(75);
+const context = (source = fresh) => structuredClone(source);
 
 for (const [result, base, expected] of [
   ['50', '1000', 500n], ['-50', '1000', -500n], ['0', '1000', 0n],
@@ -236,7 +240,7 @@ test('AC-19 supporting captions and Cash explanation survive phone separator typ
 });
 
 test('shared stale captions appear once, with local subtle state icons intact', () => {
-  const ctx = context(75), board = boardCaptionCell(ctx), doc = htmlDocument(heroLeft(ctx));
+  const ctx = context(stale), board = boardCaptionCell(ctx), doc = htmlDocument(heroLeft(ctx));
   assert.match(doc.querySelector('.board-caption').textContent, /As of 1 min ago · updates are late/);
   assert.doesNotMatch(doc.querySelector('.say').textContent, /updates are late/);
   assert.equal(doc.querySelector('[data-cell="hero.since"] .primary-caption').textContent, '');
@@ -250,7 +254,7 @@ test('shared stale captions appear once, with local subtle state icons intact', 
 });
 
 test('different reasons, ages, retained observations and missing values keep local captions', () => {
-  const ctx = context(75), board = boardCaptionCell(ctx), original = ctx.states['today.openPnl'];
+  const ctx = context(stale), board = boardCaptionCell(ctx), original = ctx.states['today.openPnl'];
   assert.equal(sharesBoardCaption(original, board), true);
   for (const extra of [{ ageSeconds: 74 }, { state: 'broken' }, { retained: true }, { value: null }, { reason: 'producer_frozen' }]) {
     const c = { ...original, ...extra };
@@ -298,7 +302,8 @@ test('Desk scope tips explain the figures outside phone toggles and read-only ho
   const grid = doc.querySelector('#desks');
   grid.children = grid.children.filter(n => typeof n !== 'string');
   doc.querySelector('#acctHero').innerHTML = accountSkeleton();
-  renderDesk(context());
+  const ctx = context();
+  renderDesk(ctx);
   for (const [section, key, meaning, label] of [
     ['#acctHero', 'paperacct', /practice account, including the kept holdings\. Not real money\./, 'Account details'],
     ['#desksEyebrow', 'deskscope', /J, Joe and Joel.*Kept holdings.*midnight in New York.*after fees.*open positions.*until they close/],
@@ -317,7 +322,7 @@ test('Desk scope tips explain the figures outside phone toggles and read-only ho
     assert.match(TERMS[key][1], meaning);
   }
   assert.equal(doc.querySelectorAll('#scr-desk .scope-info').length, 5);
-  assert.match(deskScopeDetails(context()), /session bars.*trade record.*exchange rates.*after the close/);
+  assert.match(deskScopeDetails(ctx), /session bars.*trade record.*exchange rates.*after the close/);
   assert.equal(doc.querySelector('[data-desk-disclosure] .scope-info'), null);
   assert.ok(doc.querySelector('[data-keep]'));
   assert.equal(doc.querySelector('[data-keep] button, [data-keep] a, [data-keep] [tabindex]'), null);

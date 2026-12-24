@@ -97,6 +97,39 @@ test('offline and stale responses age the original snapshot until an advancing p
   check('yellow', 'snapshot_stale');
 });
 
+test('partial polls cannot extend account retention by a millisecond or replace the Results index', async t => {
+  let ms = 0, body = { serverNow: at(0), feeds: { data: { value: sample.data } } };
+  t.mock.method(performance, 'now', () => ms);
+  t.mock.method(globalThis, 'fetch', async url => Response.json(url.endsWith('results.json') ? sample.results : body));
+  const feed = testFeed(t);
+  await feed.refreshState();
+  await feed.refreshResults();
+  const { data, results } = feed.feeds;
+  assert.ok(results.value.index);
+  ms = 3599999;
+  body = { serverNow: at(7200), feeds: { results: { reason: 'refresh_failed' } } };
+  await feed.refreshState();
+  const before = feed.select();
+  assert.equal(before.now, at(3599.999));
+  assert.equal(before.feeds.data.value, data.value);
+  assert.equal(before.feeds.results, results);
+  const account = before.states.paperAccount;
+  assert.deepEqual([account.value, account.retained, account.ageSeconds, account.reason],
+    [sample.data.brokerAccount.equity, true, 3599.999, 'refresh_failed']);
+  ms++;
+  const expired = feed.select().states.paperAccount;
+  assert.deepEqual([expired.value, expired.retained, expired.ageSeconds, expired.outageExpired], [null, false, 3600, true]);
+  assert.equal(feed.feeds.data.value.receivedAt, at(0));
+  const value = structuredClone(sample.data);
+  value.seq++;
+  value.generatedAt = value.receivedAt = value.safety.gateway.checkedAt = value.brokerAccount.observedAt = at(3600);
+  body = { serverNow: at(3600), feeds: { data: { value } } };
+  await feed.refreshState();
+  const recovered = feed.select().states.paperAccount;
+  assert.deepEqual([recovered.state, recovered.value, recovered.valueReceivedAt], ['fresh', value.brokerAccount.equity, at(3600)]);
+  assert.equal(feed.feeds.results, results);
+});
+
 test('new receipts cannot reset a frozen producer at the stale and stopped boundaries', async t => {
   let ms = 0, generatedAdvancedAt = at(0);
   const value = structuredClone(sample.data);
@@ -178,6 +211,8 @@ for (const path of ['page', 'worker']) test(`failed ${path} reads preserve spars
 // Use real HTTP responses, including conditional reads. Only the fixture
 // clock and the choice of which account store can write are controlled here.
 async function board(t, { newerAccountStore = false } = {}) {
+  // Only the injected server clock advances, including intentional rollbacks.
+  t.mock.method(performance, 'now', () => 0);
   const feed = testFeed(t);
   const { dataDir: dir, listen } = boardHttpFixture(t, 'joed-client-feed-');
   if (newerAccountStore) writeFileSync(join(dir, 'account-history-state.json'), JSON.stringify({ format: 'joedesk.account-history.v2' }));
@@ -226,8 +261,9 @@ for (const field of ['equity', 'dayPnl', 'openPnl', 'totalPnl']) {
     time.ms += 1000;
     snapshot();
     await feed.refreshState();
-    assert.equal(feed.select().states[key].state, 'fresh');
-    assert.doesNotMatch(details(feed.select()), /desk total incomplete/);
+    const restored = feed.select();
+    assert.equal(restored.states[key].state, 'fresh');
+    assert.doesNotMatch(details(restored), /desk total incomplete/);
   });
 }
 
@@ -237,8 +273,9 @@ test('Clock rollback never dates future board, gateway, history or results recei
   // The state clock moves on a 15 s poll. Cached records have a 30 s
   // cadence and may not have received their own failure headers yet.
   await feed.refreshState();
+  const rolled = feed.select();
   for (const key of ['history', 'results', 'fleet-config']) {
-    assert.equal(feed.select().states[key].reason, 'clock_regressed', key);
+    assert.equal(rolled.states[key].reason, 'clock_regressed', key);
   }
   await feed.refresh();
   const ctx = feed.select();
@@ -256,8 +293,9 @@ test('Clock rollback never dates future board, gateway, history or results recei
   assert.doesNotMatch(caption, /last good/i);
   time.ms = 0;
   await feed.refresh();
+  const restored = feed.select();
   for (const key of ['gateway', 'paperAccount', 'desks.j.equity', 'history', 'results']) {
-    assert.equal(feed.select().states[key].state, 'fresh', key);
+    assert.equal(restored.states[key].state, 'fresh', key);
   }
 });
 

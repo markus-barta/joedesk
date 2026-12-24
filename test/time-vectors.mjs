@@ -58,6 +58,25 @@ test('time: 2027 spring mismatch spans US 14 March through EU 28 March', () => {
   ]) { assert.equal(productionWall(utc, NY), ny); assert.equal(productionWall(utc, VIENNA), vienna); }
 });
 
+test('time: the next local midnight ends a 23- or 25-hour day in each zone', () => {
+  for (const [zone, day, next, hours, utcMidnight] of [
+    [NY, '2026-03-08', '2026-03-09', 23, '2026-03-08T05:00:00.000Z'],
+    [VIENNA, '2026-03-29', '2026-03-30', 23, '2026-03-28T23:00:00.000Z'],
+    [VIENNA, '2026-10-25', '2026-10-26', 25, '2026-10-24T22:00:00.000Z'],
+    [NY, '2026-11-01', '2026-11-02', 25, '2026-11-01T04:00:00.000Z'],
+  ]) {
+    const start = zonedInstant(day, '00:00:00', zone);
+    const end = zonedInstant(next, '00:00:00', zone);
+    assert.equal(start, utcMidnight, day);
+    assert.equal(feedAge({ receivedAt: start }, end), hours * 3600, day);
+    const last = new Date(Date.parse(end) - 1).toISOString();
+    assert.equal(productionWall(last, zone), `${day} 23:59:59`);
+    assert.equal(productionWall(end, zone), `${next} 00:00:00`);
+    const dateOf = zone === NY ? nyDay : viennaDay;
+    assert.deepEqual([dateOf(last), dateOf(end)], [day, next]);
+  }
+});
+
 test('time: Vienna midnight and ISO week are independent of NY accounting day', () => {
   const before = '2026-10-25T22:59:59.999Z', after = '2026-10-25T23:00:00.000Z';
   assert.equal(viennaDay(before), '2026-10-25'); assert.equal(viennaDay(after), '2026-10-26');

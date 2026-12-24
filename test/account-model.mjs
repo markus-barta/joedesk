@@ -16,14 +16,15 @@ let wire, series;
 const freshHistory = () => JSON.parse(wire ??= JSON.stringify(history()));
 const accountSeries = () => structuredClone(series ??= M.acceptAccountHistory(freshHistory()));
 
+const shortOf = points => M.acceptAccountHistory(body(points, [])).short;
 const flatNight = start => Array.from({ length: 2401 }, (_, i) => point(start + i * 30e3, '985100.10'));
-function compactedChart(points) {
-  const series = M.acceptAccountHistory(body(compactAccountPoints(points), [])).short;
+function compactedChart(series) {
   return M.chartPoints(series, [series.t[0], series.t.at(-1)], series.t.at(-1));
 }
 
 test('JOED-185 (a): a compacted flat 30-second night draws no gap band', () => {
-  const { pts, bands } = compactedChart(flatNight(SNAP - 20 * HOUR));
+  const kept = compactAccountPoints(flatNight(SNAP - 20 * HOUR));
+  const { pts, bands } = compactedChart(shortOf(kept));
   assert.deepEqual(bands, []);
   assert.ok(pts.every(p => p.v === 985100.10), 'every drawn value is the recorded equity');
 });
@@ -32,7 +33,7 @@ test('JOED-185 (b): a real 27-hour hole keeps exactly its original gap band afte
   const before = flatNight(SNAP - 67 * HOUR), after = flatNight(SNAP - 20 * HOUR);
   const edges = [Date.parse(before.at(-1).t), Date.parse(after[0].t)];
   assert.equal(edges[1] - edges[0], 27 * HOUR);
-  const { pts, bands } = compactedChart([...before, ...after]);
+  const { pts, bands } = compactedChart(shortOf(compactAccountPoints([...before, ...after])));
   assert.deepEqual(bands, [edges]);
   assert.equal(pts.filter(p => p.v === null).length, 1, 'the line breaks once, at the real hole');
 });
@@ -44,10 +45,10 @@ test('JOED-185 (c): gateway_unconfirmed runs keep both presence edges and the un
     i >= 17 && i <= 23 ? null : '985100.10', 'gateway_unconfirmed'));
   const kept = compactAccountPoints(points);
   for (const i of [16, 17, 23, 24]) assert.ok(kept.includes(points[i]), `presence edge ${i}`);
-  const series = M.acceptAccountHistory(body(kept, [])).short;
+  const series = shortOf(kept);
   assert.equal(M.reasonAt(series, kept.indexOf(points[17])), 'gateway_unconfirmed');
   assert.equal(M.reasonAt(series, kept.indexOf(points[23])), 'gateway_unconfirmed');
-  assert.deepEqual(compactedChart(points).bands, [[Date.parse(points[16].t), Date.parse(points[24].t)]]);
+  assert.deepEqual(compactedChart(series).bands, [[Date.parse(points[16].t), Date.parse(points[24].t)]]);
 });
 
 test('JOED-167 account calendar: repeated draws preserve consecutive closes across leap days, years and DST', () => {
@@ -89,11 +90,13 @@ test('JOED-158 calendar memo: the 4097th distinct date evicts old successors; re
   const { nextDays, nextDay } = await builders('account-model.js', ['nextDays', 'nextDay']);
   nextDays.clear();
   const start = Date.parse('2000-01-01T12:00:00Z');
+  let day = iso(start).slice(0, 10);
   for (let i = 0; i < 4097; i++) {
-    const day = iso(start + i * DAY).slice(0, 10), expected = iso(start + (i + 1) * DAY).slice(0, 10);
+    const expected = iso(start + (i + 1) * DAY).slice(0, 10);
     assert.equal(nextDay(day), expected, day);
     assert.ok(nextDays.size <= 4096);
     if (i === 4095) assert.equal(nextDays.size, 4096);
+    day = expected;
   }
   assert.equal(nextDays.size, 1);
   assert.equal(nextDays.has('2000-01-01'), false, 'the first successor was evicted');
@@ -402,7 +405,6 @@ test('Account fallback-hour axis labels stay inside the right edge', () => {
 // ---------- Fix round 1 (the Codex gate's findings) ----------
 const T10 = Date.parse('2026-10-14T08:00:00.000Z'); // 10:00 Vienna
 const atMin = m => T10 + m * MIN;
-const shortOf = points => M.acceptAccountHistory(body(points, [])).short;
 
 test('a window deep inside a long run of unavailable samples keeps both gap edges', () => {
   const end = 10008;
