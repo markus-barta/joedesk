@@ -13,19 +13,28 @@ export async function afterStableLayout(selectors, read = layout => layout) {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
       const before = a[i], after = b[i];
-      for (const key in before) if (before[key] !== after[key]) return false;
+      for (const key in before) {
+        const value = before[key];
+        if (value !== after[key] || value === undefined || (typeof value === 'number' && !Number.isFinite(value))) return false;
+      }
       for (const key in after) if (!Object.hasOwn(before, key)) return false;
     }
     return true;
   };
-  let previous;
+  let previous, previousFonts;
   for (;;) {
     await new Promise(requestAnimationFrame);
-    const current = { boxes: __audit.rects(selectors), clientWidth: document.documentElement.clientWidth,
-      scrollWidth: document.documentElement.scrollWidth };
-    if (previous && previous.clientWidth === current.clientWidth && previous.scrollWidth === current.scrollWidth &&
+    const boxes = __audit.rects(selectors), { clientWidth, scrollWidth } = document.documentElement;
+    const current = { boxes, clientWidth, scrollWidth };
+    // A measurement can trigger a new font load. Require both samples to
+    // belong to the same ready promise, even if it changed between frames.
+    const fonts = document.fonts.status === 'loading' ? null : document.fonts.ready;
+    const time = now();
+    if (time <= until && fonts && fonts === previousFonts && Number.isFinite(clientWidth) && Number.isFinite(scrollWidth) &&
+        previous.clientWidth === clientWidth && previous.scrollWidth === scrollWidth &&
         sameBoxes(previous.boxes, current.boxes)) return read(current);
-    if (now() >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous: previous ?? null, current })}`);
+    if (time >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous: previous ?? null, current })}`);
     previous = current;
+    previousFonts = fonts;
   }
 }

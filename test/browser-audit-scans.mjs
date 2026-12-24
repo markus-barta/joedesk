@@ -28,6 +28,12 @@ test('Desk rects retain DOM indices and measure each box once, refreshing visibi
   opacity = 0;
   assert.equal(page.rects(['.detail']).length, 0);
   assert.deepEqual([boxes, parentReads], [6, 2]);
+  opacity = 1;
+  const overlap = page.rects(['.detail', 'section span']);
+  assert.deepEqual(Array.from(overlap, r => r.key), ['.detail#1', '.detail#2', 'section span#1', 'section span#2']);
+  assert.deepEqual([boxes, parentReads], [9, 3], 'one measurement per element, including zero-sized ancestors');
+  children[1].width = 10.001;
+  assert.equal(page.rects(['.detail'])[0].width, 10.001, 'the next frame takes a fresh measurement');
 });
 
 test('contrast composites a shared translucent background once per scan for HTML and SVG text', () => {
@@ -41,8 +47,9 @@ test('contrast composites a shared translucent background once per scan for HTML
   }
   const body = new Element(null, ''), panel = new Element(body, ''), svg = new Element(panel, '', 'svg');
   const labels = [new Element(panel, 'amount'), new Element(panel, 'day'), new Element(svg, 'axis', 'text')];
-  let reads = 0, background = 'rgba(0, 0, 0, 0.5)';
+  let reads = 0, labelStyles = 0, background = 'rgba(0, 0, 0, 0.5)';
   const page = audit({ Element, document: { body, querySelectorAll: () => labels }, getComputedStyle(el) {
+    if (labels.includes(el)) labelStyles++;
     return {
       opacity: 1, color: 'rgb(128, 128, 128)', fill: 'rgb(0, 0, 0)',
       get backgroundColor() {
@@ -57,6 +64,36 @@ test('contrast composites a shared translucent background once per scan for HTML
   background = 'rgb(0,0,0)';
   assert.deepEqual(failures(), [['axis', 1]]);
   assert.equal(reads, 2);
+  assert.equal(labelStyles, labels.length * 2, 'one style per label per scan, including visibility and background');
+});
+
+test('clipping measures each visible label once per scan and catches a transient fractional overhang', () => {
+  let boxes = 0, styles = 0, right = 21;
+  class Element {
+    isConnected = true;
+    tagName = 'DIV';
+    className = 'amount';
+    clientWidth = 20;
+    textContent = 'EUR';
+    childNodes = [{ nodeType: 3, nodeValue: 'E' }, { nodeType: 3, nodeValue: 'UR' }];
+    closest() { return null; }
+    matches() { return false; }
+    getBoundingClientRect() { boxes++; return { width: 20, height: 10, left: 0, right: 20 }; }
+  }
+  const label = new Element();
+  const page = audit({ Element, document: {
+    querySelectorAll: () => [label],
+    createRange: () => ({
+      selectNodeContents(node) { assert.equal(node, label); },
+      getBoundingClientRect: () => ({ left: 0, width: right, right }),
+    }),
+  }, getComputedStyle() { styles++; return { display: 'block', opacity: 1, overflowX: 'visible' }; } });
+  assert.equal(page.clipping().length, 0);
+  right += 0.01;
+  assert.deepEqual(Array.from(page.clipping(), failure => failure.text), ['EUR']);
+  right = 20;
+  assert.equal(page.clipping().length, 0);
+  assert.deepEqual([boxes, styles], [3, 3]);
 });
 
 test('the card sweep catches a transient fault and restores titles and original nodes on success and failure', () => {

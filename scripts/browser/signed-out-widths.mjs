@@ -6,7 +6,8 @@ import { Worker } from 'node:worker_threads';
 import { signedOutCaseTags } from '../signed-out-plan.mjs';
 
 export function parallelWidths(plan, cpus = availableParallelism()) {
-  return plan.mode === 'subset' && plan.views.length === 2 && cpus >= 4;
+  return plan.mode === 'subset' && plan.views.length === 2 && plan.views[0].width !== plan.views[1].width &&
+    Number.isInteger(cpus) && cpus >= 4;
 }
 
 export function widthPlan(plan, width, part = 'all') {
@@ -46,9 +47,13 @@ export function runWidth(width, part, script = new URL('./signed-out-pages.mjs',
 // overlap a third browser slot running the two 80-case comparisons in turn.
 // Run each width's preamble once. Both parts verify all shapes and transports.
 export async function runSignedOutWidths(plan, run = runWidth, cpus = 4) {
+  if (!parallelWidths(plan, cpus)) throw new Error('Parallel signed-out widths require two distinct subset widths and at least four CPUs');
+  const expected = signedOutCaseTags(plan);
+  assert.equal(expected.length, plan.caseCount);
   async function check(width, part) {
+    const planned = signedOutCaseTags(widthPlan(plan, width, part));
     const tags = await run(width, part);
-    assert.deepEqual(tags, signedOutCaseTags(widthPlan(plan, width, part)), `${width}px ${part}: incomplete or reordered signed-out cases`);
+    assert.deepEqual(tags, planned, `${width}px ${part}: incomplete or reordered signed-out cases`);
     return tags;
   }
 
@@ -66,6 +71,6 @@ export async function runSignedOutWidths(plan, run = runWidth, cpus = 4) {
   if (failure) throw failure.reason;
   const tags = results.flatMap(result => result.value);
   assert.equal(tags.length, plan.caseCount);
-  assert.deepEqual(tags, signedOutCaseTags(plan), 'widths must cover the original signed-out plan exactly');
+  assert.deepEqual(tags, expected, 'widths must cover the original signed-out plan exactly');
   return tags.length;
 }

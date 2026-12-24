@@ -1,7 +1,7 @@
 // Test scratch directories (browser profile, board store), made under the
 // system temp folder and removed when done. A workstation sends them to the
-// Trash; a CI runner has none, so there they are deleted outright and no run
-// leaves a directory behind. Only a directory this run made is ever removed.
+// Trash. CI and disposable shard reports use direct removal. Only a directory
+// this run made is ever removed.
 import { lstatSync, mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -10,10 +10,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const made = new Map();
-export function scratch(prefix, parent = tmpdir()) {
+export function scratch(prefix, parent = tmpdir(), { removeOnDiscard = false } = {}) {
+  // join() would normalize an empty prefix or '..' outside the chosen parent.
+  if (typeof prefix !== 'string' || !prefix || prefix === '.' || prefix === '..' || /[/\\\0]/.test(prefix)) {
+    throw new TypeError('Invalid scratch directory prefix');
+  }
   const dir = mkdtempSync(join(resolve(parent), prefix));
   const { dev, ino } = lstatSync(dir, { bigint: true });
-  made.set(dir, { dev, ino });
+  made.set(dir, { dev, ino, removeOnDiscard });
   return dir;
 }
 
@@ -23,13 +27,13 @@ async function remove(dir, owned) {
   if (!current.isDirectory() || current.dev !== owned.dev || current.ino !== owned.ino) {
     throw new Error('Scratch directory changed before cleanup');
   }
-  if (process.env.CI === 'true') {
+  if (owned.removeOnDiscard || process.env.CI === 'true') {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     return true;
   }
   try {
     const [status] = await once(spawn('trash', [dir], { stdio: 'ignore' }), 'close');
-    return status === 0;
+    return status === 0 && !lstatSync(dir, { throwIfNoEntry: false });
   } catch { return false; }
 }
 

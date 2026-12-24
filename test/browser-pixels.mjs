@@ -69,6 +69,33 @@ test('Sub and Up reconstruct complete rows including missing neighbours and wrap
   assert.deepEqual([...pngColours(image).colours], [['rgb(255, 0, 0)', 4], ['rgb(0, 0, 255)', 4]]);
 });
 
+test('flat rows preserve the decoded neighbour for a one-byte Paeth speck and its Up repeat', () => {
+  const pixel = [200, 60, 40, 255], same = [0, 0, 0, 0];
+  const image = png([
+    0, ...pixel, ...pixel,
+    0, ...pixel, ...pixel,
+    2, ...same, ...same,
+    4, ...same, 0, 0, 1, 0,
+    2, ...same, ...same,
+    2, ...same, 0, 0, 255, 0,
+    2, ...same, ...same,
+    3, 100, 30, 20, 128, ...same,
+  ], { width: 2, height: 8, type: 6, split: true });
+  assert.deepEqual([...pngColours(image).colours], [['rgb(200, 60, 40)', 14], ['rgb(200, 60, 41)', 2]]);
+});
+
+test('a valid flat stream cannot hide a second stream or interrupted IDAT chunks', () => {
+  const flat = png([0, 1, 2, 3], { width: 1, height: 1, split: true });
+  const end = flat.subarray(-12);
+  const idat = flat.indexOf('IDAT') - 4;
+  const split = idat + 12 + flat.readUInt32BE(idat);
+  const interrupted = Buffer.concat([flat.subarray(0, split), chunk('tEXt', Buffer.from('note\0gap')), flat.subarray(split)]);
+  assert.throws(() => pngColours(interrupted), /nonconsecutive/);
+  const extra = chunk('IDAT', deflateSync(Buffer.from([0, 9, 8, 7])));
+  assert.throws(() => pngColours(Buffer.concat([flat.subarray(0, -12), extra, end])), /trailing PNG image data/);
+  assert.throws(() => pngColours(png([], { width: 0xffffffff, height: 1 })), /dimensions/);
+});
+
 test('one flat region costs one numeric map write and a single off-colour pixel still fails uniformity', t => {
   const width = 256, height = 64, stride = width * 3 + 1;
   const raw = Buffer.alloc(height * stride);

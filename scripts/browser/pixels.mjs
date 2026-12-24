@@ -12,7 +12,7 @@ function paeth(a, b, c) {
 
 export function pngColours(buffer) {
   if (!buffer.subarray(0, 8).equals(signature)) throw new Error('invalid PNG signature');
-  let pos = 8, width = 0, height = 0, depth = 0, type = 0, ended = false;
+  let pos = 8, width = 0, height = 0, depth = 0, type = 0, ended = false, dataEnded = false;
   const idat = [];
   while (pos < buffer.length) {
     if (pos + 12 > buffer.length) throw new Error('truncated PNG chunk');
@@ -26,18 +26,23 @@ export function pngColours(buffer) {
       if (pos !== 8 || length !== 13 || data[10] || data[11]) throw new Error('invalid PNG header');
       width = data.readUInt32BE(0); height = data.readUInt32BE(4); depth = data[8]; type = data[9];
       if (data[12]) throw new Error('interlaced PNG');
-    } else if (kind === 'IDAT') idat.push(data);
-    else if (kind === 'IEND') {
+    } else if (kind === 'IDAT') {
+      if (dataEnded) throw new Error('nonconsecutive PNG data chunks');
+      idat.push(data);
+    } else if (kind === 'IEND') {
       if (length || pos + 12 !== buffer.length) throw new Error('invalid PNG end');
       ended = true;
       break;
-    }
+    } else if (idat.length) dataEnded = true;
     pos += 12 + length;
   }
   if (!ended || !width || !height || !idat.length) throw new Error('incomplete PNG');
   if (depth !== 8 || ![2, 6].includes(type)) throw new Error(`unsupported PNG (bit depth ${depth}, colour type ${type})`);
   const bpp = type === 6 ? 4 : 3, stride = width * bpp, size = height * (stride + 1);
-  const raw = inflateSync(idat.length === 1 ? idat[0] : Buffer.concat(idat), { maxOutputLength: size });
+  if (width > 0x7fffffff || height > 0x7fffffff || !Number.isSafeInteger(size)) throw new Error('invalid PNG dimensions');
+  const compressed = idat.length === 1 ? idat[0] : Buffer.concat(idat);
+  const { buffer: raw, engine } = inflateSync(compressed, { maxOutputLength: size, info: true });
+  if (engine.bytesWritten !== compressed.length) throw new Error('trailing PNG image data');
   if (raw.length !== size) throw new Error('invalid PNG scanline length');
 
   // Undo the filters in the inflated bytes. A row only needs its own
@@ -45,21 +50,32 @@ export function pngColours(buffer) {
   const counts = new Map();
   // The hidden-control check expects a single background. Count a run
   // across row boundaries, still inspecting each pixel for even one speck.
-  let last, run = 0;
+  let last, run = 0, previous = 0, zeros;
   for (let pos = 0; pos < size; pos += stride + 1) {
     const filter = raw[pos], start = pos + 1, end = start + stride;
     if (filter > 4) throw new Error(`invalid PNG filter ${filter}`);
+    // A flat previous row can extend the run only after an exact byte
+    // comparison. For Up, zero deltas reproduce that row. Keep pointing
+    // at its decoded bytes for the next row's Up, Average or Paeth filter.
+    if (run >= width && (
+      (filter === 0 && raw.compare(raw, previous, previous + stride, start, end) === 0) ||
+      (filter === 2 && raw.compare(zeros ??= Buffer.alloc(stride), 0, stride, start, end) === 0)
+    )) {
+      run += width;
+      continue;
+    }
     // Sub and Up each have one neighbour. The missing left pixel or
     // previous row is zero and needs no reconstruction.
     if (filter === 1) {
       for (let i = start + bpp; i < end; i++) raw[i] += raw[i - bpp];
     } else if (filter === 2) {
-      if (pos) for (let i = start; i < end; i++) raw[i] += raw[i - stride - 1];
+      if (pos) for (let i = start; i < end; i++) raw[i] += raw[previous + i - start];
     } else if (filter) for (let i = start; i < end; i++) {
-      const left = i >= start + bpp, above = i - stride - 1;
+      const left = i >= start + bpp, above = previous + i - start;
       const a = left ? raw[i - bpp] : 0, b = pos ? raw[above] : 0;
       raw[i] += filter === 3 ? (a + b) >> 1 : paeth(a, b, pos && left ? raw[above - bpp] : 0);
     }
+    previous = start;
     for (let i = start; i < end; i += bpp) {
       const rgb = raw[i] << 16 | raw[i + 1] << 8 | raw[i + 2];
       if (last !== rgb) {

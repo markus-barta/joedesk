@@ -27,6 +27,7 @@ async function runCase(fault) {
         refreshes++;
         if (generation === 1) return;
         if (fault === 'still marked') document.marked = true;
+        if (fault === 'late reload' && refreshes === 5) window.__pageGeneration++;
         if (fault !== 'no render') window.__joedesk.renders++;
       } },
       __probeTimers: new Map([[1, () => load(source, generation + (fault === 'double reload' ? 2 : 1))]]),
@@ -51,6 +52,7 @@ async function runCase(fault) {
     },
     async evaluate(expression, options) {
       if (expression.includes('__probeTimers')) assert.equal(options.awaitPromise, false);
+      if (expression.includes('window.__recoveryState()')) assert.match(expression, /await Promise\.all/, 'measure and start refresh in one page task');
       if (expression.includes('Promise.all')) paintedReads.push(expression.includes('requestAnimationFrame'));
       const result = structuredClone(await runInNewContext(expression.replaceAll('import(', 'readModule('), tab));
       if (result && Object.hasOwn(result, 'dom')) bodies.push(result.dom);
@@ -94,6 +96,7 @@ test('one case retains every frozen comparison and probe, without duplicate snap
 test('a late DOM change, extra reload, stale mark or stalled render still fails recovery', async () => {
   await assert.rejects(runCase('late mutation'), /leave the old page frozen/);
   await assert.rejects(runCase('double reload'), /exactly one fresh page load/);
+  await assert.rejects(runCase('late reload'), /exactly one fresh page load/);
   await assert.rejects(runCase('still marked'), /authenticated responses recover/);
   await assert.rejects(runCase('no render'), /recovery resumes renders/);
 });
@@ -111,7 +114,7 @@ test('only the successful account body is encoded once, including across reason 
   const encode = script.slice(script.indexOf('const accountBody ='), script.indexOf('const board ='));
   const router = script.slice(script.indexOf('  const assets ='), script.indexOf('  await page.setFetch('));
   runInNewContext(encode + router, context);
-  for (const [reason, fail503] of [[null, false], ['refresh_failed', false], [null, true], [null, false]]) {
+  for (const [reason, fail503] of [[null, false], ['refresh_failed', false], [null, true], ['feed_not_received', true], [null, false]]) {
     Object.assign(context, { reason, fail503 });
     await handler({ method: 'Fetch.requestPaused', params: { requestId: 'id', request: {
       url: 'http://fixture/joe/account-history.json', method: 'GET',
@@ -122,7 +125,7 @@ test('only the successful account body is encoded once, including across reason 
     assert.deepEqual(JSON.parse(Buffer.from(body, 'base64')), fail503 ? {} : account);
   }
   assert.deepEqual(context.failures, []);
-  assert.equal(encodes, 2, 'one account body, one transient 503');
+  assert.equal(encodes, 2, 'one account body, one shared 503 body with live headers');
 });
 
 test('the signed-out POST wait handles an immediate interception and disarms on timeout or click failure', async () => {

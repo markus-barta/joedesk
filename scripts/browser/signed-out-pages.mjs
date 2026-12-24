@@ -17,11 +17,12 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
 const options = parseSignedOutOptions(process.argv.slice(2));
 const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativeShapes, reasons, screens, endpoints });
 let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
-const f = options.parallel || (!parentPort && parallelWidths(plan)) ? null : pageFixture();
+const fanOut = !parentPort && parallelWidths(plan);
+const f = options.parallel || fanOut ? null : pageFixture();
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
 if (parentPort) plan = widthPlan(plan, workerData.width, workerData.part);
 console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
-if (parallelWidths(plan)) {
+if (fanOut) {
   const started = performance.now();
   const total = await runSignedOutWidths(plan, runWidth, availableParallelism());
   console.log(`${total} signed-out browser cases passed across both widths in ${((performance.now() - started) / 1000).toFixed(1)} s; all native auth shapes exercised on every transport per width`);
@@ -45,7 +46,15 @@ try {
   // Every recovery still loads a new document and workers. Let Chrome
   // reuse immutable modules, styles and their static JSON imports between
   // documents instead of resending their bodies on every probe reload.
-  const assets = new Map();
+  const assets = new Map(), boardOrigin = new URL(board.url).origin;
+  const encodedText = new Map();
+  const encode = payload => {
+    if (typeof payload !== 'string') return Buffer.from(JSON.stringify(payload)).toString('base64');
+    // The same HTML refusals, empty redirects and JSON errors recur across
+    // workers. Only share the bytes, never a request's status or headers.
+    if (!encodedText.has(payload)) encodedText.set(payload, Buffer.from(payload).toString('base64'));
+    return encodedText.get(payload);
+  };
   // The state fixture changes only when the preamble advances its sequence
   // or a new reason selects different panels. Never cache response headers.
   let state;
@@ -97,9 +106,9 @@ try {
     const fulfill = (code, body, headers = []) => browser.send('Fetch.fulfillRequest', { requestId, responseCode: code,
       responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Received-At', value: f.data.receivedAt },
         ...(reason ? [{ name: 'X-Joe-Feed-Reason', value: reason }] : []), ...headers], body }, m.sessionId);
-    const send = (code, payload, headers) => fulfill(code, Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload)).toString('base64'), headers);
+    const send = (code, payload, headers) => fulfill(code, encode(payload), headers);
     try {
-      const local = url.origin === new URL(board.url).origin;
+      const local = url.origin === boardOrigin;
       if (local && request.method === 'POST' && url.pathname === pendingPost?.path) {
         if (url.pathname === '/joe/board-settings.json') settingsValue = { ...JSON.parse(request.postData), reason: null };
         pendingPost.resolve(send); pendingPost = null; return;
@@ -158,7 +167,7 @@ try {
     } catch (error) { failures.push(`interception: ${error.message}`); }
   });
   await page.setFetch([{ urlPattern: '*' }], { strict: true });
-  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === ${JSON.stringify(new URL(board.url).origin)}) {
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === ${JSON.stringify(boardOrigin)}) {
     // A controlled monotonic clock lets the real registered timer callbacks
     // cross minute boundaries without suspending native worker event loops.
     window.__pageGeneration = Number(sessionStorage.getItem('test-page-generation') ?? 0) + 1;
@@ -268,6 +277,7 @@ try {
     }
     assert.equal(await page.evaluate('window.__pageGeneration'), generation + 1, 'validated probe causes exactly one fresh page load');
     await refresh();
+    return generation + 1;
   };
   const go = async screen => {
     await page.evaluate(`location.hash = '#${screen}'`, { awaitPromise: false });
@@ -314,11 +324,17 @@ try {
     // The timer inspection is read-only. Compare across it and the successful
     // reads, then verify the new document using the app's own render barrier:
     // __joedesk.refresh() waits for the scheduled render before it resolves.
-    await probeReload(paused);
-    const { marked, renders } = await page.evaluate('window.__recoveryState()');
-    assert.equal(marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
-    const resumed = await page.evaluate(`(async () => { await ${reads}; return window.__joedesk.renders > ${renders}; })()`);
-    assert.ok(resumed, `${tag}: recovery resumes renders`);
+    const generation = await probeReload(paused);
+    // Sample the mark and start the next reads in the same page task. A
+    // render between CDP commands cannot satisfy the resumed-render check.
+    const recovery = await page.evaluate(`(async () => {
+      const { marked, renders } = window.__recoveryState();
+      await ${reads};
+      return { marked, resumed: window.__joedesk.renders > renders, generation: window.__pageGeneration };
+    })()`);
+    assert.equal(recovery.generation, generation, `${tag}: recovery stayed on exactly one fresh page load`);
+    assert.equal(recovery.marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
+    assert.ok(recovery.resumed, `${tag}: recovery resumes renders`);
     assert.deepEqual(page.errors, [], `${tag}: no render errors`);
     assert.deepEqual(failures, [], 'no routing errors');
     checked++; tags.push(tag);

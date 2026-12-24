@@ -1,14 +1,15 @@
 // Injected into the page: measurements for the craft rules and the AC scans.
 // Returns plain data; the runner decides pass or fail.
 (() => {
-  // Only share ancestor styles within a single synchronous, read-only scan.
-  // A zero-size ancestor can have visible children, so never cache its box test.
+  // Only share styles within a single synchronous, read-only scan. Keep the
+  // computed style for visible nodes so the scan needn't fetch it again.
+  // A zero-size ancestor can have visible children. Test its style separately.
   function shown(el, styles) {
     if (!el || el === document.documentElement) return true;
     if (styles?.has(el)) return styles.get(el);
     const cs = getComputedStyle(el);
     const result = cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0 &&
-      !el.hidden && shown(el.parentElement, styles);
+      !el.hidden && shown(el.parentElement, styles) ? cs : null;
     styles?.set(el, result);
     return result;
   }
@@ -31,19 +32,23 @@
   }
   const over = (top, bottom) => ({ r: top.r * top.a + bottom.r * (1 - top.a), g: top.g * top.a + bottom.g * (1 - top.a), b: top.b * top.a + bottom.b * (1 - top.a), a: 1 });
   const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
-  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
   // Sibling labels and SVG text often share the same background stack.
   // Composite each ancestor once per contrast scan, in paint order.
-  function background(el, cache, base) {
+  function background(el, cache, base, styles) {
     if (!el) return base;
     if (cache.has(el)) return cache.get(el);
-    const color = parseColor(getComputedStyle(el).backgroundColor);
-    const below = color?.a >= 1 ? base : background(el.parentElement, cache, base);
+    const color = parseColor((styles.get(el) ?? getComputedStyle(el)).backgroundColor);
+    const below = color?.a >= 1 ? base : background(el.parentElement, cache, base, styles);
     const bg = color?.a > 0 ? over(color, below) : below;
     cache.set(el, bg);
     return bg;
   }
-  const ownText = el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join('').trim();
+  function ownText(el) {
+    let text = '';
+    for (const child of el.childNodes) if (child.nodeType === 3) text += child.nodeValue;
+    return text.trim();
+  }
   // One visual line. An ellipsis fragment sits inside the text's band; a
   // wrapped second line does not overlap it.
   function lineBands(rects) {
@@ -113,10 +118,10 @@
         // Shared version separators are decorative (aria-hidden); the digits
         // and the canonical accessible name are covered by P6.
         if (!text || !visible(el, styles) || el.closest('.coordinate .separator')) continue;
-        const cs = getComputedStyle(el);
+        const cs = styles.get(el);
         const fg = parseColor(svgText ? cs.fill : cs.color);
         if (!fg) continue;
-        const bg = background(svg ? svg.parentElement : el, backgrounds, base);
+        const bg = background(svg ? svg.parentElement : el, backgrounds, base, styles);
         const value = ratio(over(fg, bg), bg);
         if (value < 4.5) failures.push({ text: text.slice(0, 40), ratio: Number(value.toFixed(2)), cls: el.className?.baseVal ?? el.className });
       }
@@ -127,26 +132,28 @@
       const failures = [];
       for (const el of document.querySelectorAll('body *')) {
         // The two clamped state lines (data-clamp) are measured by clamps().
-        if (el.closest('svg') || !visible(el, styles) || el.closest('[data-clamp]')) continue;
+        if (el.closest('svg') || el.closest('[data-clamp]')) continue;
         // P6 Saved captions have an explicit one-line contract, checked by the
         // P6 browser suite (full title and the field control's description;
         // the Saved line itself never takes focus).
         if (el.matches('[data-saved]')) continue;
+        const box = visibleBox(el, styles);
+        if (!box) continue;
+        const cs = styles.get(el);
         // Household faults may name three independent desk reasons. The
         // capped caption retains its complete accessible text and hover title.
         if (el.matches('.primary-caption.day-caption')) {
-          const cs = getComputedStyle(el), lines = matchMedia('(max-width: 480px)').matches ? 3 : 2;
+          const lines = matchMedia('(max-width: 480px)').matches ? 3 : 2;
           const words = text => text.replace(/\u00a0/g, ' ');
           if (words(el.title) !== words(el.textContent) || el.getAttribute('aria-hidden') === 'true' ||
               cs.webkitLineClamp !== String(lines) || cs.overflowY !== 'hidden' ||
-              Math.abs(el.getBoundingClientRect().height - lines * parseFloat(cs.lineHeight)) > 0.5)
+              Math.abs(box.height - lines * parseFloat(cs.lineHeight)) > 0.5)
             failures.push({ el: 'household caption', why: 'missing full title or fixed-line clamp' });
           continue;
         }
         // Desk status may yield to a one-line check-in. Require the complete
         // native title and the actual ellipsis contract before accepting it.
         if (el.matches('.dcard .state > span[title]')) {
-          const cs = getComputedStyle(el);
           if (el.title !== el.textContent || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.overflowX !== 'hidden') failures.push({ el: 'desk status', why: 'missing full title or ellipsis' });
           continue;
         }
@@ -157,7 +164,6 @@
             if (!this.phoneSessionFits(el)) failures.push({ el: 'phone session label', why: 'incomplete date or title', text: el.textContent });
             continue;
           }
-          const cs = getComputedStyle(el);
           // The page joins units and, on a phone, separators in text (app.js
           // fixUnits), never in a title: the words shown must be the title's.
           if (el.title !== el.textContent || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.overflowX !== 'hidden') failures.push({ el: 'cut line', why: 'missing full title or ellipsis', text: el.textContent.trim().slice(0, 40),
@@ -167,13 +173,11 @@
         // Phone summaries reserve one line, with every reason in the native
         // title and accessible button text. The existing card is one tap away.
         if (el.matches('.disclosure-warning .summary-text')) {
-          const cs = getComputedStyle(el);
           const words = text => text.replace(/\u00a0/g, ' ');
           const full = el.parentElement.querySelector('.vh');
           if (!words(el.title).includes(words(el.textContent)) || words(full?.textContent ?? '') !== words(el.title) || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.height !== '14px' || cs.overflowY !== 'hidden') failures.push({ el: 'phone summary', why: 'missing full reason or fixed-line ellipsis' });
           continue;
         }
-        const cs = getComputedStyle(el);
         if (cs.textOverflow === 'ellipsis' && el.textContent.trim()) failures.push({ el: el.className || el.tagName, why: 'ellipsis' });
         const clips = /(hidden|clip|auto|scroll)/.test(cs.overflowX) && !el.classList.contains('vh') && el.id !== 'tip';
         if (clips && el.scrollWidth > el.clientWidth + 1 && el.textContent.trim()) failures.push({ el: `${el.tagName}.${el.className}`, why: `scroll ${el.scrollWidth} > ${el.clientWidth}`, text: el.textContent.trim().slice(0, 40) });
@@ -182,7 +186,7 @@
         else if (!clips && cs.display !== 'inline' && el.clientWidth > 0 && ownText(el) && !el.closest('.ctip, #tip, .vh')) {
           const range = document.createRange();
           range.selectNodeContents(el);
-          const box = el.getBoundingClientRect(), text = range.getBoundingClientRect();
+          const text = range.getBoundingClientRect();
           const inner = { left: box.left + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0) - 1, right: box.right - (parseFloat(cs.paddingRight) || 0) - (parseFloat(cs.borderRightWidth) || 0) + 1 };
           if (text.width > 0 && (text.left < inner.left || text.right > inner.right)) failures.push({ el: `${el.tagName}.${el.className}`, why: `text ${Math.round(text.left)}–${Math.round(text.right)} outside ${Math.round(inner.left)}–${Math.round(inner.right)}`, text: el.textContent.trim().slice(0, 40) });
         }
@@ -268,7 +272,7 @@
         if (el.closest('svg')) continue;
         const r = visibleBox(el, styles);
         if (!r) continue;
-        const cs = getComputedStyle(el);
+        const cs = styles.get(el);
         if (cs.fontStyle === 'italic' && ownText(el)) out.italics.push(el.className);
         const widths = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(cs[`border${k}Width`]));
         if (widths.some(w => w >= 2) && new Set(widths).size > 1) out.borders.push(el.className);
@@ -295,9 +299,12 @@
       return [...document.querySelectorAll(selector)].filter(el => el.isConnected && el.getBoundingClientRect().width > 0).map(el => ({ v: Number(el.dataset.v), cur: el.dataset.cur ?? 'EUR', w: el.getBoundingClientRect().width, track: el.parentElement.getBoundingClientRect().width }));
     },
     rects(selectors, styles = new Map()) {
-      const out = [];
+      // Overlapping selectors still produce their own ordered keys. Share
+      // the measurement only within this call, never across animation frames.
+      const out = [], boxes = new Map();
       for (const sel of selectors) document.querySelectorAll(sel).forEach((el, i) => {
-        const r = visibleBox(el, styles);
+        if (!boxes.has(el)) boxes.set(el, visibleBox(el, styles));
+        const r = boxes.get(el);
         if (!r) return;
         out.push({ key: `${sel}#${i}`, top: r.top + scrollY, left: r.left, height: r.height, width: r.width });
       });
