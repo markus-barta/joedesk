@@ -194,7 +194,11 @@ function buildHistory(end, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinut
   const interval = stepMinutes * 60000;
   if (!Number.isFinite(stepMinutes) || !Number.isSafeInteger(interval) || interval <= 0) throw new RangeError('Invalid board history step');
   const start = Date.parse(historyFrom), session = sessions();
-  const [outageStart, outageEnd] = outageBounds(outage);
+  // A snapshot-only fixture (P5 switch set) has no interval to interrupt.
+  // Multi-point histories always need an explicit pair of outage bounds.
+  const single = end - start < interval;
+  const [outageStart, outageEnd] = single && Array.isArray(outage) && !outage.length
+    ? [start, start] : outageBounds(outage);
   const raw = [];
   const level = { j: 499000, joe: 500400, joel: 499500 };
   for (let t = start; t <= end; t += interval) {
@@ -209,21 +213,22 @@ function buildHistory(end, { historyFrom = '2026-10-07T00:00:00.000Z', stepMinut
   }
   if (!raw.length) throw new RangeError('No board history points outside outage');
   const target = { j: 498742, joe: 498346, joel: 502630 };
-  const shift = Object.fromEntries(desks.map(id => [id, target[id] - raw[raw.length - 1].cents[id]]));
-  for (const r of raw) for (const id of desks) r.cents[id] += shift[id];
-  const midnight = new Map();
+  const shift = Object.fromEntries(desks.map(id => [id, target[id] - raw.at(-1).cents[id]]));
+  // Rows are chronological. Day changes cancel the constant shift, so
+  // keep one unshifted baseline and apply the shift only at emission.
+  let midnight = raw[0].cents;
   const deskMeta = compact ? { j: { historyBasis: 'j.paper.v2' }, joe: { historyBasis: 'joe.paper.v2' }, joel: { historyBasis: 'joel.paper.v2' } } : {
     j: { accounting: { periodStart: '2026-09-10T04:00:00.000Z', method: 'execution-fifo-net-current-fx', detail: 'J and its sub-desks J2 to J5 are counted together; earlier results are not available.' }, historyBasis: 'j.paper.v2' },
     joe: { historyBasis: 'joe.paper.v2' }, joel: { historyBasis: 'joel.paper.v2' },
   };
   const open = { j: 77, joe: 0, joel: 147 };
   const points = raw.map((r, i) => {
-    const { day } = r;
-    if (!midnight.has(day)) midnight.set(day, { ...(raw[i - 1]?.cents ?? r.cents) });
-    const m = midnight.get(day), last = i === raw.length - 1;
+    if (i && r.day !== raw[i - 1].day) midnight = raw[i - 1].cents;
+    const last = i === raw.length - 1;
     const desksOut = {}, totals = { equity: 0, dayPnl: 0, openPnl: 0, totalPnl: 0 };
     for (const id of desks) {
-      const f = { equity: r.cents[id], dayPnl: r.cents[id] - m[id], openPnl: last ? open[id] : 0, totalPnl: r.cents[id] - 500000 };
+      const equity = r.cents[id] + shift[id];
+      const f = { equity, dayPnl: r.cents[id] - midnight[id], openPnl: last ? open[id] : 0, totalPnl: equity - 500000 };
       for (const k of Object.keys(totals)) totals[k] += f[k];
       desksOut[id] = { money: amounts(f), ...deskMeta[id] };
     }
@@ -298,7 +303,7 @@ export function accountScenario(now = NOW, options) {
 }
 
 function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = ['2026-10-13T09:00:00.000Z', '2026-10-13T11:00:00.000Z'], largest = false } = {}) {
-  if (largest) { closeDays = ACCOUNT_CLOSES_DAYS + 1; missingDay = -1; outage = ['2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z']; }
+  if (largest) { closeDays = ACCOUNT_CLOSES_DAYS + 1; missingDay = -1; outage = [now, now]; }
   const R = random(20261029), nowMs = Date.parse(now), end = nowMs - 60000, raw = [];
   if (!Number.isSafeInteger(closeDays) || closeDays < 1 || closeDays > ACCOUNT_CLOSES_DAYS + 1) throw new RangeError('Invalid account close days');
   const [outageStart, outageEnd] = outageBounds(outage);
@@ -316,12 +321,14 @@ function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = [
   if (!raw.length) throw new RangeError('No account history points outside outage');
   const shift = 3148275 - raw.at(-1).cents;
   const points = raw.map(r => ({ t: r.iso, account: { observedAt: r.iso, equity: euros(r.cents + shift), cash: euros(421277) } }));
-  const days = [];
+  // Step through calendar dates. Subtracting elapsed hours from a Vienna
+  // instant can skip or repeat a day near midnight across a DST change.
+  const days = [], today = Date.parse(viennaDay(now));
   let close = 2980000;
   for (let k = closeDays - 1; k >= 1; k--) {
-    const day = viennaDay(new Date(nowMs - k * 864e5).toISOString());
     close += Math.round((R() - 0.45) * 30000);
     if (k === missingDay) continue;
+    const day = new Date(today - k * 864e5).toISOString().slice(0, 10);
     const t = zonedInstant(day, '22:00:00', VIENNA);
     days.push({ day, t, equity: euros(close), cash: euros(421277), equityAt: t, cashAt: t });
   }
@@ -335,7 +342,10 @@ function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = [
 // live pushes the server compacts at its 6.4 MiB warning, so the live trace
 // uses the largest history that stays below it (7,200 points).
 export function largeScenario(now = NOW, points = 9000) {
-  return scenario(now, { historyFrom: at(now, -(points - 1) * 60 - 60), stepMinutes: 1, outage: ['2000-01-01T00:00:00.000Z', '2000-01-01T00:00:00.000Z'], compact: true });
+  if (!Number.isSafeInteger(points) || points < 1 || points > SCHEMAS.history.properties.points.maxItems) {
+    throw new RangeError('Invalid board history point count');
+  }
+  return scenario(now, { historyFrom: at(now, -points * 60), stepMinutes: 1, outage: [now, now], compact: true });
 }
 // The next snapshot from the same producer: a new sequence and generation
 // time, every check and observation just before it, money moved by cents.

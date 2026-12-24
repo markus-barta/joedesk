@@ -11,8 +11,8 @@ function paeth(a, b, c) {
 }
 
 export function pngColours(buffer) {
-  if (!buffer.subarray(0, 8).equals(signature)) throw new Error('invalid PNG signature');
-  let pos = 8, width = 0, height = 0, depth = 0, type = 0, ended = false, dataEnded = false;
+  if (!Buffer.isBuffer(buffer) || !buffer.subarray(0, 8).equals(signature)) throw new Error('invalid PNG signature');
+  let pos = 8, width = 0, height = 0, depth = 0, type = 0, ended = false, dataEnded = false, palette = false;
   const idat = [];
   while (pos < buffer.length) {
     if (pos + 12 > buffer.length) throw new Error('truncated PNG chunk');
@@ -21,11 +21,16 @@ export function pngColours(buffer) {
     if (crc32(buffer.subarray(pos + 4, pos + 8 + length)) !== buffer.readUInt32BE(pos + 8 + length)) {
       throw new Error('invalid PNG chunk checksum');
     }
+    if (!/^[A-Za-z]{2}[A-Z][A-Za-z]$/.test(kind)) throw new Error('invalid PNG chunk type');
+    if (pos === 8 && kind !== 'IHDR') throw new Error('invalid PNG header');
     const data = buffer.subarray(pos + 8, pos + 8 + length);
     if (kind === 'IHDR') {
       if (pos !== 8 || length !== 13 || data[10] || data[11]) throw new Error('invalid PNG header');
       width = data.readUInt32BE(0); height = data.readUInt32BE(4); depth = data[8]; type = data[9];
       if (data[12]) throw new Error('interlaced PNG');
+    } else if (kind === 'PLTE') {
+      if (palette || idat.length || !length || length > 768 || length % 3) throw new Error('invalid PNG palette');
+      palette = true;
     } else if (kind === 'IDAT') {
       if (dataEnded) throw new Error('nonconsecutive PNG data chunks');
       idat.push(data);
@@ -33,7 +38,10 @@ export function pngColours(buffer) {
       if (length || pos + 12 !== buffer.length) throw new Error('invalid PNG end');
       ended = true;
       break;
-    } else if (idat.length) dataEnded = true;
+    } else {
+      if (kind[0] <= 'Z') throw new Error('unsupported critical PNG chunk');
+      if (idat.length) dataEnded = true;
+    }
     pos += 12 + length;
   }
   if (!ended || !width || !height || !idat.length) throw new Error('incomplete PNG');
@@ -55,11 +63,12 @@ export function pngColours(buffer) {
     const filter = raw[pos], start = pos + 1, end = start + stride;
     if (filter > 4) throw new Error(`invalid PNG filter ${filter}`);
     // A flat previous row can extend the run only after an exact byte
-    // comparison. For Up, zero deltas reproduce that row. Keep pointing
-    // at its decoded bytes for the next row's Up, Average or Paeth filter.
+    // comparison. Zero deltas reproduce that row for Up and Paeth: once
+    // left equals upper-left, Paeth predicts above exactly. Keep pointing
+    // at the decoded bytes for the next row's filter.
     if (run >= width && (
       (filter === 0 && raw.compare(raw, previous, previous + stride, start, end) === 0) ||
-      (filter === 2 && raw.compare(zeros ??= Buffer.alloc(stride), 0, stride, start, end) === 0)
+      ((filter === 2 || filter === 4) && raw.compare(zeros ??= Buffer.alloc(stride), 0, stride, start, end) === 0)
     )) {
       run += width;
       continue;

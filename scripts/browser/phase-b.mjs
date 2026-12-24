@@ -76,17 +76,21 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
       // Disclosures render synchronously. Release any focus in the grid
       // before refreshing, then settle the scroll before taking focus.
       if (index === 0) await openDesk(page, b.url);
-      const restored = await page.evaluate(`(async () => {
+      const selector = mode === 'phone-row' ? '#desk-j .desk-row' : '#desk-j [data-term="today"]';
+      const scroll = `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`;
+      const restored = await settle(page, `
         window.scrollTo(0, 0);
         await document.fonts.ready;
         (${clickDeskDisclosures})(${mode !== 'phone-row'});
         document.activeElement.blur(); document.body.click();
         await window.__joedesk.refresh();
-        return ${initialOrder};
-      })()`);
-      if (!restored) await waitFor(page, initialOrder);
-      const selector = mode === 'phone-row' ? '#desk-j .desk-row' : '#desk-j [data-term="today"]';
-      await settle(page, `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
+        if (!(${initialOrder})) return false;
+        ${scroll}
+      `);
+      if (restored === false) {
+        await waitFor(page, initialOrder);
+        await settle(page, scroll);
+      }
       const before = await readAfterPaint(page, `
         window.__rankAnchor = document.querySelector(${JSON.stringify(selector)});
         if (${JSON.stringify(mode)} === 'pinned-tip') {
@@ -133,7 +137,8 @@ export const mixedHeaderOk = result => result.headerTone === 'warn' && result.he
   /Desk values are not exact(?! yet)/.test(result.details) &&
   copyText(result.details).includes('Exact for Joel; not exact for J · desk ledger not reconciled; not exact for Joe · start-of-day value missing') &&
   !/Today: not exact/.test(result.details);
-export const mixedDesksOk = result => /desk ledger not reconciled/.test(result.j) &&
+export const mixedDesksOk = result => typeof result.joe === 'string' && typeof result.joel === 'string' &&
+  /desk ledger not reconciled/.test(result.j) &&
   result.joeDay?.name === 'Today: not exact · start-of-day value missing' && result.joeDay.title === result.joeDay.name &&
   !/start-of-day value missing/.test(result.joe) && result.joeStatus === null &&
   copyText(result.joeBars) === 'Last sessions' && result.joel.includes('+€5,00');
@@ -201,8 +206,9 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
     const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
     const inspection = `(() => {
       const text = selector => document.querySelector(selector)?.innerText.replace(/\\s/g, '') ?? '';
+      const range = document.createRange();
       const money = Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
-        const range = document.createRange(); range.selectNodeContents(el);
+        range.selectNodeContents(el);
         const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
         return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
       });
@@ -233,7 +239,7 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
         ? await readPhaseBRefresh(page, ready, inspection)
         : await page.evaluate(inspection);
       check('AC-36', `${tag} ${state}: every detail amount fits its own fixed line`, money.length === 9 &&
-        money.every(m => m.left >= 0 && m.right >= 0 && m.height === 26), money);
+        money.every(m => Number.isFinite(m.left) && m.left >= 0 && Number.isFinite(m.right) && m.right >= 0 && m.height === 26), money);
       return { result, boxes };
     };
     let { result, boxes: before } = await inspect('initial');

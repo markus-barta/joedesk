@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { screenshot } from '../scripts/browser/shots.mjs';
 import { parseArgs, privateOutput, SECTIONS, inspectSections, serializeSummary, assertValueFree, passed, restrictOrigin, capture } from '../scripts/preview-capture.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
-import { designSnapshot, designFleet, designActions, NOW, at } from '../scripts/browser/settings-fixtures.mjs';
+import { scenario } from '../scripts/browser/board.mjs';
+import { designFleet, designActions, NOW, at } from '../scripts/browser/settings-fixtures.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import './preview-capture-ci.mjs';
 
@@ -31,7 +32,7 @@ const HEALTH = { version: activeRelease.version, schemaVersion: 'joedesk.contrac
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const opts = out => parseArgs(['--base-url', BASE, '--out', out]);
 function temporary(t) {
-  const dir = scratch('joed-preview-test-');
+  const dir = scratch('joed-preview-test-', undefined, { removeOnDiscard: true });
   fs.chmodSync(dir, 0o700);
   t.after(() => discard(dir, 'preview capture test'));
   return dir;
@@ -257,7 +258,10 @@ function renderedBoard(t) {
   const window = {};
   runInNewContext(fs.readFileSync(new URL('../public/joe/joe-version.js', import.meta.url), 'utf8'), { window });
   globalThis.JoeVersion = window.JoeVersion;
-  const { snapshot, history } = designSnapshot();
+  // Keep the full week, its outage and a masked account in the markup
+  // test. The browser smoke still renders the dense four-minute series.
+  const { snapshot, history } = scenario(NOW, { stepMinutes: 20 });
+  snapshot.brokerAccount.accountHint = 'DU…9981';
   const results = JSON.parse(fs.readFileSync(new URL('../fixtures/results/no-losers.json', import.meta.url)));
   const feeds = { data: { value: { ...snapshot, receivedAt: NOW } },
     history: { value: { ...history, columns: historyModel.toColumns(history.points) } },
@@ -278,9 +282,10 @@ function renderedBoard(t) {
   Object.assign(resultsUI.RS, { period: 'all', cal: resultsModel.ymOf(view.today), sel: view.today });
   const per = resultsModel.periodOf('all', view.today, view.today, view.trackingStart);
   const rollup = chosen => resultsModel.rollup(view.ix, per, chosen, resultsModel.moneyContext(view.ix, view, per, chosen));
-  resultsUI.renderHero(view, per, desks, rollup(desks));
-  resultsUI.renderTiles(rollup(desks));
-  resultsUI.renderBreakdown(view, per, desks, desks.map(id => rollup([id])).concat(rollup(desks)));
+  const total = rollup(desks);
+  resultsUI.renderHero(view, per, desks, total);
+  resultsUI.renderTiles(total);
+  resultsUI.renderBreakdown(view, per, desks, desks.map(id => rollup([id])).concat(total));
   resultsUI.renderCalendar(view, per, desks);
   ui.addTerms(settingsModel.FIELD_TERMS);
   settingsUI.buildSkeleton();
@@ -312,6 +317,7 @@ test('preview sections: the real multi-section board markup passes the entire se
   const summary = JSON.parse(fs.readFileSync(join(dir, 'summary.json')));
   assertValueFree(summary);
   assert.equal(summary.checks.length, 20);
+  assert.doesNotMatch(JSON.stringify(summary), /DU…9981/);
   assert.ok(summary.checks.every(c => c.sections.every(s => s.nonEmpty && s.ok && !s.allowedEmpty)));
   document.querySelector('#kept').remove();
   assert.deepEqual(inspectSections(SECTIONS, false, document).filter(s => !s.present || !s.nonEmpty).map(s => s.id), ['kept']);
@@ -335,6 +341,7 @@ test('preview Results tiles: real values or each dash’s own explanation count;
 
 function fakeBrowser({ failFetch = null, failScreenshot = false, document = dom(), health = HEALTH } = {}) {
   const listeners = new Set(), calls = [];
+  const sections = createContext({ document });
   let mobile = false;
   const browser = {
     calls, on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
@@ -354,7 +361,7 @@ function fakeBrowser({ failFetch = null, failScreenshot = false, document = dom(
         let value = true;
         assert.equal(params.returnByValue, true);
         if (sessionId === 'page') assert.equal(params.awaitPromise, true);
-        if (e.includes('inspectSections(')) value = runInNewContext(e, { document });
+        if (e.includes('inspectSections(')) value = runInContext(e, sections);
         else if (e.includes('const response = await fetch')) value = health;
         else if (e === 'Intl.DateTimeFormat().resolvedOptions().timeZone') value = 'UTC';
         else if (e.includes("matchMedia('(hover: hover)')")) value = mobile ? 'no hover, coarse' : 'hover, fine';
@@ -489,4 +496,31 @@ test('preview shared screenshot: buffer capture restores the viewport after a ca
   await assert.rejects(screenshot(page, viewport));
   const metrics = browser.calls.filter(c => c.method === 'Emulation.setDeviceMetricsOverride');
   assert.equal(metrics.at(-1).params.height, 844);
+});
+
+test('invalid screenshot replies never write a partial file and a failed restore preserves both errors', async t => {
+  const file = join(temporary(t), 'invalid.png');
+  const viewport = { width: 390, height: 844, mobile: true };
+  const restore = Error('restore failed');
+  let data;
+  const page = {
+    evaluate: source => source.includes('scrollHeight') ? 1200 : undefined,
+    s(method, params) {
+      if (method === 'Page.captureScreenshot') return data === null ? Promise.reject(null) : { data };
+      if (params.height === 844 && data === null) throw restore;
+    },
+  };
+  for (data of ['AQID!', 'AQID!!!!', 'AQ==BAUG']) {
+    await assert.rejects(screenshot(page, viewport, file), /Invalid screenshot encoding/);
+  }
+  data = null;
+  await assert.rejects(screenshot(page, viewport, file), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [null, restore]);
+    return true;
+  });
+  for (const selector of ['', ' ', false]) {
+    await assert.rejects(screenshot({ evaluate: assert.fail }, viewport, file, { selector }), /Invalid screenshot selector/);
+  }
+  assert.equal(fs.existsSync(file), false);
 });

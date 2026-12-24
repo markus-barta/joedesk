@@ -1,17 +1,17 @@
-import { checkPointer, configure as configurePage, go, setViewport, settle } from './shots.mjs';
+import { checkPointer, configure as configurePage, go, resizeAndSettle, setViewport } from './shots.mjs';
 import { setDeskDisclosures } from './desk-disclosures.mjs';
 
 // A disconnected page can fail both the load and script removal. Keep
 // the original failure visible, and never leave a script on later loads.
 export async function withDocumentScript(page, source, run) {
   const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source });
-  let failure;
+  const failures = [];
   try { return await run(); }
-  catch (error) { failure = error; throw error; }
+  catch (error) { failures.push(error); throw error; }
   finally {
     try { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
     catch (error) {
-      if (failure) throw new AggregateError([failure, error], 'Fixture and document script cleanup failed');
+      if (failures.length) throw new AggregateError([...failures, error], 'Fixture and document script cleanup failed');
       throw error;
     }
   }
@@ -75,11 +75,15 @@ export function fixedBoardWidths(page, theme, load) {
     const sweepFrom = previous;
     // A failed resize may already have changed the pointer or document.
     previous = undefined;
-    const reuse = sweepFrom?.mobile === viewport.mobile;
-    await configure(page, viewport, theme, { sweepFrom });
-    if (reuse) await settle(page, 'await document.fonts.ready');
-    else await load();
-    previous = viewport;
+    const next = { ...viewport };
+    const reuse = Boolean(sweepFrom && sweepFrom.mobile === next.mobile);
+    const resize = () => configure(page, next, theme, { sweepFrom });
+    if (reuse) await resizeAndSettle(page, next, resize, 'await document.fonts.ready');
+    else {
+      await resize();
+      await load();
+    }
+    previous = next;
     return reuse;
   };
 }

@@ -10,12 +10,13 @@ export async function afterStableLayout(selectors, read = layout => layout) {
   // rects() returns ordered, flat records. Compare every field at full
   // precision and pay for JSON only when the deadline needs diagnostics.
   const sameBoxes = (a, b) => {
-    if (a.length !== b.length) return false;
+    if (!Array.isArray(a) || !Array.isArray(b) || !a.length || a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
       const before = a[i], after = b[i];
+      if (!before || !after || !Number.isFinite(before.left)) return false;
       for (const key in before) {
         const value = before[key];
-        if (value !== after[key] || value === undefined || (typeof value === 'number' && !Number.isFinite(value))) return false;
+        if (value !== after[key] || (key === 'key' ? typeof value !== 'string' : !Number.isFinite(value))) return false;
       }
       for (const key in after) if (!Object.hasOwn(before, key)) return false;
     }
@@ -24,13 +25,21 @@ export async function afterStableLayout(selectors, read = layout => layout) {
   let previous, previousFonts;
   for (;;) {
     await new Promise(requestAnimationFrame);
+    // A loading frame can never be one of the two stable samples. Avoid
+    // forcing layout while the font is changing, even if its promise is reused.
+    if (document.fonts.status === 'loading') {
+      previousFonts = null;
+      if (now() >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous: previous ?? null, fonts: 'loading' })}`);
+      continue;
+    }
     const boxes = __audit.rects(selectors), { clientWidth, scrollWidth } = document.documentElement;
     const current = { boxes, clientWidth, scrollWidth };
     // A measurement can trigger a new font load. Require both samples to
     // belong to the same ready promise, even if it changed between frames.
     const fonts = document.fonts.status === 'loading' ? null : document.fonts.ready;
     const time = now();
-    if (time <= until && fonts && fonts === previousFonts && Number.isFinite(clientWidth) && Number.isFinite(scrollWidth) &&
+    if (time <= until && fonts && fonts === previousFonts && Number.isFinite(clientWidth) && clientWidth > 0 &&
+        Number.isFinite(scrollWidth) && scrollWidth > 0 &&
         previous.clientWidth === clientWidth && previous.scrollWidth === scrollWidth &&
         sameBoxes(previous.boxes, current.boxes)) return read(current);
     if (time >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous: previous ?? null, current })}`);
