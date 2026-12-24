@@ -140,6 +140,23 @@ test('JOED-156 worker: a failed read or a body off the contract posts its reason
   assert.equal(posted.length, 0, 'other messages are not the account worker’s');
 });
 
+test('malformed reads never transfer columns or displace the last delivered account key', async t => {
+  const { readAccount } = await worker(t);
+  const original = JSON.stringify(body([], [])), reply = { text: original };
+  answer(t, reply);
+  const { message: { key } } = await readAccount();
+  assert.ok(key);
+  for (const [text, reason] of [['', 'refresh_failed'], ['{', 'refresh_failed'], ['null', 'contract_invalid'],
+    [JSON.stringify(body([null], [])), 'contract_invalid'], [JSON.stringify(body([], [null])), 'contract_invalid']]) {
+    reply.text = text;
+    const { message, transfer } = await readAccount(key);
+    assert.deepEqual([message.kind, message.reason, message.value, message.key, transfer], ['account', reason, null, null, []]);
+  }
+  reply.text = original;
+  const { message, transfer } = await readAccount(key);
+  assert.deepEqual([message.kind, message.key, transfer], ['unchanged', key, []]);
+});
+
 test('account worker discards a late read without replacing the last delivered fingerprint', async t => {
   const { send, posted } = await worker(t), first = Promise.withResolvers();
   const years = ['2010-01-01', '2018-05-01', '2026-10-15'];

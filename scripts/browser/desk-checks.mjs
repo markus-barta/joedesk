@@ -35,13 +35,15 @@ export function heroProblemCaption(ctx, key) {
 
 // The journey's separate reasons stay local. Open's pending broker prices
 // use JOED-157's waiting words; Today gives its reason once, in its caption.
-export const brokenJourneyTotalsOk = ({ cells, account, say }) => {
+export const brokenJourneyTotalsOk = snapshot => {
+  const { cells, account, say } = snapshot ?? {};
+  const day = cells?.['hero.day'], open = cells?.['hero.open'], since = cells?.['hero.since'];
   // Only these two captions have phone separators. Avoid copying the
   // entire journey snapshot, including the unrelated cards and positions.
-  return cells['hero.day'].state === 'broken' && copyText(cells['hero.day'].cap) === 'Not exact · waiting on the start-of-day value' &&
-    say === 'No desk has an exact result for today.' && cells['hero.open'].state === 'broken' && cells['hero.open'].cap === 'Waiting on prices' &&
-    cells['hero.since'].state === 'broken' && copyText(cells['hero.since'].cap) === 'Unavailable · desk total incomplete' &&
-    cells['hero.equity'].state === 'fresh' && account.state === 'fresh' && account.line === null;
+  return day?.state === 'broken' && typeof day.cap === 'string' && copyText(day.cap) === 'Not exact · waiting on the start-of-day value' &&
+    say === 'No desk has an exact result for today.' && open?.state === 'broken' && open.cap === 'Waiting on prices' &&
+    since?.state === 'broken' && typeof since.cap === 'string' && copyText(since.cap) === 'Unavailable · desk total incomplete' &&
+    cells['hero.equity']?.state === 'fresh' && account?.state === 'fresh' && account.line === null;
 };
 
 // A percentage as the page writes it: sign, two decimals, a no-break space, %.
@@ -55,11 +57,12 @@ export function percentText(result, base) {
 // money leaves them out, and the paper account (the whole-account block's
 // value above the hero, JOED-156) includes them. `d` is deskChecks' reading
 // of the page.
-export const keptOnlyInAccount = d => d.keptTerm === 'keptscope' &&
+export const keptOnlyInAccount = d => d?.keptTerm === 'keptscope' &&
   /No desk may trade.*whole paper account only.*Every desk result and the Results screen exclude them.*own currency/.test(TERMS[d.keptTerm][1]) &&
-  /^Read-only · paper account \(€\s31\.482,75\)/.test(d.keptCap ?? '') &&
-  /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(d.keptState ?? '') &&
-  d.kpis?.[1]?.value?.replace(/\s/g, '') === '€14.997,18' && d.account?.value?.replace(/\s/g, '') === '€31.482,75';
+  typeof d.keptCap === 'string' && /^Read-only · paper account \(€\s31\.482,75\)/.test(d.keptCap) &&
+  typeof d.keptState === 'string' && /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(d.keptState) &&
+  Array.isArray(d.kpis) && typeof d.kpis[1]?.value === 'string' && d.kpis[1].value.replace(/\s/g, '') === '€14.997,18' &&
+  typeof d.account?.value === 'string' && d.account.value.replace(/\s/g, '') === '€31.482,75';
 
 // Serialized into Chrome. Read the marks and linked or bare amounts in
 // the same layout as the boxes used to check for movement.
@@ -70,6 +73,9 @@ function readEstimateStep(phase, boxes) {
     const rows = [...document.querySelectorAll('.desk-row')];
     return { boxes, targets: rows.length === 3 && rows.every(e => e.getBoundingClientRect().height >= 44) };
   }
+  // Each rectangle is a snapshot, so one Range can measure all text nodes
+  // and amounts without retaining a live Range for every label.
+  const range = document.createRange();
   const visible = [...document.querySelectorAll('.estimate-mark')].filter(e => __audit.visible(e));
   const marks = visible.map(e => {
     const r = e.getBoundingClientRect(), label = e.parentElement, box = label.getBoundingClientRect();
@@ -78,14 +84,14 @@ function readEstimateStep(phase, boxes) {
     const content = [...label.childNodes].filter(n => n !== e &&
       (n.nodeType === 3 ? n.textContent.trim() : n.nodeType === 1 && __audit.visible(n))).map(n => {
       if (n.nodeType === 1) return n.getBoundingClientRect();
-      const range = document.createRange(); range.selectNode(n); return range.getBoundingClientRect();
+      range.selectNode(n); return range.getBoundingClientRect();
     });
     return { text: e.textContent, label: e.getAttribute('aria-label'), role: e.getAttribute('role'), size: parseFloat(getComputedStyle(e).fontSize), title: e.getAttribute('title'),
       contained: [r, ...content].every(c => c.left >= box.left && c.right <= box.right && c.top >= box.top && c.bottom <= box.bottom),
       separate: content.length > 0 && content.every(c => r.right <= c.left || r.left >= c.right || r.bottom <= c.top || r.top >= c.bottom) };
   });
   const money = Array.from(document.querySelectorAll('.dnums .v > .bn, .dnums .v > .fig-link > .bn'), el => {
-    const range = document.createRange(); range.selectNodeContents(el);
+    range.selectNodeContents(el);
     const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
     return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
   });
