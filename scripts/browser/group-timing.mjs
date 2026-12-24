@@ -46,17 +46,21 @@ export function reportedGroups({ timing, results, shots }) {
   if (!Array.isArray(timing?.groups) || !Array.isArray(results) || !Array.isArray(shots) ||
       !Number.isFinite(timing.totalMs) || timing.totalMs < 0) throw new Error('Invalid browser worker report');
   const names = new Set();
-  let checks = 0, screenshots = 0;
+  let checks = 0, screenshots = 0, elapsed = 0;
   for (const row of timing.groups) {
     if (typeof row?.name !== 'string' || !row.name || names.has(row.name) || !Number.isFinite(row.ms) || row.ms < 0 ||
         !Number.isSafeInteger(row.checks) || row.checks < 0 || !Number.isSafeInteger(row.screenshots) || row.screenshots < 0) {
       throw new Error('Invalid browser group timing');
     }
     names.add(row.name);
+    elapsed += row.ms;
     checks += row.checks;
     screenshots += row.screenshots;
   }
   if (checks !== results.length || screenshots !== shots.length) throw new Error('Browser worker counts do not match its logs');
+  // Rows partition the same monotonic clock. Allow sub-microsecond
+  // floating point differences when repeated blocks are summed and sorted.
+  if (Math.abs(elapsed - timing.totalMs) > 0.001) throw new Error('Browser worker times do not match its total');
   return names;
 }
 

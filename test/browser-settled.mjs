@@ -109,7 +109,8 @@ function layoutPage(samples, fonts = Promise.resolve(), wallTime = frame => fram
     JSON: { stringify(value) { encodes++; return JSON.stringify(value); } },
     __audit: { rects: selectors => {
       assert.deepEqual(Array.from(selectors), ['header.top']);
-      return [{ key: 'header.top#0', left: samples[frame - 1].left ?? 0 }];
+      const sample = samples[frame - 1];
+      return sample.boxes ?? [{ key: 'header.top#0', left: sample.left ?? 0 }];
     } }, Date: { now: () => wallTime(frame) }, requestAnimationFrame: done => {
       assert.ok(frame < samples.length, 'unexpected extra layout read');
       frame++; done();
@@ -131,11 +132,23 @@ test('layout waits for fonts and matching frame boxes, clientWidth and scrollWid
   loaded();
   const seen = await pending;
   assert.equal(page.frame, 4);
-  assert.equal(page.encodes, 4, 'each sample is encoded once');
+  assert.equal(page.encodes, 0, 'successful samples need no serialization');
   assert.equal(seen.clientWidth, 1425);
   assert.equal(seen.scrollWidth, 1425);
   assert.equal(seen.boxes[0].left, 8);
   assert.equal(seen.measuredAt, 2000, 'the measurement runs in the matching read, before another frame');
+});
+
+test('layout compares box count, order, identity and fractional geometry without rounding', async () => {
+  const a = { key: 'one', left: 0, top: 0, height: 15, width: 120 };
+  const b = { ...a, key: 'two' };
+  for (const boxes of [[a], [b, a], [a, { ...b, key: 'three' }], [a, { ...b, width: 120.001 }], [a, { ...b, right: 120 }]]) {
+    const sample = boxes => ({ boxes, clientWidth: 120, scrollWidth: 120 });
+    const page = layoutPage([sample([a, b]), sample(boxes), sample(structuredClone(boxes))]);
+    assert.deepEqual((await page.run()).boxes, boxes);
+    assert.equal(page.frame, 3);
+    assert.equal(page.encodes, 0);
+  }
 });
 
 test('layout ignores wall clock jumps and still times out with the displayed age clock frozen', async () => {
@@ -161,6 +174,7 @@ test('layout fails with both last reads when geometry never settles', async () =
   const page = layoutPage([0, 1, 2, 3].map(left => ({ left, clientWidth: 1425, scrollWidth: 1425 })));
   await assert.rejects(page.run(), /layout did not settle: .*"previous".*"left":2.*"current".*"left":3/);
   assert.equal(page.frame, 4);
+  assert.equal(page.encodes, 1, 'one diagnostic encodes both final samples');
 });
 
 test('executor header payload settles the live page then measures both synthetic labels before another tick', async () => {

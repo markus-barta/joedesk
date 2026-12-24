@@ -50,6 +50,17 @@ export async function closeBrowserProcess(proc, requestClose, timeout = 3000) {
   } finally { proc.off('exit', onExit); }
 }
 
+// An ancestor can detach without a separate notification for each nested
+// worker. Attachments arrive parent first, so one pass covers the subtree.
+function detach(parents, sessionId) {
+  const gone = new Set([sessionId]);
+  parents.delete(sessionId);
+  for (const [child, parent] of parents) {
+    if (gone.has(parent)) { gone.add(child); parents.delete(child); }
+  }
+  return gone;
+}
+
 export async function launch({ hostRules = '', profileParent, commandTimeout = 0 } = {}) {
   const executable = findBrowser();
   const profile = scratch('joed-p3-browser-', profileParent);
@@ -80,7 +91,7 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
   }
   const input = proc.stdio[3], output = proc.stdio[4];
   let partial = '', id = 0;
-  const pending = new Map(), listeners = new Set();
+  const pending = new Map(), listeners = new Set(), parents = new Map();
   let stopped;
   const takePending = id => {
     const command = pending.get(id);
@@ -94,6 +105,8 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
     if (stopped) return;
     stopped = reason;
     partial = '';
+    listeners.clear();
+    parents.clear();
     for (const id of pending.keys()) takePending(id).reject(new Error(reason));
   };
   const disconnected = () => stop('Browser disconnected');
@@ -117,11 +130,27 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
       if (message?.id !== undefined) {
         if (!Number.isSafeInteger(message.id) || message.id <= 0) return stop('Invalid browser pipe message');
         const command = takePending(message.id);
-        if (!command) continue; // late reply to a timed-out command
+        if (!command) continue; // late reply after timeout or detach
         if (message.error) command.reject(new Error(`${command.method}: ${message.error.message}`));
+        else if (command.method === 'Target.attachToTarget' && !message.result?.sessionId) command.reject(new Error('Missing browser session'));
         else command.resolve(message.result);
       } else {
         if (typeof message?.method !== 'string') return stop('Invalid browser pipe message');
+        if (message.method === 'Target.attachedToTarget' || message.method === 'Target.detachedFromTarget') {
+          const session = message.params?.sessionId;
+          if (typeof session !== 'string' || !session) return stop('Invalid browser pipe message');
+          if (message.method === 'Target.attachedToTarget') {
+            if (!message.params.targetInfo?.targetId) return stop('Invalid browser pipe message');
+            parents.set(session, message.sessionId);
+          } else {
+            // Most gates have no command timeout. Chrome need not reply to
+            // a command on a destroyed session, even while the pipe stays up.
+            const gone = detach(parents, session);
+            for (const [id, command] of pending) {
+              if (gone.has(command.sessionId)) takePending(id).reject(new Error(`${command.method}: browser session detached`));
+            }
+          }
+        }
         for (const fn of listeners) fn(message);
       }
     }
@@ -134,7 +163,7 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
       pending.delete(n);
       reject(new Error('Browser command timed out'));
     }, commandTimeout) : null;
-    pending.set(n, { resolve, reject, method, timer });
+    pending.set(n, { resolve, reject, method, timer, sessionId });
     try { input.write(JSON.stringify({ id: n, method, params, sessionId }) + '\0'); }
     catch (error) { takePending(n); reject(error); }
   });
@@ -150,37 +179,41 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
 
 export async function openPage(browser, { headers = {}, timeZone = process.env.TZ } = {}) {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
-  let sessionId;
-  const s = (method, params) => browser.send(method, params, sessionId);
+  let sessionId, detached = false;
   const page = { headers };
   const errors = [], requests = [], workerTimeZones = [], leavePrompts = [];
   const autoAttach = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
   // Workers are their own targets: give them the same request headers and
   // the same request routing before they run.
-  const children = new Set(), workers = new Set();
+  const children = new Map(), workers = new Set();
+  const owns = id => !detached && (id === sessionId || children.has(id));
+  const send = (method, params, target = sessionId) => owns(target) ? browser.send(method, params, target)
+    : Promise.reject(new Error(`${method}: browser session detached`));
+  const s = (method, params) => send(method, params);
   const enableNetwork = async target => {
-    await browser.send('Network.enable', {}, target);
-    if (Object.keys(page.headers).length) await browser.send('Network.setExtraHTTPHeaders', { headers: page.headers }, target);
+    await send('Network.enable', {}, target);
+    if (Object.keys(page.headers).length) await send('Network.setExtraHTTPHeaders', { headers: page.headers }, target);
   };
   let fetchPatterns = null;
   let strictFetch = false;
   const routing = { errors: 0 };
-  const attachChild = async ({ sessionId: child, targetInfo }) => {
-    children.add(child);
+  const attachChild = async ({ sessionId: child, targetInfo }, parent) => {
+    children.set(child, parent);
     const worker = targetInfo.type === 'worker';
     if (worker) workers.add(child);
     let runtimeEnabled = false;
     try {
       await enableNetwork(child);
-      // Dedicated workers have no Fetch domain. Their requests pause on the
-      // owning page/frame's Fetch session, including requests of nested workers.
+      // Dedicated workers have no Fetch domain. Worker fetches pause on the
+      // owning page/frame. Chrome can report a nested worker's bootstrap
+      // script only via Network, so keep that audit on every child too.
       // Sending Fetch.enable to the worker used to strand it before resume,
       // so the board never settled and every preview load timed out.
-      if (fetchPatterns && !worker) await browser.send('Fetch.enable', { patterns: fetchPatterns }, child);
+      if (fetchPatterns && !worker) await send('Fetch.enable', { patterns: fetchPatterns }, child);
       if (strictFetch) {
-        await browser.send('Runtime.enable', {}, child);
+        // Independent, but both protections must succeed before resume.
+        await Promise.all([send('Runtime.enable', {}, child), send('Target.setAutoAttach', autoAttach, child)]);
         runtimeEnabled = true;
-        await browser.send('Target.setAutoAttach', autoAttach, child);
       }
     } catch {
       if (strictFetch) {
@@ -190,28 +223,41 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
         return;
       }
     }
-    await browser.send('Runtime.runIfWaitingForDebugger', {}, child).catch(() => {});
+    const resumed = send('Runtime.runIfWaitingForDebugger', {}, child).catch(() => {});
     if (timeZone && worker) {
       try {
-        if (!runtimeEnabled) await browser.send('Runtime.enable', {}, child);
-        const result = await browser.send('Runtime.evaluate', {
+        if (runtimeEnabled) await resumed;
+        else await Promise.all([resumed, send('Runtime.enable', {}, child)]);
+        const result = await send('Runtime.evaluate', {
           expression: 'Intl.DateTimeFormat().resolvedOptions().timeZone', returnByValue: true,
         }, child);
         workerTimeZones.push(result.result.value);
       } catch { workerTimeZones.push(null); }
-    }
+    } else await resumed;
   };
+  // The attach reply and a detach event can share a pipe read. Record
+  // early detaches until the awaited reply tells us which session is ours.
+  const earlyDetaches = new Set();
   // Only an attached child needs asynchronous handling. Most pipe events
   // are synchronous notifications about the page and its network traffic.
   const onMessage = m => {
+    if (!sessionId) {
+      if (m.method === 'Target.detachedFromTarget') earlyDetaches.add(m.params.sessionId);
+      return;
+    }
     if (m.method === 'Target.detachedFromTarget') {
-      if (m.params.sessionId === sessionId) browser.off(onMessage);
-      if (m.sessionId === sessionId || children.has(m.sessionId)) {
-        children.delete(m.params.sessionId); workers.delete(m.params.sessionId);
+      if (m.params.sessionId === sessionId) {
+        detached = true;
+        browser.off(onMessage);
+        children.clear();
+        workers.clear();
+      } else if (children.has(m.params.sessionId)) {
+        for (const child of detach(children, m.params.sessionId)) workers.delete(child);
       }
+      return;
     }
     if (m.method === 'Target.attachedToTarget' && (m.sessionId === sessionId || (strictFetch && children.has(m.sessionId)))) {
-      return attachChild(m.params);
+      return attachChild(m.params, m.sessionId);
     }
     if (m.method === 'Network.requestWillBeSent' && m.sessionId) {
       const { url, method, postData } = m.params.request;
@@ -228,8 +274,9 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     }
   };
   try {
-    ({ sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true }));
     browser.on(onMessage);
+    ({ sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true }));
+    if (earlyDetaches.has(sessionId)) throw new Error('Browser session detached during page setup');
     // Pipeline independent commands on the blank page. Keep network setup
     // ahead of headers and finish all overrides before attaching workers.
     const setup = [s('Page.enable'), s('Runtime.enable'), enableNetwork(sessionId)];
@@ -237,8 +284,10 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     if (timeZone) setup.push(s('Emulation.setTimezoneOverride', { timezoneId: timeZone }));
     await Promise.all(setup);
     await s('Target.setAutoAttach', autoAttach);
+    if (detached) throw new Error('Browser session detached during page setup');
   } catch (error) {
     browser.off(onMessage);
+    detached = true;
     await browser.send('Target.closeTarget', { targetId }).catch(() => {});
     throw error;
   }
@@ -252,15 +301,14 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
   const setFetch = async (patterns, { strict = false } = {}) => {
     fetchPatterns = patterns;
     strictFetch = strict;
-    for (const target of [sessionId, ...children]) {
-      if (workers.has(target)) continue;
-      try { await browser.send(patterns ? 'Fetch.enable' : 'Fetch.disable', patterns ? { patterns } : {}, target); }
-      catch (error) {
-        if (strict) { routing.errors++; throw error; }
-        /* the worker has gone */
-      }
+    const targets = [sessionId, ...children.keys()].filter(target => !workers.has(target));
+    const outcomes = await Promise.allSettled(targets.map(target =>
+      send(patterns ? 'Fetch.enable' : 'Fetch.disable', patterns ? { patterns } : {}, target)));
+    if (strict) {
+      const failures = outcomes.filter(r => r.status === 'rejected');
+      routing.errors += failures.length;
+      if (failures.length) throw failures[0].reason;
     }
   };
-  const owns = id => id === sessionId || children.has(id);
   return { s, evaluate, errors, requests, leavePrompts, workerTimeZones, targetId, setHeaders, setFetch, owns, routing };
 }

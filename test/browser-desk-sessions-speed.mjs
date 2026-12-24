@@ -78,15 +78,17 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
   const paint = ['frame', 'frame', 0];
   const show = view => readSessionView(page, url, view, 'ready()', 'measure()');
   assert.equal(await show(first), true);
-  assert.equal(calls, 2, 'one disclosure/paint call and one ready layout read after load');
+  assert.equal(calls, 1, 'disclosure, paint, readiness and measurement share one call after load');
   calls = 0;
-  assert.deepEqual(events.splice(0), [1440, 'light', url + '#desk', 'fonts', 'settle', 'click', ...paint, 'combined', 'ready', 'measure']);
+  assert.deepEqual(events.splice(0), [1440, 'light', url + '#desk', 'fonts', 'settle', 'combined', 'click', ...paint, 'ready', 'measure']);
   assert.equal(await show(dark), true);
-  assert.equal(calls, 2, 'reused views await refresh inside the disclosure/paint call');
-  assert.deepEqual(events.splice(0), [1440, 'dark', 'settle', [0, 0], 'state', ...paint, 'combined', 'ready', 'measure']);
+  assert.equal(calls, 1, 'reused views await refresh in the same call');
+  assert.deepEqual(events.splice(0), [1440, 'dark', 'settle', 'combined', [0, 0], 'state', ...paint, 'ready', 'measure']);
+  calls = 0;
   late = true;
   assert.equal(await show(narrow), true);
-  assert.deepEqual(events, [1024, 'light', 'settle', [0, 0], 'state', ...paint, 'combined', 'ready', 'ready', 'settle', ...paint, 'measure']);
+  assert.equal(calls, 3, 'late views poll with the original timeout and measure after a second paint');
+  assert.deepEqual(events, [1024, 'light', 'settle', 'combined', [0, 0], 'state', ...paint, 'ready', 'ready', 'settle', ...paint, 'measure']);
 });
 
 test('quiet Joel reuses the live design without rewriting its trade summaries', () => {

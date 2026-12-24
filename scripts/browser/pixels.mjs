@@ -1,7 +1,7 @@
 // Test-only: the colours of a screenshot region, read from the PNG Chrome
 // writes (8-bit RGB or RGBA, not interlaced), to prove a region paints
 // nothing but its background. No dependencies.
-import { inflateSync } from 'node:zlib';
+import { crc32, inflateSync } from 'node:zlib';
 
 const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -15,15 +15,23 @@ export function pngColours(buffer) {
   let pos = 8, width = 0, height = 0, depth = 0, type = 0, ended = false;
   const idat = [];
   while (pos < buffer.length) {
-    const length = buffer.readUInt32BE(pos), kind = buffer.toString('ascii', pos + 4, pos + 8);
+    if (pos + 12 > buffer.length) throw new Error('truncated PNG chunk');
+    const length = buffer.readUInt32BE(pos), kind = buffer.toString('latin1', pos + 4, pos + 8);
     if (pos + 12 + length > buffer.length) throw new Error('truncated PNG chunk');
+    if (crc32(buffer.subarray(pos + 4, pos + 8 + length)) !== buffer.readUInt32BE(pos + 8 + length)) {
+      throw new Error('invalid PNG chunk checksum');
+    }
     const data = buffer.subarray(pos + 8, pos + 8 + length);
     if (kind === 'IHDR') {
       if (pos !== 8 || length !== 13 || data[10] || data[11]) throw new Error('invalid PNG header');
       width = data.readUInt32BE(0); height = data.readUInt32BE(4); depth = data[8]; type = data[9];
       if (data[12]) throw new Error('interlaced PNG');
     } else if (kind === 'IDAT') idat.push(data);
-    else if (kind === 'IEND') { ended = true; break; }
+    else if (kind === 'IEND') {
+      if (length || pos + 12 !== buffer.length) throw new Error('invalid PNG end');
+      ended = true;
+      break;
+    }
     pos += 12 + length;
   }
   if (!ended || !width || !height || !idat.length) throw new Error('incomplete PNG');
@@ -35,21 +43,34 @@ export function pngColours(buffer) {
   // Undo the filters in the inflated bytes. A row only needs its own
   // decoded prefix and the previous row. Leave the caller's PNG untouched.
   const counts = new Map();
-  let up;
+  // The hidden-control check expects a single background. Count a run
+  // across row boundaries, still inspecting each pixel for even one speck.
+  let last, run = 0;
   for (let pos = 0; pos < size; pos += stride + 1) {
-    const filter = raw[pos], row = raw.subarray(pos + 1, pos + 1 + stride);
+    const filter = raw[pos], start = pos + 1, end = start + stride;
     if (filter > 4) throw new Error(`invalid PNG filter ${filter}`);
-    if (filter) for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? row[x - bpp] : 0, b = up ? up[x] : 0;
-      row[x] += filter === 1 ? a : filter === 2 ? b : filter === 3 ? (a + b) >> 1
-        : paeth(a, b, up && x >= bpp ? up[x - bpp] : 0);
+    // Sub and Up each have one neighbour. The missing left pixel or
+    // previous row is zero and needs no reconstruction.
+    if (filter === 1) {
+      for (let i = start + bpp; i < end; i++) raw[i] += raw[i - bpp];
+    } else if (filter === 2) {
+      if (pos) for (let i = start; i < end; i++) raw[i] += raw[i - stride - 1];
+    } else if (filter) for (let i = start; i < end; i++) {
+      const left = i >= start + bpp, above = i - stride - 1;
+      const a = left ? raw[i - bpp] : 0, b = pos ? raw[above] : 0;
+      raw[i] += filter === 3 ? (a + b) >> 1 : paeth(a, b, pos && left ? raw[above - bpp] : 0);
     }
-    for (let x = 0; x < stride; x += bpp) {
-      const rgb = row[x] << 16 | row[x + 1] << 8 | row[x + 2];
-      counts.set(rgb, (counts.get(rgb) ?? 0) + 1);
+    for (let i = start; i < end; i += bpp) {
+      const rgb = raw[i] << 16 | raw[i + 1] << 8 | raw[i + 2];
+      if (last !== rgb) {
+        if (run) counts.set(last, (counts.get(last) ?? 0) + run);
+        last = rgb;
+        run = 0;
+      }
+      run++;
     }
-    up = row;
   }
+  counts.set(last, (counts.get(last) ?? 0) + run);
   // Format once per distinct colour, in first-pixel order.
   const colours = new Map();
   for (const [rgb, count] of counts) colours.set(`rgb(${rgb >> 16}, ${rgb >> 8 & 255}, ${rgb & 255})`, count);

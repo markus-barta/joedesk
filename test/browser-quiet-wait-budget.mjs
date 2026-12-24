@@ -38,6 +38,22 @@ test('a lock released before stat is retried immediately, without a polling slee
   assert.equal(attempts, 2);
 });
 
+test('only a missing QA root needs a recursive mkdir, and the lock is still exclusive after creation', async t => {
+  const { root, io } = await fixture(t);
+  const calls = [];
+  io.mkdir = (path, options) => {
+    calls.push(options?.recursive ? 'root' : 'lock');
+    return fs.mkdir(path, options);
+  };
+  const dir = join(root, 'nested', 'qa');
+  const budget = createQuietWaitBudget(dir, io);
+  assert.deepEqual(calls, []);
+  await budget(state => { state.remainingSeconds = 12; });
+  assert.deepEqual(calls.splice(0), ['lock', 'root', 'lock']);
+  assert.equal(await budget(state => state.remainingSeconds), 12);
+  assert.deepEqual(calls, ['lock']);
+});
+
 test('rename failure cleans the temporary file, an exclusive-create collision leaves it alone', async t => {
   const { root, budget, events, io } = await fixture(t);
   io.rename = async () => { throw Object.assign(new Error('rename failed'), { code: 'EEXIST' }); };

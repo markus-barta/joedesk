@@ -13,59 +13,72 @@ export function readProbeEvidence(text) {
   if (!records.length) throw new Error('No lossless quiet-probe JSON evidence found; use JOED-187 index.md or JSON evidence');
   return records;
 }
-const median = values => {
-  const sorted = values.toSorted((a, b) => a - b), i = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[i] : (sorted[i - 1] + sorted[i]) / 2;
+// Only sort the private numeric samples. The same ordering supplies the
+// spread without two more passes or spreading every sample as an argument.
+const sampleStats = samples => {
+  samples.sort((a, b) => a - b);
+  const i = Math.floor(samples.length / 2);
+  const median = samples.length % 2 ? samples[i] : (samples[i - 1] + samples[i]) / 2;
+  return { median, min: samples[0], max: samples.at(-1) };
 };
 const fields = ['layoutMedianMs', 'jsMedianMs', 'medianMs'];
-const grid = () => Object.fromEntries(PROBE_WIDTHS.map(width => [width, Object.fromEntries(PROBE_KINDS.map(kind => [kind, []]))]));
+function grid(cell) {
+  const rows = {};
+  for (const width of PROBE_WIDTHS) rows[width] = Object.fromEntries(PROBE_KINDS.map(kind => [kind, cell()]));
+  return rows;
+}
+
 export function analyzeProbeCalibration(records) {
   if (!records.length) throw new Error('No quiet run evidence');
   const host = records[0].source?.host, chrome = records[0].source?.chrome;
-  const runs = new Map(), grouped = grid(), seen = new Set();
+  const runs = new Map(), seen = new Set();
+  const grouped = grid(() => Object.fromEntries(fields.map(key => [key, []])));
   const cold = Object.fromEntries(PROBE_WIDTHS.map(width => [width, []]));
   for (const record of records) {
     if (!record?.source || !Array.isArray(record.traces) || !record.traces.length) throw new Error('Missing run source or traces');
     validateCalibrationSource(record.source);
     if (record.source.host !== host || record.source.chrome !== chrome) throw new Error('Evidence mixes hosts or Chromes');
     const id = `${record.source.runId}/${record.source.attempt}`;
-    if (!runs.has(id)) runs.set(id, { source: { ...record.source, capturedAt: null }, grouped: grid() });
+    if (!runs.has(id)) runs.set(id, { source: { ...record.source, capturedAt: null }, latest: -Infinity, cells: new Set() });
     if (runs.size > 5) throw new Error('Use 1–5 quiet CI runs');
     const run = runs.get(id);
     for (const row of record.traces) {
       const load1 = row.load1 ?? row.machineLoad?.loadavg?.[0];
       if (!Number.isFinite(load1) || load1 < 0 || load1 >= 5) throw new Error('Refusing calibration: load1 must be known and < 5 for every attempt');
-      if (!row.probe || !fields.every(key => Number.isFinite(row.probe[key]) && row.probe[key] > 0)) throw new Error('Refusing calibration: probe unavailable or invalid');
       if (!PROBE_WIDTHS.includes(row.viewport) || !PROBE_KINDS.includes(row.kind)) throw new Error('Unknown probe width/kind');
+      const isCold = row.kind === 'board-live' && row.phase !== 'live';
       // Provenance comes from the actual probe, never the browser launch.
       validateCalibrationSource({ ...record.source, capturedAt: row.probeCapturedAt });
       const probeCapturedAtMs = Date.parse(row.probeCapturedAt);
-      const isCold = row.kind === 'board-live' && row.phase !== 'live';
       const identity = JSON.stringify([record.source.runId, record.source.attempt, row.viewport, isCold, row.kind, probeCapturedAtMs]);
       if (seen.has(identity)) throw new Error('Refusing calibration: duplicate probe evidence');
       seen.add(identity);
-      if (!run.source.capturedAt || Date.parse(row.probeCapturedAt) > Date.parse(run.source.capturedAt)) run.source.capturedAt = row.probeCapturedAt;
+      if (probeCapturedAtMs > run.latest) {
+        run.latest = probeCapturedAtMs;
+        run.source.capturedAt = row.probeCapturedAt;
+      }
       // The Board cold read is evidence too, but the requested baseline kind
       // is board-live. Never mix its cold probe into that live baseline.
-      if (isCold) {
-        cold[row.viewport].push(row.probe.medianMs);
-        continue;
+      for (const key of fields) {
+        const value = row.probe?.[key];
+        if (!Number.isFinite(value) || value <= 0) throw new Error('Refusing calibration: probe unavailable or invalid');
+        if (!isCold) grouped[row.viewport][row.kind][key].push(value);
+        else if (key === 'medianMs') cold[row.viewport].push(value);
       }
-      run.grouped[row.viewport][row.kind].push(row.probe);
-      grouped[row.viewport][row.kind].push(row.probe);
+      if (!isCold) run.cells.add(`${row.viewport}/${row.kind}`);
     }
   }
   for (const run of runs.values()) for (const width of PROBE_WIDTHS) for (const kind of PROBE_KINDS) {
-    if (!run.grouped[width][kind].length) throw new Error(`Missing quiet probe: ${width}/${kind} in ${run.source.runId}/${run.source.attempt}; include both Board and Results evidence`);
+    if (!run.cells.has(`${width}/${kind}`)) throw new Error(`Missing quiet probe: ${width}/${kind} in ${run.source.runId}/${run.source.attempt}; include both Board and Results evidence`);
   }
-  const quiet = Object.fromEntries(PROBE_WIDTHS.map(width => [width, Object.fromEntries(PROBE_KINDS.map(kind => {
-    const values = grouped[width][kind];
-    return [kind, Object.fromEntries(fields.map(key => [key, median(values.map(value => value[key]))]))];
-  }))]));
-  const spread = Object.fromEntries(PROBE_WIDTHS.map(width => [width, Object.fromEntries(PROBE_KINDS.map(kind => [kind,
-    Object.fromEntries(fields.map(key => [key, { min: Math.min(...grouped[width][kind].map(v => v[key])), max: Math.max(...grouped[width][kind].map(v => v[key])) }]))]))]));
-  const coldLiveRatio = Object.fromEntries(PROBE_WIDTHS.map(width => [width, cold[width].length ? median(cold[width]) / quiet[width]['board-live'].medianMs : null]));
-  const sources = [...runs.values()].map(r => r.source).sort((a, b) => Date.parse(a.capturedAt) - Date.parse(b.capturedAt));
+  const quiet = grid(() => ({})), spread = grid(() => ({}));
+  for (const width of PROBE_WIDTHS) for (const kind of PROBE_KINDS) for (const key of fields) {
+    const { median, min, max } = sampleStats(grouped[width][kind][key]);
+    quiet[width][kind][key] = median;
+    spread[width][kind][key] = { min, max };
+  }
+  const coldLiveRatio = Object.fromEntries(PROBE_WIDTHS.map(width => [width, cold[width].length ? sampleStats(cold[width]).median / quiet[width]['board-live'].medianMs : null]));
+  const sources = [...runs.values()].sort((a, b) => a.latest - b.latest).map(r => r.source);
   const source = sources.at(-1);
   return { record: validateCalibration({ status: 'calibrated', quiet, source, cap: 3, ...(sources.length > 1 ? { sources } : {}) }), spread, coldLiveRatio };
 }

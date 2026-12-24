@@ -134,6 +134,10 @@ test('functional browser concurrency gives each browser two CPUs, caps at three 
   }
   assert.throws(() => workerPlan([['design'], ['design']]), /Invalid/);
   assert.throws(() => workerPlan([['budget']]), /Invalid/);
+  assert.throws(() => workerPlan(['design']), /Invalid/);
+  assert.throws(() => workerPlan([['']]), /Invalid/);
+  assert.deepEqual(workerPlan([[], ['design'], [], ['lines']], 4), [['design']]);
+  assert.deepEqual(workerPlan([[], []], 6), []);
 });
 
 // Use real Node workers with a synthetic gate, including their exit events.
@@ -154,6 +158,7 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
     timing.enter(name);
     results.push({ ac: 'check', name, ok: name !== 'fail', detail: 'evidence' });
     if (name === 'invalid') results[0].ok = 'false';
+    if (name === 'rogue') timing.enter('budget');
     shots.push({ file: name + '.png' });
     if (name === 'large') {
       for (let i = 1; i < 150000; i++) results.push(results[0]);
@@ -168,6 +173,7 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
   }
   await workers.join();
   timing.enter('cleanup');
+  if (workerData.groups.includes('bad-clock')) timing.finish().totalMs += 1;
   workers.finish(process.argv.slice(2));
 `));
 
@@ -189,6 +195,7 @@ test('browser workers preserve CLI, failures and screenshots, leaving new groups
   const table = workers.finish(null, extra => args.push(extra));
   assert.deepEqual(args, [process.argv.slice(2), process.argv.slice(2)]);
   assert.deepEqual(results.map(r => r.name), ['measured', 'a', 'fail', 'b']);
+  assert.deepEqual(results[1], { ac: 'check', name: 'a', ok: true });
   assert.deepEqual(results.filter(r => !r.ok), [{ ac: 'check', name: 'fail', ok: false, detail: 'evidence' }]);
   assert.deepEqual(shots.map(s => s.file), ['a.png', 'fail.png', 'b.png']);
   assert.match(table, /Gate wall time/);
@@ -214,6 +221,7 @@ test('worker crashes, lost groups, missing reports and conflicting screenshot na
 
 test('worker report faults reject the shared join without an uncaught exit error or partial merge', async () => {
   for (const [name, reason] of [['malformed', /Invalid browser worker report/], ['duplicate', /Duplicate browser worker report/],
+    ['rogue', /isolated budget/], ['bad-clock', /times do not match/],
     ['invalid', /Invalid browser check/], ['lost-check', /counts do not match/], ['lost-shot', /counts do not match/]]) {
     const { workers, results, shots } = gate([['a'], [name]]);
     const joined = workers.join();
