@@ -1,14 +1,14 @@
 // JOED-149: synthetic proof only; no broker rates are exposed by Details.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { acceptRead } from '../contracts/read.mjs';
 import { createReadModel } from '../server/read-model.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { nyDay, viennaDay, zonedInstant, NY } from '../time.mjs';
 const { boardStates, classifyDays } = await import('../public/joe/board-state.js');
@@ -29,8 +29,9 @@ const context = data => {
   return { feeds, now, states: boardStates(feeds, now) };
 };
 const details = ctx => htmlDocument(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
-const at = seconds => new Date(Date.parse(exact.receivedAt) + seconds * 1000).toISOString();
-const fleet = read('fixtures/valid.json')['fleet-config'];
+const receipt = Date.parse(exact.receivedAt);
+const at = seconds => new Date(receipt + seconds * 1000).toISOString();
+const fleet = valid['fleet-config'];
 const keepConfig = () => {
   const config = copy(fleet);
   config.desks.keep.push('DEMO');
@@ -43,13 +44,9 @@ const withoutSourceFx = data => {
   return value;
 };
 
-// Keep an independent on-disk store for every restart check. One owned
-// parent lets the suite clean up all scenarios in a single operation.
-let root;
-after(() => root && discard(root, 'JOED-149 FX unit stores'));
+const newStore = boardStoreFactory('joed-149-fx-');
 function modelFixture(data) {
-  root ??= scratch('joed-149-fx-');
-  const dataDir = mkdtempSync(join(root, 'model-'));
+  const dataDir = newStore();
   const time = { now: exact.receivedAt };
   const options = { dataDir, clock: () => time.now };
   const model = createReadModel(options);
@@ -112,11 +109,12 @@ test('rev 11 parity: every read-model demotion path validates identically with a
         else (desk?.pnlSources ?? data.pnlSources)[period].reason = 'retained_values';
       },
     });
+  // Both warm-up and candidate ingress clone their input before any edits.
+  const allFx = copy(exact);
+  for (const desk of allFx.desks) desk.pnlSources.day.fx = copy(fixture.fx);
   for (const scenario of cases) await t.test(scenario.name, () => {
     const served = [];
-    for (const fx of [false, true]) {
-      const data = copy(exact);
-      if (fx) for (const desk of data.desks) desk.pnlSources.day.fx = copy(fixture.fx);
+    for (const data of [exact, allFx]) {
       const { model, time, restart } = modelFixture(scenario.warm ? data : null);
       const candidate = ingress(data);
       if (scenario.warm) candidate.seq++;
@@ -261,8 +259,9 @@ test('rev 11: an invalid pair retains last good values with an honest rejection;
   assert.equal(after.reason, 'contract_invalid');
   const ctx = context(exact); ctx.feeds.data = after; ctx.states = boardStates(ctx.feeds, ctx.now);
   assert.notEqual(classifyDays(ctx.states, exact).j.kind, 'exact');
-  assert.doesNotMatch(details(ctx).textContent, /converted at/);
-  assert.match(details(ctx).textContent, /last update was rejected/);
+  const text = details(ctx).textContent;
+  assert.doesNotMatch(text, /converted at/);
+  assert.match(text, /last update was rejected/);
 });
 
 // NY midnight moves independently of Vienna's date and DST. Both autumn

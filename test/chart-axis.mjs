@@ -524,6 +524,30 @@ test('axis fits sparse arrays above the argument limit and nearly equal large ba
   }
 });
 
+test('Max redraws distinguish a flat zero line, an empty series and extreme values', t => {
+  const c = canvas(t);
+  const draw = values => drawChart(c.el, { series: line(values), xDomain: [0, 2],
+    axis: { mode: 'max' }, maxValues: [NaN, null, -Infinity], zero: true, tickGap: 56 });
+  const zero = draw([0, -0, 0]);
+  assert.ok(zero.ax.lo <= 0 && zero.ax.hi > 0);
+  assert.equal(zero.ax.ticks.filter(v => v === 0).length, 1);
+  assert.equal(Number(c.svg().querySelector('circle[r="4"]').getAttribute('cy')), Number(zero.Y(0).toFixed(1)));
+  assert.equal(draw([]), null);
+  assert.equal(c.svg().getAttribute('aria-label'), 'No data');
+  assert.equal(c.svg().querySelector('circle'), null);
+  for (const limit of [2 ** 54, 1e30]) {
+    const { ax, Y, pad, ph } = draw([-limit, 0, limit]);
+    // At 1e30 the rounded tick step can put the bound one float below the
+    // sample. Check both endpoints at the renderer's tenth-pixel precision.
+    const tolerance = limit === 1e30 ? limit * Number.EPSILON : 0;
+    assert.ok(ax.lo <= -limit + tolerance && ax.hi >= limit - tolerance);
+    assert.ok(Number(Y(limit).toFixed(1)) >= pad.t && Number(Y(-limit).toFixed(1)) <= pad.t + ph);
+    assert.ok(ax.ticks.includes(0) && ax.ticks.every((v, i) => Number.isFinite(v) && (!i || v > ax.ticks[i - 1])));
+    assert.doesNotMatch(c.svg().textContent, /NaN|Infinity|No data/);
+    assert.doesNotMatch(c.svg().querySelector('path').getAttribute('d'), /NaN|Infinity/);
+  }
+});
+
 test('invalid samples break paths and never become endpoints, axis values or hover targets', t => {
   const c = canvas(t);
   const pts = [{ x: 0, v: 5 }, null, { x: 1, v: NaN }, { x: 2, v: 2 }, { x: NaN, v: 1e6 },

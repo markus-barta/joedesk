@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 const { statusSentence, statusPresentation, boardHealthPresentation, REASON_COPY } = await import('../public/joe/health.js');
 const { headerHealth, healthPop } = await import('../public/joe/desk.js');
 const { fitStatusLine, initTips } = await import('../public/joe/ui.js');
@@ -13,13 +14,13 @@ const { deskCard } = await builders('desk.js', ['deskCard']);
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
 const { panelStates } = await import('../contracts/panel-state.mjs');
 const at = (iso, seconds) => new Date(Date.parse(iso) + seconds * 1000).toISOString();
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 const tipRules = [...css.matchAll(/\.tip(\.[\w-]+)?\s*\{([^}]+)\}/g)];
+const { receivedAt, ...payload } = valid.data;
+const accepted = acceptSnapshot('data', payload, null, receivedAt);
+assert.equal(accepted.status, 200);
 function context(seconds = 9) {
-  const payload = structuredClone(valid.data);
-  delete payload.receivedAt;
-  const feeds = { data: acceptSnapshot('data', payload, null, valid.data.receivedAt) };
+  const feeds = { data: structuredClone(accepted) };
   const now = at(valid.data.receivedAt, seconds);
   return { feeds, states: panelStates(feeds, now), now };
 }

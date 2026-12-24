@@ -30,20 +30,25 @@ function contrast(a, b) {
   return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
 }
 
-for (const [theme, pattern] of [
-  ['light', /:root \{([^}]+)\}/],
-  ['system dark', /:root:not\(\[data-theme="light"\]\) \{([^}]+)\}/],
-  ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/],
-]) test(`JOED-133 Settings boundaries: ${theme} composites meet 3:1`, t => {
+const themes = [
+  ['light', /:root \{([^}]+)\}/, '#7b51a8'],
+  ['system dark', /:root:not\(\[data-theme="light"\]\) \{([^}]+)\}/, '#c0a2e8'],
+  ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/, '#c0a2e8'],
+].map(([theme, pattern, plum]) => {
   const tokens = Object.fromEntries([...css.match(pattern)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2]]));
   const color = name => rgba(tokens[name]);
   const canvas = color('--canvas').slice(0, 3);
-  // Settings controls sit on the canvas, cards and sunken wake-window rows.
   const backdrops = { canvas, surface: color('--surface').slice(0, 3), card: composite(color('--card'), canvas),
     sunken: composite(color('--sunken'), canvas) };
-  for (const selector of ['inp', 'affix', 'stepper']) {
-    const rule = css.match(new RegExp(`\\.${selector} \\{([^}]+)\\}`))[1];
-    const boundary = rule.match(/box-shadow: inset 0 0 0 1px var\((--[\w-]+)\)/)?.[1];
+  return { theme, plum, tokens, color, backdrops };
+});
+const boundaries = ['inp', 'affix', 'stepper'].map(selector => {
+  const rule = css.match(new RegExp(`\\.${selector} \\{([^}]+)\\}`))[1];
+  return [selector, rule.match(/box-shadow: inset 0 0 0 1px var\((--[\w-]+)\)/)?.[1]];
+});
+
+for (const { theme, color, backdrops } of themes) test(`JOED-133 Settings boundaries: ${theme} composites meet 3:1`, t => {
+  for (const [selector, boundary] of boundaries) {
     assert.ok(boundary, `${selector} has a token-based boundary`);
     for (const [name, backdrop] of Object.entries(backdrops)) {
       const field = composite(color('--field-bg'), backdrop), edge = composite(color(boundary), field);
@@ -64,16 +69,8 @@ const hue = ([r, g, b]) => {
   return (h * 60 + 360) % 360;
 };
 const hueGap = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
-for (const [theme, pattern, plum] of [
-  ['light', /:root \{([^}]+)\}/, '#7b51a8'],
-  ['system dark', /:root:not\(\[data-theme="light"\]\) \{([^}]+)\}/, '#c0a2e8'],
-  ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/, '#c0a2e8'],
-]) test(`JOED-153 desk colours: ${theme} J is plum, keeps 3:1 and is never a gain or loss hue`, t => {
-  const tokens = Object.fromEntries([...css.match(pattern)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2]]));
-  const color = name => rgba(tokens[name]);
+for (const { theme, plum, tokens, color, backdrops } of themes) test(`JOED-153 desk colours: ${theme} J is plum, keeps 3:1 and is never a gain or loss hue`, t => {
   assert.equal(tokens['--desk-j'], plum);
-  const canvas = color('--canvas').slice(0, 3);
-  const backdrops = { canvas, surface: color('--surface').slice(0, 3), card: composite(color('--card'), canvas), sunken: composite(color('--sunken'), canvas) };
   for (const id of ['j', 'joe', 'joel']) for (const [name, backdrop] of Object.entries(backdrops)) {
     const ratio = contrast(color(`--desk-${id}`).slice(0, 3), backdrop);
     t.diagnostic(`${id}/${name}: ${ratio.toFixed(2)}`);

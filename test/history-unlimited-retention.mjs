@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import { emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 import { createJoeServer } from '../server.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { appendHistory, compactHistory, historyEnvelope, historyPoint, measureHistory,
@@ -22,12 +23,7 @@ const day = 86400000, minute = 60000, start = Date.parse('2023-01-01T00:00:00.00
 const at = offset => new Date(start + offset).toISOString();
 const eur = amount => ({ currency: 'EUR', amount });
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
-const valid = read(new URL('../fixtures/valid.json', import.meta.url));
-const dirFor = t => {
-  const dir = scratch('joed-r86-');
-  t.after(() => discard(dir, 'retention fixtures'));
-  return dir;
-};
+const newStore = boardStoreFactory('joed-r86-');
 function snapshot(t) {
   const value = structuredClone(valid.data);
   value.safety.gateway.checkedAt = value.brokerAccount.observedAt = value.generatedAt = value.receivedAt = t;
@@ -58,12 +54,14 @@ test('desk and account appends keep sparse observations beyond 14, 90, 400 and 7
   for (const series of [history, account]) assert.deepEqual(series.points.map(p => p.t), dates);
 });
 
-test('two years of 15-minute observations keep Vienna closes, extrema, basis and gap edges through compaction', t => {
+function twoYearsOfHistory(t) {
+  // Group by local date independently of the recorder, including short and long days.
+  const dateKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna' });
   const desks = [], accounts = [], daily = new Map(), offset = 731 * day;
   const basisCut = 1234, gap = 4321, outage = 5432;
   for (let i = 0; i < offset / (15 * minute); i++) {
     if (i === outage) continue;
-    const time = at(i * 15 * minute), date = viennaDay(time);
+    const offsetMs = i * 15 * minute, time = at(offsetMs), date = dateKey.format(start + offsetMs);
     const value = row(time, String((i * 43) % 97));
     if (i >= basisCut) value.desks.j.historyBasis = 'changed';
     if (i === gap) {
@@ -88,7 +86,7 @@ test('two years of 15-minute observations keep Vienna closes, extrema, basis and
   assert.ok(validContinuity(claims));
   assert.equal(validateContract('history', history).ok, true);
   assert.equal(validateAccountHistory(account), account);
-  const today = viennaDay(now), recent = at(offset - 14 * day);
+  const today = dateKey.format(start + offset), recent = at(offset - 14 * day);
   const beforeOutage = at((outage - 1) * 15 * minute), afterOutage = at((outage + 1) * 15 * minute);
   for (const [kind, series] of Object.entries({ history, account })) {
     const kept = new Set(series.points.map(p => p.t));
@@ -110,10 +108,10 @@ test('two years of 15-minute observations keep Vienna closes, extrema, basis and
   assert.deepEqual(repeated.points, history.points);
   assert.deepEqual(repeated.intervals, claims.intervals);
   t.diagnostic(`${desks.length} rows, kept ${history.points.length} desk and ${account.points.length} account rows`);
-});
+}
 
-test('a large validated store reopens, serves a v2 page and keeps recording all dates', t => {
-  const dir = dirFor(t);
+test('a large validated store reopens, serves a v2 page and keeps recording all dates', () => {
+  const dir = newStore();
   const points = Array.from({ length: 10001 }, (_, i) => observation(at(i * 15 * minute), String(i % 27)));
   const initial = { schema: CONTRACTS.contracts.history, seq: 5, generatedAt: points.at(-1).t,
     receivedAt: points.at(-1).t, points };
@@ -148,8 +146,8 @@ test('an absent panel or reason-bearing fresh panel leaves independent desk mone
   for (const desk of value.desks.slice(1)) assert.deepEqual(point.desks[desk.id].money, desk.money);
 });
 
-test('inbox records two exact desks and their closes through unmatched, unavailable and retained J readings', async t => {
-  const dir = dirFor(t), token = 'isolated-history-test';
+test('inbox records two exact desks and their closes through unmatched, unavailable and retained J readings', async () => {
+  const dir = newStore(), token = 'isolated-history-test';
   let now;
   const server = createJoeServer({ dataDir: dir, clock: () => now, inboxToken: token });
   const { mixed } = read(new URL('../fixtures/phase-b.json', import.meta.url));
@@ -182,8 +180,8 @@ test('inbox records two exact desks and their closes through unmatched, unavaila
 
 const backfill = fileURLToPath(new URL('../scripts/backfill-history.mjs', import.meta.url));
 const execute = promisify(execFile);
-function importer(t) {
-  const dir = dirFor(t), data = join(dir, 'data');
+function importer() {
+  const dir = newStore(), data = join(dir, 'data');
   mkdirSync(data);
   const file = name => join(data, name);
   const contents = () => Object.fromEntries(readdirSync(data).map(name => [name, readFileSync(file(name), 'utf8')]));
@@ -212,11 +210,11 @@ const historyName = 'history-state.json', accountName = 'account-history.json';
 const deskDays = 'desk-closes-state.json', accountDays = 'account-closes-state.json';
 const apply = ['--apply'], fill = ['--apply', '--fill-null-gaps'];
 
-// Overlap independent CLI processes only. Each test owns a private data
-// directory and awaits every command before inspecting it or writing again.
-describe('offline history backfill', { concurrency: 2 }, () => {
-  test('a full store retains new continuity proof even when the bridging sample is thinned', async t => {
-    const { run, contents, file, value } = importer(t);
+// Launch both large imports before the synchronous two-year compaction.
+// Each case has a private data directory and serializes its own CLI calls.
+describe('history retention and offline backfill', { concurrency: 3 }, () => {
+  test('a full store retains new continuity proof even when the bridging sample is thinned', async () => {
+    const { run, contents, file, value } = importer();
     const point = m => observation(at(m * minute));
     const points = Array.from({ length: HISTORY_POINTS }, (_, i) => point(i ? i + 39 : 0));
     const receipt = points.at(-1).t;
@@ -240,8 +238,47 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), before);
   });
 
-  test('JSONL preserves split UTF-8 and a final unterminated row, validating even the last duplicate before apply', async t => {
-    const { run, value, contents } = importer(t);
+  test('imports keep dates beyond the Results cache capacity without rewriting it on frozen pushes', async () => {
+    const { run, value, data, file } = importer();
+    const rows = Array.from({ length: 2200 }, (_, i) => row(at((i - 2200) * day)));
+    const result = await run(rows, apply);
+    assert.equal(result.history.added, 2200);
+    assert.equal(result.accountCloses.added, 2200);
+    assert.equal(result.deskCloses.capacitySkipped, 4);
+    const retained = value(deskDays).days;
+    assert.equal(retained.length, 2196);
+    assert.equal(retained[0].date, viennaDay(rows[4].t));
+    assert.equal(retained.at(-1).date, viennaDay(rows.at(-1).t));
+    assert.equal(value(historyName).points[0].t, rows[0].t);
+    assert.equal(value(accountName).points[0].t, rows[0].t);
+    assert.deepEqual((await run(rows, apply)).files, []);
+
+    const server = createJoeServer({ dataDir: data, clock: () => at(0), inboxToken: 'isolated-history-test' });
+    const candidate = snapshot(at(0)); delete candidate.receivedAt;
+    const push = async () => {
+      const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(candidate))]), { url: '/joe/inbox',
+        method: 'POST', headers: { authorization: 'Bearer isolated-history-test' } });
+      let status;
+      await server.listeners('request')[0](req, { writeHead(code) { status = code; }, end() {} });
+      assert.equal(status, 200);
+    };
+    await push();
+    const advanced = value(deskDays).days;
+    assert.equal(advanced.length, 2196);
+    assert.deepEqual(advanced.slice(0, -1), retained.slice(1));
+    assert.equal(advanced.at(-1).date, viennaDay(at(0)));
+    const inode = statSync(file(deskDays)).ino;
+    candidate.seq++;
+    await push();
+    assert.equal(statSync(file(deskDays)).ino, inode);
+    assert.equal(value(accountName).points.length, rows.length + 1);
+    assert.equal(value(accountDays).days.length, rows.length + 1);
+  });
+
+  test('two years of 15-minute observations keep Vienna closes, extrema, basis and gap edges through compaction', twoYearsOfHistory);
+
+  test('JSONL preserves split UTF-8 and a final unterminated row, validating even the last duplicate before apply', async () => {
+    const { run, value, contents } = importer();
     const first = row(at(0)), last = row(at(minute));
     first.desks.j.historyBasis = 'évidence';
     const line = JSON.stringify(first);
@@ -268,8 +305,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), before);
   });
 
-  test('repairing missing desk endpoints cannot extend a sibling’s continuity proof to unobserved values', async t => {
-    const { run, file, value, contents } = importer(t);
+  test('repairing missing desk endpoints cannot extend a sibling’s continuity proof to unobserved values', async () => {
+    const { run, file, value, contents } = importer();
     const points = [0, 60, 120, 180, 240].map(m => observation(at(m * minute)));
     points[2].desks.joe = { money: { equity: null, reasons: { equity: 'desk_unmapped' } } };
     await run(points, apply);
@@ -284,15 +321,16 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), before);
     assert.deepEqual(await run(repairs, fill), { ...preview, mode: 'apply' });
     assert.deepEqual(read(sidecar), { ...emptyContinuity(seq + 1), intervals: intervals.slice(-1) });
-    assert.deepEqual(value(historyName).points.map(p => p.desks.j), points.map(p => p.desks.j));
-    assert.deepEqual(value(historyName).points.filter(p => p.desks.joe).map(p => p.t), repairs.map(p => p.t));
+    const saved = value(historyName).points;
+    assert.deepEqual(saved.map(p => p.desks.j), points.map(p => p.desks.j));
+    assert.deepEqual(saved.filter(p => p.desks.joe).map(p => p.t), repairs.map(p => p.t));
     const repaired = contents();
     assert.deepEqual((await run(repairs, fill)).files, []);
     assert.deepEqual(contents(), repaired);
   });
 
-  test('backfill requires the recorder’s exact loss timestamp and collision suffix before replacing any store', async t => {
-    const { run, file, contents } = importer(t);
+  test('backfill requires the recorder’s exact loss timestamp and collision suffix before replacing any store', async () => {
+    const { run, file, contents } = importer();
     const journal = file(accountName + '.discontinuity.json');
     const base = `${accountName}.damaged-`;
     for (const name of [at(day), at(0) + '-0', at(0) + '-01', 'unknown']) {
@@ -307,8 +345,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(read(file(accountName)).discontinuity, marker);
   });
 
-  test('backfill previews JSON and JSONL, writes ordered private stores, and is byte-idempotent', async t => {
-    const { run, contents, file, value, data } = importer(t);
+  test('backfill previews JSON and JSONL, writes ordered private stores, and is byte-idempotent', async () => {
+    const { run, contents, file, value, data } = importer();
     const records = [row(at(401 * day)), row(at(0)), row(at(0), '99')];
     const preview = await run(records);
     assert.equal(preview.mode, 'dry-run');
@@ -319,24 +357,25 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), {});
     const result = await run(records, apply, { jsonl: true });
     assert.deepEqual(result, { ...preview, mode: 'apply' });
-    assert.deepEqual(Object.keys(contents()).sort(), [historyName, accountName, deskDays, accountDays].sort());
+    assert.deepEqual(readdirSync(data).sort(), [historyName, accountName, deskDays, accountDays].sort());
     for (const name of result.files) assert.equal(statSync(file(name)).mode & 0o777, 0o600);
-    for (const name of [historyName, accountName]) assert.deepEqual(value(name).points.map(p => p.t), [at(0), at(401 * day)]);
-    assert.equal(value(historyName).sizeBytes, statSync(file(historyName)).size);
-    assert.ok(validateContract('history', value(historyName)).ok);
-    validateAccountHistory(value(accountName)); validateAccountCloses(value(accountDays));
+    const history = value(historyName), account = value(accountName), closes = value(accountDays);
+    for (const series of [history, account]) assert.deepEqual(series.points.map(p => p.t), [at(0), at(401 * day)]);
+    assert.equal(history.sizeBytes, statSync(file(historyName)).size);
+    assert.ok(validateContract('history', history).ok);
+    validateAccountHistory(account); validateAccountCloses(closes);
     assert.equal(value(deskDays).days[0].desks.j.equityClose.amount, '4.00000001');
-    assert.equal(value(accountDays).days[0].equity.amount, '4.00000001');
+    assert.equal(closes.days[0].equity.amount, '4.00000001');
     const before = contents();
     assert.deepEqual((await run(records, fill)).files, []);
     assert.deepEqual(contents(), before);
-    const model = createReadModel({ dataDir: data });
-    assert.deepEqual(model.feeds().history.value, value(historyName));
-    assert.deepEqual(model.accountHistory().points, value(accountName).points);
+    const model = createReadModel({ dataDir: data, clock: () => history.receivedAt });
+    assert.deepEqual(model.feeds().history.value, history);
+    assert.deepEqual(model.accountHistory().points, account.points);
   });
 
-  test('backfill counts unique timestamps, exact desk coverage and only fully bridged reporting gaps', async t => {
-    const { run, contents, file, value } = importer(t);
+  test('backfill counts unique timestamps, exact desk coverage and only fully bridged reporting gaps', async () => {
+    const { run, contents, file, value } = importer();
     const time = m => at(m * minute);
     const first = row(time(0));
     first.account.cash = null; first.account.reasons = { cash: 'source_unavailable' };
@@ -371,8 +410,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), repaired);
   });
 
-  test('a skipped broker timestamp cannot select an unrelated Vienna date for close recovery', async t => {
-    const { run, file, value } = importer(t);
+  test('a skipped broker timestamp cannot select an unrelated Vienna date for close recovery', async () => {
+    const { run, file, value } = importer();
     const first = row(at(0)), last = row(at(day));
     await run([last, first], apply);
     const daily = read(file(accountDays));
@@ -384,8 +423,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual((await run([last], fill)).files, []);
   });
 
-  test('backfill follows interrupted account recovery and refuses invalid loss journals before writes', async t => {
-    const { run, file, contents, data } = importer(t);
+  test('backfill follows interrupted account recovery and refuses invalid loss journals before writes', async () => {
+    const { run, file, contents, data } = importer();
     const name = 'account-history-state.json', journal = file(`${name}.discontinuity.json`);
     const marker = { at: at(0), reason: 'contract_invalid', preservedAs: `${name}.damaged-${at(0)}` };
     writeFileSync(journal, JSON.stringify(marker));
@@ -406,8 +445,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), mismatch);
   });
 
-  test('the recorder resumes the offline account filename after an interrupted recovery', t => {
-    const { data, file } = importer(t);
+  test('the recorder resumes the offline account filename after an interrupted recovery', () => {
+    const { data, file } = importer();
     const marker = { at: at(0), reason: 'contract_invalid', preservedAs: `${accountName}.damaged-${at(0)}` };
     writeFileSync(file(`${accountName}.discontinuity.json`), JSON.stringify(marker));
     const model = createReadModel({ dataDir: data, clock: () => at(day) });
@@ -418,8 +457,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.ok(!readdirSync(data).includes('account-history-state.json'));
   });
 
-  test('only explicit gap filling changes nulls, never existing money, clocks, basis or independent closes', async t => {
-    const { run, contents, value } = importer(t);
+  test('only explicit gap filling changes nulls, never existing money, clocks, basis or independent closes', async () => {
+    const { run, contents, value } = importer();
     const partial = row(at(0), '0');
     partial.desks.j.money.dayPnl = null; partial.desks.j.money.reasons = { dayPnl: 'source_unavailable' };
     partial.account.cash = null; partial.account.reasons = { cash: 'source_unavailable' };
@@ -442,11 +481,12 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual((await run([repair], fill)).files, []);
     assert.deepEqual(contents(), repaired);
     await run([row(at(minute), '100')], fill);
-    for (const name of [deskDays, accountDays]) assert.equal(contents()[name], repaired[name]);
+    const updated = contents();
+    for (const name of [deskDays, accountDays]) assert.equal(updated[name], repaired[name]);
   });
 
-  test('backfill refuses mismatched evidence and preserves runtime filenames and matching continuity pairs', async t => {
-    const { run, file, value, data } = importer(t);
+  test('backfill refuses mismatched evidence and preserves runtime filenames and matching continuity pairs', async () => {
+    const { run, file, value, data } = importer();
     const clock = () => at(2 * day), model = createReadModel({ dataDir: data, clock });
     const sample = snapshot(clock()); delete sample.receivedAt;
     assert.equal(model.accept(sample).ok, true);
@@ -469,8 +509,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.equal(value(historyName).points[0].desks.j.money.dayPnl, undefined);
   });
 
-  test('invalid input, conflicting options and damaged stores fail before any replacement', async t => {
-    const { run, contents, file } = importer(t);
+  test('invalid input, conflicting options and damaged stores fail before any replacement', async () => {
+    const { run, contents, file } = importer();
     const good = row(at(0));
     for (const mutate of [p => { p.t = 'invalid'; }, p => { p.account.equity.amount = 2; },
       p => { p.account.observedAt = at(day); }, p => { p.desks.j.money.equity.currency = 'USD'; },
@@ -490,39 +530,8 @@ describe('offline history backfill', { concurrency: 2 }, () => {
     assert.deepEqual(contents(), before);
   });
 
-  test('imports keep dates beyond the Results cache capacity without rewriting it on frozen pushes', async t => {
-    const { run, value, data, file } = importer(t);
-    const rows = Array.from({ length: 2200 }, (_, i) => row(at((i - 2200) * day)));
-    const result = await run(rows, apply);
-    assert.equal(result.history.added, 2200);
-    assert.equal(result.accountCloses.added, 2200);
-    assert.equal(result.deskCloses.capacitySkipped, 4);
-    assert.equal(value(deskDays).days[0].date, viennaDay(rows[4].t));
-    assert.equal(value(historyName).points[0].t, rows[0].t);
-    assert.equal(value(accountName).points[0].t, rows[0].t);
-    assert.deepEqual((await run(rows, apply)).files, []);
-
-    const server = createJoeServer({ dataDir: data, clock: () => at(0), inboxToken: 'isolated-history-test' });
-    const candidate = snapshot(at(0)); delete candidate.receivedAt;
-    const push = async () => {
-      const req = Object.assign(Readable.from([Buffer.from(JSON.stringify(candidate))]), { url: '/joe/inbox',
-        method: 'POST', headers: { authorization: 'Bearer isolated-history-test' } });
-      let status;
-      await server.listeners('request')[0](req, { writeHead(code) { status = code; }, end() {} });
-      assert.equal(status, 200);
-    };
-    await push();
-    assert.equal(value(deskDays).days.at(-1).date, viennaDay(at(0)));
-    const inode = statSync(file(deskDays)).ino;
-    candidate.seq++;
-    await push();
-    assert.equal(statSync(file(deskDays)).ino, inode);
-    assert.equal(value(accountName).points.length, rows.length + 1);
-    assert.equal(value(accountDays).days.length, rows.length + 1);
-  });
-
-  test('a conflicting household total cannot block an exact independent desk repair', async t => {
-    const { run, value, contents } = importer(t);
+  test('a conflicting household total cannot block an exact independent desk repair', async () => {
+    const { run, value, contents } = importer();
     const old = observation(at(0), '5');
     old.desks.joe = { money: { equity: null, reasons: { equity: 'desk_unmapped' } } };
     old.totals = { equity: null, reasons: { equity: 'family_projection_unavailable' } };

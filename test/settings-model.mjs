@@ -6,13 +6,14 @@ import { readFileSync } from 'node:fs';
 import { after, afterEach, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { SETTINGS_SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from '../scripts/browser/settings-checks.mjs';
+import { designFleet as design } from '../scripts/browser/settings-fixtures.mjs';
+import { valid } from '../scripts/browser/board.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 const M = await import('../public/joe/settings-model.js');
 const { validateContract } = await import('../contracts/index.mjs');
 const { withNextFleetRevision } = await import('../fleet-config.mjs');
 const schema = JSON.parse(readFileSync(new URL('../contracts/fleet-config.schema.json', import.meta.url)));
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 const actions = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url)));
@@ -34,8 +35,8 @@ const editor = panels + '<p id="fleetNotice" hidden></p><p id="setSub"></p><div 
 // Draft changes repeatedly look up every control and description by ID.
 // Stop at the first match in document order, always walking the live tree
 // because changing a wake window can replace the controls.
-function editorDocument() {
-  const doc = htmlDocument(editor + '<div id="toast"></div>');
+function editorDocument(dialog = '', decorate) {
+  const doc = htmlDocument(editor + dialog + '<div id="toast"></div>');
   doc.documentElement = { dataset: {} };
   doc.body = { dataset: {} };
   function findId(parent, id) {
@@ -47,8 +48,16 @@ function editorDocument() {
     }
     return null;
   }
+  if (decorate) {
+    const selectAll = doc.querySelectorAll.bind(doc);
+    doc.querySelectorAll = selector => selectAll(selector).map(decorate);
+  }
   const query = doc.querySelector.bind(doc);
-  doc.querySelector = selector => /^#[\w-]+$/.test(selector) ? findId(doc, selector.slice(1)) : query(selector);
+  doc.querySelector = selector => {
+    if (!/^#[\w-]+$/.test(selector)) return query(selector);
+    const el = findId(doc, selector.slice(1));
+    return el && decorate ? decorate(el) : el;
+  };
   return doc;
 }
 
@@ -348,19 +357,6 @@ test('P6 Saved captions: window and long symbol counts, complete strings for acc
   assert.equal(M.savedText(M.FIELD['desks.keep'], ''), 'SXR8, TSLA');
   assert.equal(M.savedText(M.FIELD['amy.routines.close'], 'x'.repeat(80)), 'x'.repeat(80));
 });
-
-// The approved design's settings (test-only): version 12, two wake windows.
-function design() {
-  const c = structuredClone(valid['fleet-config']);
-  Object.assign(c, { rev: 'fc-000012', updatedAt: '2026-10-09T18:12:44.000Z' });
-  c.quota.codex.reservePct = 15;
-  c.cadence.wakeWindows = [
-    { id: 'us-session', days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '15:25', until: '22:05', desks: ['j', 'joe', 'joel'] },
-    { id: 'eu-morning', days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '08:55', until: '11:30', desks: ['joel'] },
-  ];
-  c.secretSlots.agenix = ['joe-board-push-token'];
-  return c;
-}
 
 test('schema keys: Settings shows every leaf key of fleet-config.schema.json, and only those', () => {
   const leaves = M.schemaLeafKeys(schema);
@@ -844,15 +840,11 @@ test('JOED-208 review: a wake window’s error names the window and the control 
 
 test('JOED-208 rendered Settings: a refused review marks, describes and focuses the field, without a toast, until it is fixed', async () => {
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
-  const doc = htmlDocument(editor + '<div id="toast"></div>');
   let focused = null, scrolled = null;
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(el => {
+  const doc = editorDocument('', el => {
     el.focus = () => { focused = el; }; el.scrollIntoView = options => { scrolled = [el, options.block]; };
     return el;
   });
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} };
   globalThis.document = doc;
   globalThis.matchMedia = () => ({ matches: false });
   let page;
@@ -1066,31 +1058,34 @@ test('JOED-117 warm refresh failure: last-good settings keep the draft but canno
   }
 });
 
-test('JOED-117 fleet transport: same-revision 304 clears feed rejection without proving sign-in or freshening the receipt', async () => {
+test('JOED-117 fleet transport: same-revision 304 clears feed rejection without proving sign-in or freshening the receipt', async t => {
+  t.mock.method(performance, 'now', () => 0);
   const { createFeed } = await import('../public/joe/feed.js');
   const realFetch = globalThis.fetch;
   const config = design(), tag = `"${config.rev}"`, receipt = valid.data.receivedAt;
+  const body = JSON.stringify(config);
+  const later = new Date(Date.parse(receipt) + 60000).toISOString();
   let answer, requestedTag;
   const notifications = [];
   globalThis.fetch = async (_url, init) => { requestedTag = init.headers?.['If-None-Match']; return answer(); };
   try {
     for (const status of [503, 401, 0]) {
       const feed = createFeed(key => notifications.push(key));
-      answer = () => new Response(JSON.stringify(config), { headers: { ETag: tag, 'X-Joe-Server-Now': receipt, 'X-Joe-Received-At': receipt } });
+      t.after(() => feed.stop());
+      answer = () => new Response(body, { headers: { ETag: tag, 'X-Joe-Server-Now': receipt, 'X-Joe-Received-At': receipt } });
       await feed.refreshFleet();
       let saved = feed.feeds['fleet-config'].value;
       answer = () => { if (!status) throw new TypeError('offline'); return new Response('{}', { status }); };
       await feed.refreshFleet();
       assert.equal(feed.feeds['fleet-config'].reason, status === 401 ? null : 'refresh_failed');
       const frozen = status === 401 ? feed.select() : null;
-      const later = new Date(Date.parse(receipt) + 60000).toISOString();
       answer = () => new Response(null, { status: 304, headers: { ETag: tag, 'X-Joe-Server-Now': later, 'X-Joe-Received-At': later } });
       const before = notifications.length;
       await feed.refreshFleet();
       if (status === 401) {
         assert.equal(feed.signedOut(), true, '304 has no validated body and cannot prove a new sign-in');
         assert.equal(notifications.length, before, 'no recovery notification without authentication evidence');
-        answer = () => new Response(JSON.stringify(config), { headers: {
+        answer = () => new Response(body, { headers: {
           ETag: tag, 'X-Joe-Server-Now': later, 'X-Joe-Received-At': receipt,
         } });
         await feed.refreshFleet();
@@ -1099,16 +1094,17 @@ test('JOED-117 fleet transport: same-revision 304 clears feed rejection without 
         assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
         assert.equal(feed.select(), frozen, 'valid bodies and later HTTP clocks cannot alter the frozen selection');
         assert.deepEqual(notifications.slice(before), [], 'no in-place recovery notification or fleet update');
-        feed.stop(); continue;
+        continue;
       }
       assert.equal(requestedTag, tag);
       assert.equal(feed.feeds['fleet-config'].reason, null);
       assert.equal(feed.feeds['fleet-config'].value, saved);
       assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
-      assert.equal(feed.select().states['fleet-config'].state, 'stale', 'revalidation does not reset receipt age');
-      assert.ok(feed.select().states['fleet-config'].ageSeconds >= 60);
+      const { states } = feed.select();
+      assert.equal(states['fleet-config'].state, 'stale', 'revalidation does not reset receipt age');
+      assert.equal(states['fleet-config'].ageSeconds, 60);
       assert.deepEqual(notifications.slice(before), ['fleet'], 'normal revalidation redraws only Fleet');
-      assert.equal(feed.select().states.session, undefined, 'normal revalidation leaves the signed-in session live');
+      assert.equal(states.session, undefined, 'normal revalidation leaves the signed-in session live');
       answer = () => new Response(null, { status: 304, headers: { ETag: '"unrelated"' } });
       await feed.refreshFleet();
       assert.equal(feed.feeds['fleet-config'].reason, 'refresh_failed', 'an unrelated 304 cannot validate the saved value');
@@ -1125,6 +1121,7 @@ test('JOED-117 fleet transport: same-revision 304 clears feed rejection without 
       assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
     }
     const cold = createFeed(() => {});
+    t.after(() => cold.stop());
     answer = () => new Response(null, { status: 304, headers: { ETag: tag } });
     await cold.refreshFleet();
     assert.equal(cold.feeds['fleet-config'].value, null);
@@ -1185,12 +1182,11 @@ test('JOED-117 fleet transport: healthy matching 304s preserve the feed object a
       assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
     }
     assert.deepEqual(notifications, []);
-  } finally { globalThis.fetch = realFetch; }
+  } finally { feed.stop(); globalThis.fetch = realFetch; }
 });
 
 test('JOED-117 rendered Settings: failed reads label last-good values and a newer revision labels an unsent draft base replaced', async () => {
   const realDocument = globalThis.document;
-  const doc = htmlDocument(editor + '<dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
   // Only the DOM operations used by the real render/update path; no browser.
   const decorated = new WeakSet();
   const decorate = el => {
@@ -1201,10 +1197,7 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     if (el.tagName === 'dialog') el.close = () => el.removeAttribute('open');
     return el;
   };
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(decorate);
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} }; // Section scrolling is outside this render test.
+  const doc = editorDocument('<dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog>', decorate);
   globalThis.document = doc;
   let page;
   try {
@@ -1271,17 +1264,13 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
 
 test('rendered Settings: a draft under a newer version is reviewed against it, says what both changed, and survives a version saved during the review', async () => {
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
-  const doc = htmlDocument(editor + '<dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog><div id="toast"></div>');
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(el => {
+  const doc = editorDocument('<dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog>', el => {
     el.focus = () => {}; el.scrollIntoView = () => {};
     if (el.tagName === 'dialog') { el.showModal = () => { el.open = true; }; el.close = () => { el.open = false; }; }
     return el;
   });
   doc.querySelector('#diffDlg h2').focus = () => {};
   for (const button of doc.querySelectorAll('button')) button.disabled = true; // as index.html has them
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} };
   globalThis.document = doc;
   globalThis.matchMedia = () => ({ matches: false });
   let page;
@@ -1852,6 +1841,35 @@ test('Account and cap reviews refuse decimals that would silently round or under
     assert.equal(M.canSend(M.confirm(r.s, true)), false);
   }
   assert.equal(M.parseField(M.FIELD[key], '1000000,0000'), 1000000);
+});
+
+test('Settings ages partial feeds independently at the late and stopped boundaries', () => {
+  const feeds = {
+    data: { value: { receivedAt: valid.data.receivedAt, generatedAt: valid.data.generatedAt } },
+    history: { reason: 'refresh_failed' },
+    results: { value: valid.results },
+    'fleet-config': { value: design() },
+  };
+  const states = {
+    results: { state: 'fresh', ageSeconds: 0 },
+    'fleet-config': { state: 'stale', ageSeconds: 86400, reason: 'snapshot_stale' },
+  };
+  for (const [ms, state, tone] of [[59999, 'Fresh', 'ok'], [60000, 'Late', 'warn'],
+    [179999, 'Late', 'warn'], [180000, 'Stopped', 'bad']]) {
+    const now = new Date(Date.parse(valid.data.receivedAt) + ms).toISOString();
+    const rows = M.freshnessRows({ feeds, states, now });
+    assert.deepEqual(rows.map(r => [r.key, r.state, r.tone]), [
+      ['data', state, tone], ['history', 'Missing', 'bad'], ['results', 'Fresh', 'ok'],
+      ['fleet-config', 'Current', 'ok'], ['gateway', 'Unsure', 'warn'],
+    ], now);
+    assert.equal(rows[1].age, '—');
+    assert.equal(rows[4].reason, 'no check reported');
+    assert.deepEqual(M.freshnessSummary(rows), {
+      summary: ms === 180000 ? '2 of 5 checks current · Board data stopped, History missing.'
+        : `${ms < 60000 ? 3 : 2} of 5 checks current · History missing.`,
+      tone: 'bad',
+    });
+  }
 });
 
 test('Settings rejects malformed coverage bounds and unusable histories without losing sparse days', () => {

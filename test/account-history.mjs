@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import { readFileSync, writeFileSync, statSync, readdirSync, renameSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import samples from '../fixtures/valid.json' with { type: 'json' };
 import { createReadModel } from '../server/read-model.mjs';
 import { immutableJson } from '../server/account-store.mjs';
 import { atomicWrite, readJson } from '../server/storage.mjs';
@@ -23,7 +24,6 @@ import { GAP_MS, viennaDay } from '../time.mjs';
 
 const { basisKey, toColumns, observedInterval, continuitySeries, coverageUnknownAt } = await import('../public/joe/history-model.js');
 
-const samples = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const T0 = '2026-10-24T21:59:59.000Z';
 const startMs = Date.parse(T0);
 const eur = amount => ({ amount, currency: 'EUR' });
@@ -43,18 +43,10 @@ function point(value = snapshot(), previous = {}) {
   return appendAccountHistory(emptyAccountHistory(), received,
     panelStates({ data: { value: received } }, received.receivedAt, previous), received.receivedAt).points[0];
 }
-// Fault matrices need independent stores but only one cleanup per test.
-const storeRoots = new WeakMap();
-function emptyStore(t) {
-  if (!storeRoots.has(t)) {
-    const root = scratch('joed-150-account-');
-    t.after(() => discard(root, 'JOED-150 account history'));
-    storeRoots.set(t, root);
-  }
-  return fs.mkdtempSync(join(storeRoots.get(t), 'store-'));
-}
-function setup(t, options = {}) {
-  const dataDir = emptyStore(t);
+// Keep fault cases on separate inodes with a single suite cleanup.
+const emptyStore = boardStoreFactory('joed-150-account-');
+function setup(options = {}) {
+  const dataDir = emptyStore();
   const model = createReadModel({ clock: () => T0, ...options, dataDir });
   return { dataDir, model };
 }
@@ -104,8 +96,8 @@ test('future account timestamps are unavailable rather than poisoning daily clos
   assert.deepEqual(point(value).account.reasons, { equity: 'clock_ahead', cash: 'clock_ahead' });
 });
 
-test('account recording accepts a producer 4.9 seconds ahead without a write alarm', t => {
-  const { model } = setup(t);
+test('account recording accepts a producer 4.9 seconds ahead without a write alarm', () => {
+  const { model } = setup();
   const value = snapshot(101, at(4.9));
   assert.equal(acceptSnapshot('data', value, null, T0).status, 200);
   assert.equal(model.accept(value).status, 200);
@@ -117,8 +109,8 @@ test('account recording accepts a producer 4.9 seconds ahead without a write ala
   assert.equal(history.dailyCloses.days[0].day, viennaDay(value.brokerAccount.observedAt));
 });
 
-test('account validation and ingress share the inclusive clock-skew boundary', t => {
-  const { model } = setup(t);
+test('account validation and ingress share the inclusive clock-skew boundary', () => {
+  const { model } = setup();
   const history = { ...emptyAccountHistory(), generatedAt: T0, receivedAt: T0,
     points: [{ t: at(4.9), account: accountAt(at(4.9)) }] };
   assert.equal(validateAccountHistory(history), history);
@@ -135,9 +127,9 @@ test('account validation and ingress share the inclusive clock-skew boundary', t
   assert.deepEqual(model.accountHistory().dailyCloses.days, []);
 });
 
-test('skewed desk and account timestamps stay aligned on disk and after restart', t => {
+test('skewed desk and account timestamps stay aligned on disk and after restart', () => {
   let now = T0;
-  const { dataDir, model } = setup(t, { clock: () => now });
+  const { dataDir, model } = setup({ clock: () => now });
   for (const [seq, received, generated] of [[101, T0, at(4.9)], [102, at(10), at(12)]]) {
     now = received;
     assert.equal(model.accept(snapshot(seq, generated)).status, 200);
@@ -177,12 +169,15 @@ test('desk fields match the pre-account golden including null reasons and compos
 });
 
 function compactFixture() {
+  const base = immutableJson(structuredClone(samples.history.points[0]));
+  const { desks } = base;
+  const accounting = Object.freeze({ periodStart: at(120), method: 'execution-fifo-net-current-fx', detail: 'Synthetic' });
   return Array.from({ length: 512 }, (_, i) => {
-    const p = structuredClone(samples.history.points[0]); p.t = at(i);
+    const p = { ...base, t: at(i), desks: { ...desks, j: { ...desks.j, money: { ...desks.j.money } } } };
     if (i === 31 || i === 32) p.desks.j.money.equity = eur(i === 31 ? '-100' : '90000');
     if (i >= 47 && i <= 49) p.desks.j.money.equity = null;
     if (i >= 80) p.desks.j.historyBasis = 'synthetic.new-basis';
-    if (i >= 120) p.desks.j.accounting = { periodStart: at(120), method: 'execution-fifo-net-current-fx', detail: 'Synthetic' };
+    if (i >= 120) p.desks.j.accounting = accounting;
     return p;
   });
 }
@@ -311,7 +306,7 @@ test('compaction cannot hide duplicate or out-of-order input before store valida
 });
 
 test('bounded store reads handle short reads and treat concurrent growth as an I/O failure', t => {
-  const dataDir = emptyStore(t), file = join(dataDir, 'account-history.json');
+  const dataDir = emptyStore(), file = join(dataDir, 'account-history.json');
   const value = { seq: 1 }, original = JSON.stringify(value);
   writeFileSync(file, original);
   const read = fs.readSync;
@@ -328,7 +323,7 @@ test('bounded store reads handle short reads and treat concurrent growth as an I
 });
 
 test('failed staging and rename leave the committed file intact and retryable', t => {
-  const dataDir = emptyStore(t), file = join(dataDir, 'account-history.json');
+  const dataDir = emptyStore(), file = join(dataDir, 'account-history.json');
   atomicWrite(file, { seq: 1 }, 100);
   for (const method of ['writeFileSync', 'fsyncSync', 'renameSync']) {
     const fail = t.mock.method(fs, method, () => { throw new Error('injected failure'); });
@@ -348,7 +343,7 @@ test('failed staging and rename leave the committed file intact and retryable', 
 });
 
 test('an interrupted store uses a fresh inode and cannot publish or remove a swapped staging file', t => {
-  const dataDir = emptyStore(t), file = join(dataDir, 'account-history.json'), tmp = file + '.next';
+  const dataDir = emptyStore(), file = join(dataDir, 'account-history.json'), tmp = file + '.next';
   writeFileSync(tmp, 'incomplete');
   const stale = fs.openSync(tmp, 'r');
   try {
@@ -367,7 +362,7 @@ test('an interrupted store uses a fresh inode and cannot publish or remove a swa
 });
 
 test('a failed continuity read never quarantines or overwrites healthy gap evidence', t => {
-  const dataDir = emptyStore(t), file = join(dataDir, 'history-continuity.json');
+  const dataDir = emptyStore(), file = join(dataDir, 'history-continuity.json');
   const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
   writeFileSync(file, JSON.stringify(claims));
   const open = fs.openSync;
@@ -447,12 +442,6 @@ test('desk compaction timing and size count only the original v2 desk envelope',
   const make = count => ({ schema: CONTRACTS.contracts.history, seq: 1, generatedAt: at(10000), receivedAt: at(10000), sizeBytes: 0,
     points: rows.slice(0, count) });
   // Independently measure the original v2 envelope to locate its size trigger.
-  const originalBytes = value => {
-    let bytes;
-    do { bytes = value.sizeBytes; value.sizeBytes = Buffer.byteLength(JSON.stringify({ format: 'joedesk.history-store.v2', value })); }
-    while (value.sizeBytes !== bytes);
-    return bytes;
-  };
   // Only the fixed-width ISO timestamp varies. Count one comma per point
   // after the first and reserve the warning's digit count for sizeBytes.
   const empty = make(0);
@@ -461,6 +450,14 @@ test('desk compaction timing and size count only the original v2 desk envelope',
   const row = Buffer.byteLength(JSON.stringify(p));
   const trigger = Math.ceil((HISTORY_WARNING - overhead + 1) / (row + 1));
   assert.ok(trigger <= rows.length);
+  const originalBytes = value => {
+    // Both neighbours have the warning's digit count. Check that prediction
+    // against the complete serialized envelope, including its own byte count.
+    value.sizeBytes = overhead + value.points.length * (row + 1) - 1;
+    const bytes = Buffer.byteLength(JSON.stringify({ format: 'joedesk.history-store.v2', value }));
+    assert.equal(bytes, value.sizeBytes);
+    return bytes;
+  };
   const before = make(trigger - 1), after = make(trigger);
   const expectedBytes = originalBytes(before);
   assert.ok(expectedBytes < HISTORY_WARNING);
@@ -495,6 +492,17 @@ test('account compaction is bounded independently and preserves account extrema 
 });
 
 const ACCOUNT_FLOOR_MS = 15 * 60 * 1000;
+test('the 14-day account density window includes its first millisecond across Vienna fallback', () => {
+  const edge = Date.parse('2026-10-25T01:00:00.000Z');
+  const points = [-2, -1, 0, 1, ACCOUNT_FLOOR_MS, ACCOUNT_FLOOR_MS + 1].map(offset => {
+    const t = new Date(edge + offset).toISOString();
+    return { t, account: accountAt(t) };
+  });
+  const kept = ms => compactAccountPoints(points, new Date(edge + 14 * 86400000 + ms).toISOString());
+  assert.deepEqual(kept(0), [points[0], points[2], points[4], points[5]]);
+  assert.deepEqual(kept(1), [points[0], points[3], points[5]]);
+});
+
 function assertAccountFloor(points) {
   for (let i = 1; i < points.length; i++) {
     assert.ok(Date.parse(points[i].t) - Date.parse(points[i - 1].t) <= ACCOUNT_FLOOR_MS,
@@ -554,8 +562,8 @@ test('JOED-185 (e): 14 days at 30 seconds with independent field extrema fit bel
   assert.deepEqual(next.points.slice(0, -1), kept, 'the point crossing 14 days is still present');
 });
 
-test('legacy desk file remains v2 with no account extensions; account series starts independently', t => {
-  const dataDir = emptyStore(t);
+test('legacy desk file remains v2 with no account extensions; account series starts independently', () => {
+  const dataDir = emptyStore();
   const legacy = { ...structuredClone(samples.history), sizeBytes: 0 }; measureHistory(legacy);
   const file = join(dataDir, 'history-state.json');
   atomicWrite(file, historyEnvelope(legacy), HISTORY_CAP);
@@ -622,8 +630,8 @@ test('late account observations advance each field independently without regress
   assert.equal(value.days[0].equityAt, at(0.9)); assert.equal(value.days[1].equityAt, at(1));
 });
 
-test('daily closes persist with mode 0600, and both series survive restart beyond 14 days', t => {
-  const dataDir = emptyStore(t); let now = T0;
+test('daily closes persist with mode 0600, and both series survive restart beyond 14 days', () => {
+  const dataDir = emptyStore(); let now = T0;
   let model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(snapshot()).accountClosesReason, null);
   const file = join(dataDir, 'account-closes-state.json');
@@ -643,8 +651,8 @@ test('daily closes persist with mode 0600, and both series survive restart beyon
   assert.deepEqual(createReadModel({ dataDir, clock: () => now }).accountHistory(), model.accountHistory());
 });
 
-test('daily close uses the actual account observation day, not a new transport day', t => {
-  let now = T0; const dataDir = emptyStore(t);
+test('daily close uses the actual account observation day, not a new transport day', () => {
+  let now = T0; const dataDir = emptyStore();
   const model = createReadModel({ dataDir, clock: () => now });
   model.accept(snapshot());
   const file = join(dataDir, 'account-closes-state.json'), original = readFileSync(file, 'utf8');
@@ -663,7 +671,7 @@ for (const [name, format, cap] of [
   const length = view => (view.days ?? view.points).length;
   test(`${name}: transient reads preserve the file and retry before appending`, t => {
     for (const suffix of ['', '.discontinuity.json']) for (const code of ['EMFILE', 'EIO', 'EACCES']) {
-      const { dataDir, model } = setup(t), file = join(dataDir, name);
+      const { dataDir, model } = setup(), file = join(dataDir, name);
       model.accept(snapshot());
       const before = readFileSync(file, 'utf8');
       const open = fs.openSync;
@@ -689,10 +697,10 @@ for (const [name, format, cap] of [
     }
   });
 
-  test(`${name}: invalid recovery journals stay read-only until an operator restores them`, t => {
+  test(`${name}: invalid recovery journals stay read-only until an operator restores them`, () => {
     const invalidName = { at: T0, reason: 'contract_invalid', preservedAs: `${name}.damaged-untrusted` };
     for (const body of ['{', JSON.stringify({ invalid: true }), JSON.stringify(invalidName)]) {
-      const { dataDir, model } = setup(t), file = join(dataDir, name), journal = `${file}.discontinuity.json`;
+      const { dataDir, model } = setup(), file = join(dataDir, name), journal = `${file}.discontinuity.json`;
       model.accept(snapshot());
       const before = readFileSync(file, 'utf8');
       writeFileSync(journal, body);
@@ -704,8 +712,8 @@ for (const [name, format, cap] of [
     }
   });
 
-  test(`${name}: conflicting recovery records retain the readable series and block replacement`, t => {
-    const { dataDir, model } = setup(t), file = join(dataDir, name), journal = `${file}.discontinuity.json`;
+  test(`${name}: conflicting recovery records retain the readable series and block replacement`, () => {
+    const { dataDir, model } = setup(), file = join(dataDir, name), journal = `${file}.discontinuity.json`;
     model.accept(snapshot());
     const marker = at => ({ at, reason: 'contract_invalid', preservedAs: `${name}.damaged-${at}` });
     const stored = JSON.stringify({ ...JSON.parse(readFileSync(file)), discontinuity: marker(T0) });
@@ -720,8 +728,8 @@ for (const [name, format, cap] of [
     assert.equal(readFileSync(journal, 'utf8'), other);
   });
 
-  test(`${name}: unexpected envelope metadata is never silently discarded`, t => {
-    const { dataDir, model } = setup(t), file = join(dataDir, name);
+  test(`${name}: unexpected envelope metadata is never silently discarded`, () => {
+    const { dataDir, model } = setup(), file = join(dataDir, name);
     model.accept(snapshot());
     const stored = JSON.stringify({ ...JSON.parse(readFileSync(file)), unknown: 'unrecognized metadata' });
     writeFileSync(file, stored);
@@ -733,8 +741,8 @@ for (const [name, format, cap] of [
     assert.equal(Object.hasOwn(series(restarted), 'unknown'), false);
   });
 
-  test(`${name}: a later corruption receives a new loss timestamp and preserved name`, t => {
-    const dataDir = emptyStore(t), file = join(dataDir, name);
+  test(`${name}: a later corruption receives a new loss timestamp and preserved name`, () => {
+    const dataDir = emptyStore(), file = join(dataDir, name);
     writeFileSync(file, '{');
     const first = createReadModel({ dataDir, clock: () => T0 });
     first.accept(snapshot());
@@ -751,10 +759,10 @@ for (const [name, format, cap] of [
     assert.deepEqual(series(createReadModel({ dataDir, clock: () => at(2) })).discontinuity, marker);
   });
 
-  test(`${name}: damaged bytes survive the next write and discontinuity survives restart`, t => {
+  test(`${name}: damaged bytes survive the next write and discontinuity survives restart`, () => {
     for (const body of [null, '{', JSON.stringify({ format: 'wrong' }),
       JSON.stringify({ format, value: { invalid: true } }), ' '.repeat(cap + 1)]) {
-      const dataDir = emptyStore(t), file = join(dataDir, name);
+      const dataDir = emptyStore(), file = join(dataDir, name);
       if (body !== null) writeFileSync(file, body);
       let model = createReadModel({ dataDir, clock: () => T0 });
       assert.equal(length(series(model)), 0);
@@ -778,9 +786,9 @@ for (const [name, format, cap] of [
     }
   });
 
-  test(`${name}: future versions are read-only and never overwritten or moved`, t => {
+  test(`${name}: future versions are read-only and never overwritten or moved`, () => {
     for (const version of [2, 10, 100]) {
-      const dataDir = emptyStore(t), file = join(dataDir, name);
+      const dataDir = emptyStore(), file = join(dataDir, name);
       const body = JSON.stringify({ format: format.replace(/v1$/, `v${version}`), value: { future: true },
         ...(version === 100 ? { padding: ' '.repeat(cap) } : {}) });
       writeFileSync(file, body);
@@ -797,10 +805,10 @@ for (const [name, format, cap] of [
     }
   });
 
-  test(`${name}: a complete future format header protects a truncated or non-UTF-8 payload`, t => {
+  test(`${name}: a complete future format header protects a truncated or non-UTF-8 payload`, () => {
     const header = Buffer.from(`{"format":"${format.replace(/v1$/, 'v20')}","value":`);
     for (const body of [header, Buffer.concat([header, Buffer.from([0xff])])]) {
-      const dataDir = emptyStore(t), file = join(dataDir, name);
+      const dataDir = emptyStore(), file = join(dataDir, name);
       writeFileSync(file, body);
       const model = createReadModel({ dataDir, clock: () => T0 });
       assert.equal(series(model).reason, 'store_version_unsupported');
@@ -810,8 +818,8 @@ for (const [name, format, cap] of [
     }
   });
 
-  test(`${name}: recovery journal survives interruption after preserving damaged bytes`, t => {
-    const dataDir = emptyStore(t), file = join(dataDir, name), body = '{';
+  test(`${name}: recovery journal survives interruption after preserving damaged bytes`, () => {
+    const dataDir = emptyStore(), file = join(dataDir, name), body = '{';
     writeFileSync(file, body);
     const model = createReadModel({ dataDir, clock: () => T0, write: (target, ...args) => {
       if (target === file) throw new Error('synthetic recovery interruption');
@@ -829,8 +837,8 @@ for (const [name, format, cap] of [
     assert.deepEqual(series(restarted).discontinuity, marker);
   });
 
-  test(`${name}: failed preservation journal cannot overwrite damaged bytes`, t => {
-    const dataDir = emptyStore(t), file = join(dataDir, name), body = '{';
+  test(`${name}: failed preservation journal cannot overwrite damaged bytes`, () => {
+    const dataDir = emptyStore(), file = join(dataDir, name), body = '{';
     writeFileSync(file, body);
     const model = createReadModel({ dataDir, clock: () => T0, write: (target, ...args) => {
       if (target === `${file}.discontinuity.json`) throw new Error('synthetic journal failure');
@@ -843,8 +851,8 @@ for (const [name, format, cap] of [
     assert.equal(model.feeds().history.reason, null);
   });
 
-  test(`${name}: a recovery retry cannot overwrite a newly occupied preservation name`, t => {
-    const dataDir = emptyStore(t), file = join(dataDir, name);
+  test(`${name}: a recovery retry cannot overwrite a newly occupied preservation name`, () => {
+    const dataDir = emptyStore(), file = join(dataDir, name);
     writeFileSync(file, '{partial');
     let now = T0;
     const model = createReadModel({ dataDir, clock: () => now, write: (target, ...args) => {
@@ -864,9 +872,9 @@ for (const [name, format, cap] of [
   });
 }
 
-for (const committed of [false, true]) test(`short account write failure is independent (committed=${committed})`, t => {
+for (const committed of [false, true]) test(`short account write failure is independent (committed=${committed})`, () => {
   let now = T0, fail = false;
-  const dataDir = emptyStore(t);
+  const dataDir = emptyStore();
   const model = createReadModel({ dataDir, clock: () => now, write: (file, ...args) => {
     if (fail && basename(file) === 'account-history-state.json') {
       if (committed) atomicWrite(file, ...args);
@@ -886,7 +894,7 @@ for (const committed of [false, true]) test(`short account write failure is inde
   assert.equal(model.accountHistory().reason, null);
 });
 
-test('daily store keeps over six years without rolling off the first close', t => {
+test('daily store keeps over six years without rolling off the first close', () => {
   const start = Date.parse('2020-01-01T12:00:00.000Z');
   const days = Array.from({ length: 2196 }, (_, i) => {
     const t = new Date(start + i * 86400000).toISOString();
@@ -899,7 +907,7 @@ test('daily store keeps over six years without rolling off the first close', t =
   assert.ok(value.days.length < ACCOUNT_CLOSES_DAYS);
   assert.ok(Date.parse(value.days.at(-1).t) - Date.parse(value.days[0].t) > 5 * 366 * 86400000);
   assert.ok(Buffer.byteLength(JSON.stringify(accountClosesEnvelope(value))) < ACCOUNT_CLOSES_CAP);
-  const dataDir = emptyStore(t);
+  const dataDir = emptyStore();
   atomicWrite(join(dataDir, 'account-closes-state.json'), accountClosesEnvelope(value), ACCOUNT_CLOSES_CAP);
   assert.deepEqual(createReadModel({ dataDir }).accountHistory().dailyCloses.days, value.days);
 });
@@ -918,9 +926,9 @@ test('invalid daily/account shapes fail closed, including duplicate dates and un
     { ...accountAt(T0), equity: { amount: '1', currency: 'USD' } }]) assert.equal(validAccountObservation(account), false);
 });
 
-for (const committed of [false, true]) test(`daily write failure is independent and reports an honest reason (committed=${committed})`, t => {
+for (const committed of [false, true]) test(`daily write failure is independent and reports an honest reason (committed=${committed})`, () => {
   let now = T0, fail = false;
-  const dataDir = emptyStore(t);
+  const dataDir = emptyStore();
   const model = createReadModel({ dataDir, clock: () => now, write: (file, ...args) => {
     if (fail && basename(file) === 'account-closes-state.json') {
       if (committed) atomicWrite(file, ...args);
@@ -938,8 +946,8 @@ for (const committed of [false, true]) test(`daily write failure is independent 
   assert.equal(model.accept(snapshot(103, now)).accountClosesReason, null);
 });
 
-test('desk-history corruption cannot prevent independent short account and daily recording', t => {
-  const dataDir = emptyStore(t);
+test('desk-history corruption cannot prevent independent short account and daily recording', () => {
+  const dataDir = emptyStore();
   writeFileSync(join(dataDir, 'history-state.json'), '{');
   const model = createReadModel({ dataDir, clock: () => T0 });
   assert.equal(model.accept(snapshot()).status, 200);
@@ -950,8 +958,8 @@ test('desk-history corruption cannot prevent independent short account and daily
   assert.equal(readFileSync(join(dataDir, 'history-state.json'), 'utf8'), '{');
 });
 
-test('corrupt short account store recovers without affecting desk history or daily closes', t => {
-  const { dataDir, model } = setup(t); model.accept(snapshot());
+test('corrupt short account store recovers without affecting desk history or daily closes', () => {
+  const { dataDir, model } = setup(); model.accept(snapshot());
   const file = join(dataDir, 'account-history-state.json');
   const stored = JSON.parse(readFileSync(file));
   stored.value.points[0].account.cash.currency = 'USD';
@@ -967,9 +975,9 @@ test('corrupt short account store recovers without affecting desk history or dai
   assert.equal(restarted.feeds().history.value.points.length, 2);
 });
 
-test('replays, frozen generations and rejected ingress do not write history or daily closes', t => {
+test('replays, frozen generations and rejected ingress do not write history or daily closes', () => {
   let now = T0; const writes = [];
-  const dataDir = emptyStore(t);
+  const dataDir = emptyStore();
   const model = createReadModel({ dataDir, clock: () => now, write: (file, ...args) => { writes.push(basename(file)); atomicWrite(file, ...args); } });
   assert.equal(model.accept(snapshot()).status, 200); writes.length = 0;
   assert.equal(model.accept(snapshot()).status, 422); assert.deepEqual(writes, []);
@@ -982,7 +990,7 @@ test('replays, frozen generations and rejected ingress do not write history or d
 });
 
 test('continuity stays read-only on an unclassified read failure and reopens replaced evidence', t => {
-  const dataDir = emptyStore(t), file = join(dataDir, 'history-continuity.json');
+  const dataDir = emptyStore(), file = join(dataDir, 'history-continuity.json');
   const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
   writeFileSync(file, JSON.stringify(claims));
   const read = fs.readSync;
@@ -1003,8 +1011,8 @@ test('continuity stays read-only on an unclassified read failure and reopens rep
   assert.deepEqual(readdirSync(dataDir), ['history-continuity.json']);
 });
 
-test('persisted claims need a sequence, ordered canonical instants and nonoverlapping pairs', t => {
-  const dataDir = emptyStore(t), file = join(dataDir, 'history-continuity.json');
+test('persisted claims need a sequence, ordered canonical instants and nonoverlapping pairs', () => {
+  const dataDir = emptyStore(), file = join(dataDir, 'history-continuity.json');
   const exact = { ...emptyContinuity(Number.MAX_SAFE_INTEGER),
     intervals: [['0000-01-01T00:00:00.000Z', T0], [T0, '9999-12-31T23:59:59.999Z']] };
   for (const value of [emptyContinuity(), exact]) {
@@ -1026,8 +1034,8 @@ test('persisted claims need a sequence, ordered canonical instants and nonoverla
   }
 });
 
-test('multi-year restart keeps the 20-minute boundary, exact claims and independent missing-desk gaps', t => {
-  const dataDir = emptyStore(t);
+test('multi-year restart keeps the 20-minute boundary, exact claims and independent missing-desk gaps', () => {
+  const dataDir = emptyStore();
   const gap = GAP_MS / 1000, now = at(1100 * 86400);
   const times = [0, gap, 2 * gap + 0.001, 4 * gap, 6 * gap, 8 * gap, 10 * gap].map(at);
   const desk = { money: { equity: eur('0') } };
