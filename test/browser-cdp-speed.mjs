@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { createLiveGateView } from '../scripts/browser/gate.mjs';
 
 function profileRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'joed-cdp-test-'));
@@ -46,6 +47,54 @@ const frame = message => JSON.stringify(message) + '\0';
 const attached = (parent, id, type = 'worker') => ({ method: 'Target.attachedToTarget', sessionId: parent,
   params: { sessionId: id, targetInfo: { type, targetId: id + '-target' } } });
 const detach = (parent, id) => ({ method: 'Target.detachedFromTarget', sessionId: parent, params: { sessionId: id } });
+
+test('a failed LIVE gate setup invalidates the previously settled view', async () => {
+  const loads = [];
+  const show = createLiveGateView({ s: assert.fail }, async viewport => {
+    loads.push(viewport.name);
+    if (loads.length === 2) throw Error('navigation failed');
+  });
+  const wide = { name: '1440', mobile: false };
+  await show(wide, 'light');
+  await assert.rejects(show(wide, 'dark'), /navigation failed/);
+  await show({ name: '1024', mobile: false }, 'light');
+  assert.deepEqual(loads, ['1440', '1440', '1024']);
+});
+
+test('a collected evaluation retries with a new pipe id, but a detach in the error frame prevents replay', async t => {
+  const root = profileRoot(t), { proc, input, output, commands } = fakeChrome(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = await launch({ profileParent: root, commandTimeout: 1000 });
+  input.on('data', () => {
+    const { method, id } = commands.at(-1);
+    if (method === 'Runtime.evaluate') return;
+    const result = method === 'Target.createTarget' ? { targetId: 'target' }
+      : method === 'Target.attachToTarget' ? { sessionId: 'page' } : {};
+    output.write(frame({ id, result }));
+  });
+  const page = await openPage(browser);
+  const error = { code: -32000, message: 'Promise was collected' };
+  const reading = page.evaluate('document.title');
+  const first = commands.at(-1);
+  output.write(frame({ id: first.id, error }));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = commands.at(-1);
+  assert.equal(retry.id, first.id + 1);
+  assert.equal(retry.sessionId, 'page');
+  const title = (id, value) => frame({ id, result: { result: { value } } });
+  output.write(title(first.id, 'late') + title(retry.id, 'current'));
+  assert.equal(await reading, 'current');
+
+  const lost = assert.rejects(page.evaluate('document.title'), /Runtime.evaluate: browser session detached/);
+  output.write(frame({ id: commands.at(-1).id, error }) + frame(detach(undefined, 'page')));
+  await lost;
+  t.mock.timers.tick(1000);
+  assert.equal(commands.filter(c => c.method === 'Runtime.evaluate').length, 3);
+  proc.exit();
+  await browser.close();
+});
 
 test('detach cancels only the lost subtree, even with no timeout and late replies in the same read', async t => {
   const root = profileRoot(t), { proc, output } = fakeChrome(t);

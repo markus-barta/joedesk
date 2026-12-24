@@ -177,6 +177,34 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
   };
 }
 
+const transientEvaluations = new Set([
+  'Runtime.evaluate: Promise was collected',
+  'Runtime.evaluate: Inspected target navigated or closed',
+  'Runtime.evaluate: Execution context was destroyed',
+  'Runtime.evaluate: Execution context was destroyed.',
+  'Runtime.evaluate: Cannot find context with specified id',
+  'Runtime.evaluate: Cannot find default execution context',
+]);
+
+// Chrome's side-effect check rejects even registering a frame callback.
+// Only exempt complete action-free waits from shots.mjs and signed-out-pages.
+// A settle() with an action may have clicked a control before losing its reply.
+function isPageWait(expression) {
+  if (expression === 'document.fonts.ready.then(() => true)') return true;
+  if (/^new Promise\(done => setTimeout\(done, \d+\)\)$/.test(expression)) return true;
+  if (expression === `(async () => {
+    ;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`) return true;
+  const resize = /^\(async \(\) => \{ if \(globalThis\.innerHeight !== \d+ \|\| innerWidth !== \d+ \|\| devicePixelRatio !== 1\) return false; /.exec(expression);
+  for (const ms of [0, 30]) {
+    const paint = `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${ms}))))`;
+    if (expression === paint || expression === `(async () => { await document.fonts.ready; await ${paint}; })()`) return true;
+    if (resize && expression === `${resize[0]}; await ${paint}; })()`) return true;
+  }
+  return false;
+}
+
 export async function openPage(browser, { headers = {}, timeZone = process.env.TZ } = {}) {
   const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
   let sessionId, detached = false;
@@ -291,10 +319,29 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     await browser.send('Target.closeTarget', { targetId }).catch(() => {});
     throw error;
   }
-  const evaluate = async (expression, { awaitPromise = true } = {}) => {
-    const r = await s('Runtime.evaluate', { expression, returnByValue: true, awaitPromise, userGesture: true });
-    if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
-    return r.result.value;
+  const evaluate = async (expression, { awaitPromise = true, retrySafe = false } = {}) => {
+    let params = { expression, returnByValue: true, awaitPromise, userGesture: true };
+    let cause;
+    for (let attempt = 1; ; attempt++) {
+      let r;
+      try {
+        r = await s('Runtime.evaluate', params);
+      } catch (error) {
+        if (awaitPromise !== true || !transientEvaluations.has(error?.message)) throw error;
+        if (detached) throw new Error('Runtime.evaluate: browser session detached', { cause: error });
+        if (attempt === 3) throw new Error(`${error.message} after ${attempt} attempts`, { cause: error });
+        // A lost promise says nothing about which actions already ran.
+        // Ask V8 to reject a replay that could mutate the page. send()
+        // rechecks session ownership after the short navigation backoff.
+        cause = error;
+        if (attempt === 1 && retrySafe !== true && !isPageWait(expression)) params = { ...params, throwOnSideEffect: true };
+        await new Promise(resolve => setTimeout(resolve, 10 * attempt));
+        continue;
+      }
+      // Page exceptions (including rejected promises) are never retried.
+      if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`, { cause });
+      return r.result.value;
+    }
   };
   const setHeaders = async next => { page.headers = next; await s('Network.setExtraHTTPHeaders', { headers: next }); };
   // Pause matching requests of the page and of every worker it starts.

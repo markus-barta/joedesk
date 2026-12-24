@@ -9,7 +9,7 @@ import { cashSessionSnapshot, designSnapshot, switchSetSnapshot } from '../scrip
 import { preflightSnapshot } from '../scripts/browser/board.mjs';
 import { collapsedMoneySummariesOk } from '../scripts/browser/desk-disclosures.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
-const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft, renderDesk } = await import('../public/joe/desk.js');
+const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft, renderDesk, marketBlock, marketTitle } = await import('../public/joe/desk.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 // JOED-156: the whole-account block has its own slot in the page.
 const A = await import('../public/joe/account.js');
@@ -20,17 +20,23 @@ function context() {
   return { feeds, now, states: panelStates(feeds, now) };
 }
 
-function phoneLayout() {
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
-  const phone = [...css.matchAll(/@media \(max-width: 480px\) \{[\s\S]*?\n\}/g)].find(([block]) => block.includes('#heroL .hero-k'))[0];
-  return { css, phone };
+const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+const markup = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+const { initTips, patch } = await builders('ui.js', []);
+const { drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
+const { toColumns } = await import('../public/joe/history-model.js');
+
+function installGlobals(t, values) {
+  for (const [key, value] of Object.entries(values)) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
+  }
 }
 
 function deskPage(t) {
-  const previous = globalThis.document;
-  t.after(() => { globalThis.document = previous; });
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
-  globalThis.document = doc;
+  const doc = htmlDocument(markup);
+  installGlobals(t, { document: doc });
   const grid = doc.querySelector('#desks');
   grid.children = grid.children.filter(n => typeof n !== 'string');
   doc.querySelector('#acctHero').innerHTML = A.accountSkeleton();
@@ -77,7 +83,7 @@ test('L1: empty captions have no sizing content or disabled phone placeholder', 
   const doc = htmlDocument(heroLeft(context()));
   assert.deepEqual(doc.querySelectorAll('.primary-caption').map(el => el.children.length), [0, 0]);
   assert.equal(doc.querySelector('.phone-primary-note'), null);
-  assert.match(phoneLayout().css, /#heroL \.primary-caption:empty, #heroL \.board-caption:empty \{ display: none; \}/);
+  assert.match(css, /#heroL \.primary-caption:empty, #heroL \.board-caption:empty \{ display: none; \}/);
   const ctx = context();
   ctx.states['today.totalPnl'] = cell('broken', 'gateway_unconfirmed');
   const note = htmlDocument(heroLeft(ctx)).querySelector('.phone-primary-note');
@@ -86,7 +92,7 @@ test('L1: empty captions have no sizing content or disabled phone placeholder', 
 });
 
 test('the phone session label wraps and only an empty board warning collapses', () => {
-  const { phone } = phoneLayout();
+  const phone = [...css.matchAll(/@media \(max-width: 480px\) \{[\s\S]*?\n\}/g)].find(([block]) => block.includes('#heroL .hero-k'))[0];
   assert.match(phone, /#heroL \.hero-k \{ height: auto; min-height: 36px;/);
   assert.match(phone, /#heroL \.hero-k > \.term > \.cut-line \{ height: auto;[^}]*white-space: normal;[^}]*overflow: visible; text-overflow: clip;/);
   assert.match(phone, /#heroL \.board-caption \{ height: auto; min-height: 36px;/);
@@ -190,7 +196,7 @@ test('the account summary and Cash detail state their figures with their reasons
     assert.equal(cash.getAttribute('aria-label'), 'Cash broker connection not confirmed');
     assert.equal(cash.dataset.state, 'broken');
   }
-  assert.match(phoneLayout().css, /#acctHero:has\(#wholeDetail\[hidden\]\) \.acct-change:not\(:has\(\.acct-state\)\)/, 'the account value keeps its warning even when the chart is shut');
+  assert.match(css, /#acctHero:has\(#wholeDetail\[hidden\]\) \.acct-change:not\(:has\(\.acct-state\)\)/, 'the account value keeps its warning even when the chart is shut');
 });
 
 test('cash session fixture passes real ingress while preserving desk content and withholding current money', () => {
@@ -311,8 +317,7 @@ test('disclosures toggle independently without storage and survive a refresh', t
   assert.deepEqual(openKeys(), ['j', 'kept']);
 });
 
-test('native disclosure clicks use the real tooltip API and toggle the matching body without losing focus', async t => {
-  const { initTips } = await builders('ui.js', []);
+test('native disclosure clicks use the real tooltip API and toggle the matching body without losing focus', t => {
   const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
   const click = app.match(/  document.addEventListener\('click', e => \{[\s\S]*?^  \}, \{ signal \}\);/m)?.[0];
   assert.ok(click, 'exercise the production click handler');
@@ -325,11 +330,7 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
     querySelector: selector => selector === '#tip' ? tip : null,
     querySelectorAll: () => [control], getElementById: () => detail,
   };
-  for (const [key, value] of Object.entries({ document: doc, addEventListener() {} })) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
-  }
+  installGlobals(t, { document: doc, addEventListener() {} });
   const tips = initTips(), listeners = [];
   let renders = 0;
   runInNewContext(click, { signal: new AbortController().signal, document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
@@ -345,8 +346,7 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
   assert.equal(renders, 2);
 });
 
-test('real patches retain disclosure visibility and pin/focus on a rebuilt visible Account term', async t => {
-  const { initTips, patch } = await builders('ui.js', []);
+test('real patches retain disclosure visibility and pin/focus on a rebuilt visible Account term', t => {
   const doc = htmlDocument('<div id="heroL"></div>'), root = doc.querySelector('#heroL');
   const listeners = new Map(), classes = new Set(), measuredVisibility = [];
   const emit = (type, target) => {
@@ -382,13 +382,9 @@ test('real patches retain disclosure visibility and pin/focus on a rebuilt visib
     get() { return html.get.call(root); },
     set(value) { html.set.call(root, value); decorate(root); },
   });
-  for (const [key, value] of Object.entries({ document: doc, CSS: { escape: value => value }, innerWidth: 390, innerHeight: 844,
+  installGlobals(t, { document: doc, CSS: { escape: value => value }, innerWidth: 390, innerHeight: 844,
     requestAnimationFrame() {},
-    addEventListener: (type, fn) => doc.addEventListener(type, fn) })) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
-  }
+    addEventListener: (type, fn) => doc.addEventListener(type, fn) });
   const tips = initTips(), ctx = context();
   patch(root, heroLeft(ctx)); syncDeskDisclosures();
   t.after(() => { if (!doc.getElementById('accountDetail').hidden) toggleDeskDisclosure('account'); });
@@ -420,18 +416,12 @@ test('real patches retain disclosure visibility and pin/focus on a rebuilt visib
   }
 });
 
-test('an expanded, measured session line plots observed points on the first render and names its last one', async t => {
-  const { drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
+test('an expanded, measured session line plots observed points on the first render and names its last one', t => {
   const ctx = context();
   const doc = htmlDocument('<div id="heroChart"><div class="ctip"></div></div><div id="sessAxis"></div>');
   const chart = doc.querySelector('#heroChart');
-  for (const [key, value] of Object.entries({ document: doc, matchMedia: () => ({ matches: true }) })) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
-  }
+  installGlobals(t, { document: doc, matchMedia: () => ({ matches: true }) });
   // Two observed points inside the open session (synthetic values).
-  const { toColumns } = await import('../public/joe/history-model.js');
   const point = (t, amount) => ({ t, totals: { dayPnl: { amount, currency: 'EUR' } } });
   const history = { columns: toColumns([point('2026-10-14T14:00:00.000Z', '-1'), point('2026-10-14T17:30:00.000Z', '2')]), seq: 2 };
   assert.equal(drawHeroChart(ctx, history), true, 'a line exists');
@@ -448,16 +438,10 @@ test('an expanded, measured session line plots observed points on the first rend
 
 // JOED-148 P0-6: no empty chart box. Without a line the box is hidden and
 // holds nothing; the market block already says when the session runs.
-test('Today’s chart renders only with a line: no clock, a day without a session, before the open and no points leave no box', async t => {
-  const { drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
-  const { toColumns } = await import('../public/joe/history-model.js');
+test('Today’s chart renders only with a line: no clock, a day without a session, before the open and no points leave no box', t => {
   const doc = htmlDocument('<div id="heroChart"><div class="ctip"></div></div>'), chart = doc.querySelector('#heroChart');
   // Reduced motion: the synthetic DOM has no path geometry for the draw-in.
-  for (const [key, value] of Object.entries({ document: doc, matchMedia: query => ({ matches: query.includes('reduced-motion') }) })) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
-    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-    t.after(() => { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; });
-  }
+  installGlobals(t, { document: doc, matchMedia: query => ({ matches: query.includes('reduced-motion') }) });
   chart.clientWidth = 600; chart.clientHeight = 28;
   const point = (t, amount) => ({ t, totals: { dayPnl: { amount, currency: 'EUR' } } });
   // Tuesday's whole session and Wednesday's first hours, as History holds them at 17:42 New York time.
@@ -484,19 +468,17 @@ test('Today’s chart renders only with a line: no clock, a day without a sessio
     assert.equal(chart.hidden, false);
   }
   // The static page starts without the box, so a phase without a line never shows one.
-  const page = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const page = htmlDocument(markup);
   assert.notEqual(page.querySelector('#heroChart').getAttribute('hidden'), null);
   assert.equal(page.querySelector('#chartTitle').textContent, 'New York market');
   // The slot only holds space when the session actually has a chart.
   assert.ok(page.querySelector('#sessSlot #heroChart'), 'the chart sits in its session slot');
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /\n\.sess-slot \{ display: none; \}/);
   assert.match(css, /\.sess-slot:has\(\.hero-chart:not\(\[hidden\]\)\) \{ display: block; height: 46px;/);
 });
 
 // JOED-205: keep the market and its state separated even on one line.
-test('JOED-205: the market summary fits inline and can wrap without losing the separator', async () => {
-  const { marketBlock, marketTitle } = await import('../public/joe/desk.js');
+test('JOED-205: the market summary fits inline and can wrap without losing the separator', () => {
   for (const [now, expected] of [
     ['2026-10-14T17:42:31.000Z', /^Open · closes 22:00 · 2\sh\s17\smin left$/],
     ['2026-10-17T15:00:00.000Z', /^Closed for the weekend · next Mon\s19\sOct, 15:30$/],
@@ -515,7 +497,6 @@ test('JOED-205: the market summary fits inline and can wrap without losing the s
   const desk = readFileSync(new URL('../public/joe/desk.js', import.meta.url), 'utf8');
   assert.match(desk, /patch\(\$\('#chartTitle'\), marketTitle\(market\.summary\)\);/, 'the Desk renders the title through marketTitle');
   // The summary wraps as a unit on narrower screens and for longer holiday messages.
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const phone = css.slice(css.indexOf('/* r63 P3:'));
   const rule = phone.match(/\n  #chartTitle \.dis-sub \{ ([^}]*) \}/);
   assert.ok(rule && phone.indexOf('@media (max-width: 480px) {') < rule.index, 'the rule sits in the phone block');

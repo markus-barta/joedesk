@@ -11,8 +11,19 @@ const fresh = () => ({ remainingSeconds: QUIET_WAIT_SECONDS, failed: false });
 // Constructing a store performs no I/O; reference measurements never call it.
 export function createQuietWaitBudget(root = null, io = filesystem) {
   if (!root) {
-    const local = fresh();
-    return async change => change(local, 'per-process');
+    // Give overlapping local reservations the same transaction boundary
+    // as the file lock. A rejected change cannot spend the allowance.
+    let local = fresh(), pending = Promise.resolve();
+    return change => {
+      const transaction = pending.then(async () => {
+        const state = { ...local };
+        const result = await change(state, 'per-process');
+        local = state;
+        return result;
+      });
+      pending = transaction.then(() => {}, () => {});
+      return transaction;
+    };
   }
   const file = join(root, 'joedesk-quiet-wait-budget.json');
   const lock = `${file}.lock`;
@@ -45,7 +56,9 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
           if (statError.code === 'ENOENT') continue; // already released, retry now
           throw statError;
         }
-        await setTimeout(delay);
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) throw error;
+        await setTimeout(Math.min(delay, remaining));
         delay = Math.min(10, delay * 2);
       }
     }

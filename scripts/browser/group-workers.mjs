@@ -6,10 +6,14 @@ import { availableParallelism } from 'node:os';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { groupTimingTable, reportedGroups } from './group-timing.mjs';
 
+// These run independently in each browser, outside the selected groups.
+const shared = new Set(['setup', 'cleanup', 'network', 'host-timezone']);
+
 export function workerPlan(batches, cpus = availableParallelism()) {
   const names = batches.flat();
   if (!batches.every(Array.isArray) || new Set(names).size !== names.length ||
-      names.some(name => typeof name !== 'string' || !name.trim() || name === 'budget')) throw new Error('Invalid functional browser groups');
+      names.some(name => typeof name !== 'string' || !name || name !== name.trim() ||
+        shared.has(name) || name === 'budget' || name === 'wait for workers')) throw new Error('Invalid functional browser groups');
   // Reserve two logical CPUs per browser and never exceed three browsers.
   // A filtered-out batch should neither launch Chrome nor occupy a slot.
   return batches.filter(batch => batch.length).slice(0, Math.max(0, Math.min(3, Math.floor(cpus / 2)) - 1));
@@ -37,6 +41,9 @@ async function runWorker(script, groups) {
   const names = reportedGroups(report);
   for (const name of groups) if (!names.has(name)) throw new Error(`Missing browser group: ${name}`);
   if (names.has('budget')) throw new Error('Browser worker ran an isolated budget');
+  for (const name of names) {
+    if (!shared.has(name) && !groups.includes(name)) throw new Error(`Unassigned browser group: ${name}`);
+  }
   for (const result of report.results) {
     if (typeof result?.ok !== 'boolean') throw new Error(`Invalid browser check: ${groups}`);
   }
@@ -48,7 +55,7 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
   const plan = assigned ? [] : workerPlan(batches, cpus);
   const groups = new Set(assigned ?? plan.flat());
   const done = Promise.allSettled(plan.map(groups => runWorker(script, groups)));
-  let reports, joining;
+  let reports, joining, finished = false;
 
   // Join on both the normal path before measurements and the exceptional
   // path through finally. Even a failed worker must not leave a sibling
@@ -66,6 +73,9 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
     owns: name => assigned ? groups.has(name) : !groups.has(name),
     join: () => joining ??= collect(),
     finish(extra, merge) {
+      if (!reports) throw new Error('Browser workers must join successfully before finish');
+      if (finished) throw new Error('Browser workers already finished');
+      finished = true;
       const local = timing.finish();
       if (assigned) {
         // This thread exits after posting. Release passed snapshots in

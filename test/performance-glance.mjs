@@ -12,8 +12,7 @@ const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percent
 const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk, healthPop, desksEyebrow, deskScopeDetails, renderDesk } = await import('../public/joe/desk.js');
 // JOED-156: the whole account (with Cash) has its own renderer.
 const { accountSkeleton, cashPart } = await import('../public/joe/account.js');
-const { cellReason } = await import('../public/joe/health.js');
-const { boardHealthPresentation } = await import('../public/joe/health.js');
+const { cellReason, boardHealthPresentation } = await import('../public/joe/health.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { tile, two } = await builders('results.js', ['tile', 'two']);
 const { TERMS } = await import('../public/joe/terms.js');
@@ -223,14 +222,16 @@ const positionCount = ctx => ctx.states.positions.value.filter(row => row.quanti
 test('AC-19 supporting captions and Cash explanation survive phone separator typography', () => {
   const ctx = context();
   delete ctx.states.paperCash;
+  const hero = htmlDocument(heroLeft(ctx)), cash = htmlDocument(cashPart(ctx.states.paperCash));
+  const labels = hero.querySelectorAll('.kpi').map(figure => figure.querySelector('.account-caption').children[0].textContent);
+  const cashText = cash.querySelector('[data-cash]').textContent;
   for (const joinDot of [false, true]) {
-    const hero = htmlDocument(heroLeft(ctx)), cash = htmlDocument(cashPart(ctx.states.paperCash));
-    const captions = [...hero.querySelectorAll('.kpi')].map(figure => joinUnits(figure.querySelector('.account-caption').children[0].textContent, { joinDot }));
+    const captions = labels.map(label => joinUnits(label, { joinDot }));
     // Cash's explanation, in the whole account's details (JOED-156).
-    const reason = joinUnits(cash.querySelector('[data-cash]').textContent.replace(/\s+/g, ' ').trim().replace(/^Cash — · /, ''), { joinDot });
+    const reason = joinUnits(cashText.replace(/\s+/g, ' ').trim().replace(/^Cash — · /, ''), { joinDot });
     assert.deepEqual(copyText(captions), [`${positionCount(ctx)}\u00a0position`, `started with ${eur(STARTING_MONEY, false, 0)} on 10\u00a0Sep`]);
     assert.equal(copyText(reason), 'no data received yet');
-    if (joinDot) assert.match(joinUnits(cash.querySelector('[data-cash]').textContent, { joinDot }), /—\u00a0·/);
+    if (joinDot) assert.match(joinUnits(cashText, { joinDot }), /—\u00a0·/);
   }
 });
 
@@ -287,8 +288,10 @@ test('per-desk base omission is explained and position open results retain nativ
 });
 
 test('Desk scope tips explain the figures outside phone toggles and read-only holdings', t => {
-  const { document, matchMedia } = globalThis;
-  t.after(() => Object.assign(globalThis, { document, matchMedia }));
+  for (const key of ['document', 'matchMedia']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
   globalThis.document = doc;
   globalThis.matchMedia = () => ({ matches: true });

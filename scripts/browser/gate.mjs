@@ -26,17 +26,18 @@ export function clickAndPaint(page, selector) {
 
 // Functional Desk and Settings views only. Keep both frames and the
 // post-paint task, then read the result without another trip over the pipe.
+// The expression is a read. Only an action-free measurement can repeat.
 export function readAfterPaint(page, action, expression) {
   return page.evaluate(`(async () => {
     ${action};
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
     return (${expression});
-  })()`);
+  })()`, { retrySafe: action === '' });
 }
 
 // Serialized into Chrome. Keep both post-paint tasks, then collect all
 // measurements from the same render before the next tick can change it.
-async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, german) {
+async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, german, action) {
   const mode = document.getElementById('modeLabel'), box = mode.getBoundingClientRect();
   const probe = document.createElement('i');
   probe.style.color = 'var(--paper-bg)';
@@ -61,6 +62,9 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
   const parts = text.map(t => t.text), all = parts.join(' ');
   const copy = text.filter(t => !t.sourcePath).map(t => t.text).join(' ');
   const styles = new Map(), visible = el => __audit.visible(el, styles);
+  // Keep the first failure and counts, without shipping the text and
+  // computed style of every passing term and control over the pipe.
+  const terms = __audit.terms(), charts = __audit.charts();
   return {
     label, bottom,
     live: { live: [...document.querySelectorAll('.mode-label.live')].filter(e => !e.closest('#set-mode .mode-opt.locked')).length,
@@ -74,17 +78,20 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
     accountLine: [...document.querySelectorAll('#acctHero [data-clamp]')].filter(visible).length,
     hits: { term: plain.match(termPattern)?.[0], glyph: all.match(glyphs)?.[0], split: parts.join('').match(splitUnit)?.[0],
       copy: copy.match(implementer)?.[0] ?? all.match(german)?.[0] },
-    terms: __audit.terms(), charts: __audit.charts(),
+    underlines: terms.length,
+    badTerm: terms.find(t => t.style !== 'dotted' || t.thickness !== '1px' || t.offset !== '3px' || !(t.alpha >= 0.3 && t.alpha <= 0.6)),
+    chartCount: charts.length,
+    badChart: charts.find(c => c.zero ? !(c.lo <= 0 && c.hi >= 0) : c.base !== null && !((c.hi - c.lo) >= Math.abs(c.base) * 0.01 - 1e-6)),
     icons: [...document.querySelectorAll('button')].filter(b => visible(b) && !b.textContent.trim() && !b.getAttribute('aria-label'))
       .map(b => b.outerHTML.slice(0, 80)),
-    actions: [...document.querySelectorAll('button, a[href], input, select')]
+    acting: [...document.querySelectorAll('button, a[href], input, select')]
       .filter(b => visible(b) && !b.closest('.term, .learn, dialog') && !b.matches('.term, .learn, #liveOpen'))
-      .map(b => (b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()),
+      .map(b => (b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()).filter(t => action.test(t)),
   };
 }
 
 const screenReads = [false, true].map(mobile =>
-  `(${readScreen})(${mobile}, ${TERM_PATTERN}, ${GLYPHS}, ${SPLIT_UNIT}, ${IMPLEMENTER}, ${GERMAN})`);
+  `(${readScreen})(${mobile}, ${TERM_PATTERN}, ${GLYPHS}, ${SPLIT_UNIT}, ${IMPLEMENTER}, ${GERMAN}, ${ACTION})`);
 
 export function createGate(QA_DIR) {
   const results = [];
@@ -102,7 +109,7 @@ export function createGate(QA_DIR) {
   async function auditScreen(page, viewport, theme, screen) {
     const tag = `${viewport.name} ${theme} ${screen}`;
     const { label, bottom, live, h, contrast, targets, termCount, gui, clipping, clamps, statusLine, phoneCaption,
-      accountLine, hits, terms, charts, icons, actions } = await page.evaluate(screenReads[viewport.mobile ? 1 : 0]);
+      accountLine, hits, underlines, badTerm, chartCount, badChart, icons, acting } = await page.evaluate(screenReads[viewport.mobile ? 1 : 0]);
     check('AC-1', `${tag}: PAPER label at the top`, label.text === 'PAPER' && label.icon && label.bg === label.want && label.inView, label);
     check('AC-1', `${tag}: PAPER label after scrolling to the end`, bottom);
     // The LIVE label renders only inside Settings › Mode's locked option, never in the header.
@@ -126,14 +133,11 @@ export function createGate(QA_DIR) {
     check('AC-40', `${tag}: no text glyph used as an icon`, !hits.glyph, hits.glyph);
     check('AC-47', `${tag}: numbers never part from their units`, !hits.split, hits.split);
     check('AC-32', `${tag}: English only, no implementer strings`, !hits.copy, hits.copy);
-    const badTerm = terms.find(t => t.style !== 'dotted' || t.thickness !== '1px' || t.offset !== '3px' || !(t.alpha >= 0.3 && t.alpha <= 0.6));
-    check('AC-47', `${tag}: term underlines are faint, dotted, 1 px, offset 3 px`, (terms.length > 0 || screen === 'settings') && !badTerm, badTerm);
-    const badChart = charts.find(c => (c.zero ? !(c.lo <= 0 && c.hi >= 0) : c.base !== null && !((c.hi - c.lo) >= Math.abs(c.base) * 0.01 - 1e-6)));
-    check('AC-42', `${tag}: charts are to scale`, !badChart, badChart ?? charts.length);
+    check('AC-47', `${tag}: term underlines are faint, dotted, 1 px, offset 3 px`, (underlines > 0 || screen === 'settings') && !badTerm, badTerm);
+    check('AC-42', `${tag}: charts are to scale`, !badChart, badChart ?? chartCount);
     check('AC-33', `${tag}: every icon-only button has a label`, !icons.length, icons);
     // The locked "Switch to LIVE…" opener is exempt: it only opens the gate,
     // which the P5 gate proves sends nothing at any step (network layer).
-    const acting = actions.filter(t => ACTION.test(t));
     check('AC-5', `${tag}: no control acts on money, orders or the desks`, !acting.length, acting);
   }
 
@@ -146,7 +150,9 @@ export function createGate(QA_DIR) {
 export function createLiveGateView(page, openSettings) {
   let previous;
   return async (viewport, theme) => {
-    if (!previous || previous.mobile !== viewport.mobile || viewport.name === '1440') {
+    const reuse = previous && previous.mobile === viewport.mobile && viewport.name !== '1440';
+    previous = undefined; // a failed setup leaves no known settled view
+    if (!reuse) {
       await openSettings(viewport, theme);
     } else {
       await configure(page, viewport, theme);

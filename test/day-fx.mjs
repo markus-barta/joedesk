@@ -1,8 +1,9 @@
 // JOED-149: synthetic proof only; no broker rates are exposed by Details.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { acceptRead } from '../contracts/read.mjs';
@@ -29,8 +30,9 @@ const context = data => {
 };
 const details = ctx => htmlDocument(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
 const at = seconds => new Date(Date.parse(exact.receivedAt) + seconds * 1000).toISOString();
+const fleet = read('fixtures/valid.json')['fleet-config'];
 const keepConfig = () => {
-  const config = copy(read('fixtures/valid.json')['fleet-config']);
+  const config = copy(fleet);
   config.desks.keep.push('DEMO');
   return config;
 };
@@ -41,9 +43,13 @@ const withoutSourceFx = data => {
   return value;
 };
 
-async function modelFixture(t, data) {
-  const dataDir = scratch('joed-149-fx-');
-  t.after(() => discard(dataDir, 'JOED-149 FX unit store'));
+// Keep an independent on-disk store for every restart check. One owned
+// parent lets the suite clean up all scenarios in a single operation.
+let root;
+after(() => root && discard(root, 'JOED-149 FX unit stores'));
+function modelFixture(data) {
+  root ??= scratch('joed-149-fx-');
+  const dataDir = mkdtempSync(join(root, 'model-'));
   const time = { now: exact.receivedAt };
   const options = { dataDir, clock: () => time.now };
   const model = createReadModel(options);
@@ -51,9 +57,9 @@ async function modelFixture(t, data) {
   return { model, time, restart: () => createReadModel(options) };
 }
 
-test('rev 11 regression: a gateway check aging between accept and read drops the demoted Today fx pair', async t => {
+test('rev 11 regression: a gateway check aging between accept and read drops the demoted Today fx pair', () => {
   const data = withFx(); data.safety.gateway.checkedAt = at(-30);
-  const { model, time, restart } = await modelFixture(t, data);
+  const { model, time, restart } = modelFixture(data);
   time.now = at(30);
   for (const current of [model, restart()]) {
     const view = current.view();
@@ -65,8 +71,8 @@ test('rev 11 regression: a gateway check aging between accept and read drops the
   }
 });
 
-test('rev 11 regression: moving an accepted FX-bearing desk to KEEP drops only its demoted Today fx pair', async t => {
-  const { model, restart } = await modelFixture(t, withFx());
+test('rev 11 regression: moving an accepted FX-bearing desk to KEEP drops only its demoted Today fx pair', () => {
+  const { model, restart } = modelFixture(withFx());
   assert.equal(model.observeFleet(keepConfig()).ok, true);
   for (const current of [model, restart()]) {
     const view = current.view();
@@ -106,12 +112,12 @@ test('rev 11 parity: every read-model demotion path validates identically with a
         else (desk?.pnlSources ?? data.pnlSources)[period].reason = 'retained_values';
       },
     });
-  for (const scenario of cases) await t.test(scenario.name, async t => {
+  for (const scenario of cases) await t.test(scenario.name, () => {
     const served = [];
     for (const fx of [false, true]) {
       const data = copy(exact);
       if (fx) for (const desk of data.desks) desk.pnlSources.day.fx = copy(fixture.fx);
-      const { model, time, restart } = await modelFixture(t, scenario.warm ? data : null);
+      const { model, time, restart } = modelFixture(scenario.warm ? data : null);
       const candidate = ingress(data);
       if (scenario.warm) candidate.seq++;
       scenario.prepare?.(candidate);
@@ -149,7 +155,7 @@ test('rev 11 parity: every read-model demotion path validates identically with a
   });
 });
 
-test('rev 11: KEEP desks never show FX-derived Details, including a retained prior Today', async t => {
+test('rev 11: KEEP desks never show FX-derived Details, including a retained prior Today', () => {
   for (const id of ['j', 'joe', 'joel']) {
     const data = copy(exact), config = keepConfig();
     data.desks.find(d => d.id === id).pnlSources.day.fx = copy(fixture.fx);
@@ -160,7 +166,7 @@ test('rev 11: KEEP desks never show FX-derived Details, including a retained pri
     const local = { feeds, now: prior.now, states: boardStates(feeds, prior.now, prior.states) };
     assert.equal(local.states[`desks.${id}.dayPnl`].value, null);
     assert.doesNotMatch(details(local).textContent, /Today conversion|converted at/);
-    const { model } = await modelFixture(t, data);
+    const { model } = modelFixture(data);
     assert.equal(model.observeFleet(config).ok, true);
     const view = model.view();
     for (const value of [view.data, view.feeds.data.value]) {

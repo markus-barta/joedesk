@@ -13,7 +13,7 @@ const { boardStates } = await import('../public/joe/board-state.js');
 const { boardHealthPresentation } = await import('../public/joe/health.js');
 const { pct } = await import('../public/joe/format.js');
 const { TERMS } = await import('../public/joe/terms.js');
-const exact = () => JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).exact;
+const { exact } = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 
 const composite = (color, background) => color.slice(0, 3).map((v, i) => v * color[3] + background[i] * (1 - color[3]));
@@ -25,7 +25,10 @@ function rgba(value) {
 }
 const luminance = rgb => rgb.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
   .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
-const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
+function contrast(a, b) {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+}
 
 for (const [theme, pattern] of [
   ['light', /:root \{([^}]+)\}/],
@@ -89,7 +92,7 @@ test('JOED-133 Settings boundaries: forced colors retain a real system-color bor
 });
 
 function capturedData(amount, first = amount, last = amount) {
-  const data = exact(), desk = data.desks.find(d => d.id === 'j'), end = data.generatedAt;
+  const data = structuredClone(exact), desk = data.desks.find(d => d.id === 'j'), end = data.generatedAt;
   const start = new Date(Date.parse(end) - 60000).toISOString();
   const money = amount => ({ amount, currency: 'USD' });
   desk.backfill = { status: 'BEST_AVAILABLE', fullTotalAvailable: false,
@@ -144,7 +147,7 @@ test('JOED-133 percentages: zero at display precision has no sign', () => {
 });
 
 test('JOED-133 History comparison suppresses signed zero without changing model values', () => {
-  const start = Date.parse(exact().generatedAt), end = start + 300000;
+  const start = Date.parse(exact.generatedAt), end = start + 300000;
   const row = (ms, values) => ({ t: new Date(ms).toISOString(),
     desks: Object.fromEntries(['j', 'joe', 'joel'].map((id, i) => [id, { money: { equity: { amount: values[i], currency: 'EUR' } } }])), totals: {} });
   const cols = toColumns([row(start, ['1000', '1000', '1000']), row(end, ['999.9999', '1000.0001', '1000'])]);
@@ -157,7 +160,7 @@ test('JOED-133 History comparison suppresses signed zero without changing model 
 });
 
 test('JOED-133 Board light help: green allows explained not-exact dashes', () => {
-  const data = exact();
+  const data = structuredClone(exact);
   data.desks[0].money.equity = null;
   data.desks[0].money.reasons = { equity: 'not_exact_yet' };
   data.totals.equity = null;
