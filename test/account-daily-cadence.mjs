@@ -42,6 +42,17 @@ test('a calendar gap or unavailable close breaks a streak without losing earlier
   assert.deepEqual(dailyCadence(invalid, full), want);
 });
 
+test('a missing exact amount splits two rising pairs and neither window edge can supply a hidden pair', () => {
+  const s = october('1', '2', '3', '4', '5');
+  delete s.u[2];
+  const want = { up: 2, down: 0, flat: 0, days: 2, streak: { direction: 'up', count: 1 } };
+  assert.deepEqual(dailyCadence(s, full), want);
+  for (const shown of [[], [s.t[0]], [NaN, Infinity], [s.t[4], s.t[0]], [s.t[0] + 1, s.t[4]], [s.t[0], s.t[4] - 1]]) {
+    assert.equal(dailyCadence(s, shown), null);
+  }
+  assert.deepEqual(dailyCadence(s, [s.t[0], s.t[4]]), want);
+});
+
 test('a 25-hour Vienna day continues the run and replacing today can change its direction', () => {
   const s = acceptAccountHistory(body([], [
     close('2026-10-24', '2026-10-23T22:30:00.000Z', '3'),

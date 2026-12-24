@@ -19,11 +19,19 @@ import { worstTiming as max, PROBE_CALIBRATION, validateCalibration, attemptGuar
 export async function serveResults(browser, page, board, payload) {
   // Only the wire bytes are shared across fresh pages. A clock change
   // invalidates both the receipt in the body and the server time header.
+  const origin = board.url && new URL(board.url).origin;
   let encodedAt, body;
   const handler = m => {
     if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
     const id = { requestId: m.params.requestId };
-    if (!m.params.request.url.includes('results.json')) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
+    // The CDP wildcard also matches query values and similarly named files.
+    let url;
+    try { url = new URL(m.params.request.url); }
+    catch { /* Continue unrecognized requests without serving the fixture. */ }
+    if (url?.pathname !== '/joe/results.json' || (origin && url.origin !== origin)) {
+      browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {});
+      return;
+    }
     const now = board.clock();
     if (now !== encodedAt) {
       body = Buffer.from(JSON.stringify({ ...payload, receivedAt: at(now, -18) })).toString('base64');
@@ -86,8 +94,13 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
     // already a breach even if a later worker read succeeded.
     timings.splice(0, timings.length, ...timings.filter(t => t.reason === 'results-accept'));
     for (const selector of ${JSON.stringify(clicks)}) {
+      const before = timings.length;
       document.querySelector(selector).click();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 30))));
+      // An extra render on one click cannot compensate for a later no-op.
+      if (!timings.slice(before).some(t => /^results-(period|desk|step|day)$/.test(t.reason))) {
+        throw new Error('Missing Results render for ' + selector);
+      }
     }
     return start;
   })()`;
@@ -110,9 +123,10 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
       mainThreadResults, longTasks };
     return { row, checks: [
       { name: `${viewport.name}: the ${record.trades.length}-trade record is read, validated and indexed in the worker, never on the page`,
-        conditions: { worker: trace.worker, noMainThreadResults: !row.mainThreadResults } },
+        conditions: { worker: trace.worker === true, noMainThreadResults: !row.mainThreadResults } },
       { name: `${viewport.name}: each of ${clicks.length} period, desk, step and day changes renders Results in ${bound(timing.patchMs)} (${limits.name})`,
-        conditions: { switchRenders: renders.length >= clicks.length, finite: renders.every(Number.isFinite), renderBudget: within(row.switchWorst, timing.patchMs) } },
+        conditions: { switchRenders: renders.length >= clicks.length, finite: renders.every(Number.isFinite),
+          nonNegative: renders.every(ms => ms >= 0), renderBudget: within(row.switchWorst, timing.patchMs) } },
       { name: `${viewport.name}: no task on the page reaches ${displayMs(timing.taskMs)} ms once the record has arrived (${limits.name})`,
         conditions: { taskBudget: !row.longTasks.some(ms => ms >= timing.taskMs) } },
     ] };
@@ -171,11 +185,22 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
 
 export function resultsBudgetTable(traces, limits, source) {
   const remeasured = traces.some(r => r.remeasured);
+  // Large traces can contain hundreds of thousands of tasks. Count breaches
+  // while finding the maximum without allocating a second list of breaches.
+  const taskCells = row => {
+    const limit = (row.limitMs ?? limits).taskMs;
+    let worst = 0, breaches = 0;
+    for (const ms of row.longTasks) {
+      worst = Math.max(worst, ms);
+      if (ms >= limit) breaches++;
+    }
+    return `${row.longTasks.length ? worst.toFixed(1) : '—'} | ${row.longTasks.length} | ${breaches}`;
+  };
   return `Probe calibration: ${traces[0]?.calibration ?? calibrationSummary()}
 
 | Width | Record | Probe layout / JS (ms) | k | Applied limits patch / history / task (ms) | Ratio evidence |${remeasured ? ' Attempt | Quiet wait seconds | Quiet reached | Quiet threshold (load1) | Wait start load1 | Job wait budget before (s) | Job wait budget after (s) | Wait skipped | Skip reason | Budget state |' : ''} Results render worst (ms) | Renders | Long task worst (ms) | Long tasks (≥ 50 ms) | Tasks ≥ applied task limit |
 | --- | --- | --- | --- | --- | --- |${remeasured ? ' --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |' : ''} --- | --- | --- | --- | --- |
-${traces.map(r => `| ${r.viewport} | ${r.phase} | ${probeCell(r)} |${ratioCells(r, limits)}${remeasured ? ` ${r.attempt}/${r.attempts}${r.remeasured ? ' (re-measured)' : ''} |${quietWaitCells(r.quietWait)}` : ''} ${r.switchWorst.toFixed(1)} | ${r.switches} | ${r.longTasks.length ? max(r.longTasks).toFixed(1) : '—'} | ${r.longTasks.length} | ${r.longTasks.filter(ms => ms >= (r.limitMs ?? limits).taskMs).length} |`).join('\n')}
+${traces.map(r => `| ${r.viewport} | ${r.phase} | ${probeCell(r)} |${ratioCells(r, limits)}${remeasured ? ` ${r.attempt}/${r.attempts}${r.remeasured ? ' (re-measured)' : ''} |${quietWaitCells(r.quietWait)}` : ''} ${r.switchWorst.toFixed(1)} | ${r.switches} | ${taskCells(r)} |`).join('\n')}
 
 ${machineLoadTable(traces)}
 ${calibrationEvidence(traces, source)}

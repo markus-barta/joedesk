@@ -6,6 +6,7 @@
 // once, for display. A trade's day is the Vienna date of closedAt.
 import { wall, marketSession, sessionBounds, zonedInstant, VIENNA, NY } from './time.mjs';
 import { decimalUnits, divRound, UNIT } from './contracts/decimal.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
 import { basisKey, meaningful, rowAt } from './history-model.js';
 import { STARTING_MONEY, percentOf } from './performance.js';
 
@@ -37,10 +38,10 @@ export const PARTIAL_REASONS = Object.freeze([
   ['broker_evidence_missing', 'Broker evidence missing', "The broker hasn't confirmed fees or results for some trades yet."],
 ].map(Object.freeze));
 export function partialReasons(day) {
-  const codes = new Set(day?.partialReasons ?? []);
+  const codes = new Set(Array.isArray(day?.partialReasons) ? day.partialReasons : []);
   if (codes.has('fx_disabled')) codes.delete('fx_missing');
   return PARTIAL_REASONS.filter(([code]) => codes.has(code)).map(([code, label, sentence]) => ({ label,
-    text: code === 'unattributed_activity' && Number.isInteger(day.unattributedCount) && day.unattributedCount >= 1
+    text: code === 'unattributed_activity' && Number.isSafeInteger(day.unattributedCount) && day.unattributedCount >= 1
       ? `${day.unattributedCount}${NB}trade${day.unattributedCount === 1 ? '' : 's'} couldn't be matched to a desk.` : sentence }));
 }
 export function partialReasonLabel(day) {
@@ -215,7 +216,7 @@ export function stepAnchor(period, anchor, dir, today, trackingStart = null) {
 const ROUTE_PERIOD = new Map([['day', 'day'], ['week', 'week'], ['month', 'month'], ['year', 'ytd'], ['all', 'all']]);
 const ROUTE_NAME = new Map([...ROUTE_PERIOD].map(([name, period]) => [period, name]));
 const ROUTE_DESKS = new Set(['all', ...DESK_IDS]);
-const validDate = k => /^-?\d{4,}-\d{2}-\d{2}$/.test(k) && kOf(parse(k)) === k;
+const validDate = k => typeof k === 'string' && /^-?\d{4,6}-\d{2}-\d{2}$/.test(k) && kOf(parse(k)) === k;
 export function parseResultsRoute(query) {
   const params = new URLSearchParams(String(query ?? '').replace(/^\?/, ''));
   const value = key => params.get(key)?.trim().toLowerCase() ?? '';
@@ -473,7 +474,8 @@ export function basisCuts(cols, current = {}, nowMs = null) {
 // Results). Every observation's basis is checked: across a change of basis
 // (from the last observation before the date on) there are no points, only the cut.
 export function intraday(cols, k, desks, nowMs = null) {
-  if (!cols?.n || !deskIdx(desks).length) return { pts: [], cut: null };
+  if (!cols?.n || !cols.desks || cols.t?.length !== cols.n || !deskIdx(desks).length ||
+      !validDate(k) || (nowMs !== null && !Number.isFinite(nowMs))) return { pts: [], cut: null };
   const until = Number.isFinite(nowMs) ? Math.floor(nowMs) + 1 : Infinity;
   const r0 = rowAt(cols, viennaMidnight(k)), r1 = rowAt(cols, Math.min(until, viennaMidnight(addDays(k, 1))));
   if (r0 >= r1) return { pts: [], cut: null };
@@ -485,7 +487,7 @@ export function intraday(cols, k, desks, nowMs = null) {
     let sum = 0n, ok = true;
     for (const id of desks) {
       const desk = cols.desks[id], v = desk?.equityUnits?.[i];
-      if (typeof v !== 'bigint' || !Number.isFinite(desk.equity[i])) { ok = false; break; }
+      if (typeof v !== 'bigint' || !Number.isFinite(desk.equity?.[i])) { ok = false; break; }
       sum += v;
     }
     if (ok) pts.push({ t: cols.t[i], units: sum });
@@ -647,7 +649,8 @@ const tradeFields = (t, k, limit) => t.blob.slice(t.offsets[k], t.offsets[k + 1]
 
 // One trade for display, from the index.
 export function trade(ix, k) {
-  const t = ix.trades;
+  const t = ix?.trades;
+  if (!Number.isInteger(k) || k < 0 || !(k < t?.n)) return null;
   const [id, symbol, company, side, quantity, entry, entryCur, exit, exitCur, fxBase, fxRate] = tradeFields(t, k);
   return { k, id, desk: DESK_IDS[t.desk[k]], symbol, company: JSON.parse(company) || null, side, quantity,
     entry: { amount: entry, currency: entryCur }, exit: { amount: exit, currency: exitCur }, fx: fxRate ? { base: fxBase, rate: fxRate } : null,
@@ -673,7 +676,11 @@ export function tradesOn(ix, k, desks) {
 
 // Like Desk's recent trades, stop at the earlier of generation and receipt,
 // even if a later close shares that Vienna day.
-export const reportCutoff = ix => Math.min(Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
+export function reportCutoff(ix) {
+  const { generatedAt, receivedAt } = ix?.meta ?? {};
+  if (!validInstant(generatedAt) || !validInstant(receivedAt)) return NaN;
+  return Date.parse(generatedAt < receivedAt ? generatedAt : receivedAt);
+}
 
 // The closed-trade reports share their coverage and the exact same
 // chronological slice (Vienna close date, then report cutoff and desk).

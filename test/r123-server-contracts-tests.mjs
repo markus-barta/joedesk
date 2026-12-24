@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { listenFixture } from '../scripts/run-server-contract.mjs';
@@ -37,11 +37,14 @@ function fixture(t) {
   const dir = scratch('joed-contract-interrupt-');
   t.after(() => discard(dir, 'browser interruption fixture'));
   const browser = join(dir, 'browser');
-  function run(signal) {
-    const result = spawnSync(process.execPath, [smoke], {
+  async function run(signal) {
+    const result = await new Promise(resolve => execFile(process.execPath, [smoke], {
       encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL',
       env: { ...process.env, CI: 'true', TMPDIR: dir, BROWSER_PATH: browser, FIXTURE_SIGNAL: signal },
-    });
+    }, (error, stdout, stderr) => resolve({
+      status: error?.code ?? 0, stdout, stderr,
+      error: error && !Number.isInteger(error.code) ? error : null,
+    })));
     assert.ifError(result.error);
     assert.equal(result.stdout, '', 'an incomplete smoke cannot report success');
     return result;
@@ -49,21 +52,23 @@ function fixture(t) {
   return { dir, browser, run };
 }
 
-test('contract browser reports a failed launch and removes its unused profile', t => {
-  const { dir, run } = fixture(t);
-  const result = run();
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /launching Chrome/);
-  assert.match(result.stderr, /ENOENT/);
-  assert.deepEqual(readdirSync(dir), []);
-});
+// Each child has its own browser executable, profile and signal target.
+describe('isolated browser CLI failures', { concurrency: 3 }, () => {
+  test('contract browser reports a failed launch and removes its unused profile', async t => {
+    const { dir, run } = fixture(t);
+    const result = await run();
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /launching Chrome/);
+    assert.match(result.stderr, /ENOENT/);
+    assert.deepEqual(readdirSync(dir), []);
+  });
 
-for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
-  test(`contract browser drains an in-flight command and removes its profile on ${signal}`, t => {
-    const { dir, browser, run } = fixture(t);
-    // Signal only the CLI, after it owns a live browser. Hold the first CDP
-    // request open until the CLI asks for shutdown on that same pipe.
-    writeFileSync(browser, `#!/usr/bin/env node
+  for (const [signal, status] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    test(`contract browser drains an in-flight command and removes its profile on ${signal}`, async t => {
+      const { dir, browser, run } = fixture(t);
+      // Signal only the CLI, after it owns a live browser. Hold the first CDP
+      // request open until the CLI asks for shutdown on that same pipe.
+      writeFileSync(browser, `#!/usr/bin/env node
 const { Socket } = require('node:net');
 const { writeFileSync } = require('node:fs');
 let pending = '';
@@ -80,9 +85,10 @@ new Socket({ fd: 3 }).setEncoding('utf8').on('data', chunk => {
   }
 });
 `, { mode: 0o700 });
-    const result = run(signal);
-    assert.equal(result.status, status, result.stderr);
-    assert.equal(readFileSync(join(dir, 'closed'), 'utf8'), 'Browser.close');
-    assert.deepEqual(readdirSync(dir).sort(), ['browser', 'closed']);
-  });
-}
+      const result = await run(signal);
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(readFileSync(join(dir, 'closed'), 'utf8'), 'Browser.close');
+      assert.deepEqual(readdirSync(dir).sort(), ['browser', 'closed']);
+    });
+  }
+});

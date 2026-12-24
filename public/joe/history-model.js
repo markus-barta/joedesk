@@ -4,8 +4,10 @@
 // comparisons, sparklines, totals or storage. The validated history arrives as
 // typed columns (one row per point, NaN for a missing value) so a 10,000-point
 // file never costs the page more than a few milliseconds.
-import { nyDay, marketSession, zonedInstant, viennaDay, NY, VIENNA, GAP_MS } from './time.mjs';
+import { marketSession, zonedInstant, viennaDay, NY, VIENNA, GAP_MS } from './time.mjs';
 import { decimalUnits, unitsDecimal, divRound, UNIT } from './contracts/decimal.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
+import { isDecimal } from './format.js';
 import { continuityClaims } from './history-continuity.js';
 
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
@@ -17,25 +19,31 @@ export const ASSUMED_BASELINE = 5000;
 // OBSERVATION_INTERVAL_MS.
 export { GAP_MS };
 export const OBSERVATION_INTERVAL_MS = 5 * 60 * 1000;
+// Worker timestamps must still fit a four-digit wire year.
+const firstInstant = Date.parse('0000-01-01T00:00:00.000Z');
+const lastInstant = Date.parse('9999-12-31T23:59:59.999Z');
+export const validMillis = ms => Number.isSafeInteger(ms) && ms >= firstInstant && ms <= lastInstant;
 const RANGE_MS = { '1d': 864e5, '1w': 7 * 864e5, '1m': 30 * 864e5 };
 export function rangeSpanMs(range, endAt) {
-  if (range !== 'ytd') return RANGE_MS[range] ?? null;
+  if (range !== 'ytd') return Object.hasOwn(RANGE_MS, range) ? RANGE_MS[range] : null;
+  if (!validMillis(endAt)) return null;
   const year = viennaDay(new Date(endAt).toISOString()).split('-')[0];
+  if (year.length !== 4) return null;
   return endAt - Date.parse(zonedInstant(`${year}-01-01`, '00:00:00', VIENNA));
 }
 
 // Keep unavailable readings out of both the drawing and exact columns.
 // In particular, a retained number must not start a new legacy basis.
 function putMoney(col, i, money) {
+  col.equityUnits[i] = null;
   for (const field of FIELDS) {
     const m = money?.[field];
-    const value = m?.currency === 'EUR' && typeof m.amount === 'string' && !money.reasons?.[field] ? Number(m.amount) : NaN;
-    col[field][i] = Number.isFinite(value) ? value : NaN;
-  }
-  col.equityUnits[i] = null;
-  if (Number.isFinite(col.equity[i])) {
-    try { col.equityUnits[i] = decimalUnits(money.equity.amount); }
-    catch { col.equity[i] = NaN; }
+    if (m?.currency !== 'EUR' || money.reasons?.[field] || !isDecimal(m.amount)) {
+      col[field][i] = NaN;
+      continue;
+    }
+    col[field][i] = Number(m.amount) || 0; // canonicalize negative zero
+    if (field === 'equity') col.equityUnits[i] = decimalUnits(m.amount);
   }
 }
 const equityAt = (col, i) => Number.isFinite(col?.equity?.[i]) && typeof col.equityUnits?.[i] === 'bigint'
@@ -44,13 +52,16 @@ const equityAt = (col, i) => Number.isFinite(col?.equity?.[i]) && typeof col.equ
 // A desk's bookkeeping basis identity (contract: an explicit historyBasis adds
 // to, never replaces, its accounting period and method). History rows and the
 // snapshot's desks are keyed the same way.
-export const basisKey = d => JSON.stringify([d?.historyBasis ?? null, d?.accounting?.periodStart ?? null, d?.accounting?.method ?? null]);
+const unknownBasis = JSON.stringify([null, null, null]);
+export const basisKey = d => d?.historyBasis == null && !d?.accounting ? unknownBasis
+  : JSON.stringify([d?.historyBasis ?? null, d?.accounting?.periodStart ?? null, d?.accounting?.method ?? null]);
 
 // One pass over the validated points: times, every money field per desk and
 // for the family, and each desk's bookkeeping basis as an index into a table.
 // Desk and total equity also ride along exactly (BigInt units, null when
 // not observed) for Results and History's peak-to-trough comparison.
 export function toColumns(points, continuity = null, historySeq = continuity?.historySeq) {
+  if (!Array.isArray(points)) points = [];
   const n = points.length, basisKeys = [], basisIndex = new Map();
   const t = new Float64Array(n), continuous = new Uint8Array(n);
   const claims = continuityClaims(continuity, historySeq);
@@ -58,12 +69,12 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
   const desks = Object.fromEntries(DESK_IDS.map(id => [id, { ...col(), basis: new Int32Array(n), identified: new Uint8Array(n) }]));
   const totals = col();
   for (let i = 0; i < n; i++) {
-    const p = points[i];
-    t[i] = Date.parse(p.t);
-    if (i && claims.has(`${points[i - 1].t}/${p.t}`)) continuous[i] = 1;
-    putMoney(totals, i, p.totals);
+    const p = validInstant(points[i]?.t) ? points[i] : null;
+    t[i] = p ? Date.parse(p.t) : NaN;
+    if (claims.size && i && p && claims.has(`${points[i - 1]?.t}/${p.t}`)) continuous[i] = 1;
+    putMoney(totals, i, p?.totals);
     for (const id of DESK_IDS) {
-      const d = p.desks?.[id], c = desks[id];
+      const d = p?.desks?.[id], c = desks[id];
       putMoney(c, i, d?.money);
       const key = basisKey(d);
       if (!basisIndex.has(key)) { basisIndex.set(key, basisKeys.length); basisKeys.push(key); }
@@ -83,7 +94,7 @@ export function dailyEquityCloses(cols) {
   if (!cols?.n) return [];
   const days = new Map();
   for (let i = 0; i < cols.n; i++) {
-    if (!Number.isFinite(cols.t[i])) continue;
+    if (!validMillis(cols.t?.[i])) continue;
     const observedAt = new Date(cols.t[i]).toISOString(), date = viennaDay(observedAt);
     let day = days.get(date);
     for (const id of DESK_IDS) {
@@ -295,7 +306,8 @@ export function chartRows(cols, id, endAt) {
 // Legacy compacted intervals remain coverage unknown, never inferred from
 // adjacent cadence or the mere presence of compactedThrough.
 export function observedInterval(cols, i) {
-  if (!(i > 0 && i < cols.n)) return false;
+  if (!Number.isInteger(i) || !(i > 0 && i < cols?.n) || !cols.t) return false;
+  if (!validMillis(cols.t[i]) || !validMillis(cols.t[i - 1])) return false;
   const span = cols.t[i] - cols.t[i - 1];
   return Number.isFinite(span) && span > 0 && (span <= GAP_MS || cols.continuous?.[i] === 1);
 }
@@ -377,7 +389,7 @@ export function continuitySeries(cols, id, range, endAt) {
 
 // Only a selection of distinct known desks can stand for the family.
 const validSelection = ids => Array.isArray(ids) && ids.length > 0 && ids.length <= DESK_IDS.length &&
-  ids.every((id, i) => DESK_IDS.includes(id) && ids.indexOf(id) === i);
+  !ids.includes(undefined) && ids.every((id, i) => DESK_IDS.includes(id) && ids.indexOf(id) === i);
 
 // Daily moves and drawdown use exact equity at a shared instant. Never
 // reconstruct a withheld family total or silently drop a missing desk.
@@ -601,15 +613,18 @@ export function basisNotice(cols, ids, bounds, endAt) {
 // result since start. Observed basis only; sessionless days are skipped.
 // Runs once per accepted history, off the page's main thread.
 export function sessionCloses(cols, id, field, limit) {
+  if (!cols?.n || !DESK_IDS.includes(id) || !FIELDS.includes(field) || !cols.desks?.[id]?.[field]) return [];
   const { start } = latestCompatibleBasis(cols, id);
   const values = cols.desks[id][field], out = [];
   let dayStart = Infinity;
   for (let i = cols.n - 1; i >= start && out.length < limit; i--) {
-    if (Number.isNaN(values[i]) || cols.t[i] >= dayStart) continue;
+    if (!Number.isFinite(values[i]) || !validMillis(cols.t?.[i]) || cols.t[i] >= dayStart) continue;
     const at = new Date(cols.t[i]).toISOString();
-    const d = nyDay(at);
+    const session = marketSession(at);
+    if (session.reason === 'calendar_unavailable') continue;
+    const d = session.day;
     dayStart = Date.parse(zonedInstant(d, '00:00:00', NY));
-    if (marketSession(at).reason) continue;
+    if (session.reason) continue;
     out.push({ t: at, v: values[i], day: d });
   }
   return out.reverse();
@@ -618,6 +633,8 @@ export function sessionCloses(cols, id, field, limit) {
 // Today's family result through the session. A null lifts the pen between
 // observations, never before the first or after the last (the labelled point).
 export function intraday(cols, field, fromAt, toAt, nowMs = Infinity) {
+  if (!cols?.n || !FIELDS.includes(field) || !cols.totals?.[field] || !validInstant(fromAt) || !validInstant(toAt) ||
+      (nowMs !== Infinity && !Number.isFinite(nowMs))) return [];
   const out = [], values = cols.totals[field], end = Math.min(Date.parse(toAt), nowMs);
   let prev = -1;
   for (let i = rowAt(cols, Date.parse(fromAt)); i < cols.n && cols.t[i] <= end; i++) {

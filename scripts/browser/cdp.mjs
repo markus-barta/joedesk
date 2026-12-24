@@ -61,7 +61,36 @@ function detach(parents, sessionId) {
   return gone;
 }
 
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const nonemptyString = value => typeof value === 'string' && value.length > 0;
+
+function validReply({ method, sessionId, result, error }, command) {
+  if (method !== undefined || (sessionId !== undefined && sessionId !== command.sessionId)) return false;
+  return error === undefined ? isObject(result) : result === undefined && nonemptyString(error?.message);
+}
+
+// Reject broken audit events before any listener observes them. Other CDP
+// notifications can legitimately omit params altogether.
+function validEvent({ method, params, result, error }) {
+  if (!nonemptyString(method) || result !== undefined || error !== undefined || (params !== undefined && !isObject(params))) return false;
+  switch (method) {
+    case 'Target.attachedToTarget':
+      return nonemptyString(params?.sessionId) && nonemptyString(params.targetInfo?.targetId) && nonemptyString(params.targetInfo.type);
+    case 'Target.detachedFromTarget': return nonemptyString(params?.sessionId);
+    case 'Network.requestWillBeSent':
+    case 'Fetch.requestPaused':
+      return nonemptyString(params?.request?.url) && nonemptyString(params.request.method) && (method !== 'Fetch.requestPaused' || nonemptyString(params.requestId));
+    case 'Runtime.consoleAPICalled': return nonemptyString(params?.type) && Array.isArray(params.args) && params.args.every(isObject);
+    case 'Runtime.exceptionThrown': return isObject(params?.exceptionDetails);
+    case 'Page.javascriptDialogOpening': return nonemptyString(params?.type);
+    default: return true;
+  }
+}
+
 export async function launch({ hostRules = '', profileParent, commandTimeout = 0 } = {}) {
+  if (!Number.isInteger(commandTimeout) || commandTimeout < 0 || commandTimeout > 0x7fffffff) {
+    throw new RangeError('Invalid browser command timeout');
+  }
   const executable = findBrowser();
   const profile = scratch('joed-p3-browser-', profileParent);
   const cleanup = () => discard(profile, 'browser profile', { strict: Boolean(profileParent) });
@@ -90,57 +119,62 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
     throw error;
   }
   const input = proc.stdio[3], output = proc.stdio[4];
-  let partial = '', id = 0;
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  let partial = null, id = 0;
   const pending = new Map(), listeners = new Set(), parents = new Map();
   let stopped;
-  const takePending = id => {
-    const command = pending.get(id);
+  const takePending = (id, command = pending.get(id)) => {
     if (command) {
       pending.delete(id);
       if (command.timer) clearTimeout(command.timer);
     }
     return command;
   };
-  const stop = reason => {
+  const stop = (reason, cause) => {
     if (stopped) return;
-    stopped = reason;
-    partial = '';
+    stopped = new Error(reason, { cause });
+    partial = null;
     listeners.clear();
     parents.clear();
-    for (const id of pending.keys()) takePending(id).reject(new Error(reason));
+    for (const id of pending.keys()) takePending(id).reject(stopped);
   };
-  const disconnected = () => stop('Browser disconnected');
+  const invalid = () => stop('Invalid browser pipe message');
+  const disconnected = () => partial === null ? stop('Browser disconnected') : invalid();
+  const listenerFailed = cause => stop('Browser event handler failed', cause);
   proc.on('error', disconnected);
   proc.on('exit', disconnected);
   input.on('error', disconnected).on('close', disconnected);
   output.on('error', disconnected).on('end', disconnected).on('close', disconnected);
-  // Decode split UTF-8 characters across reads. Search only the new chunk:
-  // rescanning the entire retained body or PNG on every read is quadratic.
-  output.setEncoding('utf8').on('data', chunk => {
+  // Scan only new bytes. Stream split UTF-8 characters, but flush the
+  // decoder at each NUL so invalid bytes cannot turn into replacement text.
+  output.on('data', chunk => {
     if (stopped) return;
     let start = 0, end;
-    while ((end = chunk.indexOf('\0', start)) >= 0) {
+    while ((end = chunk.indexOf(0, start)) >= 0) {
       // A damaged frame must reject pending calls, not throw out of the
       // stream listener and bypass the runner's browser/profile cleanup.
       let message;
-      try { message = JSON.parse(partial + chunk.slice(start, end)); }
-      catch { return stop('Invalid browser pipe message'); }
-      partial = '';
+      try { message = JSON.parse((partial ?? '') + decoder.decode(chunk.subarray(start, end))); }
+      catch { return invalid(); }
+      partial = null;
       start = end + 1;
-      if (message?.id !== undefined) {
-        if (!Number.isSafeInteger(message.id) || message.id <= 0) return stop('Invalid browser pipe message');
-        const command = takePending(message.id);
+      if (!isObject(message) || (message.sessionId !== undefined && !nonemptyString(message.sessionId))) return invalid();
+      if (message.id !== undefined) {
+        if (!Number.isSafeInteger(message.id) || message.id <= 0 || message.id > id) return invalid();
+        const command = pending.get(message.id);
         if (!command) continue; // late reply after timeout or detach
+        // Validate before taking the command so stop() rejects it too.
+        if (!validReply(message, command)) return invalid();
+        takePending(message.id, command);
         if (message.error) command.reject(new Error(`${command.method}: ${message.error.message}`));
-        else if (command.method === 'Target.attachToTarget' && !message.result?.sessionId) command.reject(new Error('Missing browser session'));
+        else if (command.method === 'Target.createTarget' && !nonemptyString(message.result.targetId)) command.reject(new Error('Missing browser target'));
+        else if (command.method === 'Target.attachToTarget' && !nonemptyString(message.result.sessionId)) command.reject(new Error('Missing browser session'));
         else command.resolve(message.result);
       } else {
-        if (typeof message?.method !== 'string') return stop('Invalid browser pipe message');
+        if (!validEvent(message)) return invalid();
         if (message.method === 'Target.attachedToTarget' || message.method === 'Target.detachedFromTarget') {
-          const session = message.params?.sessionId;
-          if (typeof session !== 'string' || !session) return stop('Invalid browser pipe message');
+          const session = message.params.sessionId;
           if (message.method === 'Target.attachedToTarget') {
-            if (!message.params.targetInfo?.targetId) return stop('Invalid browser pipe message');
             parents.set(session, message.sessionId);
           } else {
             // Most gates have no command timeout. Chrome need not reply to
@@ -151,13 +185,21 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
             }
           }
         }
-        for (const fn of listeners) fn(message);
+        try {
+          for (const fn of listeners) {
+            const handling = fn(message);
+            if (handling instanceof Promise) handling.catch(listenerFailed);
+          }
+        } catch (error) { return listenerFailed(error); }
       }
     }
-    partial += chunk.slice(start);
+    if (start < chunk.length) {
+      try { partial = (partial ?? '') + decoder.decode(chunk.subarray(start), { stream: true }); }
+      catch { invalid(); }
+    }
   });
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    if (stopped) { reject(new Error(stopped)); return; }
+    if (stopped) { reject(stopped); return; }
     const n = ++id;
     const timer = commandTimeout ? setTimeout(() => {
       pending.delete(n);
@@ -167,11 +209,17 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
     try { input.write(JSON.stringify({ id: n, method, params, sessionId }) + '\0'); }
     catch (error) { takePending(n); reject(error); }
   });
+  // A damaged read pipe may still have a working write end. Give Chrome
+  // the chance to exit immediately without registering an unanswerable call.
+  const requestClose = () => {
+    if (!stopped) return send('Browser.close');
+    if (input.writable) input.write(JSON.stringify({ id: ++id, method: 'Browser.close', params: {} }) + '\0');
+  };
   let closing;
   return {
     send, on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
     close() {
-      return closing ??= closeBrowserProcess(proc, () => send('Browser.close')).then(cleanup)
+      return closing ??= closeBrowserProcess(proc, requestClose).then(cleanup)
         .catch(error => { closing = undefined; throw error; });
     },
   };
@@ -287,7 +335,9 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     if (m.method === 'Target.attachedToTarget' && (m.sessionId === sessionId || (strictFetch && children.has(m.sessionId)))) {
       return attachChild(m.params, m.sessionId);
     }
-    if (m.method === 'Network.requestWillBeSent' && m.sessionId) {
+    // Isolated pages share a browser and its notification stream. Record
+    // each request once on the page that enabled its session.
+    if (m.method === 'Network.requestWillBeSent' && owns(m.sessionId)) {
       const { url, method, postData } = m.params.request;
       requests.push(m.sessionId === sessionId ? { url, method, postData } : { url, method, postData, worker: true });
       return;

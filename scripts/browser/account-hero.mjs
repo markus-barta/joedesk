@@ -9,23 +9,40 @@
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
 import { returnToDesk } from './board-run.mjs';
-import { clickAndPaint } from './gate.mjs';
+import { clickAndPaint, readAfterPaint } from './gate.mjs';
 import { waitFor } from './shots.mjs';
 import { phoneAccountInView } from './desk-disclosures.mjs';
 
 const DAY = 864e5;
 const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 const MOD = { Ctrl: 2, Shift: 8 };
+
+// Check each visit, including the first 1M drawing before the return to 1M.
+// Several daily ranges can share the same endpoints on a short record.
+function matchesAccountRange(r, state) {
+  const source = r === '1D' || r === '5D' ? 'short' : 'daily';
+  return state?.range === r && state.source === source && Array.isArray(state.pressed) &&
+    state.pressed.length === 1 && state.pressed[0] === r &&
+    Number.isFinite(state.x0) && Number.isFinite(state.x1) && state.x0 < state.x1;
+}
+
+export function matchesAccountRanges(readings) {
+  const expected = ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M'];
+  return Array.isArray(readings) && readings.length === expected.length &&
+    expected.every((r, i) => readings[i]?.r === r && matchesAccountRange(r, readings[i].state));
+}
+
 // Serialized into the page. Read the range from the drawing itself. Only
 // gestures need the strip geometry, and only the initial view needs fonts.
 export function accountState(view) {
   const hero = document.getElementById('acctHero'), svg = document.querySelector('#acctChart > svg'), note = document.getElementById('acctNote');
   if (view !== 'paged') hero.scrollIntoView({ block: 'center', behavior: 'instant' });
   const text = el => (el?.innerText ?? '').replace(/\s+/g, ' ').trim();
+  const time = value => value?.trim() ? Number(value) : null;
   const range = {
     chip: document.querySelector('#acctChange .acct-rng')?.innerText ?? null, note: text(note), noteKind: note.dataset.kind,
     pressed: [...document.querySelectorAll('#acctRanges [aria-pressed="true"]')].map(b => b.dataset.acctRange),
-    x0: Number(svg?.dataset.x0), x1: Number(svg?.dataset.x1), source: svg?.dataset.source ?? null, range: svg?.dataset.range ?? null,
+    x0: time(svg?.dataset.x0), x1: time(svg?.dataset.x1), source: svg?.dataset.source ?? null, range: svg?.dataset.range ?? null,
     gaps: svg?.querySelectorAll('[data-gap]').length ?? 0, scrollY,
   };
   if (view === 'range' || view === 'paged') return range;
@@ -83,7 +100,9 @@ async function press(page, key, modifiers = 0) {
 
 export async function accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url }) {
   const tag = `${viewport.name} ${theme} whole account`;
-  const state = (view = 'chart') => page.evaluate(`(${accountState})(${JSON.stringify(view)})`);
+  const readState = view => `(${accountState})(${JSON.stringify(view)})`;
+  const state = (view = 'chart') => page.evaluate(readState(view));
+  const paintedState = (view = 'chart') => readAfterPaint(page, '', readState(view));
   // These gesture setups change only the drawing on an already sized
   // chart. The layout sweep above still measures two frames per range.
   const range = async r => { await clickAndPaint(page, `#acctRanges [data-acct-range="${r}"]`); return state(); };
@@ -103,7 +122,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
   check('JOED-156', `${tag}: 1M shows the daily closes and the change for the month, ending now`,
-    s.range === '1M' && s.source === 'daily' && s.pressed.join() === '1M' && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
+    matchesAccountRange('1M', s) && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
   // The hint until the first drag, zoom or key press on any chart (one memory
   // for every chart, chart.js), remembered in this browser.
   const { hintStored, pointer } = s;
@@ -140,9 +159,9 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   }
   check('no-shift', `${tag}: switching the seven ranges moves nothing`, !shifts.length, shifts.slice(0, 6));
   check('JOED-156', `${tag}: 1D and 5D draw the snapshots, the longer ranges the daily closes`,
-    ['1D', '5D'].every(r => seen[r].source === 'short' && seen[r].range === r && seen[r].pressed.join() === r) &&
-    ['1M', '6M', 'YTD', '1Y', 'All'].every(r => seen[r].source === 'daily' && seen[r].pressed.join() === r) &&
-    near(seen['1D'].x1 - seen['1D'].x0, DAY, 1000) && seen['5D'].gaps >= 1, Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, { source: v.source, range: v.range, pressed: v.pressed, span: v.x1 - v.x0, gaps: v.gaps }])));
+    matchesAccountRanges(readings) &&
+    near(seen['1D'].x1 - seen['1D'].x0, DAY, 1000) && seen['5D'].gaps >= 1,
+    readings.map(({ r, state: { source, range, pressed, x0, x1, gaps } }) => ({ r, source, range, pressed, x0, x1, gaps })));
   check('JOED-156', `${tag}: a range longer than the record says since when it records and what the change covers`,
     /^Recording since \d{1,2}\s\w{3}, \d\d:\d\d · 3\sdays so far$/.test(seen['5D'].note) && /^since /.test(seen['5D'].chip) &&
     /^Recording since \d{1,2}\s\w{3} · \d+\sdays so far$/.test(seen['6M'].note) && /^since /.test(seen['6M'].chip) &&
@@ -161,11 +180,9 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     reading.focused === 'acctChart' && reading.on && /Vienna time/.test(reading.live) && /€\s[\d.]+,\d\d/.test(reading.live) && reading.tip === reading.live &&
     /kept holdings included/.test(reading.name) && /Left and Right/.test(reading.help), reading);
   await press(page, 'Escape');
-  await page.evaluate('document.activeElement?.blur()');
-
   // Controls opens and restores focus on Escape in the event handlers.
-  await page.evaluate(`document.getElementById('acctCtl').click()`);
-  const pop = await page.evaluate(`({ open: __audit.visible(document.getElementById('acctPop')), expanded: document.getElementById('acctCtl').getAttribute('aria-expanded'),
+  const pop = await page.evaluate(`document.activeElement?.blur(); document.getElementById('acctCtl').click();
+    ({ open: __audit.visible(document.getElementById('acctPop')), expanded: document.getElementById('acctCtl').getAttribute('aria-expanded'),
     text: [...document.querySelectorAll('#acctPop dl')].filter(__audit.visible).map(d => d.innerText).join(' '),
     fine: __audit.visible(document.querySelector('#acctPop .acct-keys.hint-fine')), touch: __audit.visible(document.querySelector('#acctPop .acct-keys.hint-touch')) })`);
   await page.evaluate(`document.getElementById('acctCtl').focus()`);
@@ -224,35 +241,30 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     s = await range('5D');
     const at = { x: s.chart.left + 58 + (s.chart.width - 72) * 0.5, y: s.chart.top + s.chart.height / 2 - s.scrollY };
     await wheel(page, at, { deltaY: -120 });
-    await settle(page);
-    const paged = await state('paged');
+    const paged = await paintedState('paged');
     check('JOED-156', `${tag}: a plain vertical wheel scrolls the page, the window stays`, paged.scrollY < s.scrollY && paged.x0 === s.x0 && paged.x1 === s.x1, { scrollY: paged.scrollY });
     s = await state();
     const centre = s.chart.left + 58 + (s.chart.width - 72) * 0.5;
     await wheel(page, { x: centre, y: s.chart.top + s.chart.height / 2 - s.scrollY }, { deltaY: -100, modifiers: MOD.Ctrl });
-    await settle(page);
-    const zoomed = await state();
+    const zoomed = await paintedState();
     const anchor = (s.x0 + s.x1) / 2;
     check('JOED-156', `${tag}: Ctrl-wheel zooms in around the pointer; a zoomed window is no range`,
       zoomed.x1 - zoomed.x0 < (s.x1 - s.x0) * 0.9 && near((anchor - zoomed.x0) / (zoomed.x1 - zoomed.x0), 0.5, 0.03) && !zoomed.pressed.length && zoomed.noteKind !== 'hint' &&
       await page.evaluate(`(() => { try { return localStorage.getItem('joe-board-chart-hint-v1') === '1'; } catch { return true; } })()`), { s, zoomed });
     await wheel(page, { x: centre, y: zoomed.chart.top + zoomed.chart.height / 2 - zoomed.scrollY }, { deltaX: -60 });
-    await settle(page);
-    const panned = await state();
+    const panned = await paintedState();
     check('JOED-156', `${tag}: a sideways wheel moves back in time, same width`, panned.x1 < zoomed.x1 && near(panned.x1 - panned.x0, zoomed.x1 - zoomed.x0, 1000), { zoomed, panned });
     // The strip: its window drags; End on it returns to the newest value.
     check('JOED-156', `${tag}: the overview strip shows everything loaded and the window`, panned.stripOn && near(panned.k1 - panned.k0, 3 * DAY, 10 * 60e3) &&
       near(panned.win.left - panned.track.left, (panned.x0 - panned.k0) / (panned.k1 - panned.k0) * panned.track.width, 3), panned);
     const mid = { x: panned.win.left + panned.win.width / 2, y: panned.track.top + panned.track.height / 2 - panned.scrollY };
     await drag(page, mid, { x: mid.x - 40, y: mid.y });
-    await settle(page);
-    const dragged = await state();
+    const dragged = await paintedState();
     const perPx = (dragged.k1 - dragged.k0) / dragged.track.width;
     check('JOED-156', `${tag}: dragging the strip's window 40 px moves the chart by 40 px of strip time`, near(panned.x0 - dragged.x0, 40 * perPx, 4 * perPx) && near(dragged.x1 - dragged.x0, panned.x1 - panned.x0, 1000), { panned, dragged, perPx });
     await page.evaluate(`document.getElementById('acctWin').focus()`);
     await press(page, 'End');
-    await settle(page);
-    const end = await state();
+    const end = await paintedState();
     check('JOED-156', `${tag}: End on the strip's window returns to the newest value`, near(end.x1, end.k1, 1000), end);
     await page.evaluate('document.activeElement?.blur()');
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
@@ -262,15 +274,13 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
     await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
     await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
-    await settle(page);
-    const fit = await state();
+    const fit = await paintedState();
     check('JOED-156', `${tag}: double-click shows everything loaded`, near(fit.x0, fit.k0, 1000) && near(fit.x1, fit.k1, 1000), fit);
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
     // The strip's end edge dragged far left on 1M: the closes keep three days.
     s = await range('1M');
     await drag(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 - s.scrollY }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 - s.scrollY }, 10);
-    await settle(page);
-    const narrow = await state();
+    const narrow = await paintedState();
     check('JOED-156', `${tag}: dragging the strip's end edge keeps the closes' three days`, narrow.source === 'daily' && near(narrow.x1 - narrow.x0, 3 * DAY, 60e3) && !narrow.pressed.length, narrow);
     // Remembered in this browser: a reload shows no hint.
     await load(page, url, 'desk');

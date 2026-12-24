@@ -98,7 +98,7 @@ export function cashSessionSnapshot(base) {
 export function switchSetSnapshot(now = '2026-10-14T21:05:00.000Z') {
   // Only the latest observation is used. All history-derived desk amounts
   // are withheld below, so avoid building and validating a discarded week.
-  const { snapshot } = scenario(now, { historyFrom: at(now, -60), outage: [] });
+  const { snapshot } = scenario(now, { historyFrom: at(now, -60), outage: [now, now] });
   snapshot.brokerAccount.accountHint = ACCOUNT_HINT;
   const fields = ['equity', 'dayPnl', 'openPnl', 'totalPnl'];
   for (const bag of [snapshot.totals, ...snapshot.desks.map(desk => desk.money)]) {
