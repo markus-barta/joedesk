@@ -104,8 +104,11 @@ test('term focus reports an unsettled tip at the existing deadline instead of pa
 
 function layoutPage(samples, fonts = Promise.resolve(), wallTime = frame => frame * 500) {
   let frame = 0, encodes = 0;
-  const context = { document: { fonts: { ready: fonts }, get documentElement() { return samples[frame - 1]; } },
-    Performance: { prototype: { now: () => frame * 500 } }, performance: { now: () => 0 },
+  const context = { document: { fonts: {
+    get ready() { return samples[frame - 1]?.fonts ?? fonts; },
+    get status() { return samples[frame - 1]?.fontStatus ?? 'loaded'; },
+  }, get documentElement() { return samples[frame - 1]; } },
+    Performance: { prototype: { now: () => samples[frame - 1]?.time ?? frame * 500 } }, performance: { now: () => 0 },
     JSON: { stringify(value) { encodes++; return JSON.stringify(value); } },
     __audit: { rects: selectors => {
       assert.deepEqual(Array.from(selectors), ['header.top']);
@@ -149,6 +152,26 @@ test('layout compares box count, order, identity and fractional geometry without
     assert.equal(page.frame, 3);
     assert.equal(page.encodes, 0);
   }
+});
+
+test('a late font load invalidates matching geometry, including one completed between frames', async () => {
+  const first = { clientWidth: 390, scrollWidth: 390 };
+  const loaded = { ...first, fonts: Promise.resolve() };
+  const interrupted = layoutPage([first, { ...loaded, fontStatus: 'loading' }, loaded, loaded]);
+  assert.equal((await interrupted.run()).measuredAt, 2000);
+  const changed = layoutPage([first, loaded, loaded]);
+  assert.equal((await changed.run()).measuredAt, 1500);
+  assert.equal(changed.encodes, 0);
+});
+
+test('invalid geometry or a matching frame after the deadline cannot qualify as stable', async () => {
+  const good = { clientWidth: 390, scrollWidth: 390, boxes: [{ key: 'one', left: 10 }] };
+  const extra = { ...good, boxes: [{ ...good.boxes[0], right: undefined }] };
+  assert.equal((await layoutPage([extra, good, good]).run()).measuredAt, 1500);
+  for (const bad of [{ ...good, scrollWidth: Infinity }, { ...good, boxes: [{ key: 'one', left: Infinity }] }]) {
+    assert.equal((await layoutPage([bad, bad, good, good]).run()).measuredAt, 2000);
+  }
+  await assert.rejects(layoutPage([good, { ...good, time: 2001 }]).run(), /layout did not settle/);
 });
 
 test('layout ignores wall clock jumps and still times out with the displayed age clock frozen', async () => {

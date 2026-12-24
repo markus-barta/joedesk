@@ -13,6 +13,43 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
 const subset = planSignedOutMatrix({ mode: 'subset', shapes: nativeAuthShapes, widths, reasons, screens, endpoints });
 const tagsFor = (width, part) => signedOutCaseTags(widthPlan(subset, width, part));
 
+test('divisible shape counts balance opaque work too, without extra width preambles or split screen sweeps', () => {
+  const short = reasons.slice(0, 1);
+  for (const [cases, count] of [[reasons, 8], [reasons, 16], [short, 4], [short, 16]]) {
+    const full = planSignedOutMatrix({ widths, shapes: nativeAuthShapes, reasons: cases, screens, endpoints });
+    const shards = Array.from({ length: count }, (_, i) => shardSignedOutPlan(full, i + 1, count));
+    assert.deepEqual(shards.flatMap(signedOutCaseTags), signedOutCaseTags(full));
+    for (const shard of shards) {
+      assert.equal(shard.caseCount, full.caseCount / count);
+      assert.equal(shard.views.length, 1);
+      const [view] = shard.views;
+      assert.notEqual(view.preamble, false);
+      assert.equal(view.opaque.length % screens.length, 0);
+      for (let i = 0; i < view.opaque.length; i += screens.length) {
+        const { endpoint } = view.opaque[i];
+        assert.deepEqual(view.opaque.slice(i, i + screens.length), screens.map(screen => ({ endpoint, screen })));
+      }
+    }
+  }
+});
+
+test('duplicate matrix dimensions and invalid width splits fail before any worker starts', async () => {
+  const inputs = { widths, shapes: nativeAuthShapes, reasons, screens, endpoints };
+  for (const [key, values] of Object.entries(inputs)) {
+    for (const extra of [values[0], null, undefined]) {
+      assert.throws(() => planSignedOutMatrix({ ...inputs, [key]: [...values, extra] }), new RegExp(key));
+    }
+  }
+  let started = 0;
+  const run = () => { started++; };
+  for (const cpus of [3, '6', NaN, Infinity]) await assert.rejects(runSignedOutWidths(subset, run, cpus), /CPUs/);
+  for (const plan of [planSignedOutMatrix(inputs), widthPlan(subset, 390), { ...subset, views: Array(2).fill(subset.views[0]) }]) {
+    await assert.rejects(runSignedOutWidths(plan, run), /subset widths/);
+  }
+  await assert.rejects(runSignedOutWidths({ ...subset, caseCount: 0 }, run), assert.AssertionError);
+  assert.equal(started, 0);
+});
+
 test('uneven full shards balance whole screen sweeps, including opaque endpoints in order', () => {
   for (const shapes of [nativeAuthShapes, nativeAuthShapes.slice(0, 3)]) {
     const full = planSignedOutMatrix({ widths, shapes, reasons, screens, endpoints });
@@ -118,6 +155,7 @@ test('invalid shard plans and timer overflows fail before spawning or listening 
   const before = listeners();
   for (const count of [0, 1, 2.5, '4', 17, NaN]) await assert.rejects(runSignedOutShards({ ...options, count }), /shard count/);
   await assert.rejects(runSignedOutShards({ ...options, plan: subset }), /full matrix/);
+  await assert.rejects(runSignedOutShards({ ...options, plan: shardSignedOutPlan(plan, 1, 2) }), /full matrix/);
   for (const killAfterMs of [0, -1, Infinity, 2 ** 31]) await assert.rejects(runSignedOutShards({ ...options, killAfterMs }), /kill timeout/);
   assert.equal(started, 0);
   assert.deepEqual(listeners(), before);

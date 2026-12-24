@@ -52,6 +52,10 @@ export function planSignedOutMatrix({ mode = 'full', widths, shapes, reasons, sc
   if (!['full', 'subset'].includes(mode)) throw new Error(`Unknown signed-out matrix mode: ${mode}`);
   for (const [name, list] of Object.entries({ widths, shapes, reasons, screens, endpoints })) {
     if (!Array.isArray(list) || !list.length) throw new Error(`Signed-out matrix requires nonempty ${name}`);
+    const values = new Set(list);
+    if (values.size !== list.length || values.has(undefined) || values.has(null)) {
+      throw new Error(`Signed-out matrix requires distinct, defined ${name}`);
+    }
   }
   const fullShapes = [];
   const sampledReasons = ['refresh_failed', 'feed_not_received'];
@@ -91,23 +95,29 @@ export function planSignedOutMatrix({ mode = 'full', widths, shapes, reasons, sc
 // One check() tag per planned case, in execution order. The browser records
 // the tags it actually checked; shard merges compare against this list.
 export function signedOutCaseTags(plan) {
-  return plan.views.flatMap(view => [
-    ...view.matrix.flatMap(({ shape, reasons }) => reasons.flatMap(reason => plan.screens.map(screen => `${view.width}/${shape}/${reason}/${screen}`))),
-    ...view.opaque.map(({ endpoint, screen }) => `${view.width}/opaque-only/${endpoint}/${screen}`),
-    ...view.invariant.map(({ shape, screen }) => `${view.width}/${shape}/${view.sampledReason}/${screen}: cross-shape DOM invariant`),
-  ]);
+  const tags = [];
+  for (const { width, matrix, opaque, invariant, sampledReason } of plan.views) {
+    for (const { shape, reasons } of matrix) for (const reason of reasons) {
+      const prefix = `${width}/${shape}/${reason}/`;
+      for (const screen of plan.screens) tags.push(prefix + screen);
+    }
+    for (const { endpoint, screen } of opaque) tags.push(`${width}/opaque-only/${endpoint}/${screen}`);
+    for (const { shape, screen } of invariant) tags.push(`${width}/${shape}/${sampledReason}/${screen}: cross-shape DOM invariant`);
+  }
+  return tags;
 }
 
-// Keep whole (width, auth shape) blocks when they divide evenly, including
-// the four CI shards. Otherwise split on complete screen sweeps, counting
-// opaque endpoints too. Every shard still runs its widths' preambles.
+// Keep whole widths and the four CI shards' half-width auth blocks when
+// the opaque tail is at most half a shape per width. Otherwise even equal
+// numbers of shapes can be skewed. Balance complete screen sweeps instead.
 export function shardSignedOutPlan(plan, index, count) {
-  if (plan.mode !== 'full') throw new Error('Signed-out shards require the full matrix');
+  if (plan.mode !== 'full' || plan.shard) throw new Error('Signed-out shards require the full matrix');
   const blocks = plan.views.reduce((n, view) => n + view.matrix.length, 0);
   const limit = Math.min(MAX_SHARDS, blocks);
   if (!Number.isInteger(count) || count < 2 || count > limit) throw new Error(`Signed-out shard count must be 2..${limit}`);
   if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Signed-out shard index must be 1..${count}`);
-  const whole = blocks % count === 0;
+  const whole = plan.views.length % count === 0 ||
+    (count === 4 && plan.views.length === 2 && blocks % count === 0 && plan.opaqueCases <= plan.matrixCases / blocks);
   const units = whole ? blocks : (plan.matrixCases + plan.opaqueCases) / plan.screens.length;
   const lo = Math.floor((index - 1) * units / count), hi = Math.floor(index * units / count);
   let end = 0;

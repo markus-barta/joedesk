@@ -2,12 +2,13 @@
 // signed-out-pages.mjs. Each shard owns its own fixture server and headless
 // browser; the merge proves that every planned case ran exactly once.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { loadavg, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { mergeSignedOutShards, shardSignedOutPlan } from '../signed-out-plan.mjs';
+import { discard, scratch } from './scratch.mjs';
 
 const pagesScript = fileURLToPath(new URL('./signed-out-pages.mjs', import.meta.url));
 const minutes = since => ((performance.now() - since) / 60000).toFixed(1);
@@ -29,6 +30,7 @@ const signalGroup = (pgid, signal) => {
   try { process.kill(-pgid, signal); } catch {}
 };
 const waitGroupGone = (pgid, ms) => new Promise(resolve => {
+  if (!groupAlive(pgid)) return resolve(true);
   const end = performance.now() + ms;
   const poll = setInterval(() => {
     if (!groupAlive(pgid)) { clearInterval(poll); resolve(true); }
@@ -45,7 +47,7 @@ async function drainGroup(pgid, killAfterMs) {
 
 // Never rejects: a shard that cannot start resolves as failed and calls
 // onStartFailure, so the runner stops and awaits the shards already running.
-function runShard(spawnShard, script, index, count, report, children, onStartFailure, killAfterMs) {
+function runShard({ spawnShard, script, index, count, report, env, children, onStartFailure, killAfterMs }) {
   const label = `shard ${index}/${count}`, started = performance.now();
   return new Promise(resolve => {
     let child, settled = false;
@@ -56,7 +58,7 @@ function runShard(spawnShard, script, index, count, report, children, onStartFai
     };
     try {
       child = spawnShard(process.execPath, [script, '--full', '--shard', `${index}/${count}`, '--report', report],
-        { stdio: ['ignore', 'pipe', 'pipe'], env: process.env, detached: true });
+        { stdio: ['ignore', 'pipe', 'pipe'], env, detached: true });
     } catch (error) {
       onStartFailure(label); done({ code: 1, error: error.message }); return;
     }
@@ -93,7 +95,13 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
   // registering signal handlers or starting even the first browser.
   shardSignedOutPlan(plan, 1, count);
   if (!Number.isInteger(killAfterMs) || killAfterMs < 1 || killAfterMs > 2147483647) throw new RangeError('Invalid shard kill timeout');
-  const dir = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'joedesk-signed-out-shards-'));
+  if (signal?.aborted) return 1;
+  // On CI a forced exit can bypass a child's profile and board cleanup.
+  // Contain them under the runner's directory until every group drains.
+  // Keep the prefix short for Chromium's SingletonSocket path on Linux.
+  const ci = process.env.CI === 'true';
+  const dir = scratch(ci ? 'jd-' : 'joedesk-signed-out-shards-', process.env.RUNNER_TEMP || tmpdir(), { removeOnDiscard: true });
+  const env = ci ? { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir } : process.env;
   const started = performance.now(), children = new Set();
   let peak = loadavg()[0], cancelled = null, killTimer = null;
   const sampler = setInterval(() => { peak = Math.max(peak, loadavg()[0]); }, 5000);
@@ -107,12 +115,13 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
   };
   const onSigint = () => cancel('SIGINT'), onSigterm = () => cancel('SIGTERM'), onAbort = () => cancel('aborted');
   process.on('SIGINT', onSigint); process.on('SIGTERM', onSigterm);
-  if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
   try {
+    signal?.addEventListener('abort', onAbort, { once: true });
     console.log(`Signed-out matrix: full; ${plan.caseCount} planned cases in ${count} parallel shards`);
     const results = await Promise.all(Array.from({ length: count }, (_, i) => cancelled
       ? Promise.resolve({ label: `shard ${i + 1}/${count}`, code: 1, signal: 'not started', minutes: '0.0' })
-      : runShard(spawnShard, script, i + 1, count, join(dir, `shard-${i + 1}.json`), children, label => cancel(`${label} failed to start`), killAfterMs)));
+      : runShard({ spawnShard, script, index: i + 1, count, report: join(dir, `shard-${i + 1}.json`), env, children,
+        onStartFailure: label => cancel(`${label} failed to start`), killAfterMs })));
     peak = Math.max(peak, loadavg()[0]);
     console.log(`Signed-out shards: ${results.map(r => `${r.label} ${r.minutes} min exit ${r.signal ?? r.code}`).join('; ')}; wall ${minutes(started)} min; peak load1 ${peak.toFixed(2)}`);
     if (cancelled) {
@@ -138,7 +147,7 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
   } finally {
     clearInterval(sampler); clearTimeout(killTimer);
     process.off('SIGINT', onSigint); process.off('SIGTERM', onSigterm);
-    signal?.removeEventListener('abort', onAbort);
-    rmSync(dir, { recursive: true, force: true });
+    try { signal?.removeEventListener('abort', onAbort); }
+    finally { await discard(dir, 'signed-out shard reports'); }
   }
 }
