@@ -48,8 +48,10 @@ export function expectedSessions({ record, snapshot, points, nowMs, live }) {
   const cols = hm.toColumns(points);
   const current = Object.fromEntries(DESKS.map((id, i) => [id, todayUnits[i] === null ? null : deskOf(id)]));
   const inputs = { today, todayUnits, nowMs, cols, cuts: M.basisCuts(cols, current, nowMs) };
+  const periods = new Map(SESSIONS.map(k => [k, M.periodOf('day', k, today, ts)]));
+  const lastUnits = {};
   const dayOf = (k, desks) => {
-    const per = M.periodOf('day', k, today, ts);
+    const per = periods.get(k);
     return { per, R: M.rollup(ix, per, desks, M.moneyContext(ix, inputs, per, desks)) };
   };
   const bars = Object.fromEntries(DESKS.map(id => [id, SESSIONS.map((k, i) => {
@@ -61,6 +63,8 @@ export function expectedSessions({ record, snapshot, points, nowMs, live }) {
     // A day without a trade or a change in the record is a dash, as on
     // Results, with the day's own coverage marker.
     const { R } = dayOf(k, [id]), warning = sessionWarning({ ix, today }, k, [id]);
+    // Keep the actual rollup, even when the bar itself displays a dash.
+    if (!live && i === SESSIONS.length - 1) lastUnits[id] = R.units.net;
     if (R.empty) return { day: k, today: false, href, units: null, label: null, name: `${sessionDayName(k)}: no trades recorded${warning ? ` · ${warning.text}` : ''}` };
     const units = R.units.net;
     return { day: k, today: false, href, units, label: units === null ? null : barLabel(units),
@@ -69,8 +73,7 @@ export function expectedSessions({ record, snapshot, points, nowMs, live }) {
   let last = null;
   if (!live) {
     const k = SESSIONS.at(-1), { per, R } = dayOf(k, DESKS), base = M.periodBase(ix, inputs, per, DESKS);
-    last = { day: k, units: R.units.net, base, percent: percentOf(R.units.net, base),
-      desks: Object.fromEntries(DESKS.map(id => [id, dayOf(k, [id]).R.units.net])) };
+    last = { day: k, units: R.units.net, base, percent: percentOf(R.units.net, base), desks: lastUnits };
   }
   return { bars, last };
 }
@@ -154,15 +157,31 @@ const TAP_STATE = `(() => {
 // The same Results address, whatever order the router writes its query in.
 const sameAddress = (got, href) => {
   if (!got) return false;
-  const query = a => new URLSearchParams(a.split('?')[1] ?? '');
-  return got.split('?')[0] === href.split('?')[0] && ['period', 'date', 'desk'].every(k => query(got).get(k) === query(href).get(k));
+  const [route, actual] = got.split('?'), [target, expected] = href.split('?');
+  const query = new URLSearchParams(actual), want = new URLSearchParams(expected);
+  return route === target && ['period', 'date', 'desk'].every(k => query.get(k) === want.get(k));
 };
 // Exported for the offline run of these steps (test/desk-session.mjs); the
 // gate's own check() comes in with the page, never from an outer scope.
-export async function touchChecks({ page, check, tag, want }) {
+export async function touchChecks(options) {
+  const { page } = options;
+  await page.evaluate(`
+    window.__barNav = [];
+    window.__barHash = e => window.__barNav.push(new URL(e.newURL).hash);
+    addEventListener('hashchange', window.__barHash)`);
+  try {
+    await checkBarTaps(options);
+  } finally {
+    await page.evaluate(`
+      removeEventListener('hashchange', window.__barHash);
+      delete window.__barHash;
+      delete window.__barNav`);
+  }
+}
+
+async function checkBarTaps({ page, check, tag, want }) {
   const bar = '#desk-joe .bars a.b:nth-of-type(5)', w = want.bars.joe[4];
   const words5 = words(w.units === null ? sessionDayName(w.day) : `${sessionDayName(w.day)} · ${eur(w.units, true)}`);
-  await page.evaluate(`window.__barNav = []; addEventListener('hashchange', e => __barNav.push(new URL(e.newURL).hash))`);
   const first = await tapOn(page, bar, TAP_STATE);
   check('M4', `${tag} touch: a first tap on a bar shows its tip (date, exact amount, Open in Results) and its label, and stays on Desk`,
     first.shown && first.text.startsWith(words5) && first.text.endsWith('Open in Results') && first.link === w.href && first.icon === '#i-chev-r' &&
@@ -194,7 +213,7 @@ const alpha = color => { const m = color.match(/^rgba\(.*,\s*([\d.]+)\)$/) ?? co
 const overlap = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
 
 // A frozen record can be resized and rethemed in place. Start a new document
-// for phone-specific text, and after any visit to Results with its hash listener.
+// for phone-specific text, and after any visit to Results with its history entry.
 export function sessionViews(live) {
   const views = [];
   for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
@@ -222,17 +241,30 @@ export async function readSessionView(page, url, { viewport, theme, reload }, re
   await configure(page, viewport, theme);
   if (reload) await openResultsBoard(page, url, 'desk');
   const refresh = reload ? '' : "window.scrollTo(0, 0); await window.__joedesk.refresh('state');";
-  return readReadyLayout(page, ready, probe, `${refresh} (${clickDeskDisclosures})(true)`);
+  return readReadyLayout(page, ready, probe, expression =>
+    readAfterPaint(page, `${refresh} (${clickDeskDisclosures})(true)`, expression));
 }
 
-async function readReadyLayout(page, ready, probe, action) {
+async function readReadyLayout(page, ready, probe, read) {
   // Read the ready layout in the same round trip. If it arrives late,
   // retain the normal timeout and wait for its own pair of frames.
-  const expression = `(${ready}) ? (${probe}) : null`;
-  const view = action ? await readAfterPaint(page, action, expression) : await page.evaluate(expression);
+  const view = await read(`(${ready}) ? (${probe}) : null`);
   if (view !== null) return view;
-  await waitFor(page, ready);
+  try { await waitFor(page, ready); }
+  catch (error) {
+    const state = await page.evaluate(`({
+      screen: document.body.dataset.screen, reason: document.getElementById('hdrHealth')?.dataset.reason,
+      cards: [...document.querySelectorAll('.dcard')].map(c => [c.id, c.dataset.layout, c.querySelectorAll('.bars a.b').length])
+    })`).catch(() => null);
+    throw new Error(`Desk sessions: ${error.message}. Last layout: ${JSON.stringify(state)}`, { cause: error });
+  }
   return readAfterPaint(page, '', probe);
+}
+
+async function withStaleClock(board, when, read) {
+  board.setNow(at(when, 75));
+  try { return await read(); }
+  finally { board.setNow(at(when, 9)); }
 }
 
 export async function deskSessionChecks({ page, newBoard, check, shot, auditScreen }) {
@@ -321,9 +353,8 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
       // or a tap elsewhere closes the tip.
       if (touch) await touchChecks({ page, check, tag, want });
       if (view.staleAfter) {
-        b.setNow(at(when, 75));
-        const stale = await readSessionView(page, b.url, view.staleAfter, `${STALE} && ${BARS_READY}`, STALE_BARS);
-        b.setNow(at(when, 9));
+        const stale = await withStaleClock(b, when, () =>
+          readSessionView(page, b.url, view.staleAfter, `${STALE} && ${BARS_READY}`, STALE_BARS));
         check('M4', 'sessions stale: today’s bar turns into a dashed outline without a number; the past sessions keep Results’ figures',
           stale.length === 3 && stale.every(x => x.n === 10 && x.today && x.dashed && !x.live && x.labels === 0 && x.name?.startsWith(`Today · ${sessionDayName(SESSIONS.at(-1))}: `) && !x.name.includes('€') &&
             // The record is old by then too: every bar from it says so (fix round 3).
@@ -368,9 +399,9 @@ async function quietJoelChecks({ page, newBoard, check, fixtures }) {
       fresh.layout === 'j:card,joe:card,joel:row' && fresh.rows === '1' && /· no trades since 10 Sep · 1 position$/.test(fresh.joel ?? ''), fresh);
     // Only the clock advances. State supplies serverNow for the unchanged
     // snapshot, history and Results.
-    b.setNow(at(NOW, 75));
-    await page.evaluate("window.__joedesk.refresh('state')");
-    const stale = await readReadyLayout(page, STALE, row);
+    const stale = await withStaleClock(b, NOW, () =>
+      readReadyLayout(page, STALE, row, expression =>
+        page.evaluate(`(async () => { await window.__joedesk.refresh('state'); return ${expression}; })()`)));
     check('M5', `${tag}: positions going stale change the row’s words, never the layout or the grid’s columns`,
       stale.layout === fresh.layout && stale.rows === fresh.rows && stale.columns === fresh.columns && /· positions not current$/.test(stale.joel ?? ''), { fresh, stale });
   }

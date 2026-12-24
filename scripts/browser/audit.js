@@ -12,13 +12,14 @@
     styles?.set(el, result);
     return result;
   }
-  const visible = (el, styles) => {
-    if (!(el instanceof Element) || !el.isConnected) return false;
+  const visibleBox = (el, styles) => {
+    if (!(el instanceof Element) || !el.isConnected) return null;
     const r = el.getBoundingClientRect();
-    if (r.width < 0.5 || r.height < 0.5) return false;
+    if (r.width < 0.5 || r.height < 0.5) return null;
     // Array.filter and Array.find pass a numeric index as the second argument.
-    return shown(el, styles instanceof Map ? styles : null);
+    return shown(el, styles instanceof Map ? styles : null) ? r : null;
   };
+  const visible = (el, styles) => Boolean(visibleBox(el, styles));
   function parseColor(value) {
     const s = String(value).trim();
     let m = s.match(/^rgba?\(([^)]+)\)$/);
@@ -31,14 +32,15 @@
   const over = (top, bottom) => ({ r: top.r * top.a + bottom.r * (1 - top.a), g: top.g * top.a + bottom.g * (1 - top.a), b: top.b * top.a + bottom.b * (1 - top.a), a: 1 });
   const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-  function background(el) {
-    const layers = [];
-    for (let n = el; n; n = n.parentElement) {
-      const c = parseColor(getComputedStyle(n).backgroundColor);
-      if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
-    }
-    let bg = parseColor(getComputedStyle(document.body).backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 };
-    for (const layer of layers.reverse()) bg = over(layer, bg);
+  // Sibling labels and SVG text often share the same background stack.
+  // Composite each ancestor once per contrast scan, in paint order.
+  function background(el, cache, base) {
+    if (!el) return base;
+    if (cache.has(el)) return cache.get(el);
+    const color = parseColor(getComputedStyle(el).backgroundColor);
+    const below = color?.a >= 1 ? base : background(el.parentElement, cache, base);
+    const bg = color?.a > 0 ? over(color, below) : below;
+    cache.set(el, bg);
     return bg;
   }
   const ownText = el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join('').trim();
@@ -101,19 +103,20 @@
         overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth };
     },
     contrast() {
-      const styles = new Map();
+      const styles = new Map(), backgrounds = new Map();
+      const base = parseColor(getComputedStyle(document.body).backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 };
       const failures = [];
       for (const el of document.querySelectorAll('body *')) {
-        if (el.closest('svg') && el.tagName.toLowerCase() !== 'text') continue;
-        const text = el.tagName.toLowerCase() === 'text' ? el.textContent.trim() : ownText(el);
+        const svg = el.closest('svg'), svgText = el.tagName.toLowerCase() === 'text';
+        if (svg && !svgText) continue;
+        const text = svgText ? el.textContent.trim() : ownText(el);
         // Shared version separators are decorative (aria-hidden); the digits
         // and the canonical accessible name are covered by P6.
         if (!text || !visible(el, styles) || el.closest('.coordinate .separator')) continue;
         const cs = getComputedStyle(el);
-        const fg = parseColor(el.tagName.toLowerCase() === 'text' ? cs.fill : cs.color);
+        const fg = parseColor(svgText ? cs.fill : cs.color);
         if (!fg) continue;
-        const host = el.closest('svg') ? el.closest('svg').parentElement : el;
-        const bg = background(host);
+        const bg = background(svg ? svg.parentElement : el, backgrounds, base);
         const value = ratio(over(fg, bg), bg);
         if (value < 4.5) failures.push({ text: text.slice(0, 40), ratio: Number(value.toFixed(2)), cls: el.className?.baseVal ?? el.className });
       }
@@ -218,16 +221,19 @@
       });
     },
     horizontal() {
-      return { scroll: document.documentElement.scrollWidth, inner: innerWidth, client: document.documentElement.clientWidth,
-        gutter: parseFloat(getComputedStyle(document.querySelector('main.page')).paddingLeft),
-        wide: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1)
-          .map(e => `${e.tagName}.${e.className?.baseVal ?? e.className}#${e.id} ${Math.round(e.getBoundingClientRect().right)}`).slice(0, 8) };
+      const client = document.documentElement.clientWidth, wide = [];
+      for (const el of document.querySelectorAll('body *')) {
+        const { right } = el.getBoundingClientRect();
+        if (right > client + 1 && wide.length < 8) wide.push(`${el.tagName}.${el.className?.baseVal ?? el.className}#${el.id} ${Math.round(right)}`);
+      }
+      return { scroll: document.documentElement.scrollWidth, inner: innerWidth, client, wide,
+        gutter: parseFloat(getComputedStyle(document.querySelector('main.page')).paddingLeft) };
     },
     targets() {
-      const failures = [];
+      const failures = [], styles = new Map();
       for (const el of document.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])')) {
-        if (!visible(el)) continue;
-        const r = el.getBoundingClientRect();
+        const r = visibleBox(el, styles);
+        if (!r) continue;
         let w = r.width, h = r.height;
         const after = getComputedStyle(el, '::after');
         if (after.content && after.content !== 'none' && after.position === 'absolute') {
@@ -259,8 +265,10 @@
       // the whole account is Desk's first (JOED-156).
       const primary = ['hero', 'dcard', 'rhero', 'tile', 'bdcard', 'calcard', 'hcard', 'mode-panel', 'acct-hero'];
       for (const el of document.querySelectorAll('body *')) {
-        if (!visible(el, styles) || el.closest('svg')) continue;
-        const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+        if (el.closest('svg')) continue;
+        const r = visibleBox(el, styles);
+        if (!r) continue;
+        const cs = getComputedStyle(el);
         if (cs.fontStyle === 'italic' && ownText(el)) out.italics.push(el.className);
         const widths = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(cs[`border${k}Width`]));
         if (widths.some(w => w >= 2) && new Set(widths).size > 1) out.borders.push(el.className);
@@ -286,11 +294,11 @@
     bars(selector) {
       return [...document.querySelectorAll(selector)].filter(el => el.isConnected && el.getBoundingClientRect().width > 0).map(el => ({ v: Number(el.dataset.v), cur: el.dataset.cur ?? 'EUR', w: el.getBoundingClientRect().width, track: el.parentElement.getBoundingClientRect().width }));
     },
-    rects(selectors) {
+    rects(selectors, styles = new Map()) {
       const out = [];
       for (const sel of selectors) document.querySelectorAll(sel).forEach((el, i) => {
-        if (!visible(el)) return;
-        const r = el.getBoundingClientRect();
+        const r = visibleBox(el, styles);
+        if (!r) return;
         out.push({ key: `${sel}#${i}`, top: r.top + scrollY, left: r.left, height: r.height, width: r.width });
       });
       return out;
@@ -351,6 +359,57 @@
         }
       }
       return hits.sort(([i, j], [k, l]) => i - k || j - l).map(([i, j]) => `${boxes[i].text} × ${boxes[j].text}`);
+    },
+    // Compare every long state and heartbeat against the same unmodified
+    // header. Batch writes across cards before each layout read, and restore
+    // the original nodes (including any nested terms) even on failure.
+    deskHeaders(cases) {
+      if (!cases.length) return [];
+      const failures = [];
+      const heads = [...document.querySelectorAll('.dcard header')].map(header => {
+        const status = header.querySelector('.state > span'), hb = header.querySelector('.hb');
+        return { header, card: header.closest('.dcard'), stateBox: header.querySelector('.state'), status, hb,
+          title: status.getAttribute('title'), stateNodes: [...status.childNodes], heartbeat: [...hb.childNodes],
+          height: header.getBoundingClientRect().height };
+      });
+      try {
+        for (const head of heads) {
+          head.hb.innerHTML = '<span class=term>Checked in</span> <span class=age></span>';
+          head.age = head.hb.querySelector('.age');
+        }
+        for (const [state, ago] of cases) {
+          for (const { status, age } of heads) {
+            status.textContent = state;
+            status.title = state;
+            age.textContent = ago;
+          }
+          for (const { header, card, stateBox, status, hb, height } of heads) {
+            const s = stateBox.getBoundingClientRect(), b = hb.getBoundingClientRect(), faults = [];
+            const edge = card.getBoundingClientRect().right - 17.5, current = header.getBoundingClientRect().height;
+            const css = getComputedStyle(status), beat = getComputedStyle(hb);
+            const lines = Math.round(b.height / parseFloat(beat.lineHeight));
+            if (Math.min(s.right, b.right) - Math.max(s.left, b.left) > 0.5 && Math.min(s.bottom, b.bottom) - Math.max(s.top, b.top) > 0.5) faults.push('state × heartbeat');
+            if (s.right > edge || b.right > edge) faults.push('leaves the card');
+            if (lines !== 1) faults.push(`${lines} heartbeat lines`);
+            if (status.title !== state || css.textOverflow !== 'ellipsis' || css.overflowX !== 'hidden' || css.whiteSpace !== 'nowrap') faults.push('status must retain its full title and ellipsis');
+            if (beat.gridColumnStart === '2') {
+              const t = document.createRange();
+              t.selectNodeContents(hb);
+              if (Math.abs(t.getBoundingClientRect().left - s.left) > 0.5) faults.push('heartbeat not under the state');
+            }
+            if (Math.abs(current - height) > 0.5) faults.push(`height ${height} → ${current}`);
+            if (faults.length) failures.push({ card: card.id, texts: `${state} · ${ago}`, faults });
+          }
+        }
+      } finally {
+        for (const { status, hb, title, stateNodes, heartbeat } of heads) {
+          status.replaceChildren(...stateNodes);
+          if (title === null) status.removeAttribute('title');
+          else status.title = title;
+          hb.replaceChildren(...heartbeat);
+        }
+      }
+      return failures;
     },
     // One width of the width sweep: the page's right edge, the header's row,
     // the one nav (in the header above barMax px, the bottom bar up to it)
@@ -423,9 +482,8 @@
       const texts = () => {
         const styles = new Map();
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.nodeValue.trim() && !n.parentElement.closest('svg, .vh, #tip, .ctip, .pop') && visible(n.parentElement, styles) ? 1 : 2) });
-        const boxes = [];
+        const boxes = [], range = document.createRange();
         for (let n; (n = walker.nextNode());) {
-          const range = document.createRange();
           range.selectNodeContents(n);
           // The page, or the fixed chrome above it (header, bottom bar, Settings' edit bar).
           const layer = Boolean(n.parentElement.closest('header.top, .bottom-nav, .editbar'));
@@ -439,45 +497,25 @@
       };
       const out = { scroll: document.documentElement.scrollWidth, inner: innerWidth, past, header: headerFaults(), nav: navOk, targets, icons, overlaps: texts(), labels: [], cards: [] };
       if (!light) return out;
-      // Each desk card's header with the longest state and heartbeat texts:
-      // no overlap, inside the card, one heartbeat line and one fixed height.
-      for (const [state, ago] of light.cards) {
-        const heads = [...document.querySelectorAll('.dcard header')];
-        const keep = heads.map(h => [h.querySelector('.state > span').textContent, h.querySelector('.hb').innerHTML, h.querySelector('.state > span').title]);
-        const before = heads.map(h => box(h).height);
-        heads.forEach(h => { h.querySelector('.state > span').textContent = state; h.querySelector('.state > span').title = state; h.querySelector('.hb').innerHTML = '<span class=term>Checked in</span> <span class=age></span>'; h.querySelector('.hb .age').textContent = ago; });
-        heads.forEach((h, i) => {
-          const card = box(h.closest('.dcard')), hb = h.querySelector('.hb'), lines = Math.round(box(hb).height / parseFloat(getComputedStyle(hb).lineHeight));
-          const s = box(h.querySelector('.state')), b = box(hb), faults = [];
-          if (Math.min(s.right, b.right) - Math.max(s.left, b.left) > 0.5 && Math.min(s.bottom, b.bottom) - Math.max(s.top, b.top) > 0.5) faults.push('state × heartbeat');
-          if (s.right > card.right - 17.5 || b.right > card.right - 17.5) faults.push('leaves the card');
-          if (lines !== 1) faults.push(`${lines} heartbeat lines`);
-          const status = h.querySelector('.state > span'), css = getComputedStyle(status);
-          if (status.title !== state || css.textOverflow !== 'ellipsis' || css.overflowX !== 'hidden' || css.whiteSpace !== 'nowrap') faults.push('status must retain its full title and ellipsis');
-          if (getComputedStyle(hb).gridColumnStart === '2') {
-            const t = document.createRange();
-            t.selectNodeContents(hb);
-            if (Math.abs(t.getBoundingClientRect().left - box(h.querySelector('.state')).left) > 0.5) faults.push('heartbeat not under the state');
-          }
-          if (Math.abs(box(h).height - before[i]) > 0.5) faults.push(`height ${before[i]} → ${box(h).height}`);
-          if (faults.length) out.cards.push({ card: h.closest('.dcard').id, texts: `${state} · ${ago}`, faults });
-        });
-        heads.forEach((h, i) => { h.querySelector('.state > span').textContent = keep[i][0]; h.querySelector('.hb').innerHTML = keep[i][1]; h.querySelector('.state > span').title = keep[i][2]; });
-      }
+      out.cards = this.deskHeaders(light.cards);
       const b = health.querySelector('b'), lbl = health.querySelector('.lbl');
       const spans = [...b.children], keep = spans.map(n => n.textContent), title = b.title;
       const main = document.getElementById('main'), header = document.querySelector('header.top');
       const still = () => [header, ...items, lbl, b, main].map(el => ({ id: name(el), ...box(el) }));
       const base = still();
-      for (const label of light.labels) {
-        spans.forEach(n => n.textContent = label); b.title = label;
-        const faults = headerFaults();
-        still().forEach((r, i) => { if (['left', 'top', 'width', 'height'].some(k => r[k] !== base[i][k])) faults.push(`${r.id} moved`); });
-        const clamp = this.clamps().find(c => c.text === b.innerText.trim().slice(0, 60));
-        if (!clamp?.ok) faults.push('status lacks a whole line, ellipsis or full title');
-        if (faults.length) out.labels.push({ light: label, faults });
+      try {
+        for (const label of light.labels) {
+          spans.forEach(n => n.textContent = label); b.title = label;
+          const faults = headerFaults();
+          still().forEach((r, i) => { if (['left', 'top', 'width', 'height'].some(k => r[k] !== base[i][k])) faults.push(`${r.id} moved`); });
+          const text = b.innerText.trim().slice(0, 60);
+          const clamp = this.clamps().find(c => c.text === text);
+          if (!clamp?.ok) faults.push('status lacks a whole line, ellipsis or full title');
+          if (faults.length) out.labels.push({ light: label, faults });
+        }
+      } finally {
+        spans.forEach((n, i) => n.textContent = keep[i]); b.title = title;
       }
-      spans.forEach((n, i) => n.textContent = keep[i]); b.title = title;
       return out;
     },
   };

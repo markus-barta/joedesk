@@ -8,13 +8,13 @@ const LABEL = { j: 'J', joe: 'Joe', joel: 'Joel' };
 const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`;
 
 export function historyChangeText(result) {
-  if (result.ok === false) return null;
-  const { after, startAt, endAt, desks } = result;
-  if (result.ok !== true || !validInstant(startAt) || !validInstant(endAt) || startAt >= endAt ||
+  if (result?.ok === false) return null;
+  const { ok, after, startAt, endAt, desks } = result ?? {};
+  if (ok !== true || !validInstant(startAt) || !validInstant(endAt) || startAt >= endAt ||
       (after != null && !['incompatible-basis', 'gap', 'incomplete-coverage'].includes(after))) {
     throw new Error('Invalid History comparison interval or break reason');
   }
-  if (!Array.isArray(desks) || desks.length < 2 || new Set(desks.map(d => d.id)).size !== desks.length) {
+  if (!Array.isArray(desks) || desks.length < 2 || new Set(desks.map(d => d?.id)).size !== desks.length) {
     throw new Error('History comparison requires distinct desks');
   }
   const lead = after
@@ -23,8 +23,8 @@ export function historyChangeText(result) {
   let text = `${lead}: `;
   for (let i = 0; i < desks.length; i++) {
     const desk = desks[i];
-    if (!Object.hasOwn(LABEL, desk.id) || typeof desk.startUnits !== 'bigint' || typeof desk.endUnits !== 'bigint') {
-      throw new Error(`Invalid desk or inexact History comparison for ${desk.id}`);
+    if (typeof desk?.id !== 'string' || !Object.hasOwn(LABEL, desk.id) || typeof desk.startUnits !== 'bigint' || typeof desk.endUnits !== 'bigint') {
+      throw new Error(`Invalid desk or inexact History comparison at index ${i} (${typeof desk?.id === 'string' ? desk.id : 'invalid id'})`);
     }
     if (i) text += ' · ';
     text += `${LABEL[desk.id]} ${eur(desk.endUnits - desk.startUnits, true)}`;

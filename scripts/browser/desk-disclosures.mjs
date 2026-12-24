@@ -8,13 +8,14 @@ import { settle } from './shots.mjs';
 // Can also run inside a larger page read, so Phase B's amounts and
 // adjusted boxes describe exactly the same render.
 export function readDeskRects(selectors) {
-  const boxes = __audit.rects(selectors);
-  const [caption] = __audit.rects(['#heroL .primary-caption', '#heroL .phone-primary-note']).sort((a, b) => b.height - a.height);
-  const lines = __audit.rects(['#heroL .board-caption', '#accountDetail .account-state',
+  const styles = new Map(), rects = list => __audit.rects(list, styles);
+  const boxes = rects(selectors);
+  const [caption] = rects(['#heroL .primary-caption', '#heroL .phone-primary-note']).sort((a, b) => b.height - a.height);
+  const lines = rects(['#heroL .board-caption', '#accountDetail .account-state',
     '#scr-desk .position-notes', '#scr-desk .position-mobile', '#scr-desk .position-summary',
     '#positions .pstate', '#kept .pstate', '#kept .keep-cap']);
   if (caption) lines.push(caption);
-  const [warning] = __audit.rects(['#acctHero:has(#wholeDetail[hidden]) #acctChange']);
+  const [warning] = rects(['#acctHero:has(#wholeDetail[hidden]) #acctChange']);
   if (warning) lines.push({ top: warning.top - 2, height: warning.height + 2 });
   const offset = y => lines.reduce((sum, line) => line.top + line.height <= y ? sum + line.height : sum, 0);
   return boxes.filter(r => r.key !== '#heroL .board-caption#0').map(r => {
@@ -51,7 +52,9 @@ export function clickDeskDisclosures(open) {
   for (const button of document.querySelectorAll('[data-desk-disclosure]')) {
     const expanded = button.getAttribute('aria-expanded');
     if (expanded === expected) continue;
-    if (expanded !== 'true' && expanded !== 'false') throw new Error('Invalid Desk disclosure aria-expanded');
+    if (expanded !== 'true' && expanded !== 'false') {
+      throw new Error(`Invalid Desk disclosure aria-expanded=${JSON.stringify(expanded)} for ${button.dataset?.deskDisclosure ?? button.id}`);
+    }
     button.click();
     clicked = true;
   }
@@ -78,13 +81,13 @@ export async function deskScopeText(page) {
 // then restore the caller's scroll position for first-screen captures.
 export async function phoneAccountInView(page) {
   return page.evaluate(`(() => {
-    const account = document.getElementById('acctHero'), top = scrollY;
-    account.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const account = document.getElementById('acctHero'), top = scrollY, left = window.scrollX;
     try {
+      account.scrollIntoView({ block: 'center', behavior: 'instant' });
       const box = account.getBoundingClientRect();
       return box.height > 0 && box.top >= document.querySelector('header.top').getBoundingClientRect().bottom &&
         box.bottom <= document.querySelector('.bottom-nav').getBoundingClientRect().top - 8;
-    } finally { window.scrollTo({ top, behavior: 'instant' }); }
+    } finally { window.scrollTo({ top, left, behavior: 'instant' }); }
   })()`);
 }
 
