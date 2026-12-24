@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
+import { closeBoardRun } from './browser/board-run.mjs';
 import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects } from './browser/desk-disclosures.mjs';
 import { createGate, createLiveGateView, shifted, tabThroughGate, WIDE_FONT } from './browser/gate.mjs';
@@ -52,7 +53,7 @@ const run = name => {
   return selected;
 };
 async function load(page, url, screen = 'desk') {
-  await loadPage(page, url, screen);
+  await loadPage(page, url, screen, { direct: true });
   if (screen === 'desk') await setDeskDisclosures(page, true);
 }
 const J = JSON.stringify;
@@ -65,29 +66,14 @@ const PHONE = VIEWPORTS.find(v => v.mobile);
 const READS = ['/joe/state.json', '/joe/history.json', '/joe/account-history.json', '/joe/results.json', '/joe/fleet-config.json', '/joe/fleet-config/actions.json'];
 const PROPAGATE = '/joe/fleet-config/propagate';
 
-const browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
-const engine = await browser.send('Browser.getVersion');
-const reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, Node ${process.version}`;
-const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-functionalWaits(page);
-await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
-// The same page on every runner. The page's clock is the server's, anchored to
-// its own monotonic timer (feed.js), so between a read and a check its ages
-// kept running: on a slower runner "checked 18 s ago" read "19 s ago" (the
-// Linux CI run of 2d29200). The board's clock is frozen (setNow), and here the
-// page's timer stands still too, so the page's now is exactly the board's.
-// Locale and time zone are fixed: the page writes Vienna time and its own
-// digits, and UTC is the zone in which a slip to the browser's zone would show.
-await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const t = performance.now(); Object.defineProperty(performance, 'now', { value: () => t, configurable: true }); })();` });
-await page.s('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
-await page.s('Emulation.setLocaleOverride', { locale: 'en-US' });
+let browser, page, reference;
 const boards = [];
 let sends = 0;
 
 // One answer for matching requests of the page (a status and body, or a
 // failure); an answer may first do its own work (a promise).
 let route = null;
-browser.on(m => {
+function handleRequest(m) {
   if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
   const id = { requestId: m.params.requestId }, r = route;
   if (!r || !m.params.request.url.includes(r.match)) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
@@ -96,7 +82,7 @@ browser.on(m => {
     return browser.send('Fetch.fulfillRequest', { ...id, responseCode: a.status ?? 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, ...(a.headers ?? [])],
       body: Buffer.from(J(a.body)).toString('base64') }, m.sessionId);
   }).catch(() => {});
-});
+}
 const intercept = async next => { route = next; await page.setFetch(next ? [{ urlPattern: `*${next.match}*` }] : null); };
 
 const fixtures = createSettingsFixtures();
@@ -307,6 +293,24 @@ async function settingFormChecks(tag, viewport, theme, fleet, connections) {
 // ---------- 1 · Clean: the design settings at every viewport and theme ----------
 const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : settingsBatches(), { timing, results, shots });
 try {
+  // Launch alongside the workers and cover partial setup with the same teardown.
+  browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
+  const engine = await browser.send('Browser.getVersion');
+  reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, Node ${process.version}`;
+  page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
+  // The same page on every runner. The page's clock is the server's, anchored to
+  // its own monotonic timer (feed.js), so between a read and a check its ages
+  // kept running: on a slower runner "checked 18 s ago" read "19 s ago" (the
+  // Linux CI run of 2d29200). The board's clock is frozen (setNow), and here the
+  // page's timer stands still too, so the page's now is exactly the board's.
+  // Locale and time zone are fixed: the page writes Vienna time and its own
+  // digits, and UTC is the zone in which a slip to the browser's zone would show.
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const t = performance.now(); Object.defineProperty(performance, 'now', { value: () => t, configurable: true }); })();` });
+  await page.s('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
+  await page.s('Emulation.setLocaleOverride', { locale: 'en-US' });
+  browser.on(handleRequest);
   if (run('design')) {
     const fleet = designFleet();
     const b = await designBoard({ fleet });
@@ -1745,10 +1749,8 @@ try {
   }
 } finally {
   timing.enter('cleanup');
-  try {
-    await browser.close();
-    for (const b of boards) await b.close();
-  } finally { await workers.join(); }
+  try { await closeBoardRun(browser, boards); }
+  finally { await workers.join(); }
 }
 const timePerGroup = workers.finish();
 

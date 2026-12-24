@@ -19,12 +19,13 @@ export function boardBatches(mode, cpus) {
 // Chrome may still be polling any board until it exits. After that the
 // stores are independent, but finish every close before a worker can exit.
 export async function closeBoardRun(browser, boards) {
+  const errors = [];
   try { await browser?.close(); }
-  finally {
-    const closed = await Promise.allSettled(boards.map(board => board.close()));
-    const failure = closed.find(result => result.status === 'rejected');
-    if (failure) throw failure.reason;
-  }
+  catch (error) { errors.push(error); }
+  const closed = await Promise.allSettled(boards.map(async board => board.close()));
+  for (const result of closed) if (result.status === 'rejected') errors.push(result.reason);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'Browser and board cleanup failed');
 }
 
 // Within a live sweep, touch and media emulation persist across width

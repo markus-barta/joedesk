@@ -88,17 +88,45 @@ export async function waitFor(page, expression, timeout = 15000) {
 
 // Start both frames in the same browser task as the action that needs
 // painting. Header fitting can run one frame after the app's own render.
-export function settle(page, action = '') {
+export function settle(page, action = '', viewport) {
+  // A concurrent resize can still be showing the old layout. Tell the
+  // caller to start both frames after the metrics acknowledgement then.
+  if (viewport) action = `if (globalThis.innerHeight !== ${viewport.height} || innerWidth !== ${viewport.width} || devicePixelRatio !== 1) return false; ${action}`;
   const paint = `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${functional.has(page) ? 0 : 30}))))`;
   return page.evaluate(action ? `(async () => { ${action}; await ${paint}; })()` : paint);
 }
 
-export async function load(page, url, screen = 'desk') {
+// A failed navigation can resolve normally at the protocol level. Report
+// the browser's reason instead of polling the old page until timeout.
+export async function navigate(page, url) {
+  const result = await page.s('Page.navigate', { url });
+  if (result?.errorText) throw new Error(`Page.navigate failed: ${result.errorText}`);
+}
+
+export async function load(page, url, screen = 'desk', { direct = false } = {}) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-  await page.s('Page.navigate', { url: 'about:blank' });
-  await waitFor(page, `location.href === 'about:blank'`);
-  await page.s('Page.navigate', { url: `${url}#${screen}` });
-  await waitFor(page, `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
+  // P3/P5 boards have distinct origins. Only a return to the same board
+  // can become a hash change instead of a fresh document.
+  if (!direct || await page.evaluate(`location.origin === ${JSON.stringify(new URL(url).origin)}`)) {
+    await navigate(page, 'about:blank');
+    await waitFor(page, `location.href === 'about:blank'`);
+  }
+  await navigate(page, `${url}#${screen}`);
+  // Results rewrites the hash. Reject the old document before starting
+  // any font or paint promise that navigation could interrupt.
+  const ready = `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`;
+  if (direct) {
+    const target = `location.href.split('#')[0] === ${JSON.stringify(url)}`;
+    try { await waitFor(page, `${target} && ${ready}`); }
+    catch (error) {
+      const state = await page.evaluate(`({ target: ${target}, document: document.readyState,
+        ready: document.documentElement?.dataset.ready, renders: window.__joedesk?.renders,
+        timings: window.__joedesk?.timings.map(t => t.reason).slice(-8) })`).catch(() => null);
+      throw new Error(`Loading #${screen}: ${error.message}; last board state: ${JSON.stringify(state)}`, { cause: error });
+    }
+    return settle(page, 'await document.fonts.ready');
+  }
+  await waitFor(page, ready);
   await page.evaluate('document.fonts.ready.then(() => true)');
   await settle(page);
 }
@@ -124,8 +152,7 @@ export async function go(page, screen) {
 async function resizeForShot(page, { width, mobile }, height) {
   const resized = page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   if (functional.has(page)) {
-    const [, painted] = await Promise.all([resized, settle(page,
-      `if (globalThis.innerHeight !== ${height} || innerWidth !== ${width} || devicePixelRatio !== 1) return false`)]);
+    const [, painted] = await Promise.all([resized, settle(page, '', { width, height })]);
     if (painted !== false) return;
   } else await resized;
   await settle(page);

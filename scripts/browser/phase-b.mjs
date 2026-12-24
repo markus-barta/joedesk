@@ -1,6 +1,6 @@
 // Shared P3/P5 CI scenarios. No browser is launched by importing this module.
 import { readFileSync } from 'node:fs';
-import { checkPointer, configure, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
+import { checkPointer, configure, navigate, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
 import { WIDE_FONT } from './gate.mjs';
 import { clickDeskDisclosures, readDeskRects } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
@@ -140,7 +140,7 @@ export function phaseBViews(mixed) {
 async function openDesk(page, url) {
   const target = url + '#desk';
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-  await page.s('Page.navigate', { url: target });
+  await navigate(page, target);
   await waitFor(page, `location.href === ${JSON.stringify(target)} &&
     document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
 }

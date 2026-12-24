@@ -1,4 +1,4 @@
-import { settle, waitFor } from './shots.mjs';
+import { navigate, settle, waitFor } from './shots.mjs';
 
 // The probe has already discarded the previous board. Only repeat that
 // navigation if the probe failed to leave us on a ready neutral document.
@@ -7,12 +7,12 @@ export async function loadBudget(page, url, screen, ready, timeout) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
   const blank = await page.evaluate(`location.href === 'about:blank' && document.readyState === 'complete'`).catch(() => false);
   if (!blank) {
-    await page.s('Page.navigate', { url: 'about:blank' });
-    await waitFor(page, `location.href === 'about:blank'`);
+    await navigate(page, 'about:blank');
+    await waitFor(page, `location.href === 'about:blank' && document.readyState === 'complete'`);
   }
-  await page.s('Page.navigate', { url: `${url}#${screen}` });
+  await navigate(page, `${url}#${screen}`);
   const until = performance.now() + 15000;
-  await waitFor(page, `location.href !== 'about:blank' && document.readyState === 'complete'`);
+  await waitFor(page, `location.href.split('#')[0] === ${JSON.stringify(url)} && document.readyState === 'complete'`);
   // The initial worker reads dominate startup. Listen for their render's
   // ready flag instead of polling over CDP until the entire record arrives.
   await page.evaluate(`(async () => {
