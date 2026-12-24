@@ -2,35 +2,37 @@
 // CI only: synthetic rev 9 data through a trusted proxy and a direct tunnel.
 // Never point this helper at an OPS store or use its fixture identity on a host.
 import assert from 'node:assert/strict';
-import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import { startBoard, ACTOR, NOW, at, read } from './browser/board.mjs';
-import { designFleet, designActions, designSnapshot } from './browser/settings-fixtures.mjs';
 import { readPreviewFiles, runPreviewPair } from './browser/preview-pair.mjs';
 import { scratch, discard } from './browser/scratch.mjs';
 import { assertValueFree, passed, privateOutput } from './preview-capture.mjs';
 
 if (process.env.CI !== 'true') throw new Error('Synthetic preview browser smoke is CI-only');
 if (process.argv.length !== 4) throw new Error('Usage: node scripts/preview-capture-ci.mjs EXISTING_PRIVATE_PROXY_OUTPUT EXISTING_PRIVATE_ACTOR_OUTPUT');
-const out = resolve(process.argv[2]);
-const actorOut = resolve(process.argv[3]);
-assert.ok(realpathSync(out) !== realpathSync(actorOut), 'Preview captures require separate output directories');
-// Fail before starting the board or either browser if the pair cannot pass.
-for (const dir of [out, actorOut]) {
-  privateOutput(dir, []);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+// Check identities, including aliases via parent directories or bind mounts,
+// before loading the board server and its fixtures.
+const outputs = process.argv.slice(2).map(arg => privateOutput(resolve(arg), []));
+const [{ dir: out }, { dir: actorOut }] = outputs;
+const [proxyStat, actorStat] = outputs.map(({ dir }) => statSync(dir, { bigint: true }));
+assert.ok(out !== actorOut && (proxyStat.dev !== actorStat.dev || proxyStat.ino !== actorStat.ino),
+  'Preview captures require separate output directories');
+for (const [dir, stat] of [[out, proxyStat], [actorOut, actorStat]]) {
+  assert.equal(stat.mode & 0o777n, 0o700n);
   assert.equal(readdirSync(dir).length, 0, 'Preview captures require empty output directories');
 }
+const [{ startBoard, ACTOR, NOW, at, read }, { designFleet, designActions, designSnapshot }] = await Promise.all([
+  import('./browser/board.mjs'), import('./browser/settings-fixtures.mjs'),
+]);
 const { snapshot, history } = designSnapshot();
 snapshot.positions.rows.push(read('fixtures/positions-unmapped.json'));
 assert.ok(snapshot.positions.rows.some(row => row.scope === 'keep'));
 assert.ok(snapshot.positions.rows.some(row => row.reasons?.desk === 'desk_unmapped'));
-const board = await startBoard({ history, fleetConfig: designFleet(), fleetActions: designActions() });
-board.setNow(NOW);
+let board;
 let egress = 0;
 let writes = 0;
 let foreign;
@@ -86,9 +88,10 @@ async function run(dir, extra, { baseUrl, write = text => process.stdout.write(t
   });
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { output += text; });
-  const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
+  const [code, signal] = await once(child, 'close');
   assert.ok(!output.includes('SYNTHETIC_PRIVATE'), 'page/console/URL data must not reach CLI output');
   write(output);
+  if (signal) throw new Error(`Preview CLI terminated by ${signal}`);
   return code;
 }
 function checkCapture(dir, actor) {
@@ -111,6 +114,8 @@ const scratchDirs = [];
 const failures = [];
 let browserTemp;
 try {
+  board = await startBoard({ history, fleetConfig: designFleet(), fleetActions: designActions() });
+  board.setNow(NOW);
   // Chrome can leave temporary downloads outside its user-data directory.
   // Keep them under a run-owned root, separate from both output directories.
   // Keep the prefix short. Chromium appends /org.chromium.Chromium.XXXXXX/SingletonSocket
@@ -122,12 +127,16 @@ try {
   board.setNow(at(NOW, 9));
   // No results push: feed_not_received is the sole allowed empty record.
   const proxy = async write => {
-    assert.equal(await runProxy(out, [], { write }), 0);
+    outputs[0].verify();
+    assert.equal(await runProxy(out, [], { write }), 0, 'proxy preview failed');
+    outputs[0].verify();
     checkCapture(out, null);
     write('synthetic preview: 16 PNGs, Results not received, value-free summary and 0600 files: ok\n');
   };
   const actor = async write => {
-    assert.equal(await run(actorOut, ['--actor', 'joedesk-qa'], { baseUrl: board.url, write }), 0);
+    outputs[1].verify();
+    assert.equal(await run(actorOut, ['--actor', 'joedesk-qa'], { baseUrl: board.url, write }), 0, 'actor preview failed');
+    outputs[1].verify();
     checkCapture(actorOut, 'joedesk-qa');
     write('synthetic actor tunnel: direct board, every section including worker History, Results not received: ok\n');
   };
@@ -157,7 +166,7 @@ try {
   }
   const checks = Object.entries(negatives).map(([negative, injection]) => async write => {
     const dir = scratch('joed-preview-negative-'); scratchDirs.push(dir);
-    assert.equal(await runProxy(dir, negativeArgs, { write, injection }), 1);
+    assert.equal(await runProxy(dir, negativeArgs, { write, injection }), 1, `expected rejection: ${negative}`);
     const rejected = checkRejected(dir);
     if (['network', 'worker', 'nestedWorker', 'redirect'].includes(negative)) { assert.ok(rejected.counts.blockedRequests > 0); assert.equal(egress, 0); }
     if (negative === 'errors') { assert.ok(rejected.counts.pageErrors > 0); assert.ok(rejected.counts.consoleErrors > 0); }
@@ -179,7 +188,7 @@ try {
 } catch (error) { failures.push(error); }
 // Every started capture has joined. Independent stores can now drain
 // together, even if a sibling cleanup or the original assertion failed.
-const closed = await Promise.allSettled([close(external), board.close(),
+const closed = await Promise.allSettled([close(external), board?.close(),
   ...scratchDirs.map(dir => discard(dir, 'synthetic preview'))]);
 for (const result of closed) if (result.status === 'rejected') failures.push(result.reason);
 if (failures.length === 1) throw failures[0];

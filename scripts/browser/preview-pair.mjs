@@ -32,8 +32,17 @@ export function readPreviewFiles(dir, pngNames) {
       assert.ok(stat.isFile(), `regular file required: ${name}`);
       assert.equal(stat.nlink, 1, `linked capture file: ${name}`);
       assert.equal(stat.mode & 0o777, 0o600, name);
-      if (name === 'summary.json') summary = JSON.parse(fs.readFileSync(fd));
-      else {
+      if (name === 'summary.json') {
+        const bytes = fs.readFileSync(fd);
+        assert.equal(bytes.length, stat.size, 'summary.json changed during capture');
+        try {
+          summary = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+        } catch {
+          // Syntax errors can include a snippet of the captured data.
+          throw new Error('summary.json: invalid JSON');
+        }
+        assert.ok(summary && typeof summary === 'object' && !Array.isArray(summary), 'summary.json: expected object');
+      } else {
         assert.ok(stat.size >= 8 + 25 + pngEnd.length, `short PNG: ${name}`);
         checkBytes(fd, 0, pngStart, name);
         checkBytes(fd, stat.size - pngEnd.length, pngEnd, name);
@@ -72,8 +81,12 @@ export async function runPreviewCaptures(captures, {
     }
   }
   await Promise.all(Array.from({ length: limit }, (_, i) => worker(i)));
-  for (const log of logs) write(log);
   const errors = failures.sort((a, b) => a.i - b.i).map(f => f.error);
+  // A broken log sink must not mask a capture failure or silence its peers.
+  for (const log of logs) {
+    try { write(log); }
+    catch (error) { errors.push(error); }
+  }
   if (errors.length === 1) throw errors[0];
-  if (errors.length) throw new AggregateError(errors, 'Multiple preview captures failed');
+  if (errors.length) throw new AggregateError(errors, 'Preview capture or diagnostic failures');
 }

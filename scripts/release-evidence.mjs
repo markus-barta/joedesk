@@ -15,12 +15,14 @@ try {
   }).trim();
   // Bracket validation and evidence reads with the two existing Git calls.
   // A clean checkout of a different commit at the end must also fail.
-  const [commit, tree] = git(['log', '-1', '--no-show-signature', '--format=%H%n%T', 'HEAD', '--']).split('\n');
+  const [commit, tree, ...other] = git(['log', '-1', '--no-show-signature', '--format=%H%n%T', 'HEAD', '--']).split('\n');
+  if (other.length || ![commit, tree].every(sha => /^[a-f0-9]{40}$/.test(sha))) throw new Error('invalid_source_identity');
   checkRelease();
+  const decode = bytes => JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
   const prepBytes = readFileSync(new URL('../release/preparation.json', import.meta.url));
-  const prep = JSON.parse(prepBytes);
-  const contracts = JSON.parse(readFileSync(new URL('../release/contracts.json', import.meta.url)));
-  const release = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
+  const prep = decode(prepBytes);
+  const contracts = decode(readFileSync(new URL('../release/contracts.json', import.meta.url)));
+  const release = decode(readFileSync(new URL('../release.json', import.meta.url)));
   const status = git(['status', '--porcelain=v2', '--branch', '--no-ahead-behind',
     '--untracked-files=normal', '--ignore-submodules=none']).split('\n');
   if (!status.includes(`# branch.oid ${commit}`) || status.some(line => !line.startsWith('# '))) {
@@ -31,4 +33,8 @@ try {
     runtime: prep.runtime, runtime_closure_sha256: CLOSURE_SHA256,
     preparation_sha256: createHash('sha256').update(prepBytes).digest('hex'),
     contracts, validation_run: validationRun, published_artifacts: [], pending_gates: prep.gates }, null, 2));
-} catch (error) { console.error(`release-evidence: ${error.message}`); process.exitCode = 1; }
+} catch (error) {
+  const invalid = error instanceof SyntaxError || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA';
+  console.error(`release-evidence: ${invalid ? 'invalid_release_json' : error.message}`);
+  process.exitCode = 1;
+}

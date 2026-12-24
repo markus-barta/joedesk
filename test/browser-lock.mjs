@@ -11,8 +11,9 @@ import { scratch, discard } from '../scripts/browser/scratch.mjs';
 
 const wrapper = fileURLToPath(new URL('../scripts/with-browser-lock.sh', import.meta.url));
 const source = readFileSync(wrapper, 'utf8');
-const bash = spawnSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
-const date = spawnSync(bash, ['-c', 'command -v date'], { encoding: 'utf8' }).stdout.trim();
+const binaries = spawnSync('bash', ['-ec', 'command -v bash; command -v date; command -v flock || :'], { encoding: 'utf8' });
+assert.equal(binaries.status, 0, binaries.stderr);
+const [bash, date, flock] = binaries.stdout.trim().split('\n');
 
 test('local quiet-wait changes serialize reservations and roll back rejected updates', async () => {
   const budget = createQuietWaitBudget(), release = Promise.withResolvers();
@@ -45,13 +46,34 @@ test('a busy quiet-wait lock costs no extra sleep once inspection consumes the d
   assert.equal(attempts, 1);
 });
 
+test('a stale quiet-wait lock is left alone and a released one is retried without sleeping', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let attempts = 0, releases = 0;
+  const busy = Object.assign(Error('busy'), { code: 'EEXIST' });
+  const budget = createQuietWaitBudget('fixture', {
+    async mkdir() { if (++attempts < 3) throw busy; },
+    async stat() {
+      if (attempts === 1) return { isDirectory: () => true, mtimeMs: Date.now() - 11000 };
+      throw Object.assign(Error('gone'), { code: 'ENOENT' });
+    },
+    async readFile() { return '{"remainingSeconds":42,"failed":false}'; },
+    async rmdir() { releases++; },
+  });
+  await assert.rejects(budget(assert.fail), error => error === busy && error.staleLock);
+  assert.equal(attempts, 1);
+  assert.equal(releases, 0);
+  assert.equal(await budget(state => state.remainingSeconds), 42);
+  assert.equal(attempts, 3);
+  assert.equal(releases, 1);
+});
+
 function hostWrapper(dir) {
   // Exercise the production fd lifetime; translate only the Linux host path
   // into owned scratch space for macOS. No configurable production lock path.
   assert.ok(source.includes('lock_path=/run/joedesk-browser/browser.lock'));
   assert.ok(source.includes('exec 9>> "$lock_path"'));
   const local = join(dir, 'wrapper.sh');
-  writeFileSync(local, source.replace('exec 9>> "$lock_path"', 'exec 9>> "$JOED_TEST_LOCK"'));
+  writeFileSync(local, source.replaceAll('"$lock_path"', '"$JOED_TEST_LOCK"'));
   symlinkSync(bash, join(dir, 'bash'));
   symlinkSync(date, join(dir, 'date'));
   return local;
@@ -144,6 +166,24 @@ test('browser lock acquisition timeout fails clearly without launching phases', 
   assert.doesNotMatch(result.stderr, /::warning::|UNLOCKED/);
 });
 
+test('a stale descriptor cannot wait on behalf of a replacement file', t => {
+  const dir = scratch('joed-browser-lock-replaced-');
+  t.after(() => discard(dir, 'browser lock replacement test'));
+  const local = hostWrapper(dir), lock = join(dir, 'lock');
+  writeFileSync(lock, 'replacement');
+  // Model a rename between open and the first descriptor check.
+  writeFileSync(local, readFileSync(local, 'utf8').replace('exec 9>> "$JOED_TEST_LOCK"', 'exec 9>> "$JOED_TEST_LOCK.old"'));
+  writeFileSync(join(dir, 'flock'), '#!/bin/sh\necho FLOCK_CALLED >&2\nexit 0\n', { mode: 0o700 });
+  const result = spawnSync(bash, [local, '-c', 'echo PHASE_STARTED'], {
+    encoding: 'utf8', env: { ...process.env, RUNNER_ENVIRONMENT: 'self-hosted', PATH: dir,
+      JOED_TEST_LOCK: lock, GITHUB_STEP_SUMMARY: join(dir, 'summary') },
+  });
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /Lock file changed before waiting/);
+  assert.doesNotMatch(result.stdout + result.stderr, /FLOCK_CALLED|PHASE_STARTED|UNLOCKED/);
+  assert.equal(readFileSync(lock, 'utf8'), 'replacement');
+});
+
 test('cancelling the waiter or its wrapper cannot start unlocked phases or leave a queued child', t => {
   const dir = scratch('joed-browser-lock-signal-');
   t.after(() => discard(dir, 'browser lock signal test'));
@@ -169,12 +209,11 @@ exec /bin/sleep 10
 });
 
 test('functional shards can overlap but cannot overlap exclusive measurements on the same inode', t => {
-  const flock = spawnSync(bash, ['-c', 'command -v flock'], { encoding: 'utf8' });
-  if (flock.status !== 0) { t.skip('requires flock'); return; }
+  if (!flock) { t.skip('requires flock'); return; }
   const dir = scratch('joed-browser-lock-shared-');
   t.after(() => discard(dir, 'browser shared lock test'));
   const local = hostWrapper(dir);
-  symlinkSync(flock.stdout.trim(), join(dir, 'flock'));
+  symlinkSync(flock, join(dir, 'flock'));
   const lock = join(dir, 'lock');
   writeFileSync(lock, 'previous run\n');
   const inode = statSync(lock).ino;
@@ -214,29 +253,30 @@ except BlockingIOError:
     print('queued', flush=True)
     fcntl.flock(9, fcntl.LOCK_EX)
 `, { mode: 0o700 });
-  const workload = join(dir, 'workload.mjs');
-  writeFileSync(workload, `import { appendFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
-const [log, id] = process.argv.slice(2);
-const releases = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
-for (const phase of ['enter', 'middle']) {
-  appendFileSync(log, id + ' ' + phase + '\\n');
-  console.log(phase);
-  if ((await releases.next()).value !== 'continue') throw Error('missing phase release');
-}
-appendFileSync(log, id + ' exit\\n');
-process.exitCode = id === '1' ? 7 : 0;
-`);
+  // The job shell and its subshell use builtins so phase boundaries need
+  // no timer, filesystem polling or separate Node startup under the lock.
   const step = join(dir, 'step');
-  writeFileSync(step, 'test "$JOED_BROWSER_LOCK_STATE" = held\ntest -z "$JOED_BROWSER_LOCK_REASON"\n"$JOED_TEST_NODE" "$JOED_TEST_WORKLOAD" "$JOED_TEST_LOG" "$1"\n');
+  writeFileSync(step, `test "$JOED_BROWSER_LOCK_STATE" = held
+test -z "$JOED_BROWSER_LOCK_REASON"
+(
+  for phase in enter middle; do
+    echo "$1 $phase" >> "$JOED_TEST_LOG"
+    echo "$phase"
+    IFS= read -r reply
+    test "$reply" = continue
+  done
+  echo "$1 exit" >> "$JOED_TEST_LOG"
+  if [ "$1" = 1 ]; then exit 7; fi
+)
+`);
   // Hold the first real workload until every other process has actually
   // contended for fd 9. Release subsequent phases on their own signals.
   const queued = new Set(), ready = Promise.withResolvers();
   const workers = Array.from({ length: 4 }, (_, id) => {
     const child = spawn(bash, [local, step, String(id)], {
-      env: { ...process.env, PATH: dir, RUNNER_ENVIRONMENT: 'self-hosted', JOED_TEST_LOCK: lock, JOED_TEST_NODE: process.execPath,
+      env: { ...process.env, PATH: dir, RUNNER_ENVIRONMENT: 'self-hosted', JOED_TEST_LOCK: lock,
         JOED_BROWSER_LOCK_REASON: 'stale reason',
-        GITHUB_STEP_SUMMARY: join(dir, `summary-${id}`), JOED_TEST_WORKLOAD: workload, JOED_TEST_LOG: log }, stdio: ['pipe', 'pipe', 'pipe'], signal: t.signal,
+        GITHUB_STEP_SUMMARY: join(dir, `summary-${id}`), JOED_TEST_LOG: log }, stdio: ['pipe', 'pipe', 'pipe'], signal: t.signal,
     });
     t.after(() => child.stdin.end());
     createInterface({ input: child.stdout }).on('line', line => {

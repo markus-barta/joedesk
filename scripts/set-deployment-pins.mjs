@@ -1,16 +1,29 @@
 #!/usr/bin/env node
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync,
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readSync,
   realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const validPin = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
+const MAX_BYTES = 16 * 1024 * 1024;
 
-export function setDeploymentPins(manifest, args) {
-  return preparePins(manifest, args).output;
+// Bound the read by the size we inspected. A short read need not be EOF.
+function readExact(fd, size, reason) {
+  const bytes = Buffer.allocUnsafe(size);
+  for (let offset = 0; offset < size;) {
+    const n = readSync(fd, bytes, offset, size - offset, offset);
+    if (!n) throw new Error(reason);
+    offset += n;
+  }
+  return bytes;
 }
 
+export function setDeploymentPins(manifest, args) {
+  return preparePins(structuredClone(manifest), args).output;
+}
+
+// Mutate only a private copy or the CLI's freshly parsed document.
 function preparePins(manifest, args) {
   const names = { '--producer': 'producer', '--pusher': 'pusher', '--executor': 'executor' };
   const pins = new Map();
@@ -24,29 +37,34 @@ function preparePins(manifest, args) {
   const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
   if (manifest?.schema !== 'joedesk.release-contracts.v1' || !object(manifest.participants))
     throw new Error('pin_manifest: expected release-contracts.v1 with participants');
-  const output = structuredClone(manifest);
+  // Rewriting the whole file must not carry a damaged sibling pin forward.
+  for (const name of Object.values(names)) {
+    if (!Object.hasOwn(manifest.participants, name)) continue;
+    const participant = manifest.participants[name];
+    if (!object(participant) || !Object.hasOwn(participant, 'deployment_pin') ||
+        (participant.deployment_pin !== null && !validPin(participant.deployment_pin)))
+      throw new Error(`pin_manifest: missing or invalid participants.${name}`);
+  }
   let changed = false;
   for (const [name, deployment_pin] of pins) {
     // The release validator permits an additional participant. Only the Results
     // producer is introduced here; existing participants must never be invented.
-    if (name === 'producer' && !Object.hasOwn(output.participants, name)) {
-      if (typeof output.contract_set_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(output.contract_set_sha256))
+    if (name === 'producer' && !Object.hasOwn(manifest.participants, name)) {
+      if (typeof manifest.contract_set_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.contract_set_sha256))
         throw new Error('pin_manifest: producer requires the active contract_set_sha256');
-      output.participants.producer = {
-        required_contract_set_sha256: output.contract_set_sha256,
+      manifest.participants.producer = {
+        required_contract_set_sha256: manifest.contract_set_sha256,
         required_data_schema: 'inspr.joe.household.results.v2',
         deployment_pin: null,
         status: 'Amy JOED-20 real producer rehearsal/sign-off required',
       };
     }
-    if (!Object.hasOwn(output.participants, name) || !object(output.participants[name]) ||
-        !Object.hasOwn(output.participants[name], 'deployment_pin') ||
-        (output.participants[name].deployment_pin !== null && !validPin(output.participants[name].deployment_pin)))
+    if (!Object.hasOwn(manifest.participants, name))
       throw new Error(`pin_manifest: missing or invalid participants.${name}`);
-    if (output.participants[name].deployment_pin !== deployment_pin) changed = true;
-    output.participants[name].deployment_pin = deployment_pin;
+    if (manifest.participants[name].deployment_pin !== deployment_pin) changed = true;
+    manifest.participants[name].deployment_pin = deployment_pin;
   }
-  return { output, changed };
+  return { output: manifest, changed };
 }
 
 export function main(args, file = new URL('../release/contracts.json', import.meta.url)) {
@@ -57,10 +75,11 @@ export function main(args, file = new URL('../release/contracts.json', import.me
   let original, manifest;
   try {
     original = fstatSync(fd, { bigint: true });
-    if (!original.isFile() || original.nlink !== 1n) throw new Error('invalid_manifest');
-    const bytes = readFileSync(fd);
-    if (BigInt(bytes.length) !== original.size || !isUtf8(bytes)) throw new Error('invalid_manifest');
-    manifest = JSON.parse(bytes.toString('utf8'));
+    if (!original.isFile() || original.nlink !== 1n || original.size > MAX_BYTES) throw new Error('invalid_manifest');
+    const bytes = readExact(fd, Number(original.size), 'invalid_manifest');
+    if (!isUtf8(bytes)) throw new Error('invalid_manifest');
+    try { manifest = JSON.parse(bytes.toString('utf8')); }
+    catch { throw new Error('invalid_manifest'); }
   } finally { closeSync(fd); }
   const { output, changed } = preparePins(manifest, args);
   const stat = path => lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -78,6 +97,7 @@ export function main(args, file = new URL('../release/contracts.json', import.me
   // Never truncate the active manifest. Refuse an interrupted or concurrent
   // update, and preserve the original file permissions on replacement.
   const body = Buffer.from(JSON.stringify(output, null, 2) + '\n'), tmp = file + '.next';
+  if (body.length > MAX_BYTES) throw new Error('invalid_manifest');
   const staged = openSync(tmp, 'wx+', 0o600);
   let owned, verified;
   try {
@@ -89,9 +109,8 @@ export function main(args, file = new URL('../release/contracts.json', import.me
       // Check the bytes through our own descriptor. A size check alone
       // cannot detect a same-length change to a staged pin.
       verified = fstatSync(staged, { bigint: true });
-      const actual = Buffer.alloc(body.length);
       if (verified.size !== BigInt(body.length) || (verified.mode & 0o7777n) !== (original.mode & 0o777n) ||
-          readSync(staged, actual, 0, actual.length, 0) !== actual.length || !actual.equals(body))
+          !readExact(staged, body.length, 'manifest_changed').equals(body))
         throw new Error('manifest_changed');
     } finally { closeSync(staged); }
     const ready = stat(tmp);
@@ -106,7 +125,7 @@ export function main(args, file = new URL('../release/contracts.json', import.me
   console.log('deployment pins updated; next release closure must be prepared');
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try { main(process.argv.slice(2)); }
   catch (error) {
     console.error(`pins: ${/^pin_(usage|manifest):/.test(error.message) ? error.message : 'manifest read or update failed'}`);

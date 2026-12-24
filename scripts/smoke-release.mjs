@@ -25,7 +25,12 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
   parseVersion(expected);
   if (!Number.isInteger(maxWaitSeconds) || maxWaitSeconds < 0 || maxWaitSeconds > 600) throw new Error('smoke_wait_invalid');
   if (!Number.isFinite(maxSnapshotAgeSeconds) || maxSnapshotAgeSeconds <= 0 || typeof allowUnreported !== 'boolean') throw new Error('smoke_readiness_invalid');
-  const base = new URL(baseURL);
+  // URL parsing normalizes dot segments, backslashes and some whitespace.
+  // Require the literal route too, before any health or spoof probe is sent.
+  const raw = baseURL instanceof URL ? baseURL.href : baseURL;
+  if (typeof raw !== 'string' || !/^https?:\/\/[^/?#@\\\s]+\/joe\/$/i.test(raw) || !URL.canParse(raw))
+    throw new Error('smoke_base_invalid');
+  const base = new URL(raw);
   if (!['http:', 'https:'].includes(base.protocol) || base.href !== `${base.origin}/joe/`) throw new Error('smoke_base_invalid');
   // No cookie jar or authorization. Identity is sent only as an explicit
   // synthetic spoof probe. Never follow an SSO redirect or log response bodies.
