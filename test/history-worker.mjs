@@ -73,6 +73,50 @@ test('history worker ignores deeply nested and oversized sidecars and recovers o
   }
 });
 
+test('a missing continuity file clears gaps, an auth refusal blocks delivery, and the same receipt recovers', async t => {
+  let status = 200;
+  const { send, messages } = await worker(t, url => {
+    if (url !== sidecar) return Response.json(sparse);
+    return status === 200 ? Response.json(proof) : new Response(null, { status });
+  });
+  await send('poll');
+  assert.deepEqual([...messages[0].columns.continuous], [0, 1, 0, 1]);
+  status = 404;
+  await send('poll');
+  assert.equal(messages[1].status[sidecar].reason, 'route_not_found');
+  assert.deepEqual([...messages[1].columns.continuous], [0, 0, 0, 0]);
+  status = 403;
+  await send('poll');
+  assert.equal(messages[2].kind, 'blocked');
+  assert.equal(messages[2].auth[sidecar], true);
+  assert.equal(messages[2].status[sidecar].reason, 'auth_required');
+  assert.equal(Object.hasOwn(messages[2], 'columns'), false);
+  status = 200;
+  await send('poll');
+  assert.equal(messages[3].kind, 'history');
+  assert.deepEqual([...messages[3].columns.continuous], [0, 1, 0, 1]);
+  await send('poll');
+  assert.equal(messages[4].kind, 'unchanged');
+});
+
+test('history timestamps use the server clock plus elapsed work even across UTC midnight', async t => {
+  let elapsed = 900;
+  t.mock.method(performance, 'now', () => elapsed);
+  const { send, messages } = await worker(t, url => {
+    if (url === sidecar) return Response.json(proof);
+    const response = Response.json(sparse, { headers: { 'X-Joe-Server-Now': '2026-10-24T23:59:59.999Z' } });
+    response.text = async () => { elapsed += 2; return JSON.stringify(sparse); };
+    return response;
+  });
+  for (const kind of ['history', 'unchanged']) {
+    await send('poll');
+    const message = messages.at(-1);
+    assert.equal(message.kind, kind);
+    assert.equal(message.ms, 2);
+    assert.deepEqual(message.clock, { at: '2026-10-25T00:00:00.001Z', precise: true });
+  }
+});
+
 test('overlapping polls supersede only their own feed and late replies cannot advance either cache', async t => {
   const held = new Map(['history', 'results'].map(kind => [`/joe/${kind}.json`, Promise.withResolvers()]));
   const first = new Map(held);

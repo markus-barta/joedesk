@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { discard, scratch } from '../scripts/browser/scratch.mjs';
 import { functionalWaits, screenshot, setPointer, waitFor } from '../scripts/browser/shots.mjs';
 import { readPreviewFiles, runPreviewCaptures } from '../scripts/browser/preview-pair.mjs';
-import { restrictOrigin, serializeSummary } from '../scripts/preview-capture.mjs';
+import { SECTIONS, assertValueFree, capture, passed, restrictOrigin, serializeSummary } from '../scripts/preview-capture.mjs';
 
 function temporary(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'joed-capture-'));
@@ -44,54 +45,74 @@ test('missing CPU information cannot silently skip preview cases', async () => {
   assert.deepEqual(seen, [1, 2, 3]);
 });
 
-test('preview CI leaves room for the Chromium singleton socket and removes browser leftovers', t => {
-  const root = temporary(t), outputs = ['proxy', 'actor'].map(name => join(root, name));
+async function failedPreview(root, browser, args = []) {
+  const outputs = ['proxy', 'actor'].map(name => join(root, name));
   for (const dir of outputs) fs.mkdirSync(dir, { mode: 0o700 });
-  const browser = join(root, 'browser');
-  fs.writeFileSync(browser, `#!/bin/sh
+  const group = process.platform !== 'win32';
+  const child = spawn(process.execPath, [...args, 'scripts/preview-capture-ci.mjs', ...outputs], {
+    detached: group, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, CI: 'true', TMPDIR: root, BROWSER_PATH: browser },
+  });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  // The runner starts its own capture processes. Kill the owned group on
+  // timeout and wait for the output pipes to close before deleting its root.
+  const timeout = setTimeout(() => {
+    if (group) {
+      try { process.kill(-child.pid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    } else child.kill('SIGKILL');
+  }, 20000);
+  try {
+    const [code, signal] = await once(child, 'close');
+    assert.equal(signal, null);
+    assert.equal(code, 1, stderr);
+    return { stdout, stderr, outputs };
+  } finally { clearTimeout(timeout); }
+}
+
+describe('isolated preview failures', { concurrency: 2 }, () => {
+  test('preview CI leaves room for the Chromium singleton socket and removes browser leftovers', async t => {
+    const root = temporary(t), browser = join(root, 'browser');
+    fs.writeFileSync(browser, `#!/bin/sh
 echo "$TMPDIR" >> "$0.dirs"
 : > "$TMPDIR/download-$$"
 exit 1
 `, { mode: 0o700 });
-  const run = spawnSync(process.execPath, ['scripts/preview-capture-ci.mjs', ...outputs], {
-    encoding: 'utf8', timeout: 20000, env: { ...process.env, CI: 'true', TMPDIR: root, BROWSER_PATH: browser },
+    await failedPreview(root, browser);
+    assert.deepEqual(fs.readdirSync(root).sort(), ['actor', 'browser', 'browser.dirs', 'proxy']);
+    for (const dir of fs.readFileSync(`${browser}.dirs`, 'utf8').trim().split('\n')) {
+      assert.equal(dirname(dir), root);
+      assert.ok(!fs.existsSync(dir));
+      // Model agm2's 40-byte RUNNER_TEMP regardless of the test host's temp path.
+      const socket = join('x'.repeat(40), basename(dir), 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
+      assert.ok(Buffer.byteLength(socket) < 108, 'Chromium socket must fit Linux sun_path including the trailing NUL');
+    }
   });
-  assert.ifError(run.error);
-  assert.equal(run.status, 1);
-  for (const dir of fs.readFileSync(`${browser}.dirs`, 'utf8').trim().split('\n')) {
-    assert.equal(dirname(dir), root);
-    assert.ok(!fs.existsSync(dir));
-    // Model agm2's 40-byte RUNNER_TEMP regardless of the test host's temp path.
-    const socket = join('x'.repeat(40), basename(dir), 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
-    assert.ok(Buffer.byteLength(socket) < 108, 'Chromium socket must fit Linux sun_path including the trailing NUL');
-  }
-});
 
-test('preview CI drains temporary files even when browser launch and board cleanup both fail', t => {
-  const root = temporary(t), outputs = ['proxy', 'actor'].map(name => join(root, name));
-  for (const dir of outputs) fs.mkdirSync(dir, { mode: 0o700 });
-  const preload = `
-    import io from 'node:fs/promises';
-    import { syncBuiltinESMExports } from 'node:module';
-    import { basename } from 'node:path';
-    const remove = io.rm;
-    io.rm = async (dir, options) => {
-      await remove(dir, options);
-      if (basename(dir).startsWith('joed-p3-board-')) throw Error('board cleanup failed');
-    };
-    syncBuiltinESMExports();
-  `;
-  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64'),
-    'scripts/preview-capture-ci.mjs', ...outputs], {
-    encoding: 'utf8', timeout: 20000, env: { ...process.env, CI: 'true', TMPDIR: root, BROWSER_PATH: join(root, 'missing') },
+  test('preview CI drains temporary files even when browser launch and board cleanup both fail', async t => {
+    const root = temporary(t);
+    const preload = `
+      import io from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { basename } from 'node:path';
+      const remove = io.rm;
+      io.rm = async (dir, options) => {
+        await remove(dir, options);
+        if (basename(dir).startsWith('joed-p3-board-')) throw Error('board cleanup failed');
+      };
+      syncBuiltinESMExports();
+    `;
+    const run = await failedPreview(root, join(root, 'missing'), [
+      '--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64'),
+    ]);
+    assert.match(run.stdout, /step=launch/);
+    assert.match(run.stderr, /AssertionError/);
+    assert.match(run.stderr, /board cleanup failed/);
+    assert.deepEqual(fs.readdirSync(root).sort(), ['actor', 'proxy']);
+    for (const dir of run.outputs) assert.ok(fs.readdirSync(dir).every(name => name === 'summary.json'));
   });
-  assert.ifError(run.error);
-  assert.equal(run.status, 1);
-  assert.match(run.stdout, /step=launch/);
-  assert.match(run.stderr, /AssertionError/);
-  assert.match(run.stderr, /board cleanup failed/);
-  assert.deepEqual(fs.readdirSync(root).sort(), ['actor', 'proxy']);
-  for (const dir of outputs) assert.ok(fs.readdirSync(dir).every(name => name === 'summary.json'));
 });
 
 test('preview inventory rejects duplicate expectations and hard links', t => {
@@ -111,7 +132,22 @@ test('projection indexes checks once in width order and rejects an empty or dupl
   const summary = JSON.parse(serialize(widths));
   assert.deepEqual(summary.checks.map(c => c.pageErrors), widths);
   assert.equal(reads, widths.length);
-  for (const invalid of [[], [390, 390]]) assert.throws(() => serialize(invalid), /invalid summary width/);
+  for (const invalid of [[], [390, 390], [319], [3841], [320, , 3840], [390.5], ['390']]) {
+    assert.throws(() => serialize(invalid), /invalid summary width/);
+  }
+  assert.deepEqual(JSON.parse(serialize([320, 3840])).widths, [320, 3840]);
+});
+
+test('invalid programmatic preview requests fail before launch or any output write', async t => {
+  const out = temporary(t);
+  const options = { out, baseUrl: 'http://localhost/joe/', screens: ['desk'], themes: ['dark'], widths: [390] };
+  let launches = 0;
+  for (const invalid of [{ widths: [319] }, { themes: ['light,dark'] }, { screens: ['desk', 'desk'] }]) {
+    await assert.rejects(capture({ ...options, ...invalid }, { launchBrowser() { launches++; } }), { exitCode: 2 });
+  }
+  assert.equal(launches, 0);
+  assert.deepEqual(fs.readdirSync(out), []);
+  assert.equal(passed({ permissionsValid: true, counts: { failingSections: 0 } }), false);
 });
 
 test('strict interception setup failure unregisters the request listener', async () => {
@@ -119,6 +155,63 @@ test('strict interception setup failure unregisters the request listener', async
   const browser = { on: f => listeners.add(f), off: f => listeners.delete(f) };
   const page = { setFetch() { assert.equal(listeners.size, 1); throw failure; } };
   await assert.rejects(restrictOrigin(browser, page, 'http://localhost/joe/', {}), e => e === failure);
+  assert.equal(listeners.size, 0);
+});
+
+test('missing, malformed and ambiguous preview evidence fails without exporting unknown values', () => {
+  const options = { screens: ['results'], widths: [320], themes: ['dark'] };
+  const health = { version: '26.12.24', schemaVersion: 'joedesk.contracts.v2' };
+  const sections = SECTIONS.filter(s => s.screens.includes('results')).map(({ id }) =>
+    ({ id, present: true, nonEmpty: false, allowedEmpty: true, states: ['not reported'] }));
+  const check = { screen: 'results', width: 320, theme: 'dark', sections };
+  const project = checks => {
+    const text = serializeSummary(options, health, checks, { permissionsValid: true });
+    assert.doesNotMatch(text, /PRIVATE/);
+    const summary = JSON.parse(text);
+    assertValueFree(summary);
+    return summary;
+  };
+  assert.equal(passed(project([check])), true);
+  for (const checks of [undefined, [null], [check, check], [{ ...check, sections: {} }],
+    [{ ...check, sections: [null, ...sections.slice(1)] }], [{ ...check, sections: [...sections, sections[0]] }]]) {
+    assert.equal(passed(project(checks)), false);
+  }
+  for (const invalid of [{ nonEmpty: undefined }, ...[null, 'fresh PRIVATE', {}, 1, [, 'fresh'], ['stale', 'PRIVATE']].map(states => ({ states }))]) {
+    const summary = project([{ ...check, sections: [{ ...sections[0], ...invalid }, ...sections.slice(1)] }]);
+    assert.equal(summary.counts.failingSections, 1);
+    assert.equal(summary.checks[0].sections[0].ok, false);
+    assert.equal(passed(summary), false);
+  }
+});
+
+test('interception drains late requests and counts both synchronous and delayed reply failures', async () => {
+  const first = Promise.withResolvers(), late = Promise.withResolvers();
+  const counts = { interceptionErrors: 0 }, listeners = new Set();
+  const browser = {
+    on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
+    send(method, { requestId }) {
+      if (requestId === 'throw') throw Error('detached');
+      return requestId === 'first' ? first.promise : late.promise;
+    },
+  };
+  const page = { owns: () => true, setFetch() {} };
+  const url = 'http://localhost/joe/';
+  const send = requestId => {
+    for (const listener of listeners) listener({ method: 'Fetch.requestPaused', params: { requestId, request: { url } } });
+  };
+  const restriction = await restrictOrigin(browser, page, url, counts);
+  send('throw');
+  send('first');
+  let done = false;
+  const draining = restriction.drain().then(() => { done = true; });
+  send('late');
+  first.resolve();
+  await setImmediate();
+  assert.equal(done, false);
+  late.reject(Error('closed'));
+  await draining;
+  restriction.dispose();
+  assert.equal(counts.interceptionErrors, 2);
   assert.equal(listeners.size, 0);
 });
 

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { readSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
 
 const suite = name => readFileSync(new URL(`./${name}-browser.mjs`, import.meta.url), 'utf8');
 
@@ -35,9 +36,55 @@ for (const [name, id] of [['history-daily-moves', 'histDailyMoves'], ['history-d
   });
 }
 
+test('Settings awaits every reader before reporting failures in viewport order', async () => {
+  const held = Promise.withResolvers(), cases = [{ name: 'phone' }, { name: 'desktop' }];
+  const failures = [Error('navigation'), Error('paint')];
+  const pending = readSettingsCases(cases, entry => {
+    if (entry === cases[0]) return held.promise;
+    throw failures[1];
+  });
+  const checked = assert.rejects(pending, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(e => e.cause), failures);
+    assert.deepEqual(error.errors.map(e => e.message), ['phone: navigation', 'desktop: paint']);
+    return true;
+  });
+  held.reject(failures[0]);
+  await checked;
+});
+
+test('Settings observes the complete tick value and releases both timeout and observer on either outcome', async () => {
+  for (const timeout of [false, true]) {
+    const window = {}, events = [];
+    let update, expire, textContent = '0 s ago';
+    const page = { evaluate: source => runInNewContext(source, {
+      window,
+      document: { querySelector: () => ({ textContent }), getElementById: () => ({}) },
+      MutationObserver: class {
+        constructor(fn) { update = fn; }
+        observe() { events.push('observe'); }
+        disconnect() { events.push('disconnect'); }
+      },
+      setTimeout(fn, ms) { expire = fn; events.push(ms); return 7; },
+      clearTimeout(id) { events.push(['clear', id]); },
+    }) };
+    const tick = waitForSettingsTick(page, 11000, '#card .age', '11 s ago');
+    assert.equal(window.elapsedMs, 11000);
+    textContent = '110 s ago';
+    update();
+    if (timeout) {
+      expire();
+      await assert.rejects(tick, /Timed out waiting for #card .age/);
+    } else {
+      textContent = '11\u00a0s ago';
+      update();
+      await tick;
+    }
+    assert.deepEqual(events, ['observe', 15000, 'disconnect', ['clear', 7]]);
+  }
+});
+
 test('Settings sign-out restores the route and removes its listener even on a failed reply or refresh', async () => {
-  const source = suite('settings-freshness');
-  const signOut = runInNewContext(source.slice(source.indexOf('async function signOut('), source.indexOf("test('Settings")) + 'signOut', { Buffer });
   for (const fault of ['setup', 'reply', 'refresh', 'disable', null]) {
     const events = [];
     let listener;
@@ -63,11 +110,33 @@ test('Settings sign-out restores the route and removes its listener even on a fa
         if (fault === 'reply') await new Promise(() => {});
       },
     };
-    if (fault) await assert.rejects(signOut(browser, page), { message: fault });
-    else await signOut(browser, page);
+    if (fault) await assert.rejects(signOutSettings(browser, page), { message: fault });
+    else await signOutSettings(browser, page);
     const replies = ['setup', 'refresh'].includes(fault) ? [] : [['Fetch.fulfillRequest', 'state', 'page']];
     assert.deepEqual(events, ['setup', ...replies, 'disable', 'off']);
   }
+});
+
+test('Settings sign-out preserves a late reply failure alongside a failed route reset', async () => {
+  const reply = Promise.withResolvers(), reset = Error('reset'), late = Error('reply');
+  const listeners = new Set();
+  const browser = { on: fn => listeners.add(fn), off: fn => listeners.delete(fn), send: () => reply.promise };
+  const page = {
+    owns: () => true,
+    async setFetch(patterns) { if (!patterns) throw reset; },
+    async evaluate() {
+      for (const listener of listeners) listener({ method: 'Fetch.requestPaused', params: { requestId: 'state' } });
+    },
+  };
+  const checked = assert.rejects(signOutSettings(browser, page), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [reset, late]);
+    return true;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(listeners.size, 0);
+  reply.reject(late);
+  await checked;
 });
 
 test('browser contracts resolve for the UI transport and leave non-UI imports alone', async () => {

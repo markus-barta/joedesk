@@ -5,9 +5,10 @@ import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { ACTOR, NOW, at, measureHistory, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { openIsolatedPage } from '../scripts/browser/settings-checks.mjs';
+import { launch } from '../scripts/browser/cdp.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { configure, functionalWaits, load, screenshot, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { configure, load, screenshot, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 const money = amount => ({ equity: { amount: String(amount), currency: 'EUR' } });
 function point(minutes, j, joe) {
@@ -16,7 +17,7 @@ function point(minutes, j, joe) {
   }, totals: money(j + joe + 5000) };
 }
 
-test('daily moves follow History’s window and selection alongside comparison and recovery in both themes', async t => {
+test('daily moves follow History’s window and selection alongside comparison and recovery in both themes', { concurrency: 2 }, async t => {
   const points = [point(-5760, 5000, 5000), point(-4320, 5300, 5000), point(-2880, 5200, 5100),
     point(-1430, 5200, 4950), point(-8, 5300, 4950), point(-4, 5000, 4950), point(0, 5300, 4950)];
   const history = { schema: CONTRACTS.contracts.history, generatedAt: NOW, receivedAt: NOW, seq: points.length, points };
@@ -26,9 +27,12 @@ test('daily moves follow History’s window and selection alongside comparison a
   let browser;
   t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
-  browser = await launch();
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
-  functionalWaits(page);
+  browser = await launch({ commandTimeout: 30000 });
+  await Promise.all(THEMES.map(theme => t.test(theme, () => checkTheme(board, browser, theme))));
+});
+
+async function checkTheme(board, browser, theme) {
+  const page = await openIsolatedPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
   const clean = value => value.replace(/\s+/g, ' ').trim();
   const text = id => `document.getElementById('${id}')?.innerText ?? ''`;
   const act = async action => clean(await readAfterPaint(page, action, text('histDailyMoves')));
@@ -46,19 +50,20 @@ test('daily moves follow History’s window and selection alongside comparison a
         return cell.height > 0 && [...range.getClientRects()].every(r => r.left >= cell.left - 1 &&
           r.right <= cell.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1);
       });
-      return { fits, columns: new Set(cells.map(c => c.left)).size,
+      return { fits, width: innerWidth, height: innerHeight, columns: new Set(cells.map(c => c.left)).size,
         inside: document.documentElement.scrollWidth <= innerWidth && box.left >= 0 && box.right <= innerWidth &&
           document.getElementById('histDrawdown').getBoundingClientRect().bottom <= box.top &&
           box.bottom <= document.querySelector('.hist-help').getBoundingClientRect().top };
     })()`);
-    assert.deepEqual(layout, { fits: true, columns: viewport.mobile ? 2 : 4, inside: true });
+    assert.deepEqual(layout, { fits: true, width: viewport.width, height: viewport.height, columns: viewport.mobile ? 2 : 4, inside: true });
   }
-  for (const viewport of VIEWPORTS) for (const theme of THEMES) {
+  for (const viewport of VIEWPORTS) {
     await configure(page, viewport, theme);
     await load(page, board.url, 'results?view=curve&range=fit&desk=all&mode=change', { direct: true });
-    const initial = await page.evaluate(`({ theme: getComputedStyle(document.documentElement).colorScheme,
+    const initial = await page.evaluate(`({ theme: getComputedStyle(document.documentElement).colorScheme, worker: window.__joedesk.worker(),
       total: ${text('histDailyMoves')}, drawdown: ${text('histDrawdown')}, compare: ${text('histCompare')} })`);
     assert.equal(initial.theme, theme);
+    assert.equal(initial.worker, true);
     const total = clean(initial.total);
     assert.equal(total, 'Daily moves · Total 2 up · 1 down · 1 flat Average daily move +€ 62,50 ' +
       'Best day · 11 Oct +€ 300,00 (+2,00 %) Worst day · 13 Oct −€ 150,00 (−0,98 %)');
@@ -87,4 +92,4 @@ test('daily moves follow History’s window and selection alongside comparison a
     await checkLayout(viewport);
   }
   assert.deepEqual(page.errors, []);
-});
+}
