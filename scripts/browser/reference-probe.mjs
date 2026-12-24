@@ -61,16 +61,18 @@ export async function captureReferenceProbe(page, probe, waitFor, clock = () => 
     if (navigation?.errorText) throw new Error(navigation.errorText);
     await waitFor(page, `location.href === 'about:blank' && document.readyState === 'complete'`);
     const probeCapturedAt = clock().toISOString();
-    const result = await probe(page);
-    if (!result || !['layoutMedianMs', 'jsMedianMs', 'medianMs', 'minMs', 'maxMs', 'reps'].every(field => Number.isFinite(result[field]))) {
+    // Validate and report the same six measurements. Never retain a mutable
+    // probe result that could subsequently change a guard or its evidence.
+    const { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps } = await probe(page) ?? {};
+    const sample = { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps };
+    if (!Object.values(sample).every(Number.isFinite)) {
       throw new Error('Invalid reference probe: fields must be finite numbers');
     }
-    const { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps } = result;
     if (reps !== 7 || minMs <= 0 || minMs > medianMs || medianMs > maxMs ||
         layoutMedianMs <= 0 || layoutMedianMs > medianMs || jsMedianMs <= 0 || jsMedianMs > medianMs) {
       throw new Error('Invalid reference probe: inconsistent sample');
     }
-    return { probe: result, probeMs: result.medianMs, probeCapturedAt };
+    return { probe: sample, probeMs: medianMs, probeCapturedAt };
   } catch (error) {
     const probeReason = String(error?.message ?? error).replace(/[|\r\n]/g, ' ').slice(0, 60);
     return { probe: null, probeMs: null, probeReason };

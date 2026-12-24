@@ -71,14 +71,21 @@ export function observeBudgetTasks() {
 // Use interval overlap, never observer delivery time: a task crossing a window
 // boundary still counts. Unmeasured setup remains in the evidence separately.
 export function attributeBudgetTasks(trace, timings, windows) {
+  if (!trace.tasks.length) return [];
+  // Classify each timing once, regardless of how many tasks overlap it.
+  const receipts = timings.map(t => /-(worker|accept)$/.test(t.reason));
   const overlaps = (a, b) => a.startTime < b.end && a.startTime + a.duration > b.start;
   return trace.tasks.map(task => {
+    // An unusable interval must never disappear into unmeasured setup.
+    if (!Number.isFinite(task.startTime) || !Number.isFinite(task.duration) || task.duration <= 0) {
+      throw new Error('Invalid budget task interval');
+    }
     const span = { start: task.startTime, end: task.startTime + task.duration };
     return { ...task,
       phases: windows.filter(w => overlaps(task, w)).map(w => w.name),
-      events: timings.filter(t => /-(worker|accept)$/.test(t.reason)
+      events: timings.filter((t, i) => receipts[i]
         ? t.at >= span.start && t.at <= span.end
-        : overlaps({ startTime: t.at, duration: t.ms }, span)),
+        : t.at < span.end && t.at + t.ms > span.start),
       frames: trace.frames.filter(f => overlaps(f, span)),
     };
   });

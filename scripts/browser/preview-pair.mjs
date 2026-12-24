@@ -23,13 +23,14 @@ export function readPreviewFiles(dir, pngNames) {
   assert.equal(directory.mode & 0o777, 0o700);
   const names = ['summary.json', ...pngNames];
   const files = new Set(fs.readdirSync(dir));
-  assert.ok(files.size === names.length && names.every(name => files.has(name)), 'missing or unexpected capture/profile files');
+  assert.ok(files.size === names.length && names.every(name => files.delete(name)), 'missing or unexpected capture/profile files');
   let summary;
   for (const name of names) {
     const fd = fs.openSync(join(dir, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     try {
       const stat = fs.fstatSync(fd);
       assert.ok(stat.isFile(), `regular file required: ${name}`);
+      assert.equal(stat.nlink, 1, `linked capture file: ${name}`);
       assert.equal(stat.mode & 0o777, 0o600, name);
       if (name === 'summary.json') summary = JSON.parse(fs.readFileSync(fd));
       else {
@@ -52,7 +53,7 @@ export async function runPreviewCaptures(captures, {
   cpus = availableParallelism(),
   write = text => process.stdout.write(text),
 } = {}) {
-  if (cpus < 4) {
+  if (!Number.isSafeInteger(cpus) || cpus < 4) {
     for (const capture of captures) await capture(write);
     return;
   }

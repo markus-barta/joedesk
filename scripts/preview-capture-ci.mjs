@@ -2,9 +2,10 @@
 // CI only: synthetic rev 9 data through a trusted proxy and a direct tunnel.
 // Never point this helper at an OPS store or use its fixture identity on a host.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readdirSync, realpathSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { startBoard, ACTOR, NOW, at, read } from './browser/board.mjs';
@@ -66,8 +67,11 @@ const createProxy = (injection, workerInjection) => createServer((req, res) => {
   upstream.on('error', () => { res.writeHead(502); res.end(); });
   req.pipe(upstream);
 });
-const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const close = server => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
+async function listen(server) {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+}
+const close = server => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
 async function runProxy(dir, extra, { write, injection, workerInjection }) {
   const proxy = createProxy(injection, workerInjection);
   try {
@@ -78,10 +82,10 @@ async function runProxy(dir, extra, { write, injection, workerInjection }) {
 async function run(dir, extra, { baseUrl, write = text => process.stdout.write(text) }) {
   const cli = fileURLToPath(new URL('./preview-capture.mjs', import.meta.url));
   const child = spawn(process.execPath, [cli, '--base-url', baseUrl, '--out', dir, ...extra], {
-    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, JOED_PREVIEW_FROZEN_BOARD: '1' },
+    stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, TMPDIR: browserTemp, JOED_PREVIEW_FROZEN_BOARD: '1' },
   });
   let output = '';
-  for (const stream of [child.stdout, child.stderr]) stream.on('data', bytes => { output += bytes; });
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { output += text; });
   const code = await new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
   assert.ok(!output.includes('SYNTHETIC_PRIVATE'), 'page/console/URL data must not reach CLI output');
   write(output);
@@ -104,7 +108,15 @@ function checkCapture(dir, actor) {
   assert.ok(summary.checks.filter(c => c.screen === 'results').every(c => c.sections.find(s => s.id === 'results').allowedEmpty));
 }
 const scratchDirs = [];
+const failures = [];
+let browserTemp;
 try {
+  // Chrome can leave temporary downloads outside its user-data directory.
+  // Keep them under a run-owned root, separate from both output directories.
+  // Keep the prefix short. Chromium appends /org.chromium.Chromium.XXXXXX/SingletonSocket
+  // to TMPDIR and the full path must fit in 107 bytes on Linux.
+  browserTemp = scratch('joed-');
+  scratchDirs.push(browserTemp);
   await listen(external);
   assert.equal((await board.push(snapshot)).status, 200);
   board.setNow(at(NOW, 9));
@@ -137,12 +149,16 @@ try {
     empty: 'addEventListener("DOMContentLoaded", () => { document.getElementById("kept").remove(); });',
   };
   const negativeArgs = ['--screens', 'positions', '--widths', '390', '--themes', 'light'];
+  function checkRejected(dir) {
+    const rejected = readPreviewFiles(dir, ['positions-390-light.png']);
+    assertValueFree(rejected);
+    assert.equal(rejected.counts.checkErrors, 0, 'injected case must finish capture');
+    return rejected;
+  }
   const checks = Object.entries(negatives).map(([negative, injection]) => async write => {
     const dir = scratch('joed-preview-negative-'); scratchDirs.push(dir);
     assert.equal(await runProxy(dir, negativeArgs, { write, injection }), 1);
-    const rejected = JSON.parse(readFileSync(join(dir, 'summary.json')));
-    assertValueFree(rejected);
-    assert.equal(rejected.counts.checkErrors, 0, 'injected case must finish capture');
+    const rejected = checkRejected(dir);
     if (['network', 'worker', 'nestedWorker', 'redirect'].includes(negative)) { assert.ok(rejected.counts.blockedRequests > 0); assert.equal(egress, 0); }
     if (negative === 'errors') { assert.ok(rejected.counts.pageErrors > 0); assert.ok(rejected.counts.consoleErrors > 0); }
     if (negative === 'empty') assert.ok(rejected.counts.failingSections > 0);
@@ -151,9 +167,7 @@ try {
   const writeChecks = [post, negatives.worker, negatives.nestedWorker].map(injection => async write => {
     const dir = scratch('joed-preview-write-'); scratchDirs.push(dir);
     assert.equal(await runProxy(dir, ['--actor', 'joedesk-qa', ...negativeArgs], { write, injection, workerInjection: post }), 1);
-    const rejected = JSON.parse(readFileSync(join(dir, 'summary.json')));
-    assertValueFree(rejected);
-    assert.equal(rejected.counts.checkErrors, 0, 'injected case must finish capture');
+    const rejected = checkRejected(dir);
     assert.equal(rejected.actor, 'joedesk-qa');
     assert.ok(rejected.counts.writeBlocked >= 1);
     assert.equal(writes, 0, 'no write may reach the proxy or board');
@@ -162,7 +176,11 @@ try {
   assert.equal(egress, 0, 'no request may reach the foreign origin');
   assert.equal(writes, 0, 'no write may reach the proxy or board');
   console.log('synthetic actor negatives: non-loopback exit 2 with no files; page/worker/nested-worker POST blocked with exit 1: ok');
-} finally {
-  await close(external); await board.close();
-  for (const dir of scratchDirs) await discard(dir, 'synthetic preview negative');
-}
+} catch (error) { failures.push(error); }
+// Every started capture has joined. Independent stores can now drain
+// together, even if a sibling cleanup or the original assertion failed.
+const closed = await Promise.allSettled([close(external), board.close(),
+  ...scratchDirs.map(dir => discard(dir, 'synthetic preview'))]);
+for (const result of closed) if (result.status === 'rejected') failures.push(result.reason);
+if (failures.length === 1) throw failures[0];
+if (failures.length) throw new AggregateError(failures, 'Preview checks or cleanup failed');

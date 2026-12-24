@@ -22,6 +22,7 @@ export function validateCalibration(record) {
       const value = record.quiet[width][kind];
       keys(value, medians, `quiet.${width}.${kind} fields`);
       for (const field of medians) if (!Number.isFinite(value[field]) || value[field] <= 0) fail(`quiet.${width}.${kind}.${field}`);
+      if (value.layoutMedianMs > value.medianMs || value.jsMedianMs > value.medianMs) fail(`quiet.${width}.${kind} inconsistent medians`);
     }
   }
   validateCalibrationSource(record.source);
@@ -138,7 +139,12 @@ export function ratioCells(row, limits) {
 // A compact, lossless block for the calibration tool; human tables may round.
 export function calibrationEvidence(traces, source) {
   if (!source) return '';
-  const capturedAt = traces.map(r => r.probeCapturedAt).filter(Boolean).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
+  let capturedAt, latest = -Infinity;
+  for (const row of traces) {
+    if (!row.probeCapturedAt) continue;
+    const ms = Date.parse(row.probeCapturedAt);
+    if (ms >= latest) { capturedAt = row.probeCapturedAt; latest = ms; }
+  }
   const evidence = { source: { ...source, capturedAt }, traces: traces.map(r => ({ viewport: r.viewport, phase: r.phase, kind: r.kind,
     attempt: r.attempt, load1: r.machineLoad?.loadavg?.[0] ?? null, probeCapturedAt: r.probeCapturedAt, probe: r.probe,
     ...(r.inconclusiveChecks?.length ? { inconclusiveChecks: r.inconclusiveChecks, loadOwners: r.loadOwners } : {}) })) };
