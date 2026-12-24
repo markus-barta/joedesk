@@ -17,7 +17,7 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
 const options = parseSignedOutOptions(process.argv.slice(2));
 const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativeShapes, reasons, screens, endpoints });
 let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
-const f = pageFixture();
+const f = options.parallel || (!parentPort && parallelWidths(plan)) ? null : pageFixture();
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
 if (parentPort) plan = widthPlan(plan, workerData.width, workerData.part);
 console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
@@ -46,6 +46,16 @@ try {
   // reuse immutable modules, styles and their static JSON imports between
   // documents instead of resending their bodies on every probe reload.
   const assets = new Map();
+  // The state fixture changes only when the preamble advances its sequence
+  // or a new reason selects different panels. Never cache response headers.
+  let state;
+  const stateBody = () => {
+    if (!state || state.seq !== f.data.seq || state.reason !== reason) {
+      const value = { serverNow: f.data.receivedAt, feeds: { data: { value: f.data, reason } }, panels: reason ? panels() : {} };
+      state = { seq: f.data.seq, reason, body: Buffer.from(JSON.stringify(value)).toString('base64') };
+    }
+    return state.body;
+  };
   // Arm before the click. Both writes must reach the interceptor, and a
   // failed click or timeout must never authorize a later request.
   let pendingPost = null;
@@ -135,11 +145,16 @@ try {
         return;
       }
       if (path === 'account-history.json') { await fulfill(200, accountBody); return; }
-      const value = path === 'state.json' ? { serverNow: f.data.receivedAt, feeds: { data: { value: f.data, reason } }, panels: reason ? panels() : {} }
-        : path === 'history.json' ? f.history : path === 'results.json' ? f.results : path === 'fleet-config.json' ? f['fleet-config']
-        : path === 'board-settings.json' ? settingsValue
-        : path === 'fleet-config/actions.json' ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] } : {};
-      await send(200, value);
+      if (path === 'state.json') { await fulfill(200, stateBody()); return; }
+      if (path === 'board-settings.json') { await send(200, settingsValue); return; }
+      // These successful fixture bodies are constant across all documents.
+      const bodies = f.encoded ??= new Map();
+      if (!bodies.has(path)) {
+        const value = path === 'history.json' ? f.history : path === 'results.json' ? f.results : path === 'fleet-config.json' ? f['fleet-config']
+          : path === 'fleet-config/actions.json' ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] } : {};
+        bodies.set(path, Buffer.from(JSON.stringify(value)).toString('base64'));
+      }
+      await fulfill(200, bodies.get(path));
     } catch (error) { failures.push(`interception: ${error.message}`); }
   });
   await page.setFetch([{ urlPattern: '*' }], { strict: true });
@@ -244,7 +259,13 @@ try {
     // Return before the timer can replace this execution context. Only
     // synchronous readiness polls may span the document change.
     await page.evaluate(`setTimeout(() => { for (const tick of [...window.__probeTimers.values()]) tick(); }, 0)`, { awaitPromise: false });
-    await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
+    try {
+      await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
+    } catch (error) {
+      const last = await page.evaluate(`({ generation: window.__pageGeneration, ready: document.documentElement?.dataset.ready,
+        marked: document.getElementById('app')?.hasAttribute('data-last-known'), renders: window.__joedesk?.renders })`).catch(() => null);
+      throw new Error(`${error.message}; last page: ${JSON.stringify(last)}`, { cause: error });
+    }
     assert.equal(await page.evaluate('window.__pageGeneration'), generation + 1, 'validated probe causes exactly one fresh page load');
     await refresh();
   };
@@ -259,11 +280,12 @@ try {
     if (screen === 'history') return settle("document.getElementById('howCounted').open = true");
     await settle();
   };
-  const advance = async (ms = 125000) => {
-    await page.evaluate(`window.__boardTime += ${ms}; for (const tick of window.__boardIntervals.values()) tick();`);
-    await refresh({ paint: true });
-  };
+  const advance = (ms = 125000) => settle(`
+    window.__boardTime += ${ms};
+    for (const tick of window.__boardIntervals.values()) tick();
+    await ${reads}`);
   const check = async (screen, tag, compareFrozen = () => {}) => {
+    stage = `${tag}: baseline`;
     await go(screen);
     // Clock time is stable until advance() invokes the real page timers.
     const before = await capture();
@@ -295,8 +317,8 @@ try {
     await probeReload(paused);
     const { marked, renders } = await page.evaluate('window.__recoveryState()');
     assert.equal(marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
-    await refresh();
-    assert.ok(await page.evaluate(`window.__joedesk.renders > ${renders}`), `${tag}: recovery resumes renders`);
+    const resumed = await page.evaluate(`(async () => { await ${reads}; return window.__joedesk.renders > ${renders}; })()`);
+    assert.ok(resumed, `${tag}: recovery resumes renders`);
     assert.deepEqual(page.errors, [], `${tag}: no render errors`);
     assert.deepEqual(failures, [], 'no routing errors');
     checked++; tags.push(tag);
@@ -311,7 +333,8 @@ try {
     await configure(page, { name: String(width), width, height: 1000, mobile: width === 390 }, 'light');
     stage = `${width}: initial navigation`;
     const generation = await page.evaluate('window.__pageGeneration ?? 0');
-    await page.s('Page.navigate', { url: board.url });
+    const navigation = await page.s('Page.navigate', { url: board.url });
+    if (navigation?.errorText) throw new Error(`Page.navigate failed: ${navigation.errorText}`);
     await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1'`);
     await refresh({ paint: true });
     await page.evaluate('document.fonts.ready.then(() => true)');
@@ -526,7 +549,9 @@ try {
   if (options.shard) writeFileSync(options.report, JSON.stringify({ schema: 'joedesk.signed-out-shard.v1',
     shard: `${options.shard.index}/${options.shard.count}`, caseCount: checked, tags, visited: [...visited].sort() }), { mode: 0o600, flag: 'wx' });
 } catch (error) {
-  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}`); throw error;
+  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}: ${error.message}`);
+  if (failures.length) console.error('Signed-out interception errors:', failures);
+  throw error;
 } finally {
   try { if (browser) await browser.close(); } finally { await board.close(); }
   console.log('Owned browser and synthetic fixture server closed');

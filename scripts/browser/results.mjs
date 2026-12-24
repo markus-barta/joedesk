@@ -6,7 +6,7 @@
 // close rate, net = gross − fees.
 import { deserialize, serialize } from 'node:v8';
 import { scenario, NOW, valid } from './board.mjs';
-import { configure, settle, waitFor } from './shots.mjs';
+import { configure, navigate, settle, waitFor } from './shots.mjs';
 import { validateContract } from '../../contracts/index.mjs';
 import { marketSession, zonedInstant, viennaDay, NY } from '../../time.mjs';
 import { decimalUnits, unitsDecimal } from '../../contracts/decimal.mjs';
@@ -118,7 +118,7 @@ export function partialDaysResults(now = '2026-10-16T12:00:00.000Z') {
     t.grossEur.amount = unitsDecimal(decimalUnits(t.netEur.amount) + decimalUnits(t.feesEur.amount));
     return t;
   }));
-  const emptyMonth = withTradeSummaries({ ...structuredClone(empty), trades: [] });
+  const emptyMonth = withTradeSummaries(structuredClone({ ...empty, trades: [] }));
   const reasons = structuredClone(partial);
   reasons.days.find(d => d.date === dates.partial).partialReasons = ['capture_gap', 'history_gap', 'broker_trade_count_mismatch',
     'broker_realised_pnl_mismatch', 'unattributed_activity', 'avg_cost_mismatch', 'fx_disabled', 'fx_missing', 'broker_evidence_missing'];
@@ -159,14 +159,15 @@ export function retainedPartialResults() {
   return { receivedAt, record };
 }
 
-// Encode the validated week once per worker, as in Settings. Each copy
-// keeps the shared money objects of the snapshot and last history point.
+// scenario() already returns independent copies from its per-worker cache.
+// Only an injected builder needs its own serialized week. Keep the shared
+// money objects of the snapshot and last history point within each copy.
 export function createResultsFixtures(build = scenario) {
-  let template, encoded, record;
-  const design = () => template ??= build(NOW);
+  let encoded, record;
+  const board = () => build === scenario ? scenario(NOW) : deserialize(encoded ??= serialize(build(NOW)));
   return {
-    board: () => deserialize(encoded ??= serialize(design())),
-    record: () => structuredClone(record ??= designResults(NOW, { history: design().history })),
+    board,
+    record: () => structuredClone(record ??= designResults(NOW, { history: board().history })),
   };
 }
 
@@ -175,12 +176,16 @@ export function createResultsFixtures(build = scenario) {
 // Results writes its selection into the hash, so check the board and screen
 // separately. The caller settles the layout after any disclosure clicks.
 export async function openResultsBoard(page, url, screen) {
-  await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-  if (await page.evaluate(`location.origin === ${JSON.stringify(new URL(url).origin)}`)) {
-    await page.s('Page.navigate', { url: 'about:blank' });
+  const origin = new URL(url).origin;
+  const [, sameBoard] = await Promise.all([
+    page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 }),
+    page.evaluate(`location.origin === ${JSON.stringify(origin)}`),
+  ]);
+  if (sameBoard) {
+    await navigate(page, 'about:blank');
     await waitFor(page, `location.href === 'about:blank'`);
   }
-  await page.s('Page.navigate', { url: `${url}#${screen}` });
+  await navigate(page, `${url}#${screen}`);
   await waitFor(page, `location.href.split('#')[0] === ${JSON.stringify(url)} &&
     document.documentElement.dataset.ready === '1' && document.readyState === 'complete' &&
     document.body.dataset.screen === ${JSON.stringify(screen)}`);
@@ -221,9 +226,8 @@ export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 4
   const equity = point => Object.fromEntries(DESKS.map(id => [id, Math.round(Number(point.desks[id].money.equity.amount) * 100)]));
   const historyDays = [...observed.keys()].filter(k => k < today).sort();
   const anchor = equity(history.points[0]);
-  const sessions = [];
-  for (let k = trackingStart; k < today; k = addDays(k, 1)) if (session(k)) sessions.push(k);
-  const before = sessions.filter(k => k < historyDays[0]);
+  const before = [];
+  for (let k = trackingStart; k < historyDays[0]; k = addDays(k, 1)) if (session(k)) before.push(k);
   // A walk from € 5.000 that lands on the History scenario's first observation.
   const closes = new Map();
   const walk = Object.fromEntries(DESKS.map(id => [id, [500000]]));
@@ -239,6 +243,7 @@ export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 4
   const prev = Object.fromEntries(DESKS.map(d => [d, 500000]));
   for (const k of [...closes.keys()].sort().concat(today)) {
     const close = closes.get(k);
+    const midnight = Date.parse(`${k}T00:00:00.000Z`);
     const day = { date: k, desks: {} };
     for (const desk of DESKS) {
       // Joe sits out today; otherwise zero to four closed trades a session.
@@ -259,12 +264,13 @@ export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 4
         const grossU = Math.round(qty * Math.round((exit - entry) * 100) * (side === 'short' ? -1 : 1) * Number(rate) * U / 100);
         const net = grossU - toU(fees);
         netU += net; feesU += toU(fees);
-        const nyDay = k;
         const closeMin = k === today ? 13 * 60 + 40 + i * 140 : 13 * 60 + 35 + Math.floor(R() * 380);
         const heldMin = 6 + Math.floor(R() * 220);
         const overnight = k !== today && R() < 0.12;
-        const closedAt = new Date(Date.parse(`${nyDay}T00:00:00.000Z`) + closeMin * 60000).toISOString();
-        const openedAt = overnight ? new Date(Date.parse(closedAt) - (24 * 60 + heldMin) * 60000).toISOString() : new Date(Date.parse(closedAt) - Math.min(heldMin, closeMin - 13 * 60 - 31) * 60000).toISOString();
+        const closeMs = midnight + closeMin * 60000;
+        const closedAt = new Date(closeMs).toISOString();
+        const duration = overnight ? 24 * 60 + heldMin : Math.min(heldMin, closeMin - 13 * 60 - 31);
+        const openedAt = new Date(closeMs - duration * 60000).toISOString();
         trades.push({ id: `rt-${String(++id).padStart(6, '0')}`, desk, symbol, company, side, quantity: String(qty), openedAt, closedAt,
           entryPrice: { amount: dec(entry, 2), currency: 'USD' }, exitPrice: { amount: dec(exit, 2), currency: 'USD' },
           grossEur: { amount: fromU(grossU), currency: 'EUR' }, feesEur: { amount: fees.replace(/\.?0+$/, ''), currency: 'EUR' }, netEur: { amount: fromU(net), currency: 'EUR' },
@@ -294,7 +300,7 @@ export function periodHintResults(now = '2026-10-16T12:00:00.000Z') {
     for (const desk of Object.values(day.desks)) desk.realisedNet = desk.fees = null;
   }
   for (const value of [baseline, partial]) delete value.receivedAt;
-  const empty = withTradeSummaries({ ...structuredClone(partial), trades: [] });
+  const empty = withTradeSummaries(structuredClone({ ...partial, trades: [] }));
   // A wide real date for the longest sentence that still carries the hint.
   empty.trackingStart = '2026-09-30';
   empty.days = empty.days.filter(day => day.date >= empty.trackingStart);
@@ -315,13 +321,16 @@ export function largeResults(now = NOW, trades = 14000, history) {
   const R = random(7);
   const sessions = [], today = viennaDay(now);
   for (let k = out.trackingStart; k < today; k = addDays(k, 1)) if (session(k)) sessions.push(k);
+  const starts = sessions.map(date => Date.parse(`${date}T13:35:00.000Z`));
   for (let i = 0; i < trades; i++) {
-    const t = structuredClone(base.trades[i % base.trades.length]);
-    const k = sessions[Math.floor(i * sessions.length / trades)];
-    const closedAt = new Date(Date.parse(`${k}T13:35:00.000Z`) + Math.floor(R() * 380) * 60000).toISOString();
-    Object.assign(t, { id: `rt-big-${i}`, closedAt, openedAt: new Date(Date.parse(closedAt) - 600000).toISOString() });
-    t.fx.observedAt = closedAt;
-    out.trades.push(t);
+    const t = base.trades[i % base.trades.length];
+    const closeMs = starts[Math.floor(i * starts.length / trades)] + Math.floor(R() * 380) * 60000;
+    const closedAt = new Date(closeMs).toISOString();
+    // Each repeated template still owns all six mutable price, money and
+    // FX objects, without a general-purpose deep clone for every trade.
+    out.trades.push({ ...t, id: `rt-big-${i}`, closedAt, openedAt: new Date(closeMs - 600000).toISOString(),
+      entryPrice: { ...t.entryPrice }, exitPrice: { ...t.exitPrice }, grossEur: { ...t.grossEur },
+      feesEur: { ...t.feesEur }, netEur: { ...t.netEur }, fx: { ...t.fx, observedAt: closedAt } });
   }
   const level = { j: 500000, joe: 500000, joel: 500000 };
   out.days = sessions.map(k => ({ date: k, desks: Object.fromEntries(DESKS.map(d => { level[d] += Math.round((R() - 0.5) * 400); return [d, { equityClose: { amount: cents(level[d]), currency: 'EUR' }, realisedNet: { amount: '0', currency: 'EUR' }, fees: { amount: '0', currency: 'EUR' }, trades: 0 }]; })) }));

@@ -67,10 +67,12 @@ function runShard(spawnShard, script, index, count, report, children, onStartFai
       if (child.pid !== undefined) { console.error(`[${label}] ${error.message}`); return; }
       onStartFailure(label); done({ code: 1, error: error.message });
     });
-    // After the shard exits, stop whatever its group left behind (a browser
-    // still shutting down) and wait until the group is empty.
-    child.on('close', async (code, signal) => {
-      const drained = await drainGroup(child.pid, killAfterMs);
+    // A surviving helper can inherit the shard's output pipes and prevent
+    // 'close' indefinitely. Start draining at 'exit', then await both.
+    let draining;
+    child.once('exit', () => { draining = drainGroup(child.pid, killAfterMs); });
+    child.once('close', async (code, signal) => {
+      const drained = await (draining ?? drainGroup(child.pid, killAfterMs));
       done(drained ? { code: code ?? 1, signal } : { code: 1, signal, error: 'process group did not exit' });
     });
     try {
@@ -114,7 +116,8 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
     peak = Math.max(peak, loadavg()[0]);
     console.log(`Signed-out shards: ${results.map(r => `${r.label} ${r.minutes} min exit ${r.signal ?? r.code}`).join('; ')}; wall ${minutes(started)} min; peak load1 ${peak.toFixed(2)}`);
     if (cancelled) {
-      console.error(`Signed-out shards cancelled (${cancelled}); every shard and its browser processes have exited`);
+      for (const result of results) if (result.error) console.error(`[${result.label}] ${result.error}`);
+      console.error(`Signed-out shards cancelled (${cancelled})`);
       return SIGNAL_EXIT[cancelled] ?? 1;
     }
     const failed = results.filter(r => r.code !== 0);
@@ -122,7 +125,11 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
       console.error(`Signed-out shards failed: ${failed.map(r => `${r.label}${r.error ? ` (${r.error})` : ''}`).join(', ')}`);
       return 1;
     }
-    const total = mergeSignedOutShards(plan, results.map(r => JSON.parse(readFileSync(r.report, 'utf8'))), { shapes, endpoints });
+    const reports = results.map(({ label, report }) => {
+      try { return JSON.parse(readFileSync(report, 'utf8')); }
+      catch (error) { throw new Error(`${label}: cannot read report (${error.code ?? 'invalid JSON'})`, { cause: error }); }
+    });
+    const total = mergeSignedOutShards(plan, reports, { shapes, endpoints });
     console.log(`${total} signed-out browser cases passed across ${count} shards, each exactly once; all native auth shapes exercised on every transport`);
     return 0;
   } catch (error) {
