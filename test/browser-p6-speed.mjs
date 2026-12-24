@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { createP6View, prepareP6Page, refreshP6Status, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
 import { MOUSE, screenshot, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
@@ -9,11 +9,11 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
   const [desktop, , phone] = VIEWPORTS;
   const url = 'http://fixture/joe/';
   const events = [];
-  let mobile, copies, refreshes = 0, fail = false, missing = false;
+  let mobile, width, height, copies, refreshes = 0, fail = false, missing = false;
   const page = {
     s(method, params) {
       if (method === 'Emulation.setDeviceMetricsOverride') {
-        mobile = params.mobile;
+        ({ mobile, width, height } = params);
         events.push(params.width);
       }
       if (method === 'Emulation.setEmulatedMedia') events.push(params.features[0].value);
@@ -26,6 +26,7 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
         refreshes++;
         let frames = 0;
         return runInNewContext(source, {
+          innerWidth: width, innerHeight: height, devicePixelRatio: 1,
           window: { __copies: copies, scrollTo: (x, y) => events.push([x, y]), __joedesk: {
             async refresh(kind) {
               await Promise.resolve();
@@ -78,6 +79,17 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
   events.length = 0;
   await show(phone, 'dark');
   assert.deepEqual(events.slice(4, 6), ['about:blank', url + '#settings'], 'failed refresh invalidates reuse');
+  fail = missing = false;
+  const resized = { ...phone };
+  events.length = 0;
+  await show(resized, 'dark');
+  assert.ok(events.includes('state'), 'equal dimensions can reuse a fresh phone document');
+  for (const field of ['width', 'height']) {
+    events.length = 0;
+    resized[field]++;
+    await show(resized, 'dark');
+    assert.deepEqual(events.slice(4, 6), ['about:blank', url + '#settings'], `a changed ${field} requires a new document`);
+  }
 });
 
 test('P6 clock, halt and recovery wait for the state render before settling both frames', async () => {
@@ -127,16 +139,14 @@ function confirmation(t, remaining) {
   const frames = [];
   t.mock.method(performance, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (fn, ms) => { now += ms; fn(); });
-  const page = {
-    s() {},
-    evaluate: source => runInNewContext(source, {
-      document: { getElementById: id => id === 'appVersion' && {
-        dataset: now < remaining ? { copyState: 'copied' } : {},
-      } },
-      requestAnimationFrame(fn) { frames.push(now); fn(); },
-      setTimeout(fn) { fn(); },
-    }),
-  };
+  const context = createContext({
+    document: { getElementById: id => id === 'appVersion' && {
+      dataset: now < remaining ? { copyState: 'copied' } : {},
+    } },
+    requestAnimationFrame(fn) { frames.push(now); fn(); },
+    setTimeout(fn) { fn(); },
+  });
+  const page = { s() {}, evaluate: source => runInContext(source, context) };
   return { page, frames, get elapsed() { return now; } };
 }
 

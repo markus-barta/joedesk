@@ -20,10 +20,12 @@ export async function refreshP6Status(page) {
 export function createP6View(page, url) {
   let previous;
   return async (viewport, theme) => {
-    const reuse = viewport.mobile && previous === viewport;
+    const { width, height, mobile } = viewport;
+    const reuse = mobile && previous?.width === width && previous?.height === height;
     previous = undefined;
     await configure(page, viewport, theme);
-    const ready = `document.body.dataset.screen === 'settings' && matchMedia('(prefers-color-scheme: ${theme})').matches && document.querySelector('#grp-amy [data-row]')`;
+    const ready = `innerWidth === ${width} && innerHeight === ${height} && devicePixelRatio === 1 &&
+      document.body.dataset.screen === 'settings' && matchMedia('(prefers-color-scheme: ${theme})').matches && document.querySelector('#grp-amy [data-row]')`;
     let loaded = false;
     if (!reuse) {
       await load(page, url, 'settings');
@@ -37,7 +39,7 @@ export function createP6View(page, url) {
       `, `Boolean(${ready})`);
     }
     if (!loaded) await waitFor(page, ready);
-    previous = viewport;
+    previous = mobile ? { width, height } : undefined;
   };
 }
 
@@ -46,7 +48,7 @@ export function createP6View(page, url) {
 export async function waitForTouchConfirmation(page, viewport) {
   if (!viewport.mobile) return;
   const timeout = 2150;
-  const cleared = "document.getElementById('appVersion').dataset.copyState === undefined";
+  const cleared = "document.getElementById('appVersion')?.dataset.copyState === undefined";
   // Check, observe and start both paint frames in a single trip. Only the
   // polling fallback returns before settle's frames, so it must run them too.
   const painted = await settle(page, `
@@ -55,25 +57,30 @@ export async function waitForTouchConfirmation(page, viewport) {
     if (version.dataset.copyState !== undefined) {
       if (typeof MutationObserver !== 'function') return false;
       await new Promise((resolve, reject) => {
+        let timer;
+        const finish = error => {
+          observer.disconnect();
+          if (timer !== undefined) clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        };
         const observer = new MutationObserver(() => {
           const current = document.getElementById('appVersion');
-          if (current && current.dataset.copyState !== undefined) return;
-          observer.disconnect();
-          clearTimeout(timer);
-          if (!current) reject(new Error('Missing #appVersion during touch confirmation'));
-          else resolve();
+          if (current !== version) finish(new Error('Missing or replaced #appVersion during touch confirmation'));
+          else if (current.dataset.copyState === undefined) finish();
         });
-        observer.observe(version, { attributes: true, attributeFilter: ['data-copy-state'] });
-        const timer = setTimeout(() => {
-          observer.disconnect();
-          reject(new Error('timed out waiting for touch confirmation'));
-        }, ${timeout});
+        try {
+          observer.observe(version, { attributes: true, attributeFilter: ['data-copy-state'] });
+          // A detached button cannot signal its removal with an attribute change.
+          observer.observe(document.documentElement, { childList: true, subtree: true });
+          timer = setTimeout(() => finish(new Error('timed out waiting for touch confirmation')), ${timeout});
+        } catch (error) { finish(error); }
       });
     }
   `);
   if (painted === false) {
     await waitFor(page, cleared, timeout);
-    await settle(page);
+    await settle(page, "if (!document.getElementById('appVersion')) throw new Error('Missing #appVersion during touch confirmation')");
   }
 }
 
@@ -98,6 +105,14 @@ export async function runP6Viewports(run, cpus = availableParallelism()) {
   if (failures.length) throw new AggregateError(failures, 'P6 browsers failed');
 
   const reports = outcomes.map(r => r.value);
+  for (const [i, report] of reports.entries()) {
+    for (const field of ['checks', 'shots']) {
+      const entries = report?.[field];
+      const message = `invalid P6 ${field} at offset ${starts[i]}`;
+      assert.ok(Array.isArray(entries), message);
+      for (const name of entries) assert.ok(typeof name === 'string' && name.trim(), message);
+    }
+  }
   const checks = reports.flatMap(r => r.checks);
   const shots = reports.flatMap(r => r.shots);
   assert.equal(new Set(shots).size, shots.length, 'duplicate P6 screenshot');

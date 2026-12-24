@@ -124,18 +124,26 @@ test('P6 refresh awaits the state render and both frames in a single browser cal
 });
 
 test('P6 waits for the real touch feedback mutation without polling and always disconnects', async () => {
-  for (const outcome of ['already clear', 'delayed', 'stuck']) {
+  for (const outcome of ['already clear', 'delayed', 'stuck', 'removed', 'replaced', 'observe failed']) {
     const version = { dataset: outcome === 'already clear' ? {} : { copyState: 'copied' } };
+    const root = {}, observed = [];
+    let current = version;
     let reads = 0, frames = 0, notify, expire, disconnected = 0, cancelled = false;
     const page = { evaluate(source) {
       reads++;
       return runInNewContext(source, {
-        document: { getElementById(id) { assert.equal(id, 'appVersion'); return version; } },
+        document: { documentElement: root, getElementById(id) { assert.equal(id, 'appVersion'); return current; } },
         MutationObserver: class {
           constructor(callback) { notify = callback; }
           observe(target, options) {
-            assert.equal(target, version);
-            assert.deepEqual(structuredClone(options), { attributes: true, attributeFilter: ['data-copy-state'] });
+            observed.push(target);
+            if (target === root) {
+              assert.deepEqual(structuredClone(options), { childList: true, subtree: true });
+              if (outcome === 'observe failed') throw new Error('observe failed');
+            } else {
+              assert.equal(target, version);
+              assert.deepEqual(structuredClone(options), { attributes: true, attributeFilter: ['data-copy-state'] });
+            }
           }
           disconnect() { disconnected++; }
         },
@@ -150,10 +158,24 @@ test('P6 waits for the real touch feedback mutation without polling and always d
       });
     } };
     const pending = waitForTouchConfirmation(page, { mobile: true });
+    if (outcome !== 'already clear') assert.deepEqual(observed, [version, root]);
+    if (outcome === 'observe failed') {
+      await assert.rejects(pending, /observe failed/);
+      assert.deepEqual([reads, disconnected, frames, expire, cancelled], [1, 1, 0, undefined, false]);
+      continue;
+    }
+    if (outcome === 'removed' || outcome === 'replaced') {
+      current = outcome === 'removed' ? null : { dataset: {} };
+      notify();
+      await assert.rejects(pending, /Missing or replaced #appVersion/);
+      assert.deepEqual([reads, disconnected, frames, cancelled], [1, 1, 0, true]);
+      continue;
+    }
     if (outcome === 'stuck') {
       expire();
       await assert.rejects(pending, /timed out waiting/);
       assert.deepEqual([reads, disconnected, frames], [1, 1, 0]);
+      assert.ok(cancelled);
       continue;
     }
     if (outcome === 'delayed') {
@@ -167,6 +189,21 @@ test('P6 waits for the real touch feedback mutation without polling and always d
     } else assert.equal(notify, undefined);
     await pending;
     assert.deepEqual([reads, frames], [1, 2]);
+  }
+});
+
+test('P6 rejects a missing version even when no confirmation is outstanding', async () => {
+  const page = { evaluate: source => runInNewContext(source, { document: { getElementById: () => null } }) };
+  await assert.rejects(waitForTouchConfirmation(page, { mobile: true }), /Missing #appVersion/);
+});
+
+test('P6 rejects missing and malformed worker reports at their assigned offset', async () => {
+  for (const bad of [null, { checks: '390-dark' }, { shots: [null] }, { checks: ['390-dark', 42] }, { checks: ['390-dark', , '390-dark: valid'] }]) {
+    await assert.rejects(runP6Viewports((views, offset) => {
+      const result = report(views);
+      if (offset !== 3) return result;
+      return bad && { ...result, ...bad };
+    }, 6), /invalid P6 (checks|shots) at offset 3/);
   }
 });
 
