@@ -49,10 +49,22 @@ test('no summary for empty or single-day selections, even with multiple closes o
   assert.ok(ix.dates.length > 1);
   const two = index([close(1, mon, '4'), close(2, tue, '7'), close(3, tue, '-2')]);
   for (const report of [profile(index([])), real, profile(two, ['j'], M.periodOf('day', tue, today))]) {
+    const panel = doc(report);
     assert.equal(report.cadence, null);
-    assert.equal(doc(report).querySelector('#dailyCadence'), null);
-    assert.equal(doc(report).querySelectorAll('dd').length, report.count ? 6 : 0);
+    assert.equal(panel.querySelector('#dailyCadence'), null);
+    assert.equal(panel.querySelectorAll('dd').length, report.count ? 6 : 0);
   }
+});
+
+test('the 23-hour Vienna spring day includes both sides of the skipped hour and ends at local midnight', () => {
+  const end = '2026-03-29', now = '2026-03-29T22:00:00.000Z';
+  const trades = [close(1, '2026-03-28T22:59:59.999Z', '-1'), close(2, '2026-03-28T23:00:00.000Z', '1'),
+    close(3, '2026-03-29T00:59:59.999Z', '2'), close(4, '2026-03-29T01:00:00.000Z', '3'),
+    close(5, at(now, -0.001), '4'), close(6, now, '-100')];
+  const ix = index(trades, { trackingStart: '2026-03-28', days: [] }, now);
+  const report = M.tradeProfile(ix, M.periodOf('week', end, '2026-03-30'), ['j'], '2026-03-30');
+  assert.deepEqual(report.cadence, { days: 2, up: 1, down: 1, flat: 0, average: units('4.5'),
+    best: { date: end, count: 4, net: units('10') }, worst: { date: '2026-03-28', count: 1, net: units('-1') } });
 });
 
 test('Vienna midnight, period, tracking start, today and the earlier of generation and receipt bound the same closes', () => {

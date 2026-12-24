@@ -50,7 +50,8 @@ const PAIR = [['1440', 'light'], ['390', 'dark']];
 const ALL = [...STANDARD, ['360', 'light'], ['360', 'dark']];
 const HINT = [...ALL, ['768', 'light'], ['768', 'dark']];
 const auditChecks = width => ['390', '360'].includes(width) ? 19 : 17;
-export const p4ViewKey = (group, family, width = '', theme = '') => [group, family, width, theme].filter(Boolean).join('/');
+export const p4ViewKey = (group, family, width = '', theme = '') =>
+  `${group}/${family}${width ? '/' + width : ''}${theme ? '/' + theme : ''}`;
 
 // Call-site families found in public/joe/*.js, scoped to Results and the
 // shared board shell it renders. Each path has ONE exercised representative.
@@ -200,25 +201,35 @@ export const P4_VIEWS = createP4Views();
 export function validateP4Views(views) {
   validateP4Scenarios(P4_SCENARIOS);
   const byName = new Map();
+  const paths = new Map(P4_DATE_PATHS.map(path => [path.name, path.representative]));
   const groups = new Set(P4_SCENARIOS.map(s => s.name));
+  let total = 0;
   for (const view of views) {
-    if (!view || !view.name || byName.has(view.name) || !groups.has(view.group) ||
+    if (!view || !view.name || !view.family || byName.has(view.name) || !groups.has(view.group) ||
       view.name !== p4ViewKey(view.group, view.family, view.width, view.theme)) throw new Error('Every P4 view needs a unique declared name and group');
     if (!Object.hasOwn(view, 'zoneSensitive') || typeof view.zoneSensitive !== 'boolean') {
       throw new Error(`P4 view ${view.name} must explicitly declare zoneSensitive: true or false`);
     }
-    if (!Number.isSafeInteger(view.checks) || view.checks < 0) throw new Error(`Invalid check count for ${view.name}`);
+    const { checks } = view;
+    if (!Number.isSafeInteger(checks) || checks < 0 || !Number.isSafeInteger(total + checks)) {
+      throw new Error(`Invalid check count for ${view.name}`);
+    }
+    total += checks;
     if (!['host', 'date', 'layout', 'budget'].includes(view.coverage) || !view.reason) throw new Error(`Missing coverage/reason for ${view.name}`);
     if (view.coverage === 'host' && !view.zoneSensitive) throw new Error(`Host view must be zoneSensitive: ${view.name}`);
     if (view.group === 'budget' && view.zoneSensitive) throw new Error('P4 budget runs only in the full gate');
+    if (!Array.isArray(view.datePaths)) throw new Error(`Missing P4 date paths for ${view.name}`);
+    for (const name of view.datePaths) {
+      if (paths.get(name) !== view.name || !view.zoneSensitive || !checks) {
+        throw new Error(`Invalid P4 date path ${name} on ${view.name}`);
+      }
+      paths.delete(name);
+    }
     byName.set(view.name, view);
   }
   if (!views.some(v => v.group === 'host-timezone' && v.zoneSensitive)) throw new Error('P4 host-timezone must always run');
-  for (const path of P4_DATE_PATHS) {
-    const view = byName.get(path.representative);
-    if (!view?.zoneSensitive || !view.datePaths?.includes(path.name)) {
-      throw new Error(`P4 date path ${path.name} needs its declared representative: ${path.representative}`);
-    }
+  for (const [name, representative] of paths) {
+    throw new Error(`P4 date path ${name} needs its declared representative: ${representative}`);
   }
   for (const name of P4_ZONE_VARIANTS) {
     if (!byName.get(name)?.zoneSensitive) throw new Error(`P4 measured zone variant must run: ${name}`);
@@ -251,7 +262,7 @@ export function selectP4Scenarios(options = {}, views = P4_VIEWS) {
 // long as states + r1 + ingress + period-hint. On two browsers split that
 // second batch with the parent. Phone measurements stay on the parent.
 export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
-  if (focused || cpus < 4) return [];
+  if (focused || !Number.isSafeInteger(cpus) || cpus < 4) return [];
   let batches;
   if (zoneSubset) {
     // On three browsers, pair partial-days with the short fixture and
@@ -268,8 +279,9 @@ export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
   return batches.map(batch => batch.filter(name => selectedNames.has(name))).filter(batch => batch.length);
 }
 
-export function summarizeP4Views(views, full = P4_VIEWS) {
-  const checks = views.reduce((n, v) => n + v.checks, 0);
+// The full inventory is identical for every mode in one plan. Recount it
+// for each new plan so a changed fixture drop is always reflected.
+export function createP4Summarizer(full) {
   const groups = new Map(P4_SCENARIOS.map(({ name }) => [name, { name, sensitive: 0, independent: 0 }]));
   let fullChecks = 0;
   for (const view of full) {
@@ -278,36 +290,60 @@ export function summarizeP4Views(views, full = P4_VIEWS) {
     if (view.zoneSensitive) group.sensitive++;
     else group.independent++;
   }
-  return { views: views.length, checks, fullChecks, share: checks / fullChecks, groups: [...groups.values()] };
+  const inventory = Object.freeze([...groups.values()].map(Object.freeze));
+  return views => {
+    const checks = views === full ? fullChecks : views.reduce((n, v) => n + v.checks, 0);
+    return { views: views.length, checks, fullChecks, share: checks / fullChecks, groups: inventory };
+  };
+}
+
+export function summarizeP4Views(views, full = P4_VIEWS) {
+  return createP4Summarizer(full)(views);
 }
 
 // Reconcile declared counts against the real gate, including checks emitted
 // by the shared craft audit. A forgotten view or a lost check fails CI rather
 // than making the static subset look smaller than it is.
 export function createP4ViewRecorder(views) {
-  const expected = new Map(views.map(v => [v.name, v.checks]));
-  const observed = new Map();
+  const expected = new Map(), entered = [];
+  for (const { name, checks } of views) {
+    if (typeof name !== 'string' || !name) throw new Error('Missing P4 view name');
+    if (expected.has(name)) throw new Error(`Duplicate P4 view: ${name}`);
+    if (!Number.isSafeInteger(checks) || checks < 0) throw new Error(`Invalid check count for ${name}`);
+    expected.set(name, { name, checks, observed: undefined });
+  }
   let current, snapshot;
   return {
     enter(name) {
-      if (!expected.has(name)) throw new Error(`Unselected P4 view: ${name}`);
-      current = name;
-      if (!observed.has(name)) {
-        observed.set(name, 0);
+      const view = expected.get(name);
+      if (!view) throw new Error(`Unselected P4 view: ${name}`);
+      // Resolve the view once. Every assertion in this block updates the same counter.
+      current = view;
+      if (view.observed === undefined) {
+        view.observed = 0;
+        entered.push(view);
         snapshot = undefined;
       }
     },
     record(count = 1) {
       if (!current) throw new Error('P4 check outside a declared view');
-      observed.set(current, observed.get(current) + count);
+      if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(current.observed + count)) {
+        throw new Error(`Invalid observed check count for ${current.name}`);
+      }
+      current.observed += count;
       snapshot = undefined;
     },
     // The report reads counts once per row. Share one immutable snapshot
     // between changes, including while merging worker counts.
-    counts() { return snapshot ??= Object.freeze(Object.fromEntries(observed)); },
+    counts() {
+      return snapshot ??= Object.freeze(Object.fromEntries(entered.map(v => [v.name, v.observed])));
+    },
     errors() {
-      return [...expected].flatMap(([name, checks]) => observed.has(name) && observed.get(name) === checks ? [] :
-        [`${name}: expected ${checks} checks; observed ${observed.has(name) ? observed.get(name) : 'view not entered'}`]);
+      const errors = [];
+      for (const { name, checks, observed } of expected.values()) {
+        if (observed !== checks) errors.push(`${name}: expected ${checks} checks; observed ${observed ?? 'view not entered'}`);
+      }
+      return errors;
     },
   };
 }
@@ -318,7 +354,7 @@ export function createP4ViewRecorder(views) {
 export function parseResultsGateArgs(args) {
   if (!args.length) args = ['UTC', 'America/New_York'];
   const explicit = args.some(arg => arg.startsWith('--'));
-  const plan = [];
+  const plan = [], directories = new Set();
   let mode = explicit ? null : 'full', needsZone = false;
   for (const arg of args) {
     if (arg === '--full' || arg === '--subset') {
@@ -330,7 +366,9 @@ export function parseResultsGateArgs(args) {
     if (arg.startsWith('-')) throw new Error(`Unknown Results gate option: ${arg}`);
     if (!mode) throw new Error('Use positional zones alone, or introduce every group with --full/--subset');
     new Intl.DateTimeFormat('en', { timeZone: arg });
-    if (plan.some(run => run.timeZone === arg)) throw new Error(`Duplicate Results gate zone: ${arg}`);
+    const directory = arg.replaceAll('/', '-').toLowerCase();
+    if (directories.has(directory)) throw new Error(`Duplicate Results gate zone: ${arg}`);
+    directories.add(directory);
     plan.push({ timeZone: arg, mode });
     needsZone = false;
   }

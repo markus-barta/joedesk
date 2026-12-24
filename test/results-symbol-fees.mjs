@@ -95,6 +95,17 @@ test('gaps include missing summaries and partial days with no fills, but an ordi
   assert.equal(fees(missing, ['j'], 'day').incomplete, false);
 });
 
+test('fees stay readable through 59,999 ms and go stale at exactly 60 seconds on either clock', () => {
+  const problem = (ctx, now) => feeProblem(resultsView({ ...ctx, now, states: boardStates(ctx.feeds, now) }));
+  const ctx = context();
+  assert.match(problem(ctx, at(NOW, -0.001)), /ahead of the board clock/);
+  assert.equal(problem(ctx, NOW), '');
+  assert.equal(problem(ctx, at(NOW, 59.999)), '');
+  assert.match(problem(ctx, at(NOW, 60)), /stale/);
+  assert.equal(problem(context({ generatedAt: at(NOW, -59.999) }), NOW), '');
+  assert.match(problem(context({ generatedAt: at(NOW, -60) }), NOW), /stale/);
+});
+
 test('no fee claims from missing, old, rejected or non-authoritative records or an unknown clock', () => {
   const ctx = context({ trades: [close('one', 'ABC', '2', '1')] });
   assert.match(feeProblem(resultsView({ feeds: {}, states: boardStates({}, NOW), now: NOW })), /no data received/);

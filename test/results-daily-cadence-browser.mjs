@@ -2,17 +2,16 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, ingress, scenario, startBoard, valid } from '../scripts/browser/board.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, load, screenshot, settle, THEMES, waitFor } from '../scripts/browser/shots.mjs';
+import { NOW, at, ingress, valid } from '../scripts/browser/board.mjs';
+import { startResultsTest, withTradeSummaries } from '../scripts/browser/results.mjs';
+import { configure, screenshot, settle, THEMES, waitFor } from '../scripts/browser/shots.mjs';
 
 const phone = { width: 390, height: 844, mobile: true }, desktop = { width: 1440, height: 900, mobile: false };
 const panel = "document.querySelector('#tradeProfile')";
 const cadence = "document.querySelector('#dailyCadence')";
 
 async function checkLayout(page, viewport, theme, name) {
-  const tag = `${name}-${viewport.width}-${theme}`;
+  const tag = `cadence-${name}-${viewport.width}-${theme}`;
   const layout = await page.evaluate(`(() => {
     const bad = [...document.querySelectorAll('#dailyCadence, #dailyCadence :is(div, h4, p)')].filter(el => {
       const box = el.getBoundingClientRect(), range = document.createRange();
@@ -21,41 +20,22 @@ async function checkLayout(page, viewport, theme, name) {
         getComputedStyle(el).textOverflow === 'ellipsis' || [...range.getClientRects()].some(r =>
           r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1);
     }).map(el => el.outerHTML);
-    return { theme: getComputedStyle(document.documentElement).colorScheme, width: innerWidth,
+    return { theme: getComputedStyle(document.documentElement).colorScheme, width: innerWidth, height: innerHeight,
       overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, bad };
   })()`);
-  assert.deepEqual(layout, { theme, width: viewport.width, overflow: false, bad: [] }, tag);
+  assert.deepEqual(layout, { theme, width: viewport.width, height: viewport.height, overflow: false, bad: [] }, tag);
   if (process.env.JOED_QA_DIR) await screenshot(page, viewport, join(process.env.JOED_QA_DIR, `${tag}.png`), { selector: '#tradeProfile' });
 }
 
 test('trading days follow the period, desk and report in light and dark at 390 and 1440 px', async t => {
-  const { snapshot, history } = scenario(), board = await startBoard({ history });
-  t.after(() => board.close());
-  board.setNow(NOW);
-  await board.push(snapshot);
-  const record = ingress(designResults());
-  await board.pushResults(record);
-  const browser = await launch();
-  t.after(() => browser.close());
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
-  const click = async selector => {
-    await page.evaluate(`document.querySelector('${selector}').click()`);
-    await settle(page);
-  };
-  const refresh = async condition => {
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, condition);
-    await settle(page);
-  };
+  const { board, page, record, click, toggle, refresh } = await startResultsTest(t, phone, { preload: true });
   const rows = () => page.evaluate(`[...document.querySelectorAll('#dailyCadence h4, #dailyCadence p')]
     .map(el => el.textContent.replace(/\\s+/g, ' ').trim())`);
   const absent = async () => assert.equal(await page.evaluate(`${cadence} === null`), true);
 
-  await configure(page, phone, 'light');
-  await load(page, board.url, 'results');
   await waitFor(page, panel);
   await absent();
-  await click('#tradeProfile summary');
+  await toggle('#tradeProfile');
   for (const viewport of [phone, desktop]) for (const theme of THEMES) {
     await configure(page, viewport, theme);
     await settle(page);
@@ -74,15 +54,15 @@ test('trading days follow the period, desk and report in light and dark at 390 a
     await click('#deskSeg [data-desk="all"]');
   }
 
-  await click('#tradeProfile summary');
+  await toggle('#tradeProfile');
   await click('#periodSeg [data-period="month"]');
   await absent();
-  await click('#tradeProfile summary');
+  await toggle('#tradeProfile');
   assert.equal((await rows())[0], '9 trading days · 6 up · 3 down');
-  await click('#symbolFees summary');
+  await toggle('#symbolFees');
   assert.ok(await page.evaluate("document.querySelector('#feeReport tfoot') !== null"));
   assert.equal(await page.evaluate("document.querySelectorAll('#tiles .tile').length"), 8);
-  await click('#symbolFees summary');
+  await toggle('#symbolFees');
 
   board.setNow(at(NOW, 75));
   await refresh(`${panel}.innerText.includes('stale')`);

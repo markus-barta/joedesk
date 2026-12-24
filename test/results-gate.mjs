@@ -9,7 +9,7 @@ import { assessBudgetCheck, budgetAttemptLine } from '../scripts/browser/machine
 import * as guards from '../scripts/browser/ratio-guard.mjs';
 import { P4_SCENARIOS, P4_VIEWS, P4_DATE_PATHS, P4_ZONE_VARIANTS, P4_VIEW_DEPENDENCIES, createP4Views, createP4ViewRecorder, p4ViewKey, validateP4Scenarios, validateP4Views, selectP4Scenarios, selectP4Views, summarizeP4Views, parseResultsGateArgs } from '../scripts/results-gate-plan.mjs';
 import { runResultsGate } from '../scripts/run-results-gate.mjs';
-import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
+import { realResultsFixtureNames } from '../scripts/results-fixtures.mjs';
 import { VIEWPORTS, THEMES } from '../scripts/browser/shots.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 
@@ -17,7 +17,7 @@ const p4 = readFileSync(new URL('../scripts/browser-p4.mjs', import.meta.url), '
 const names = scenarios => scenarios.map(s => s.name);
 const prArgs = ['--full', 'Europe/Vienna', '--subset', 'UTC', 'America/New_York'];
 const prPlan = [{ timeZone: 'Europe/Vienna', mode: 'full' }, { timeZone: 'UTC', mode: 'subset' }, { timeZone: 'America/New_York', mode: 'subset' }];
-const realFixtureNames = realResultsFixtures().map(f => f.name);
+const realFixtureNames = realResultsFixtureNames();
 const fullViews = createP4Views(realFixtureNames);
 
 test('P4 inventory covers executable groups and explicitly classifies every view before browser startup', () => {
@@ -134,6 +134,7 @@ test('every documented date code path declares exactly one exercised representat
   assert.deepEqual(documented, declared);
   assert.equal(new Set(declared.map(path => path.name)).size, declared.length);
   const selected = selectP4Views({ zoneSubset: true });
+  const sources = new Map();
   for (const path of declared) {
     const representatives = selected.filter(v => v.datePaths.includes(path.name));
     assert.deepEqual(names(representatives), [path.representative], path.name);
@@ -142,7 +143,8 @@ test('every documented date code path declares exactly one exercised representat
     assert.ok(representatives[0].checks > 0, `${path.name}: actually asserted, not just a screenshot`);
     for (const source of path.source.split('; ')) {
       const [file, helpers] = source.split(': ');
-      const content = readFileSync(new URL(`../public/joe/${file}`, import.meta.url), 'utf8');
+      if (!sources.has(file)) sources.set(file, readFileSync(new URL(`../public/joe/${file}`, import.meta.url), 'utf8'));
+      const content = sources.get(file);
       for (const helper of helpers.split(', ')) assert.match(content, new RegExp(`\\b${helper}\\b`), path.source);
     }
     assert.throws(() => validateP4Views(P4_VIEWS.map(v => v.name === path.representative ? { ...v, zoneSensitive: false } : v)), /date path/);
@@ -160,6 +162,16 @@ test('every documented date code path declares exactly one exercised representat
   assert.doesNotMatch(p4, /requireView\('(?:states|partial-days)'/);
   assert.match(p4, /if \(calendarSelected\) \{/);
   assert.match(p4, /if \(!hasViews\('period-hint'/);
+});
+
+test('date path metadata rejects duplicates, strings, unknown paths and representatives with zero checks', () => {
+  const { name, representative } = P4_DATE_PATHS[0];
+  const view = P4_VIEWS.find(v => v.name === representative);
+  for (const change of [{ datePaths: view.datePaths.join(',') }, { datePaths: [...view.datePaths, name] },
+    { datePaths: [...view.datePaths, 'not-declared'] }, { checks: 0 }]) {
+    assert.throws(() => validateP4Views(P4_VIEWS.map(v => v === view ? { ...v, ...change } : v)), /date path/);
+  }
+  assert.throws(() => validateP4Views(P4_VIEWS.map(v => v === view ? { ...v, checks: Number.MAX_SAFE_INTEGER } : v)), /Invalid check count/);
 });
 
 test('P4 static counts reconcile to the baseline plus real fixtures and the subset stays at most 25%', t => {
@@ -211,6 +223,30 @@ test('P4 observed view counts detect dropped checks, omitted views and unselecte
   assert.match(incomplete.errors().join('\n'), /view not entered/);
 });
 
+test('P4 rejects invalid worker counts without changing the last good snapshot', () => {
+  const gallery = { name: 'gallery', checks: 0 }, host = { name: 'host', checks: 3 };
+  assert.throws(() => createP4ViewRecorder([{ checks: 0 }]), /Missing P4 view name/);
+  assert.throws(() => createP4ViewRecorder([{ ...gallery, checks: NaN }]), /Invalid check count/);
+  assert.throws(() => createP4ViewRecorder([gallery, gallery]), /Duplicate P4 view/);
+  const recorder = createP4ViewRecorder([gallery, host]);
+  recorder.enter('gallery');
+  recorder.record(0);
+  recorder.enter('host');
+  recorder.record(3);
+  const good = recorder.counts();
+  for (const value of [-1, 0.5, '1', null, NaN, Infinity, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => recorder.record(value), /Invalid observed check count/);
+    assert.equal(recorder.counts(), good);
+    assert.deepEqual(recorder.errors(), []);
+  }
+  assert.deepEqual(good, { gallery: 0, host: 3 });
+  recorder.enter('gallery');
+  recorder.enter('host');
+  recorder.record();
+  assert.deepEqual(Object.entries(recorder.counts()), [['gallery', 0], ['host', 4]]);
+  assert.deepEqual(good, { gallery: 0, host: 3 }, 'later counts leave earlier snapshots intact');
+});
+
 test('retained-midnight DATA acceptance belongs to each selected view, never the preceding today view', async () => {
   // Execute the actual push/selection/check statements without launching a
   // browser. Stop before page setup; the two existing layout checks are
@@ -260,7 +296,8 @@ test('Results gate CLI preserves positional/default full runs and parses explici
     [prPlan[1], prPlan[0], prPlan[2]]);
   for (const args of [['--full'], ['--subset'], ['--full', '--subset', 'UTC'], ['--subset', 'UTC', '--full'],
     ['UTC', '--subset', 'America/New_York'], ['--unknown', 'UTC'], ['-x'], ['Mars/Olympus_Mons'],
-    ['--full', 'Europe/Vienna', '--subset', 'Mars/Olympus_Mons'], ['--full', 'UTC', '--subset', 'UTC']]) {
+    ['--full', 'Europe/Vienna', '--subset', 'Mars/Olympus_Mons'], ['--full', 'UTC', '--subset', 'UTC'],
+    ['--full', 'Europe/Vienna', '--subset', 'europe/vienna']]) {
     assert.throws(() => parseResultsGateArgs(args), undefined, args.join(' '));
   }
 });
@@ -270,7 +307,7 @@ test('Results gate launches the planned modes sequentially with isolated zone ar
   t.after(() => discard(dir, 'Results gate planning test'));
   for (const args of [prArgs, ['UTC', 'Europe/Vienna', 'America/New_York']]) {
     const qaRoot = join(dir, args === prArgs ? 'pr' : 'push'), launched = [];
-    const status = runResultsGate(args, { qaRoot, spawn: (command, childArgs, options) => {
+    const status = runResultsGate(args, { qaRoot, env: {}, spawn: (command, childArgs, options) => {
       assert.equal(command, process.execPath);
       assert.ok(childArgs[0].endsWith('/scripts/browser-p4.mjs'));
       assert.equal(options.stdio, 'inherit');
@@ -289,7 +326,7 @@ test('Results gate launches the planned modes sequentially with isolated zone ar
       const views = selectP4Views({ zoneSubset: run.mode === 'subset' }, fullViews);
       const summary = summarizeP4Views(views, fullViews);
       assert.equal(section.includes('`budget/render`'), run.mode === 'full');
-      for (const name of names(views)) assert.ok(section.includes(`\`${name}\``));
+      assert.deepEqual(section.trim().split('\n'), views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`));
       assert.ok(index.includes(`| ${run.timeZone} | ${run.mode} | ${views.length} | ${summary.checks} | ${(100 * summary.share).toFixed(2)}% |`));
       assert.equal(section.includes('`trade-amount/rows/390/dark`'), run.mode === 'full');
     }
@@ -305,16 +342,16 @@ test('Results gate validates all zones before launch and stops with the failing 
   const dir = scratch('joed-results-gate-fail-');
   t.after(() => discard(dir, 'Results gate failure test'));
   const invalidRoot = join(dir, 'invalid');
-  assert.throws(() => runResultsGate(['UTC', 'Invalid/Zone'], { qaRoot: invalidRoot,
+  assert.throws(() => runResultsGate(['UTC', 'Invalid/Zone'], { qaRoot: invalidRoot, env: {},
     spawn: () => assert.fail('invalid plan must not launch') }));
   assert.equal(existsSync(invalidRoot), false);
-  for (const childStatus of [2, null]) {
+  for (const childStatus of [2, 255, null, 256, -1, '0', undefined]) {
     const qaRoot = join(dir, String(childStatus));
     let launched = 0;
-    assert.equal(runResultsGate(prArgs, { qaRoot, spawn: () => {
+    assert.equal(runResultsGate(prArgs, { qaRoot, env: {}, spawn: () => {
       launched++;
-      return { status: childStatus };
-    } }), childStatus ?? 1);
+      return childStatus === undefined ? undefined : { status: childStatus };
+    } }), [2, 255].includes(childStatus) ? childStatus : 1);
     assert.equal(launched, 1);
     const index = readFileSync(join(qaRoot, 'index.md'), 'utf8');
     const full = summarizeP4Views(fullViews, fullViews);
@@ -337,7 +374,7 @@ test('Results index fails a child with a spawn error or signal even with a zero 
   t.mock.method(console, 'error', () => {});
   for (const failure of [{ error: new Error('spawn failed') }, { signal: 'SIGTERM' }]) {
     let calls = 0;
-    assert.equal(runResultsGate(prArgs, { qaRoot, spawn() { calls++; return { status: 0, ...failure }; } }), 1);
+    assert.equal(runResultsGate(prArgs, { qaRoot, env: {}, spawn() { calls++; return { status: 0, ...failure }; } }), 1);
     assert.equal(calls, 1);
     assert.match(readFileSync(join(qaRoot, 'index.md'), 'utf8'), /Europe\/Vienna .*\| failed \|/);
   }
