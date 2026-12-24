@@ -1,4 +1,3 @@
-import './history-unlimited-retention.mjs';
 import './server-history-hardening.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -25,8 +24,9 @@ const { basisKey } = await import('../public/joe/history-model.js');
 
 const samples = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const T0 = '2026-10-24T21:59:59.000Z';
+const startMs = Date.parse(T0);
 const eur = amount => ({ amount, currency: 'EUR' });
-const at = seconds => new Date(Date.parse(T0) + seconds * 1000).toISOString();
+const at = seconds => new Date(startMs + seconds * 1000).toISOString();
 function snapshot(seq = 101, t = T0) {
   const value = structuredClone(samples.data); delete value.receivedAt;
   value.seq = seq; value.generatedAt = value.safety.gateway.checkedAt = t;
@@ -42,10 +42,14 @@ function point(value = snapshot(), previous = {}) {
   return appendAccountHistory(emptyAccountHistory(), received,
     panelStates({ data: { value: received } }, received.receivedAt, previous), received.receivedAt).points[0];
 }
+function emptyStore(t) {
+  const dataDir = scratch('joed-150-account-');
+  t.after(() => discard(dataDir, 'JOED-150 account history'));
+  return dataDir;
+}
 function setup(t, options = {}) {
-  const dataDir = options.dataDir ?? scratch('joed-150-account-');
-  if (!options.dataDir) t.after(() => discard(dataDir, 'JOED-150 account history'));
-  const model = createReadModel({ dataDir, clock: () => T0, ...options });
+  const dataDir = emptyStore(t);
+  const model = createReadModel({ clock: () => T0, ...options, dataDir });
   return { dataDir, model };
 }
 const accountAt = (t, equity = eur('1'), cash = eur('0')) => ({ observedAt: t, equity, cash,
@@ -279,7 +283,7 @@ test('compaction cannot hide duplicate or out-of-order input before store valida
 });
 
 test('bounded store reads handle short reads and treat concurrent growth as an I/O failure', t => {
-  const { dataDir } = setup(t), file = join(dataDir, 'account-history.json');
+  const dataDir = emptyStore(t), file = join(dataDir, 'account-history.json');
   const value = { seq: 1 }, original = JSON.stringify(value);
   writeFileSync(file, original);
   const read = fs.readSync;
@@ -296,7 +300,7 @@ test('bounded store reads handle short reads and treat concurrent growth as an I
 });
 
 test('failed staging and rename leave the committed file intact and retryable', t => {
-  const { dataDir } = setup(t), file = join(dataDir, 'account-history.json');
+  const dataDir = emptyStore(t), file = join(dataDir, 'account-history.json');
   atomicWrite(file, { seq: 1 }, 100);
   for (const method of ['writeFileSync', 'fsyncSync', 'renameSync']) {
     const fail = t.mock.method(fs, method, () => { throw new Error('injected failure'); });
@@ -316,7 +320,7 @@ test('failed staging and rename leave the committed file intact and retryable', 
 });
 
 test('an interrupted store uses a fresh inode and cannot publish or remove a swapped staging file', t => {
-  const { dataDir } = setup(t), file = join(dataDir, 'account-history.json'), tmp = file + '.next';
+  const dataDir = emptyStore(t), file = join(dataDir, 'account-history.json'), tmp = file + '.next';
   writeFileSync(tmp, 'incomplete');
   const stale = fs.openSync(tmp, 'r');
   try {
@@ -335,7 +339,7 @@ test('an interrupted store uses a fresh inode and cannot publish or remove a swa
 });
 
 test('a failed continuity read never quarantines or overwrites healthy gap evidence', t => {
-  const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
+  const dataDir = emptyStore(t), file = join(dataDir, 'history-continuity.json');
   const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
   writeFileSync(file, JSON.stringify(claims));
   const open = fs.openSync;
@@ -440,7 +444,10 @@ test('desk compaction timing and size count only the original v2 desk envelope',
 });
 
 test('account compaction is bounded independently and preserves account extrema and gap edges', () => {
-  const points = Array.from({ length: 10001 }, (_, i) => ({ t: at(i), account: accountAt(at(i)) }));
+  const points = Array.from({ length: 10001 }, (_, i) => {
+    const t = at(i);
+    return { t, account: accountAt(t) };
+  });
   points[31].account.equity = eur('-100'); points[32].account.equity = eur('90000');
   points[47].account = accountAt(at(47), null);
   const selected = compactAccountPoints(points);
@@ -512,7 +519,7 @@ test('JOED-185 (e): 14 days at 30 seconds with independent field extrema fit bel
 });
 
 test('legacy desk file remains v2 with no account extensions; account series starts independently', t => {
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   const legacy = { ...structuredClone(samples.history), sizeBytes: 0 }; measureHistory(legacy);
   const file = join(dataDir, 'history-state.json');
   atomicWrite(file, historyEnvelope(legacy), HISTORY_CAP);
@@ -580,7 +587,7 @@ test('late account observations advance each field independently without regress
 });
 
 test('daily closes persist with mode 0600, and both series survive restart beyond 14 days', t => {
-  const { dataDir } = setup(t); let now = T0;
+  const dataDir = emptyStore(t); let now = T0;
   let model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(snapshot()).accountClosesReason, null);
   const file = join(dataDir, 'account-closes-state.json');
@@ -601,7 +608,7 @@ test('daily closes persist with mode 0600, and both series survive restart beyon
 });
 
 test('daily close uses the actual account observation day, not a new transport day', t => {
-  let now = T0; const { dataDir } = setup(t);
+  let now = T0; const dataDir = emptyStore(t);
   const model = createReadModel({ dataDir, clock: () => now });
   model.accept(snapshot());
   const file = join(dataDir, 'account-closes-state.json'), original = readFileSync(file, 'utf8');
@@ -691,7 +698,7 @@ for (const [name, format, cap] of [
   });
 
   test(`${name}: a later corruption receives a new loss timestamp and preserved name`, t => {
-    const { dataDir } = setup(t), file = join(dataDir, name);
+    const dataDir = emptyStore(t), file = join(dataDir, name);
     writeFileSync(file, '{');
     const first = createReadModel({ dataDir, clock: () => T0 });
     first.accept(snapshot());
@@ -711,7 +718,7 @@ for (const [name, format, cap] of [
   test(`${name}: damaged bytes survive the next write and discontinuity survives restart`, t => {
     for (const body of [null, '{', JSON.stringify({ format: 'wrong' }),
       JSON.stringify({ format, value: { invalid: true } }), ' '.repeat(cap + 1)]) {
-      const { dataDir } = setup(t), file = join(dataDir, name);
+      const dataDir = emptyStore(t), file = join(dataDir, name);
       if (body !== null) writeFileSync(file, body);
       let model = createReadModel({ dataDir, clock: () => T0 });
       assert.equal(length(series(model)), 0);
@@ -737,7 +744,7 @@ for (const [name, format, cap] of [
 
   test(`${name}: future versions are read-only and never overwritten or moved`, t => {
     for (const version of [2, 10, 100]) {
-      const { dataDir } = setup(t), file = join(dataDir, name);
+      const dataDir = emptyStore(t), file = join(dataDir, name);
       const body = JSON.stringify({ format: format.replace(/v1$/, `v${version}`), value: { future: true },
         ...(version === 100 ? { padding: ' '.repeat(cap) } : {}) });
       writeFileSync(file, body);
@@ -757,7 +764,7 @@ for (const [name, format, cap] of [
   test(`${name}: a complete future format header protects a truncated or non-UTF-8 payload`, t => {
     const header = Buffer.from(`{"format":"${format.replace(/v1$/, 'v20')}","value":`);
     for (const body of [header, Buffer.concat([header, Buffer.from([0xff])])]) {
-      const { dataDir } = setup(t), file = join(dataDir, name);
+      const dataDir = emptyStore(t), file = join(dataDir, name);
       writeFileSync(file, body);
       const model = createReadModel({ dataDir, clock: () => T0 });
       assert.equal(series(model).reason, 'store_version_unsupported');
@@ -768,7 +775,7 @@ for (const [name, format, cap] of [
   });
 
   test(`${name}: recovery journal survives interruption after preserving damaged bytes`, t => {
-    const { dataDir } = setup(t), file = join(dataDir, name), body = '{';
+    const dataDir = emptyStore(t), file = join(dataDir, name), body = '{';
     writeFileSync(file, body);
     const model = createReadModel({ dataDir, clock: () => T0, write: (target, ...args) => {
       if (target === file) throw new Error('synthetic recovery interruption');
@@ -787,7 +794,7 @@ for (const [name, format, cap] of [
   });
 
   test(`${name}: failed preservation journal cannot overwrite damaged bytes`, t => {
-    const { dataDir } = setup(t), file = join(dataDir, name), body = '{';
+    const dataDir = emptyStore(t), file = join(dataDir, name), body = '{';
     writeFileSync(file, body);
     const model = createReadModel({ dataDir, clock: () => T0, write: (target, ...args) => {
       if (target === `${file}.discontinuity.json`) throw new Error('synthetic journal failure');
@@ -801,7 +808,7 @@ for (const [name, format, cap] of [
   });
 
   test(`${name}: a recovery retry cannot overwrite a newly occupied preservation name`, t => {
-    const { dataDir } = setup(t), file = join(dataDir, name);
+    const dataDir = emptyStore(t), file = join(dataDir, name);
     writeFileSync(file, '{partial');
     let now = T0;
     const model = createReadModel({ dataDir, clock: () => now, write: (target, ...args) => {
@@ -823,7 +830,7 @@ for (const [name, format, cap] of [
 
 for (const committed of [false, true]) test(`short account write failure is independent (committed=${committed})`, t => {
   let now = T0, fail = false;
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   const model = createReadModel({ dataDir, clock: () => now, write: (file, ...args) => {
     if (fail && basename(file) === 'account-history-state.json') {
       if (committed) atomicWrite(file, ...args);
@@ -856,7 +863,7 @@ test('daily store keeps over six years without rolling off the first close', t =
   assert.ok(value.days.length < ACCOUNT_CLOSES_DAYS);
   assert.ok(Date.parse(value.days.at(-1).t) - Date.parse(value.days[0].t) > 5 * 366 * 86400000);
   assert.ok(Buffer.byteLength(JSON.stringify(accountClosesEnvelope(value))) < ACCOUNT_CLOSES_CAP);
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   atomicWrite(join(dataDir, 'account-closes-state.json'), accountClosesEnvelope(value), ACCOUNT_CLOSES_CAP);
   assert.deepEqual(createReadModel({ dataDir }).accountHistory().dailyCloses.days, value.days);
 });
@@ -877,7 +884,7 @@ test('invalid daily/account shapes fail closed, including duplicate dates and un
 
 for (const committed of [false, true]) test(`daily write failure is independent and reports an honest reason (committed=${committed})`, t => {
   let now = T0, fail = false;
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   const model = createReadModel({ dataDir, clock: () => now, write: (file, ...args) => {
     if (fail && basename(file) === 'account-closes-state.json') {
       if (committed) atomicWrite(file, ...args);
@@ -896,7 +903,7 @@ for (const committed of [false, true]) test(`daily write failure is independent 
 });
 
 test('desk-history corruption cannot prevent independent short account and daily recording', t => {
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   writeFileSync(join(dataDir, 'history-state.json'), '{');
   const model = createReadModel({ dataDir, clock: () => T0 });
   assert.equal(model.accept(snapshot()).status, 200);
@@ -926,7 +933,7 @@ test('corrupt short account store recovers without affecting desk history or dai
 
 test('replays, frozen generations and rejected ingress do not write history or daily closes', t => {
   let now = T0; const writes = [];
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   const model = createReadModel({ dataDir, clock: () => now, write: (file, ...args) => { writes.push(basename(file)); atomicWrite(file, ...args); } });
   assert.equal(model.accept(snapshot()).status, 200); writes.length = 0;
   assert.equal(model.accept(snapshot()).status, 422); assert.deepEqual(writes, []);
@@ -939,7 +946,7 @@ test('replays, frozen generations and rejected ingress do not write history or d
 });
 
 test('continuity stays read-only on an unclassified read failure and reopens replaced evidence', t => {
-  const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
+  const dataDir = emptyStore(t), file = join(dataDir, 'history-continuity.json');
   const claims = { ...emptyContinuity(7), intervals: [[T0, at(3600)]] };
   writeFileSync(file, JSON.stringify(claims));
   const read = fs.readSync;
@@ -961,7 +968,7 @@ test('continuity stays read-only on an unclassified read failure and reopens rep
 });
 
 test('persisted claims need a sequence, ordered canonical instants and nonoverlapping pairs', t => {
-  const { dataDir } = setup(t), file = join(dataDir, 'history-continuity.json');
+  const dataDir = emptyStore(t), file = join(dataDir, 'history-continuity.json');
   const exact = { ...emptyContinuity(Number.MAX_SAFE_INTEGER),
     intervals: [['0000-01-01T00:00:00.000Z', T0], [T0, '9999-12-31T23:59:59.999Z']] };
   for (const value of [emptyContinuity(), exact]) {
@@ -985,7 +992,7 @@ test('persisted claims need a sequence, ordered canonical instants and nonoverla
 
 test('multi-year restart keeps the 20-minute boundary, exact claims and independent missing-desk gaps', async t => {
   const { toColumns, observedInterval, continuitySeries, coverageUnknownAt } = await import('../public/joe/history-model.js');
-  const { dataDir } = setup(t);
+  const dataDir = emptyStore(t);
   const gap = GAP_MS / 1000, now = at(1100 * 86400);
   const times = [0, gap, 2 * gap + 0.001, 4 * gap, 6 * gap, 8 * gap, 10 * gap].map(at);
   const desk = { money: { equity: eur('0') } };

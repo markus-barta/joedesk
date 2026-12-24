@@ -2,20 +2,15 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
-import { createJoeServer } from '../server.mjs';
+import { boardHttpFixture } from './board-http-fixture.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import release from '../release.json' with { type: 'json' };
 
 const value = { accountStart: { amountEur: 12.34, date: '2024-02-29' } };
 const actor = { 'x-auth-request-user': 'fixture-user' };
 async function setup(t, options = {}) {
-  const dataDir = scratch('joed-155-route-');
-  t.after(() => discard(dataDir, 'board settings route test'));
-  const server = createJoeServer({ dataDir, clock: () => '2026-10-29T10:00:00.000Z', ...options });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const { dataDir, listen } = boardHttpFixture(t, 'joed-155-route-');
+  const { origin: base } = await listen({ clock: () => '2026-10-29T10:00:00.000Z', ...options });
   const headers = { ...actor, origin: base, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
   const request = async (init = {}, route = '/joe/board-settings.json') => {
     const response = await fetch(base + route, init);
@@ -23,8 +18,25 @@ async function setup(t, options = {}) {
     return { status: response.status, body: text ? JSON.parse(text) : null, headers: response.headers };
   };
   const post = (body = value, override = {}) => request({ method: 'POST', headers: { ...headers, ...override }, body: typeof body === 'string' ? body : JSON.stringify(body) });
-  return { dataDir, request, post, headers };
+  return { dataDir, listen, request, post, headers };
 }
+
+test('HTTP fixture stops both listeners before removing a restart store', async t => {
+  const servers = [], closed = [];
+  let dir;
+  await t.test('start two servers with one private store', async t => {
+    const { dataDir, listen } = boardHttpFixture(t, 'joed-155-restart-');
+    dir = dataDir;
+    for (let i = 0; i < 2; i++) {
+      const { server } = await listen();
+      servers.push(server);
+      server.once('close', () => closed.push(fs.existsSync(dir)));
+    }
+  });
+  assert.deepEqual(closed, [true, true]);
+  assert.ok(servers.every(server => !server.listening));
+  if (process.env.CI === 'true') assert.equal(fs.existsSync(dir), false);
+});
 
 test('GET is authenticated, no-store, CSP protected and gives explicit unset reasons', async t => {
   const s = await setup(t);
@@ -93,10 +105,8 @@ test('save, restart read and clear never modify executor policy and log only act
   assert.equal(fs.readFileSync(path.join(s.dataDir, 'fleet-config.json'), 'utf8'), policy);
   assert.equal(fs.existsSync(path.join(s.dataDir, 'fleet-config-actions.json')), false);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(s.dataDir, 'board-settings.json'), 'utf8')), value);
-  const restarted = createJoeServer({ dataDir: s.dataDir });
-  await new Promise(resolve => restarted.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { restarted.closeAllConnections(); restarted.close(resolve); }));
-  assert.deepEqual(await (await fetch(`http://127.0.0.1:${restarted.address().port}/joe/board-settings.json`, { headers: actor })).json(), { ...value, reason: null });
+  const restarted = await s.listen();
+  assert.deepEqual(await (await fetch(`${restarted.origin}/joe/board-settings.json`, { headers: actor })).json(), { ...value, reason: null });
   assert.deepEqual((await s.post({ accountStart: null })).body, { ok: true, accountStart: null, reason: 'unset' });
   assert.deepEqual((await s.request({ headers: actor })).body, { accountStart: null, reason: 'unset' });
   assert.deepEqual(logs.map(log => [log.outcome, log.reason]), [['pending', 'write_started'], ['success', 'saved'], ['pending', 'write_started'], ['success', 'saved']]);

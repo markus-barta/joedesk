@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { basename, join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { createJoeServer } from '../server.mjs';
 import { atomicWrite } from '../server/storage.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardHttpFixture } from './board-http-fixture.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import sample from '../fixtures/valid.json' with { type: 'json' };
+// Start the signed-out feed/page matrix in the first pair of UI files,
+// so its isolated workers can overlap the other renderer suites.
+import './signed-out-pages.mjs';
 
 const { createFeed } = await import('../public/joe/feed.js');
 const { boardHealthPresentation, dataAge } = await import('../public/joe/health.js');
@@ -126,18 +128,17 @@ for (const path of ['page', 'worker']) test(`failed ${path} reads preserve spars
 // Use real HTTP responses, including conditional reads. Only the fixture
 // clock and the choice of which account store can write are controlled here.
 async function board(t, { newerAccountStore = false } = {}) {
-  const dir = scratch('joed-client-feed-');
-  t.after(() => discard(dir, 'client feed fixture'));
+  const feed = createFeed(() => {});
+  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  const { dataDir: dir, listen } = boardHttpFixture(t, 'joed-client-feed-');
   if (newerAccountStore) writeFileSync(join(dir, 'account-history-state.json'), JSON.stringify({ format: 'joedesk.account-history.v2' }));
   const time = { ms: 0, fail: null };
   const clock = () => new Date(Date.parse(sample.data.receivedAt) + time.ms).toISOString();
-  const server = createJoeServer({ dataDir: dir, clock, write(file, ...args) {
+  const { server, origin } = await listen({ clock, write(file, ...args) {
     if (basename(file) === time.fail) throw new Error('fixture write failure');
     atomicWrite(file, ...args);
   } });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
-  const base = `http://127.0.0.1:${server.address().port}/joe/`, request = globalThis.fetch;
+  const base = `${origin}/joe/`, request = globalThis.fetch;
   t.mock.method(globalThis, 'fetch', (url, init) => request(new URL(url, base), {
     ...init, headers: { 'x-auth-request-user': 'synthetic-reader', ...init?.headers },
   }));
@@ -153,8 +154,6 @@ async function board(t, { newerAccountStore = false } = {}) {
   snapshot();
   const { receivedAt, ...results } = sample.results;
   assert.equal(server.readModel.acceptResults(structuredClone(results)).status, 200);
-  const feed = createFeed(() => {});
-  t.after(feed.stop);
   await feed.refresh();
   return { feed, time, snapshot };
 }
@@ -246,6 +245,7 @@ test('Clock rollback survives both cached and cold fleet settings reads until a 
 
 async function renderHistory(t, feed, worker) {
   const account = await import(`../public/joe/account.js?client-feed-${t.name}`);
+  t.after(account.forgetAccountWorker);
   const doc = htmlDocument(`<section id="acctHero">${account.accountSkeleton()}</section>`);
   globalForTest(t, 'document', doc);
   globalForTest(t, 'matchMedia', query => ({ matches: /reduce/.test(query) }));

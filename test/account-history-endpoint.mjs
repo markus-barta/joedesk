@@ -1,3 +1,6 @@
+// Both history entry points run in the contracts and disposable HTTP jobs.
+// Run the long retention/backfill checks alongside compaction and recovery.
+import './history-unlimited-retention.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
@@ -11,9 +14,10 @@ import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
 const T0 = '2026-10-24T21:59:59.000Z';
+const sample = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).data;
 const eur = amount => ({ amount, currency: 'EUR' });
 function snapshot() {
-  const value = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).data;
+  const value = structuredClone(sample);
   delete value.receivedAt;
   value.generatedAt = value.safety.gateway.checkedAt = value.brokerAccount.observedAt = T0;
   value.brokerAccount.cash = eur('100.00000001');
@@ -42,12 +46,17 @@ test('a concurrent incomplete inbox upload cannot replace or degrade a completed
   const request = requests(dir);
   const body = new PassThrough();
   const pending = request('/joe/inbox', { ...post, body });
-  body.write('{"schema":');
-  const accepted = await request('/joe/inbox', { ...post, body: JSON.stringify(snapshot()) });
-  assert.equal(accepted.status, 200);
-  const before = await (await request('/joe/healthz')).json();
-  body.destroy();
-  assert.equal((await pending).status, 400);
+  let before, aborted;
+  try {
+    body.write('{"schema":');
+    const accepted = await request('/joe/inbox', { ...post, body: JSON.stringify(snapshot()) });
+    assert.equal(accepted.status, 200);
+    before = await (await request('/joe/healthz')).json();
+  } finally {
+    body.destroy();
+    aborted = await pending;
+  }
+  assert.equal(aborted.status, 400);
   const short = await request('/joe/inbox', { ...post, headers: { ...post.headers, 'content-length': '55' }, body: '{}' });
   assert.equal(short.status, 400);
   assert.deepEqual(await (await request('/joe/healthz')).json(), before);

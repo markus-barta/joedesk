@@ -607,6 +607,7 @@ test('the actual feed adapter applies board policy on reads, failed refreshes, a
       return new Response(JSON.stringify(body), { status: stateRead && !rejected ? 200 : 503, headers: { 'X-Joe-Server-Now': now } });
     };
     const feed = createFeed(() => {});
+    t.after(feed.stop);
     await feed.refresh();
     assert.notEqual(feed.select().states['today.equity'].value, null);
     now = at(30); data = missing('not_exact_yet'); data.seq++;
@@ -869,11 +870,14 @@ test('JOED-96: cold and warm feed reads preserve the frozen clock through reject
         headers: { 'X-Joe-Server-Now': at(seconds) } });
     };
     const warm = createFeed(() => {});
+    t.after(warm.stop);
     await warm.refresh();
     assert.equal(warm.select().states['desks.j.equity'].ageSeconds, 3599);
     assert.notEqual(warm.select().states['desks.j.equity'].value, null);
     rejectedPush = true;
-    for (const feed of [warm, createFeed(() => {})]) {
+    const firstRead = createFeed(() => {});
+    t.after(firstRead.stop);
+    for (const feed of [warm, firstRead]) {
       await feed.refresh();
       const cell = feed.select().states['desks.j.equity'];
       assert.equal(cell.reason, 'contract_invalid');
@@ -885,6 +889,7 @@ test('JOED-96: cold and warm feed reads preserve the frozen clock through reject
     assert.equal(warm.select().states['desks.j.equity'].value, null, 'tick expiry uses the original receipt');
     seconds = 7200; elapsed = 2000;
     const cold = createFeed(() => {});
+    t.after(cold.stop);
     await cold.refresh();
     assert.equal(cold.select().states['desks.j.equity'].ageSeconds, 7200);
     assert.equal(cold.select().states['desks.j.equity'].value, null, 'an expired frozen generation cannot reappear on cold load');
@@ -1904,11 +1909,24 @@ const dashNamed = (name, desk) => desk.word === 'not exact' ? name === 'Today: n
     : name === `Today: ${desk.reason}`;
 // The hero also renders Since start and the account panel; only its Today
 // cell and its sentence are parsed, to keep 4000 renders fast.
-function heroToday(html) {
+function heroToday(html, read) {
   const since = html.indexOf('<div class="primary since-primary"'), say = html.indexOf('<button type="button" class="say"');
   const account = html.indexOf('<div class="account-section"');
   assert.ok(since > 0 && say > since && account > say, 'the hero markup changed; update heroToday');
-  return htmlDocument(html.slice(0, since) + html.slice(say, account));
+  return read(html.slice(0, since) + html.slice(say, account));
+}
+function heroText(html) {
+  const hero = htmlDocument(html);
+  const day = hero.querySelector('[data-cell="hero.day"]'), figure = day.querySelector('.bn');
+  return { figure: figure.textContent, name: figure.getAttribute('aria-label'),
+    caption: day.querySelector('.primary-caption').textContent, sentence: hero.querySelector('.say').textContent,
+    primary: hero.querySelector('[data-cell="hero.day"] .primary-caption').textContent };
+}
+function detailsToday(html) {
+  const details = htmlDocument(html);
+  const lines = details.querySelectorAll('p').flatMap(p => p.textContent.split(/(?<=\.) (?=[A-Z])/));
+  const row = details.querySelectorAll('dd')[details.querySelectorAll('dt').findIndex(dt => dt.textContent === 'Today’s result')].textContent;
+  return { lines, row };
 }
 // A card's and a phone row's Today, read from their parsed markup. Cards and
 // rows repeat across cases, so each distinct markup is parsed and read once.
@@ -1926,8 +1944,15 @@ const phoneToday = doc => {
   const cell = doc.querySelector('[data-compact-value="dayPnl"] .bn');
   return { figure: cell.textContent, name: cell.getAttribute('aria-label'), line: doc.querySelector('.summary-text')?.textContent ?? null };
 };
-const readCards = new Map(), readRows = new Map(), readQuietRows = new Map();
-const readOnce = (seen, html, read) => seen.get(html) ?? seen.set(html, read(htmlDocument(html))).get(html);
+// Render every combination. Only reuse extracted text for identical HTML
+// within this test, never a document or the state that produced it.
+function readOnce(read) {
+  const seen = new Map();
+  return html => {
+    if (!seen.has(html)) seen.set(html, read(html));
+    return seen.get(html);
+  };
+}
 function dayCombination(desks, household) {
   const data = structuredClone(exact), prior = {};
   const withhold = (bag, source, moneyReason, sourceReason) => {
@@ -1959,7 +1984,7 @@ function dayCombination(desks, household) {
   return { feeds, now, states };
 }
 // Every surface against the oracle; returns what is wrong, in words.
-function daySurfaces(view, desks, household, quiet) {
+function daySurfaces(view, desks, household, quiet, read) {
   const wrong = [], expect = (ok, what) => { if (!ok) wrong.push(what); };
   const own = desks.map((option, i) => ({ id: DESKS[i], name: NAMES[DESKS[i]], reason: null, ...DESK_TODAY[option] }));
   const fine = HOUSEHOLD_TODAY[household].fine && own.every(d => d.fine);
@@ -1971,7 +1996,7 @@ function daySurfaces(view, desks, household, quiet) {
   expect(health.tone === (fine ? 'green' : 'yellow') && health.reason === (fine ? 'board_ok' : 'day_pending'), `light: ${health.tone} ${health.reason}`);
   // Details: one line per desk that is not fine, the household's own line, and the Today row.
   // Details joins its problems into one paragraph, a sentence each.
-  const details = htmlDocument(healthPop(view, health)), lines = details.querySelectorAll('p').flatMap(p => p.textContent.split(/(?<=\.) (?=[A-Z])/));
+  const { lines, row } = read.details(healthPop(view, health));
   const deskLines = lines.filter(line => /^(?:J|Joe|Joel)’s Today is /.test(line));
   expect(JSON.stringify(deskLines) === JSON.stringify(own.filter(d => !d.fine).map(d => `${d.name}’s Today ${PROBLEM[d.word]}`)), `Details lines: ${deskLines.join(' ')}`);
   const householdLine = lines.some(line => line.startsWith('Today’s result is unavailable during New York regular hours: '));
@@ -1979,7 +2004,6 @@ function daySurfaces(view, desks, household, quiet) {
   else if (own.every(d => d.fine)) expect(!householdLine, 'Details: a household line beside a fine household Today');
   // JOED-157: a not-exact household takes on a desk's fault (fault wins), so Details names it too.
   if (household === 'notExact' && own.some(d => !d.fine)) expect(householdLine, 'Details: the household Today inherits the desk fault');
-  const row = details.querySelectorAll('dd')[details.querySelectorAll('dt').findIndex(dt => dt.textContent === 'Today’s result')].textContent;
   const rowNamed = namedIn(row);
   if (shown) expect(row === 'Counted from 06:00 (midnight in New York)', `Today row: ${row}`);
   else if (household === 'notExact' && exactDesks.length === 3) expect(row === 'Household not exact; each desk exact', `Today row: ${row}`);
@@ -1992,9 +2016,8 @@ function daySurfaces(view, desks, household, quiet) {
     }
   } else if (!shown && row !== 'Household not exact; each desk exact') expect(SOURCE_ROW.test(row), `Today row: ${row}`);
   // The hero: figure, caption and sentence.
-  const hero = heroToday(heroLeft(view)), day = hero.querySelector('[data-cell="hero.day"]'), figure = day.querySelector('.bn');
-  const caption = day.querySelector('.primary-caption').textContent, sentence = hero.querySelector('.say').textContent;
-  expect(figure.textContent === (shown ? '+€50,00' : '—'), `hero figure: ${figure.textContent}`);
+  const { figure, name, caption, sentence } = heroToday(heroLeft(view), read.hero);
+  expect(figure === (shown ? '+€50,00' : '—'), `hero figure: ${figure}`);
   // JOED-153: the sentence is the per-desk breakdown of the exact desks
   // ("J +€ 50,00 · Joe −€ 5,00 · Joel +€ 5,00"), with the open result when
   // the household Today is not shown; a shown Today needs no extra caption.
@@ -2017,21 +2040,21 @@ function daySurfaces(view, desks, household, quiet) {
     if (fine) {
       expect(/^Not exact/.test(caption) && !FAULT_WORDS.test(caption), `hero caption: ${caption}`);
       expect(named.length === (notExactDesks.length < 3 ? notExactDesks.length : 0), `hero caption names: ${caption}`);
-      expect(figure.getAttribute('aria-label') === 'Today: not exact', `hero dash: ${figure.getAttribute('aria-label')}`);
+      expect(name === 'Today: not exact', `hero dash: ${name}`);
     } else expect(FAULT_WORDS.test(caption) || FAULT_WORDS.test(sentence), `hero hides the fault: ${caption} / ${sentence}`);
   }
   // Each card's Today cell and line, and each phone row.
   for (const d of own) {
-    const card = readOnce(readCards, deskCard(view, d.id), cardToday);
+    const card = read.card(deskCard(view, d.id));
     expect(card.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s card: ${card.figure}`);
     if (!d.value) expect(dashNamed(card.name, d), `${d.name}'s card dash: ${card.name}`);
     expect(JSON.stringify(card.lines) === JSON.stringify(d.card ? [d.card] : []), `${d.name}'s card lines: ${card.lines.join(' / ')}`);
     expect(card.caption === TODAY_CAPTION[d.word], `${d.name}'s card caption: ${card.caption}`);
     // One row (a record proving no trades): the same figure, caption and lines.
-    const row = readOnce(readQuietRows, deskCard(withQuietRecord(view, quiet), d.id), cardToday);
+    const row = read.card(deskCard(withQuietRecord(view, quiet), d.id));
     expect(row.row && row.figure === card.figure && row.caption === card.caption && JSON.stringify(row.lines) === JSON.stringify(card.lines),
       `${d.name}'s one-row card: ${row.row} ${row.figure} ${row.caption} ${row.lines.join(' / ')}`);
-    const phone = readOnce(readRows, compactDesk(view, d.id), phoneToday);
+    const phone = read.phone(compactDesk(view, d.id));
     expect(phone.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s phone row: ${phone.figure}`);
     if (!d.value) expect(dashNamed(phone.name, d), `${d.name}'s phone dash: ${phone.name}`);
     expect(d.phone instanceof RegExp ? d.phone.test(phone.line ?? '') : phone.line === d.phone, `${d.name}'s phone line: ${phone.line}`);
@@ -2040,19 +2063,21 @@ function daySurfaces(view, desks, household, quiet) {
 }
 test('JOED-148: every desk and household Today combination matches the plain-words oracle on every surface (4000 cases)', async () => {
   let count = 0, green = 0;
+  const read = { hero: readOnce(heroText), details: readOnce(detailsToday),
+    card: readOnce(html => cardToday(htmlDocument(html))), phone: readOnce(html => phoneToday(htmlDocument(html))) };
   // JOED-153 merge gate: the cards' Today caption and the one-row card too.
   const now = at(30), quiet = await quietResults(now.slice(0, 10), now);
   for (const j of Object.keys(DESK_TODAY)) for (const joe of Object.keys(DESK_TODAY)) for (const joel of Object.keys(DESK_TODAY)) {
     for (const household of Object.keys(HOUSEHOLD_TODAY)) {
       const desks = [j, joe, joel], view = dayCombination(desks, household);
       const label = `household ${HOUSEHOLD_TODAY[household].says}; ${desks.map((option, i) => `${NAMES[DESKS[i]]} ${DESK_TODAY[option].says}`).join('; ')}`;
-      assert.deepEqual(daySurfaces(view, desks, household, quiet), [], label);
+      assert.deepEqual(daySurfaces(view, desks, household, quiet, read), [], label);
       assert.equal(view.states['today.dayPnl'].value != null, household === 'current' && desks.every(option => option === 'exact'), `${label}: household shown`);
       // JOED-157: a faulty desk leads the household caption with its own state word,
       // even after a not-exact desk or beside an already not-exact household dash.
       if (desks.some(option => !DESK_TODAY[option].fine)) {
         assert.equal(view.states['today.dayPnl'].reason, 'source_unavailable', `${label}: fault wins household reason`);
-        const caption = heroToday(heroLeft(view)).querySelector('[data-cell="hero.day"] .primary-caption').textContent;
+        const caption = heroToday(heroLeft(view), read.hero).primary;
         assert.match(caption.split('; ')[0], /^(Unavailable|Last good|Not reported) for /, `${label}: household caption leads with faults`);
       }
       count++;

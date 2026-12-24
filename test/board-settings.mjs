@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import './register-browser-contracts.mjs';
@@ -12,6 +13,12 @@ const { createBoardSettings } = await import('../public/joe/board-settings-write
 const { freshPageSession } = await import('./fixtures/board-session.mjs');
 
 beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
+
+function settingsClient(t, options) {
+  const client = createBoardSettings(options);
+  t.after(client.stop);
+  return client;
+}
 
 const value = { accountStart: { amountEur: 12.34, date: '2024-02-29' } };
 function temporary(t) { const root = scratch('joed-155-store-'); t.after(() => discard(root, 'board settings unit test')); return root; }
@@ -171,10 +178,10 @@ test('unexpected keys, objects and arbitrary text stay out of board diagnostics 
 });
 
 const response = (body, status = 200) => ({ status, json: async () => body });
-test('page accessor starts unset; private reads and saves expose only validated server values', async () => {
+test('page accessor starts unset; private reads and saves expose only validated server values', async t => {
   assert.equal(accountStart(), null);
   const calls = [];
-  const client = createBoardSettings({ fetcher: async (...args) => { calls.push(args); return response({ ok: true, ...value, reason: null }); } });
+  const client = settingsClient(t, { fetcher: async (...args) => { calls.push(args); return response({ ok: true, ...value, reason: null }); } });
   assert.equal(client.accountStart(), null);
   assert.deepEqual(await client.refresh(), { ok: true });
   assert.deepEqual(client.accountStart(), value.accountStart);
@@ -189,9 +196,9 @@ test('page accessor starts unset; private reads and saves expose only validated 
   assert.equal(calls.length, 2);
 });
 
-test('client hides account start on failed or invalid reads and accepts missing/unset reasons', async () => {
+test('client hides account start on failed or invalid reads and accepts missing/unset reasons', async t => {
   let body = { ...value, reason: null }, status = 200;
-  const client = createBoardSettings({ fetcher: async () => response(body, status) });
+  const client = settingsClient(t, { fetcher: async () => response(body, status) });
   await client.refresh();
   for (const invalid of [{ ...value, reason: 'invalid' }, { ...value, reason: 'unknown' }, { accountStart: null, reason: null }, { accountStart: {} }, {}]) {
     body = invalid; assert.equal((await client.refresh()).ok, false); assert.equal(client.accountStart(), null);
@@ -204,9 +211,9 @@ test('client hides account start on failed or invalid reads and accepts missing/
   assert.equal((await client.refresh()).ok, false); assert.equal(client.accountStart(), null);
 });
 
-test('late GET cannot overwrite a newer save; background refresh does not race an active save', async () => {
+test('late GET cannot overwrite a newer save; background refresh does not race an active save', async t => {
   let resolveRead, resolveSave;
-  const client = createBoardSettings({ fetcher: (_, options) => new Promise(resolve => { if (options.method === 'GET') resolveRead = resolve; else resolveSave = resolve; }) });
+  const client = settingsClient(t, { fetcher: (_, options) => new Promise(resolve => { if (options.method === 'GET') resolveRead = resolve; else resolveSave = resolve; }) });
   const read = client.refresh(), save = client.save(value);
   assert.equal((await client.refresh()).ok, false);
   resolveSave(response({ ok: true, ...value, reason: null })); await save;
@@ -214,9 +221,9 @@ test('late GET cannot overwrite a newer save; background refresh does not race a
   assert.deepEqual(client.accountStart(), value.accountStart);
 });
 
-test('a save needs a success receipt for the exact reviewed amount/date', async () => {
+test('a save needs a success receipt for the exact reviewed amount/date', async t => {
   let body;
-  const client = createBoardSettings({ fetcher: async () => response(body) });
+  const client = settingsClient(t, { fetcher: async () => response(body) });
   for (body of [{ ...value, reason: null }, { ok: false, ...value, reason: null },
     { ok: true, accountStart: { ...value.accountStart, amountEur: 99 }, reason: null },
     { ok: true, accountStart: null, reason: 'unset' }]) {
@@ -225,34 +232,40 @@ test('a save needs a success receipt for the exact reviewed amount/date', async 
   }
 });
 
-test('fetch/body timeouts abort, hide the base, release the save lock and ignore late answers', async () => {
+test('fetch/body timeouts abort, hide the base, release the save lock and ignore late answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const stage of ['fetch', 'body']) {
-    let release, signal;
+    let release, signal, readingBody = false;
     const late = new Promise(resolve => { release = resolve; });
-    const client = createBoardSettings({ timeoutMs: 5, fetcher: async (_, options) => {
+    const client = settingsClient(t, { timeoutMs: 5, fetcher: async (_, options) => {
       signal = options.signal;
       if (stage === 'fetch') return late;
-      return { status: 200, json: () => late };
+      return { status: 200, json: () => { readingBody = true; return late; } };
     } });
-    const answer = await client.save(value);
+    const pending = client.save(value);
+    await nextTurn();
+    assert.equal(readingBody, stage === 'body');
+    t.mock.timers.tick(4);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    const answer = await pending;
     assert.equal(answer.ok, false); assert.match(answer.error, /timed out/);
     assert.equal(signal.aborted, true);
     assert.deepEqual(client.snapshot(), { accountStart: null, reason: 'refresh_failed' });
     const body = { ok: true, ...value, reason: null };
     release(stage === 'fetch' ? response(body) : body);
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await nextTurn();
     assert.equal(client.accountStart(), null);
     const retry = await client.save(value);
     assert.equal(retry.ok, true, 'timed-out save releases its lock for a later request');
   }
 });
 
-test('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe independently', async () => {
+test('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe independently', async t => {
   const board = await import('../public/joe/board-settings.js');
-  const originalFetch = globalThis.fetch;
   const calls = [];
   let offSettings, offHero;
-  globalThis.fetch = async () => response({ ...value, reason: null });
+  t.mock.method(globalThis, 'fetch', async () => response({ ...value, reason: null }));
   try {
     offSettings = board.onBoardSettingsChange(() => calls.push('settings'));
     offHero = board.onBoardSettingsChange(() => calls.push('hero'));
@@ -266,13 +279,12 @@ test('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe indepe
   } finally {
     if (typeof offSettings === 'function') offSettings();
     if (typeof offHero === 'function') offHero();
-    globalThis.fetch = originalFetch;
   }
 });
 
-test('Board saves reject accessor and serialization hooks before sending anything', async () => {
+test('Board saves reject accessor and serialization hooks before sending anything', async t => {
   let calls = 0;
-  const client = createBoardSettings({ fetcher: async () => { calls++; return response({ ok: true, ...value, reason: null }); } });
+  const client = settingsClient(t, { fetcher: async () => { calls++; return response({ ok: true, ...value, reason: null }); } });
   const start = { ...value.accountStart };
   Object.defineProperty(start, 'toJSON', { value: () => null });
   for (const draft of [{ accountStart: start }, Object.assign(Object.create({ toJSON: () => null }), value),
@@ -285,9 +297,9 @@ test('Board saves reject accessor and serialization hooks before sending anythin
   assert.equal(calls, 1);
 });
 
-test('Board receipts must match the submitted snapshot through double clicks and caller edits', async () => {
+test('Board receipts must match the submitted snapshot through double clicks and caller edits', async t => {
   const calls = [];
-  const client = createBoardSettings({ fetcher: (_, init) => new Promise(resolve => calls.push({ init, resolve })) });
+  const client = settingsClient(t, { fetcher: (_, init) => new Promise(resolve => calls.push({ init, resolve })) });
   const draft = structuredClone(value);
   const first = client.save(draft);
   draft.accountStart.amountEur = 99;
@@ -306,9 +318,9 @@ test('Board receipts must match the submitted snapshot through double clicks and
   assert.equal(client.accountStart().amountEur, 99);
 });
 
-test('Only an explicit unset receipt confirms clearing the account start', async () => {
+test('Only an explicit unset receipt confirms clearing the account start', async t => {
   let reason;
-  const client = createBoardSettings({ fetcher: async () => response({ ok: true, accountStart: null, reason }) });
+  const client = settingsClient(t, { fetcher: async () => response({ ok: true, accountStart: null, reason }) });
   for (reason of ['missing', 'invalid', 'unreadable']) {
     assert.equal((await client.save({ accountStart: null })).ok, false);
     assert.equal(client.snapshot().reason, 'refresh_failed');
@@ -324,13 +336,12 @@ test('A rendering error cannot turn a confirmed write into a failure or skip ano
   const board = await import('../public/joe/board-settings.js');
   const { saveBoardSettings } = await import('../public/joe/board-settings-write.js');
   const failure = new Error('render failed'), errors = [], seen = [];
-  const previous = globalThis.reportError;
-  globalThis.reportError = error => errors.push(error);
-  t.after(() => { if (previous) globalThis.reportError = previous; else delete globalThis.reportError; });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'reportError');
+  Object.defineProperty(globalThis, 'reportError', { configurable: true, value: error => errors.push(error) });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'reportError', previous); else delete globalThis.reportError; });
   const reply = async () => response({ ok: true, ...value, reason: null });
   const broken = () => { throw failure; };
-  const client = createBoardSettings({ fetcher: reply, changed: broken });
-  t.after(client.stop);
+  const client = settingsClient(t, { fetcher: reply, changed: broken });
   assert.deepEqual(await client.save(value), { ok: true });
   assert.deepEqual(client.accountStart(), value.accountStart);
   t.mock.method(globalThis, 'fetch', reply);

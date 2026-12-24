@@ -1,13 +1,12 @@
 // Pure UI modules under Node: health ranking, history continuity, formatting,
-// the host gate and desk changes. The browser serves public/joe/time.mjs and
-// public/joe/contracts/* from the repo root; this hook mirrors that mapping.
+// the host gate and desk changes. The preview DOM installs the browser's
+// time and contract URL mappings for all of these imports.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as nodeModule from 'node:module';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { decimalUnits } from '../contracts/decimal.mjs';
@@ -21,6 +20,7 @@ import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs'
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createGate } from '../scripts/browser/gate.mjs';
 import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import './browser-settled.mjs';
 import './browser-budget-speed.mjs';
 import './browser-group-timing.mjs';
@@ -37,7 +37,6 @@ import './signed-out-plan.mjs';
 import './feed-robust.mjs';
 import './history-worker.mjs';
 import './signed-out-presentation.mjs';
-import './signed-out-pages.mjs';
 import './position-claims.mjs';
 import './live-feed-shape.mjs';
 import './decision-timeline.mjs';
@@ -51,12 +50,6 @@ import './account-worker.mjs';
 const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
   (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
   ? new URL(`../../${specifier.slice(2)}`, parentURL).href : specifier);
-if (nodeModule.registerHooks) {
-  nodeModule.registerHooks({ resolve: (specifier, context, next) => next(mapped(specifier, context.parentURL), context) });
-} else {
-  nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
-export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
-}
 
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
 const { panelStates } = await import('../contracts/panel-state.mjs');
@@ -74,7 +67,6 @@ const { diffDesk, createObservedEvents, learningLine } = await import('../public
 const { cellView, cardStatus, headerHealth, healthPop, executorProblem, heroLeft, keptHtml, positionsHtml, sharedSectionReason, positionSectionReason, compactDesk, disclosureProblem, rowProblems } = await import('../public/joe/desk.js');
 // JOED-156: the whole-account block (the paper account and Cash) above the hero.
 const A = await import('../public/joe/account.js');
-const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { createFeed } = await import('../public/joe/feed.js');
 const { DATA_PANELS } = await import('../contracts/panel-state.mjs');
@@ -1573,21 +1565,37 @@ test('broker down: hero, Cash and each desk explain the reason once and keep mix
   }
 });
 
-test('cold start: without the server clock every panel still shows its own state and reason', async () => {
+function testFeed(t) {
+  const feed = createFeed(() => {});
+  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  return feed;
+}
+
+function saveGlobals(...names) {
+  const old = names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  return () => {
+    for (const [name, descriptor] of old) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  };
+}
+
+test('cold start: without the server clock every panel still shows its own state and reason', async t => {
   const realFetch = globalThis.fetch;
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
   try {
     for (const [answer, reason] of [[() => json(401, { ok: false, reason: 'auth_required' }), 'auth_required'], [() => json(404, { ok: false, error: 'not found' }), 'route_not_found'],
       [() => json(503, { ok: false }), 'refresh_failed'], [() => { throw new TypeError('offline'); }, 'refresh_failed'], [() => new Response('<html>', { status: 200 }), 'auth_required']]) {
       globalThis.fetch = async () => answer();
-      const feed = createFeed(() => {});
+      const feed = testFeed(t);
       await feed.refresh();
       const s = feed.select();
       assert.equal(s.now, null, reason);
       if (reason === 'auth_required') {
         assert.equal(feed.signedOut(), true);
         assert.deepEqual(s.feeds, {}, 'auth failure leaves the initial board untouched');
-        feed.stop(); continue;
+        continue;
       }
       assert.ok(feed.settled());
       for (const name of DATA_PANELS) assert.deepEqual([s.states[name].state, s.states[name].reason, s.states[name].ageSeconds], ['broken', reason, null], `${reason} ${name}`);
@@ -1600,7 +1608,7 @@ test('cold start: without the server clock every panel still shows its own state
     globalThis.fetch = async url => (String(url).includes('history.json') ? json(200, valid.history, { 'X-Joe-Server-Now': stamp })
       : String(url).includes('fleet-config') ? json(200, valid['fleet-config'], { 'X-Joe-Server-Now': stamp, 'X-Joe-Received-At': valid.data.receivedAt, ETag: '"1"' })
         : json(404, { ok: false, error: 'not found' }));
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     await feed.refresh();
     const s = feed.select();
     assert.ok(Math.abs(Date.parse(s.now) - Date.parse(stamp)) < 1000);
@@ -1608,16 +1616,15 @@ test('cold start: without the server clock every panel still shows its own state
     assert.deepEqual([s.states['today.equity'].state, s.states['today.equity'].reason], ['broken', 'route_not_found']);
     // Only the HTTP date: the clock is known to the second, still the server's.
     globalThis.fetch = async () => json(401, { ok: false, reason: 'auth_required' }, { Date: 'Wed, 14 Oct 2026 17:42:22 GMT' });
-    const dated = createFeed(() => {});
+    const dated = testFeed(t);
     await dated.refresh();
     assert.equal(dated.signedOut(), true);
     assert.equal(dated.select().now, null, 'auth response cannot move the board clock');
-    dated.stop();
   } finally { globalThis.fetch = realFetch; }
 });
 
-test('JOED-30 reads: the actual results worker and fallback both preserve partial coverage and exact trade money', async () => {
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch, realSelf = globalThis.self;
+test('JOED-30 reads: the actual results worker and fallback both preserve partial coverage and exact trade money', async t => {
+  const restore = saveGlobals('Worker', 'fetch', 'self');
   const value = structuredClone(valid.results);
   value.days[0].coverage = 'partial';
   for (const desk of Object.values(value.days[0].desks)) desk.realisedNet = desk.fees = null;
@@ -1636,18 +1643,14 @@ test('JOED-30 reads: the actual results worker and fallback both preserve partia
     assert.deepEqual(result.index.partialDays, expected.partialDays);
     assert.deepEqual(result.index.agg, expected.agg);
     globalThis.Worker = undefined;
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     await feed.refreshResults();
     assert.equal(feed.usesWorker(), false);
     const cell = feed.select().states.results;
     assert.equal(cell.state, 'fresh');
     assert.deepEqual(cell.value.index.partialDays, expected.partialDays);
     assert.deepEqual(cell.value.index.agg, expected.agg);
-  } finally {
-    globalThis.Worker = realWorker; globalThis.fetch = realFetch;
-    if (realSelf === undefined) delete globalThis.self;
-    else globalThis.self = realSelf;
-  }
+  } finally { restore(); }
 });
 
 for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identical polling ages the original receipt, retains failures and rejects regressions: ${mode}`, async t => {
@@ -1658,8 +1661,7 @@ for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identica
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(status === 200 ? payload : {}), {
     status, headers: { 'X-Joe-Server-Now': stamp },
   }));
-  const old = new Map(['Worker', 'self', 'document'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  t.after(() => { for (const [key, descriptor] of old) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } });
+  t.after(saveGlobals('Worker', 'self', 'document'));
   if (mode === 'worker') {
     globalThis.self = { postMessage: (data, transfer) => worker.onmessage({ data: structuredClone(data, { transfer }) }) };
     await import('../public/joe/history-worker.js?fix12-identical');
@@ -1692,8 +1694,8 @@ for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identica
   assert.equal(feed.feeds.results.reason, null, 'an equal clean re-serve clears the rejection without refreshing its receipt');
 });
 
-test('refresh: await the worker before the next results push, including unchanged replies', async () => {
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch;
+test('refresh: await the worker before the next results push, including unchanged replies', async t => {
+  const restore = saveGlobals('Worker', 'fetch');
   const { indexResults } = await import('../public/joe/results-model.js');
   let worker, stamp = valid.results.receivedAt;
   const index = indexResults(valid.results);
@@ -1714,7 +1716,7 @@ test('refresh: await the worker before the next results push, including unchange
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false }), {
       status: 503, headers: { 'X-Joe-Server-Now': stamp },
     });
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     const turn = () => new Promise(resolve => setImmediate(resolve));
     for (const phase of ['live', 'stale', 'rejected', 'recovered']) {
       if (phase === 'stale') stamp = at(valid.results.receivedAt, 60);
@@ -1742,11 +1744,11 @@ test('refresh: await the worker before the next results push, including unchange
       assert.equal(cell.reason, phase === 'rejected' ? 'contract_invalid' : phase === 'live' ? null : 'snapshot_stale');
       assert.equal(cell.retained, phase === 'rejected');
     }
-  } finally { globalThis.Worker = realWorker; globalThis.fetch = realFetch; }
+  } finally { restore(); }
 });
 
-test('refresh: a worker failure completes pending callers after the fallback read', async () => {
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch;
+test('refresh: a worker failure completes pending callers after the fallback read', async t => {
+  const restore = saveGlobals('Worker', 'fetch');
   let worker, release;
   const held = new Promise(resolve => { release = resolve; });
   try {
@@ -1761,7 +1763,7 @@ test('refresh: a worker failure completes pending callers after the fallback rea
       }
       return new Response('{}', { status: 503 });
     };
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     let finished = false;
     const refreshed = feed.refresh().then(() => { finished = true; });
     worker.onerror();
@@ -1773,7 +1775,7 @@ test('refresh: a worker failure completes pending callers after the fallback rea
     assert.equal(feed.select().states.results.state, 'fresh');
     assert.equal(feed.feeds.results.value.seq, valid.results.seq);
     assert.equal(feed.feeds.results.value.receivedAt, valid.results.receivedAt);
-  } finally { release(); globalThis.Worker = realWorker; globalThis.fetch = realFetch; }
+  } finally { release(); restore(); }
 });
 
 const pt = (t, values, basis = {}) => ({ t, desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, {
