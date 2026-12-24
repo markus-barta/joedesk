@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261223205457.0.0` (`inspr-calver-3`, stable sequence 84), reserved once at `2026-12-23T20:54:57Z`. Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). No release-84 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261224002700.0.0` (`inspr-calver-3`, stable sequence 85), reserved once at `2026-12-24T00:27:00Z`. Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). No release-85 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261223102446.0.0` / sequence 83,
-published on `main` at `d5a9af750d3702a654a05677e43370053c349804` by PR #366 and
-live on csb0 since 2026-12-23 21:21 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 83, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261223205457.0.0` / sequence 84,
+published on `main` at `baf669f3c8b53b057792848eec0a6aad47854ccf` by PR #384 and
+live on csb0 since 2026-12-24 00:30 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 84, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 83 (`261223102446.0.0`) was published on `main` at `d5a9af750d3702a654a05677e43370053c349804` by PR #366 and
+live on csb0 since 2026-12-23 21:21 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 82 (`261222092530.0.0`) was published on `main` at `7cdc1d7440d6aa2d80e072a93dd3827a9b02bc79` by PR #348 and
 live on csb0 since 2026-12-23 10:32 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 81 (`261221211913.0.0`) was published on `main` at `fbcb306689dba84a1070d37e4cab159474e0510d` by PR #345 and
@@ -154,14 +156,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-84 candidate has not been published. The candidate
+cutover**. The sequence-85 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -211,7 +213,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261223205457.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261224002700.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4570,5 +4572,22 @@ Sequence 83 (`261223102446.0.0`) was published on `main` at `d5a9af750d3702a654a
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 84: Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 85 candidate
+
+Reserved `261224002700.0.0` at `2026-12-24T00:27:00Z` using `inspr-calver-3`, stable sequence 85.
+The release ticket is `null`. The base is `d21fd838569a4682a48335f149d78a6a9ce163c2`.
+
+- #381 Batch Chrome screen audits and harden browser CI helpers (`f29f6499da5ebb3104232cef3f17bc9e291251b4`)
+- #382 Speed up verification and smoke checks, stop cancelled browser lock waiters (`c01ff3a6190bf18508965e8f5963b1fac0a593bc`)
+- #383 Speed up Results, History and P6 CI and tighten browser gate validation (`4e97e12edb09412a19671813676a423ca7445fc1`)
+- #385 Speed up preview file checks and harden offline adoption and migration (`4ed74ba70ebaf5572b540baadcc4d71d381d8eee`)
+
+Sequence 84 (`261223205457.0.0`) was published on `main` at `baf669f3c8b53b057792848eec0a6aad47854ccf` by PR #384 and live on csb0 since 2026-12-24 00:30 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 85: Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). The contract set is unchanged.
 
 Publication and deployment require separate approval.

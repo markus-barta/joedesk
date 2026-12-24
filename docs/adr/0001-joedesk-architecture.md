@@ -2999,3 +2999,20 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 84: Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 85 candidate
+
+Reserved `261224002700.0.0` at `2026-12-24T00:27:00Z` using `inspr-calver-3`, stable sequence 85.
+The release ticket is `null`. The base is `d21fd838569a4682a48335f149d78a6a9ce163c2`.
+
+- #381 Batch Chrome screen audits and harden browser CI helpers (`f29f6499da5ebb3104232cef3f17bc9e291251b4`)
+- #382 Speed up verification and smoke checks, stop cancelled browser lock waiters (`c01ff3a6190bf18508965e8f5963b1fac0a593bc`)
+- #383 Speed up Results, History and P6 CI and tighten browser gate validation (`4e97e12edb09412a19671813676a423ca7445fc1`)
+- #385 Speed up preview file checks and harden offline adoption and migration (`4ed74ba70ebaf5572b540baadcc4d71d381d8eee`)
+
+Sequence 84 (`261223205457.0.0`) was published on `main` at `baf669f3c8b53b057792848eec0a6aad47854ccf` by PR #384 and live on csb0 since 2026-12-24 00:30 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 85: Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). The contract set is unchanged.
+
+Publication and deployment require separate approval.
