@@ -13,15 +13,24 @@
 // belongs to CI; Node tests cover the route and place rules (test/header-nav.mjs).
 import { scenario, NOW, at } from './board.mjs';
 import { THEMES, configure, load, settle, waitFor } from './shots.mjs';
-import { clickAndPaint, WIDE_FONT } from './gate.mjs';
+import { readAfterPaint, WIDE_FONT } from './gate.mjs';
 
 const J = JSON.stringify;
 const STATE = `(() => ({ screen: document.body.dataset.screen, hash: location.hash, length: history.length, query: window.__joedesk.route().query, scroll: scrollY,
   current: [...document.querySelectorAll('.top-in [data-go], .bottom-nav [data-go]')].filter(b => b.getAttribute('aria-current') === 'page').map(b => b.dataset.go) }))()`;
 // One screen at one width: the bottom bar, its buttons, the page's end and the header row.
-const LAYOUT = `(() => {
+function headerLayout() {
   const bar = document.querySelector('.bottom-nav'), cs = getComputedStyle(bar), r = bar.getBoundingClientRect();
-  const probe = token => { const e = document.createElement('i'); e.style.color = 'var(' + token + ')'; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+  // Resolve both tokens in one style pass, before measuring hit regions.
+  const surface = document.createElement('i'), line = document.createElement('i');
+  surface.style.color = 'var(--surface)';
+  line.style.color = 'var(--line)';
+  document.body.append(surface, line);
+  let background, hairline;
+  try {
+    background = getComputedStyle(surface).color;
+    hairline = getComputedStyle(line).color;
+  } finally { surface.remove(); line.remove(); }
   const buttons = [...bar.querySelectorAll('button')].map(b => {
     const x = b.getBoundingClientRect(), label = [...b.childNodes].find(n => n.nodeType === 3 && n.nodeValue.trim()), t = document.createRange();
     t.selectNodeContents(label);
@@ -34,8 +43,8 @@ const LAYOUT = `(() => {
   const top = document.querySelector('.top-in');
   const out = { inner: innerWidth, innerHeight, scroll: document.documentElement.scrollWidth, screen: document.body.dataset.screen, fit: top.dataset.fit,
     bar: { visible: __audit.visible(bar), display: cs.display, position: cs.position, left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height,
-      background: cs.backgroundColor, surface: probe('--surface'), alpha: __audit.parseColor(cs.backgroundColor)?.a, filter: cs.backdropFilter,
-      border: [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor].join(' '), hairline: '1px solid ' + probe('--line'), buttons },
+      background: cs.backgroundColor, surface: background, alpha: __audit.parseColor(cs.backgroundColor)?.a, filter: cs.backdropFilter,
+      border: [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor].join(' '), hairline: '1px solid ' + hairline, buttons },
     headerNav: __audit.visible(document.querySelector('.top .nav')), gear: __audit.visible(document.getElementById('settingsBtn')),
     reserve: parseFloat(getComputedStyle(document.getElementById('main')).paddingBottom), layout: __audit.headerLayout(),
     targets: __audit.hits([...document.querySelectorAll('.top-in button, .bottom-nav button')].filter(__audit.visible)) };
@@ -43,7 +52,31 @@ const LAYOUT = `(() => {
   out.footBottom = document.querySelector('footer.foot').getBoundingClientRect().bottom;
   scrollTo(0, 0);
   return out;
-})()`;
+}
+
+// Serialized with headerLayout. Drive the synchronous controls in order in
+// one browser call. Each click still gets its own frame and post-paint task.
+export async function walkHeaderScreens(screens, measure) {
+  const seen = [];
+  for (const screen of screens) {
+    if (screen !== 'desk') {
+      const selector = screen === 'history' ? '#resultsViews [data-view="curve"]'
+        : screen === 'settings' ? '#settingsBtn' : '.bottom-nav [data-go="results"]';
+      const button = document.querySelector(selector);
+      if (!button) throw new Error('Missing header walk control: ' + selector);
+      button.click();
+      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    }
+    const layout = measure();
+    const pane = screen === 'history' ? 'resultsCurve' : screen === 'results' ? 'resultsSummary' : null;
+    if (layout.screen !== (pane ? 'results' : screen) || (pane && document.getElementById(pane)?.hidden !== false)) {
+      throw new Error('Header walk expected ' + screen + ' at ' + innerWidth + 'px, got ' + layout.screen + ' ' + location.hash);
+    }
+    seen.push(layout);
+  }
+  return seen;
+}
+
 const rowOk = l => l.paper === 'PAPER' && l.inRow && !l.overlaps.length && !l.wordmarkClipped && l.status.lines === 1;
 
 // Share the frozen board within each read-only walk. Phone text is set at
@@ -51,8 +84,10 @@ const rowOk = l => l.paper === 'PAPER' && l.inRow && !l.overlaps.length && !l.wo
 export function createHeaderView(page, url) {
   let mobile;
   return async (viewport, theme, { capture = false } = {}) => {
+    const reuse = !capture && mobile === viewport.mobile;
+    mobile = undefined;
     await configure(page, viewport, theme);
-    if (capture || mobile !== viewport.mobile) {
+    if (!reuse) {
       await load(page, url, 'desk');
     } else {
       // Return via the visible nav so Results starts on Summary again. Clear
@@ -99,7 +134,10 @@ export async function probeHeaderFits() {
       style.textContent = '#modeLabel { width: ' + (width + grow) + 'px; }';
       await frame(); await frame();
       const fit = document.querySelector('.top-in').dataset.fit;
-      if (!seen.has(fit)) seen.set(fit, __audit.hits([...document.querySelectorAll('.top-in button')].filter(__audit.visible)));
+      if (!seen.has(fit)) {
+        const styles = new Map();
+        seen.set(fit, __audit.hits([...document.querySelectorAll('.top-in button')].filter(el => __audit.visible(el, styles))));
+      }
       if (fit.split(' ').includes('squeeze')) break;
     }
     return [...seen].map(([fit, faults]) => ({ fit, faults }));
@@ -114,14 +152,21 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   b.setNow(NOW);
   check('routes', 'design snapshot accepted', (await b.push(snapshot)).status === 200);
   b.setNow(at(NOW, 9));
-  const state = () => page.evaluate(STATE);
+  const stateAfter = action => readAfterPaint(page, action, STATE);
+  const layouts = screens => page.evaluate(`(${walkHeaderScreens})(${J(screens)}, ${headerLayout})`);
   // Results names the view it shows in its address: this week, the board's
   // today and all desks on a fresh page (JOED-151 through route.js writeRoute).
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna' }).format(new Date(at(NOW, 9)));
   const home = `#results?period=week&date=${today}&desk=all`;
-  const click = selector => settle(page, `document.querySelector(${J(selector)}).click()`);
-  const until = async expression => { await waitFor(page, expression, 5000); await settle(page); };
-  const step = async (code, expression) => { await page.evaluate(code); await until(expression); return state(); };
+  const click = (selector, read) => {
+    const action = `document.querySelector(${J(selector)}).click()`;
+    return read ? readAfterPaint(page, action, read) : settle(page, action);
+  };
+  const step = async (code, expression) => {
+    await page.evaluate(code);
+    await waitFor(page, expression, 5000);
+    return stateAfter('');
+  };
 
   // 1 · One straight walk through the screens at 1024 px, then Back and Forward.
   await configure(page, { name: '1024', width: 1024, height: 768, mobile: false }, 'light');
@@ -130,22 +175,23 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // Start this walk at one entry so exact counts still detect extra pushes,
   // including a screen completing its own address by replacement.
   await page.s('Page.resetNavigationHistory');
-  const start = await state();
+  const start = await page.evaluate(STATE);
   check('routes', 'the first load shows #desk in one history entry, with Desk current in both navs', start.screen === 'desk' && start.hash === '#desk' && start.length === 1 && J(start.current) === J(['desk', 'desk']), start);
-  await click('.top-in [data-go="results"]');
-  const results = await state();
+  const results = await click('.top-in [data-go="results"]', STATE);
   check('routes', 'the nav pushes Results: one new entry, whose address Results completes with its view; Results current in both navs', results.screen === 'results' && results.hash === home &&
     results.query === home.slice('#results?'.length) && results.length === start.length + 1 && J(results.current) === J(['results', 'results']), { start, results, home });
-  await click('#settingsBtn');
-  const settings = await state();
+  const settings = await click('#settingsBtn', STATE);
   check('routes', 'the gear opens Settings as #settings, one more entry, the gear alone current', settings.screen === 'settings' && settings.hash === '#settings' &&
     settings.length === start.length + 2 && J(settings.current) === J(['settings']), settings);
-  await click('#settingsBtn');
-  check('routes', 'the shown screen adds no entry', (await state()).length === start.length + 2);
-  await page.evaluate(`(() => { const a = document.createElement('a'); a.id = 'routeProbe'; a.setAttribute('href', '#history?range=week&mode=money'); a.textContent = 'History this week'; document.body.append(a); })()`);
-  await click('#routeProbe');
-  const linked = await state();
-  await page.evaluate(`document.getElementById('routeProbe').remove()`);
+  const repeated = await click('#settingsBtn', STATE);
+  check('routes', 'the shown screen adds no entry', repeated.length === start.length + 2, repeated);
+  const linked = await readAfterPaint(page, `
+    const a = document.createElement('a');
+    a.setAttribute('href', '#history?range=week&mode=money');
+    a.textContent = 'History this week';
+    document.body.append(a);
+    a.click();
+  `, `(() => { try { return ${STATE}; } finally { a.remove(); } })()`);
   // History names its whole view in its address (JOED-154): the link's range and
   // measure, and the desks it keeps (all), corrected in place.
   const historyLink = 'view=curve&range=week&desk=all&mode=money';
@@ -167,18 +213,15 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // Forward just returned to the original Results entry. Walk back to its
   // Desk so the scroll test can use the same settled board and worker.
   await step('history.back()', `document.body.dataset.screen === 'desk' && location.hash === '#desk'`);
-  await settle(page, 'scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight))');
-  const left = await state();
-  await click('.top-in [data-go="results"]');
-  const opened = await state();
+  const left = await stateAfter('scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight))');
+  const opened = await click('.top-in [data-go="results"]', STATE);
   const returned = await step('history.back()', `document.body.dataset.screen === 'desk'`);
   check('routes', 'Back to Desk restores the scroll position it was left at; Results opened at its top', left.scroll > 100 && opened.scroll === 0 && Math.abs(returned.scroll - left.scroll) <= 1, { left, opened, returned });
   // The place is read before the screen changes: a Desk taller than any other
   // screen, left 5000 px down, comes back there, not clamped to Results' height.
   // Back has already returned to the settled Desk. The next click replaces
   // the forward branch with a new Results entry.
-  await settle(page, `const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000)`);
-  const deepLeft = await state();
+  const deepLeft = await stateAfter(`const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000)`);
   await click('.top-in [data-go="results"]');
   const deepBack = await step('history.back()', `document.body.dataset.screen === 'desk'`);
   await settle(page, `document.getElementById('placeProbe').remove(); scrollTo(0, 0)`);
@@ -187,8 +230,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // This push replaces the forward branch. The actual reload below still
   // has to restore the saved Results place from a cold document.
   await click('.top-in [data-go="results"]');
-  await settle(page, 'scrollTo(0, Math.min(700, document.documentElement.scrollHeight - innerHeight))');
-  const onResults = await state();
+  const onResults = await stateAfter('scrollTo(0, Math.min(700, document.documentElement.scrollHeight - innerHeight))');
   const backToDesk = await step('history.back()', `document.body.dataset.screen === 'desk'`);
   const forwardAgain = await step('history.forward()', `document.body.dataset.screen === 'results'`);
   check('routes', 'Desk, Results, scroll Results, Back, Forward: Results comes back where Back left it, and Desk at its top', onResults.scroll > 100 && backToDesk.scroll === 0 && Math.abs(forwardAgain.scroll - onResults.scroll) <= 1, { onResults, backToDesk, forwardAgain });
@@ -214,14 +256,13 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     const viewport = { name: String(width), width, height: 844, mobile: true }, tag = `${width} ${theme}`;
     const captureDesk = width === 320 && theme === 'light', captureSettings = width === 390 && theme === 'dark';
     await phoneDesk(viewport, theme, { capture: captureDesk || captureSettings });
-    const seen = [];
-    for (const screen of ['desk', 'results', 'history', 'settings']) {
-      if (screen === 'history') await clickAndPaint(page, '#resultsViews [data-view="curve"]');
-      else if (screen !== 'desk') await clickAndPaint(page, screen === 'settings' ? '#settingsBtn' : `.bottom-nav [data-go="${screen}"]`);
-      seen.push(await page.evaluate(LAYOUT));
-      if (captureDesk && screen === 'desk') await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
-      if (captureSettings && screen === 'settings') await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
+    const screens = ['desk', 'results', 'history', 'settings'];
+    const seen = await layouts(captureDesk ? screens.slice(0, 1) : screens);
+    if (captureDesk) {
+      await shot(page, viewport, '320-light-desk-bottom-bar', 'Desk at 320 px: the header keeps brand, PAPER, the light, the gear and the theme button; Desk · Results in the solid bottom bar');
+      seen.push(...await layouts(screens.slice(1)));
     }
+    if (captureSettings) await shot(page, viewport, '390-dark-settings-bottom-bar', 'Settings at 390 px: the gear marked current in the header; the bottom bar keeps the two reading screens, none current');
     check('bar', `${tag}: the bottom bar is a solid surface docked to the bottom edge with a 1 px hairline; the header has the gear and no nav`, seen.every(s => s.bar.visible &&
       s.bar.display === 'flex' && s.bar.position === 'fixed' && Math.abs(s.bar.bottom - s.innerHeight) <= 0.5 && Math.abs(s.bar.left) <= 0.5 && Math.abs(s.bar.right - s.inner) <= 0.5 &&
       s.bar.alpha === 1 && s.bar.background === s.bar.surface && s.bar.filter === 'none' && s.bar.border === s.bar.hairline && !s.headerNav && s.gear), seen.map(s => ({ screen: s.screen, bar: { ...s.bar, buttons: undefined } })));
@@ -241,8 +282,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // it, the page reserve follows, and Details still ends 8 px above the bar.
   await phoneDesk({ name: '390', width: 390, height: 844, mobile: true }, 'light');
   await settle(page, `document.documentElement.style.setProperty('--safe-bottom', '34px')`);
-  await click('#hdrHealth');
-  const inset = await page.evaluate(`(() => {
+  const inset = await click('#hdrHealth', `(() => {
     const nav = document.querySelector('.bottom-nav'), bar = nav.getBoundingClientRect(), pop = document.getElementById('healthPop'), r = pop.getBoundingClientRect();
     return { open: pop.classList.contains('on'), barTop: bar.top, barHeight: bar.height, padding: parseFloat(getComputedStyle(nav).paddingBottom),
       reserve: parseFloat(getComputedStyle(document.getElementById('main')).paddingBottom), popTop: r.top, popBottom: r.bottom,
@@ -260,8 +300,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   await load(page, b.url, 'settings');
   check('bar', 'Settings has no edit bar before a change', await page.evaluate(`!__audit.visible(document.getElementById('editbar'))`));
   await click('[data-switch="quota.behavior.amber"]');
-  await settle(page, `document.documentElement.style.setProperty('--safe-bottom', '21px')`);
-  const lifted = await page.evaluate(`(() => {
+  const lifted = await readAfterPaint(page, `document.documentElement.style.setProperty('--safe-bottom', '21px')`, `(() => {
     scrollTo(0, document.documentElement.scrollHeight);
     const bar = document.getElementById('editbar').getBoundingClientRect(), foot = document.querySelector('footer.foot').getBoundingClientRect();
     const out = { visible: __audit.visible(document.getElementById('editbar')), barTop: bar.top, barBottom: bar.bottom, footBottom: foot.bottom, inner: innerHeight };
@@ -279,11 +318,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     const capture = width === 481 && Boolean(font);
     await headerDesk(viewport, theme, { capture });
     if (font) await settle(page, `document.documentElement.style.setProperty('--font', ${J(font)})`);
-    const seen = [];
-    for (const screen of ['desk', 'settings']) {
-      if (screen === 'settings') await clickAndPaint(page, '#settingsBtn');
-      seen.push(await page.evaluate(LAYOUT));
-    }
+    const seen = await layouts(['desk', 'settings']);
     check('header', `${tag}: no bottom bar; the header row holds brand, PAPER, Desk · Results, the light, the gear and the theme button without overlap, every control a 44 px target, and the page keeps no bar reserve`,
       seen.every(s => !s.bar.visible && s.headerNav && s.gear && rowOk(s.layout) && s.layout.items.some(i => i.selector === '.nav' && i.visible) && !s.targets.length && s.reserve === 0 && s.scroll <= s.inner),
       seen.map(s => ({ screen: s.screen, fit: s.fit, layout: s.layout, targets: s.targets, reserve: s.reserve })));

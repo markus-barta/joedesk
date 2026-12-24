@@ -4,7 +4,15 @@
 import { valid, scenario, NOW, at } from './board.mjs';
 import { validateContract } from '../../contracts/index.mjs';
 
+// Callers edit nested fields and wake windows. Keep the validated template
+// private and give every board, including longFleet, its own copy.
+let fleetTemplate;
 export function designFleet() {
+  fleetTemplate ??= buildDesignFleet();
+  return structuredClone(fleetTemplate);
+}
+
+function buildDesignFleet() {
   const c = structuredClone(valid['fleet-config']);
   Object.assign(c, { rev: 'fc-000012', updatedAt: '2026-10-09T18:12:44.000Z' });
   c.quota.codex.reservePct = 15;

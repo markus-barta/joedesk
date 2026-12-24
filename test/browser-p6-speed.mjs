@@ -9,7 +9,7 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
   const [desktop, , phone] = VIEWPORTS;
   const url = 'http://fixture/joe/';
   const events = [];
-  let mobile, copies;
+  let mobile, copies, refreshes = 0, fail = false, missing = false;
   const page = {
     s(method, params) {
       if (method === 'Emulation.setDeviceMetricsOverride') {
@@ -22,9 +22,34 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
     },
     evaluate(source) {
       if (source.includes('(pointer:')) { events.push('pointer'); return mobile ? TOUCH : MOUSE; }
-      if (source.includes('refresh(')) return runInNewContext(source, {
-        window: { __copies: copies, scrollTo: (x, y) => events.push([x, y]), __joedesk: { refresh: kind => events.push(kind) } },
-      });
+      if (source.includes('refresh(')) {
+        refreshes++;
+        let frames = 0;
+        return runInNewContext(source, {
+          window: { __copies: copies, scrollTo: (x, y) => events.push([x, y]), __joedesk: {
+            async refresh(kind) {
+              await Promise.resolve();
+              if (fail) throw new Error('render failed');
+              events.push(kind);
+            },
+          } },
+          document: {
+            fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
+            body: { dataset: { screen: 'settings' } },
+            querySelector(selector) {
+              assert.equal(selector, '#grp-amy [data-row]');
+              events.push('settings');
+              return !missing;
+            },
+          },
+          requestAnimationFrame(fn) { frames++; fn(); },
+          setTimeout(fn, delay) {
+            assert.deepEqual([frames, delay], [2, 0]);
+            events.push('settled'); fn();
+          },
+          matchMedia(query) { return { matches: query === '(prefers-color-scheme: dark)' }; },
+        });
+      }
       if (source.includes('document.fonts.ready')) events.push('fonts');
       if (source.includes('requestAnimationFrame')) events.push('settled');
       if (source.includes('#grp-amy [data-row]')) events.push('settings');
@@ -42,6 +67,17 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
       copies.push('previous version');
     }
   }
+  assert.equal(refreshes, 1);
+  await show(phone, 'light');
+  events.length = 0;
+  missing = true;
+  await show(phone, 'dark');
+  assert.deepEqual(events.slice(-3), ['settled', 'settings', 'settings'], 'poll if the first painted read is early');
+  fail = true;
+  await assert.rejects(show(phone, 'dark'), /render failed/);
+  events.length = 0;
+  await show(phone, 'dark');
+  assert.deepEqual(events.slice(4, 6), ['about:blank', url + '#settings'], 'failed refresh invalidates reuse');
 });
 
 test('P6 clock, halt and recovery wait for the state render before settling both frames', async () => {
