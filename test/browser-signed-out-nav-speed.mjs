@@ -72,7 +72,30 @@ test('term lookup measures only matching candidates up to the live visible ordin
   assert.deepEqual(focus, ['first', 'other', 'replacement']);
   assert.deepEqual(Array.from(seen, t => t.index), [0, 0, 1]);
   assert.ok(seen.every(t => !t.failed.length));
-  assert.deepEqual(reads, ['hidden', 'first', 'other', 'second', 'hidden', 'first', 'other', 'hidden', 'first', 'replacement']);
+  assert.deepEqual(reads, ['hidden', 'first', 'other', 'second', 'other', 'hidden', 'first', 'replacement'],
+    'reuse the initial visible term once, then recheck visibility through each live ordinal');
+});
+
+test('term focus cannot pass on two missing headings or lose its frame deadline when the board clock is frozen', async () => {
+  const timeline = { currentTime: 0 };
+  const node = {
+    dataset: { term: 'unknown' }, isConnected: true,
+    getAttribute: name => name === 'aria-expanded' ? 'true' : 'tip',
+    focus() { document.activeElement = node; }, blur() { document.activeElement = null; },
+  };
+  const document = { timeline, hasFocus: () => true, querySelectorAll: () => [node],
+    getElementById: () => ({ id: 'tip', classList: { contains: () => true }, querySelector: () => null }) };
+  const seen = await runInNewContext(`(${focusTermTips})('', {})`, {
+    document, __audit: { visible: () => true }, performance: { now: () => 0 }, Date: { now: () => 0 },
+    requestAnimationFrame(fn) {
+      timeline.currentTime += 500;
+      assert.ok(timeline.currentTime <= 2000, 'unbounded wait');
+      fn();
+    },
+  });
+  assert.deepEqual(Array.from(seen[0].failed), ['ownHead']);
+  assert.equal(timeline.currentTime, 2000);
+  assert.equal(document.activeElement, null);
 });
 
 test('account initial read reports live details, pointer, storage and worker failures without repeating them for gestures', () => {

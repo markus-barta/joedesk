@@ -45,9 +45,13 @@ export function collapsedMoneySummariesOk(snapshot, neutral) {
 // Serialized into the page. A changed disclosure renders synchronously,
 // then its caller waits for any resulting layout work.
 export function clickDeskDisclosures(open) {
+  if (typeof open !== 'boolean') throw new TypeError('Expected a boolean Desk disclosure state');
+  const expected = String(open);
   let clicked = false;
   for (const button of document.querySelectorAll('[data-desk-disclosure]')) {
-    if (button.getAttribute('aria-expanded') === String(open)) continue;
+    const expanded = button.getAttribute('aria-expanded');
+    if (expanded === expected) continue;
+    if (expanded !== 'true' && expanded !== 'false') throw new Error('Invalid Desk disclosure aria-expanded');
     button.click();
     clicked = true;
   }
@@ -63,9 +67,10 @@ export async function deskScopeText(page) {
   return page.evaluate(`(() => {
     const button = document.querySelector('#desksEyebrow .scope-info');
     button.click();
-    const text = document.querySelector('#tip.on.pinned')?.textContent ?? '';
-    button.click();
-    return text.replace(/\\s+/g, ' ');
+    try {
+      const text = document.querySelector('#tip.on.pinned')?.textContent ?? '';
+      return text.replace(/\\s+/g, ' ');
+    } finally { button.click(); }
   })()`);
 }
 
@@ -75,11 +80,11 @@ export async function phoneAccountInView(page) {
   return page.evaluate(`(() => {
     const account = document.getElementById('acctHero'), top = scrollY;
     account.scrollIntoView({ block: 'center', behavior: 'instant' });
-    const box = account.getBoundingClientRect();
-    const fits = box.height > 0 && box.top >= document.querySelector('header.top').getBoundingClientRect().bottom &&
-      box.bottom <= document.querySelector('.bottom-nav').getBoundingClientRect().top - 8;
-    window.scrollTo({ top, behavior: 'instant' });
-    return fits;
+    try {
+      const box = account.getBoundingClientRect();
+      return box.height > 0 && box.top >= document.querySelector('header.top').getBoundingClientRect().bottom &&
+        box.bottom <= document.querySelector('.bottom-nav').getBoundingClientRect().top - 8;
+    } finally { window.scrollTo({ top, behavior: 'instant' }); }
   })()`);
 }
 

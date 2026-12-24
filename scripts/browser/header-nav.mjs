@@ -57,7 +57,7 @@ export function createHeaderView(page, url) {
     } else {
       // Return via the visible nav so Results starts on Summary again. Clear
       // the wide font and re-anchor the displayed ages to the board clock.
-      await page.evaluate(`(async () => {
+      await settle(page, `
         document.documentElement.style.removeProperty('--font');
         if (document.body.dataset.screen !== 'desk') {
           [...document.querySelectorAll('.top-in [data-go="desk"], .bottom-nav [data-go="desk"]')].find(__audit.visible).click();
@@ -66,11 +66,21 @@ export function createHeaderView(page, url) {
         scrollTo(0, 0);
         await window.__joedesk.refresh('state');
         await document.fonts.ready;
-      })()`);
-      await settle(page);
+      `);
     }
     mobile = viewport.mobile;
   };
+}
+
+// Page.reload may acknowledge the command while the old Results page is
+// still ready and already at exactly the scroll position under test.
+export async function reloadHeaderRoute(page) {
+  await waitFor(page, 'history.state?.joeScrollY === scrollY', 5000);
+  const reloading = await page.evaluate(`window.__headerReloading = true; ${STATE}`);
+  await page.s('Page.reload', {});
+  await waitFor(page, `!window.__headerReloading && document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
+  await waitFor(page, `Math.abs(scrollY - ${J(reloading.scroll)}) <= 1`, 5000).catch(() => {});
+  return { reloading, reloaded: await page.evaluate(STATE) };
 }
 
 // Serialized into the page; Node exercises the same probe without a browser.
@@ -109,7 +119,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // today and all desks on a fresh page (JOED-151 through route.js writeRoute).
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna' }).format(new Date(at(NOW, 9)));
   const home = `#results?period=week&date=${today}&desk=all`;
-  const click = async selector => { await page.evaluate(`document.querySelector(${J(selector)}).click()`); await settle(page); };
+  const click = selector => settle(page, `document.querySelector(${J(selector)}).click()`);
   const until = async expression => { await waitFor(page, expression, 5000); await settle(page); };
   const step = async (code, expression) => { await page.evaluate(code); await until(expression); return state(); };
 
@@ -157,7 +167,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // Forward just returned to the original Results entry. Walk back to its
   // Desk so the scroll test can use the same settled board and worker.
   await step('history.back()', `document.body.dataset.screen === 'desk' && location.hash === '#desk'`);
-  await page.evaluate('scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight))'); await settle(page);
+  await settle(page, 'scrollTo(0, Math.min(600, document.documentElement.scrollHeight - innerHeight))');
   const left = await state();
   await click('.top-in [data-go="results"]');
   const opened = await state();
@@ -167,29 +177,23 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // screen, left 5000 px down, comes back there, not clamped to Results' height.
   // Back has already returned to the settled Desk. The next click replaces
   // the forward branch with a new Results entry.
-  await page.evaluate(`(() => { const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000); })()`); await settle(page);
+  await settle(page, `const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000)`);
   const deepLeft = await state();
   await click('.top-in [data-go="results"]');
   const deepBack = await step('history.back()', `document.body.dataset.screen === 'desk'`);
-  await page.evaluate(`document.getElementById('placeProbe').remove(); scrollTo(0, 0)`);
-  await settle(page);
+  await settle(page, `document.getElementById('placeProbe').remove(); scrollTo(0, 0)`);
   check('routes', 'the place is read before the screen changes: Desk left 5000 px down comes back there, not clamped to the shorter Results', deepLeft.scroll === 5000 && Math.abs(deepBack.scroll - 5000) <= 1, { deepLeft, deepBack });
   // Leaving by the browser keeps the place too: Desk, Results, scroll Results, Back, Forward.
   // This push replaces the forward branch. The actual reload below still
   // has to restore the saved Results place from a cold document.
   await click('.top-in [data-go="results"]');
-  await page.evaluate('scrollTo(0, Math.min(700, document.documentElement.scrollHeight - innerHeight))'); await settle(page);
+  await settle(page, 'scrollTo(0, Math.min(700, document.documentElement.scrollHeight - innerHeight))');
   const onResults = await state();
   const backToDesk = await step('history.back()', `document.body.dataset.screen === 'desk'`);
   const forwardAgain = await step('history.forward()', `document.body.dataset.screen === 'results'`);
   check('routes', 'Desk, Results, scroll Results, Back, Forward: Results comes back where Back left it, and Desk at its top', onResults.scroll > 100 && backToDesk.scroll === 0 && Math.abs(forwardAgain.scroll - onResults.scroll) <= 1, { onResults, backToDesk, forwardAgain });
   // A reload returns to the place once the page has grown to it (its data comes in after the load).
-  await waitFor(page, 'history.state?.joeScrollY === scrollY', 5000);
-  const reloading = await state();
-  await page.s('Page.reload', {});
-  await waitFor(page, `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
-  await waitFor(page, `Math.abs(scrollY - ${J(reloading.scroll)}) <= 1`, 5000).catch(() => {});
-  const reloaded = await state();
+  const { reloading, reloaded } = await reloadHeaderRoute(page);
   check('routes', 'a reload of Results returns to the place it was left at, once the page has grown to it', reloading.scroll > 100 && reloaded.screen === 'results' &&
     reloaded.hash === home && Math.abs(reloaded.scroll - reloading.scroll) <= 1, { reloading, reloaded, home });
 
@@ -236,7 +240,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // 4a · A simulated 34 px home-indicator inset at 390 px: the bar pads by
   // it, the page reserve follows, and Details still ends 8 px above the bar.
   await phoneDesk({ name: '390', width: 390, height: 844, mobile: true }, 'light');
-  await page.evaluate(`document.documentElement.style.setProperty('--safe-bottom', '34px')`); await settle(page);
+  await settle(page, `document.documentElement.style.setProperty('--safe-bottom', '34px')`);
   await click('#hdrHealth');
   const inset = await page.evaluate(`(() => {
     const nav = document.querySelector('.bottom-nav'), bar = nav.getBoundingClientRect(), pop = document.getElementById('healthPop'), r = pop.getBoundingClientRect();
@@ -245,7 +249,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
       tallest: r.top + parseFloat(getComputedStyle(pop).maxHeight), inner: innerHeight };
   })()`);
   await click('#hdrHealth');
-  await page.evaluate(`document.documentElement.style.removeProperty('--safe-bottom')`); await settle(page);
+  await settle(page, `document.documentElement.style.removeProperty('--safe-bottom')`);
   check('bar', '390 light, a simulated 34 px bottom inset: the bar pads by it (40 px, 103 px tall, still docked), the page reserve follows, and Details ends at least 8 px above the bar at its tallest',
     inset.open && inset.padding === 40 && Math.abs(inset.barHeight - 103) <= 0.5 && Math.abs(inset.barTop + inset.barHeight - inset.inner) <= 0.5 &&
     Math.abs(inset.reserve - inset.barHeight) <= 0.5 && inset.tallest <= inset.barTop - 8 + 0.5 && inset.popBottom <= inset.barTop - 8 + 0.5, inset);
@@ -256,14 +260,14 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   await load(page, b.url, 'settings');
   check('bar', 'Settings has no edit bar before a change', await page.evaluate(`!__audit.visible(document.getElementById('editbar'))`));
   await click('[data-switch="quota.behavior.amber"]');
-  await page.evaluate(`document.documentElement.style.setProperty('--safe-bottom', '21px')`); await settle(page);
+  await settle(page, `document.documentElement.style.setProperty('--safe-bottom', '21px')`);
   const lifted = await page.evaluate(`(() => {
     scrollTo(0, document.documentElement.scrollHeight);
     const bar = document.getElementById('editbar').getBoundingClientRect(), foot = document.querySelector('footer.foot').getBoundingClientRect();
     const out = { visible: __audit.visible(document.getElementById('editbar')), barTop: bar.top, barBottom: bar.bottom, footBottom: foot.bottom, inner: innerHeight };
     scrollTo(0, 0); return out;
   })()`);
-  await page.evaluate(`document.documentElement.style.removeProperty('--safe-bottom')`); await settle(page);
+  await settle(page, `document.documentElement.style.removeProperty('--safe-bottom')`);
   check('bar', '820 light Settings, a simulated 21 px bottom inset: the floating edit bar rises by it (8 + 21 px) and, at the end of the page, the footer still ends 12 px above it',
     lifted.visible && Math.abs(lifted.inner - lifted.barBottom - 29) <= 0.5 && lifted.footBottom <= lifted.barTop - 12 + 0.5, lifted);
   await click('#discardBtn');
@@ -274,7 +278,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 }, tag = `${width} ${theme}${font ? ' wide font' : ''}`;
     const capture = width === 481 && Boolean(font);
     await headerDesk(viewport, theme, { capture });
-    if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${J(font)})`); await settle(page); }
+    if (font) await settle(page, `document.documentElement.style.setProperty('--font', ${J(font)})`);
     const seen = [];
     for (const screen of ['desk', 'settings']) {
       if (screen === 'settings') await clickAndPaint(page, '#settingsBtn');

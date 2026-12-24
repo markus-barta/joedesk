@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createHeaderView, probeHeaderFits } from '../scripts/browser/header-nav.mjs';
-import { MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+import { createHeaderView, probeHeaderFits, reloadHeaderRoute } from '../scripts/browser/header-nav.mjs';
+import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
 test('header walks refresh Desk in place but isolate captures, pointer changes and new walks', async () => {
   const url = 'http://fixture/joe/', events = [], body = { dataset: {} };
@@ -22,7 +22,7 @@ test('header walks refresh Desk in place but isolate captures, pointer changes a
     },
     async evaluate(source) {
       if (source.includes('matchMedia')) { events.push('pointer'); return mobile ? TOUCH : MOUSE; }
-      if (source.includes('requestAnimationFrame')) { events.push('settled'); return; }
+      if (source.includes('--font')) assert.ok(source.includes('requestAnimationFrame'), 'reuse and paint in one call');
       if (source.startsWith('Boolean(')) return true;
       return runInNewContext(source, {
         document: {
@@ -33,12 +33,14 @@ test('header walks refresh Desk in place but isolate captures, pointer changes a
         __audit: { visible: button => button.visible },
         scrollTo: (x, y) => events.push([x, y]),
         window: { __joedesk: { refresh: kind => events.push(kind) } },
+        requestAnimationFrame(fn) { events.push('frame'); fn(); },
+        setTimeout(fn) { events.push('settled'); fn(); },
       });
     },
   };
   const show = createHeaderView(page, url);
-  const load = ['about:blank', url + '#desk', 'fonts', 'settled'];
-  const refresh = [[0, 0], 'state', 'fonts', 'settled'];
+  const load = ['about:blank', url + '#desk', 'fonts', 'frame', 'frame', 'settled'];
+  const refresh = [[0, 0], 'state', 'fonts', 'frame', 'frame', 'settled'];
   const reuse = ['--font', 'desk', ...refresh];
   for (const [width, theme, capture, expected, screen = 'settings'] of [
     [320, 'light', true, load], [320, 'dark', false, reuse], [360, 'light', false, reuse],
@@ -53,6 +55,40 @@ test('header walks refresh Desk in place but isolate captures, pointer changes a
   // The tablet Settings edit must not leak into the following layout walk.
   await createHeaderView(page, url)({ width: 481, height: 900, mobile: true }, 'light');
   assert.deepEqual(events, [481, 'light', 'pointer', ...load]);
+});
+
+test('Results reload ignores a ready old document and waits for the new page to grow to the saved place', async () => {
+  const view = query => ({ __joedesk: { route: () => ({ query }) } });
+  const tab = {
+    history: { state: { joeScrollY: 700 }, length: 2 }, scrollY: 700, location: { hash: '#results' },
+    document: { documentElement: { dataset: { ready: '1' } }, readyState: 'complete',
+      body: { dataset: { screen: 'results' } }, querySelectorAll: () => [] },
+    window: view('old'),
+  };
+  let reload = false;
+  const polls = [];
+  const page = {
+    s(method) { assert.equal(method, 'Page.reload'); reload = true; },
+    evaluate(source) {
+      const result = runInNewContext(source, tab);
+      if (reload && source.startsWith('Boolean(')) {
+        polls.push(result);
+        if (polls.length === 1) {
+          tab.window = view('new');
+          tab.scrollY = 0;
+          tab.document.readyState = 'loading';
+        } else if (polls.length === 2) tab.document.readyState = 'complete';
+        else if (polls.length === 4) tab.scrollY = 700;
+      }
+      return result;
+    },
+  };
+  functionalWaits(page);
+  const { reloading, reloaded } = await reloadHeaderRoute(page);
+  assert.deepEqual(polls, [false, false, true, false, true]);
+  assert.equal(reloading.query, 'old');
+  assert.equal(reloaded.query, 'new');
+  assert.equal(reloaded.scroll, 700);
 });
 
 test('PAPER grows in 8 px steps and audits each new fit after two frames', async () => {

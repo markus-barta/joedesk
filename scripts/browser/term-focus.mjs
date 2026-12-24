@@ -3,8 +3,12 @@
 export async function focusTermTips(scope, heads) {
   const out = [];
   const selector = `${scope} [data-term]`;
+  // Use the animation clock across frames, even on a board that has
+  // frozen performance.now() for its displayed ages.
+  const now = document.timeline?.currentTime != null ? () => document.timeline.currentTime : Date.now;
   const counts = new Map();
-  const terms = [...document.querySelectorAll(selector)].filter(__audit.visible).map(t => {
+  const visible = [...document.querySelectorAll(selector)].filter(__audit.visible);
+  const terms = visible.map(t => {
     const term = t.dataset.term, index = counts.get(term) ?? 0;
     counts.set(term, index + 1);
     return { term, index };
@@ -16,25 +20,26 @@ export async function focusTermTips(scope, heads) {
       if (node.dataset.term === term && __audit.visible(node) && index-- === 0) return node;
     }
   }
-  for (const { term, index } of terms) {
-    const until = Date.now() + 2000;
-    let seen, t;
+  for (const [i, { term, index }] of terms.entries()) {
+    const until = now() + 2000;
+    // Nothing has run between the initial scan and the very first focus.
+    // After any focus, blur or frame, look up the live ordinal again.
+    let seen, t = i === 0 ? visible[0] : findTerm(term, index);
     do {
-      // A tick can replace a section between frames; never focus a stale node.
-      t = findTerm(term, index);
       if (t && document.activeElement !== t) t.focus({ preventScroll: true });
       const tip = document.getElementById('tip');
       const describedBy = t?.getAttribute('aria-describedby') ?? '';
       const head = tip?.querySelector('b')?.textContent, expanded = t?.getAttribute('aria-expanded');
       const conditions = { pageFocused: document.hasFocus(), connected: Boolean(t?.isConnected), focused: Boolean(t && document.activeElement === t),
-        tipOpen: Boolean(tip?.classList.contains('on')), ownHead: head === heads[term],
+        tipOpen: Boolean(tip?.classList.contains('on')), ownHead: Boolean(head && Object.hasOwn(heads, term) && head === heads[term]),
         ownTip: Boolean(tip && describedBy.split(/\s+/).includes(tip.id)), expanded: expanded === 'true' };
       seen = { term, index, head: head ?? null, expectedHead: heads[term],
         describedBy, expanded: expanded ?? null, conditions, failed: Object.keys(conditions).filter(k => !conditions[k]) };
-      if (!seen.failed.length || Date.now() >= until) break;
+      if (!seen.failed.length || now() >= until) break;
       // Observe the focus handler and any rebuild on the next painted frame;
       // elapsed time never makes an unsettled tip pass.
       await new Promise(requestAnimationFrame);
+      t = findTerm(term, index);
     } while (true);
     out.push(seen);
     t?.blur();

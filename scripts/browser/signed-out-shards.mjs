@@ -7,7 +7,7 @@ import { loadavg, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { mergeSignedOutShards } from '../signed-out-plan.mjs';
+import { mergeSignedOutShards, shardSignedOutPlan } from '../signed-out-plan.mjs';
 
 const pagesScript = fileURLToPath(new URL('./signed-out-pages.mjs', import.meta.url));
 const minutes = since => ((performance.now() - since) / 60000).toFixed(1);
@@ -87,6 +87,10 @@ function runShard(spawnShard, script, index, count, report, children, onStartFai
 // group is empty, cleans up and fails the phase, so no shard browser can still
 // run when the next CI phase starts.
 export async function runSignedOutShards({ count, plan, shapes, endpoints, script = pagesScript, signal, spawnShard = spawn, killAfterMs = KILL_AFTER_MS }) {
+  // Use the planner's full-mode and shard limits before allocating reports,
+  // registering signal handlers or starting even the first browser.
+  shardSignedOutPlan(plan, 1, count);
+  if (!Number.isInteger(killAfterMs) || killAfterMs < 1 || killAfterMs > 2147483647) throw new RangeError('Invalid shard kill timeout');
   const dir = mkdtempSync(join(process.env.RUNNER_TEMP || tmpdir(), 'joedesk-signed-out-shards-'));
   const started = performance.now(), children = new Set();
   let peak = loadavg()[0], cancelled = null, killTimer = null;
