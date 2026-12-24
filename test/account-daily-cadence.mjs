@@ -66,8 +66,8 @@ test('snapshots and windows with fewer than two valid changes have no cadence', 
 });
 
 test('desktop and phone show the cadence with daily moves and omit single-day streaks', () => {
+  const s = october('1', '2', '3', '2', '1', '1', '1');
   for (const narrow of [false, true]) {
-    const s = october('1', '2', '3', '2', '1', '1', '1');
     const text = i => htmlDocument(windowHtml(s, [s.t[0], s.t[i]], s, narrow)).querySelector('#acctDaily #acctCadence')?.textContent;
     assert.equal(text(2), 'Up 2 of 2 days · 2 up in a row');
     assert.equal(text(3), 'Up 2 of 3 days');
