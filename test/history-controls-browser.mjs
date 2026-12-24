@@ -2,20 +2,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ACTOR, NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { shifted } from '../scripts/browser/gate.mjs';
+import { readAfterPaint, shifted } from '../scripts/browser/gate.mjs';
 import { historyControlChecks } from '../scripts/browser/history-controls.mjs';
 import { THEMES, VIEWPORTS, configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the window announcement and point inspection`, async t => {
   const { snapshot, history } = scenario(NOW);
   const board = await startBoard({ history, accountHistory: accountScenario(NOW) });
-  t.after(() => board.close());
+  let browser;
+  t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
   await board.push(snapshot);
   board.setNow(at(NOW, 9));
-  const browser = await launch();
-  t.after(() => browser.close());
+  browser = await launch();
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
   await page.s('Page.addScriptToEvaluateOnNewDocument', {
@@ -23,11 +24,10 @@ for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the w
   });
   const viewport = VIEWPORTS.find(v => v.width === 1440);
   await configure(page, viewport, theme);
-  await load(page, board.url, 'history');
+  await load(page, board.url, 'history', { direct: true });
   await waitFor(page, 'document.querySelector("#histChart > svg")');
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
-  await page.evaluate("document.querySelector('#howCounted summary').click()");
-  await settle(page);
+  await settle(page, "document.querySelector('#howCounted summary').click()");
 
   // Force a redraw after the pan has painted, before the controls read it.
   // A transient window announcement would pass an observer on the first draw.
@@ -36,14 +36,14 @@ for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the w
     const result = await send(method, params);
     if (method === 'Input.dispatchKeyEvent' && params.type === 'keyUp' &&
         ['ArrowLeft', 'ArrowRight'].includes(params.key) && await page.evaluate('document.activeElement.id === "histChart"')) {
-      await settle(page);
       if (params.key === 'ArrowLeft') {
         const live = "document.getElementById('histLive').textContent";
-        const announcement = await page.evaluate(live);
+        const announcement = await readAfterPaint(page, '', live);
         assert.match(announcement, /^Showing .* Vienna time/);
         await page.evaluate("window.__joedesk.refresh('history')");
         assert.equal(await page.evaluate(live), announcement);
       } else {
+        await settle(page);
         await page.evaluate("window.__joedesk.refresh('state')");
       }
       polls.push(params.key);

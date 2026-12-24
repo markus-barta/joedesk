@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ACTOR, NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
 import { shifted } from '../scripts/browser/gate.mjs';
 import { historyControlChecks } from '../scripts/browser/history-controls.mjs';
@@ -13,12 +14,12 @@ test('JOED-145 390 light: both pinch contacts start on a stationary chart and li
   assert.ok(Number.isSafeInteger(runs) && runs > 0);
   const { snapshot, history } = scenario(NOW);
   const board = await startBoard({ history, accountHistory: accountScenario(NOW) });
-  t.after(() => board.close());
+  let browser;
+  t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
   await board.push(snapshot);
   board.setNow(at(NOW, 9));
-  const browser = await launch();
-  t.after(() => browser.close());
+  browser = await launch();
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
   await page.s('Page.addScriptToEvaluateOnNewDocument', {
@@ -29,7 +30,7 @@ test('JOED-145 390 light: both pinch contacts start on a stationary chart and li
   const moves = (a, b) => shifted(a, b, ['top', 'left', 'height']);
   for (let run = 1; run <= runs; run++) {
     await configure(page, viewport, theme);
-    await load(page, board.url, 'history');
+    await load(page, board.url, 'history', { direct: true });
     await waitFor(page, 'document.querySelector("#histChart > svg")');
     await page.evaluate(`document.querySelector('#howCounted summary').click();
       window.contacts = [];
