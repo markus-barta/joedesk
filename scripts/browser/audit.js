@@ -82,29 +82,36 @@
     // The sweep has its own page-edge checks. Re-measure the header for
     // every status label without walking the entire document each time.
     headerGeometry() {
-      const row = document.querySelector('.top-in'), r = row.getBoundingClientRect(), css = getComputedStyle(row);
-      const selectors = ['.brand', '#modeLabel', '#hdrHealth', '#settingsBtn', '#themeBtn'];
-      if (visible(row.querySelector('.nav'))) selectors.push('.nav');
-      const items = selectors.map(selector => {
-        const e = row.querySelector(selector), box = e.getBoundingClientRect();
-        return { selector, visible: visible(e), left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height };
-      });
+      const styles = new Map(), row = document.querySelector('.top-in'), r = row.getBoundingClientRect();
+      const selectors = ['.brand', '#modeLabel', '#hdrHealth', '#settingsBtn', '#themeBtn', '.nav'];
+      const items = [];
+      for (const selector of selectors) {
+        const e = row.querySelector(selector);
+        if (!e && selector === '.nav') continue;
+        const box = e.getBoundingClientRect();
+        const shown = visible(e, styles, box);
+        if (shown || selector !== '.nav') items.push({ selector, visible: shown, left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height });
+      }
+      const css = styles.get(row) ?? getComputedStyle(row);
+      const left = r.left + parseFloat(css.paddingLeft) - 0.02, right = r.right - parseFloat(css.paddingRight) + 0.02;
       const overlaps = items.flatMap((a, i) => items.slice(i + 1).filter(b =>
         Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)).map(b => [a.selector, b.selector]));
-      const button = row.querySelector('#hdrHealth'), label = button.querySelector('.lbl'), word = [...label.querySelectorAll('b > span')].find(visible) ?? label.querySelector('b');
+      const button = row.querySelector('#hdrHealth'), label = button.querySelector('.lbl');
+      const word = [...label.querySelectorAll('b > span')].find(el => visible(el, styles)) ?? label.querySelector('b');
       const range = document.createRange(); range.selectNodeContents(word);
-      const symbol = button.querySelector(':scope > svg'), icon = symbol.getBoundingClientRect(), target = button.getBoundingClientRect(), text = label.getBoundingClientRect();
-      const iconInside = !visible(symbol) || (icon.left >= target.left && icon.right <= target.right && icon.top >= target.top && icon.bottom <= target.bottom);
-      const iconOverlap = visible(symbol) && Math.min(icon.right, text.right) > Math.max(icon.left, text.left) && Math.min(icon.bottom, text.bottom) > Math.max(icon.top, text.top);
-      const mark = row.querySelector('.brand .word'), brandText = mark.firstElementChild;
+      const symbol = button.querySelector(':scope > svg'), icon = visibleBox(symbol, styles), target = items.find(item => item.selector === '#hdrHealth');
+      const text = label.getBoundingClientRect(), labelStyle = styles.get(label) ?? getComputedStyle(label);
+      const iconInside = !icon || (icon.left >= target.left && icon.right <= target.right && icon.top >= target.top && icon.bottom <= target.bottom);
+      const iconOverlap = Boolean(icon) && Math.min(icon.right, text.right) > Math.max(icon.left, text.left) && Math.min(icon.bottom, text.bottom) > Math.max(icon.top, text.top);
+      const mark = row.querySelector('.brand .word'), wordmark = visibleBox(mark, styles);
       return { items, overlaps, paper: row.querySelector('#modeLabel').textContent.trim(),
-        inRow: items.every(b => b.visible && b.left >= r.left + parseFloat(css.paddingLeft) - 0.02 && b.right <= r.right - parseFloat(css.paddingRight) + 0.02 && b.top >= r.top && b.bottom <= r.bottom),
-        wordmarkClipped: visible(mark) && brandText.getBoundingClientRect().width > mark.getBoundingClientRect().width + 0.02,
-        status: { height: label.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(label).lineHeight),
+        inRow: items.every(b => b.visible && b.left >= left && b.right <= right && b.top >= r.top && b.bottom <= r.bottom),
+        wordmarkClipped: Boolean(wordmark) && mark.firstElementChild.getBoundingClientRect().width > wordmark.width + 0.02,
+        status: { height: text.height, lineHeight: parseFloat(labelStyle.lineHeight),
           // Chromium may return the clipped text and its ellipsis as two
           // rectangles. Rectangles that share a vertical band are one line.
-          lines: lineBands(range.getClientRects()), nowrap: getComputedStyle(label).whiteSpace, word: word.textContent,
-          iconInside, iconOverlap, tabular: getComputedStyle(button).fontVariantNumeric.includes('tabular-nums') },
+          lines: lineBands(range.getClientRects()), nowrap: labelStyle.whiteSpace, word: word.textContent,
+          iconInside, iconOverlap, tabular: (styles.get(button) ?? getComputedStyle(button)).fontVariantNumeric.includes('tabular-nums') },
         overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth };
     },
     contrast() {
@@ -197,11 +204,13 @@
     // A clamped line shows only whole lines (none is cut through), ends in an
     // ellipsis when it is longer, and its full text is given elsewhere: the
     // title for one line, the explanation tip (data-say) for two.
-    clamps() {
-      return [...document.querySelectorAll('[data-clamp]')].filter(visible).map(el => {
-        const lines = Number(el.dataset.clamp), cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight);
-        const box = el.getBoundingClientRect(), shown = box.height / lh;
-        const range = document.createRange();
+    clamps(elements = document.querySelectorAll('[data-clamp]')) {
+      const styles = new Map(), range = document.createRange(), out = [];
+      for (const el of elements) {
+        const box = visibleBox(el, styles);
+        if (!box) continue;
+        const lines = Number(el.dataset.clamp), cs = styles.get(el), lh = parseFloat(cs.lineHeight);
+        const shown = box.height / lh;
         range.selectNodeContents(el);
         const cut = [...range.getClientRects()].filter(r => r.width > 0 && r.top < box.bottom - 0.5 && r.bottom > box.bottom + 0.5).length;
         const words = text => text?.replace(/\u00a0/g, ' ');
@@ -210,7 +219,8 @@
           const fits = cs.whiteSpace !== 'nowrap' && cs.webkitLineClamp === 'none' &&
             el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
             el.parentElement.scrollHeight <= el.parentElement.clientHeight;
-          return { ok: !cut && fits && words(el.parentElement.title) === words(el.textContent), text: el.textContent, shown, cut, truncated: !fits };
+          out.push({ ok: !cut && fits && words(el.parentElement.title) === words(el.textContent), text: el.textContent, shown, cut, truncated: !fits });
+          continue;
         }
         const whole = Math.abs(shown - Math.round(shown)) < 0.02 && Math.round(shown) >= 1 && Math.round(shown) <= lines;
         const ellipsis = lines === 1 ? cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap' && cs.overflowX === 'hidden'
@@ -220,10 +230,11 @@
         const given = lines === 1 ? words(el.closest('[title]')?.title) === words(complete) : Boolean(el.closest('[data-say]'));
         // Header labels clip inside their own fixed grid track. The outer
         // clamp cannot report the hidden overflow of that visible child.
-        const text = [...el.querySelectorAll('.status-full, .status-compact')].find(visible) ?? el;
+        const text = [...el.querySelectorAll('.status-full, .status-compact')].find(e => visible(e, styles)) ?? el;
         const truncated = lines === 1 ? text.scrollWidth > text.clientWidth + 0.5 : el.scrollHeight > el.clientHeight + 0.5;
-        return { ok: !cut && whole && ellipsis && given, text: full.slice(0, 60), lines, shown: Number(shown.toFixed(3)), cut, ellipsis, given, truncated };
-      });
+        out.push({ ok: !cut && whole && ellipsis && given, text: full.slice(0, 60), lines, shown: Number(shown.toFixed(3)), cut, ellipsis, given, truncated });
+      }
+      return out;
     },
     horizontal() {
       const client = document.documentElement.clientWidth, wide = [];
@@ -288,8 +299,9 @@
       return out;
     },
     terms() {
-      return [...document.querySelectorAll('.term')].filter(visible).map(el => {
-        const cs = getComputedStyle(el);
+      const styles = new Map();
+      return [...document.querySelectorAll('.term')].filter(el => visible(el, styles)).map(el => {
+        const cs = styles.get(el);
         return { text: el.textContent.trim(), style: cs.textDecorationStyle, thickness: cs.textDecorationThickness, offset: cs.textUnderlineOffset, alpha: parseColor(cs.textDecorationColor)?.a };
       });
     },
@@ -427,20 +439,23 @@
       const box = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
       const name = el => el.id || String(el.className?.baseVal ?? el.className).split(' ')[0] || el.tagName.toLowerCase();
       const inFixed = el => { for (let n = el; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false; };
-      const edge = document.body.clientWidth + 0.5;
-      const past = [...document.querySelectorAll('body *')].filter(el => {
-        if (el.closest('svg') && el.tagName.toLowerCase() !== 'svg') return false;
+      const edge = document.body.clientWidth + 0.5, past = [], styles = new Map();
+      for (const el of document.querySelectorAll('body *')) {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.right > edge && !el.closest('.vh, [data-clamp]') && visible(el) && !inFixed(el);
-      }).map(el => `${name(el)} ${Math.round(el.getBoundingClientRect().right)} > ${Math.round(edge)}`);
+        if (r.width <= 0 || r.right <= edge || el.closest('.vh, [data-clamp]')) continue;
+        if (el.closest('svg') && el.tagName.toLowerCase() !== 'svg') continue;
+        if (visible(el, styles, r) && !inFixed(el)) past.push(`${name(el)} ${Math.round(r.right)} > ${Math.round(edge)}`);
+      }
       const top = document.querySelector('.top-in'), cs = getComputedStyle(top), t = box(top);
       const row = { left: t.left + parseFloat(cs.paddingLeft) - 0.5, right: t.right - parseFloat(cs.paddingRight) + 0.5, top: t.top - 0.5, bottom: t.bottom + 0.5 };
-      const items = [...top.children].filter(visible);
+      const items = [...top.children].filter(el => visible(el, styles));
       const headerFaults = () => {
         const rs = items.map(el => ({ id: name(el), ...box(el) }));
         const layout = this.headerGeometry(), status = layout.status;
-        const faults = rs.filter(r => r.left < row.left || r.right > row.right || r.top < row.top || r.bottom > row.bottom).map(r => `${r.id} leaves the row`)
-          .concat(rs.slice(1).filter((r, i) => r.left < rs[i].right - 0.5).map((r, i) => `${r.id} overlaps ${rs[i].id}`));
+        const faults = rs.filter(r => r.left < row.left || r.right > row.right || r.top < row.top || r.bottom > row.bottom).map(r => `${r.id} leaves the row`);
+        for (let i = 1; i < rs.length; i++) {
+          if (rs[i].left < rs[i - 1].right - 0.5) faults.push(`${rs[i].id} overlaps ${rs[i - 1].id}`);
+        }
         if (!layout.inRow || layout.overlaps.length || layout.paper !== 'PAPER') faults.push('header containment or overlap');
         if (layout.wordmarkClipped) faults.push('partial wordmark');
         if (status.lines !== 1 || status.nowrap !== 'nowrap' || Math.abs(status.height - status.lineHeight) >= 0.02) faults.push('status is not exactly one line box');
@@ -488,7 +503,6 @@
       // Text on text: any two visible text boxes of the same layer (the page,
       // or the header and bottom bar above it) that overlap.
       const texts = () => {
-        const styles = new Map();
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.nodeValue.trim() && !n.parentElement.closest('svg, .vh, #tip, .ctip, .pop') && visible(n.parentElement, styles) ? 1 : 2) });
         const boxes = [], range = document.createRange();
         for (let n; (n = walker.nextNode());) {
@@ -516,8 +530,9 @@
           spans.forEach(n => n.textContent = label); b.title = label;
           const faults = headerFaults();
           still().forEach((r, i) => { if (['left', 'top', 'width', 'height'].some(k => r[k] !== base[i][k])) faults.push(`${r.id} moved`); });
-          const text = b.innerText.trim().slice(0, 60);
-          const clamp = this.clamps().find(c => c.text === text);
+          // Check this exact label. A different clamp can have the same
+          // 60-character prefix, and the rest of the page hasn't changed.
+          const [clamp] = this.clamps([b]);
           if (!clamp?.ok) faults.push('status lacks a whole line, ellipsis or full title');
           if (faults.length) out.labels.push({ light: label, faults });
         }

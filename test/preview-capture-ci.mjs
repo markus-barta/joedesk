@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs, { mkdirSync, readdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { crc32, deflateSync } from 'node:zlib';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { pngColours } from '../scripts/browser/pixels.mjs';
 import { readPreviewFiles, runPreviewPair } from '../scripts/browser/preview-pair.mjs';
 // Keep the capture and paint checks on the existing test:release path.
 import './preview-capture-speed.mjs';
+
+function temporary(t) {
+  const dir = scratch('joed-preview-ci-', undefined, { removeOnDiscard: true });
+  t.after(() => discard(dir, 'preview CI test'));
+  return dir;
+}
 
 test('preview pair starts both browsers, retaining proxy then actor diagnostics even when actor finishes first', async () => {
   const started = [], logs = [], proxy = Promise.withResolvers();
@@ -87,8 +96,7 @@ test('a failed diagnostic write preserves capture errors and still flushes the o
 });
 
 test('corrupt preview summaries fail without echoing any captured values', t => {
-  const dir = scratch('joed-preview-summary-');
-  t.after(() => discard(dir, 'preview summary test'));
+  const dir = temporary(t);
   for (const bytes of ['{"value":"PRIVATE"', Buffer.from([0x22, 0xff, 0x22]), 'null', '[]']) {
     fs.writeFileSync(join(dir, 'summary.json'), bytes, { mode: 0o600 });
     assert.throws(() => readPreviewFiles(dir, []), { message: /^summary\.json: (invalid JSON|expected object)$/ });
@@ -146,40 +154,34 @@ test('a negative failure stops new captures and joins both previews before repor
   assert.deepEqual(logs, ['proxy closed', 'actor closed', 'first', 'second']);
 });
 
-test('preview CI rejects aliased outputs before either browser can write', t => {
-  const root = scratch('joed-preview-alias-');
-  t.after(() => discard(root, 'preview output alias test'));
-  const out = join(root, 'out');
-  mkdirSync(out, { mode: 0o700 });
-  symlinkSync('.', join(root, 'alias'));
+describe('preview CI output preflight', { concurrency: 2 }, () => {
+  const execute = promisify(execFile);
   const cli = fileURLToPath(new URL('../scripts/preview-capture-ci.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [cli, out, join(root, 'alias/out')], {
-    encoding: 'utf8', env: { ...process.env, CI: 'true', BROWSER_PATH: join(root, 'no-browser') },
+  const preflight = (root, proxy, actor) => execute(process.execPath, [cli, proxy, actor], {
+    timeout: 10000, env: { ...process.env, CI: 'true', TMPDIR: root, BROWSER_PATH: join(root, 'no-browser') },
   });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /require separate output directories/);
-  assert.deepEqual(readdirSync(out), []);
-});
 
-test('preview CI preflights both output directories before launching any captures', t => {
-  const root = scratch('joed-preview-stale-');
-  t.after(() => discard(root, 'preview preflight test'));
-  const out = join(root, 'proxy'), actor = join(root, 'actor');
-  for (const dir of [out, actor]) mkdirSync(dir, { mode: 0o700 });
-  fs.writeFileSync(join(actor, 'unexpected.png'), 'keep');
-  const cli = fileURLToPath(new URL('../scripts/preview-capture-ci.mjs', import.meta.url));
-  const result = spawnSync(process.execPath, [cli, out, actor], {
-    encoding: 'utf8', env: { ...process.env, CI: 'true', BROWSER_PATH: join(root, 'no-browser') },
+  test('preview CI rejects aliased outputs before either browser can write', async t => {
+    const root = temporary(t), out = join(root, 'out');
+    mkdirSync(out, { mode: 0o700 });
+    symlinkSync('.', join(root, 'alias'));
+    await assert.rejects(preflight(root, out, join(root, 'alias/out')), { code: 1, stderr: /require separate output directories/ });
+    assert.deepEqual(readdirSync(out), []);
   });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /require empty output directories/);
-  assert.deepEqual(readdirSync(out), []);
-  assert.deepEqual(readdirSync(actor), ['unexpected.png']);
+
+  test('preview CI preflights both output directories before launching any captures', async t => {
+    const root = temporary(t), out = join(root, 'proxy'), actor = join(root, 'actor');
+    for (const dir of [out, actor]) mkdirSync(dir, { mode: 0o700 });
+    fs.writeFileSync(join(actor, 'unexpected.png'), 'keep');
+    await assert.rejects(preflight(root, out, actor), { code: 1, stderr: /require empty output directories/ });
+    assert.deepEqual(readdirSync(out), []);
+    assert.deepEqual(readdirSync(actor), ['unexpected.png']);
+    assert.equal(fs.readFileSync(join(actor, 'unexpected.png'), 'utf8'), 'keep');
+  });
 });
 
 test('preview CI reads only PNG boundaries and rejects wrong names, modes, links and damaged captures', t => {
-  const dir = scratch('joed-preview-png-');
-  t.after(() => discard(dir, 'preview PNG test'));
+  const dir = temporary(t);
   const name = 'desk-390-light.png', file = join(dir, name);
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
   fs.writeFileSync(join(dir, 'summary.json'), '{"ok":true}', { mode: 0o600 });
@@ -206,4 +208,30 @@ test('preview CI reads only PNG boundaries and rejects wrong names, modes, links
   fs.unlinkSync(file);
   symlinkSync('summary.json', file);
   assert.throws(read, { code: 'ELOOP' });
+});
+
+test('flat Paeth and Up rows preserve one changed pixel and reject invalid PNG chunks even with valid checksums', () => {
+  const chunk = (kind, data) => {
+    const bytes = Buffer.alloc(data.length + 12);
+    bytes.writeUInt32BE(data.length);
+    bytes.write(kind, 4);
+    data.copy(bytes, 8);
+    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+    return bytes;
+  };
+  const header = chunk('IHDR', Buffer.from('00000002000000040802000000', 'hex'));
+  const pixels = chunk('IDAT', deflateSync(Buffer.from([
+    0, 10, 20, 30, 10, 20, 30,
+    4, 0, 0, 0, 0, 0, 0,
+    2, 0, 0, 0, 0, 0, 0,
+    4, 0, 0, 0, 0, 0, 1,
+  ])));
+  const palette = chunk('PLTE', Buffer.from([10, 20, 30]));
+  const decode = (...parts) => pngColours(Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), header,
+    ...parts, chunk('IEND', Buffer.alloc(0))]));
+  assert.deepEqual([...decode(palette, pixels).colours], [['rgb(10, 20, 30)', 7], ['rgb(10, 20, 31)', 1]]);
+  assert.throws(() => decode(chunk('ABCD', Buffer.alloc(0)), pixels), /critical PNG/);
+  assert.throws(() => decode(chunk('abce', Buffer.alloc(0)), pixels), /chunk type/);
+  assert.throws(() => decode(palette, palette, pixels), /palette/);
+  assert.throws(() => decode(pixels, palette), /palette/);
 });

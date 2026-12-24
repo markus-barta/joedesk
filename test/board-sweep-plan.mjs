@@ -3,8 +3,14 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext, Script } from 'node:vm';
+import { accountScenario, largeScenario, NOW, preflightSnapshot, scenario } from '../scripts/browser/board.mjs';
+import { fixedBoardWidths, withDocumentScript } from '../scripts/browser/board-run.mjs';
 import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
 import { readHistoryState } from '../scripts/browser/history-controls.mjs';
+import { mixedDesksOk } from '../scripts/browser/phase-b.mjs';
+import { switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
+import { afterStableLayout } from '../scripts/browser/settled-layout.mjs';
+import { functionalWaits, MOUSE, THEMES, TOUCH } from '../scripts/browser/shots.mjs';
 import { parseBoardSweepArgs, createBoardSweepPlan, boardSweepErrors, boardSweepTable } from '../scripts/board-sweep-plan.mjs';
 
 const p3 = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
@@ -126,7 +132,7 @@ async function executeSweep(mode) {
   const sweepPlan = plan(mode), results = [], shots = [], sweepErrors = [], observed = [];
   let viewport, theme, wide = false, screen = 'desk';
   const context = { sweepPlan, results, shots, sweepErrors, sweepRan: false, COMPACT: compact,
-    THEMES: (await import('../scripts/browser/shots.mjs')).THEMES, WIDE_FONT: 'wide', VIEWPORTS: [{ width: 1440 }], NOW: 'fixture', HEALTH_LINES: ['a', 'b', 'c', 'd'],
+    THEMES, WIDE_FONT: 'wide', VIEWPORTS: [{ width: 1440 }], NOW: 'fixture', HEALTH_LINES: ['a', 'b', 'c', 'd'],
     boardSweepErrors, run: name => name === 'sweep', scenario: () => ({ snapshot: {}, history: {} }), at: () => 'fixture',
     fmt: { age: () => 'fixture' }, newBoard: async () => ({ setNow() {}, push: async () => ({ status: 200 }), url: 'fixture' }),
     configure: async (_, v, t) => { viewport = v; theme = t; }, load: async (_, __, s) => { screen = s; wide = false; },
@@ -157,6 +163,79 @@ async function executeSweep(mode) {
 
 test('Board sweep: executable full/subset loops reconcile and retain identical checks and screenshots', async () => {
   assert.deepEqual(await executeSweep('subset'), await executeSweep('full'));
+});
+
+test('one-point switch sets pass ingress while history grids require valid counts and outage bounds', () => {
+  const data = switchSetSnapshot();
+  assert.equal(preflightSnapshot('data', data, undefined, data.generatedAt).status, 200);
+  assert.throws(() => scenario(NOW, { outage: [] }), /fixture outage/);
+  for (const count of [0, -1, 1.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => largeScenario(NOW, count), /point count/);
+  }
+  assert.equal(largeScenario(NOW, 3).history.points.length, 3);
+});
+
+test('account closes follow Vienna calendar dates across short and long days near midnight', () => {
+  for (const [now, expected] of [
+    ['2026-03-29T22:15:00.000Z', ['2026-03-27', '2026-03-28', '2026-03-29']],
+    ['2026-10-25T22:45:00.000Z', ['2026-10-22', '2026-10-23', '2026-10-24']],
+  ]) {
+    const { daily } = accountScenario(now, { closeDays: 4 });
+    assert.deepEqual(daily.days.map(row => row.day), expected);
+  }
+});
+
+test('a missing mixed desk cannot satisfy the check for an omitted inline warning', () => {
+  const name = 'Today: not exact · start-of-day value missing';
+  const seen = { j: 'desk ledger not reconciled', joel: '+€5,00', joeDay: { name, title: name },
+    joeStatus: null, joeBars: 'Last sessions' };
+  assert.equal(mixedDesksOk(seen), false);
+  assert.equal(mixedDesksOk({ ...seen, joe: 'Joe' }), true);
+  assert.equal(mixedDesksOk({ ...seen, joe: 'Joe', joel: null }), false);
+});
+
+test('fixed boards paint during resize, drain both failures and reload after a mutated viewport or failed resize', async () => {
+  let loads = 0, pointer = MOUSE, pending;
+  const events = [], paint = Error('paint'), metrics = Error('metrics');
+  const page = {
+    s(method, params) {
+      if (method === 'Emulation.setTouchEmulationEnabled') pointer = params.enabled ? TOUCH : MOUSE;
+      if (method === 'Emulation.setDeviceMetricsOverride') return pending?.promise;
+    },
+    evaluate(source) {
+      if (source.includes('matchMedia')) return pointer;
+      return runInNewContext(source, {
+        innerWidth: 1024, innerHeight: 900, devicePixelRatio: 1,
+        document: { fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } } },
+        requestAnimationFrame(fn) { events.push('frame'); fn(); },
+        setTimeout() { throw paint; },
+      });
+    },
+  };
+  functionalWaits(page);
+  const show = fixedBoardWidths(page, 'light', () => loads++);
+  const viewport = { width: 390, height: 900, mobile: true };
+  await show(viewport);
+  Object.assign(viewport, { width: 1440, mobile: false });
+  assert.equal(await show(viewport), false);
+  pending = Promise.withResolvers();
+  const retry = show({ ...viewport, width: 1024 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['fonts', 'frame', 'frame']);
+  pending.reject(metrics);
+  await assert.rejects(retry, { errors: [metrics, paint] });
+  pending = null;
+  assert.equal(await show(viewport), false);
+  assert.equal(loads, 3);
+});
+
+test('document script cleanup retains a falsy fixture rejection alongside the removal error', async () => {
+  const cleanup = Error('remove');
+  const page = { s(method) {
+    if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'fixture' };
+    throw cleanup;
+  } };
+  await assert.rejects(withDocumentScript(page, '', () => Promise.reject(null)), { errors: [null, cleanup] });
 });
 
 test('Board CI: only PRs choose subset; main pushes and workflow_dispatch choose full', () => {
@@ -214,6 +293,53 @@ function pageAudit(context = {}) {
   auditScript.runInNewContext({ window, ...context });
   return window.__audit;
 }
+
+test('a targeted header clamp reads only that label, even with an identical visible prefix elsewhere', () => {
+  let boxes = 0, scans = 0;
+  class Element {
+    isConnected = true;
+    dataset = { clamp: '1' };
+    innerText = 'x'.repeat(60) + ' suffix';
+    title = this.innerText;
+    matches() { return false; }
+    closest() { return this; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    getBoundingClientRect() { boxes++; return { width: 30, height: 16, bottom: 16 }; }
+  }
+  const other = new Element(), health = new Element();
+  health.title = 'short';
+  const audit = pageAudit({ Element, document: {
+    querySelectorAll() { scans++; return [other, health]; },
+    createRange: () => ({ selectNodeContents() {}, getClientRects: () => [] }),
+  }, getComputedStyle: () => ({ opacity: 1, lineHeight: '16px', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflowX: 'hidden' }) });
+  assert.equal(audit.clamps([health])[0].ok, false);
+  assert.deepEqual([boxes, scans], [1, 0]);
+  assert.deepEqual(Array.from(audit.clamps(), c => c.ok), [true, false]);
+  health.title = health.innerText;
+  assert.equal(audit.clamps([health])[0].ok, true);
+  assert.deepEqual([boxes, scans], [4, 1]);
+});
+
+test('layout skips changing fonts and needs two fresh nonempty numeric reads after a bad sample', async () => {
+  let frame = 0;
+  const reads = [], ready = Promise.resolve();
+  const page = {
+    document: {
+      fonts: { ready, get status() { return frame === 6 ? 'loading' : 'loaded'; } },
+      documentElement: { clientWidth: 1024, scrollWidth: 1024 },
+    },
+    Performance: { prototype: { now: () => frame * 100 } }, performance: {},
+    requestAnimationFrame(fn) { frame++; assert.ok(frame <= 8); fn(); },
+    __audit: { rects() {
+      reads.push(frame);
+      return frame < 3 ? [] : [{ key: 'header#0', left: 10, width: frame < 5 ? null : 100 }];
+    } },
+  };
+  const result = await runInNewContext(`(${afterStableLayout})(['header'])`, page);
+  assert.deepEqual(reads, [1, 2, 3, 4, 5, 7, 8]);
+  assert.equal(result.boxes[0].width, 100);
+});
 
 test('sweep finds the same text pairs in DOM order while skipping vertically distant rows', () => {
   const audit = pageAudit();

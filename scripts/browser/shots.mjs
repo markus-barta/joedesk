@@ -28,11 +28,15 @@ export function copyText(value) {
   return value;
 }
 
-export function setViewport(page, { width, height, mobile }, scale = 1) {
+function checkViewport({ width, height, mobile }, scale = 1) {
   if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 ||
       typeof mobile !== 'boolean' || !Number.isFinite(scale) || scale <= 0) {
     throw new RangeError(`Invalid viewport ${width}×${height}, mobile=${mobile}, scale=${scale}`);
   }
+}
+
+export function setViewport(page, { width, height, mobile }, scale = 1) {
+  checkViewport({ width, height, mobile }, scale);
   return page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile });
 }
 
@@ -87,7 +91,11 @@ export function functionalWaits(page, enabled = true) {
   else functional.delete(page);
 }
 
+const protocolFailures = new Set(['Browser disconnected', 'Invalid browser pipe message', 'Runtime.evaluate: browser session detached',
+  'Browser event handler failed', 'Browser command timed out']);
+
 export async function waitFor(page, expression, timeout = 15000) {
+  if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError('Invalid browser wait timeout');
   // Measure the deadline on the host's monotonic clock. A wall clock step
   // during navigation must not consume (or extend) the timeout.
   const start = performance.now(), until = start + timeout;
@@ -98,7 +106,7 @@ export async function waitFor(page, expression, timeout = 15000) {
     catch (error) {
       // Navigation can replace a document, but a closed CDP session cannot
       // recover by polling the same page for another 15 or 30 seconds.
-      if (['Browser disconnected', 'Invalid browser pipe message', 'Runtime.evaluate: browser session detached'].includes(error?.message)) throw error;
+      if (protocolFailures.has(error?.message)) throw error;
     }
     if (performance.now() >= until) throw new Error(`timed out waiting for ${expression}`);
     await new Promise(r => setTimeout(r, delay));
@@ -109,13 +117,15 @@ export async function waitFor(page, expression, timeout = 15000) {
   }
 }
 
+const paintWait = page => `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${functional.has(page) ? 0 : 30}))))`;
+
 // Start both frames in the same browser task as the action that needs
 // painting. Header fitting can run one frame after the app's own render.
 export async function settle(page, action = '', viewport) {
   // A concurrent resize can still be showing the old layout. Tell the
   // caller to start both frames after the metrics acknowledgement then.
   if (viewport) action = `if (globalThis.innerHeight !== ${viewport.height} || innerWidth !== ${viewport.width} || devicePixelRatio !== 1) return false; ${action}`;
-  const paint = `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${functional.has(page) ? 0 : 30}))))`;
+  const paint = paintWait(page);
   return page.evaluate(action ? `(async () => { ${action}; await ${paint}; })()` : paint);
 }
 
@@ -140,6 +150,7 @@ export async function waitForBoard(page, url, screen) {
   const visible = pane ? ` && document.getElementById('${pane}')?.hidden === false` : '';
   try { await waitFor(page, `${target} && ${ready} && ${active}${visible}`); }
   catch (error) {
+    if (protocolFailures.has(error?.message)) throw error;
     let state;
     try {
       state = await page.evaluate(`({ target: ${target}, document: document.readyState,
@@ -161,13 +172,9 @@ export async function load(page, url, screen = 'desk', { direct = false } = {}) 
     await waitFor(page, `location.href === 'about:blank'`);
   }
   await navigate(page, `${url}#${screen}`);
-  if (direct) {
-    await waitForBoard(page, url, screen);
-    return settle(page, 'await document.fonts.ready');
-  }
-  await waitFor(page, ready);
-  await page.evaluate('document.fonts.ready.then(() => true)');
-  await settle(page);
+  if (direct) await waitForBoard(page, url, screen);
+  else await waitFor(page, ready);
+  await settle(page, 'await document.fonts.ready');
 }
 
 // The reading screens are in the header's nav (the bottom bar's on a phone);
@@ -194,20 +201,27 @@ export async function go(page, screen, { batchClick = false } = {}) {
 // Chrome can apply a resize before acknowledging it over CDP. Start the
 // functional paint wait as soon as the requested height is visible. If
 // the old layout wins the race, start both frames after the ack as usual.
-async function resizeForShot(page, { width, mobile }, height) {
-  const resize = () => setViewport(page, { width, height, mobile });
+export async function resizeAndSettle(page, viewport, resize, action = '') {
+  checkViewport(viewport);
   if (functional.has(page)) {
     // Even on error, finish both calls before a restore can change metrics.
-    const [, painted] = await runBoth(resize, () => settle(page, '', { width, height }));
+    const [, painted] = await runBoth(resize, () => settle(page, action, viewport));
     if (painted !== false) return;
   } else await resize();
-  await settle(page);
+  await settle(page, action);
+}
+
+function resizeForShot(page, { width, mobile }, height) {
+  const viewport = { width, height, mobile };
+  return resizeAndSettle(page, viewport, () => setViewport(page, viewport));
 }
 
 export function screenshotBytes(data) {
   if (typeof data !== 'string' || !data.length) throw new Error('Empty screenshot');
   const bytes = Buffer.from(data, 'base64');
   if (!bytes.length) throw new Error('Empty screenshot');
+  // Buffer.from silently skips invalid characters and stops at early padding.
+  if (data.length % 4 || bytes.length !== Buffer.byteLength(data, 'base64')) throw new Error('Invalid screenshot encoding');
   return bytes;
 }
 
@@ -216,25 +230,30 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
   // Keep the normal encoding for preview assets and reference captures.
   const png = functional.has(page) ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
   let bytes;
-  if (selector) {
-    await settle(page, `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
-    const clip = await page.evaluate(`(() => {
-      const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+  if (selector !== null) {
+    if (typeof selector !== 'string' || !selector.trim()) throw new TypeError('Invalid screenshot selector');
+    // Measure the current node after both frames, in the same CDP call.
+    // A render during the scroll can replace the original selection.
+    const clip = await page.evaluate(`(async () => {
+      const selector = ${JSON.stringify(selector)};
+      document.querySelector(selector)?.scrollIntoView({ block: 'start' });
+      await ${paintWait(page)};
+      const r = document.querySelector(selector)?.getBoundingClientRect();
       return r && { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
     })()`);
     if (!clip || ![clip.x, clip.y, clip.width, clip.height].every(Number.isFinite) ||
-        clip.width <= 0 || clip.height <= 0) throw new Error('Screenshot section is missing or empty');
+        clip.width <= 0 || clip.height <= 0 || clip.scale !== 1) throw new Error('Screenshot section is missing or empty');
     bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true })).data);
   } else {
     const scrollHeight = await page.evaluate('Math.ceil(document.documentElement.scrollHeight)');
     if (!Number.isSafeInteger(scrollHeight) || scrollHeight <= 0) throw new Error('Invalid screenshot document height');
     const height = Math.max(viewport.height, scrollHeight);
-    let failure;
+    const failures = [];
     try {
       await resizeForShot(page, viewport, height);
       bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false })).data);
     } catch (error) {
-      failure = error;
+      failures.push(error);
       throw error;
     } finally {
       // Short functional shots already used the original metrics. Restore
@@ -242,7 +261,7 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
       if (!bytes || height !== viewport.height || !functional.has(page)) {
         try { await resizeForShot(page, viewport, viewport.height); }
         catch (error) {
-          if (failure) throw new AggregateError([failure, error], 'Screenshot and viewport restoration failed');
+          if (failures.length) throw new AggregateError([...failures, error], 'Screenshot and viewport restoration failed');
           throw error;
         }
       }
