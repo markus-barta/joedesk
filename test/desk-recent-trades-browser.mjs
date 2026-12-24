@@ -4,59 +4,73 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { join } from 'node:path';
 import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
+import { openPage } from '../scripts/browser/cdp.mjs';
+import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults } from '../scripts/browser/results.mjs';
-import { configure, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 test('recent paper trades fit a phone and desktop, refresh in place and open the correct Results day', async t => {
+  const browser = await launchDeskBrowser();
+  let board;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
   const { snapshot, history } = scenario();
-  const board = await startBoard({ history });
-  t.after(() => board.close());
+  board = await startBoard({ history });
   board.setNow(NOW);
   await board.push(snapshot);
-  const browser = await launch();
-  t.after(() => browser.close());
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
+  functionalWaits(page);
+  if (process.env.JOED_QA_DIR) mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
   const phone = { width: 360, height: 844, mobile: true };
   await configure(page, phone, 'light');
-  await load(page, board.url);
+  await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
   await page.evaluate(`document.querySelector('[data-desk-disclosure="joe"]').click()`);
   const root = '#detail-joe .recent-trades';
   await waitFor(page, `document.querySelector('${root}').innerText.includes('unavailable')`);
+  assert.equal(await page.evaluate(`document.querySelectorAll('${root} a').length`), 0);
 
-  await board.pushResults(ingress(designResults()));
-  await page.evaluate('window.__joedesk.refresh()');
+  const record = ingress(designResults(NOW, { history }));
+  const expected = record.trades.filter(t => t.desk === 'joe').map(t => t.closedAt).sort().reverse().slice(0, 3);
+  await board.pushResults(record);
+  await page.evaluate('window.__joedesk.refresh("results")');
   await waitFor(page, `document.querySelectorAll('${root} a').length === 3`);
   for (const [view, theme] of [[phone, 'light'], [{ width: 1440, height: 900, mobile: false }, 'dark']]) {
     await configure(page, view, theme);
-    await settle(page);
-    const rows = await page.evaluate(`[...document.querySelectorAll('${root} a')].map(a => ({
-      height: a.getBoundingClientRect().height,
-      fits: [a, ...a.children].every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight),
-      net: a.querySelector('.num').innerText, iso: a.querySelector('time').dateTime
-    }))`);
+    const { rows, viewport, fits } = await readAfterPaint(page, '', `({
+      viewport: [innerWidth, innerHeight, getComputedStyle(document.documentElement).colorScheme],
+      fits: document.documentElement.scrollWidth <= innerWidth,
+      rows: [...document.querySelectorAll('${root} a')].map(a => ({
+        height: a.getBoundingClientRect().height,
+        fits: [a, ...a.children].every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight),
+        net: a.querySelector('.num').innerText, iso: a.querySelector('time').dateTime
+      }))
+    })`);
+    assert.deepEqual(viewport, [view.width, view.height, theme]);
     assert.equal(rows.length, 3);
     assert.ok(rows.every(r => r.height >= 44 && r.fits), JSON.stringify(rows));
     assert.deepEqual(rows.map(r => r.iso), rows.map(r => r.iso).sort().reverse());
+    assert.deepEqual(rows.map(r => r.iso), expected);
     assert.match(rows[1].net, /−€/);
-    assert.ok(await page.evaluate('document.documentElement.scrollWidth <= innerWidth'));
+    assert.ok(fits);
     if (process.env.JOED_QA_DIR) {
-      await page.evaluate(`document.querySelector('#desk-joe').scrollIntoView({ block: 'center', behavior: 'instant' })`);
-      await settle(page);
-      mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
+      await settle(page, `document.querySelector('#desk-joe').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+      const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
+      assert.ok(data, 'nonempty PNG');
       writeFileSync(join(process.env.JOED_QA_DIR, `recent-${view.width}.png`), Buffer.from(data, 'base64'));
     }
   }
 
   await configure(page, phone, 'light');
+  await settle(page);
   const focused = await page.evaluate(`(() => {
     const link = document.querySelectorAll('${root} a')[1];
     link.focus();
     return link.id;
   })()`);
+  assert.ok(focused, 'the selected close has a stable focus target');
   board.setNow(at(NOW, 75));
-  await page.evaluate('window.__joedesk.refresh()');
+  await page.evaluate('window.__joedesk.refresh("state")');
   await waitFor(page, `document.querySelector('${root} .trade-note')?.innerText.includes('updates are late')`);
   assert.equal(await page.evaluate('document.activeElement.id'), focused);
   await page.evaluate('document.activeElement.click()');

@@ -6,6 +6,7 @@ import { acceptSnapshot } from '../contracts/accept.mjs';
 import { WIDE_FONT } from '../scripts/browser/gate.mjs';
 import { readHistoryPreset, readHistorySpacing, readHistorySwitches, scrollHistoryPage } from '../scripts/browser/history-controls.mjs';
 import { phaseBFonts } from '../scripts/browser/phase-b.mjs';
+import { focusTermTips } from '../scripts/browser/term-focus.mjs';
 import './fixtures/preview-dom.mjs';
 
 const { sessionViews } = await import('../scripts/browser/desk-sessions.mjs');
@@ -102,6 +103,45 @@ test('History waits for early and late scrollend, and removes the listener and d
   }
 });
 
+test('a failed History swipe cancels the active contact and removes the scroll listener', async () => {
+  const { page, context } = historyPage([]);
+  const inputs = [], listeners = new Set();
+  context.document.addEventListener = (_, fn) => listeners.add(fn);
+  context.document.removeEventListener = (_, fn) => assert.ok(listeners.delete(fn));
+  page.s = async (_, { type, touchPoints }) => {
+    inputs.push(type);
+    if (type === 'touchMove') throw Error('move failed');
+    if (type === 'touchCancel') assert.deepEqual(touchPoints, []);
+  };
+  await assert.rejects(scrollHistoryPage(page, { x: 0, y: 200 }, { x: 4, y: 20 }), /move failed/);
+  assert.deepEqual(inputs, ['touchStart', 'touchMove', 'touchCancel']);
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(context.window, {});
+});
+
+test('term focus releases a lost term at the real deadline even with both page clocks frozen', async () => {
+  let elapsed = 0, blurs = 0;
+  const node = {
+    dataset: { term: 'a' }, isConnected: true,
+    focus() { document.activeElement = node; },
+    getAttribute: () => '',
+    blur() { blurs++; document.activeElement = null; },
+  };
+  const document = {
+    timeline: { currentTime: 0 }, hasFocus: () => true,
+    querySelectorAll: () => elapsed ? [] : [node], getElementById: () => null,
+  };
+  const [result] = await runInNewContext(`(${focusTermTips})('', { a: 'A' })`, {
+    document, __audit: { visible: () => true }, performance: { now: () => 0 },
+    Performance: { prototype: { now: () => elapsed } },
+    requestAnimationFrame(fn) { elapsed += 500; assert.ok(elapsed <= 2000); fn(); },
+  });
+  assert.equal(elapsed, 2000);
+  assert.ok(result.failed.includes('connected') && result.failed.includes('ownTip'));
+  assert.equal(blurs, 1);
+  assert.equal(document.activeElement, null);
+});
+
 test('History reads each switch after its frame, including a transient shift and both All clicks', async () => {
   const clicks = [], location = { hash: '' };
   let frame = 0;
@@ -131,6 +171,10 @@ test('History reads each switch after its frame, including a transient shift and
   assert.deepEqual(readings.map(r => r.desk), clicks.map((_, i) => `observed-${i + 1}`));
   assert.deepEqual(readings.map(r => r.expected).filter(Boolean), ['j', 'joel', 'j,joel', 'all', 'joe', 'none', 'all', 'all']);
   assert.deepEqual(readings.filter(r => r.boxes[0].top).map(r => r.step), ['[data-hdesk="j"]']);
+  for (const hash of ['#desk?view=curve&desk=j', '#results?desk=j', '#results?view=curve&desk=j&desk=joe']) {
+    context.requestAnimationFrame = done => { frame++; location.hash = hash; done(); };
+    await assert.rejects(runInNewContext(`(${readHistorySwitches})([])`, context), /Invalid History route/);
+  }
 });
 
 test('each Desk session starts fresh, isolates phone navigation and retains every viewport and theme', () => {

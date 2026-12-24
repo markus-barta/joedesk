@@ -3,8 +3,11 @@
 function mountHeaderCrop(view) {
   const live = document.querySelector('header.top');
   if (!live) throw new Error('Header crop missing header.top');
-  const copy = live.cloneNode(true), box = live.getBoundingClientRect();
-  if (!(box.width > 0)) throw new Error('Header crop has empty header.top');
+  const box = live.getBoundingClientRect();
+  if (!Number.isFinite(box.width) || box.width <= 0 || !Number.isFinite(box.left)) {
+    throw new Error('Header crop has empty or invalid header.top geometry');
+  }
+  const copy = live.cloneNode(true);
   const button = copy.querySelector('#hdrHealth');
   if (!button) throw new Error('Header crop missing #hdrHealth');
   button.innerHTML = view.html;
@@ -26,21 +29,25 @@ function mountHeaderCrop(view) {
   live.parentElement.append(copy);
 }
 
+// A page has a single crop selector. A second capture must never read or
+// remove the first one's clone while its PNG is still being written.
+const cropping = new WeakSet();
 export async function captureHeaderCrop(page, view, capture) {
+  if (cropping.has(page)) throw new Error('Header crop already in progress on this page');
+  cropping.add(page);
   const selector = '[data-joedesk-header-crop]';
-  let failure;
+  const failures = [];
   try {
     await page.evaluate(`(${mountHeaderCrop.toString()})(${JSON.stringify(view)})`);
     await capture(selector);
   } catch (error) {
-    failure = error;
-    throw error;
-  } finally {
-    try {
-      await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.remove()`);
-    } catch (error) {
-      if (failure) throw new AggregateError([failure, error], 'Header crop and cleanup failed');
-      throw error;
-    }
+    failures.push(error);
   }
+  try {
+    await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.remove()`);
+  } catch (error) {
+    failures.push(error);
+  } finally { cropping.delete(page); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Header crop and cleanup failed');
 }

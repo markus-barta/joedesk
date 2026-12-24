@@ -7,9 +7,9 @@ import { NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures, createResultsView, designResults } from '../scripts/browser/results.mjs';
 import { MOUSE, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import { createP4Views, p4WorkerBatches, selectP4Views } from '../scripts/results-gate-plan.mjs';
-import { realResultsFixtures } from '../scripts/results-fixtures.mjs';
+import { realResultsFixtureNames } from '../scripts/results-fixtures.mjs';
 
-const allViews = createP4Views(realResultsFixtures().map(f => f.name));
+const allViews = createP4Views(realResultsFixtureNames());
 const groups = views => new Set(views.map(view => view.group));
 
 test('P4 synchronous controls get one CDP call and a complete frame per click, including repeats', async () => {
@@ -100,11 +100,45 @@ test('P4 reuses settled fixtures across themes and desktop widths, isolating pho
   }
 });
 
+test('P4 reloads after failed reuse or navigation and snapshots the previous pointer mode', async () => {
+  const url = 'http://fixture/joe/', viewport = { ...VIEWPORTS[0] };
+  let navigations = 0, failNavigation = false, failRefresh = false;
+  const page = {
+    async s(method) {
+      if (method === 'Page.navigate') {
+        navigations++;
+        if (failNavigation) return { errorText: 'interrupted' };
+      }
+    },
+    async evaluate(source) {
+      if (source.includes('matchMedia')) return viewport.mobile ? TOUCH : MOUSE;
+      if (source.includes('location.origin')) return false;
+      if (source.includes('refresh(') && failRefresh) throw new Error('render failed');
+      return true;
+    },
+  };
+  const show = createResultsView(page, url);
+  assert.equal(await show(viewport, 'light'), true);
+  failRefresh = true;
+  await assert.rejects(show(viewport, 'dark'), /render failed/);
+  assert.equal(await show(viewport, 'dark'), true);
+  failRefresh = false;
+  assert.equal(await show(viewport, 'light'), false);
+  Object.assign(viewport, VIEWPORTS[2]);
+  failNavigation = true;
+  await assert.rejects(show(viewport, 'light'), /interrupted/);
+  Object.assign(viewport, VIEWPORTS[0]);
+  failNavigation = false;
+  assert.equal(await show(viewport, 'light'), true);
+  assert.equal(navigations, 4);
+});
+
 for (const zoneSubset of [false, true]) {
   const mode = zoneSubset ? 'subset' : 'full';
   test(`P4 ${mode} keeps low-CPU and focused runs sequential`, () => {
     const selected = groups(selectP4Views({ zoneSubset }, allViews));
-    for (const cpus of [1, 2, 3]) assert.deepEqual(p4WorkerBatches({ cpus, zoneSubset }, selected), []);
+    for (const cpus of [undefined, NaN, Infinity, '8', -1, 0, 1, 2, 3, 4.5])
+      assert.deepEqual(p4WorkerBatches({ cpus, zoneSubset }, selected), []);
     for (const cpus of [4, 6, 32]) assert.deepEqual(p4WorkerBatches({ cpus, zoneSubset, focused: true }, selected), []);
   });
 

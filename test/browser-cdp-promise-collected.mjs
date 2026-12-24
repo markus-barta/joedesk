@@ -132,6 +132,7 @@ test('exhaustion identifies the last protocol failure and attempt count without 
 test('non-awaited calls, unrelated protocol errors and page assertions are never retried', async () => {
   for (const message of [collected, 'Runtime.evaluate: Promise was collected by application code',
     'Runtime.evaluate: browser session detached', 'Browser disconnected', 'Browser command timed out',
+    'Invalid browser pipe message', 'Browser event handler failed',
     'Runtime.evaluate: Target closed', 'Runtime.callFunctionOn: Promise was collected']) {
     const failure = Error(message);
     const { page, calls } = await fixture(() => { throw failure; });

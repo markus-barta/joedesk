@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { runInNewContext, Script } from 'node:vm';
+import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
 import { readHistoryState } from '../scripts/browser/history-controls.mjs';
 import { parseBoardSweepArgs, createBoardSweepPlan, boardSweepErrors, boardSweepTable } from '../scripts/board-sweep-plan.mjs';
 
@@ -11,7 +12,11 @@ const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf
 const javascript = readdirSync(new URL('../public/joe/', import.meta.url)).filter(n => n.endsWith('.js'))
   .map(n => readFileSync(new URL(`../public/joe/${n}`, import.meta.url), 'utf8'));
 const compact = Number(/const COMPACT = (\d+);/.exec(p3)[1]);
-const plan = mode => createBoardSweepPlan({ mode, css, javascript, compact });
+const plans = new Map();
+function plan(mode) {
+  if (!plans.has(mode)) plans.set(mode, createBoardSweepPlan({ mode, css, javascript, compact }));
+  return structuredClone(plans.get(mode));
+}
 const keys = p => p.variants.flatMap(v => v.widths.map(width => `${v.theme}/${v.wide}/${v.screen}/${width}`));
 
 test('Board sweep: CLI defaults to full and rejects ambiguous or unknown plans before browser startup', () => {
@@ -21,7 +26,20 @@ test('Board sweep: CLI defaults to full and rejects ambiguous or unknown plans b
   for (const args of [['--ful'], ['--subset', '--full'], ['--subset', 'extra'], ['push']]) {
     assert.throws(() => parseBoardSweepArgs(args), /use --full or --subset/);
   }
-  assert.ok(p3.indexOf('parseBoardSweepArgs(process.argv.slice(2))') < p3.indexOf('mkdirSync(QA_DIR'));
+  const parse = p3.indexOf('parseBoardSweepArgs(process.argv.slice(2))');
+  assert.ok(parse >= 0 && parse < p3.indexOf('mkdirSync(QA_DIR'));
+});
+
+test('Board sweep rejects malformed sources and cannot silently omit an escaped breakpoint', () => {
+  const options = { compact: 480, css: '@media (max-width: 480px) {}', javascript: [] };
+  for (const javascript of [null, "matchMedia('(min-width: 731px)')", [undefined], [{}]]) {
+    assert.throws(() => createBoardSweepPlan({ ...options, javascript }), /JavaScript source/);
+  }
+  for (const compact of [359, 1441, NaN, '480']) {
+    assert.throws(() => createBoardSweepPlan({ ...options, compact, css: `@media (max-width: ${compact}px) {}` }), /COMPACT/);
+  }
+  assert.throws(() => createBoardSweepPlan({ ...options,
+    javascript: [String.raw`matchMedia('(min-wid\x74h: 731px)')`] }), /Unsupported dynamic/);
 });
 
 test('Board sweep: full adds code-derived boundaries in both themes/fonts; every PR round is covered on main', () => {
@@ -82,6 +100,10 @@ test('Board sweep: actual-count reconciliation rejects missing/extra checks, cap
   for (const mode of ['full', 'subset']) {
     const p = plan(mode), counts = { checks: p.checks, screenshots: p.screenshots, rounds: keys(p) };
     assert.deepEqual(boardSweepErrors(p, counts), []);
+    assert.equal(boardSweepErrors(p, null).length, 3);
+    for (const rounds of [undefined, null, { ...counts.rounds, length: p.rounds }]) {
+      assert.match(boardSweepErrors(p, { ...counts, rounds }).join(), /missing or invalid resize rounds/);
+    }
     for (const field of ['checks', 'screenshots']) for (const delta of [-1, 1]) {
       assert.equal(boardSweepErrors(p, { ...counts, [field]: counts[field] + delta }).length, 1);
     }
@@ -144,16 +166,52 @@ test('Board CI: only PRs choose subset; main pushes and workflow_dispatch choose
   for (const event of ['pull_request', 'push', 'workflow_dispatch']) {
     const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c',
       `${modeBlock}\nprintf '%s' "$board_mode"`], {
-      encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: event },
+      encoding: 'utf8', env: { GITHUB_EVENT_NAME: event }, timeout: 5000,
     });
+    assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(parseBoardSweepArgs([result.stdout]), event === 'pull_request' ? 'subset' : 'full');
   }
 });
 
+test('a concurrent header crop cannot capture or clean up another shot on the same page', async () => {
+  const events = [], cleanup = Error('cleanup failed');
+  let fail = true;
+  const page = { evaluate(source) {
+    if (source.includes('?.remove()')) {
+      events.push('remove');
+      if (fail) throw cleanup;
+    } else events.push('mount');
+  } };
+  await assert.rejects(captureHeaderCrop(page, {}, async () => {
+    await assert.rejects(captureHeaderCrop(page, {}, assert.fail), /already in progress/);
+    assert.deepEqual(events, ['mount']);
+    return Promise.reject(null);
+  }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [null, cleanup]);
+    return true;
+  });
+  fail = false;
+  await captureHeaderCrop(page, {}, () => events.push('capture'));
+  assert.deepEqual(events, ['mount', 'remove', 'mount', 'capture', 'remove']);
+});
+
+test('invalid header geometry fails before cloning and still attempts cleanup', async () => {
+  for (const width of [0, -1, Infinity, NaN, '390']) {
+    let cleanups = 0;
+    const live = { getBoundingClientRect: () => ({ left: 0, width }), cloneNode: assert.fail };
+    const document = { querySelector: selector => selector === 'header.top' ? live : { remove() { cleanups++; } } };
+    const page = { evaluate: source => runInNewContext(source, { document }) };
+    await assert.rejects(captureHeaderCrop(page, {}, assert.fail), /invalid header.top geometry/);
+    assert.equal(cleanups, 1);
+  }
+});
+
+const auditScript = new Script(readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'));
 function pageAudit(context = {}) {
   const window = {};
-  runInNewContext(readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'), { window, ...context });
+  auditScript.runInNewContext({ window, ...context });
   return window.__audit;
 }
 

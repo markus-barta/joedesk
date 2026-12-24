@@ -14,7 +14,8 @@ const render = (positions, now = valid.data.receivedAt, data = valid.data) => ht
   feeds: { data: { value: data } }, states: { positions }, now,
 }).html);
 const words = el => el.textContent.replace(/\s+/g, ' ').trim();
-const notes = (...rows) => render(fresh(...rows)).querySelectorAll('.position-summary [data-open-breadth]').map(words);
+const breadth = panel => panel.querySelectorAll('.position-summary [data-open-breadth]').map(words);
+const notes = (...rows) => breadth(render(fresh(...rows)));
 
 test('each desk counts open results per position and averages absolute worth, including shorts', () => {
   const rows = [row('AAA', '45', '-3', 'joe'), row('AAA', '20', '1'), row('BBB', '30', '2'),
@@ -24,8 +25,9 @@ test('each desk counts open results per position and averages absolute worth, in
     { ...row('KEPT', '100', '2', null), scope: 'keep' }];
   const before = structuredClone(rows);
   for (const order of [rows, rows.toReversed()]) {
-    assert.deepEqual(notes(...order), ['J 3 ahead · 1 behind Average size € 25,00', 'Joe 1 behind Average size € 45,00']);
-    assert.match(words(render(fresh(...order)).querySelector('[data-open-exposure]')), /Gross value € 145,00/);
+    const panel = render(fresh(...order));
+    assert.deepEqual(breadth(panel), ['J 3 ahead · 1 behind Average size € 25,00', 'Joe 1 behind Average size € 45,00']);
+    assert.match(words(panel.querySelector('[data-open-exposure]')), /Gross value € 145,00/);
   }
   assert.deepEqual(rows, before);
 });
@@ -78,6 +80,10 @@ test('missing or invalid worth withholds only the affected desk’s average', ()
 
 test('only current paper desks with confirmed open positions have a readout', () => {
   const a = row('A', '25', '1');
+  const b = row('B', '30', '-1', 'joe');
+  for (const quantity of [null, 'invalid', '0.000000001']) {
+    assert.deepEqual(notes(a, { ...a, symbol: 'C', quantity }, b), ['Joe 1 behind Average size € 30,00']);
+  }
   for (const cell of [fresh(), fresh({ ...a, quantity: '0' }), fresh({ ...a, quantity: null }),
     fresh({ ...a, scope: 'keep', desk: null }), fresh({ ...a, desk: null, reasons: { desk: 'source_unavailable' } }),
     { ...fresh(a), state: 'stale' }, { ...fresh(a), retained: true }, { ...fresh(a), value: null }]) {

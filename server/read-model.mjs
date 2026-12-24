@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { CONTRACTS, REASONS, SCHEMAS, SCHEMA_FILES, validateContract } from '../contracts/index.mjs';
-import { acceptSnapshot } from '../contracts/accept.mjs';
+import { acceptSnapshot, MAX_CLOCK_AHEAD_MS } from '../contracts/accept.mjs';
 import { panelStates, panelState, DATA_PANELS, MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
 import { checkSchema, validInstant } from '../contracts/schema-validator.mjs';
@@ -14,7 +14,7 @@ import { accountObservation, emptyAccountCloses, appendAccountClose, validateAcc
   ACCOUNT_CLOSES_FORMAT, ACCOUNT_CLOSES_CAP, emptyAccountHistory, appendAccountHistory,
   validateAccountHistory, ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP } from './account-history.mjs';
 import { fileRevision, immutableJson, openAccountStore } from './account-store.mjs';
-import { openHistoryContinuity } from './history-continuity.mjs';
+import { loadHistoryContinuity } from './history-continuity.mjs';
 import { CONTINUITY_CAP } from '../public/joe/history-continuity.js';
 
 const STATE_CAP = 2 * 1024 * 1024;
@@ -27,21 +27,30 @@ const ROLLOVER_RESEND_MAX_SKEW_MS = 5 * 60 * 1000;
 const isMissing = error => error.code === 'ENOENT';
 const failed = (status, reason) => ({ ok: false, status, reason });
 
+// A frozen generation can have a much later transport receipt. Check the
+// original acceptance clock so a replay cannot hide an impossible advance.
+function validStoredFeed(kind, feed) {
+  return validInstant(feed?.generatedAdvancedAt) && Object.keys(feed).length === 2 &&
+    validateContract(kind, feed.value).ok && feed.generatedAdvancedAt <= feed.value.receivedAt &&
+    Date.parse(feed.value.generatedAt) <= Date.parse(feed.generatedAdvancedAt) + MAX_CLOCK_AHEAD_MS;
+}
+
 // Last-good cells live outside the validated snapshot. Check their own
 // shapes before a later outage can expose a malformed value to readers.
 function validStoredCell(name, cell, receipt) {
   if (!cell || !Object.hasOwn(cell, 'value') || !Object.hasOwn(cell, 'valueReceivedAt')) return false;
-  if (cell.value === null) return cell.valueReceivedAt === null;
-  if (!validInstant(cell.valueReceivedAt) || cell.valueReceivedAt > receipt) return false;
   const props = SCHEMAS.data.properties;
   const matches = (schema, value) => !checkSchema(schema, value, SCHEMA_FILES, [], '$', SCHEMAS.data).length;
+  if (name.endsWith('.dayPnl') && (
+      Object.hasOwn(cell, 'valueObservedAt') !== Object.hasOwn(cell, 'valueSource') ||
+      (cell.valueObservedAt != null && !validInstant(cell.valueObservedAt)) ||
+      (cell.valueSource != null && !matches(props.pnlSources.properties.day, cell.valueSource) &&
+        !matches(props.desks.items.properties.pnlSources.properties.day, cell.valueSource)))) return false;
+  if (cell.value === null) return cell.valueReceivedAt === null;
+  if (!validInstant(cell.valueReceivedAt) || cell.valueReceivedAt > receipt) return false;
   if (name === 'positions' || name === 'kept') return matches(props.positions.properties.rows, cell.value);
   if (['halt', 'executor', 'gateway'].includes(name)) return matches(props.safety.properties[name], cell.value);
-  if (cell.value.currency !== 'EUR' || !matches(props.totals.properties.equity, cell.value)) return false;
-  if (!name.endsWith('.dayPnl')) return true;
-  return (cell.valueObservedAt == null || validInstant(cell.valueObservedAt)) &&
-    (cell.valueSource == null || matches(props.pnlSources.properties.day, cell.valueSource) ||
-      matches(props.desks.items.properties.pnlSources.properties.day, cell.valueSource));
+  return cell.value.currency === 'EUR' && matches(props.totals.properties.equity, cell.value);
 }
 
 // Receipts and serverNow are canonical UTC instants on the same clock.
@@ -186,14 +195,16 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   function load(file, cap) {
     // Retry a transient read or a rename overlapping startup once. Never
     // classify an observed entry as an empty store on a stray ENOENT.
+    let seen = false;
     for (let attempt = 0; ; attempt++) {
       try {
         revisions.set(file, fileRevision(file));
+        seen ||= revisions.get(file) !== null;
         const value = readJson(file, cap);
         unchanged(file);
         return value;
       } catch (error) {
-        if (isMissing(error) && !revisions.get(file)) throw error;
+        if (isMissing(error) && !seen) throw error;
         if (!error.code || attempt) {
           if (isMissing(error)) throw new Error('storage_changed');
           throw error;
@@ -206,7 +217,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   }
   function save(file, value, cap) {
     unchanged(file);
-    try { write(file, value, cap); }
+    try { write(file, value, cap, 0o600, revisions.get(file)); }
     catch (error) {
       // An injected writer can throw even a non-Error after rename. Only
       // adopt a changed file if the complete intended envelope is there.
@@ -236,8 +247,7 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
         !Object.hasOwn(state.feed?.value?.brokerAccount ?? {}, 'cash')) {
       state.cells.paperCash = { value: null, valueReceivedAt: null };
     }
-    if (state.format !== FORMAT || !validateContract('data', state.feed?.value).ok ||
-        !validInstant(state.feed.generatedAdvancedAt) || Date.parse(state.feed.generatedAdvancedAt) > Date.parse(state.feed.value.receivedAt) || !state.cells ||
+    if (state.format !== FORMAT || !validStoredFeed('data', state.feed) || !state.cells ||
         Object.keys(state.cells).length !== DATA_PANELS.length ||
         DATA_PANELS.some(name => !validStoredCell(name, state.cells[name], state.feed.value.receivedAt)) ||
         !validGatewayProgress(state.feed.value, state.gatewayProgress)) {
@@ -248,6 +258,8 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     // preserving current observations, receipt/sequence and unrelated cells.
     const dayPanels = DATA_PANELS.filter(name => name.endsWith('.dayPnl'));
     const legacyLastGoods = dayPanels.every(name => !Object.hasOwn(state.cells[name], 'valueSource'));
+    if (!legacyLastGoods && dayPanels.some(name => !Object.hasOwn(state.cells[name], 'valueSource')))
+      throw new Error('contract_invalid');
     for (const name of DATA_PANELS) if (exactnessFailure(state.feed.value, name) ||
         (fieldReasons(state.feed.value, name).includes('retained_values') &&
           state.cells[name].valueReceivedAt === state.feed.value.receivedAt) ||
@@ -286,7 +298,9 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     immutableJson(state);
   } catch (error) { state = null; if (!isMissing(error)) { storageInvalid = true; rejections.data = 'contract_invalid'; } }
   try {
-    history = immutableJson(storedHistory(load(historyFile, HISTORY_CAP)));
+    // Frozen rows retain their measurements and checks for the first read
+    // projection and all subsequent appends.
+    history = storedHistory(immutableJson(load(historyFile, HISTORY_CAP)));
   } catch (error) {
     history = null;
     if (!isMissing(error)) { historyStorageInvalid = true; rejections.history = 'history_write_failed'; }
@@ -305,17 +319,14 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
   const accountDaily = openAccountStore({ file: path.join(dataDir, 'account-closes-state.json'),
     format: ACCOUNT_CLOSES_FORMAT, cap: ACCOUNT_CLOSES_CAP, empty: emptyAccountCloses,
     validate: validateAccountCloses, clock, write });
-  const openedContinuity = openHistoryContinuity(continuityFile);
-  try { revisions.set(continuityFile, fileRevision(continuityFile)); }
-  catch { openedContinuity.writable = false; }
+  const openedContinuity = loadHistoryContinuity(continuityFile);
+  revisions.set(continuityFile, openedContinuity.revision);
   let continuity = retainedContinuity(history?.points ?? [],
     openedContinuity.value.historySeq === history?.seq ? openedContinuity.value : null, history?.seq ?? null);
   let historyView = immutableJson(historyRead(history, continuity));
   try {
     results = load(resultsFile, RESULTS_CAP);
-    if (results.format !== RESULTS_FORMAT || !validateContract('results', results.feed?.value).ok ||
-        !validInstant(results.feed.generatedAdvancedAt) ||
-        Date.parse(results.feed.generatedAdvancedAt) > Date.parse(results.feed.value.receivedAt)) throw new Error('contract_invalid');
+    if (results.format !== RESULTS_FORMAT || !validStoredFeed('results', results.feed)) throw new Error('contract_invalid');
     immutableJson(results);
   } catch (error) {
     results = null;

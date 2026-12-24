@@ -3,12 +3,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { at, ingress, NOW, preflightSnapshot, valid } from '../scripts/browser/board.mjs';
-import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
+import { withTradeSummaries } from '../scripts/browser/results.mjs';
+import { calendarDays, marketSession, NY, viennaDay, zonedInstant } from '../time.mjs';
 
 const { boardStates } = await import('../public/joe/board-state.js');
 const { indexResults } = await import('../public/joe/results-model.js');
 const { compactDesk, deskFacts, lastTradeAge } = await import('../public/joe/desk.js');
-const report = ingress(designResults());
+// A quiet desk needs a close for every completed session since tracking
+// began. Build those daily rows directly, without a week of intraday ticks.
+const report = ingress(valid.results);
+const today = viennaDay(NOW);
+report.days = [...calendarDays(report.trackingStart, today)]
+  .filter(date => date < today && marketSession(zonedInstant(date, '12:00:00', NY)).close)
+  .map(date => ({ date, desks: structuredClone(valid.results.days[0].desks) }));
 
 function close(desk, seconds) {
   const closedAt = at(NOW, -seconds);
@@ -18,7 +25,8 @@ function close(desk, seconds) {
 function context(trades, changes = {}) {
   const feeds = { data: { value: valid.data } };
   if (trades) {
-    const record = withTradeSummaries({ ...structuredClone(report), generatedAt: NOW, trades, ...changes });
+    const record = withTradeSummaries({ ...report, generatedAt: NOW, trades, ...changes,
+      days: structuredClone(changes.days ?? report.days) });
     const index = indexResults(preflightSnapshot('results', record, null, NOW).value);
     feeds.results = { value: { ...index.meta, index } };
   }
@@ -37,6 +45,8 @@ test('the compact rows use each desk’s newest close, independent of order, ope
     assert.equal(label(ctx, 'joel'), 'No trades yet');
   }
   assert.equal(label(context([])), 'No trades yet');
+  assert.equal(label(context([], { days: report.days.slice(1) })), 'No trades recorded',
+    'one missing session invalidates an otherwise complete quiet record');
 });
 
 test('the board clock advances the same cached closes across unit boundaries', () => {

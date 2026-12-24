@@ -1,4 +1,4 @@
-import { checkPointer, configure as configurePage, go, settle } from './shots.mjs';
+import { checkPointer, configure as configurePage, go, setViewport, settle } from './shots.mjs';
 import { setDeskDisclosures } from './desk-disclosures.mjs';
 
 // A disconnected page can fail both the load and script removal. Keep
@@ -61,9 +61,8 @@ export async function closeBoardRun(browser, boards, { workers, runErrors = [] }
 // Within a live sweep, touch and media emulation persist across width
 // changes. Keep configure's immediate pointer guard even on those resizes.
 export async function configure(page, viewport, theme, options) {
-  const { width, height, mobile } = viewport;
-  if (!options?.sweepFrom || options.sweepFrom.mobile !== mobile) return configurePage(page, viewport, theme, options);
-  await page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  if (!options?.sweepFrom || options.sweepFrom.mobile !== viewport.mobile) return configurePage(page, viewport, theme, options);
+  await setViewport(page, viewport, options.scale);
   await checkPointer(page, viewport, theme);
 }
 
@@ -73,8 +72,11 @@ export async function configure(page, viewport, theme, options) {
 export function fixedBoardWidths(page, theme, load) {
   let previous;
   return async viewport => {
-    const reuse = previous?.mobile === viewport.mobile;
-    await configure(page, viewport, theme, { sweepFrom: previous });
+    const sweepFrom = previous;
+    // A failed resize may already have changed the pointer or document.
+    previous = undefined;
+    const reuse = sweepFrom?.mobile === viewport.mobile;
+    await configure(page, viewport, theme, { sweepFrom });
     if (reuse) await settle(page, 'await document.fonts.ready');
     else await load();
     previous = viewport;
@@ -112,7 +114,7 @@ export function probeStateLines(selectors, health, sentences) {
 // reads. Clear hover as load does, then restore the expanded Desk via its UI.
 export async function returnToDesk(page) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-  await go(page, 'desk');
+  await go(page, 'desk', { batchClick: true });
   if (!await page.evaluate(`document.body.dataset.screen === 'desk' && Boolean(document.querySelector('#scr-desk.on'))`)) {
     throw new Error('Desk did not reopen after following the Settings link');
   }

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { availableParallelism } from 'node:os';
+import { describe, test } from 'node:test';
 import { startGroupWorkers, workerPlan } from '../scripts/browser/group-workers.mjs';
-import { createGroupTiming, groupTimingTable } from '../scripts/browser/group-timing.mjs';
+import { createGroupTiming, groupTimingTable, reportedGroups } from '../scripts/browser/group-timing.mjs';
 // Include evaluation recovery in the browser orchestration tests run by test:ui.
 import './browser-cdp-promise-collected.mjs';
 
@@ -109,6 +110,7 @@ test('group timing: zero wall time is finite and finish fixes the reporting boun
   const timing = createGroupTiming({ results: [], shots: [], now: () => clock });
   timing.enter('empty');
   const report = timing.finish();
+  assert.deepEqual(report.groups.map(g => g.name), ['setup', 'empty']);
   assert.match(groupTimingTable(report), /\| empty \| 0\.000 \| 0 \| 0 \| — \|/);
   assert.doesNotMatch(groupTimingTable(report), /NaN|Infinity/);
   clock = 9999;
@@ -130,7 +132,7 @@ test('group timing rejects a shrinking check or screenshot log', () => {
 });
 
 test('a clock regression cannot hide inside repeated blocks or interrupt cleanup', () => {
-  for (const invalid of [-1, NaN, Infinity]) {
+  for (const invalid of [-1, NaN, Infinity, null, '1', 1n]) {
     let clock = 0;
     const timing = createGroupTiming({ results: [], shots: [], now: () => clock });
     timing.enter('design');
@@ -139,6 +141,24 @@ test('a clock regression cannot hide inside repeated blocks or interrupt cleanup
     clock = 50;
     timing.enter('cleanup');
     assert.throws(() => timing.finish(), /finite and monotonic/);
+  }
+  let time = -Number.MAX_VALUE;
+  const timing = createGroupTiming({ results: [], shots: [], now: () => time });
+  time = 0;
+  timing.enter('cleanup');
+  time = Number.MAX_VALUE;
+  assert.throws(() => timing.finish(), /finite and monotonic/);
+});
+
+test('invalid table labels fail at finish and cannot enter worker reports', () => {
+  for (const name of ['', ' padded', 'two|cells', 'two\nrows', 'two\rrows', null]) {
+    const logs = { results: [], shots: [] };
+    const timing = createGroupTiming(logs);
+    timing.enter(name);
+    timing.enter('cleanup');
+    assert.throws(() => timing.finish(), /Invalid browser group name/);
+    const row = { name, ms: 1, checks: 0, screenshots: 0 };
+    assert.throws(() => reportedGroups({ ...logs, timing: { groups: [row], totalMs: 1 } }), /Invalid browser group timing/);
   }
 });
 
@@ -156,6 +176,10 @@ test('functional browser concurrency gives each browser two CPUs, caps at three 
   }
   assert.deepEqual(workerPlan([[], ['design'], [], ['lines']], 4), [['design']]);
   assert.deepEqual(workerPlan([[], []], 6), []);
+  for (const invalid of [null, Array(1), [Array(1)], [['a'], ['b'], ['a|b']]]) {
+    assert.throws(() => workerPlan(invalid, 4), /Invalid functional browser groups/);
+  }
+  for (const cpus of [NaN, Infinity, 4.5, '6']) assert.deepEqual(workerPlan(batches, cpus), []);
 });
 
 // Use real Node workers with a synthetic gate, including their exit events.
@@ -182,6 +206,11 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
     if (name === 'large') {
       for (let i = 1; i < 150000; i++) results.push(results[0]);
     }
+    if (name === 'lost-name' || name === 'extra-name') {
+      const passedNames = name === 'lost-name' ? [] : ['first', 'extra'];
+      parentPort.postMessage({ timing: timing.finish(), results: ['check'], passedNames, shots });
+      process.exit(0);
+    }
     if (name === 'lost-check' || name === 'lost-shot') {
       const report = timing.finish();
       if (name === 'lost-check') results.pop();
@@ -205,7 +234,9 @@ function gate(batches, cpus = 6) {
 }
 
 test('browser workers preserve CLI, failures and screenshots, leaving new groups and measurement to the parent', async () => {
-  const { results, shots, timing, workers } = gate([['a', 'fail'], ['b']]);
+  const batches = [['a', 'fail', 'after'], ['b']];
+  const { results, shots, timing, workers } = gate(batches);
+  batches[0][0] = 'changed-after-start';
   assert.ok(workers.owns('new') && workers.owns('budget'));
   assert.ok(!workers.owns('a') && !workers.owns('b') && !workers.owns('fail'));
   assert.throws(() => workers.finish(), /must join/);
@@ -217,10 +248,11 @@ test('browser workers preserve CLI, failures and screenshots, leaving new groups
   const table = workers.finish(null, extra => args.push(extra));
   assert.throws(() => workers.finish(), /already finished/);
   assert.deepEqual(args, [process.argv.slice(2), process.argv.slice(2)]);
-  assert.deepEqual(results.map(r => r.name), ['measured', 'a', 'fail', 'b']);
+  assert.deepEqual(results.map(r => r.name), ['measured', 'a', 'fail', 'after', 'b']);
   assert.deepEqual(results[1], { ac: 'check', name: 'a', ok: true });
+  assert.deepEqual(results[3], { ac: 'check', name: 'after', ok: true });
   assert.deepEqual(results.filter(r => !r.ok), [{ ac: 'check', name: 'fail', ok: false, detail: 'evidence' }]);
-  assert.deepEqual(shots.map(s => s.file), ['a.png', 'fail.png', 'b.png']);
+  assert.deepEqual(shots.map(s => s.file), ['a.png', 'fail.png', 'after.png', 'b.png']);
   assert.match(table, /Gate wall time/);
   assert.equal(table.match(/Time per group/g).length, 3);
   assert.doesNotMatch(table, /evidence/);
@@ -230,29 +262,58 @@ test('browser workers preserve CLI, failures and screenshots, leaving new groups
   assert.equal(serial.workers.finish(), groupTimingTable(serial.timing.finish()));
 });
 
-test('worker crashes, lost groups, missing reports and conflicting screenshot names fail the gate', async () => {
-  for (const [name, reason] of [['crash', /fixture crash/], ['missing', /Missing browser group/], ['empty', /without a complete report/]]) {
-    const { workers } = gate([[name], ['b']]);
-    await assert.rejects(workers.join(), reason);
-    await assert.rejects(workers.join(), reason);
-  }
-  const { workers, shots } = gate([['a']]);
-  shots.push({ file: 'a.png' });
+test('a stale local timing snapshot cannot hide late checks', async () => {
+  const { results, timing, workers } = gate([], 2);
   await workers.join();
-  assert.throws(() => workers.finish(), /Duplicate browser screenshot/);
+  timing.finish();
+  results.push({ name: 'too late', ok: false });
+  assert.throws(() => workers.finish(), /counts do not match/);
 });
 
-test('worker report faults reject the shared join without an uncaught exit error or partial merge', async () => {
+test('a timing failure at join still waits for the running thread to exit', async () => {
+  let exited = false;
+  const track = child => child.once('exit', () => { exited = true; });
+  process.once('worker', track);
+  try {
+    const { timing, workers } = gate([['a']]);
+    timing.finish();
+    await assert.rejects(workers.join(), /already finished/);
+    assert.equal(exited, true);
+    assert.throws(() => workers.finish(), /must join/);
+  } finally { process.off('worker', track); }
+});
+
+// Each fault still runs with a real sibling. Bound the number of simultaneous
+// pairs independently of the size of the fault matrix.
+const concurrency = Math.max(1, Math.min(3, Math.floor(availableParallelism() / 2)));
+describe('worker failures reject the shared join without a partial merge', { concurrency }, () => {
+  for (const [name, reason] of [['crash', /fixture crash/], ['missing', /Missing browser group/], ['empty', /without a complete report/]]) {
+    test(name, async () => {
+      const { workers } = gate([[name], ['b']]);
+      await assert.rejects(workers.join(), reason);
+      await assert.rejects(workers.join(), reason);
+    });
+  }
   for (const [name, reason] of [['malformed', /Invalid browser worker report/], ['duplicate', /Duplicate browser worker report/],
     ['rogue', /isolated budget/], ['bad-clock', /times do not match/], ['unexpected', /Unassigned browser group: a/],
+    ['lost-name', /Invalid browser check/], ['extra-name', /Invalid browser check/],
     ['invalid', /Invalid browser check/], ['lost-check', /counts do not match/], ['lost-shot', /counts do not match/]]) {
-    const { workers, results, shots } = gate([['a'], [name]]);
-    const joined = workers.join();
-    assert.strictEqual(workers.join(), joined);
-    await assert.rejects(joined, reason);
-    assert.throws(() => workers.finish(), /must join/);
-    assert.deepEqual([results, shots], [[], []]);
+    test(name, async () => {
+      const { workers, results, shots } = gate([['a'], [name]]);
+      const joined = workers.join();
+      assert.strictEqual(workers.join(), joined);
+      await assert.rejects(joined, reason);
+      assert.throws(() => workers.finish(), /must join/);
+      assert.deepEqual([results, shots], [[], []]);
+    });
   }
+});
+
+test('a screenshot conflict with either worker fails before merging any reports', async () => {
+  const first = gate([['a']]);
+  first.shots.push({ file: 'a.png' });
+  await first.workers.join();
+  assert.throws(() => first.workers.finish(), /Duplicate browser screenshot/);
   const { workers, results, shots } = gate([['a'], ['b']]);
   shots.push({ file: 'b.png' });
   await workers.join();

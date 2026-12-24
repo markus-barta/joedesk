@@ -5,7 +5,7 @@
 // importing it launches nothing. Import it after the page-module resolve
 // hooks (browser-p3.mjs registers them): it reads the page's own model.
 import { scenario, NOW, at, ACTOR } from './board.mjs';
-import { createResultsFixtures, designResults, openResultsBoard, withTradeSummaries } from './results.mjs';
+import { designResults, openResultsBoard, withTradeSummaries } from './results.mjs';
 import { VIEWPORTS, THEMES, configure, settle, waitFor } from './shots.mjs';
 import { readAfterPaint } from './gate.mjs';
 import { clickDeskDisclosures, deskScopeText } from './desk-disclosures.mjs';
@@ -34,7 +34,7 @@ const bare = text => String(text ?? '').replace(/\s+/g, '');
 // his card is one row (M5), whatever his positions panel does.
 export function quietJoelResults(when, build = designResults) {
   const record = build(when);
-  return withTradeSummaries({ ...record, trades: record.trades.filter(t => t.desk !== 'joel') });
+  return withTradeSummaries({ ...record, days: structuredClone(record.days), trades: record.trades.filter(t => t.desk !== 'joel') });
 }
 
 // What Desk must show, from the record and the page's inputs through Results'
@@ -155,11 +155,12 @@ const TAP_STATE = `(() => {
     navigated: window.__barNav ?? [], screen: document.body.dataset.screen, hash: location.hash };
 })()`;
 // The same Results address, whatever order the router writes its query in.
-const sameAddress = (got, href) => {
-  if (!got) return false;
+export const sameAddress = (got, href) => {
+  if (typeof got !== 'string' || typeof href !== 'string' || got.split('?').length !== 2) return false;
   const [route, actual] = got.split('?'), [target, expected] = href.split('?');
   const query = new URLSearchParams(actual), want = new URLSearchParams(expected);
-  return route === target && ['period', 'date', 'desk'].every(k => query.get(k) === want.get(k));
+  return route === '#results' && route === target && query.size === 3 && want.size === 3 &&
+    ['period', 'date', 'desk'].every(k => want.get(k) && query.get(k) === want.get(k));
 };
 // Exported for the offline run of these steps (test/desk-session.mjs); the
 // gate's own check() comes in with the page, never from an outer scope.
@@ -227,7 +228,8 @@ export function sessionViews(live) {
   return views;
 }
 
-const BARS_READY = `document.querySelectorAll('.dcard .bars a.b').length === 30`;
+const BARS_READY = `document.querySelectorAll('.dcard .bars a.b').length === 30 &&
+  ['j', 'joe', 'joel'].every(id => document.querySelectorAll('#desk-' + id + ' .bars a.b').length === 10)`;
 const STALE = `document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale'`;
 const STALE_BARS = `[...document.querySelectorAll('.dcard')].map(c => {
   const bars = [...c.querySelectorAll('.bars a.b')], t = bars.at(-1);
@@ -269,17 +271,16 @@ async function withStaleClock(board, when, read) {
 
 export async function deskSessionChecks({ page, newBoard, check, shot, auditScreen }) {
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
-  // The live and quiet boards share a design, but each gets its own copy
-  // of the history and of the day summaries rewritten for quiet Joel.
-  const fixtures = createResultsFixtures();
+  // Both servers seed their own stores from the same read-only week.
+  // Only quiet Joel's day summaries need a mutable copy.
   for (const when of [NOW, BEFORE_OPEN]) {
     const live = when === NOW, phase = live ? 'live' : 'before the open';
-    const { snapshot, history } = live ? fixtures.board() : scenario(when);
+    const { snapshot, history } = scenario(when);
     const b = await newBoard({ history });
     b.setNow(when);
     const pushed = await b.push(snapshot);
     check('M4', `sessions ${phase}: the design snapshot is accepted`, pushed.status === 200, pushed.body);
-    const record = live ? fixtures.record() : designResults(when, { history });
+    const record = designResults(when, { history });
     delete record.receivedAt;
     const accepted = await b.pushResults(record);
     check('M4', `sessions ${phase}: the design Results record is accepted`, accepted.status === 200, accepted.body);
@@ -290,6 +291,7 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
       const { viewport, theme, touch } = view;
       const tag = `${viewport.name} ${theme} sessions ${phase}`;
       const r = await readSessionView(page, b.url, view, BARS_READY, DESK);
+      if (r.width !== viewport.width) throw new Error(`${tag}: expected width ${viewport.width}, measured ${r.width}`);
       // Check details are logged as JSON: no BigInt in them.
       const facts = DESKS.map(id => ({ id, bars: r.desks[id].bars.map(x => ({ href: x.href, name: x.name, text: x.text, today: x.today, label: x.label })),
         want: want.bars[id].map(w => ({ ...w, units: String(w.units) })) }));
@@ -372,19 +374,18 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
         check('M3', `${tag}: before the open the session line keeps no space and draws nothing`, r.slot?.display === 'none' && r.chartHidden === true, r.slot);
       }
     }
-    if (live) await quietJoelChecks({ page, newBoard, check, fixtures });
+    if (live) await quietJoelChecks({ page, newBoard, check, snapshot, history, liveRecord: record });
   }
 }
 
 // M5 (gate findings 4 and 6): a record that proves Joel has not traded makes
 // his card one row. Only the record decides, so when the positions panel goes
 // stale the row says so and neither the layout nor the grid's columns move.
-async function quietJoelChecks({ page, newBoard, check, fixtures }) {
-  const { snapshot, history } = fixtures.board();
+async function quietJoelChecks({ page, newBoard, check, snapshot, history, liveRecord }) {
   const b = await newBoard({ history });
   b.setNow(NOW);
   check('M5', 'sessions quiet Joel: the design snapshot is accepted', (await b.push(snapshot)).status === 200);
-  const record = quietJoelResults(NOW, fixtures.record); delete record.receivedAt;
+  const record = quietJoelResults(NOW, () => liveRecord);
   const accepted = await b.pushResults(record);
   check('M5', 'sessions quiet Joel: the record without Joel’s trades is accepted', accepted.status === 200, accepted.body);
   const row = `({ layout: [...document.querySelectorAll('.dcard')].map(c => c.id.slice(5) + ':' + c.dataset.layout).sort().join(),

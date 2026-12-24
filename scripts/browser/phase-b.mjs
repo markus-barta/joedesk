@@ -1,6 +1,6 @@
 // Shared P3/P5 CI scenarios. No browser is launched by importing this module.
 import { readFileSync } from 'node:fs';
-import { checkPointer, configure, navigate, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
+import { checkPointer, configure, navigate, runBoth, settle, waitFor, waitForBoard, copyText, VIEWPORTS, THEMES } from './shots.mjs';
 import { readAfterPaint, WIDE_FONT } from './gate.mjs';
 import { clickDeskDisclosures, readDeskRects } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
@@ -24,9 +24,10 @@ export function deskRankingSnapshot(data) {
 // the fixture's simultaneous observations with its clock, leaving the start
 // of the trading day alone. Each interaction still gets two real pushes.
 export function deskRankingInitial(index) {
+  if (!Number.isSafeInteger(index) || index < 0) throw new RangeError('Invalid ranking visit');
   const start = fixtures.exact.generatedAt;
   const now = at(start, index * 20);
-  const data = JSON.parse(exactTemplate, (_, value) => value === start ? now : value);
+  const data = JSON.parse(exactTemplate.replaceAll(JSON.stringify(start), JSON.stringify(now)));
   data.seq += index * 2;
   return data;
 }
@@ -37,8 +38,8 @@ export function deskRankingInitial(index) {
 export async function readPhaseBRefresh(page, ready, probe) {
   const result = await readAfterPaint(page, `
     await window.__joedesk.refresh();
-    if (!(${ready})) return null`, probe);
-  if (result !== null) return result;
+    if (!(${ready})) return null`, `[${probe}]`);
+  if (result !== null) return result[0];
   await waitFor(page, ready);
   return readAfterPaint(page, '', probe);
 }
@@ -70,7 +71,7 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
       const data = deskRankingInitial(index);
       b.setNow(data.generatedAt);
       const setup = visits[index - 1]?.theme === theme ? checkPointer : configure;
-      const [initial] = await Promise.all([b.push(data), setup(page, viewport, theme)]);
+      const [initial] = await runBoth(() => b.push(data), () => setup(page, viewport, theme));
       check('AC-33', `${tag}: initial snapshot accepted`, initial.status === 200, initial.body);
       // Disclosures render synchronously. Release any focus in the grid
       // before refreshing, then settle the scroll before taking focus.
@@ -166,8 +167,7 @@ async function openDesk(page, url) {
   const target = url + '#desk';
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
   await navigate(page, target);
-  await waitFor(page, `location.href === ${JSON.stringify(target)} &&
-    document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`);
+  await waitForBoard(page, url, 'desk');
 }
 
 export async function showPhaseB(page, url, { reuse, font }) {
@@ -191,7 +191,7 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
     // Both fonts use the same emulation, even on a fresh mixed document.
     // The first capture restores the viewport. Verify the pointer again.
     const setup = font ? checkPointer : configure;
-    const [accepted] = await Promise.all([b.push(data), setup(page, viewport, theme)]);
+    const [accepted] = await runBoth(() => b.push(data), () => setup(page, viewport, theme));
     const fontTag = font ? '-wide' : '';
     const tag = `${viewport.name} ${theme}${fontTag} Phase B ${mixed ? 'mixed' : 'exact'}`;
     check('phase-b', `${tag}: real ingress accepts rev 10`, accepted.status === 200, accepted.body);

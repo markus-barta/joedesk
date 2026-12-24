@@ -38,11 +38,12 @@ test('counts and ranks open paper rows independently of worth, today, side and k
 
 test('one position shows the symbol and signed result once, with flat matching the displayed row', () => {
   for (const [amount, outcome, text] of [['-0.005', 'down', '−€ 0,01'], ['0.005', 'up', '+€ 0,01'],
-    ['-0.00499999', 'flat', '€ 0,00'], ['0', 'flat', '€ 0,00']]) {
+    ['-0.00499999', 'flat', '€ 0,00'], ['0.00499999', 'flat', '€ 0,00'], ['0', 'flat', '€ 0,00']]) {
     const cell = fresh({ ...row('ONLY', amount), quantity: '0.00000001' });
-    assert.ok(summary(cell).endsWith(`Open result 1 ${outcome} ONLY ${text}`));
-    assert.equal(words(movers(cell)), `ONLY ${text}`);
-    assert.equal(words(render(cell).querySelector('.c-open .pl')), text);
+    const panel = render(cell);
+    assert.ok(words(panel.querySelector('.position-summary')).endsWith(`Open result 1 ${outcome} ONLY ${text}`));
+    assert.equal(words(panel.querySelector('[data-open-pnl]')), `ONLY ${text}`);
+    assert.equal(words(panel.querySelector('.c-open .pl')), text);
   }
 });
 
@@ -64,9 +65,11 @@ test('one-sided results still show both counts and a tie does not name artificia
 test('use the reported result currency and omit comparisons across currencies or unknown sizes', () => {
   const usd = row('USD1', '1', 'joe', 'USD'), eur = row('EUR1', '-1');
   assert.equal(words(movers(fresh(usd, row('USD2', '-2', 'j', 'USD')))), 'Best USD1 +$ 1,00 Worst USD2 −$ 2,00');
-  const mixed = fresh(usd, eur);
-  assert.match(summary(mixed), /mixed currencies.*1 up · 1 down/);
-  assert.equal(movers(mixed), null);
+  for (const mixed of [fresh(usd, eur), fresh(eur, usd)]) {
+    const panel = render(mixed);
+    assert.match(words(panel.querySelector('.position-summary')), /mixed currencies.*1 up · 1 down/);
+    assert.equal(panel.querySelector('[data-open-pnl]'), null);
+  }
   assert.equal(movers(fresh({ ...eur, quantity: null, reasons: { quantity: 'position_stale' } })), null);
   assert.equal(words(movers(fresh({ ...eur, marketValue: null, reasons: { marketValue: 'position_stale' } }))), 'EUR1 −€ 1,00');
 });
@@ -76,13 +79,15 @@ test('missing or untrusted row results leave exposure intact without a partial r
   for (const change of [{ openPnl: undefined }, { openPnl: null, reasons: { openPnl: 'open_pnl_unavailable' } },
     { reasons: { openPnl: 'position_stale' } }]) {
     const missing = { ...row('B', '4'), dayPnl: money('100'), ...change };
-    const cell = fresh(known, missing);
-    assert.match(summary(cell), /Gross value € 200,00.*1 up · 1 unknown/);
-    assert.equal(movers(cell), null);
+    const panel = render(fresh(known, missing));
+    assert.match(words(panel.querySelector('.position-summary')), /Gross value € 200,00.*1 up · 1 unknown/);
+    assert.equal(panel.querySelector('[data-open-pnl]'), null);
     assert.equal(movers(fresh(missing)), null);
   }
-  for (const openPnl of [money('NaN'), money(0), { amount: '2' }, { currency: 'EUR' }]) {
-    assert.equal(openSummary(fresh({ ...known, openPnl }, known)).movers, null);
+  for (const openPnl of [money('NaN'), money(0), money('0.000000001'), money('1', 'eur'), { amount: '2' }, { currency: 'EUR' }]) {
+    const result = openSummary(fresh({ ...known, openPnl }, known));
+    assert.equal(result.movers, null);
+    assert.deepEqual(result.exposure.breadth, { up: 1, down: 0, flat: 0, unknown: 1 });
   }
   const { payload, receivedAt, now } = fixture('b-session-open-estimate');
   const feeds = { data: preflightSnapshot('data', payload, null, receivedAt) };

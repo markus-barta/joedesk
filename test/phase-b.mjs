@@ -9,7 +9,8 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import { boardStoreFactory } from './board-http-fixture.mjs';
-import { switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
+import { cashSessionSnapshot, switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
+import { heroWordingFixtures, nextDeskFixture } from '../scripts/browser/hero-wording-fixtures.mjs';
 import { scenario, NOW, at, advance } from '../scripts/browser/board.mjs';
 import { deskRankingSnapshot, mixedHeaderOk, mixedDesksOk, DETAIL_MONEY_SELECTOR } from '../scripts/browser/phase-b.mjs';
 // Run the shared browser probes against their offline fixtures in CI.
@@ -479,6 +480,70 @@ test('rev 10 is additive: rev 9 exact, null switch-set and reasoned-position pay
   for (const data of [read('valid').data, read('positions-null'), switchSetSnapshot()]) {
     assert.equal(validateContract('data', ingress(data), { stage: 'ingress' }).ok, true);
   }
+});
+
+test('switch-set snapshots keep the requested clock, masking and unmapped desk independently', () => {
+  const first = switchSetSnapshot();
+  assert.equal(first.generatedAt, '2026-10-14T21:05:00.000Z');
+  first.positions.rows.pop();
+  first.brokerAccount.cash.amount = '0';
+  const next = switchSetSnapshot(NOW);
+  assert.equal(next.generatedAt, NOW);
+  assert.equal(next.safety.gateway.checkedAt, at(NOW, -9));
+  assert.equal(next.brokerAccount.accountHint, 'DU…0597');
+  assert.equal(next.brokerAccount.cash.amount, '12345.67890123');
+  assert.equal(next.positions.rows.length, 4);
+  assert.deepEqual(next.positions.rows.map(row => row.desk), [null, 'joel', null, null]);
+  assert.equal(next.positions.rows[0].reasons.desk, 'desk_unmapped');
+  for (const bag of [next.totals, ...next.desks.map(d => d.money)]) for (const field of fields) {
+    assert.equal(bag[field], null);
+    assert.equal(bag.reasons[field], 'not_exact_yet');
+  }
+});
+
+test('derived Desk fixtures reject invalid clocks and sequence overflow before advancing', () => {
+  for (const receivedAt of [undefined, null, '2026-02-29T00:00:00.000Z', '2026-10-14', 'bad']) {
+    assert.throws(() => nextDeskFixture({ ...exact, receivedAt }), /receivedAt/);
+  }
+  for (const seq of [undefined, '1', 0, 1.5, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => nextDeskFixture({ ...exact, seq }), /sequence/);
+  }
+  const last = nextDeskFixture({ ...exact, seq: Number.MAX_SAFE_INTEGER - 1, receivedAt: '9999-12-31T23:59:20.999Z' });
+  assert.equal(last.payload.seq, Number.MAX_SAFE_INTEGER);
+  assert.equal(last.now, '9999-12-31T23:59:59.999Z');
+  assert.throws(() => nextDeskFixture({ ...exact, receivedAt: '9999-12-31T23:59:21.000Z' }), /contract range/);
+  assert.throws(heroWordingFixtures({ ...exact, pnlSources: {} })['p3-not-exact-yet'], /day source/);
+});
+
+test('hero and cash outages clear scoped FX evidence without inventing missing overrides or mutating the source', () => {
+  const base = structuredClone(exact);
+  base.desks[0].pnlSources.day.fx = read('day-fx').fx;
+  delete base.desks[1].pnlSources.day;
+  delete base.desks[2].pnlSources.open;
+  assert.equal(validateContract('data', base).ok, true);
+  const original = structuredClone(base);
+  for (const make of Object.values(heroWordingFixtures(base))) {
+    const { payload, receivedAt } = make();
+    const accepted = acceptSnapshot('data', payload, null, receivedAt);
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.errors));
+    assert.equal(Object.hasOwn(payload.desks[0].pnlSources.day, 'fx'), false);
+    assert.equal(Object.hasOwn(payload.desks[1].pnlSources, 'day'), false);
+    assert.equal(Object.hasOwn(payload.desks[2].pnlSources, 'open'), false);
+  }
+  const outage = cashSessionSnapshot(base);
+  assert.equal(validateContract('data', outage).ok, true);
+  assert.equal(outage.brokerAccount.cash, null);
+  for (const scope of [outage, ...outage.desks]) for (const source of Object.values(scope.pnlSources)) {
+    assert.equal(source.status, 'unavailable');
+    assert.equal(source.reason, 'gateway_unconfirmed');
+    assert.equal(source.observedAt, null);
+    assert.equal(Object.hasOwn(source, 'fx'), false);
+  }
+  assert.deepEqual(base, original);
+  for (const name of ['brokerAccount', 'positions', 'pnlSources']) delete base[name];
+  const partial = cashSessionSnapshot(base);
+  for (const name of ['brokerAccount', 'positions', 'pnlSources']) assert.equal(Object.hasOwn(partial, name), false);
+  assert.equal(validateContract('data', partial).ok, true);
 });
 
 for (const [name, fixture] of Object.entries({ exact, mixed })) test(`Phase B ${name}: ingress and served acceptance preserve exact bytes, provenance and nulls`, () => {

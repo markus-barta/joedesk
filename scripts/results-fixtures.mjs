@@ -1,14 +1,26 @@
-import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readdirSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertAlreadyAnonymous, readResults, ResultsFixtureError } from './anonymize-results.mjs';
 
 function* validatedFixtures(directory = fileURLToPath(new URL('../fixtures/results/real/', import.meta.url))) {
-  const files = readdirSync(directory, { withFileTypes: true }).filter(f => f.name !== 'README.md');
-  files.sort((a, b) => a.name.localeCompare(b.name));
-  for (const [i, file] of files.entries()) {
+  let entries;
+  try {
+    if (directory instanceof URL) directory = fileURLToPath(directory);
+    if (realpathSync.native(directory) !== resolve(directory)) throw new Error();
+    entries = readdirSync(directory, { withFileTypes: true });
+  } catch {
+    throw new ResultsFixtureError('real fixture directory read failed at $');
+  }
+  const files = [];
+  for (const file of entries) {
+    if (file.isFile() && file.name === 'README.md') continue;
     if (!file.isFile() || !file.name.endsWith('.json')) throw new ResultsFixtureError('real fixture must be a regular JSON file at $');
-    const payload = readResults(join(directory, file.name));
+    files.push(file.name);
+  }
+  // Keep the label-to-payload mapping identical across host locales.
+  for (const [i, file] of files.sort().entries()) {
+    const payload = readResults(join(directory, file));
     assertAlreadyAnonymous(payload);
     // Labels never expose a file name supplied with producer data.
     yield { name: `real-${i + 1}`, payload, now: payload.receivedAt ?? payload.generatedAt };

@@ -2,10 +2,9 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, ingress, scenario, startBoard, valid } from '../scripts/browser/board.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, load, screenshot, settle, THEMES, waitFor } from '../scripts/browser/shots.mjs';
+import { NOW, at, ingress, valid } from '../scripts/browser/board.mjs';
+import { startResultsTest, withTradeSummaries } from '../scripts/browser/results.mjs';
+import { configure, screenshot, settle, THEMES, waitFor } from '../scripts/browser/shots.mjs';
 
 const phone = { width: 360, height: 844, mobile: true }, desktop = { width: 1440, height: 900, mobile: false };
 const panel = "document.querySelector('#tradeProfile')";
@@ -25,41 +24,23 @@ async function checkLayout(page, name) {
           style.textOverflow === 'ellipsis' || [...range.getClientRects()].some(r =>
             r.left < box.left - 1 || r.right > box.right + 1 || r.top < box.top - 1 || r.bottom > box.bottom + 1);
       }).map(el => el.outerHTML);
-      return { theme: getComputedStyle(document.documentElement).colorScheme, width: innerWidth,
+      return { theme: getComputedStyle(document.documentElement).colorScheme, width: innerWidth, height: innerHeight,
         overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth, bad };
     })()`);
-    assert.deepEqual(layout, { theme, width: viewport.width, overflow: false, bad: [] }, tag);
+    assert.deepEqual(layout, { theme, width: viewport.width, height: viewport.height, overflow: false, bad: [] }, tag);
     if (process.env.JOED_QA_DIR) await screenshot(page, viewport, join(process.env.JOED_QA_DIR, `${tag}.png`), { selector: '#tradeProfile' });
   }
 }
 
 test('Trade profile follows the active Results view, explains gaps and fits 360 and 1440 px in both themes', async t => {
-  const { snapshot, history } = scenario(), board = await startBoard({ history });
-  t.after(() => board.close());
-  board.setNow(NOW);
-  await board.push(snapshot);
-  const browser = await launch();
-  t.after(() => browser.close());
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
-  const click = async selector => {
-    await page.evaluate(`document.querySelector('${selector}').click()`);
-    await settle(page);
-  };
-  const refresh = async condition => {
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, condition);
-    await settle(page);
-  };
+  const { board, browser, page, record, click, toggle, refresh } = await startResultsTest(t, phone);
   const copy = () => page.evaluate(`${panel}.innerText.replace(/\\s+/g, ' ')`);
   const values = () => page.evaluate(`[...${panel}.querySelectorAll('dd')].map(el => el.textContent.replace(/\\s+/g, ' ').trim())`);
 
-  await configure(page, phone, 'light');
-  await load(page, board.url, 'results');
   assert.equal(await page.evaluate("document.querySelector('#tradeProfile dd')"), null);
-  const record = ingress(designResults());
   await board.pushResults(record);
   await refresh(panel);
-  await click('#tradeProfile summary');
+  await toggle('#tradeProfile');
   assert.match(await copy(), /Trade profile All desks · This week .*17 closed paper trades · small sample/);
   assert.deepEqual(await page.evaluate(`[...${panel}.querySelectorAll('dt')].map(el => el.textContent)`),
     ['Profit factor', 'Median hold', 'Largest win', 'Largest loss', 'Longest win streak', 'Longest loss streak']);
@@ -79,11 +60,11 @@ test('Trade profile follows the active Results view, explains gaps and fits 360 
   assert.deepEqual(await values(), []);
   await click('#deskSeg [data-desk="j"]');
   assert.deepEqual(await values(), ['No losses', '1 h 19 min', '+€ 1,18 INTC (J)', '—', '2', '—']);
-  await click('#tradeProfile summary');
+  await toggle('#tradeProfile');
   await click('#deskSeg [data-desk="joe"]');
   await click('#periodSeg [data-period="week"]');
   assert.deepEqual(await values(), [], 'previous scope is cleared while collapsed');
-  await click('#tradeProfile summary');
+  await toggle('#tradeProfile');
   assert.deepEqual(await values(), ['<0,01×', '2 h 5 min', '+€ 0,01 NIO (Joe)', '−€ 1,04 UBER (Joe)', '1', '3']);
 
   board.setNow(at(NOW, 75));
@@ -110,13 +91,26 @@ test('Trade profile follows the active Results view, explains gaps and fits 360 
 
   // The shell freezes the last good view when sign-in expires.
   const before = await copy();
-  browser.on(m => {
-    if (m.method === 'Fetch.requestPaused' && page.owns(m.sessionId))
-      browser.send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 401 }, m.sessionId);
-  });
-  await page.setFetch([{ urlPattern: '*state.json*' }]);
-  await page.evaluate("window.__joedesk.refresh('state')");
-  await waitFor(page, "!document.querySelector('#signedOutBanner').hidden");
-  assert.equal(await copy(), before);
+  const replies = [];
+  const unauthorized = m => {
+    if (m.method === 'Fetch.requestPaused' && page.owns(m.sessionId)) {
+      replies.push(browser.send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 401 }, m.sessionId)
+        .catch(error => page.errors.push(error.message)));
+    }
+  };
+  browser.on(unauthorized);
+  try {
+    await page.setFetch([{ urlPattern: '*state.json*' }], { strict: true });
+    await page.evaluate("window.__joedesk.refresh('state')");
+    await waitFor(page, "!document.querySelector('#signedOutBanner').hidden");
+    assert.equal(await copy(), before);
+  } finally {
+    try { await page.setFetch(null, { strict: true }); }
+    finally {
+      browser.off(unauthorized);
+      await Promise.all(replies);
+    }
+  }
+  assert.ok(replies.length > 0, 'the state refresh received a 401');
   assert.deepEqual(page.errors, []);
 });

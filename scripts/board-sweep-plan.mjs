@@ -7,6 +7,12 @@ export function parseBoardSweepArgs(args) {
 
 export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }) {
   if (!['full', 'subset'].includes(mode)) throw new Error(`Unknown Board sweep mode: ${mode}`);
+  if (typeof css !== 'string' || !Array.isArray(javascript)) {
+    throw new TypeError('Expected Board CSS and an array of JavaScript sources');
+  }
+  if (!Number.isFinite(compact) || compact < 360 || compact > 1440) {
+    throw new Error('COMPACT must match a CSS viewport breakpoint within the sweep');
+  }
   const gridWidths = Array.from({ length: (1440 - 360) / 10 + 1 }, (_, i) => 360 + i * 10);
   // Only viewport queries belong here: card @container and history.js clientWidth thresholds
   // describe element boxes, not viewports. The full light grid still tests their geometry.
@@ -40,24 +46,29 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
   // and inspect calls to the wrapper just like direct viewport queries.
   const forwarder = /\bfunction\s+mediaQuery\s*\(\s*(\w+)\s*\)\s*\{\s*try\s*\{\s*return\s+globalThis\.matchMedia\?\.\(\s*\1\s*\)/g;
   for (const text of javascript) {
+    if (typeof text !== 'string') throw new TypeError('Expected a JavaScript source string');
+    if (!text.includes('matchMedia') && !text.includes('mediaQuery')) continue;
     const source = text.includes('mediaQuery') ? text.replace(forwarder, '') : text;
     for (const call of source.matchAll(/\b(?:matchMedia|mediaQuery)\s*(?:\?\.\s*)?\(/g)) {
       literal.lastIndex = call.index + call[0].length;
       const match = literal.exec(source);
-      if (!match || (match[1] === '`' && match[2].includes('${'))) {
+      if (!match || match[2].includes('\\') || (match[1] === '`' && match[2].includes('${'))) {
         throw new Error('Unsupported dynamic matchMedia query; declare its sweep boundary');
       }
       collect(match[2].trim(), false);
     }
   }
-  if (!Number.isFinite(compact) || !compactFound) {
+  if (!compactFound) {
     throw new Error('COMPACT must match a CSS viewport breakpoint');
   }
   // CDP accepts only integer viewport widths. Bracket fractional CSS pixels
   // on both sides, including the two neighbouring measurements.
-  const boundaries = [...breakpoints].flatMap(w => [w - 10, w, w + 10])
-    .flatMap(w => [Math.floor(w), Math.ceil(w)]);
-  const boundaryWidths = [...new Set([360, 1024, 1440, ...boundaries])]
+  const boundaries = new Set([360, 1024, 1440]);
+  for (const w of breakpoints) for (const offset of [-10, 0, 10]) {
+    boundaries.add(Math.floor(w) + offset);
+    boundaries.add(Math.ceil(w) + offset);
+  }
+  const boundaryWidths = [...boundaries]
     .filter(w => w >= 360 && w <= 1440).sort((a, b) => a - b);
   const fullWidths = [...new Set([...gridWidths, ...boundaryWidths])].sort((a, b) => a - b);
   const variants = ['light', 'dark'].flatMap(theme => [false, true].flatMap(wide =>
@@ -71,10 +82,15 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
 
 // Reconcile both plans to actual execution, including every width per view.
 // A lost/extra check, screenshot or resize fails the gate without adding checks.
-export function boardSweepErrors(plan, { checks, screenshots, rounds }) {
+export function boardSweepErrors(plan, observed) {
+  const { checks, screenshots, rounds } = observed ?? {};
   const errors = [];
   for (const [name, actual, wanted] of [['checks', checks, plan.checks], ['screenshots', screenshots, plan.screenshots]]) {
     if (actual !== wanted) errors.push(`sweep ${plan.mode}: expected ${wanted} ${name}; observed ${actual}`);
+  }
+  if (!Array.isArray(rounds)) {
+    errors.push(`sweep ${plan.mode}: missing or invalid resize rounds`);
+    return errors;
   }
   // Compare in execution order without building a second full round list.
   let index = 0, mismatch;

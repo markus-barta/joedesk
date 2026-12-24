@@ -3,12 +3,15 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ACTOR, NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { openIsolatedPage } from '../scripts/browser/settings-checks.mjs';
+import { launch } from '../scripts/browser/cdp.mjs';
 import { readAfterPaint, shifted } from '../scripts/browser/gate.mjs';
 import { historyControlChecks } from '../scripts/browser/history-controls.mjs';
-import { THEMES, VIEWPORTS, configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { THEMES, VIEWPORTS, configure, load, settle, waitFor } from '../scripts/browser/shots.mjs';
 
-for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the window announcement and point inspection`, async t => {
+const audit = readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8');
+
+test('JOED-145 desktop History controls', { concurrency: 2 }, async t => {
   const { snapshot, history } = scenario(NOW);
   const board = await startBoard({ history, accountHistory: accountScenario(NOW) });
   let browser;
@@ -16,16 +19,21 @@ for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the w
   board.setNow(NOW);
   await board.push(snapshot);
   board.setNow(at(NOW, 9));
-  browser = await launch();
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-  functionalWaits(page);
-  await page.s('Page.addScriptToEvaluateOnNewDocument', {
-    source: readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'),
-  });
+  browser = await launch({ commandTimeout: 30000 });
+  await Promise.all(THEMES.map(theme => t.test(`JOED-145 1440 ${theme}: redraws preserve the window announcement and point inspection`,
+    t => checkTheme(t, board, browser, theme))));
+});
+
+async function checkTheme(t, board, browser, theme) {
+  const page = await openIsolatedPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: audit });
   const viewport = VIEWPORTS.find(v => v.width === 1440);
+  assert.equal(viewport.mobile, false);
   await configure(page, viewport, theme);
   await load(page, board.url, 'history', { direct: true });
   await waitFor(page, 'document.querySelector("#histChart > svg")');
+  assert.deepEqual(await page.evaluate('[innerWidth, innerHeight, getComputedStyle(document.documentElement).colorScheme, window.__joedesk.worker()]'),
+    [1440, viewport.height, theme, true]);
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
   await settle(page, "document.querySelector('#howCounted summary').click()");
 
@@ -58,4 +66,4 @@ for (const theme of THEMES) test(`JOED-145 1440 ${theme}: redraws preserve the w
   assert.deepEqual(failures, []);
   assert.deepEqual(page.errors, []);
   assert.equal(await page.evaluate('performance.now === Performance.prototype.now'), true);
-});
+}

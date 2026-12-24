@@ -109,9 +109,12 @@ function scrollState(list) {
   }
   let vertical = list.style.overflowY === 'scroll', horizontal = false;
   for (let pass = 0; pass < 3; pass++) {
+    const hadVertical = vertical, hadHorizontal = horizontal;
     const height = scroll.viewport - (horizontal ? scroll.horizontalGutter ?? 0 : 0);
-    if (list.style.overflowY !== 'hidden' && contentHeight(list, vertical, horizontal) + tailHeight(list, vertical) > height) vertical = true;
-    if (horizontalExcess(list, vertical) > 0) horizontal = true;
+    if (!vertical && list.style.overflowY !== 'hidden' && contentHeight(list, vertical, horizontal) + tailHeight(list, vertical) > height) vertical = true;
+    if (!horizontal && horizontalExcess(list, vertical) > 0) horizontal = true;
+    // Both flags can only turn on. A stable pass is the fixed point.
+    if ((vertical && horizontal) || (vertical === hadVertical && horizontal === hadHorizontal)) break;
   }
   return { vertical, horizontal, width: scroll.width - (vertical ? scroll.gutter : 0),
     height: scroll.viewport - (horizontal ? scroll.horizontalGutter ?? 0 : 0) };
@@ -136,17 +139,14 @@ function columnWidth(row) {
 }
 const naturalFont = row => row._spec.maskedFont && row.closest('.large-natural') ? 16 : row._spec.fontSize ?? 12.5;
 function contentHeight(list, gutter, horizontal = false) {
-  return (list._rows ?? [...list.querySelectorAll('.trow')]).filter(item => item.style.position !== 'fixed')
-    .reduce((sum, item) => sum + rowHeight(item, gutter, horizontal), list._scroll?.headerHeight ?? 0);
-}
-function rowHeight(row, gutter, horizontal = false) {
-  const scroll = row.closest('.dp-list')?._scroll;
-  if (!scroll) return 40;
-  const px = row._px ?? row.querySelector('.px');
-  if (gutter === undefined) {
-    const list = row.closest('.dp-list');
-    ({ vertical: gutter, horizontal } = scrollState(list));
+  let height = list._scroll.headerHeight ?? 0;
+  for (const row of list._rows) {
+    if (row.style.position !== 'fixed') height += rowHeight(row, list._scroll, gutter, horizontal);
   }
+  return height;
+}
+function rowHeight(row, scroll, gutter, horizontal) {
+  const px = row._px ?? row.querySelector('.px');
   if (row._spec.heights) {
     const step = row.classList.contains('prices-below') ? 3 : px.classList.contains('wrap-fee') ? 2 : px.classList.contains('small') ? 1 : 0;
     return row._spec.heights[step] + (gutter ? row._spec.gutterHeight ?? 0 : 0)
@@ -179,8 +179,10 @@ function armScroll(list) {
 }
 function armTail(tail) {
   tail.getBoundingClientRect = () => {
-    const list = tail.closest('.dp-list'), height = tailHeight(list, scrollState(list).vertical);
-    const top = [...list.querySelectorAll('.trow')].reduce((sum, row) => sum + rowHeight(row), 0);
+    const list = tail.closest('.dp-list'), { vertical, horizontal } = scrollState(list);
+    const height = tailHeight(list, vertical);
+    const top = [...list.querySelectorAll('.trow')].reduce((sum, row) =>
+      sum + rowHeight(row, list._scroll, vertical, horizontal), 0);
     return { top, bottom: top + height, height };
   };
 }
@@ -194,38 +196,48 @@ function armReactive(row) {
   fee._text = spec.fee.text;
   units.forEach((el, i) => { el._w = spec.units[i].w; el.clientWidth = spec.units[i].w; });
   row.querySelector('.name').clientWidth = spec.nameW;
+  // Token widths depend on the current text and font. Only their positions
+  // need the panel's scrollbar solution. Re-read both after every mutation.
+  const tokenWidth = (el, small) => {
+    const scale = (small ? spec.smallFont ?? 11 : naturalFont(row)) / 12.5;
+    const width = (el._icon ? ICON + IGAP : 0) + el._text * scale * (spec.advance ?? 1) +
+      (spec.spacing ?? 0) + (small ? spec.smallAdjustment ?? 0 : 0);
+    return el === fee || width > 0 ? width : 0;
+  };
   const laid = () => {
-    const scale = (px.classList.contains('small') ? spec.smallFont ?? 11 : naturalFont(row)) / 12.5;
-    const advance = spec.advance ?? 1;
+    const small = px.classList.contains('small');
     const wrap = px.classList.contains('wrap-fee');
-    const hint = px.classList.contains('small') ? spec.smallAdjustment ?? 0 : 0;
-    const widths = prices.map(el => (el._icon ? ICON + IGAP : 0) + el._text * scale * advance + (spec.spacing ?? 0) + hint);
-    const feeW = fee._text * scale * advance + (spec.spacing ?? 0) + hint;
+    const widths = prices.map(el => tokenWidth(el, small));
+    const feeW = tokenWidth(fee, small);
     const gap = spec.ancestorGap && row.closest('.wide-gap') ? 20 : GRID;
-    const beside = Math.max(0, columnWidth(row) - gap - feeW);
-    const lnMax = wrap ? columnWidth(row) : beside;
+    const width = columnWidth(row);
+    const lnMax = wrap ? width : Math.max(0, width - gap - feeW);
     const placed = place(widths, lnMax);
     const contentMax = placed.reduce((max, item) => Math.max(max, item.start + item.w), 0);
     const lnW = Math.min(lnMax, contentMax);
     const lnRect = { left: 0, right: lnW, top: 0, bottom: 18, width: lnW, height: 18 };
-    const priceGeom = placed.map(item => ({
-      clientWidth: Math.round(item.w), scrollWidth: Math.round(item.w),
-      rect: { left: item.start, right: item.start + item.w, top: 0, bottom: 18, width: item.w, height: 18 },
-    }));
     const feeLeft = wrap ? 0 : lnW + gap;
-    const feeGeom = { clientWidth: Math.round(feeW), scrollWidth: Math.round(feeW), rect: { left: feeLeft, right: feeLeft + feeW, top: 0, bottom: 18, width: feeW, height: 18 } };
-    return { lnRect, priceGeom, feeGeom };
+    return { lnRect, placed, feeLeft, feeW };
   };
-  const bind = (el, read) => {
-    Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => read().clientWidth });
-    Object.defineProperty(el, 'scrollWidth', { configurable: true, get: () => read().scrollWidth });
-    el._box = () => read().rect;
+  const bind = (el, box, width = () => Math.round(tokenWidth(el, px.classList.contains('small')))) => {
+    Object.defineProperty(el, 'clientWidth', { configurable: true, get: width });
+    Object.defineProperty(el, 'scrollWidth', { configurable: true, get: width });
+    el._box = box;
     el.getBoundingClientRect = () => el._box();
   };
-  bind(px, () => ({ clientWidth: columnWidth(row), scrollWidth: columnWidth(row), rect: { left: 0, right: columnWidth(row), top: 0, bottom: 40, width: columnWidth(row), height: 40 } }));
-  bind(ln, () => { const box = laid().lnRect; return { clientWidth: box.width, scrollWidth: box.width, rect: box }; });
-  prices.forEach((el, i) => bind(el, () => laid().priceGeom[i]));
-  bind(fee, () => laid().feeGeom);
+  bind(px, () => {
+    const width = columnWidth(row);
+    return { left: 0, right: width, top: 0, bottom: 40, width, height: 40 };
+  }, () => columnWidth(row));
+  bind(ln, () => laid().lnRect, () => laid().lnRect.width);
+  prices.forEach((el, i) => bind(el, () => {
+    const { start, w } = laid().placed[i];
+    return { left: start, right: start + w, top: 0, bottom: 18, width: w, height: 18 };
+  }));
+  bind(fee, () => {
+    const { feeLeft, feeW } = laid();
+    return { left: feeLeft, right: feeLeft + feeW, top: 0, bottom: 18, width: feeW, height: 18 };
+  });
   units.forEach((el, i) => {
     el._box = () => {
       let x = 0, y = 0;
@@ -241,21 +253,23 @@ function armReactive(row) {
     el.getBoundingClientRect = () => el._box();
   });
 }
-function mount(spec) {
-  const own = { ...spec, pxW: spec.pxW, nameW: spec.nameW, prices: spec.prices.map(p => ({ ...p })), fee: { ...spec.fee }, units: spec.units.map(u => ({ ...u })) };
-  const doc = htmlDocument(`<div id="root">${rowHtml(own)}</div>`);
+const mount = spec => mountRows([spec]);
+function mountRows(input) {
+  const specs = input.map(spec => ({ ...spec, prices: spec.prices.map(p => ({ ...p })),
+    fee: { ...spec.fee }, units: spec.units.map(u => ({ ...u })) }));
+  const doc = htmlDocument(`<div id="root">${specs.map(rowHtml).join('')}</div>`);
   doc.createRange = () => ({ selectNodeContents(el) { this.el = el; }, getClientRects() {
     const rect = this.el._box(), ink = this.el.closest('.trow')._spec.inkLeft ?? 0;
     return [{ ...rect, left: rect.left - ink }];
   } });
-  const row = doc.querySelector('.trow');
-  row._spec = own;
-  armReactive(row);
+  for (const [i, row] of doc.querySelectorAll('.trow').entries()) {
+    row._spec = specs[i];
+    armReactive(row);
+  }
   enableCopies(doc);
-  return { doc, root: doc.querySelector('#root'), spec: own };
+  return { doc, root: doc.querySelector('#root'), specs, spec: specs[0] };
 }
-function enableCopies(doc, count = null) {
-  const proto = Object.getPrototypeOf(doc);
+function installCopyMethods(proto) {
   if (!proto.appendChild) proto.appendChild = function(child) {
     child.parentElement = this;
     this.children.push(child);
@@ -291,6 +305,8 @@ function enableCopies(doc, count = null) {
     instrument(copy, this._count);
     return copy;
   };
+}
+function enableCopies(doc, count = null) {
   const visit = el => {
     el._count = count;
     for (const child of el.children) if (typeof child !== 'string') visit(child);
@@ -299,7 +315,18 @@ function enableCopies(doc, count = null) {
   doc.styleSheets = [];
   doc.fonts = { status: 'loaded' };
 }
-function installCSSOM() {
+function installCSSOM(t) {
+  const proto = Object.getPrototypeOf(htmlDocument(''));
+  const restore = (target, name) => {
+    const saved = Object.getOwnPropertyDescriptor(target, name);
+    t.after(() => {
+      if (saved) Object.defineProperty(target, name, saved);
+      else delete target[name];
+    });
+  };
+  for (const name of ['document', 'getComputedStyle', 'devicePixelRatio']) restore(globalThis, name);
+  for (const name of ['appendChild', 'cloneNode']) restore(proto, name);
+  installCopyMethods(proto);
   globalThis.getComputedStyle = el => {
     el._count?.styleRead();
     const row = el.closest('.trow'), spec = row?._spec;
@@ -517,9 +544,7 @@ function fitClasses(doc) {
 }
 
 test('JOED-170 batches Results geometry reads and keeps the fit classes', { timeout: 180000 }, async t => {
-  const css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   assert.doesNotMatch(page.renderHero.toString(), /periodBase/, 'the hero asks for the base once');
   assert.match(page.renderHero.toString(), /periodQuote/);
   const cases = [
@@ -659,24 +684,12 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   assert.equal(fitClasses(nextDoc), fitClasses(oldDoc));
 });
 
-function mountRows(specs) {
-  const dom = mount(specs[0]);
-  dom.specs = [dom.spec];
-  for (const spec of specs.slice(1)) {
-    const next = mount(spec);
-    dom.root.appendChild(next.root.querySelector('.trow'));
-    dom.specs.push(next.spec);
-  }
-  return dom;
-}
 function seeded(seed) {
   let state = seed >>> 0;
   return () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) / 4294967296; };
 }
 test('JOED-170: seeded differential against the frozen 9becb33 fitter, including repeated and changed fits', t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   assert.equal(createHash('sha256').update(legacyFitTradeRows.toString()).digest('hex'), '40ffb6ec14a0db1100d77d54f5764888a65ba2e1295d75ed8b88b36fb62440fd', 'the legacy oracle is frozen');
   const seed = 0x170f1, random = seeded(seed), panels = 1024;
   let rows = 0, comparisons = 0;
@@ -707,7 +720,26 @@ test('JOED-170: seeded differential against the frozen 9becb33 fitter, including
     }
   }
   assert.ok(rows >= 1000);
+  assert.deepEqual({ panels, rows, comparisons }, { panels: 1024, rows: 2571, comparisons: 8192 });
   console.log(`JOED-170 differential seed=0x${seed.toString(16)} panels=${panels} rows=${rows} comparisons=${comparisons}`);
+});
+
+test('a failed geometry read removes the attached probe and leaves the live panel reusable', t => {
+  installCSSOM(t);
+  const { doc, root } = mount({ pxW: 180, nameW: 400, prices: [{ text: 250 }], fee: { text: 30 }, units: units3 });
+  globalThis.document = doc;
+  const range = doc.createRange, initial = fitSig(root);
+  doc.createRange = () => {
+    assert.equal(doc.querySelectorAll('.trow').length, 2, 'failure occurs with the probe attached');
+    throw new Error('range unavailable');
+  };
+  assert.throws(() => page.fitTradeRows(root), /range unavailable/);
+  assert.equal(doc.querySelectorAll('.trow').length, 1);
+  assert.equal(fitSig(root), initial);
+  doc.createRange = range;
+  page.fitTradeRows(root);
+  assert.equal(fitSig(root), 'swb/001');
+  assert.equal(doc.querySelectorAll('.trow').length, 1);
 });
 
 test('JOED-170: overflow fallback is frozen with only early-exit scan overhead', async t => {
@@ -716,9 +748,7 @@ test('JOED-170: overflow fallback is frozen with only early-exit scan overhead',
     'whole-pass fallback remains verbatim 9becb33 logic');
   const forced = await import(sourceModule('results.js', null, moduleUrl('results-model.js').href,
     source => source.replace('if (probe.some(needsFit))', 'if (true)')));
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   for (const first of [0, 1, 24, 48]) {
     const specs = Array.from({ length: 49 }, (_, rowIndex) => ({ rowIndex, pxW: rowIndex >= first ? 100 : 420,
       nameW: 300, prices: [{ text: 70 }, { text: 70 }, { text: 70 }], fee: { text: 60 }, units: units3 }));
@@ -747,10 +777,7 @@ test('JOED-170: overflow fallback is frozen with only early-exit scan overhead',
 });
 
 test('JOED-170: repeated content, width and font changes preserve frozen legacy identity', t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle, dpr = globalThis.devicePixelRatio;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle;
-    if (dpr === undefined) delete globalThis.devicePixelRatio; else globalThis.devicePixelRatio = dpr; });
+  installCSSOM(t);
   const spec = { pxW: 230.125, nameW: 300.375, prices: [{ text: 200.49 }], fee: { text: 40.49 }, units: units3 };
   const old = mount(spec), dom = mount(spec);
   const count = counter();
@@ -810,9 +837,7 @@ test('JOED-170: repeated content, width and font changes preserve frozen legacy 
 
 test('JOED-170: legacy overflow fallback and batched summaries preserve open-sheet fits', async t => {
   const target = await builders('results.js', ['fitLayouts']);
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const specs = [
     { pxW: 230, nameW: 200, prices: [{ text: 200 }], fee: { text: 40 }, units: units3 },
     { pxW: 180, nameW: 200, prices: [{ text: 250 }], fee: { text: 30 }, units: units3 },
@@ -880,9 +905,7 @@ test('JOED-170: legacy overflow fallback and batched summaries preserve open-she
 });
 
 test('JOED-170: height-dependent scrollbars and masked ancestor fonts match the frozen fitter', t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const seed = 0x170f2, random = seeded(seed);
   let comparisons = 0, panels = 0;
   const compare = (specs, scroll, phases) => {
@@ -1015,6 +1038,7 @@ test('JOED-170: height-dependent scrollbars and masked ancestor fonts match the 
       ['settled repeat', observe],
     ]);
   }
+  assert.deepEqual({ panels, comparisons }, { panels: 514, comparisons: 7562 });
   assert.deepEqual([...seen].sort(), ['00', '01', '10', '11'], 'differential exercises every scrollbar combination');
   console.log(`JOED-170 scrollbar differential seed=0x${seed.toString(16)} panels=${panels} comparisons=${comparisons}`);
 });
@@ -1024,9 +1048,7 @@ const responsivePair = () => [
   { pxW: 230, nameW: 300, prices: [{ text: 200 }], fee: { text: 40 }, units: units3, heights: [60, 40, 60, 60], gutterHeight: 16 },
 ];
 test('JOED-170 f7: tail growth and shrinkage between repeated fits preserve frozen legacy identity', t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const old = mountRows(responsivePair()), next = mountRows(responsivePair());
   const count = counter();
   for (const dom of [old, next]) {
@@ -1061,9 +1083,7 @@ test('JOED-170 f7: tail growth and shrinkage between repeated fits preserve froz
   }
 });
 test('JOED-170 f8: gutter-dependent note with identical natural samples preserves frozen legacy identity', t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const old = mountRows(responsivePair()), next = mountRows(responsivePair());
   for (const dom of [old, next]) {
     dom.root.classList.add('dp-list');
@@ -1111,9 +1131,7 @@ test('JOED-170 f8: gutter-dependent note with identical natural samples preserve
 });
 
 test('JOED-170 f8: ancestor column-gap changes preserve frozen legacy identity on repeated fits', t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const spec = { pxW: 230, nameW: 300, prices: [{ text: 200 }], fee: { text: 40 }, units: units3, ancestorGap: true };
   const old = mount(spec), next = mount(spec);
   const count = counter();
@@ -1168,9 +1186,7 @@ const reviewCases = [
   ], { width: 660, viewport: 70, horizontalGutter: 16 }, 'sw/011;sw/011'],
 ];
 for (const [name, specs, scroll, expected] of reviewCases) test(`JOED-170 review reproducer ${name}`, t => {
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const old = mountRows(specs), next = mountRows(specs);
   const count = counter();
   for (const dom of [old, next]) {
@@ -1213,9 +1229,7 @@ function armWrappingBody(body) {
 test('JOED-170: sheet height waits for unit joining and matches the frozen sheet fitter', async t => {
   const target = await builders('results.js', ['fitLayouts']);
   const oracle = await import(sourceModule('results.js', '9becb33', null, source => `${source}\nexport { fitDaySheet };`));
-  const before = globalThis.document, css = globalThis.getComputedStyle;
-  installCSSOM();
-  t.after(() => { globalThis.document = before; if (css) globalThis.getComputedStyle = css; else delete globalThis.getComputedStyle; });
+  installCSSOM(t);
   const mountSheet = () => {
     const doc = htmlDocument(`<dialog id="daySheet"><div class="dlg-h">Title</div><div class="dlg-b">
       <p class="dp-position-note">AAAAAAAAAAAAAAAAAAAAAAA 1 trade B CCCCCCCCCCCCCCCCCCCCCC DDDDDDDDDDDDDDDDDDDDDDDDDDDDD EEEEEEEEEEEEEEEEEEEEEEEEEEEEE</p>

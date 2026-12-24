@@ -4,8 +4,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ACTOR, NOW, advance, at, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { configure, load, settle, THEMES } from '../scripts/browser/shots.mjs';
+import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
+import { openPage } from '../scripts/browser/cdp.mjs';
+import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { configure, functionalWaits, load, settle, THEMES } from '../scripts/browser/shots.mjs';
 
 const eur = amount => ({ amount, currency: 'EUR' });
 const position = (desk, symbol, value, result) => ({
@@ -16,28 +19,30 @@ const views = [{ width: 360, height: 844, mobile: true }, { width: 1440, height:
 const strip = 'document.querySelector("#positions [data-open-exposure]")';
 
 test('Open exposure fits both themes on phone and desktop and follows the paper feed', async t => {
+  const browser = await launchDeskBrowser();
+  let board;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
   const { snapshot, history } = scenario();
   const kept = snapshot.positions.rows.filter(row => row.scope === 'keep');
   snapshot.positions.rows = [position('j', 'BAC', '200', '1'), position('joel', 'KO', '330', '-1'),
     position('joe', 'BAC', '200', '0'), position('joe', 'T', '270', '2'), ...kept];
-  const board = await startBoard({ history });
-  t.after(() => board.close());
+  board = await startBoard({ history });
   board.setNow(NOW);
-  const browser = await launch();
-  t.after(() => browser.close());
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
+  if (process.env.JOED_QA_DIR) mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
   const refresh = () => page.evaluate('window.__joedesk.refresh("state")');
   const text = async () => (await page.evaluate(`${strip}?.textContent ?? ''`)).replace(/\s+/g, ' ').trim();
   await configure(page, views[0], 'light');
-  await load(page, board.url);
+  await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
   assert.equal(await text(), '', 'no snapshot');
+  assert.equal(await page.evaluate(strip), null);
   await board.push(snapshot);
   await refresh();
 
   async function checkLayout(view, theme) {
     await configure(page, view, theme);
-    await settle(page);
-    const layout = await page.evaluate(`(() => {
+    const { label, warning, ...layout } = await readAfterPaint(page, '', `(() => {
       const el = ${strip}, box = el.getBoundingClientRect();
       const clipped = [el, ...el.children].filter(node => {
         const r = node.getBoundingClientRect(), style = getComputedStyle(node);
@@ -45,23 +50,25 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
           node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth ||
           style.textOverflow === 'ellipsis' || style.whiteSpace === 'nowrap';
       });
-      return { width: innerWidth, theme: getComputedStyle(document.documentElement).colorScheme,
+      return { width: innerWidth, height: innerHeight, theme: getComputedStyle(document.documentElement).colorScheme,
+        label: el.textContent.replace(/\\s+/g, ' ').trim(), warning: Boolean(el.querySelector('.tone-warn')),
         fits: box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
         clipped: clipped.map(node => node.textContent),
         wrapped: el.firstElementChild.offsetTop !== el.lastElementChild.offsetTop };
     })()`);
-    assert.deepEqual(layout, { width: view.width, theme, fits: true, clipped: [], wrapped: view.mobile });
+    assert.deepEqual(layout, { width: view.width, height: view.height, theme, fits: true, clipped: [], wrapped: view.mobile });
     assert.deepEqual(page.errors, []);
+    return { label, warning };
   }
+  assert.deepEqual(THEMES.toSorted(), ['dark', 'light']);
   for (const view of views) for (const theme of THEMES) {
-    await checkLayout(view, theme);
-    assert.equal(await text(), 'Open exposure 4 open across 3 symbols Gross value € 1.000,00 Largest BAC € 400,00 (40 %) Concentrated Open result 2 up · 1 down · 1 flat');
-    assert.ok(await page.evaluate(`Boolean(${strip}.querySelector('.tone-warn'))`));
+    const { label, warning } = await checkLayout(view, theme);
+    assert.equal(label, 'Open exposure 4 open across 3 symbols Gross value € 1.000,00 Largest BAC € 400,00 (40 %) Concentrated Open result 2 up · 1 down · 1 flat');
+    assert.ok(warning);
     if (process.env.JOED_QA_DIR) {
-      await page.evaluate(`${strip}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
-      await settle(page);
-      const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
-      mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
+      await settle(page, `${strip}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
+      const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
+      assert.ok(data, 'nonempty PNG');
       writeFileSync(join(process.env.JOED_QA_DIR, `exposure-${view.width}-${theme}.png`), Buffer.from(data, 'base64'));
     }
   }
@@ -81,18 +88,18 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
   const missing = { ...snapshot.positions.rows[0], mark: null, marketValue: null, openPnl: null,
     reasons: { mark: 'position_stale', marketValue: 'position_stale', openPnl: 'open_pnl_unavailable' } };
   await update(80, [missing, snapshot.positions.rows[1]]);
-  assert.match(await text(), /2 open across 2 symbols.*Total unavailable.*1 down · 1 unknown/);
-  assert.doesNotMatch(await text(), /Largest|€|%|Concentrated/);
-  await checkLayout(views[0], 'dark');
+  const partial = await text();
+  assert.match(partial, /2 open across 2 symbols.*Total unavailable.*1 down · 1 unknown/);
+  assert.doesNotMatch(partial, /Largest|€|%|Concentrated/);
+  assert.equal((await checkLayout(views[0], 'dark')).label, partial);
 
   await update(85, [{ ...snapshot.positions.rows[0], quantity: '0' }]);
   assert.equal(await text(), '');
   assert.match(await page.evaluate('document.querySelector("#positions").innerText'), /No open positions/);
 
   await update(90, [position('j', 'ABCDEFGHIJKLMNOP', '123456789.99', '0')]);
-  await checkLayout(views[0], 'light');
-  assert.match(await text(), /Largest ABCDEFGHIJKLMNOP € 123\.456\.789,99 \(100 %\).*1 flat/);
-  const last = await text();
+  const { label: last } = await checkLayout(views[0], 'light');
+  assert.match(last, /Largest ABCDEFGHIJKLMNOP € 123\.456\.789,99 \(100 %\).*1 flat/);
   await page.setHeaders({});
   await refresh();
   assert.ok(await page.evaluate(`${strip}.closest('#positions[data-frozen]') && document.querySelector('#app').inert`));

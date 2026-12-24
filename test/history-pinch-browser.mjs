@@ -19,13 +19,19 @@ test('JOED-145 390 light: both pinch contacts start on a stationary chart and li
   board.setNow(NOW);
   await board.push(snapshot);
   board.setNow(at(NOW, 9));
-  browser = await launch();
+  browser = await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
   await page.s('Page.addScriptToEvaluateOnNewDocument', {
     source: readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'),
   });
   const viewport = VIEWPORTS.find(v => v.width === 390), theme = 'light';
+  assert.equal(viewport.mobile, true);
+  const send = page.s;
+  t.mock.method(page, 's', async (method, params) => {
+    if (method === 'Input.synthesizePinchGesture') await page.evaluate('window.pinchStart = contacts.length');
+    return send(method, params);
+  });
   const rects = selectors => page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
   const moves = (a, b) => shifted(a, b, ['top', 'left', 'height']);
   for (let run = 1; run <= runs; run++) {
@@ -35,7 +41,8 @@ test('JOED-145 390 light: both pinch contacts start on a stationary chart and li
     await page.evaluate(`document.querySelector('#howCounted summary').click();
       window.contacts = [];
       for (const type of ['pointerdown', 'pointerup']) document.addEventListener(type, e => {
-        if (e.pointerType === 'touch') contacts.push({ type, id: e.pointerId, y: e.clientY, scrollY,
+        if (e.pointerType === 'touch') contacts.push({ type, id: e.pointerId, x: e.clientX, y: e.clientY, scrollY,
+          width: innerWidth, height: innerHeight,
           chart: document.getElementById('histChart').contains(e.target) });
       }, true)`);
     const pinches = [];
@@ -47,14 +54,21 @@ test('JOED-145 390 light: both pinch contacts start on a stationary chart and li
     assert.equal(pinches.length, 1);
     const [{ s, t: zoom }] = pinches;
     assert.equal(zoom.scrollY, s.scrollY);
-    const contacts = await page.evaluate('contacts');
-    // The first two fingers are the pan and vertical scroll. The next
-    // pair must both reach the chart, including their captured releases.
-    const down = contacts.filter(e => e.type === 'pointerdown').slice(2, 4);
-    const up = contacts.filter(e => e.type === 'pointerup' && down.some(d => d.id === e.id));
+    const { contacts, pinchStart } = await page.evaluate('({ contacts, pinchStart })');
+    // Capture the pair at the actual gesture boundary. Later swipes may
+    // reuse a pointer id, so only consider releases before the next press.
+    assert.ok(contacts.slice(0, pinchStart).filter(e => e.type === 'pointerdown').length >= 2);
+    const down = contacts.slice(pinchStart, pinchStart + 2);
     assert.equal(down.length, 2);
+    assert.ok(down.every(e => e.type === 'pointerdown'));
+    assert.notEqual(down[0].id, down[1].id);
+    const up = contacts.slice(pinchStart + 2, pinchStart + 4);
     assert.equal(up.length, 2);
-    assert.ok([...down, ...up].every(e => e.chart && e.scrollY === s.scrollY && e.y >= 0 && e.y < viewport.height), JSON.stringify(contacts));
+    assert.ok(up.every(e => e.type === 'pointerup'));
+    assert.deepEqual(new Set(up.map(e => e.id)), new Set(down.map(e => e.id)));
+    assert.ok([...down, ...up].every(e => e.chart && e.scrollY === s.scrollY &&
+      e.width === viewport.width && e.height === viewport.height &&
+      e.x >= 0 && e.x < viewport.width && e.y >= 0 && e.y < viewport.height), JSON.stringify(contacts));
     assert.ok(up.some(e => e.y < s.chart.top) && up.some(e => e.y > s.chart.top + s.chart.height));
     assert.deepEqual(page.errors, []);
     t.diagnostic(`run ${run} passed`);
