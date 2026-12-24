@@ -29,12 +29,17 @@ export async function createSettingsSweep(page, theme) {
   await page.evaluate(`(${watchSweepResize.toString()})()`);
   let previous;
   return async width => {
+    if (!Number.isSafeInteger(width) || width <= 0) throw new RangeError(`Invalid Settings sweep width: ${width}`);
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
-    await configureSweep(page, viewport, theme, { sweepFrom: previous });
+    // A failed configuration may already have changed touch or theme.
+    // Only reuse a viewport whose pointer and paint waits both completed.
+    const sweepFrom = previous;
+    previous = undefined;
+    await configureSweep(page, viewport, theme, { sweepFrom });
     // Queue the sweep's independent pointer read first, but don't wait for
     // its reply to start the paint wait. Touch/theme changes still need
     // both frames after configuration.
-    const resizeOnly = previous?.mobile === viewport.mobile && previous.width !== width;
+    const resizeOnly = sweepFrom?.mobile === viewport.mobile && sweepFrom.width !== width;
     const [media] = await Promise.all([
       pointerMedia(page),
       resizeOnly ? page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`) : settle(page),
@@ -51,7 +56,8 @@ export async function settingsPng(page, selector) {
   if (selector) {
     options.captureBeyondViewport = true;
     options.clip = await page.evaluate(`(() => {
-      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
+      if (!r || !(r.width > 0 && r.height > 0)) throw new Error('Settings screenshot section is missing or empty');
       return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
     })()`);
   }
@@ -66,7 +72,16 @@ export function createSettingsFixtures(build = designSnapshot) {
   let template, encoded;
   const design = () => template ??= build(NOW);
   return {
-    board: options => options ? build(NOW, options) : deserialize(encoded ??= serialize(design())),
+    board(options) {
+      if (options) return build(NOW, options);
+      if (encoded) return deserialize(encoded);
+      // Hand the first board its freshly built week. Keep only the small
+      // snapshot for snapshot() and the encoded week for subsequent boards.
+      const first = { ...design() };
+      encoded = serialize(first);
+      template = { snapshot: structuredClone(first.snapshot) };
+      return first;
+    },
     snapshot: () => structuredClone(design().snapshot),
   };
 }

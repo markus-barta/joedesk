@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parallelWidths, runSignedOutWidths, widthPlan } from '../scripts/browser/signed-out-widths.mjs';
+import { runSignedOutShards } from '../scripts/browser/signed-out-shards.mjs';
 import { planSignedOutMatrix, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
 import { nativeAuthShapes, reasons, screens, widths } from './fixtures/signed-out-cases.mjs';
 
@@ -8,6 +9,19 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
   'fleet-config.json', 'fleet-config/actions.json', 'board-settings.json', 'account-history.json'];
 const subset = planSignedOutMatrix({ mode: 'subset', shapes: nativeAuthShapes, widths, reasons, screens, endpoints });
 const tagsFor = (width, part) => signedOutCaseTags(widthPlan(subset, width, part));
+
+test('invalid shard plans and timer overflows fail before spawning or listening for cancellation', async () => {
+  const plan = planSignedOutMatrix({ mode: 'full', shapes: nativeAuthShapes, widths, reasons, screens, endpoints });
+  let started = 0;
+  const options = { plan, count: 4, spawnShard() { started++; throw new Error('unexpected spawn'); } };
+  const listeners = () => ['SIGINT', 'SIGTERM'].map(name => process.listenerCount(name));
+  const before = listeners();
+  for (const count of [0, 1, 2.5, '4', 17, NaN]) await assert.rejects(runSignedOutShards({ ...options, count }), /shard count/);
+  await assert.rejects(runSignedOutShards({ ...options, plan: subset }), /full matrix/);
+  for (const killAfterMs of [0, -1, Infinity, 2 ** 31]) await assert.rejects(runSignedOutShards({ ...options, killAfterMs }), /kill timeout/);
+  assert.equal(started, 0);
+  assert.deepEqual(listeners(), before);
+});
 
 test('each split preserves the full plan with one preamble and one set of cross-shape references per width', () => {
   const original = structuredClone(subset);

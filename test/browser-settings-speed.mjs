@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
-import { controlCentre, createSettingsFixtures, settingsBatches } from '../scripts/browser/settings-run.mjs';
-import { functionalWaits } from '../scripts/browser/shots.mjs';
+import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
+import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
 test('Settings balances the measured two- and three-browser workloads within five seconds', () => {
   // Rounded group seconds on four and eight CPUs before rebalancing.
@@ -24,26 +24,61 @@ test('Settings balances the measured two- and three-browser workloads within fiv
 });
 
 test('Settings reads the week once across boards and preserves shared money only within each board', () => {
-  let reads = 0;
+  let reads = 0, week;
   const fixtures = createSettingsFixtures(() => {
     const totals = { equity: { amount: '10' } };
     return {
       snapshot: { totals },
-      get history() { reads++; return { points: [{ totals }] }; },
+      get history() { reads++; return week = { points: [{ totals }] }; },
     };
   });
   fixtures.snapshot().totals.equity.amount = '20';
   assert.equal(reads, 0);
   const first = fixtures.board();
+  assert.equal(first.history, week, 'the first board needs no deserialization');
   assert.equal(first.snapshot.totals, first.history.points[0].totals);
   assert.equal(first.snapshot.totals.equity.amount, '10');
   first.snapshot.totals.equity.amount = '30';
   first.history.points.pop();
   const next = fixtures.board();
+  assert.notEqual(next.history, week);
   assert.equal(reads, 1);
   assert.equal(next.snapshot.totals, next.history.points[0].totals);
   assert.equal(next.snapshot.totals.equity.amount, '10');
   assert.equal(fixtures.snapshot().totals.equity.amount, '10');
+});
+
+test('Settings validates sweep widths before resizing and restores emulation after a failed pointer change', async () => {
+  const widths = [], themes = [];
+  let pointer = TOUCH;
+  const page = {
+    s(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') widths.push(params.width);
+      if (method === 'Emulation.setEmulatedMedia') themes.push(params.features[0].value);
+    },
+    evaluate(source) { if (source.includes('matchMedia')) return pointer; },
+  };
+  const resize = await createSettingsSweep(page, 'dark');
+  for (const width of [0, -1, 1.5, '390', Infinity, NaN]) await assert.rejects(resize(width), /sweep width/);
+  assert.equal(await resize(390), TOUCH);
+  await assert.rejects(resize(820), /pointer/);
+  assert.equal(await resize(400), TOUCH);
+  pointer = MOUSE;
+  assert.equal(await resize(810), MOUSE);
+  assert.deepEqual(widths, [390, 820, 400, 810]);
+  assert.deepEqual(themes, ['dark', 'dark', 'dark', 'dark']);
+});
+
+test('Settings rejects a missing or empty crop before requesting a screenshot', async () => {
+  for (const box of [null, { width: 0, height: 44 }, { width: 390, height: 0 }]) {
+    const page = {
+      evaluate: source => runInNewContext(source, {
+        document: { querySelector: () => box && { getBoundingClientRect: () => box } },
+      }),
+      s() { assert.fail('requested an invalid crop'); },
+    };
+    await assert.rejects(settingsPng(page, '#probe'), /missing or empty/);
+  }
 });
 
 test('Settings skips scrolling only for fully visible, hittable fixed controls outside the scrolling dialog body', async () => {
