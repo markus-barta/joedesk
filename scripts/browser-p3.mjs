@@ -80,7 +80,7 @@ async function load(page, url, screen = 'desk', { details = true } = {}) {
   if (screen === 'desk' && details) await setDeskDisclosures(page, true);
 }
 async function go(page, screen) {
-  await goPage(page, screen);
+  await goPage(page, screen, { batchClick: true });
   if (screen === 'desk') await setDeskDisclosures(page, true);
 }
 

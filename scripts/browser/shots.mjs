@@ -172,7 +172,7 @@ export async function load(page, url, screen = 'desk', { direct = false } = {}) 
 
 // The reading screens are in the header's nav (the bottom bar's on a phone);
 // Settings is the header's gear. System is linked from Settings.
-export async function go(page, screen) {
+export async function go(page, screen, { batchClick = false } = {}) {
   if (screen === 'system') {
     await page.evaluate(`document.querySelector('#scr-settings a[href="#system"]').click()`);
     await waitFor(page, `document.body.dataset.screen === 'system' && document.querySelector('#log li') && !document.getElementById('log').textContent.includes('Loading the change log')`);
@@ -182,11 +182,11 @@ export async function go(page, screen) {
   const nav = screen === 'history' ? 'results' : screen;
   const click = `(document.querySelector('.top-in [data-go="${nav}"]') ?? document.querySelector('.bottom-nav [data-go="${nav}"]')).click()`;
   const view = `document.querySelector('#resultsViews [data-view="${screen === 'history' ? 'curve' : 'summary'}"]').click()`;
-  // Only fold the last click into the paint wait in functional suites.
-  // Keep the calibrated workload's original command boundaries.
+  // Preview CI also uses fast waits. Keep its paint wait action-free
+  // unless the caller explicitly opts into batching the final click.
   if (nav === 'results') await page.evaluate(click);
   const last = nav === 'results' ? view : click;
-  if (functional.has(page)) return settle(page, last);
+  if (batchClick && functional.has(page)) return settle(page, last);
   await page.evaluate(last);
   await settle(page);
 }

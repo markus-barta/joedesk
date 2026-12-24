@@ -8,7 +8,7 @@ import { runInNewContext } from 'node:vm';
 import { NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { returnToDesk } from '../scripts/browser/board-run.mjs';
 import { readAccountRanges } from '../scripts/browser/account-hero.mjs';
-import { functionalWaits, load } from '../scripts/browser/shots.mjs';
+import { functionalWaits, go, load } from '../scripts/browser/shots.mjs';
 
 test('board startup removes its private store after either a fixture or a listen failure', async t => {
   const root = mkdtempSync(join(tmpdir(), 'board-start-'));
@@ -102,6 +102,36 @@ test('P3/P5 skip the blank only across origins and start a single font and paint
   await load(page, url, 'history', { direct: true });
   assert.deepEqual(events, ['mouse', 'about:blank', url + '#history', ...paint]);
   assert.deepEqual(delays, [10, 10]);
+});
+
+test('fast preview waits keep clicks separate while P3 can batch the last click with both frames', async () => {
+  const events = [];
+  const page = {
+    evaluate(source) {
+      events.push('evaluate');
+      return runInNewContext(source, {
+        document: { querySelector: selector => ({ click() { events.push(selector); } }) },
+        requestAnimationFrame(fn) { events.push('frame'); fn(); },
+        setTimeout(fn, delay) { events.push(delay); fn(); },
+      });
+    },
+  };
+  functionalWaits(page);
+  for (const [screen, clicks] of [
+    ['desk', ['.top-in [data-go="desk"]']],
+    ['settings', ['.top-in [data-go="settings"]']],
+    ['results', ['.top-in [data-go="results"]', '#resultsViews [data-view="summary"]']],
+    ['history', ['.top-in [data-go="results"]', '#resultsViews [data-view="curve"]']],
+  ]) {
+    const navigation = clicks.flatMap(selector => ['evaluate', selector]);
+    await go(page, screen);
+    assert.deepEqual(events.splice(0), [...navigation, 'evaluate', 'frame', 'frame', 0]);
+    await go(page, screen, { batchClick: true });
+    assert.deepEqual(events.splice(0), [...navigation, 'frame', 'frame', 0]);
+  }
+  functionalWaits(page, false);
+  await go(page, 'desk', { batchClick: true });
+  assert.deepEqual(events, ['evaluate', '.top-in [data-go="desk"]', 'evaluate', 'frame', 'frame', 30]);
 });
 
 test('a ready target still needs its requested screen and visible Results pane', async t => {
