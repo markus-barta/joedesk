@@ -2,15 +2,17 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { launch } from '../scripts/browser/cdp.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults } from '../scripts/browser/results.mjs';
-import { configure, functionalWaits, load, waitFor } from '../scripts/browser/shots.mjs';
+import { openSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
+import { waitFor } from '../scripts/browser/shots.mjs';
 
 async function readCard(page) {
   return readAfterPaint(page,
     "document.getElementById('freshnessRows').closest('section').scrollIntoView({ block: 'center' })", `(() => {
     const list = document.getElementById('freshnessRows'), card = list.closest('section');
+    const ages = [...list.querySelectorAll('[data-age]')];
     const text = node => node.textContent.replace(/\\s+/g, ' ').trim();
     const fits = node => {
       const box = node.getBoundingClientRect();
@@ -25,32 +27,12 @@ async function readCard(page) {
       fits: document.documentElement.scrollWidth <= innerWidth &&
         [...card.querySelectorAll('h2, p, dt, dd, dd span')].every(fits),
       stale: getComputedStyle(card.querySelector('.sec-head'), '::before').content.includes('not updating'),
-      lastKnown: [...list.querySelectorAll('[data-age]')].every(n => getComputedStyle(n, '::after').content.includes('last known')),
+      lastKnown: ages.length === 5 && ages.every(n => getComputedStyle(n, '::after').content.includes('last known')),
     };
   })()`);
 }
 
-// A failed reply can leave the refresh waiting forever. Watch for that
-// failure from the moment routing is enabled and always undo interception.
-async function signOut(browser, page) {
-  const failed = Promise.withResolvers();
-  const signIn = message => {
-    if (message.method !== 'Fetch.requestPaused' || !page.owns(message.sessionId)) return;
-    browser.send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200,
-      responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
-      body: Buffer.from('<html>Sign in</html>').toString('base64') }, message.sessionId).catch(failed.reject);
-  };
-  browser.on(signIn);
-  try {
-    await Promise.race([page.setFetch([{ urlPattern: '*/joe/state.json' }], { strict: true }), failed.promise]);
-    await Promise.race([page.evaluate("window.__joedesk.refresh('state')"), failed.promise]);
-  } finally {
-    try { await page.setFetch(null, { strict: true }); }
-    finally { browser.off(signIn); }
-  }
-}
-
-test('Settings shows live feed ages and preserves last-known readings on sign-out', async t => {
+test('Settings shows live feed ages and preserves last-known readings on sign-out', { concurrency: 4 }, async t => {
   const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
   const board = await startBoard({ history });
   let browser;
@@ -59,15 +41,11 @@ test('Settings shows live feed ages and preserves last-known readings on sign-ou
   await board.pushResults(ingress(designResults(board.clock())));
   board.setNow(NOW);
   await board.push(snapshot);
-  browser = await launch();
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-  functionalWaits(page);
-  // Advance only the monotonic timer. The real one-second tick repaints the card.
-  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'window.elapsedMs = 0; performance.now = () => window.elapsedMs;' });
-
-  for (const width of [360, 1440]) for (const theme of ['light', 'dark']) await t.test(`${width}px ${theme}`, async () => {
-    await configure(page, { width, height: 900, mobile: width === 360 }, theme);
-    await load(page, board.url, 'settings', { direct: true });
+  browser = await launch({ commandTimeout: 30000 });
+  const cases = await openSettingsCases(browser, board.url, { 'x-auth-request-user': ACTOR }, [
+    { width: 360, height: 900, mobile: true }, { width: 1440, height: 900, mobile: false },
+  ]);
+  await Promise.all(cases.map(({ page, name }) => t.test(name, async () => {
     const first = await readCard(page);
     assert.equal(first.heading, 'Feed & broker freshness');
     assert.ok(first.fits && !first.stale);
@@ -76,26 +54,25 @@ test('Settings shows live feed ages and preserves last-known readings on sign-ou
       ['Results', 'Late · 1 min ago · no recent update'], ['Fleet config', 'Current · 0 s ago'],
       ['Broker check', 'OK · 9 s ago'],
     ]);
-    await page.evaluate('window.elapsedMs = 11000');
-    await waitFor(page, "document.querySelector('#freshnessRows .age').textContent.startsWith('11')");
+    await waitForSettingsTick(page, 11000, '#freshnessRows .age', '11 s ago');
     const ticking = await readCard(page);
     assert.equal(ticking.rows[4][1], 'OK · 20 s ago');
-    await page.evaluate('window.elapsedMs = 8280000');
-    await waitFor(page, "document.querySelector('#freshnessRows dd .st').textContent === 'Stopped'");
+    await waitForSettingsTick(page, 8280000, '#freshnessRows dd .st', 'Stopped');
     const later = await readCard(page);
     assert.ok(later.fits);
     assert.equal(later.rows[0][1], 'Stopped · 2 h 18 min ago · no recent update');
+    assert.equal(later.rows[1][1], 'Stopped · 2 h 18 min ago · no recent update');
     assert.equal(later.rows[2][1], 'Stopped · 2 h 19 min ago · no recent update');
     assert.equal(later.rows[3][1], 'Current · 2 h 18 min ago');
     assert.equal(later.rows[4][1], 'Unsure · 2 h 18 min ago');
 
-    await signOut(browser, page);
+    await signOutSettings(browser, page);
     await waitFor(page, "document.querySelector('#app[inert]') && document.querySelector('#signedOutBanner:not([hidden])').innerText.includes('Signed out')");
     await page.evaluate("window.elapsedMs += 60000; window.dispatchEvent(new Event('resize'))");
     const expired = await readCard(page);
     assert.ok(expired.fits && expired.stale && expired.lastKnown);
     assert.deepEqual(expired.rows, later.rows);
     assert.deepEqual(page.errors, []);
-  });
-  assert.deepEqual(page.requests.filter(r => r.method !== 'GET' || new URL(r.url).pathname.endsWith('/healthz')), []);
+  })));
+  for (const { page } of cases) assert.deepEqual(page.requests.filter(r => r.method !== 'GET' || new URL(r.url).pathname.endsWith('/healthz')), []);
 });

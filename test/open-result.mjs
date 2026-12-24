@@ -16,7 +16,7 @@ function mainTest(name, body) {
 }
 const board = await import('../public/joe/board-state.js');
 const { localBoardHealth, boardHealthPresentation, boardDiagnostics, statusPresentation } = await import('../public/joe/health.js');
-const { heroLeft, healthPop, compactDesk } = await import('../public/joe/desk.js');
+const { heroLeft, healthPop, compactDesk, deskFacts } = await import('../public/joe/desk.js');
 const { quietResults, withQuietRecord } = await import('./fixtures/quiet-record.mjs');
 const { heroProblemCaption } = await import('../scripts/browser/desk-checks.mjs');
 const { viennaDay } = await import('../time.mjs');
@@ -326,7 +326,11 @@ async function runMatrix(jOptions) {
       if (expected.green) greens++;
       check((view.states['today.openPnl'].value != null) === expected.shown, 'household amount', label);
 
-      const { amount, summary, caption } = readHero(heroLeft(view));
+      // Match renderDesk: compute the facts once for this view and share
+      // them across the hero and all six desk renderings. The one-row
+      // variant has a different Results feed and needs its own facts.
+      const facts = deskFacts(view);
+      const { amount, summary, caption } = readHero(heroLeft(view, facts));
       check((amount !== '—') === expected.shown, 'hero amount', label);
       check(expected.word === 'exact' ? !summary.includes('Open result:') : summary.includes(`Open result: ${expected.word}`), 'hero summary', label);
       const deskFault = expected.inputs.some(input => !input.fine);
@@ -358,7 +362,7 @@ async function runMatrix(jOptions) {
         if (reason) check(row.includes(reason), 'household-only reason', label);
       }
       const groups = (row ?? '').split('; ').map(text => text.match(/^(.*?): (exact|not exact|waiting on prices|unavailable|last good|not reported)(?: · (.*))?$/i)).filter(Boolean);
-      const quietView = withQuietRecord(view, quiet);
+      const quietView = withQuietRecord(view, quiet), quietFacts = deskFacts(quietView);
       DESKS.forEach((id, i) => {
         const input = expected.inputs[i], name = NAMES[i];
         check(text.includes(`${name}’s Open result is`) === !input.fine, 'Details diagnostic', `${label}: ${name}`);
@@ -368,7 +372,7 @@ async function runMatrix(jOptions) {
           if (input.reason && input.reason !== input.word) check(group?.[3] === input.reason, 'Details desk reason', `${label}: ${name}`);
         } else check(expected.inputs.every(input => input.word === 'exact'), 'Details names desk gaps', label);
 
-        const card = readCard(deskCard(view, id));
+        const card = readCard(deskCard(view, id, facts));
         check((card.amount !== '—') === input.amount, 'card amount', `${label}: ${name}`);
         const cardLine = card.line;
         check(cardLine.includes('Open result:') === (input.word !== 'exact'), 'card status', `${label}: ${name}`);
@@ -378,13 +382,13 @@ async function runMatrix(jOptions) {
         const openCaption = card.caption;
         check(input.word === 'exact' ? !STATE_CAPTION.test(openCaption) : openCaption === captionOf(input.word), 'card Open caption', `${label}: ${name}: ${openCaption}`);
         // One row keeps the same lines: Open's state, age and reason.
-        const rowLine = readRow(deskCard(quietView, id));
+        const rowLine = readRow(deskCard(quietView, id, quietFacts));
         check(rowLine !== undefined, 'one row', `${label}: ${name}`);
         check((rowLine ?? '').includes('Open result:') === (input.word !== 'exact'), 'one-row status', `${label}: ${name}`);
         if (input.word !== 'exact') check((rowLine ?? '').includes(`Open result: ${input.word}`), 'one-row agrees with desk word', `${label}: ${name}`);
         if (input.reason) check((rowLine ?? '').includes(input.reason), 'one-row reason', `${label}: ${name}`);
 
-        const phone = readPhone(compactDesk(view, id));
+        const phone = readPhone(compactDesk(view, id, facts));
         const phoneLine = phone.line;
         check(input.word === 'exact' ? !phoneLine.includes('Open result:') : phoneLine.includes(`Open result: ${input.word}`), 'phone summary', `${label}: ${name}`);
         if (input.reason) check(phoneLine.includes(input.reason), 'phone reason', `${label}: ${name}`);
@@ -401,7 +405,11 @@ async function matrixPart(jOptions) {
   const worker = new Worker(new URL(import.meta.url), { workerData: { openMatrix: jOptions } });
   const reports = [];
   worker.on('message', report => reports.push(report));
-  const [code] = await once(worker, 'exit');
+  // once rejects on 'error', before the worker has necessarily exited.
+  const [code] = await once(worker, 'exit').catch(async error => {
+    await worker.terminate();
+    throw error;
+  });
   assert.equal(code, 0, `Open matrix worker exited for J states ${jOptions}`);
   assert.equal(reports.length, 1, `Expected one report for J states ${jOptions}`);
   return reports[0];

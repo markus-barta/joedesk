@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { ACTOR, NOW, at, measureHistory, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun } from '../scripts/browser/board-run.mjs';
+import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { checkPointer, configure, functionalWaits, load, screenshot, settle, waitFor } from '../scripts/browser/shots.mjs';
@@ -27,7 +27,7 @@ test('History follows the selection and window, preserves breaks and fits 360 an
   let browser;
   t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
-  browser = await launch();
+  browser = await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
   functionalWaits(page);
   const clean = value => value.replace(/\s+/g, ' ').trim();
@@ -39,9 +39,10 @@ test('History follows the selection and window, preserves breaks and fits 360 an
   const key = (selector, key) => act(
     `document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '${key}' }))`);
   const phone = { width: 360, height: 844, mobile: true }, desktop = { width: 1440, height: 900, mobile: false };
-  async function checkLayout(theme) {
-    const { scheme, fits, problems } = await page.evaluate(`({
+  async function checkLayout(viewport, theme) {
+    const { scheme, size, fits, problems } = await page.evaluate(`({
       scheme: getComputedStyle(document.documentElement).colorScheme,
+      size: [innerWidth, innerHeight],
       fits: document.documentElement.scrollWidth <= innerWidth,
       problems: [...document.querySelectorAll('#histDrawdown, #histDrawdown *')].filter(el => {
         if (!el.getClientRects().length || !el.textContent) return false;
@@ -54,11 +55,13 @@ test('History follows the selection and window, preserves breaks and fits 360 an
             || r.top < box.top - 1 || r.bottom > box.bottom + 1);
       }).map(el => el.outerHTML) })`);
     assert.equal(scheme, theme);
+    assert.deepEqual(size, [viewport.width, viewport.height]);
     assert.deepEqual(problems, []);
     assert.ok(fits);
   }
   await configure(page, phone, 'light');
-  await load(page, board.url, 'results?view=curve&range=fit&desk=all', { direct: true });
+  await withFixtureClock(page, () => load(page, board.url, 'results?view=curve&range=fit&desk=all', { direct: true }));
+  assert.equal(await page.evaluate('window.__joedesk.worker()'), true);
   const total = await text();
   assert.match(total, /Max drawdown · Total −€ 300,00 \(−2,00 %\).*Peak 14 Oct 19:30.*Trough 14 Oct 19:34.*Still below peak at 14 Oct 19:42.*Since basis reset/);
   for (const viewport of [phone, desktop]) for (const theme of ['light', 'dark']) {
@@ -68,7 +71,7 @@ test('History follows the selection and window, preserves breaks and fits 360 an
       await configure(page, viewport, theme);
       await settle(page);
     }
-    await checkLayout(theme);
+    await checkLayout(viewport, theme);
     if (process.env.JOED_QA_DIR) await screenshot(page, viewport,
       join(process.env.JOED_QA_DIR, `drawdown-${viewport.width}-${theme}.png`), { selector: '.hcard' });
   }
@@ -86,10 +89,11 @@ test('History follows the selection and window, preserves breaks and fits 360 an
   await click('[data-hdesk=all]');
   await click('#histRange [data-range=all]');
   await configure(page, phone, 'dark');
+  assert.equal(await text(), total);
   board.setNow(at(NOW, 75));
   await page.evaluate('window.__joedesk.refresh()');
   await waitFor(page, "document.getElementById('histDrawdown').innerText.includes('Stale history')");
   assert.match(await text(), /Still below peak at 14 Oct 19:42.*Stale history/);
-  await checkLayout('dark');
+  await checkLayout(phone, 'dark');
   assert.deepEqual(page.errors, []);
 });

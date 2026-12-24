@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decimalUnits as units } from '../contracts/decimal.mjs';
+import { panelState } from '../contracts/panel-state.mjs';
 import { builders } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
@@ -191,4 +192,18 @@ test('the summary distinguishes sub-minute observations, tiny dips, zero peaks a
   }
   assert.match(render(series(100, 80, 90), { state: 'stale' }), /Still below peak at.*Stale history/);
   assert.match(drawdownHtml(null), /Waiting for the board clock/);
+});
+
+test('drawdown becomes stale at exactly one minute without changing the last observed drop', async () => {
+  const { drawdownHtml } = await builders('history.js', ['drawdownHtml']);
+  const value = { receivedAt: new Date(at(1)).toISOString(), columns: toColumns(series(100, 80)) };
+  const show = elapsed => {
+    const now = at(1) + elapsed;
+    const cell = panelState({ value }, value, null, new Date(now).toISOString());
+    return drawdownHtml(cell, [at(0), now], now).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  };
+  const fresh = show(59999);
+  assert.match(fresh, /Still below peak at 14 Oct 18:01/);
+  assert.doesNotMatch(fresh, /Stale history/);
+  assert.equal(show(60000), fresh + ' Stale history');
 });
