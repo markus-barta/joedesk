@@ -3,11 +3,38 @@ import { test } from 'node:test';
 import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { MIN, SNAP, body, close, iso, point } from './fixtures/account-fixtures.mjs';
 
-const { acceptAccountHistory, emptySeries, rangeChange, windowSummary, withLive } = await import('../public/joe/account-model.js');
+const { acceptAccountHistory, accountWindow, emptySeries, keptRange, rangeChange, windowSummary, withLive } = await import('../public/joe/account-model.js');
 const time = i => SNAP + i * MIN;
 const snapshots = (...amounts) => acceptAccountHistory(body(amounts.map((amount, i) => point(time(i), amount)), [])).short;
 const all = series => windowSummary(series, [-Infinity, Infinity]);
 const observed = (i, amount) => ({ t: time(i), u: units(amount) });
+
+test('All includes sparse retained closes beyond six years while 1Y excludes the old peak', () => {
+  const days = [['2000-02-29', '500'], ['2000-03-01', '300'], ['2026-10-13', '180'], ['2026-10-14', '200']];
+  const { daily } = acceptAccountHistory(body([], days.map(([day, amount]) => close(day, day + 'T12:00:00.000Z', amount))));
+  const full = keptRange(daily, SNAP), shown = accountWindow(full, { range: 'All' });
+  assert.deepEqual(shown, [Date.parse('2000-02-29T12:00:00Z'), SNAP]);
+  const low = { t: daily.t[2], u: units('180') };
+  const expected = { count: 4, high: { t: daily.t[0], u: units('500') }, low, drawdown: { change: units('-320'), pct: -6400n } };
+  assert.deepEqual(windowSummary(daily, shown), expected);
+  assert.deepEqual(all(daily), expected);
+  assert.deepEqual(windowSummary(daily, accountWindow(full, { range: '1Y' })), {
+    count: 2, high: { t: daily.t[3], u: units('200') }, low, drawdown: { change: 0n, pct: 0n },
+  });
+  assert.equal(rangeChange(daily, [daily.t[1] + 1, Infinity]).from, daily.t[2], 'no baseline across the gap');
+});
+
+test('only explicit open bounds admit history and a single instant can select exactly one observation', () => {
+  const series = snapshots('9', '4', '7');
+  for (const shown of [null, [], [time(0)], [NaN, Infinity], [-Infinity, NaN], [time(2), time(0)],
+    [String(time(0)), Infinity], [Infinity, Infinity], [-Infinity, -Infinity]]) {
+    assert.deepEqual(windowSummary(series, shown), { count: 0, high: null, low: null, drawdown: null });
+    assert.equal(rangeChange(series, shown), null);
+  }
+  assert.deepEqual(windowSummary(series, [time(1), time(1)]), {
+    count: 1, high: observed(1, '4'), low: observed(1, '4'), drawdown: null,
+  });
+});
 
 test('only observations inside both edges count, even when the change line uses an earlier value', () => {
   const series = snapshots('900', '100', '150', '120', '200', '195', '1');

@@ -1,10 +1,12 @@
 // Run separately with node --test against the loopback paper board in Chrome.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { ACTOR, NOW, advance, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { configure, load, screenshot, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { configure, functionalWaits, load, screenshot, waitFor } from '../scripts/browser/shots.mjs';
 import { emptyAccountCloses, emptyAccountHistory } from '../server/account-history.mjs';
 import { HOUR, close, point } from './fixtures/account-fixtures.mjs';
 
@@ -23,19 +25,31 @@ function recorded() {
 }
 
 const phone = { width: 360, height: 844, mobile: true }, desktop = { width: 1440, height: 1000, mobile: false };
-async function openAccount(t, board) {
-  const browser = await launch();
-  t.after(() => browser.close());
+// A fresh tab and board isolate the signed-out and empty-history cases.
+const boards = [];
+let browser, fixture;
+after(() => closeBoardRun(browser, boards));
+async function openAccount(t, accountHistory) {
+  fixture ??= scenario();
+  const snapshot = structuredClone(fixture.snapshot);
+  const board = await startBoard({ history: fixture.history, accountHistory });
+  boards.push(board);
+  board.setNow(NOW);
+  browser ??= await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
+  t.after(() => browser.send('Target.closeTarget', { targetId: page.targetId }));
+  functionalWaits(page);
   const show = async (view, theme) => {
     await configure(page, view, theme);
-    await load(page, board.url);
+    await load(page, board.url, 'desk', { direct: true });
     await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
   };
-  return { page, show };
+  return { page, show, board, snapshot };
 }
 
-const figures = page => page.evaluate(`[...document.querySelectorAll('#acctWindow .acct-item')].map(e => e.innerText.replace(/\\s+/g, ' ').trim())`);
+const figureText = `[...document.querySelectorAll('#acctWindow .acct-item')].map(e => e.innerText.replace(/\\s+/g, ' ').trim())`;
+const figures = page => page.evaluate(figureText);
+const clickRange = (page, range) => readAfterPaint(page, `document.querySelector('[data-acct-range="${range}"]').click()`, figureText);
 async function layout(page) {
   const problems = await page.evaluate(`[...document.querySelectorAll('#acctWindow, #acctWindow *')].filter(el => {
     const box = el.getBoundingClientRect();
@@ -53,23 +67,12 @@ async function layout(page) {
 }
 
 test('Account window follows all ranges, zoom, pan and live equity in both themes at 360 and 1440 px', async t => {
-  const { snapshot, history } = scenario();
+  const { page, show, board, snapshot } = await openAccount(t, recorded());
   snapshot.brokerAccount.equity.amount = '31500';
-  const board = await startBoard({ history, accountHistory: recorded() });
-  t.after(() => board.close());
-  board.setNow(NOW);
   await board.push(snapshot);
-  const { page, show } = await openAccount(t, board);
-  const click = async range => {
-    await page.evaluate(`document.querySelector('[data-acct-range="${range}"]').click()`);
-    await settle(page);
-    return figures(page);
-  };
-  const key = async (name, shift = false) => {
-    await page.evaluate(`document.getElementById('acctChart').dispatchEvent(new KeyboardEvent('keydown', {key:"${name}", shiftKey:${shift}, bubbles:true}))`);
-    await settle(page);
-    return figures(page);
-  };
+  const click = range => clickRange(page, range);
+  const key = (name, shift = false) => readAfterPaint(page,
+    `document.getElementById('acctChart').dispatchEvent(new KeyboardEvent('keydown', {key:"${name}", shiftKey:${shift}, bubbles:true}))`, figureText);
   for (const view of [desktop, phone]) for (const theme of ['light', 'dark']) {
     await show(view, theme);
     await waitFor(page, `document.querySelector('#acctWindowTitle')?.innerText === 'Visible window'`);
@@ -111,21 +114,32 @@ test('Account window follows all ranges, zoom, pan and live equity in both theme
   await waitFor(page, 'document.getElementById("app").inert');
   await click('1D');
   assert.deepEqual(await figures(page), retained);
+  await layout(page);
+  const frozen = await page.evaluate(`(() => {
+    const banner = document.getElementById('signedOutBanner'), reload = banner.querySelector('[data-sign-in-reload]');
+    const box = reload.getBoundingClientRect(), hero = document.getElementById('acctHero');
+    const label = getComputedStyle(hero, '::before');
+    return {
+      marked: hero.matches('#app[data-last-known][inert] [data-frozen]') && label.content.includes('Stale · not updating') && label.display !== 'none',
+      reachable: !reload.closest('[inert]') && !reload.disabled && box.width > 0 && box.height > 0 &&
+        box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight,
+      described: document.getElementById('main').getAttribute('aria-describedby').split(/\\s+/).includes('lastKnownLabel'),
+    };
+  })()`);
+  assert.deepEqual(frozen, { marked: true, reachable: true, described: true });
   assert.deepEqual(page.errors, []);
 });
 
 test('Account waits for recorded history and distinguishes a tiny live fall from a single point', async t => {
-  const { snapshot, history } = scenario();
-  const board = await startBoard({ history });
-  t.after(() => board.close());
-  board.setNow(NOW);
-  const { page, show } = await openAccount(t, board);
+  const { page, show, board, snapshot } = await openAccount(t);
   // Pause only the account read so the loading state is deterministic.
-  await page.setFetch([{ urlPattern: '*/joe/account-history.json' }]);
-  await show(phone, 'light');
-  await waitFor(page, `document.querySelector('#acctChart svg')?.textContent.includes('Loading the account history')`);
-  assert.deepEqual(await figures(page), []);
-  await page.setFetch(null);
+  try {
+    await page.setFetch([{ urlPattern: '*/joe/account-history.json' }], { strict: true });
+    await show(phone, 'light');
+    await waitFor(page, `document.querySelector('#acctChart svg')?.textContent.includes('Loading the account history')`);
+    assert.deepEqual(await figures(page), []);
+  } finally { await page.setFetch(null, { strict: true }); }
+  assert.equal(page.routing.errors, 0);
   await waitFor(page, `document.querySelector('#acctChart svg')?.textContent.includes('Nothing recorded yet')`);
   assert.deepEqual(await figures(page), []);
 
@@ -133,9 +147,7 @@ test('Account waits for recorded history and distinguishes a tiny live fall from
   await page.evaluate(`window.__joedesk.refresh('state')`);
   assert.deepEqual(await figures(page), [], 'a live headline alone does not populate the chart');
   await page.evaluate('window.__joedesk.refreshAccount()');
-  await page.evaluate(`document.querySelector('[data-acct-range="1D"]').click()`);
-  await settle(page);
-  assert.equal((await figures(page))[2], 'Biggest drop — Need 2 points');
+  assert.equal((await clickRange(page, '1D'))[2], 'Biggest drop — Need 2 points');
   board.setNow(at(NOW, 5));
   const next = advance(snapshot, board.clock(), snapshot.seq + 1);
   next.brokerAccount.equity.amount = '31482.74999999';

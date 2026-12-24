@@ -6,6 +6,7 @@ import './fixtures/preview-dom.mjs';
 const { createBoardSession, startAuthProbe, readJSON, PROBE_RELOAD_KEY } = await import('../public/joe/transport.js');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const payload = { serverNow: valid.data.receivedAt, feeds: { data: { value: valid.data } } };
+const payloadText = JSON.stringify(payload);
 const memory = () => {
   const data = new Map();
   return { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), data };
@@ -16,7 +17,7 @@ function harness(t, { storage = () => memory(), ...options } = {}) {
   const stop = startAuthProbe(session, { reload: () => { reloads++; }, storage,
     schedule(fn, ms) { const id = ++serial; queue.set(id, fn); delays.push(ms); return id; },
     cancel: id => queue.delete(id), ...options });
-  t.after(stop);
+  t.after(() => { stop(); assert.equal(queue.size, 0, 'teardown cancels the last probe'); });
   return { session, queue, delays, stop, reloads: () => reloads,
     async tick() { const [id, fn] = queue.entries().next().value ?? []; assert.ok(fn, 'probe is scheduled'); queue.delete(id); await fn(); },
   };
@@ -24,7 +25,7 @@ function harness(t, { storage = () => memory(), ...options } = {}) {
 const response = shape => {
   if (shape === 'network') throw new TypeError('offline');
   const res = new Response(shape === 'invalid JSON' ? '{bad' : shape === 'HTML' ? '<form>Sign in</form>'
-    : JSON.stringify(shape === 'invalid body' ? { feeds: { data: { value: {} } } } : payload),
+    : shape === 'invalid body' ? JSON.stringify({ feeds: { data: { value: {} } } }) : payloadText,
   { status: typeof shape === 'number' ? shape : 200, headers: shape === 'HTML content type' ? { 'Content-Type': 'text/html' } : {} });
   if (shape === 'cross-origin redirect') Object.defineProperties(res, { redirected: { value: true }, url: { value: 'https://sso.example.invalid/sign_in' } });
   if (shape === 'same-origin redirect') Object.defineProperties(res, { redirected: { value: true }, url: { value: 'https://board/joe/state.json' } });
@@ -32,11 +33,10 @@ const response = shape => {
 };
 for (const shape of [401, 403, 302, 503, 404, 'network', 'invalid JSON', 'invalid body', 'HTML', 'HTML content type', 'cross-origin redirect', 'opaque redirect', 200, 201, 'same-origin redirect'])
 test(`JOED-173 fix15 probe transport/validator: ${shape}`, async t => {
-  let reads = 0;
+  const reads = [];
   const store = memory();
   const h = harness(t, { storage: () => store, read: () => readJSON('https://board/joe/state.json', {}, { fetcher: async (url, init) => {
-    reads++; assert.equal(url, 'https://board/joe/state.json');
-    assert.equal(init.redirect, 'manual'); assert.equal(init.credentials, 'same-origin'); assert.equal(init.cache, 'no-store');
+    reads.push({ url, redirect: init.redirect, credentials: init.credentials, cache: init.cache });
     return shape === 'opaque redirect' ? { status: 0, type: 'opaqueredirect' } : response(shape);
   } }) });
   assert.equal(h.queue.size, 0, 'no probes while live');
@@ -47,7 +47,8 @@ test(`JOED-173 fix15 probe transport/validator: ${shape}`, async t => {
   assert.equal(h.reloads(), succeeds ? 1 : 0);
   assert.equal(h.session.signedOut(), true, 'even successful probes never unfreeze in place');
   assert.equal(h.session.accept('/joe/state.json', { status: 200, payload }), false);
-  assert.equal(reads, 1);
+  // readJSON catches fetcher failures, including assertions in a mock.
+  assert.deepEqual(reads, [{ url: 'https://board/joe/state.json', redirect: 'manual', credentials: 'same-origin', cache: 'no-store' }]);
   assert.equal(h.queue.size, succeeds ? 0 : 1);
   if (succeeds) assert.equal(JSON.parse(store.getItem(PROBE_RELOAD_KEY)).length, 1);
 });
@@ -113,6 +114,7 @@ test('JOED-173 fix15 manual Reload calls location.reload even when automatic gua
   h.session.observe('expiry', { auth: true }); assert.equal(h.queue.size, 0);
   const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
   const start = app.indexOf("    if (e.target.closest('[data-sign-in-reload]'))"), end = app.indexOf('\n', start);
+  assert.ok(start >= 0 && end > start, 'execute the actual manual reload handler');
   let reloads = 0;
   runInNewContext(`(() => { ${app.slice(start, end)} })()`, {
     e: { target: { closest: selector => selector === '[data-sign-in-reload]' } }, location: { reload: () => reloads++ },
@@ -136,8 +138,9 @@ test('JOED-173 fix15 automatic feed timers pause at expiry, leaving only the sta
     return new Response(JSON.stringify(body), { headers: { 'X-Joe-Received-At': valid.data.receivedAt } });
   });
   const h = harness(t), feed = createFeed(() => {}, () => {}, '', { session: h.session, actionsWanted: () => true });
-  t.after(feed.stop);
+  t.after(() => { feed.stop(); assert.equal(intervals.size, 0, 'feed teardown clears every interval'); });
   feed.start(); await feed.refresh(); await feed.whenIdle();
+  assert.equal(intervals.size, 3, 'state, history and display timers are active before expiry');
   h.session.observe('expiry', { auth: true }); const before = calls.length;
   for (const tick of intervals.values()) tick();
   await feed.whenIdle(); assert.equal(calls.length, before, 'ordinary polling does no protected reads after expiry');

@@ -21,7 +21,7 @@ try { ({ runtimeHtml, sourceHtml, logHtml } = await builders('settings.js', ['ru
 finally { if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument); else delete globalThis.document; }
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { dayContent, heroSentence, renderStatus } = await builders('results.js', ['dayContent', 'heroSentence', 'renderStatus']);
-const fixture = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+const shell = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
 const start = { amountEur: 100000, date: '2026-01-01' };
 const snapshotURL = new URL('./fixtures/presentation-non-auth.json', import.meta.url);
 const failureReasons = Object.keys(H.CELL_REASON).filter(reason => reason !== 'auth_required');
@@ -32,28 +32,44 @@ test('JOED-173 fix12 cold Results explains expired sign-in once, with figures an
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
   for (const populated of [false, true]) {
-    const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+    const doc = htmlDocument(shell);
     globalThis.document = doc;
     const ctx = context();
     if (!populated) { ctx.feeds.results = { value: null }; ctx.states.results = { value: null }; }
     const copy = populated ? 'The retained Results sentence.' : 'Results are unavailable: no data received yet.';
     doc.getElementById('rheroL').innerHTML = `<div class="display">—</div><p class="say">${copy}</p>`;
-    const s = createBoardSession();
-    const freeze = createBoardFreeze(doc, s, { cancelInteractions: () => R.explainResultsSignIn(ctx) });
+    const s = createBoardSession(), main = doc.getElementById('main');
+    main.setAttribute('aria-describedby', 'rheroL');
+    let cancellations = 0;
+    const freeze = createBoardFreeze(doc, s, { cancelInteractions() { cancellations++; R.explainResultsSignIn(ctx); } });
+    t.after(freeze.stop);
+    freeze.rendered('2026-10-25T01:30:00.000Z');
     s.observe('/joe/results.json', { auth: true });
     assert.equal(doc.querySelector('#rheroL .say').textContent, populated ? copy : 'Results are unavailable: sign-in expired — reload.');
     assert.equal(doc.querySelector('#rheroL .display').textContent, '—');
     assert.equal(doc.getElementById('signedOutBanner').hidden, false);
     assert.equal(doc.getElementById('app').hasAttribute('inert'), true);
-    const frozen = doc.getElementById('rheroL').innerHTML;
+    const banner = doc.getElementById('signedOutBanner'), frozen = doc.getElementById('rheroL').innerHTML;
+    assert.equal(banner.getAttribute('role'), 'status');
+    assert.equal(banner.querySelector('[data-sign-in-reload]').closest('[inert]'), null);
+    assert.equal(main.getAttribute('aria-describedby'), 'rheroL lastKnownLabel');
+    assert.equal(banner.querySelector('#lastKnownLabel').textContent, 'Last known — signed out');
+    freeze.rendered('2026-10-25T03:30:00.000Z');
     s.observe('/joe/results.json', { status: 503 }); freeze.sync();
     assert.equal(doc.getElementById('rheroL').innerHTML, frozen, 'later failures cannot rewrite the frozen placeholder');
-    freeze.stop();
+    assert.equal(cancellations, 1);
+    assert.equal(main.getAttribute('aria-describedby'), 'rheroL lastKnownLabel');
+    assert.equal(banner.querySelector('strong').textContent, 'Signed out — data as of 02:30:00 (Vienna), not updating — reload to sign in');
   }
 });
 
-function context() {
-  const feeds = Object.fromEntries(['data', 'history', 'results', 'fleet-config'].map(name => [name, { value: structuredClone(fixture[name]), reason: null }]));
+// Build the real indexes and selectors once. Clone the whole graph together
+// so the feed and selected rows stay linked within a case and isolated across cases.
+const initial = initialContext();
+const context = () => structuredClone(initial);
+function initialContext() {
+  const fixture = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+  const feeds = Object.fromEntries(['data', 'history', 'results', 'fleet-config'].map(name => [name, { value: fixture[name], reason: null }]));
   feeds.history.value.columns = toColumns(feeds.history.value.points);
   feeds.results.value.index = indexResults(feeds.results.value);
   const now = new Date(Date.parse(fixture.data.receivedAt) + 75000).toISOString();
@@ -76,15 +92,15 @@ function inject(ctx, reason, { signedOut = true, missing = false } = {}) {
 // Exercise the actual render builders, including accessible names, titles,
 // compact rows, chart status, and the header/phone status adapter. These are
 // the seams used by the page renderers; no hand-written substitute renderer.
-function surfaces(ctx) {
+function surfaces(ctx, facts) {
   const cell = ctx.states.paperAccount, view = R.resultsView(ctx), health = H.statusPresentation(ctx);
   const settings = S.accountStartRow({ accountStart: null, reason: 'auth_required' }, ctx);
   const parts = A.subParts(ctx, start, { reason: null });
   const day = view.today;
   return {
-    'Desk hero': D.heroLeft(ctx),
-    'Desk cards': ['j', 'joe', 'joel'].map(id => deskCard(ctx, id)).join(''),
-    'Desk compact rows': ['j', 'joe', 'joel'].map(id => D.compactDesk(ctx, id)).join(''),
+    'Desk hero': D.heroLeft(ctx, facts),
+    'Desk cards': ['j', 'joe', 'joel'].map(id => deskCard(ctx, id, facts)).join(''),
+    'Desk compact rows': ['j', 'joe', 'joel'].map(id => D.compactDesk(ctx, id, facts)).join(''),
     Positions: D.positionsHtml(ctx).html,
     'Kept holdings': D.keptHtml(ctx),
     'Whole account': A.valueHtml(cell),
@@ -117,7 +133,8 @@ function nonAuthSnapshot() {
   const result = {};
   for (const reason of failureReasons) for (const missing of [false, true]) {
     const ctx = inject(context(), reason, { signedOut: false, missing });
-    const output = surfaces(ctx);
+    // The page shares one set of desk facts across all seven builders.
+    const output = surfaces(ctx, D.deskFacts(ctx));
     // Auth settings are tested separately; status JSON includes diagnostic
     // objects rather than rendered text and is still snapshotted byte-for-byte.
     delete output['Settings account start'];
@@ -133,6 +150,20 @@ if (process.argv.includes('--capture-non-auth')) {
     assert.deepEqual(nonAuthSnapshot(), JSON.parse(readFileSync(snapshotURL)), 'frozen at fa6db1d; compare actual markup, accessible names and status text');
   });
 
+  test('signed-out account figures distinguish last good values from missing data on every render', () => {
+    for (const missing of [true, false]) {
+      const ctx = inject(context(), 'auth_required', { missing });
+      const output = surfaces(ctx, D.deskFacts(ctx));
+      assert.deepEqual(output, surfaces(ctx), 'standalone builders agree with the shared desk facts');
+      assert.equal(htmlDocument(output['Whole account']).textContent, missing ? '—' : '€28.000,00');
+      const state = JSON.parse(output['Account state']);
+      assert.equal(state.text, (missing ? 'Unavailable' : 'Last good value, 2\u00a0min ago') + ' · sign-in expired — reload');
+      assert.equal(state.tone, missing ? 'bad' : 'warn');
+      assert.equal(JSON.parse(output['Settings account start']).editable, false);
+      for (const name of ['Positions', 'Kept holdings', 'History', 'Results state'])
+        assert.match(output[name], /sign-in expired — reload/, name);
+    }
+  });
 }
 
 // JOED-206: the frozen board's "Stale · not updating" label is a ::before of

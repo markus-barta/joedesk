@@ -8,7 +8,7 @@ const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 
 test('JOED-163: linked detail money fills the same column as the direct dash', () => {
   // The generic figure link is inline-flex: its contents otherwise shrink
   // to the amount and add an inline baseline when a dash becomes a link.
-  const rules = parseCSS(css), values = selector => Object.fromEntries(rules.filter(r => r.selector === selector)
+  const { rules } = app, values = selector => Object.fromEntries(rules.filter(r => r.selector === selector)
     .flatMap(r => r.declarations).map(d => [d.property, d.value]));
   assert.equal(values('.fig-link').display, 'inline-flex');
   // One block-level rule (JOED-153's flex fill wins the merge with JOED-163's block): the link
@@ -80,15 +80,32 @@ const alpha = `(?:\\s*,\\s*${number}%?)?\\s*\\)`;
 const rgb = new RegExp(`^rgba?\\(\\s*(?:${triple('')}|${triple('%')})${alpha}$`, 'i');
 const hsl = new RegExp(`^hsla?\\(\\s*${number}(?:deg|grad|rad|turn)?\\s*,\\s*${number}%\\s*,\\s*${number}%${alpha}$`, 'i');
 
-function assertThemeGeometry(source, markup = html) {
-  const rules = parseCSS(source);
-  const declarations = rules.flatMap(r => r.declarations);
-  const values = name => declarations.filter(d => d.property === name).map(d => d.value);
+// Parse the complete stylesheet once. Each mutation adds standalone rules
+// with their own index so aliases can cross either way without leaking.
+function indexCSS(source) {
+  const rules = parseCSS(source), values = new Map(), uses = new Map();
+  function add(map, key, value) {
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(value);
+  }
+  for (const rule of rules) for (const d of rule.declarations) {
+    if (d.property.startsWith('--')) add(values, d.property, d.value);
+    for (const name of new Set(references(d.value))) add(uses, name, d);
+  }
+  return { rules, values, uses };
+}
+const app = indexCSS(css);
+
+function assertThemeGeometry(extra = '', { base = app, markup = html } = {}) {
+  const added = indexCSS(extra), rules = base.rules.concat(added.rules);
+  const entries = (key, name) => (base[key].get(name) ?? []).concat(added[key].get(name) ?? []);
   function colour(value, seen = []) {
     if (/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/i.test(value) || /^(?:transparent|currentColor)$/i.test(value)) return true;
     if (rgb.test(value) || hsl.test(value)) return true;
     const ref = /^var\(\s*(--[\w-]+)\s*\)$/.exec(value);
-    return Boolean(ref && !seen.includes(ref[1]) && values(ref[1]).length && values(ref[1]).every(v => colour(v, [...seen, ref[1]])));
+    if (!ref || seen.includes(ref[1])) return false;
+    const values = entries('values', ref[1]);
+    return values.length > 0 && values.every(v => colour(v, [...seen, ref[1]]));
   }
   function shadow(value) {
     // Explicit shadow grammar: lengths, inset, commas and validated colours.
@@ -121,7 +138,7 @@ function assertThemeGeometry(source, markup = html) {
   // Follow aliases too; shadows may only reach shadow properties.
   function consumers(name, isShadow, seen = []) {
     assert.ok(!seen.includes(name), `cyclic theme token ${name}`);
-    for (const d of declarations.filter(d => references(d.value).includes(name))) {
+    for (const d of entries('uses', name)) {
       if (d.property.startsWith('--')) consumers(d.property, isShadow, [...seen, name]);
       else assert.ok(isShadow ? /^(box-shadow|text-shadow)$/.test(d.property) : paint.test(d.property),
         `theme token ${name} reaches geometry property ${d.property}`);
@@ -149,20 +166,20 @@ function assertThemeGeometry(source, markup = html) {
 }
 
 test('theme geometry: app.css changes colours/shadows and the named palette/icon exceptions only', () => {
-  assertThemeGeometry(css);
-  assertThemeGeometry(`${css}\n.theme-sepia { --ink: rgba(10, 20, 30, .5); --shadow-pop: 0 1px 3px #123; }`);
+  assertThemeGeometry();
+  assertThemeGeometry('.theme-sepia { --ink: rgba(10, 20, 30, .5); --shadow-pop: 0 1px 3px #123; }');
 });
 
 test('theme geometry: rejects layout in explicit, system, future and nested theme rules', () => {
   for (const selector of [':root[data-theme="dark"]', ':root[data-theme="sepia"]', '[data-color-scheme="night"]', '.dark', '.theme-light', '.theme-sepia']) {
     for (const declaration of ['padding: 1px', '--gutter: 10px', '--font: Arial', '--gutter: var(--ink)', '--shadow-fake: 20px', '--line: rgba(1)']) {
-      assert.throws(() => assertThemeGeometry(`${css}\n${selector} { ${declaration}; }`), /theme|colour/);
+      assert.throws(() => assertThemeGeometry(`${selector} { ${declaration}; }`), /theme|colour/);
     }
   }
   for (const rule of ['@media (prefers-color-scheme: dark) { .top { gap: 1px; } }',
     '@supports (display: grid) { :root[data-theme="dark"] { .top { width: 1px; } } }',
     '@layer new-theme { :root { --gutter: 2px; } }']) {
-    assert.throws(() => assertThemeGeometry(`${css}\n${rule}`));
+    assert.throws(() => assertThemeGeometry(rule));
   }
 });
 
@@ -171,8 +188,21 @@ test('theme geometry: rejects colour-token layout aliases and changes to the ico
     '.theme-btn .sun { width: 18px; }', '.theme-btn .moon { display: block; }', 'svg[class~="sun"] { height: 20px; }',
     ':root[data-theme="dark"] .theme-btn .sun { display: block; }',
     ':root[data-theme="dark"] .other { display: none; }', ':root[data-theme="dark"] { color-scheme: normal; }']) {
-    assert.throws(() => assertThemeGeometry(`${css}\n${rule}`));
+    assert.throws(() => assertThemeGeometry(rule));
   }
-  assert.throws(() => assertThemeGeometry(css, html.replace('class="i moon"', 'class="i moon" width="20"')));
-  assert.throws(() => assertThemeGeometry(css.replace('.i { width: 16px', '.i { width: 18px')));
+  assert.throws(() => assertThemeGeometry('', { markup: html.replace('class="i moon"', 'class="i moon" width="20"') }));
+  assert.throws(() => assertThemeGeometry('', { base: indexCSS(css.replace('.i { width: 16px', '.i { width: 18px')) }));
+});
+
+test('theme geometry follows nested aliases and fallbacks through frozen labels without sharing mutations', () => {
+  const aliases = ':root { --label: var(--ink); --copy: var(--label); --shade: var(--shadow-card); }';
+  const label = '#app[data-last-known] [data-frozen]::before';
+  const valid = `${aliases} ${label} { color: var(--copy); box-shadow: var(--shade); }`;
+  assertThemeGeometry(valid);
+  assert.throws(() => assertThemeGeometry(`${valid} @media (max-width: 480px) {
+    ${label} { grid-column: var(--slot, var(--copy)); }
+  }`), /theme token --copy reaches geometry property grid-column/);
+  assert.throws(() => assertThemeGeometry(`${valid} ${label} { color: var(--shade); }`), /theme token --shade reaches geometry property color/);
+  assert.throws(() => assertThemeGeometry(`${valid} :root { --label: var(--copy); }`), /cyclic theme token/);
+  assertThemeGeometry(valid);
 });
