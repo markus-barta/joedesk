@@ -46,7 +46,7 @@ export function validAccountObservation(account) {
     (account.reasons === undefined || keysOnly(account.reasons, ACCOUNT_FIELDS)) &&
     ACCOUNT_FIELDS.every(field => account[field] === null
       ? REASONS.includes(account.reasons?.[field])
-      : validInstant(account.observedAt) && exactEUR(account[field]) && account.reasons?.[field] === undefined);
+      : account.observedAt !== null && exactEUR(account[field]) && account.reasons?.[field] === undefined);
 }
 
 // A row can be reused across writes only after the recorder has frozen its
@@ -76,13 +76,25 @@ function accountHistoryBytes(value) {
 }
 
 export function validateAccountHistory(value) {
-  if (value?.points?.length > ACCOUNT_HISTORY_POINTS || accountHistoryBytes(value) > ACCOUNT_HISTORY_CAP - 4096)
+  // The 4 KiB reserve triggers thinning. A complete valid envelope can
+  // still use the full budget when all the remaining rows are protected.
+  if (value?.points?.length > ACCOUNT_HISTORY_POINTS || accountHistoryBytes(value) > ACCOUNT_HISTORY_CAP)
     throw new Error('contract_invalid');
   return value;
 }
 
 // Account compaction has its own endpoints, extrema, null-gap edges and last
 // observations per Vienna day. It neither reads nor influences desk History.
+const pointDates = new WeakMap();
+function accountDates(point) {
+  const cached = pointDates.get(point);
+  if (cached) return cached;
+  const day = viennaDay(point.t), observed = point.account.observedAt;
+  const dates = { day, observedDay: observed === point.t ? day : observed && viennaDay(observed) };
+  if (isImmutableJson(point)) pointDates.set(point, dates);
+  return dates;
+}
+
 export function compactAccountPoints(points, now = points.at(-1)?.t) {
   if (!points.length) return [];
   const keep = new Set([0, points.length - 1]);
@@ -94,17 +106,17 @@ export function compactAccountPoints(points, now = points.at(-1)?.t) {
     keep.add(index);
     for (const e of extrema.values()) { keep.add(e.minAt); keep.add(e.maxAt); keep.add(e.last); }
   };
-  for (const [i, { t, account }] of points.entries()) {
+  for (const [i, point] of points.entries()) {
     // Validate before thinning can hide a duplicate or reversed timestamp.
     if (i && times[i] <= times[i - 1]) throw new Error('contract_invalid');
-    const day = viennaDay(t), status = ACCOUNT_FIELDS.map(f => account.reasons?.[f] ?? (account[f] !== null)).join(',');
+    const { account } = point, { day, observedDay } = accountDates(point);
+    const status = ACCOUNT_FIELDS.map(f => account.reasons?.[f] ?? (account[f] !== null)).join(',');
     if (i && previousDay !== day) { finishDay(i - 1); keep.add(i); extrema = new Map(); }
     // Protect both sides of reporting outages and changes of evidence even
     // after they leave the high-resolution window. No account sidecar exists.
     if (i && (times[i] - times[i - 1] > GAP_MS || status !== previousStatus)) { keep.add(i - 1); keep.add(i); }
     // Broker observations can lag a generation past midnight or arrive
     // out of order. Protect those exact closes as well as generation days.
-    const observedDay = account.observedAt && viennaDay(account.observedAt);
     for (const field of ACCOUNT_FIELDS) {
       if (account[field] === null) continue;
       const key = `${observedDay}/${field}`, prior = closes.get(key);

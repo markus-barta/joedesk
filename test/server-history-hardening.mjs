@@ -7,21 +7,18 @@ import { panelStates } from '../contracts/panel-state.mjs';
 import { emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
 import release from '../release.json' with { type: 'json' };
 import valid from '../fixtures/valid.json' with { type: 'json' };
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
-import { atomicWrite } from '../server/storage.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import { atomicWrite, readJson } from '../server/storage.mjs';
+import { openHistoryContinuity } from '../server/history-continuity.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { healthProjection } from '../server/health.mjs';
-import { appendHistory, compactHistory, historyEnvelope, historyRead, measureHistory,
+import { appendHistory, compactHistory, historyEnvelope, historyRead, measureHistory, HISTORY_POINTS,
   storedHistory, validateHistory } from '../server/history.mjs';
-import { ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, appendAccountClose, appendAccountHistory,
+import { ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, appendAccountClose, appendAccountHistory, compactAccountPoints,
   emptyAccountCloses, emptyAccountHistory, validateAccountHistory, validateAccountCloses } from '../server/account-history.mjs';
 import { immutableJson, openAccountStore } from '../server/account-store.mjs';
 
-const dirFor = t => {
-  const dir = scratch('joed-history-safety-');
-  t.after(() => discard(dir, 'history fixtures'));
-  return dir;
-};
+const dirFor = boardStoreFactory('joed-history-safety-');
 const accountName = 'account-history-state.json';
 const start = Date.parse(valid.data.receivedAt);
 const at = seconds => new Date(start + seconds * 1000).toISOString();
@@ -259,11 +256,12 @@ test('short thinned pairs cannot crowd a long proven interval out of the sidecar
 });
 
 test('a byte-limited sparse page keeps the largest measured UTF-8 suffix with independent missing desks', () => {
-  const points = Array.from({ length: 9500 }, (_, i) => {
-    const key = i % 2 ? 'joe' : 'joel';
-    return { t: at(i * 86400), desks: { [key]: { accounting: { detail: '界'.repeat(240), periodStart: at(0),
-      method: 'execution-fifo-net-current-fx' }, money: { equity: eur('1.00000001') } } }, totals: {} };
-  });
+  // Only the date and reporting desk vary. The independent contract check
+  // below still walks the full projected page, including every UTF-8 field.
+  const bodies = ['joel', 'joe'].map(key => ({ desks: { [key]: { accounting: {
+    detail: '界'.repeat(240), periodStart: at(0), method: 'execution-fifo-net-current-fx',
+  }, money: { equity: eur('1.00000001') } } }, totals: {} }));
+  const points = immutableJson(Array.from({ length: 9500 }, (_, i) => ({ t: at(i * 86400), ...bodies[i % 2] })));
   const stored = immutableJson(series(points));
   assert.equal(historyEnvelope(stored).format, 'joedesk.history-store.v3');
   const { value, continuity } = historyRead(stored, emptyContinuity(stored.seq));
@@ -424,4 +422,262 @@ test('a later success clears a rejection whose rename committed before a sync fa
   assert.equal(model.accept(snapshot(2)).ok, true);
   assert.deepEqual(read(target), {});
   assert.equal(createReadModel({ dataDir }).feeds().data.reason, null);
+});
+
+test('UTF-8 byte caps include the last byte and invalid limits never start a replacement', () => {
+  const dir = dirFor(), file = join(dir, 'value.json'), value = { label: '€界' };
+  const bytes = Buffer.byteLength(JSON.stringify(value));
+  atomicWrite(file, value, bytes);
+  assert.deepEqual(readJson(file, bytes), value);
+  for (const limit of [0, bytes - 1, NaN, Infinity, -1, 0.5]) {
+    assert.throws(() => readJson(file, limit), /storage_limit|storage_size_limit/);
+    assert.throws(() => atomicWrite(file, { label: 'abcdefg' }, limit), /storage_limit|storage_size_limit/);
+  }
+  assert.deepEqual(readJson(file, bytes), value);
+  assert.deepEqual(fs.readdirSync(dir), ['value.json']);
+});
+
+test('failed staging cleans only its own file and a concurrent repair wins over a pending write', t => {
+  const dir = dirFor(), file = join(dir, 'value.json');
+  atomicWrite(file, { seq: 1 }, 100);
+  const write = fs.writeFileSync;
+  for (const [method, fault, message] of [
+    ['fstatSync', () => { throw new Error('device'); }, /device/],
+    ['fchmodSync', () => { throw new Error('mode'); }, /mode/],
+    ['writeFileSync', fd => write(fd, '{"seq":'), /storage_changed/],
+  ]) {
+    const mock = t.mock.method(fs, method, fault, { times: 1 });
+    assert.throws(() => atomicWrite(file, { seq: 2 }, 100), message);
+    mock.mock.restore();
+    assert.deepEqual(fs.readdirSync(dir), ['value.json']);
+    assert.deepEqual(readJson(file, 100), { seq: 1 });
+  }
+  const sync = fs.fsyncSync, repair = join(dir, 'repair.json');
+  atomicWrite(repair, { seq: 3 }, 100);
+  t.mock.method(fs, 'fsyncSync', fd => {
+    sync(fd);
+    assert.deepEqual(readJson(file, 100), { seq: 1 });
+    fs.renameSync(repair, file);
+  }, { times: 1 });
+  assert.throws(() => atomicWrite(file, { seq: 2 }, 100), { code: 'ESTALE' });
+  assert.deepEqual(readJson(file, 100), { seq: 3 });
+  assert.deepEqual(fs.readdirSync(dir), ['value.json']);
+  atomicWrite(file, { seq: 4 }, 100);
+  assert.deepEqual(readJson(file, 100), { seq: 4 });
+});
+
+test('a concurrent truncation is an I/O failure and a stable partial body is invalid JSON', t => {
+  const file = join(dirFor(), 'value.json');
+  atomicWrite(file, { seq: 1 }, 100);
+  const read = fs.readSync;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
+    const n = read(fd, buffer, offset, Math.min(3, length), position);
+    fs.truncateSync(file, n);
+    return n;
+  }, { times: 1 });
+  assert.throws(() => readJson(file, 100), { code: 'EIO', message: 'storage_changed' });
+  assert.throws(() => readJson(file, 100), SyntaxError);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"s');
+});
+
+test('unclassified account read failures retry without ever quarantining a healthy recording', t => {
+  const dir = dirFor(), file = join(dir, accountName);
+  accountStore(file).append(add(at(0)));
+  const original = fs.readFileSync(file);
+  const fault = t.mock.method(fs, 'readSync', () => { throw new Error('device unavailable'); });
+  const store = accountStore(file);
+  assert.equal(store.view().reason, 'history_write_failed');
+  store.append(add(at(1)));
+  fault.mock.restore();
+  assert.deepEqual(fs.readdirSync(dir), [accountName]);
+  assert.deepEqual(fs.readFileSync(file), original);
+  store.append(add(at(2)));
+  assert.equal(store.view().reason, null);
+  assert.deepEqual(read(file).value.points.map(p => p.t), [at(0), at(2)]);
+});
+
+test('short reads of a truncated future account header preserve escaped JSON format names', t => {
+  const dir = dirFor(), file = join(dir, accountName);
+  const body = Buffer.from('{"for\\u006dat":"joedesk.account-history.v\\u0032","value":{"points":[');
+  fs.writeFileSync(file, body);
+  const read = fs.readSync;
+  t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) =>
+    read(fd, buffer, offset, Math.min(3, length), position));
+  const store = accountStore(file);
+  assert.equal(store.view().reason, 'store_version_unsupported');
+  store.append(add(at(0)));
+  assert.equal(store.view().reason, 'store_version_unsupported');
+  assert.deepEqual(fs.readdirSync(dir), [accountName]);
+  assert.deepEqual(fs.readFileSync(file), body);
+});
+
+test('account recovery never unlinks a repair made during the preservation flush', t => {
+  const dir = dirFor(), file = join(dir, accountName), repair = join(dir, 'restored');
+  accountStore(repair).append(add(at(0)));
+  const healthy = fs.readFileSync(repair);
+  fs.writeFileSync(file, '{"format":');
+  const store = accountStore(file), sync = fs.fsyncSync, backup = file + '.damaged-' + at(0);
+  t.mock.method(fs, 'fsyncSync', fd => {
+    sync(fd);
+    if (fs.existsSync(backup) && fs.existsSync(repair)) fs.renameSync(repair, file);
+  });
+  store.append(add(at(1)));
+  assert.equal(store.view().reason, 'history_write_failed');
+  assert.deepEqual(fs.readFileSync(file), healthy);
+  assert.equal(fs.readFileSync(backup, 'utf8'), '{"format":');
+  store.append(add(at(2)));
+  assert.deepEqual(read(file).value.points.map(p => p.t), [at(0), at(2)]);
+  assert.equal(read(file).discontinuity.preservedAs, accountName + '.damaged-' + at(0));
+});
+
+test('reentrant updates cannot replace an inner commit built from the same starting rows', () => {
+  const file = join(dirFor(), accountName), store = accountStore(file);
+  store.append(add(at(0)));
+  store.append(previous => {
+    store.append(add(at(1)));
+    return add(at(2))(previous);
+  });
+  assert.equal(store.view().reason, 'history_write_failed');
+  assert.deepEqual(read(file).value.points.map(p => p.t), [at(0), at(1)]);
+  store.append(add(at(3)));
+  assert.deepEqual(read(file).value.points.map(p => p.t), [at(0), at(1), at(3)]);
+});
+
+test('a replaced continuity file is reread even when the previous body was valid', t => {
+  const file = join(dirFor(), 'history-continuity.json');
+  const current = { ...emptyContinuity(9), intervals: [[at(0), at(6000)]] };
+  atomicWrite(file, emptyContinuity(8), 1024);
+  const close = fs.closeSync;
+  t.mock.method(fs, 'closeSync', fd => {
+    close(fd);
+    atomicWrite(file, current, 1024);
+  }, { times: 1 });
+  assert.deepEqual(openHistoryContinuity(file), { value: current, writable: true });
+  assert.deepEqual(read(file), current);
+});
+
+test('immutable flat history still checks every instant, every field and the measured size at the point cap', () => {
+  const flat = point(at(0));
+  const rows = immutableJson(Array.from({ length: HISTORY_POINTS }, (_, i) => ({ ...flat, t: at(i) })));
+  const full = series(rows);
+  assert.equal(validateHistory(full), full);
+  assert.equal(full.sizeBytes, Buffer.byteLength(encode(full)));
+  assert.throws(() => validateHistory({ ...full, sizeBytes: full.sizeBytes - 1 }), /history_write_failed/);
+  assert.throws(() => validateHistory({ ...full, points: [...rows, point(at(HISTORY_POINTS))] }), /history_size_limit/);
+  for (const patch of [{ t: '2099-02-29T00:00:00.000Z' }, { t: at(0) }, { extra: 'unexpected' },
+    { desks: { joe: { money: { equity: eur('01') } } } }, { totals: { equity: eur('1') } }]) {
+    const points = immutableJson([{ ...flat }, { ...flat, t: at(1), ...patch }, { ...flat, t: '2100-01-01T00:00:00.000Z' }]);
+    assert.throws(() => validateHistory(series(points)), /history_write_failed/);
+  }
+  for (const malformed of [null, {}, { format: 'joedesk.history-store.v2', value: { points: null } }])
+    assert.throws(() => storedHistory(malformed), /contract_invalid/);
+});
+
+test('sparse closes respect Vienna midnight on both DST changes and never fill intervening dates', () => {
+  const times = [
+    '2000-02-29T12:00:00.000Z',
+    '2026-03-28T22:59:59.999Z', '2026-03-28T23:00:00.000Z',
+    '2026-03-29T21:59:59.999Z', '2026-03-29T22:00:00.000Z',
+    '2026-10-24T21:59:59.999Z', '2026-10-24T22:00:00.000Z',
+    '2026-10-25T00:30:00.000Z', '2026-10-25T01:30:00.000Z',
+    '2026-10-25T22:59:59.999Z', '2026-10-25T23:00:00.000Z',
+  ];
+  const rows = immutableJson(times.map((t, i) => ({ t, account: { ...account(t), equity: eur(String(i)) } })));
+  const closes = entries => entries.reduce((days, p) => appendAccountClose(days, p.t, p.account), emptyAccountCloses());
+  const daily = closes(rows);
+  assert.deepEqual(daily.days.map(d => [d.day, d.t]), [
+    ['2000-02-29', times[0]], ['2026-03-28', times[1]], ['2026-03-29', times[3]], ['2026-03-30', times[4]],
+    ['2026-10-24', times[5]], ['2026-10-25', times[9]], ['2026-10-26', times[10]],
+  ]);
+  assert.deepEqual(closes(rows.toReversed()), daily);
+  assert.equal(closes(rows.slice(7, 9)).days[0].equity.amount, '8');
+  const now = '2075-01-01T00:00:00.000Z';
+  assert.deepEqual(compactAccountPoints(rows, now), rows);
+  assert.deepEqual(compactHistory(times.map(point), { now }), { points: times.map(point), intervals: [] });
+  const shifted = structuredClone(daily);
+  shifted.days[2].cashAt = times[1];
+  assert.throws(() => validateAccountCloses(shifted), /contract_invalid/);
+});
+
+test('restart checks both generation anchors at five seconds even after later transport receipts', () => {
+  const dataDir = dirFor(), options = { dataDir, clock: () => at(0) };
+  const model = createReadModel(options), result = structuredClone(valid.results);
+  delete result.receivedAt;
+  result.generatedAt = at(5);
+  assert.equal(model.accept(snapshot(5)).ok, true);
+  assert.equal(model.acceptResults(result).ok, true);
+  for (const kind of ['data', 'results']) {
+    const file = join(dataDir, kind + '-state.json'), original = read(file);
+    const later = structuredClone(original);
+    later.feed.value.receivedAt = at(60);
+    fs.writeFileSync(file, JSON.stringify(later));
+    assert.equal(createReadModel(options).feeds()[kind].reason, null);
+    for (const patch of [{ generatedAdvancedAt: at(-0.001) }, { untrusted: 'extra' }]) {
+      const bad = { ...later, feed: { ...later.feed, ...patch } };
+      fs.writeFileSync(file, JSON.stringify(bad));
+      const cold = createReadModel(options);
+      assert.equal(cold.feeds()[kind].reason, 'contract_invalid');
+      assert.equal(cold.feeds()[kind].value == null, true);
+      assert.equal(cold.feeds()[kind === 'data' ? 'results' : 'data'].reason, null);
+      assert.deepEqual(read(file), bad);
+    }
+    fs.writeFileSync(file, JSON.stringify(original));
+  }
+});
+
+test('partial day provenance cannot be mistaken for a legacy cell set', () => {
+  const dataDir = dirFor(), file = join(dataDir, 'data-state.json');
+  assert.ok(createReadModel({ dataDir, clock: () => at(0) }).accept(snapshot(0)).ok);
+  const original = read(file);
+  for (const missing of [['valueObservedAt'], ['valueSource'], ['valueSource', 'valueObservedAt']]) {
+    const broken = structuredClone(original);
+    for (const field of missing) delete broken.cells['today.dayPnl'][field];
+    fs.writeFileSync(file, JSON.stringify(broken));
+    const cold = createReadModel({ dataDir, clock: () => at(1) });
+    assert.equal(cold.feeds().data.reason, 'contract_invalid');
+    assert.equal(cold.accept(snapshot(1)).status, 503);
+    assert.deepEqual(read(file), broken);
+  }
+});
+
+test('a write that races after validation cannot claim the newer sequence or its history', () => {
+  const dataDir = dirFor(), file = join(dataDir, 'data-state.json');
+  const options = { dataDir, clock: () => at(5) }, concurrent = createReadModel(options);
+  let interrupted = false;
+  const stale = createReadModel({ ...options, write(target, ...args) {
+    if (target === file && !interrupted) {
+      interrupted = true;
+      assert.equal(concurrent.accept(snapshot(3)).status, 200);
+    }
+    atomicWrite(target, ...args);
+  } });
+  assert.deepEqual(stale.accept(snapshot(2)), { ok: false, status: 503, reason: 'refresh_failed' });
+  assert.equal(interrupted, true);
+  assert.equal(stale.hasData(), false);
+  const cold = createReadModel(options);
+  assert.equal(cold.feeds().data.value.seq, 104);
+  assert.equal(cold.feeds().data.reason, null);
+  assert.deepEqual(cold.feeds().history.value.points.map(p => p.t), [at(3)]);
+  assert.deepEqual(cold.accountHistory().points.map(p => p.t), [at(3)]);
+  assert.equal(fs.readdirSync(dataDir).some(name => name.endsWith('.next')), false);
+});
+
+test('a file disappearing across both startup attempts is never classified as a new empty store', t => {
+  const dataDir = dirFor(), file = join(dataDir, 'data-state.json'), saved = file + '.moved';
+  const options = { dataDir, clock: () => at(5) };
+  assert.equal(createReadModel(options).accept(snapshot(2)).status, 200);
+  const open = fs.openSync;
+  let moved = false;
+  t.mock.method(fs, 'openSync', (target, ...args) => {
+    if (target === file && !moved) {
+      moved = true;
+      fs.renameSync(file, saved);
+    }
+    return open(target, ...args);
+  });
+  const cold = createReadModel(options);
+  assert.equal(cold.feeds().data.reason, 'contract_invalid');
+  assert.equal(cold.accept(snapshot(1)).status, 503);
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(read(saved).feed.value.seq, 103);
 });
