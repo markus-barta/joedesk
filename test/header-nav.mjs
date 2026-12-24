@@ -13,7 +13,8 @@ import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { probeHeaderFits } from '../scripts/browser/header-nav.mjs';
 
 // preview-dom already maps the browser time and contract URLs for Node.
-const { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } = await import('../public/joe/route.js');
+// Keep the simulated browser's address writer out of other UI tests.
+const { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } = await import('../public/joe/route.js?header-nav');
 const results = await import('../public/joe/results.js');
 const { HS, readHistoryRoute, historyQuery } = await import('../public/joe/history.js');
 const { moneyNoWrap } = await import('../public/joe/ui.js');
@@ -150,9 +151,13 @@ function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   const max = () => Math.max(0, 110 + (rendered.has(visible) ? tall[visible] : 600) - 800);
   const hashOf = url => new URL(url, 'http://board.test/joe/').hash;
   const fire = type => { for (const fn of listeners.get(type) ?? []) fn({ type }); };
+  let firstRecent = 0, peak = 0;
   const spend = () => {
     calls.push(clock);
-    if (calls.filter(t => clock - t < 30000).length > 100) throw Object.assign(new Error('history used more than 100 times in 30 seconds'), { name: 'SecurityError' });
+    while (clock - calls[firstRecent] >= 30000) firstRecent++;
+    const recent = calls.length - firstRecent;
+    peak = Math.max(peak, recent);
+    if (recent > 100) throw Object.assign(new Error('history used more than 100 times in 30 seconds'), { name: 'SecurityError' });
   };
   class ResizeObserver { constructor(callback) { this.callback = callback; } observe() { observers.add(this); } disconnect() { observers.delete(this); } }
   const win = {
@@ -173,7 +178,7 @@ function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   };
   return { win, entries, calls, get index() { return index; },
     // The most history calls the page made in any 30 s.
-    peak: () => Math.max(0, ...calls.map(t => calls.filter(u => u >= t && u - t < 30000).length)),
+    peak: () => peak,
     show: screen => { visible = screen; }, render: () => { if (data) rendered.add(visible); },
     // The shown screen's data arrives: it renders at its full height.
     load() { data = true; rendered.add(visible); for (const o of [...observers]) o.callback([]); },
@@ -371,6 +376,17 @@ test('places: malformed history state cannot break restoration or turn the secon
   }
 });
 
+test('the simulated history budget expires calls at exactly 30 seconds and retains the peak', () => {
+  const b = browser();
+  const replace = () => b.win.history.replaceState(null, '');
+  for (let i = 0; i < 100; i++) replace();
+  b.tick(29999);
+  assert.throws(replace, { name: 'SecurityError' });
+  b.tick(1);
+  replace();
+  assert.equal(b.peak(), 101);
+});
+
 test('places: one saver writes at most every 500 ms; a flush skips the spacing, never the 60-call budget; navigation always goes through', () => {
   const b = browser(), places = createPlaces(b.win);
   b.render();
@@ -378,7 +394,7 @@ test('places: one saver writes at most every 500 ms; a flush skips the spacing, 
   assert.equal(places.step(), false, 'the same entry again is no step');
   const id = b.entries[0].state.joeEntry;
   assert.ok(id);
-  let start = b.calls.length;
+  const start = b.calls.length;
   for (let t = 0; t < 2000; t += 16) { b.scroll(t); places.scrolled(); b.tick(16); }
   b.tick(600);
   assert.ok(b.calls.length - start <= 5, `${b.calls.length - start} writes for 2 s of scrolling`);
@@ -386,7 +402,6 @@ test('places: one saver writes at most every 500 ms; a flush skips the spacing, 
   b.scroll(1200); places.flush();
   assert.equal(b.entries[0].state.joeScrollY, 1200, 'a flush writes at once');
   // Flushes as fast as they come: the saves stop at 60 calls in 30 s.
-  start = b.calls.length;
   for (let i = 0; i < 100; i++) { b.scroll(100 + i * 10); places.flush(); b.tick(10); }
   assert.ok(b.peak() <= 60, `${b.peak()} history calls in 30 s`);
   assert.notEqual(b.entries[0].state.joeScrollY, b.win.scrollY, 'the budget held the last save back');
@@ -583,28 +598,29 @@ test('active nav: the screen already shown keeps its state; its reader does not 
 });
 
 test('Results switches views in one step and old History shortcuts reveal the requested Curve detail', t => {
-  const before = globalThis.document, saved = { ...HS }, b = browser();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'document'), saved = { ...HS }, b = browser();
   t.after(() => {
-    if (before === undefined) delete globalThis.document; else globalThis.document = before;
+    if (before) Object.defineProperty(globalThis, 'document', before); else delete globalThis.document;
     Object.assign(HS, saved);
     onRoute('results', undefined);
   });
-  const page = globalThis.document = htmlDocument(html), $ = selector => page.querySelector(selector);
+  const page = htmlDocument(html), $ = selector => page.querySelector(selector);
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
   page.body = $('body');
   let click, reads = 0, scrolled = false;
   const cancelled = [];
-  $('#resultsViews').addEventListener = (_, fn) => { click = fn; };
+  const views = $('#resultsViews'), navs = [$('.nav'), $('.bottom-nav')];
+  views.addEventListener = (_, fn) => { click = fn; };
   $('#j-accounting').scrollIntoView = () => { scrolled = $('#howCounted').open; };
   const go = boot(b, { $, $$: selector => page.querySelectorAll(selector), document: page,
     cancelAccountInteractions: () => cancelled.push('account'), cancelHistoryInteractions: () => cancelled.push('curve'),
     onRoute, showResultsView: results.showResultsView, requestResultsRoute: results.requestResultsRoute,
     readHistoryRoute: params => { reads++; readHistoryRoute(params); } });
-  const select = view => click({ target: $(`#resultsViews [data-view="${view}"]`) });
+  const select = view => click({ target: views.querySelector(`[data-view="${view}"]`) });
   const checkView = view => {
     assert.equal(page.body.dataset.screen, 'results');
-    assert.equal($('.nav [aria-current="page"]').dataset.go, 'results');
-    assert.equal($('.bottom-nav [aria-current="page"]').dataset.go, 'results');
-    assert.equal($('#resultsViews [aria-pressed="true"]').dataset.view, view);
+    for (const nav of navs) assert.deepEqual(nav.querySelectorAll('[aria-current="page"]').map(b => b.dataset.go), ['results']);
+    assert.deepEqual(views.querySelectorAll('[aria-pressed="true"]').map(b => b.dataset.view), [view]);
     assert.equal($('#resultsSummary').hidden, view === 'curve');
     assert.equal($('#resultsCurve').hidden, view === 'summary');
     assert.equal($('#histSub').hidden, view === 'summary');

@@ -19,9 +19,19 @@ const J = JSON.stringify;
 const STATE = `(() => ({ screen: document.body.dataset.screen, hash: location.hash, length: history.length, query: window.__joedesk.route().query, scroll: scrollY,
   current: [...document.querySelectorAll('.top-in [data-go], .bottom-nav [data-go]')].filter(b => b.getAttribute('aria-current') === 'page').map(b => b.dataset.go) }))()`;
 // One screen at one width: the bottom bar, its buttons, the page's end and the header row.
-function headerLayout() {
-  const bar = document.querySelector('.bottom-nav'), cs = getComputedStyle(bar), r = bar.getBoundingClientRect();
-  // Resolve both tokens in one style pass, before measuring hit regions.
+export function headerLayout() {
+  const bar = document.querySelector('.bottom-nav'), top = document.querySelector('.top-in');
+  if (!bar) throw new Error('Missing header walk control: .bottom-nav');
+  const styles = new Map(), visible = el => __audit.visible(el, styles);
+  // The width check reads scrollWidth directly. Only the header needs a
+  // geometry audit, and a hidden tablet bar needs no text or footer probe.
+  const out = { inner: innerWidth, innerHeight, scroll: document.documentElement.scrollWidth, screen: document.body.dataset.screen, fit: top.dataset.fit,
+    bar: { visible: visible(bar) }, headerNav: visible(document.querySelector('.top .nav')), gear: visible(document.getElementById('settingsBtn')),
+    reserve: parseFloat(getComputedStyle(document.getElementById('main')).paddingBottom), layout: __audit.headerGeometry(),
+    targets: __audit.hits([...document.querySelectorAll('.top-in button, .bottom-nav button')].filter(visible)) };
+  if (innerWidth > 480) return out;
+  const cs = getComputedStyle(bar), r = bar.getBoundingClientRect();
+  // Resolve both color tokens in one style pass.
   const surface = document.createElement('i'), line = document.createElement('i');
   surface.style.color = 'var(--surface)';
   line.style.color = 'var(--line)';
@@ -40,17 +50,13 @@ function headerLayout() {
       textInside: text.left >= x.left - 0.5 && text.right <= x.right + 0.5 && text.top >= x.top - 0.5 && text.bottom <= x.bottom + 0.5,
       iconDx: (icon.left + icon.right) / 2 - (x.left + x.right) / 2 };
   });
-  const top = document.querySelector('.top-in');
-  const out = { inner: innerWidth, innerHeight, scroll: document.documentElement.scrollWidth, screen: document.body.dataset.screen, fit: top.dataset.fit,
-    bar: { visible: __audit.visible(bar), display: cs.display, position: cs.position, left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height,
-      background: cs.backgroundColor, surface: background, alpha: __audit.parseColor(cs.backgroundColor)?.a, filter: cs.backdropFilter,
-      border: [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor].join(' '), hairline: '1px solid ' + hairline, buttons },
-    headerNav: __audit.visible(document.querySelector('.top .nav')), gear: __audit.visible(document.getElementById('settingsBtn')),
-    reserve: parseFloat(getComputedStyle(document.getElementById('main')).paddingBottom), layout: __audit.headerLayout(),
-    targets: __audit.hits([...document.querySelectorAll('.top-in button, .bottom-nav button')].filter(__audit.visible)) };
-  scrollTo(0, document.documentElement.scrollHeight);
-  out.footBottom = document.querySelector('footer.foot').getBoundingClientRect().bottom;
-  scrollTo(0, 0);
+  Object.assign(out.bar, { display: cs.display, position: cs.position, left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height,
+    background: cs.backgroundColor, surface: background, alpha: __audit.parseColor(cs.backgroundColor)?.a, filter: cs.backdropFilter,
+    border: [cs.borderTopWidth, cs.borderTopStyle, cs.borderTopColor].join(' '), hairline: '1px solid ' + hairline, buttons });
+  try {
+    scrollTo(0, document.documentElement.scrollHeight);
+    out.footBottom = document.querySelector('footer.foot').getBoundingClientRect().bottom;
+  } finally { scrollTo(0, 0); }
   return out;
 }
 
@@ -71,8 +77,9 @@ export async function walkHeaderScreens(screens, measure, viewport) {
     if (viewport && (layout.inner !== viewport.width || layout.innerHeight !== viewport.height)) {
       throw new Error(`Header walk expected ${viewport.width}×${viewport.height} on ${screen}, got ${layout.inner}×${layout.innerHeight}`);
     }
-    const pane = screen === 'history' ? 'resultsCurve' : screen === 'results' ? 'resultsSummary' : null;
-    if (layout.screen !== (pane ? 'results' : screen) || (pane && document.getElementById(pane)?.hidden !== false)) {
+    const curve = screen === 'history', results = curve || screen === 'results';
+    if (layout.screen !== (results ? 'results' : screen) || (results &&
+        (document.getElementById('resultsSummary')?.hidden !== curve || document.getElementById('resultsCurve')?.hidden !== !curve))) {
       throw new Error('Header walk expected ' + screen + ' at ' + innerWidth + 'px, got ' + layout.screen + ' ' + location.hash);
     }
     seen.push(layout);
@@ -91,7 +98,7 @@ export function createHeaderView(page, url) {
     mobile = undefined;
     await configure(page, viewport, theme);
     if (!reuse) {
-      await load(page, url, 'desk');
+      await load(page, url, 'desk', { direct: true });
     } else {
       // Return via the visible nav so Results starts on Summary again. Clear
       // the wide font and re-anchor the displayed ages to the board clock.
@@ -116,9 +123,10 @@ export async function reloadHeaderRoute(page) {
   await waitFor(page, 'history.state?.joeScrollY === scrollY', 5000);
   const reloading = await page.evaluate(`window.__headerReloading = true; ${STATE}`);
   await page.s('Page.reload', {});
-  await waitFor(page, `!window.__headerReloading && document.documentElement.dataset.ready === '1' && document.readyState === 'complete' &&
-    document.body.dataset.screen === 'results' && location.hash === ${J(reloading.hash)}`);
-  await waitFor(page, `Math.abs(scrollY - ${J(reloading.scroll)}) <= 1`, 5000);
+  const ready = `!window.__headerReloading && document.documentElement.dataset.ready === '1' && document.readyState === 'complete' &&
+    document.body.dataset.screen === 'results' && location.hash === ${J(reloading.hash)}`;
+  await waitFor(page, ready);
+  await waitFor(page, `${ready} && Math.abs(scrollY - ${J(reloading.scroll)}) <= 1`, 5000);
   return { reloading, reloaded: await page.evaluate(STATE) };
 }
 
@@ -174,7 +182,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
 
   // 1 · One straight walk through the screens at 1024 px, then Back and Forward.
   await configure(page, { name: '1024', width: 1024, height: 768, mobile: false }, 'light');
-  await load(page, b.url, 'desk');
+  await load(page, b.url, 'desk', { direct: true });
   // P3 reuses one target: earlier cases can fill Chromium's 50-entry history.
   // Start this walk at one entry so exact counts still detect extra pushes,
   // including a screen completing its own address by replacement.
@@ -301,7 +309,7 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // 4b · At 820 px on Settings a simulated 21 px inset lifts the floating edit
   // bar by it, and the footer's reserve grows with it.
   await configure(page, { name: '820', width: 820, height: 900, mobile: false }, 'light');
-  await load(page, b.url, 'settings');
+  await load(page, b.url, 'settings', { direct: true });
   check('bar', 'Settings has no edit bar before a change', await page.evaluate(`!__audit.visible(document.getElementById('editbar'))`));
   await click('[data-switch="quota.behavior.amber"]');
   const lifted = await readAfterPaint(page, `document.documentElement.style.setProperty('--safe-bottom', '21px')`, `(() => {

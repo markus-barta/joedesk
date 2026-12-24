@@ -210,7 +210,7 @@ for (const path of ['page', 'worker']) test(`failed ${path} reads preserve spars
 
 // Use real HTTP responses, including conditional reads. Only the fixture
 // clock and the choice of which account store can write are controlled here.
-async function board(t, { newerAccountStore = false } = {}) {
+async function board(t, { allFeeds = false, newerAccountStore = false } = {}) {
   // Only the injected server clock advances, including intentional rollbacks.
   t.mock.method(performance, 'now', () => 0);
   const feed = testFeed(t);
@@ -236,9 +236,14 @@ async function board(t, { newerAccountStore = false } = {}) {
     assert.equal(server.readModel.accept(data).status, 200);
   };
   snapshot();
-  const { receivedAt, ...results } = sample.results;
-  assert.equal(server.readModel.acceptResults(structuredClone(results)).status, 200);
-  await feed.refresh();
+  // Only the clock rollback cases need cached Results, history and Fleet.
+  // The Desk and Account tests read state and the separate account endpoint.
+  if (allFeeds) {
+    const { receivedAt, ...results } = sample.results;
+    assert.equal(server.readModel.acceptResults(structuredClone(results)).status, 200);
+    await feed.refresh();
+  } else await feed.refreshState();
+  assert.equal(feed.feeds.data.value?.seq, seq, 'the initial state poll accepted this snapshot');
   return { feed, time, snapshot };
 }
 
@@ -248,12 +253,15 @@ for (const field of ['equity', 'dayPnl', 'openPnl', 'totalPnl']) {
     const key = `today.${field}`;
     time.ms = 1000;
     snapshot(field);
-    const wire = await (await fetch('state.json')).json();
+    const response = await fetch('state.json');
+    assert.equal(response.status, 200);
+    const wire = await response.json();
     assert.equal(wire.panels[key].reason, 'family_projection_unavailable');
     assert.equal(wire.data.totals[field], null);
     assert.ok(wire.feeds.data.value.totals[field]);
     await feed.refreshState();
     const ctx = feed.select(), total = ctx.states[key];
+    assert.equal(ctx.feeds.data.value.seq, wire.feeds.data.value.seq);
     assert.deepEqual([total.value, total.retained, total.reason], [null, false, wire.panels[key].reason]);
     assert.equal(ctx.states[`desks.joe.${field}`].state, 'fresh');
     assert.match(words(heroLeft(ctx)), /desk total incomplete/);
@@ -268,7 +276,7 @@ for (const field of ['equity', 'dayPnl', 'openPnl', 'totalPnl']) {
 }
 
 test('Clock rollback never dates future board, gateway, history or results receipts as zero seconds old', async t => {
-  const { feed, time } = await board(t);
+  const { feed, time } = await board(t, { allFeeds: true });
   time.ms = -80000;
   // The state clock moves on a 15 s poll. Cached records have a 30 s
   // cadence and may not have received their own failure headers yet.
@@ -286,8 +294,9 @@ test('Clock rollback never dates future board, gateway, history or results recei
     assert.deepEqual([cell.state, cell.reason, cell.ageSeconds], ['broken', 'clock_regressed', null], key);
     assert.doesNotMatch(words(statePhrase(cell, key).text), /0 s ago/);
   }
-  assert.match(details(ctx), /clock behind/);
-  assert.doesNotMatch(details(ctx), /0 s (old|ago)/);
+  const explanation = details(ctx);
+  assert.match(explanation, /clock behind/);
+  assert.doesNotMatch(explanation, /0 s (old|ago)/);
   const caption = htmlDocument(heroLeft(ctx)).querySelector('.board-caption').textContent;
   assert.match(caption, /unavailable.*clock behind/i);
   assert.doesNotMatch(caption, /last good/i);
@@ -300,7 +309,7 @@ test('Clock rollback never dates future board, gateway, history or results recei
 });
 
 test('A feed that sees rollback before state uses its own clock to reject a future age', async t => {
-  const { feed, time } = await board(t);
+  const { feed, time } = await board(t, { allFeeds: true });
   time.ms = -80000;
   await Promise.all([feed.refreshHistory(), feed.refreshResults(), feed.refreshFleet()]);
   const { states } = feed.select();
@@ -312,7 +321,7 @@ test('A feed that sees rollback before state uses its own clock to reject a futu
 });
 
 test('Clock rollback survives both cached and cold fleet settings reads until a clean confirmation', async t => {
-  const { feed, time } = await board(t);
+  const { feed, time } = await board(t, { allFeeds: true });
   time.ms = -80000;
   const cold = testFeed(t);
   for (const page of [feed, cold]) {
