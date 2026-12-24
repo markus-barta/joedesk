@@ -6,7 +6,8 @@ import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdtempSync, open
   rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JOBS, SBOM_FORMAT, PROVENANCE_FORMATS, sha256, parseJSON, readEvidenceJSON, requireThat, verifyReleaseSet } from './verify-release-set.mjs';
+import { JOBS, SBOM_FORMAT, PROVENANCE_FORMATS, sha256, parseJSON, readEvidenceJSON, requireThat,
+  readCommitMetadata, validateReleaseSet, checkCommitFields } from './verify-release-set.mjs';
 
 const INDEX = 'application/vnd.oci.image.index.v1+json';
 const MANIFEST = 'application/vnd.oci.image.manifest.v1+json';
@@ -54,7 +55,7 @@ export function readOCI(root) {
     return bytes;
   }
   requireThat(ociJSON(read(join(root, 'oci-layout')), 'layout').imageLayoutVersion === '1.0.0', 'OCI: unsupported layout');
-  let indexBytes = read(join(root, 'index.json')), index;
+  let indexBytes = read(join(root, 'index.json')), index, indexDigest;
   // Validate every wrapper before following its sole descriptor.
   for (let depth = 0; ; depth++) {
     index = ociJSON(indexBytes, 'image index');
@@ -63,6 +64,7 @@ export function readOCI(root) {
     if (index.manifests.length !== 1 || index.manifests[0].mediaType !== INDEX) break;
     requireThat(depth < 4, 'OCI: excessive index nesting');
     indexBytes = blob(index.manifests[0]);
+    indexDigest = index.manifests[0].digest; // just verified against these exact bytes
   }
   const images = index.manifests.filter(d => d.mediaType === MANIFEST && d.platform?.os === 'linux' && d.platform?.architecture === 'amd64' && !d.platform?.variant);
   requireThat(images.length === 1, 'OCI: exactly one linux/amd64 image required');
@@ -114,7 +116,7 @@ export function readOCI(root) {
   const provenance = PROVENANCE_FORMATS.filter(format => attestations.has(format));
   requireThat(attestations.has(SBOM_FORMAT) && provenance.length === 1, 'OCI: SBOM and one supported provenance required');
   return {
-    image: { digest: imageDescriptor.digest, index_digest: `sha256:${sha256(indexBytes)}`, config_digest: image.config.digest, platform: 'linux/amd64' },
+    image: { digest: imageDescriptor.digest, index_digest: indexDigest ?? `sha256:${sha256(indexBytes)}`, config_digest: image.config.digest, platform: 'linux/amd64' },
     sbom: attestations.get(SBOM_FORMAT), provenance: attestations.get(provenance[0]),
   };
 }
@@ -125,31 +127,27 @@ export function createImageEvidence(first, second, commit) {
 }
 
 export function createReleaseSet(evidence, context, root = process.cwd()) {
-  requireThat(evidence?.source_commit === context.commit, 'image evidence: source commit mismatch');
-  requireThat(typeof context.commit === 'string' && /^[a-f0-9]{40}$/.test(context.commit), 'source.commit: full Git SHA required');
-  // Assemble the candidate from the committed declarations. The independent
-  // verifier below recomputes the contract set, reservation and closure pin
-  // before returning anything, so we only walk contracts/ once per manifest.
-  const git = (...args) => execFileSync('git', ['--no-replace-objects', ...args], { cwd: root, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
-  const blob = name => git('show', `${context.commit}:${name}`);
-  const release = parseJSON(blob('release.json'), 'release.json'), prep = parseJSON(blob('release/preparation.json'), 'release/preparation.json');
-  const contractBytes = blob('release/contracts.json'), contracts = parseJSON(contractBytes, 'release/contracts.json');
-  const tree = git('rev-parse', `${context.commit}^{tree}`).toString().trim();
+  const { commit } = context;
+  requireThat(evidence?.source_commit === commit, 'image evidence: source commit mismatch');
+  // Read declarations once. readCommitMetadata verifies the reservation,
+  // hashes the actual contract set and compares the closure with its pin.
+  const expected = readCommitMetadata(root, commit);
+  const { release, tree } = expected;
   const manifest = {
     schema: 'joedesk.release-set.v1',
     version: release.version, version_scheme: release.version_scheme,
     release_channel: release.release_channel, release_sequence: release.release_sequence,
-    source: { repository: context.repository, commit: context.commit, tree, ref: context.ref, event: context.event },
-    contracts: { manifest_revision: contracts.manifest_revision, contract_set_sha256: contracts.contract_set_sha256,
-      contracts_json_sha256: sha256(contractBytes) },
-    closure_sha256: sha256(blob('release/closure.json')),
-    image: { ...evidence.image, base_image: prep.runtime.image }, sbom: evidence.sbom, provenance: evidence.provenance,
+    source: { repository: context.repository, commit, tree, ref: context.ref, event: context.event },
+    contracts: { ...expected.contracts },
+    closure_sha256: expected.closure_sha256,
+    image: { ...evidence.image, base_image: expected.base_image }, sbom: evidence.sbom, provenance: evidence.provenance,
     reproducible: evidence.reproducible,
     validation_run: { id: context.run_id, attempt: context.run_attempt, workflow: context.workflow,
       url: `${context.server_url}/${context.repository}/actions/runs/${context.run_id}`, jobs: [...JOBS] },
     generated_at: context.generated_at ?? new Date().toISOString(),
   };
-  return verifyReleaseSet(manifest, { root, commit: context.commit });
+  validateReleaseSet(manifest);
+  return checkCommitFields(manifest, expected);
 }
 
 // Stage complete files on the destination filesystem. Hard links publish
@@ -182,8 +180,11 @@ if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fi
   try {
     const [mode, ...args] = process.argv.slice(2);
     const git = args => execFileSync('git', ['--no-replace-objects', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-    requireThat(git(['status', '--porcelain', '--untracked-files=all']) === '', 'clean committed source required');
-    requireThat(git(['rev-parse', 'HEAD']) === process.env.GITHUB_SHA, 'GITHUB_SHA must equal checkout HEAD');
+    const status = git(['status', '--porcelain=v2', '--branch', '--no-ahead-behind',
+      '--untracked-files=all', '--ignore-submodules=none']).split('\n');
+    requireThat(status.every(line => line.startsWith('# ')), 'clean committed source required');
+    requireThat(/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA) && status.includes(`# branch.oid ${process.env.GITHUB_SHA}`),
+      'GITHUB_SHA must equal checkout HEAD');
     if (mode === 'image-evidence') {
       requireThat(args.length === 3, 'usage: release-set.mjs image-evidence <oci-layout> <repeat-layout> <output.json>');
       publish(args[2], createImageEvidence(args[0], args[1], process.env.GITHUB_SHA));

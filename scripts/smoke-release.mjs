@@ -11,6 +11,15 @@ export const PROTECTED_READS = ['data.json', 'history.json', 'results.json', 'st
 export const APP_ORIGIN_HEADER = 'x-joedesk-origin';
 const AUTH_STATUSES = [301, 302, 303, 307, 308, 401, 403];
 const PROBE_BATCH_SIZE = 5;
+
+// Always drain cancellation. Keep an existing exposure diagnostic and fail
+// an otherwise successful probe if the response stream cannot be cancelled.
+async function cancelBody(body, failure) {
+  try { await body?.cancel(); }
+  catch (cause) { throw new Error(failure ?? 'response_cancel_failed', { cause }); }
+  if (failure) throw new Error(failure);
+}
+
 export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnapshotAgeSeconds = 60, allowUnreported = false,
   maxWaitSeconds = 150, clock = () => performance.now(), wait = sleep } = {}) {
   parseVersion(expected);
@@ -21,25 +30,27 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
   // No cookie jar or authorization. Identity is sent only as an explicit
   // synthetic spoof probe. Never follow an SSO redirect or log response bodies.
   const request = (url, headers = {}, timeout = 10000) => fetcher(url, { redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(timeout), headers: { accept: 'application/json', ...headers } });
+  // Readiness polls are serial. Only decode bytes written by the current poll.
+  const bytes = Buffer.allocUnsafe(CONTRACTS.limits.healthz);
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const readHealth = async timeout => {
     const response = await request(new URL('healthz', base), {}, timeout);
-    if (AUTH_STATUSES.includes(response.status)) { await response.body?.cancel(); throw new Error('auth_required'); }
-    if (response.status !== 200 || response.redirected) { await response.body?.cancel(); throw new Error('health_unavailable'); }
-    if (response.headers.get(APP_ORIGIN_HEADER) !== 'app') { await response.body?.cancel(); throw new Error('app_origin_not_proven'); }
+    if (AUTH_STATUSES.includes(response.status)) return cancelBody(response.body, 'auth_required');
+    if (response.status !== 200 || response.redirected) return cancelBody(response.body, 'health_unavailable');
+    if (response.headers.get(APP_ORIGIN_HEADER) !== 'app') return cancelBody(response.body, 'app_origin_not_proven');
     if (!response.body) throw new Error('health_contract_invalid');
-    const bytes = Buffer.allocUnsafe(CONTRACTS.limits.healthz);
     let size = 0;
     const reader = response.body.getReader();
     try {
       for (;;) {
         const { done, value } = await reader.read(); if (done) break;
-        if (size + value.byteLength > bytes.length) { await reader.cancel(); throw new Error('health_size_limit'); }
+        if (size + value.byteLength > bytes.length) await cancelBody(reader, 'health_size_limit');
         bytes.set(value, size);
         size += value.byteLength;
       }
     } finally { reader.releaseLock(); }
     let health;
-    try { health = JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, size))); }
+    try { health = JSON.parse(decoder.decode(bytes.subarray(0, size))); }
     catch { throw new Error('health_contract_invalid'); }
     if (!validateContract('healthz', health).ok) throw new Error('health_contract_invalid');
     if (health.version !== expected.version || health.versionScheme !== expected.version_scheme || health.schemaVersion !== CONTRACTS.schema) throw new Error('release_mismatch');
@@ -69,10 +80,14 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
     const read = await request(new URL(route, base), spoof ? {
       'x-auth-request-user': 'joedesk-smoke-spoof', 'x-forwarded-user': 'joedesk-smoke-spoof',
     } : {});
+    let failure;
     try {
-      if (!AUTH_STATUSES.includes(read.status) || read.redirected) throw new Error(spoof ? 'spoofed_identity_exposed' : PROTECTED_READS.includes(route) ? 'protected_read_exposed' : 'protected_ui_exposed');
-      if (read.headers.has(APP_ORIGIN_HEADER) || (read.status < 400 && !read.headers.get('location'))) throw new Error('sso_not_proven');
-    } finally { await read.body?.cancel(); }
+      if (!AUTH_STATUSES.includes(read.status) || read.redirected) {
+        failure = spoof ? 'spoofed_identity_exposed' : PROTECTED_READS.includes(route) ? 'protected_read_exposed' : 'protected_ui_exposed';
+      } else if (read.headers.has(APP_ORIGIN_HEADER) || (read.status < 400 && !read.headers.get('location'))) {
+        failure = 'sso_not_proven';
+      }
+    } finally { await cancelBody(read.body, failure); }
   }
   // Finish anonymous probes before spoofing. Drain the entire batch, including
   // body cancellations, and report the first failure in the original route order.
@@ -97,7 +112,8 @@ if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fi
   }
   catch (error) {
     const diagnostics = ['auth_required', 'release_mismatch', 'feeds_not_ready', 'protected_read_exposed', 'protected_ui_exposed',
-      'spoofed_identity_exposed', 'sso_not_proven', 'app_origin_not_proven', 'health_unavailable', 'health_contract_invalid', 'health_size_limit'];
+      'spoofed_identity_exposed', 'sso_not_proven', 'app_origin_not_proven', 'health_unavailable', 'health_contract_invalid', 'health_size_limit',
+      'response_cancel_failed'];
     console.error(diagnostics.includes(error.message) ? error.message : 'release_smoke_failed');
     process.exitCode = 1;
   }

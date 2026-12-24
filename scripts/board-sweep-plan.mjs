@@ -10,22 +10,15 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
   const gridWidths = Array.from({ length: (1440 - 360) / 10 + 1 }, (_, i) => 360 + i * 10);
   // Only viewport queries belong here: card @container and history.js clientWidth thresholds
   // describe element boxes, not viewports. The full light grid still tests their geometry.
-  const queries = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/@media\b([^{}]+)/gi)].map(m => m[1]);
-  const cssQueryCount = queries.length;
-  for (const source of javascript) {
-    const calls = [...source.matchAll(/\bmatchMedia\s*\(/g)];
-    const literals = [...source.matchAll(/\bmatchMedia\s*\(\s*(['"`])([^'"`]+)\1\s*\)/g)];
-    if (calls.length !== literals.length || literals.some(m => m[1] === '`' && m[2].includes('${'))) {
-      throw new Error('Unsupported dynamic matchMedia query; declare its sweep boundary');
-    }
-    queries.push(...literals.map(m => m[2]));
-  }
-  const breakpoints = new Set([compact]);
+  const breakpoints = new Set([compact]), seen = new Set();
   let compactFound = false;
-  for (const [index, query] of queries.entries()) {
+  function collect(query, fromCSS) {
+    if (seen.has(query)) return;
+    seen.add(query);
     const rest = query.replace(/\(\s*(min|max)-width\s*:\s*(\d+(?:\.\d+)?)px\s*\)/gi, (_, kind, value) => {
       const width = Number(value);
-      if (index < cssQueryCount && kind.toLowerCase() === 'max' && width === compact) compactFound = true;
+      if (!Number.isFinite(width)) throw new Error(`Unsupported viewport width query: ${query}`);
+      if (fromCSS && kind.toLowerCase() === 'max' && width === compact) compactFound = true;
       breakpoints.add(width);
       return '';
     });
@@ -33,6 +26,24 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
     // omitted from the subset. Other media features do not affect this list.
     if (/\bwidth\b/i.test(rest)) {
       throw new Error(`Unsupported viewport width query: ${query}`);
+    }
+  }
+  // CSS first: only a real CSS max-width can establish COMPACT. Parse each
+  // repeated media condition once, even when shared by styles and scripts.
+  for (const [, query] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/@media\b([^{}]+)/gi)) {
+    collect(query.trim(), true);
+  }
+  // Scan each source once. Require a complete literal at the exact position
+  // of each call, so a dynamic argument cannot disappear from the plan.
+  const literal = /\s*(['"`])([^'"`]+)\1\s*\)/y;
+  for (const source of javascript) {
+    for (const call of source.matchAll(/\bmatchMedia\s*\(/g)) {
+      literal.lastIndex = call.index + call[0].length;
+      const match = literal.exec(source);
+      if (!match || (match[1] === '`' && match[2].includes('${'))) {
+        throw new Error('Unsupported dynamic matchMedia query; declare its sweep boundary');
+      }
+      collect(match[2].trim(), false);
     }
   }
   if (!Number.isFinite(compact) || !compactFound) {
@@ -57,13 +68,27 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
 // Reconcile both plans to actual execution, including every width per view.
 // A lost/extra check, screenshot or resize fails the gate without adding checks.
 export function boardSweepErrors(plan, { checks, screenshots, rounds }) {
-  const expected = plan.variants.flatMap(v => v.widths.map(width => `${v.theme}/${v.wide}/${v.screen}/${width}`));
   const errors = [];
   for (const [name, actual, wanted] of [['checks', checks, plan.checks], ['screenshots', screenshots, plan.screenshots]]) {
     if (actual !== wanted) errors.push(`sweep ${plan.mode}: expected ${wanted} ${name}; observed ${actual}`);
   }
-  if (expected.length !== rounds.length || expected.some((key, i) => key !== rounds[i])) {
-    errors.push(`sweep ${plan.mode}: width/theme/font/screen execution differs from the ${expected.length}-round plan (observed ${rounds.length})`);
+  // Compare in execution order without building a second full round list.
+  let index = 0, mismatch;
+  for (const { theme, wide, screen, widths } of plan.variants) {
+    const prefix = `${theme}/${wide}/${screen}/`;
+    for (const width of widths) {
+      const wanted = prefix + width;
+      if (wanted !== rounds[index]) {
+        mismatch = `expected ${wanted}, observed ${rounds[index] ?? 'missing'}`;
+        break;
+      }
+      index++;
+    }
+    if (mismatch) break;
+  }
+  if (mismatch || index !== rounds.length) {
+    const detail = mismatch ?? `unexpected ${rounds[index]}`;
+    errors.push(`sweep ${plan.mode}: width/theme/font/screen execution differs from the ${plan.rounds}-round plan (observed ${rounds.length}); round ${index + 1}: ${detail}`);
   }
   return errors;
 }

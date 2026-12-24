@@ -10,19 +10,24 @@ import { checkRelease, CLOSURE_SHA256 } from './check-release.mjs';
 try {
   const [validationRun, ...extra] = process.argv.slice(2);
   if (extra.length || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(validationRun ?? '')) throw new Error('validation_run_required');
-  checkRelease();
   const git = args => execFileSync('git', ['--no-replace-objects', ...args], {
     cwd: fileURLToPath(new URL('../', import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
-  if (git(['status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none'])) throw new Error('clean_committed_source_required');
-  // Resolve both identities from the same commit, even if HEAD moves.
+  // Bracket validation and evidence reads with the two existing Git calls.
+  // A clean checkout of a different commit at the end must also fail.
   const [commit, tree] = git(['log', '-1', '--no-show-signature', '--format=%H%n%T', 'HEAD', '--']).split('\n');
+  checkRelease();
   const prepBytes = readFileSync(new URL('../release/preparation.json', import.meta.url));
   const prep = JSON.parse(prepBytes);
   const contracts = JSON.parse(readFileSync(new URL('../release/contracts.json', import.meta.url)));
+  const release = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
+  const status = git(['status', '--porcelain=v2', '--branch', '--no-ahead-behind',
+    '--untracked-files=normal', '--ignore-submodules=none']).split('\n');
+  if (!status.includes(`# branch.oid ${commit}`) || status.some(line => !line.startsWith('# '))) {
+    throw new Error('clean_committed_source_required');
+  }
   console.log(JSON.stringify({ schema: 'joedesk.release-evidence.v1', status: 'candidate-awaiting-coordinator-gates',
-    source_commit: commit, source_tree: tree,
-    release: JSON.parse(readFileSync(new URL('../release.json', import.meta.url))), candidate: prep.reservation,
+    source_commit: commit, source_tree: tree, release, candidate: prep.reservation,
     runtime: prep.runtime, runtime_closure_sha256: CLOSURE_SHA256,
     preparation_sha256: createHash('sha256').update(prepBytes).digest('hex'),
     contracts, validation_run: validationRun, published_artifacts: [], pending_gates: prep.gates }, null, 2));

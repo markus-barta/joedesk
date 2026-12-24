@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { boardSweepErrors, createBoardSweepPlan } from '../scripts/board-sweep-plan.mjs';
+import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { parallelWidths, runSignedOutWidths, widthPlan } from '../scripts/browser/signed-out-widths.mjs';
 import { functionalWaits, waitFor } from '../scripts/browser/shots.mjs';
 import { planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
 import { nativeAuthShapes, reasons, screens, widths } from './fixtures/signed-out-cases.mjs';
+import './ci-release-verification.mjs';
 
 const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'results.json',
   'fleet-config.json', 'fleet-config/actions.json', 'board-settings.json', 'account-history.json'];
@@ -74,4 +80,70 @@ test('functional readiness polls promptly after navigation, then backs off and k
   readyAt = now + 155;
   await waitFor(page, 'ready');
   assert.deepEqual(delays, [100, 100], 'budget and preview cadence');
+});
+
+test('Board sweep keeps repeated queries, rejects mixed dynamic calls and identifies the first divergent round', () => {
+  const css = '@media (max-width: 480px) {} @media (max-width: 480px) {}';
+  const calls = "matchMedia('(max-width: 480px)'); matchMedia ( `(min-width: 810.5px)` )";
+  const plan = javascript => createBoardSweepPlan({ compact: 480, css, javascript: [javascript], mode: 'subset' });
+  assert.throws(() => plan(calls + '; matchMedia(query)'), /Unsupported dynamic/);
+  assert.throws(() => plan(`matchMedia('(min-width: ${'9'.repeat(320)}px)')`), /Unsupported viewport/);
+  const sweep = plan(calls);
+  assert.deepEqual(sweep.breakpoints, [480, 810.5]);
+  const rounds = sweep.variants.flatMap(v => v.widths.map(w => `${v.theme}/${v.wide}/${v.screen}/${w}`));
+  const errors = observed => boardSweepErrors(sweep, { checks: sweep.checks, screenshots: sweep.screenshots, rounds: observed });
+  assert.deepEqual(errors(rounds), []);
+  assert.match(errors(rounds.with(1, rounds[0]))[0], /round 2: expected light\/false\/desk\/370, observed light\/false\/desk\/360/);
+  assert.match(errors(rounds.slice(0, -1))[0], /expected dark\/true\/settings\/1440, observed missing/);
+  assert.match(errors([...rounds, rounds[0]])[0], /unexpected light\/false\/desk\/360/);
+});
+
+function lockFixture(t) {
+  const dir = scratch('joed-lock-guard-');
+  t.after(() => discard(dir, 'browser lock guard'));
+  const lock = join(dir, 'lock'), wrapper = join(dir, 'wrapper.sh'), summary = join(dir, 'summary');
+  const source = readFileSync(new URL('../scripts/with-browser-lock.sh', import.meta.url), 'utf8');
+  const local = source.replace('lock_path=/run/joedesk-browser/browser.lock', 'lock_path="$TEST_LOCK"');
+  assert.notEqual(local, source);
+  writeFileSync(wrapper, local);
+  function run(flock) {
+    writeFileSync(join(dir, 'flock'), '#!/bin/sh\nset -e\n' + flock, { mode: 0o700 });
+    const result = spawnSync('bash', [wrapper, '--shared', '-c', 'echo PHASE_STARTED'], {
+      encoding: 'utf8', timeout: 5000, env: { ...process.env, RUNNER_ENVIRONMENT: 'self-hosted',
+        TEST_LOCK: lock, GITHUB_STEP_SUMMARY: summary, PATH: dir + ':' + process.env.PATH },
+    });
+    assert.ifError(result.error);
+    assert.doesNotMatch(result.stdout + result.stderr, /PHASE_STARTED|UNLOCKED/);
+    return result;
+  }
+  return { lock, summary, run };
+}
+
+test('browser lock refuses a FIFO or symlink before waiting and detects a replacement while queued', t => {
+  const { lock, summary, run } = lockFixture(t);
+  const replaced = run('mv "$TEST_LOCK" "$TEST_LOCK.old"\necho replacement > "$TEST_LOCK"');
+  assert.equal(replaced.status, 1, replaced.stderr);
+  assert.match(readFileSync(summary, 'utf8'), /Lock file changed while waiting/);
+  assert.equal(readFileSync(lock, 'utf8'), 'replacement\n');
+  const fifo = lockFixture(t);
+  execFileSync('mkfifo', [fifo.lock]);
+  const link = lockFixture(t);
+  symlinkSync(lock, link.lock);
+  for (const fixture of [fifo, link]) {
+    const result = fixture.run('exit 0');
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /Expected a regular lock file/);
+  }
+});
+
+test('loss of the step summary during cancellation preserves the signal status and reaps flock', t => {
+  const { lock, run } = lockFixture(t);
+  const result = run(`echo "$$" > "$TEST_LOCK.pid"
+    mv "$GITHUB_STEP_SUMMARY" "$GITHUB_STEP_SUMMARY.old"
+    mkdir "$GITHUB_STEP_SUMMARY"
+    kill -HUP "$PPID"
+    exec sleep 10`);
+  assert.equal(result.status, 129, result.stderr);
+  assert.match(result.stderr, /acquisition failed.*exit 129.*no browser phases started/);
+  assert.throws(() => process.kill(Number(readFileSync(lock + '.pid', 'utf8')), 0), { code: 'ESRCH' });
 });
