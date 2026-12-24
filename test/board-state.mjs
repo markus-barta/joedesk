@@ -15,7 +15,7 @@ import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
 const { sendOutcome } = await import('../public/joe/settings-model.js');
 const { boardStates, NOT_EXACT_REASONS, RETENTION_SECONDS, trustedCurrent, classifyDay, classifyDays, dayChannels } = await import('../public/joe/board-state.js');
 const { exactCell, rankDesks, todayPercent, sincePercent } = await import('../public/joe/performance.js');
-const { cellView, heroLeft, keptHtml, positionsHtml, compactDesk, healthPop } = await import('../public/joe/desk.js');
+const { cellView, heroLeft, keptHtml, positionsHtml, compactDesk, deskFacts, healthPop } = await import('../public/joe/desk.js');
 const { statePhrase } = await import('../public/joe/ui.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { resultsView } = await import('../public/joe/results.js');
@@ -48,6 +48,32 @@ test('missing desks withhold household figures without borrowing household reaso
     assert.equal(classifyDays(states, data).j.kind, 'fault');
     assert.equal(statusPresentation({ states, feeds, now: at(1) }).reason, 'equity_unavailable');
     assert.ok(boardDiagnostics(states, feeds, at(1)).some(line => line.includes('Today')));
+  }
+});
+
+test('a missing middle desk renders as unreported even with prior values and reordered siblings', () => {
+  const [j, , joel] = exact.desks;
+  for (const desks of [[joel, j], [joel, null, j], [joel, , j]]) {
+    Object.freeze(desks);
+    const view = ctx({ ...exact, desks }, 1);
+    const hero = htmlDocument(heroLeft(view));
+    assert.equal(hero.querySelector('[data-cell="hero.day"] .bn').textContent, '—');
+    assert.equal(hero.querySelector('[data-cell="hero.day"] .primary-caption').textContent, 'Not reported for Joe');
+    assert.equal(hero.querySelector('.say').textContent, 'J +€ 50,00 · Joel +€ 5,00');
+    for (const [render, count] of [[deskCard, 3], [compactDesk, 2]]) {
+      const missing = htmlDocument(render(view, 'joe'));
+      const figures = missing.querySelectorAll('.bn');
+      assert.equal(figures.length, count);
+      assert.equal(figures[0].getAttribute('aria-label'), 'Today: not reported');
+      for (const figure of figures) {
+        assert.equal(figure.textContent, '—');
+        assert.match(figure.getAttribute('aria-label'), /: not reported$/);
+      }
+      for (const id of ['j', 'joel']) {
+        assert.equal(htmlDocument(render(view, id)).querySelector('.bn').textContent, FIGURE[id]);
+      }
+    }
+    assert.equal(view.feeds.data.value.desks, desks);
   }
 });
 
@@ -1149,15 +1175,14 @@ function readStoredBytes(body, buffer, offset, length, position) {
       assert.equal(validateContract('data', candidate, { stage: 'ingress' }).ok, true);
       assert.equal(h.model.accept(candidate).status, 200);
       const saved = JSON.parse(h.stored('data'));
+      const states = h.cells(h.model), restarted = h.cells(h.restart());
       for (const name of ['desks.j.equity', 'paperAccount', 'paperCash']) {
         assert.equal(saved.cells[name].valueReceivedAt, seeded ? at(0) : null, name);
-        for (const model of [h.model, h.restart()]) {
-          const cell = h.cells(model)[name];
+        for (const cell of [states[name], restarted[name]]) {
           assert.equal(cell.value != null, seeded && seconds < 3600, name);
           if (seeded) assert.equal(cell.ageSeconds, seconds, name);
         }
       }
-      const states = h.cells(h.model);
       for (const name of ['today.equity', 'today.dayPnl', 'today.openPnl', 'today.totalPnl', 'desks.j.totalPnl'])
         assert.equal(states[name].value, null, name);
       assert.equal(h.model.view().data.desks[0].money.equity, null, 'served projection withholds reasoned current input');
@@ -1224,7 +1249,10 @@ function readStoredBytes(body, buffer, offset, length, position) {
     const point = { at: candidate.generatedAt, realizedPnl: { amount: '0', currency: 'EUR',
       fx: { base: 'USD', quote: 'EUR', rate: '1', source: 'x'.repeat(80), observedAt: candidate.generatedAt } } };
     const servedBytes = () => bytes({ ...candidate, receivedAt: at(0) });
-    while (servedBytes() + bytes(point) + 1 <= limit) points.push(structuredClone(point));
+    // Each extra row costs one comma except the first. Measure the complete
+    // document again for the padding and the independent final byte check.
+    const count = Math.floor((limit - servedBytes() + 1) / (bytes(point) + 1));
+    for (let i = 0; i < count; i++) points.push(structuredClone(point));
     candidate.desks[0].action += 'x'.repeat(limit - servedBytes());
     assert.equal(servedBytes(), limit);
     assert.equal(validateContract('data', candidate, { stage: 'ingress' }).ok, true);
@@ -1953,8 +1981,10 @@ function readOnce(read) {
     return seen.get(html);
   };
 }
+// Parse a fresh snapshot for every combination without cloning the object graph.
+const dayTemplate = JSON.stringify(exact);
 function dayCombination(desks, household) {
-  const data = structuredClone(exact), prior = {};
+  const data = JSON.parse(dayTemplate), prior = {};
   const withhold = (bag, source, moneyReason, sourceReason) => {
     bag.dayPnl = null;
     if (moneyReason) (bag.reasons ??= {}).dayPnl = moneyReason; else if (bag.reasons) delete bag.reasons.dayPnl;
@@ -1985,6 +2015,10 @@ function dayCombination(desks, household) {
 }
 // Every surface against the oracle; returns what is wrong, in words.
 function daySurfaces(view, desks, household, quiet, read) {
+  // Match a Desk render: compute session facts once per view. The quiet
+  // record changes Results, so it needs a separate view and facts.
+  const facts = deskFacts(view), quietView = withQuietRecord(view, quiet);
+  const quietFacts = deskFacts(quietView);
   const wrong = [], expect = (ok, what) => { if (!ok) wrong.push(what); };
   const own = desks.map((option, i) => ({ id: DESKS[i], name: NAMES[DESKS[i]], reason: null, ...DESK_TODAY[option] }));
   const fine = HOUSEHOLD_TODAY[household].fine && own.every(d => d.fine);
@@ -2016,7 +2050,7 @@ function daySurfaces(view, desks, household, quiet, read) {
     }
   } else if (!shown && row !== 'Household not exact; each desk exact') expect(SOURCE_ROW.test(row), `Today row: ${row}`);
   // The hero: figure, caption and sentence.
-  const { figure, name, caption, sentence } = heroToday(heroLeft(view), read.hero);
+  const { figure, name, caption, sentence, primary } = heroToday(heroLeft(view, facts), read.hero);
   expect(figure === (shown ? '+€50,00' : '—'), `hero figure: ${figure}`);
   // JOED-153: the sentence is the per-desk breakdown of the exact desks
   // ("J +€ 50,00 · Joe −€ 5,00 · Joel +€ 5,00"), with the open result when
@@ -2045,21 +2079,21 @@ function daySurfaces(view, desks, household, quiet, read) {
   }
   // Each card's Today cell and line, and each phone row.
   for (const d of own) {
-    const card = read.card(deskCard(view, d.id));
+    const card = read.card(deskCard(view, d.id, facts));
     expect(card.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s card: ${card.figure}`);
     if (!d.value) expect(dashNamed(card.name, d), `${d.name}'s card dash: ${card.name}`);
     expect(JSON.stringify(card.lines) === JSON.stringify(d.card ? [d.card] : []), `${d.name}'s card lines: ${card.lines.join(' / ')}`);
     expect(card.caption === TODAY_CAPTION[d.word], `${d.name}'s card caption: ${card.caption}`);
     // One row (a record proving no trades): the same figure, caption and lines.
-    const row = read.card(deskCard(withQuietRecord(view, quiet), d.id));
+    const row = read.card(deskCard(quietView, d.id, quietFacts));
     expect(row.row && row.figure === card.figure && row.caption === card.caption && JSON.stringify(row.lines) === JSON.stringify(card.lines),
       `${d.name}'s one-row card: ${row.row} ${row.figure} ${row.caption} ${row.lines.join(' / ')}`);
-    const phone = read.phone(compactDesk(view, d.id));
+    const phone = read.phone(compactDesk(view, d.id, facts));
     expect(phone.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s phone row: ${phone.figure}`);
     if (!d.value) expect(dashNamed(phone.name, d), `${d.name}'s phone dash: ${phone.name}`);
     expect(d.phone instanceof RegExp ? d.phone.test(phone.line ?? '') : phone.line === d.phone, `${d.name}'s phone line: ${phone.line}`);
   }
-  return wrong;
+  return { wrong, primary };
 }
 test('JOED-148: every desk and household Today combination matches the plain-words oracle on every surface (4000 cases)', async () => {
   let count = 0, green = 0;
@@ -2071,14 +2105,14 @@ test('JOED-148: every desk and household Today combination matches the plain-wor
     for (const household of Object.keys(HOUSEHOLD_TODAY)) {
       const desks = [j, joe, joel], view = dayCombination(desks, household);
       const label = `household ${HOUSEHOLD_TODAY[household].says}; ${desks.map((option, i) => `${NAMES[DESKS[i]]} ${DESK_TODAY[option].says}`).join('; ')}`;
-      assert.deepEqual(daySurfaces(view, desks, household, quiet, read), [], label);
+      const { wrong, primary } = daySurfaces(view, desks, household, quiet, read);
+      assert.deepEqual(wrong, [], label);
       assert.equal(view.states['today.dayPnl'].value != null, household === 'current' && desks.every(option => option === 'exact'), `${label}: household shown`);
       // JOED-157: a faulty desk leads the household caption with its own state word,
       // even after a not-exact desk or beside an already not-exact household dash.
       if (desks.some(option => !DESK_TODAY[option].fine)) {
         assert.equal(view.states['today.dayPnl'].reason, 'source_unavailable', `${label}: fault wins household reason`);
-        const caption = heroToday(heroLeft(view), read.hero).primary;
-        assert.match(caption.split('; ')[0], /^(Unavailable|Last good|Not reported) for /, `${label}: household caption leads with faults`);
+        assert.match(primary.split('; ')[0], /^(Unavailable|Last good|Not reported) for /, `${label}: household caption leads with faults`);
       }
       count++;
       if (HOUSEHOLD_TODAY[household].fine && desks.every(option => DESK_TODAY[option].fine)) green++;

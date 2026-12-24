@@ -10,6 +10,12 @@ const M = await import('../public/joe/account-model.js');
 const { decimalUnits } = await import('../contracts/decimal.mjs');
 const { validateBoardSettings } = await import('../public/joe/board-settings-validation.js');
 
+// Malformed inputs need fresh nested objects. Chart tests only need the
+// validated columns, with independent typed buffers in each test.
+let wire, series;
+const freshHistory = () => JSON.parse(wire ??= JSON.stringify(history()));
+const accountSeries = () => structuredClone(series ??= M.acceptAccountHistory(freshHistory()));
+
 const flatNight = start => Array.from({ length: 2401 }, (_, i) => point(start + i * 30e3, '985100.10'));
 function compactedChart(points) {
   const series = M.acceptAccountHistory(body(compactAccountPoints(points), [])).short;
@@ -61,6 +67,23 @@ test('JOED-167 account calendar: repeated draws preserve consecutive closes acro
   }
 });
 
+test('All retains the earliest close across decades and never connects through a cash-only day', () => {
+  const days = ['1996-02-28', '1996-02-29', '1996-03-01', '2026-10-13', '2026-10-14'];
+  const closes = days.map((day, i) => close(day, `${day}T12:00:00.000Z`, String(100 + i)));
+  const cashOnly = closes[1];
+  Object.assign(cashOnly, { cash: cashOnly.equity, cashAt: cashOnly.t, equity: null, equityAt: null });
+  const { daily } = M.acceptAccountHistory(body([], closes));
+  const [first, leap, march, recent, last] = closes.map(d => Date.parse(d.t));
+  const shown = M.presetWindow(M.keptRange(daily, last), 'All');
+  assert.deepEqual(shown, [first, last]);
+  assert.deepEqual([...daily.t], [first, march, recent, last]);
+  assert.deepEqual(M.chartPoints(daily, shown, last).bands, [[first, march], [march, recent]]);
+  assert.equal(M.pointNear(daily, leap).stands, false);
+  assert.equal(M.pointNear(daily, first).u, decimalUnits('100'));
+  const { up, down, flat, best } = M.dailyChanges(daily, shown);
+  assert.deepEqual([up, down, flat, best.t, best.change], [1, 0, 0, last, decimalUnits('1')]);
+});
+
 test('JOED-158 calendar memo: the 4097th distinct date evicts old successors; revisiting recomputes correctly', async () => {
   const { builders } = await import('./fixtures/preview-dom.mjs');
   const { nextDays, nextDay } = await builders('account-model.js', ['nextDays', 'nextDay']);
@@ -79,7 +102,7 @@ test('JOED-158 calendar memo: the 4097th distinct date evicts old successors; re
 });
 
 test('JOED-156 model: the endpoint becomes two compact series; anything off the documented shape is refused', () => {
-  const h = M.acceptAccountHistory(history());
+  const h = M.acceptAccountHistory(freshHistory());
   assert.equal(h.short.source, 'short');
   assert.equal(h.daily.source, 'daily');
   assert.ok(h.short.t.length > 800 && h.daily.t.length === 39);
@@ -95,7 +118,7 @@ test('JOED-156 model: the endpoint becomes two compact series; anything off the 
   assert.deepEqual(h.daily.day.slice(-2), ['2026-10-13', '2026-10-14']);
   assert.ok(!h.daily.day.includes('2026-10-01'), 'a missing day stays missing');
   // A day that recorded only cash has no account value.
-  const cashOnly = history();
+  const cashOnly = freshHistory();
   cashOnly.dailyCloses.days[0] = { ...cashOnly.dailyCloses.days[0], equity: null, equityAt: null, cash: { amount: '1', currency: 'EUR' }, cashAt: cashOnly.dailyCloses.days[0].t };
   assert.equal(M.acceptAccountHistory(cashOnly).daily.t.length, 38);
   const bad = [
@@ -109,8 +132,8 @@ test('JOED-156 model: the endpoint becomes two compact series; anything off the 
     b => { b.dailyCloses.days[2].equityAt = b.dailyCloses.days[3].equityAt; },
     b => { delete b.dailyCloses; },
   ];
-  for (const change of bad) { const b = history(); change(b); assert.throws(() => M.acceptAccountHistory(b), /contract_invalid/); }
-  const lost = history();
+  for (const change of bad) { const b = freshHistory(); change(b); assert.throws(() => M.acceptAccountHistory(b), /contract_invalid/); }
+  const lost = freshHistory();
   lost.dailyCloses.reason = 'contract_invalid';
   lost.dailyCloses.discontinuity = { at: '2026-10-12T08:00:00.000Z', reason: 'contract_invalid', preservedAs: 'account-closes-state.json.damaged-x' };
   lost.reason = 'history_write_failed';
@@ -119,7 +142,7 @@ test('JOED-156 model: the endpoint becomes two compact series; anything off the 
 });
 
 test('account model keeps contract-valid exact values beyond signed 64-bit units', () => {
-  const amount = '9007199254740993.12345678', later = '9007199254740994.12345678', b = history();
+  const amount = '9007199254740993.12345678', later = '9007199254740994.12345678', b = freshHistory();
   b.points[0].account.equity.amount = amount;
   b.dailyCloses.days[0].equity.amount = `-${amount}`;
   const h = M.acceptAccountHistory(b);
@@ -143,7 +166,7 @@ test('JOED-156 model: only a current, exact account value joins the chart, after
   const notExact = ctxFor({ mutate: d => { d.brokerAccount = { ...d.brokerAccount, equity: null, reason: 'not_exact_yet' }; } });
   assert.equal(M.liveObservation(notExact.states.paperAccount, notExact.feeds.data.value), null);
   assert.equal(M.liveObservation(ctx.states.paperAccount, { ...ctx.feeds.data.value, brokerAccount: { ...ctx.feeds.data.value.brokerAccount, observedAt: iso(SNAP + 1000) } }), null);
-  const h = M.acceptAccountHistory(history());
+  const h = accountSeries();
   const short = M.withLive(h.short, live);
   assert.deepEqual([short.t.at(-1), short.u.at(-1), short.live, short.t.length], [SNAP, decimalUnits('28000'), SNAP, h.short.t.length + 1]);
   assert.ok(Array.isArray(short.u) && short.why.at(-1) === 0, 'still compact columns');
@@ -181,7 +204,7 @@ test('JOED-156 model: ranges end now; YTD starts at Vienna midnight on 1 January
 });
 
 test('JOED-156 model: a range without enough history says since when it records, never extrapolates', () => {
-  const h = M.acceptAccountHistory(history());
+  const h = accountSeries();
   const say = (series, range, now = NOW) => words(M.recordingText(M.coverage(series, range, now), series.source, now));
   assert.equal(say(h.daily, '1M'), '', 'a month is recorded');
   assert.equal(say(h.daily, '6M'), 'Recording since 5 Sep · 39 days so far');
@@ -206,7 +229,7 @@ test('JOED-156 model: a range without enough history says since when it records,
 });
 
 test('JOED-156 model: the change over a window is exact, from the value standing at its start', () => {
-  const h = M.acceptAccountHistory(history());
+  const h = accountSeries();
   const live = { t: SNAP, observedAt: valid.data.brokerAccount.observedAt, amount: '28000' };
   const daily = M.withLive(h.daily, live);
   const month = M.rangeChange(daily, M.presetWindow([daily.t[0], NOW], '1M'));
@@ -255,7 +278,7 @@ test('account start keeps its exact safe cents instead of rounding through a bin
 });
 
 test('JOED-156 model: gaps break the line and are hatched; values are never joined across them or drawn past the last one', () => {
-  const h = M.acceptAccountHistory(history());
+  const h = accountSeries();
   const short = h.short;
   const day = [SNAP - 2 * DAY, SNAP];
   const { pts, bands } = M.chartPoints(short, day, NOW);
@@ -285,7 +308,7 @@ test('JOED-156 model: gaps break the line and are hatched; values are never join
 });
 
 test('JOED-156 model: the tooltip names the nearest recorded value, or says none was recorded there and why', () => {
-  const h = M.acceptAccountHistory(history());
+  const h = accountSeries();
   const at = Date.parse('2026-10-14T08:00:00.000Z');
   const near = M.pointNear(h.short, at + 2 * MIN);
   assert.equal(near.stands, true);
@@ -306,7 +329,7 @@ test('JOED-156 model: the tooltip names the nearest recorded value, or says none
 });
 
 test('Account tooltip says no value inside the fixture\'s missing Vienna day', () => {
-  const daily = M.acceptAccountHistory(history()).daily;
+  const daily = accountSeries().daily;
   const missingDay = Date.parse('2026-10-01T08:00:00.000Z'); // 10:00 Vienna
   const { bands } = M.chartPoints(daily, [daily.t[0], daily.t.at(-1)], NOW);
   assert.ok(bands.some(([from, to]) => from < missingDay && missingDay < to), 'the chart marks this instant as a gap');
@@ -317,7 +340,7 @@ test('Account tooltip says no value inside the fixture\'s missing Vienna day', (
 });
 
 test('Account tooltip says no value in the visible gap from stopped recording to now', () => {
-  const short = M.acceptAccountHistory(history()).short;
+  const short = accountSeries().short;
   const now = SNAP + 3 * HOUR, last = short.t.at(-1), inside = last + 5 * MIN;
   const { bands } = M.chartPoints(short, [SNAP - DAY, now], now);
   assert.ok(bands.some(([from, to]) => from === last && to === now && from < inside && inside < to),
@@ -469,7 +492,7 @@ test('JOED-156 fix 3: one resize rule keeps the source’s floor, inside the ran
 });
 
 test('JOED-156 r39: liveTail is the end of chartPoints’ drawing, thinned or not; the points before it never depend on the live value', () => {
-  const h = M.acceptAccountHistory(history()), last = h.short.t.at(-1);
+  const h = accountSeries(), last = h.short.t.at(-1);
   const live = (after, amount) => M.withLive(h.short, { t: last + after, observedAt: iso(last + after), amount });
   // Three days of five-minute values in 200 buckets are thinned; Infinity keeps every one.
   const window = [last - 3 * DAY, last + 15 * MIN], now = last + 15 * MIN;
