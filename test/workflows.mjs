@@ -103,8 +103,9 @@ test('release smoke overlaps bounded probes, drains cancellations and keeps anon
   }
 });
 
-function runnerPolicy(source, name) {
-  const workflow = parse(source, { version: '1.2', uniqueKeys: true });
+const parseWorkflow = source => parse(source, { version: '1.2', uniqueKeys: true });
+const runnerPolicy = (source, name) => checkRunners(parseWorkflow(source), name);
+function checkRunners(workflow, name) {
   assert.ok(workflow && typeof workflow === 'object' && !Array.isArray(workflow), `${name}: workflow mapping required`);
   const triggers = typeof workflow.on === 'string' ? [workflow.on] :
     Array.isArray(workflow.on) ? workflow.on : Object.keys(workflow.on ?? {});
@@ -122,9 +123,9 @@ function runnerPolicy(source, name) {
   return workflow;
 }
 
-const workflows = new Map(files.map(name => [name, readFileSync(new URL(name, directory), 'utf8')]));
-for (const [name, source] of workflows) test(`workflow ${name}: only guarded same-repository jobs can use agm2`, () => {
-  runnerPolicy(source, name);
+const workflows = new Map(files.map(name => [name, parseWorkflow(readFileSync(new URL(name, directory), 'utf8'))]));
+for (const [name, workflow] of workflows) test(`workflow ${name}: only guarded same-repository jobs can use agm2`, () => {
+  checkRunners(workflow, name);
 });
 
 test('only docker and release-set in ci.yml require a fixed hosted runner', () => {
@@ -177,7 +178,7 @@ test('runner expression stays hosted by default and for fork PRs even when opted
   assert.deepEqual(evaluate({ JOEDESK_AGM2: 'on' }, { repository, event_name: 'push', event: {} }, JSON.parse), ['self-hosted', 'agm2']);
 });
 
-const ci = parse(workflows.get('ci.yml'));
+const ci = workflows.get('ci.yml'), nightly = workflows.get('results-nightly.yml');
 const browser = ci.jobs.browser;
 const runBrowser = "steps.paths.outputs.skip != 'true'";
 
@@ -193,23 +194,25 @@ test('browser plan skips only verified server-only merge diffs, including both s
   const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', ...args],
     { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-q');
-  const commit = (...parents) => git('commit-tree', git('write-tree'), '-m', 'fixture', ...parents.flatMap(p => ['-p', p]));
-  const add = name => {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), 'same contents');
-    git('add', '--', name);
-  };
-  add('public/joe/app.js');
-  const base = commit();
-  const output = join(dir, 'outputs');
-  function skipped(changes, overrides = {}) {
-    git('read-tree', base);
-    for (const path of changes) {
-      if (path === '-public/joe/app.js') git('update-index', '--force-remove', path.slice(1));
-      else add(path);
+  const commit = (tree, ...parents) => git('commit-tree', tree, '-m', 'fixture', ...parents.flatMap(p => ['-p', p]));
+  const add = names => {
+    for (const name of names) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), 'same contents');
     }
-    const head = commit(base);
-    const merge = commit(base, head);
+    if (names.length) git('add', '--', ...names);
+  };
+  add(['public/joe/app.js']);
+  const base = commit(git('write-tree'));
+  const output = join(dir, 'outputs');
+  function mergeFor(changes) {
+    git('read-tree', base);
+    if (changes.includes('-public/joe/app.js')) git('update-index', '--force-remove', 'public/joe/app.js');
+    add(changes.filter(path => path !== '-public/joe/app.js'));
+    const tree = git('write-tree'), head = commit(tree, base);
+    return { head, merge: commit(tree, base, head) };
+  }
+  function skipped({ head, merge }, overrides = {}) {
     writeFileSync(output, '');
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
       cwd: dir, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, CHECKOUT: 'success',
@@ -219,17 +222,18 @@ test('browser plan skips only verified server-only merge diffs, including both s
     return readFileSync(output, 'utf8') === 'skip=true\n';
   }
   const server = ['server/storage.mjs', 'server/health.mjs'];
-  assert.equal(skipped(server), true);
-  assert.equal(skipped([]), false);
+  const serverOnly = mergeFor(server);
+  assert.equal(skipped(serverOnly), true);
+  assert.equal(skipped(mergeFor([])), false);
   for (const overrides of [{ CHECKOUT: 'failure' }, { BASE: '' }, { HEAD_SHA: base }, { GITHUB_SHA: '0'.repeat(40) },
     { GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }]) {
-    assert.equal(skipped(server, overrides), false);
+    assert.equal(skipped(serverOnly, overrides), false);
   }
   for (const path of ['-public/joe/app.js', 'public/joe/app.css', 'server.mjs', 'server/new.mjs', 'server/read-model.mjs',
     'server/storage.mjs\nunknown', 'package.json', 'test/package-lock.json', '.github/workflows/ci.yml', 'time.mjs',
     'scripts/browser-p3.mjs', 'scripts/browser/board.mjs', 'scripts/with-browser-lock.sh', 'test/fixtures/some.mjs',
     'fixtures/valid.json', 'contracts/index.mjs', 'unknown']) {
-    assert.equal(skipped([...server, path]), false, path);
+    assert.equal(skipped(mergeFor([...server, path])), false, path);
   }
 });
 
@@ -469,10 +473,12 @@ test('Docker commands avoid privileged builds and host networking; self-hosted b
 });
 
 test('JOED-192 nightly: the full 3-timezone Results suite runs once a night on agm2 only, locked, keeping its screenshots', () => {
-  const nightly = parse(workflows.get('results-nightly.yml'), { version: '1.2', uniqueKeys: true });
   assert.deepEqual(Object.keys(nightly.on).sort(), ['schedule', 'workflow_dispatch']);
   assert.equal(nightly.on.schedule.length, 1, 'exactly one nightly run');
   const [minute, hour, ...rest] = nightly.on.schedule[0].cron.split(' ');
+  assert.match(minute, /^(?:[0-5]?\d)$/);
+  assert.match(hour, /^(?:[01]?\d|2[0-3])$/);
+  assert.ok(Number.isSafeInteger(nightly.jobs.results['timeout-minutes']) && nightly.jobs.results['timeout-minutes'] > 0);
   assert.deepEqual(rest, ['*', '*', '*'], 'daily');
   // The only recurring agm2 constraint is the HNET-433 quiet window, 02:10-04:45
   // UTC. Both the start and the worst-case end (start + timeout) stay outside it.
@@ -505,7 +511,6 @@ test('JOED-192 nightly: the full 3-timezone Results suite runs once a night on a
 });
 
 test('JOED-192 hold contract (AGM-303): held unless SYNCED is fresh and HOLD-ALL absent; HOLD-ALL skips, unconfirmed fails', t => {
-  const nightly = parse(workflows.get('results-nightly.yml'), { version: '1.2', uniqueKeys: true });
   const hold = nightly.jobs.results.steps[0];
   const root = scratch('joed192-hold-');
   t.after(() => discard(root, 'JOED-192 hold contract test'));
@@ -515,10 +520,12 @@ test('JOED-192 hold contract (AGM-303): held unless SYNCED is fresh and HOLD-ALL
   // -5 s bounds exact; FAKE_HOLD_ON_DATE creates HOLD-ALL while SYNCED is read.
   const bin = join(root, 'bin'); mkdirSync(bin);
   const node = JSON.stringify(process.execPath);
+  const gnuDate = spawnSync('date', ['--version'], { encoding: 'utf8' }).stdout?.includes('GNU coreutils');
   writeFileSync(join(bin, 'date'), `#!/bin/sh
 if [ -n "$FAKE_HOLD_ON_DATE" ]; then : > "$FAKE_HOLD_ON_DATE"; fi
 if [ "$*" = "-u +%s" ]; then echo "$FAKE_NOW"; exit 0; fi
 if [ "$1" = "-u" ] && [ "$2" = "-d" ] && [ "$4" = "+%s" ] && [ $# -eq 4 ]; then
+  if [ -n "$DATE_PATH" ]; then PATH="$DATE_PATH" exec date "$@"; fi
   exec ${node} -e 'const t = Date.parse(process.argv[1]); if (!Number.isFinite(t)) process.exit(1); console.log(Math.floor(t / 1000))' "$3"
 fi
 echo "unexpected date $*" >&2; exit 2
@@ -531,7 +538,7 @@ if [ "$1" = "-c" ] && [ $# -eq 3 ]; then
 fi
 echo "unexpected stat $*" >&2; exit 2
 `, { mode: 0o700 });
-  const NOW = Math.floor(Date.now() / 1000);
+  const NOW = Date.parse('2026-10-19T16:00:00Z') / 1000;
   const iso = (offset, zone = 'Z') => new Date((NOW + offset) * 1000).toISOString().replace(/\.\d+Z$/, zone);
   let n = 0;
   const run = ({ holdAll, synced, mtime = 0, holdOnDate = false }) => {
@@ -545,6 +552,7 @@ echo "unexpected stat $*" >&2; exit 2
     writeFileSync(join(files, 'output'), ''); writeFileSync(join(files, 'summary'), '');
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', hold.run], { encoding: 'utf8',
       env: { PATH: `${bin}:${process.env.PATH}`, FAKE_NOW: String(NOW), HOLD_DIR: dir,
+        ...(gnuDate ? { DATE_PATH: process.env.PATH } : {}),
         ...(holdOnDate ? { FAKE_HOLD_ON_DATE: join(dir, 'HOLD-ALL') } : {}),
         GITHUB_OUTPUT: join(files, 'output'), GITHUB_STEP_SUMMARY: join(files, 'summary') } });
     return { status: result.status, output: readFileSync(join(files, 'output'), 'utf8'), log: result.stdout + result.stderr };

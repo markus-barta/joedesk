@@ -111,4 +111,13 @@ test('ambiguous and malformed actions fail with value-free detail before appendi
     assert.throws(() => appendFleetNormalizationAudit(log, { rev: entry.revBefore }, { rev: entry.revAfter }, entry.at), expected);
     assert.deepEqual(log, original);
   }
+  const conflict = { ...entry, reason: 'write_started' };
+  const log = { schema: 'inspr.joe.fleet-config.actions.v1', entries: [entry, conflict] };
+  assert.throws(() => validateFleetActions(log), {
+    message: 'migration_fleet_actions_invalid',
+    detail: [
+      { path: '$.entries[1].id', rule: 'duplicate' },
+      { path: '$.entries[1].reason', rule: 'outcomeMismatch' },
+    ],
+  });
 });

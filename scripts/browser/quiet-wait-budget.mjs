@@ -33,10 +33,14 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
         // Transactions take milliseconds. Do not remove another process's
         // lock: record an abandoned one and let this re-measure skip waiting.
         try {
-          if (Date.now() - (await io.stat(lock)).mtimeMs > 10_000) {
+          const info = await io.stat(lock);
+          if (Date.now() - info.mtimeMs > 10_000) {
             error.staleLock = true;
             throw error;
           }
+          // A regular file cannot be a transaction lock. Leave it alone
+          // and skip the polling deadline for this unavailable store.
+          if (!info.isDirectory()) throw error;
         } catch (statError) {
           if (statError.code === 'ENOENT') continue; // already released, retry now
           throw statError;
@@ -46,10 +50,9 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
       }
     }
     try {
-      let state, before, source = 'existing';
+      let state, source = 'existing';
       try {
-        before = await io.readFile(file, 'utf8');
-        state = JSON.parse(before);
+        state = JSON.parse(await io.readFile(file, 'utf8'));
         if (!state || !Number.isFinite(state.remainingSeconds) || state.remainingSeconds < 0
           || state.remainingSeconds > QUIET_WAIT_SECONDS || typeof state.failed !== 'boolean') {
           throw new SyntaxError('invalid quiet-wait budget');
@@ -61,9 +64,12 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
       }
       // Skipping an exhausted or failed allowance leaves it unchanged.
       // Missing and corrupt budgets must still be written on first use.
-      const result = change(state, source);
+      // Compare parsed state so whitespace in an existing file cannot
+      // turn a read-only skip into a disk write.
+      const before = source === 'existing' ? JSON.stringify(state) : null;
+      const result = await change(state, source);
       const updated = JSON.stringify(state);
-      if (source === 'existing' && updated === before) return result;
+      if (updated === before) return result;
       const temporary = `${file}.${randomUUID()}.tmp`;
       let written = false;
       try {

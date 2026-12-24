@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { NOW, at } from '../scripts/browser/board.mjs';
 import { CI_GUARD, TIMING_GUARDS, decideTaskGuard, runBudget } from '../scripts/browser/budget.mjs';
 import { loadBudget, observeBudgetTasks, attributeBudgetTasks } from '../scripts/browser/budget-tasks.mjs';
-import { runResultsBudget } from '../scripts/browser/results-budget.mjs';
+import { resultsBudgetTable, runResultsBudget } from '../scripts/browser/results-budget.mjs';
 import { assessBudgetCheck, budgetAttemptLine, waitForQuietHost } from '../scripts/browser/machine-load.mjs';
 import * as guards from '../scripts/browser/ratio-guard.mjs';
 import { VIEWPORTS } from '../scripts/browser/shots.mjs';
@@ -157,6 +157,46 @@ test('Results batches all 11 switches per document with independent paints and t
   assert.equal(batches, 3);
   assert.deepEqual(events, VIEWPORTS.flatMap(() => clicks.flatMap(selector => [selector, 'frame', 'frame', 30])));
   for (const row of rows) assert.deepEqual([row.switches, row.switchWorst, ...row.longTasks], [11, 11, 60]);
+});
+
+test('Results rejects missing worker and damaged task timings and removes both hooks on failure', async () => {
+  for (const [failure, message] of [
+    ['load', /load failed/], ['worker', /Results worker arrival time/], ['task', /Invalid Results long-task timing/],
+  ]) {
+    const calls = [], window = { __joedesk: { timings: [], worker: () => true } };
+    const page = {
+      s(method, params) {
+        calls.push(method);
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+          runInNewContext(params.source, { window, PerformanceObserver: class {
+            observe() {}
+            takeRecords() { return [{ startTime: 100, duration: null }]; }
+          } });
+        }
+        if (method === 'Page.removeScriptToEvaluateOnNewDocument') assert.equal(params.identifier, 'observer');
+        return { identifier: 'observer' };
+      },
+      evaluate(source) {
+        if (failure === 'task' && source.includes('.click()')) return 100;
+        return runInNewContext(source, { window });
+      },
+    };
+    await assert.rejects(exercise(runResultsBudget, page, {
+      scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }),
+      newBoard: () => ({ setNow() {}, push: () => ({ status: 200 }) }),
+      serve: () => () => calls.push('unserve'),
+      load() { if (failure === 'load') throw new Error('load failed'); },
+      waitForQuiet: assert.fail,
+    }), message);
+    assert.deepEqual(calls, ['Page.addScriptToEvaluateOnNewDocument', 'Page.removeScriptToEvaluateOnNewDocument', 'unserve']);
+  }
+});
+
+test('Results tables retain the worst task and exact breach count on large traces', () => {
+  const longTasks = Array(200_000).fill(50);
+  longTasks.push(CI_GUARD.taskMs, 175);
+  const table = resultsBudgetTable([{ viewport: '390', phase: 'results', switchWorst: 4, switches: 11, longTasks }], CI_GUARD);
+  assert.match(table, /4\.0 \| 11 \| 175\.0 \| 200002 \| 2 \|/);
 });
 
 test('Board builds nine inputs once and observes five Desk and three History updates per fresh live board', async () => {

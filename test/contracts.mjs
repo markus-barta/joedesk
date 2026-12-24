@@ -6,7 +6,9 @@ import { resolveRef } from '../contracts/schema-validator.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { panelState, panelStates, MONEY_FIELDS } from '../contracts/panel-state.mjs';
+import positionsNull from '../fixtures/positions-null.json' with { type: 'json' };
 import './validation-v1.mjs';
+import './pin-staging.mjs';
 
 const samples = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const at = '2026-10-14T17:42:22.000Z';
@@ -51,9 +53,11 @@ test('only the documented JSON Schema vocabulary is used; every field has exactl
       walk(target.schema, target.root, owner, path);
     }
     if (schema.properties) for (const [key, field] of Object.entries(schema.properties)) {
-      assert.ok(allowedOwners.has(field['x-owner'] ?? owner), `${path}.${key}: missing owner`);
-      owners[`${path}.${key}`] = field['x-owner'] ?? owner;
-      walk(field, root, field['x-owner'] ?? owner, `${path}.${key}`);
+      const fieldPath = `${path}.${key}`, fieldOwner = field['x-owner'] ?? owner;
+      assert.ok(allowedOwners.has(fieldOwner), `${fieldPath}: missing owner`);
+      if (Object.hasOwn(owners, fieldPath)) assert.equal(owners[fieldPath], fieldOwner, `${fieldPath}: conflicting owners`);
+      owners[fieldPath] = fieldOwner;
+      walk(field, root, fieldOwner, fieldPath);
     }
     for (const child of [...(schema.anyOf || []), ...(schema.allOf || []), ...(schema.contains ? [schema.contains] : [])]) walk(child, root, owner, path);
     if (schema.items) walk(schema.items, root, owner, `${path}[]`);
@@ -178,7 +182,7 @@ test('rev 8 positions: panel reason applies only under the unchanged session-una
 
 test('rev 8 positions: reasoned rev 7 payloads stay valid; KEEP identity and reason ordering survive', () => {
   assert.deepEqual(REASONS.slice(31, 33), ['not_exact_yet', 'source_unavailable']);
-  const data = JSON.parse(readFileSync(new URL('../fixtures/positions-null.json', import.meta.url)));
+  const data = copy(positionsNull);
   assert.equal(validateContract('data', data).ok, true);
   assert.equal(Object.hasOwn(data.brokerAccount, 'cash'), false);
   const rev7 = copy(data);
@@ -236,7 +240,7 @@ test('rev 9 positions: a desk reason contradicts an assigned desk or KEEP; legac
       row.symbol = symbol; row.scope = 'keep'; row.desk = null; row.reasons = { desk: 'desk_unmapped' };
       rejects(validateContract('data', data, { stage }), 'contradictoryDesk', '$.positions.rows[0].reasons.desk');
     }
-    const rev8 = JSON.parse(readFileSync(new URL('../fixtures/positions-null.json', import.meta.url)));
+    const rev8 = copy(positionsNull);
     rev8.brokerAccount.cash = { amount: '12345.67890123', currency: 'EUR' };
     assert.equal(validateContract('data', stage === 'ingress' ? ingress(rev8) : rev8, { stage }).ok, true, 'revision 8 stays accepted');
   }

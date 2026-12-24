@@ -1,24 +1,53 @@
 #!/usr/bin/env node
 // Print a candidate only. A coordinator commits calibration after LEAD review.
-import { readFileSync } from 'node:fs';
+import { isUtf8 } from 'node:buffer';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { PROBE_WIDTHS, PROBE_KINDS, validateCalibration, validateCalibrationSource } from './browser/ratio-guard.mjs';
 
 export function readProbeEvidence(text) {
   try { return [JSON.parse(text)].flat(); } catch { /* Markdown evidence blocks below. */ }
-  const records = [...text.matchAll(/```json\s*\n([\s\S]*?)\n```/g)].flatMap(match => {
-    const value = JSON.parse(match[1]);
-    return value?.source && Array.isArray(value.traces) ? [value] : [];
-  });
+  const records = [];
+  for (const match of text.matchAll(/```json\s*\n([\s\S]*?)\n```/g)) {
+    let value;
+    try { value = JSON.parse(match[1]); }
+    catch { throw new Error('Invalid JSON in quiet-probe evidence block'); }
+    if (value && (Object.hasOwn(value, 'source') || Object.hasOwn(value, 'traces'))) records.push(value);
+  }
   if (!records.length) throw new Error('No lossless quiet-probe JSON evidence found; use JOED-187 index.md or JSON evidence');
   return records;
 }
+// A run can be split across many phase files. Bound open files and report
+// the first bad input in argument order, regardless of read completion order.
+export async function readProbeFiles(files, read = readFile) {
+  const records = [];
+  for (let i = 0; i < files.length; i += 4) {
+    const batch = await Promise.allSettled(files.slice(i, i + 4).map(async file => read(file)));
+    for (const [j, result] of batch.entries()) {
+      try {
+        if (result.status === 'rejected') throw new Error(`read failed (${result.reason?.code ?? 'unknown'})`);
+        if (!isUtf8(result.value)) throw new Error('Invalid UTF-8');
+        const inputs = readProbeEvidence(result.value.toString('utf8'));
+        if (!inputs.length) throw new Error('No quiet run evidence');
+        for (const input of inputs) records.push(input);
+      } catch (error) {
+        throw new Error(`Evidence file ${i + j + 1}: ${error.message}`, { cause: error });
+      }
+    }
+  }
+  return records;
+}
+
 // Only sort the private numeric samples. The same ordering supplies the
 // spread without two more passes or spreading every sample as an argument.
 const sampleStats = samples => {
   samples.sort((a, b) => a - b);
   const i = Math.floor(samples.length / 2);
-  const median = samples.length % 2 ? samples[i] : (samples[i - 1] + samples[i]) / 2;
+  let median = samples[i];
+  if (samples.length % 2 === 0) {
+    const sum = samples[i - 1] + samples[i];
+    median = Number.isFinite(sum) ? sum / 2 : samples[i - 1] / 2 + samples[i] / 2;
+  }
   return { median, min: samples[0], max: samples.at(-1) };
 };
 const fields = ['layoutMedianMs', 'jsMedianMs', 'medianMs'];
@@ -29,8 +58,8 @@ function grid(cell) {
 }
 
 export function analyzeProbeCalibration(records) {
-  if (!records.length) throw new Error('No quiet run evidence');
-  const host = records[0].source?.host, chrome = records[0].source?.chrome;
+  if (!Array.isArray(records) || !records.length) throw new Error('No quiet run evidence');
+  const host = records[0]?.source?.host, chrome = records[0]?.source?.chrome;
   const runs = new Map(), seen = new Set();
   const grouped = grid(() => Object.fromEntries(fields.map(key => [key, []])));
   const cold = Object.fromEntries(PROBE_WIDTHS.map(width => [width, []]));
@@ -43,6 +72,7 @@ export function analyzeProbeCalibration(records) {
     if (runs.size > 5) throw new Error('Use 1–5 quiet CI runs');
     const run = runs.get(id);
     for (const row of record.traces) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error(`Invalid probe trace in ${id}`);
       const load1 = row.load1 ?? row.machineLoad?.loadavg?.[0];
       if (!Number.isFinite(load1) || load1 < 0 || load1 >= 5) throw new Error('Refusing calibration: load1 must be known and < 5 for every attempt');
       if (!PROBE_WIDTHS.includes(row.viewport) || !PROBE_KINDS.includes(row.kind)) throw new Error('Unknown probe width/kind');
@@ -88,7 +118,7 @@ export function calibrateProbe(records) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     if (process.argv.length < 3) throw new Error('Usage: node scripts/probe-calibrate.mjs <index.md or JSON evidence files from 1–5 quiet CI runs>');
-    const records = process.argv.slice(2).flatMap(file => readProbeEvidence(readFileSync(file, 'utf8')));
+    const records = await readProbeFiles(process.argv.slice(2));
     const { record, spread, coldLiveRatio } = analyzeProbeCalibration(records);
     for (const width of PROBE_WIDTHS) {
       for (const kind of PROBE_KINDS) console.error(`${width}/${kind} spread (ms): ${fields.map(key => `${key} ${spread[width][kind][key].min.toFixed(1)}–${spread[width][kind][key].max.toFixed(1)}`).join(', ')}`);
