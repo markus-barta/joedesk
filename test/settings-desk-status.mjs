@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import './fixtures/preview-dom.mjs';
-import { at, valid } from '../scripts/browser/board.mjs';
+import { at } from './board-http-fixture.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 
 const { deskStatusSummary } = await import('../public/joe/settings-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');

@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
-import { beforeEach, test } from 'node:test';
+import { test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import './register-browser-contracts.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
 import { createBoardSettingsStore, validateBoardSettings, BOARD_SETTINGS_MAX_BYTES } from '../server/board-settings.mjs';
 import { boardSettingsDiagnostics } from '../public/joe/board-settings-validation.js';
 
 const { accountStart } = await import('../public/joe/board-settings.js');
 const { createBoardSettings } = await import('../public/joe/board-settings-write.js');
 const { freshPageSession } = await import('./fixtures/board-session.mjs');
-
-beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
 
 function settingsClient(t, options) {
   const client = createBoardSettings(options);
@@ -21,14 +19,18 @@ function settingsClient(t, options) {
 }
 
 const value = { accountStart: { amountEur: 12.34, date: '2024-02-29' } };
-function temporary(t) { const root = scratch('joed-155-store-'); t.after(() => discard(root, 'board settings unit test')); return root; }
+const temporary = boardStoreFactory('joed-155-store-');
 
-test('missing, unset and corrupt storage never invent an account start', t => {
-  const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
+test('missing, unset and corrupt storage never invent an account start', () => {
+  const dataDir = temporary(), file = path.join(dataDir, 'board-settings.json');
   const store = createBoardSettingsStore({ dataDir });
   assert.deepEqual(store.read(), { accountStart: null, reason: 'missing' });
   assert.equal(fs.existsSync(file), false, 'reading missing storage does not create it');
-  for (const body of ['{', '{}', 'null', JSON.stringify({ ...value, policy: 'paper' }), ' '.repeat(BOARD_SETTINGS_MAX_BYTES + 1)]) {
+  const padded = JSON.stringify(value).padEnd(BOARD_SETTINGS_MAX_BYTES);
+  fs.writeFileSync(file, padded);
+  assert.deepEqual(store.read(), { ...value, reason: null });
+  for (const body of ['{', '{}', 'null', JSON.stringify({ ...value, policy: 'paper' }),
+    ' '.repeat(BOARD_SETTINGS_MAX_BYTES + 1), padded + ' ']) {
     fs.writeFileSync(file, body);
     assert.deepEqual(store.read(), { accountStart: null, reason: 'invalid' });
   }
@@ -36,8 +38,8 @@ test('missing, unset and corrupt storage never invent an account start', t => {
   assert.deepEqual(store.read(), { accountStart: null, reason: 'unset' });
 });
 
-test('store writes only its own bounded private file, reads after restart and refuses invalid replacements', t => {
-  const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
+test('store writes only its own bounded private file, reads after restart and refuses invalid replacements', () => {
+  const dataDir = temporary(), file = path.join(dataDir, 'board-settings.json');
   const store = createBoardSettingsStore({ dataDir });
   assert.deepEqual(store.save(value), { ...value, reason: null });
   assert.deepEqual(createBoardSettingsStore({ dataDir }).read(), { ...value, reason: null });
@@ -51,14 +53,14 @@ test('store writes only its own bounded private file, reads after restart and re
   assert.deepEqual(store.read(), { ...value, reason: null });
 });
 
-test('unreadable storage is unset with a distinct reason', t => {
-  const dataDir = temporary(t);
+test('unreadable storage is unset with a distinct reason', () => {
+  const dataDir = temporary();
   fs.mkdirSync(path.join(dataDir, 'board-settings.json'));
   assert.deepEqual(createBoardSettingsStore({ dataDir }).read(), { accountStart: null, reason: 'unreadable' });
 });
 
-test('board saves refuse linked destinations and changing or revoked proxy records', t => {
-  const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
+test('board saves refuse linked destinations and changing or revoked proxy records', () => {
+  const dataDir = temporary(), file = path.join(dataDir, 'board-settings.json');
   const store = createBoardSettingsStore({ dataDir });
   store.save(value);
   const original = fs.readFileSync(file);
@@ -84,7 +86,7 @@ test('board saves refuse linked destinations and changing or revoked proxy recor
 });
 
 test('a concurrent board reader sees complete values on either side of the rename', t => {
-  const dataDir = temporary(t), reader = createBoardSettingsStore({ dataDir });
+  const dataDir = temporary(), reader = createBoardSettingsStore({ dataDir });
   reader.save(value);
   const rename = fs.renameSync;
   const seen = [];
@@ -97,8 +99,8 @@ test('a concurrent board reader sees complete values on either side of the renam
   assert.deepEqual(seen, [{ ...value, reason: null }, cleared]);
 });
 
-test('invalid board writes identify the field and leave the last saved bytes intact', t => {
-  const dataDir = temporary(t), file = path.join(dataDir, 'board-settings.json');
+test('invalid board writes identify the field and leave the last saved bytes intact', () => {
+  const dataDir = temporary(), file = path.join(dataDir, 'board-settings.json');
   const store = createBoardSettingsStore({ dataDir });
   const draft = structuredClone(value);
   const receipt = store.save(draft);
@@ -178,7 +180,15 @@ test('unexpected keys, objects and arbitrary text stay out of board diagnostics 
 });
 
 const response = (body, status = 200) => ({ status, json: async () => body });
-test('page accessor starts unset; private reads and saves expose only validated server values', async t => {
+// Only browser cases own a session. Avoid installing a file-wide hook on
+// storage tests or unrelated suites running in the same process.
+function pageTest(name, run) {
+  test(name, t => {
+    t.after(freshPageSession());
+    return run(t);
+  });
+}
+pageTest('page accessor starts unset; private reads and saves expose only validated server values', async t => {
   assert.equal(accountStart(), null);
   const calls = [];
   const client = settingsClient(t, { fetcher: async (...args) => { calls.push(args); return response({ ok: true, ...value, reason: null }); } });
@@ -196,7 +206,7 @@ test('page accessor starts unset; private reads and saves expose only validated 
   assert.equal(calls.length, 2);
 });
 
-test('client hides account start on failed or invalid reads and accepts missing/unset reasons', async t => {
+pageTest('client hides account start on failed or invalid reads and accepts missing/unset reasons', async t => {
   let body = { ...value, reason: null }, status = 200;
   const client = settingsClient(t, { fetcher: async () => response(body, status) });
   await client.refresh();
@@ -211,17 +221,46 @@ test('client hides account start on failed or invalid reads and accepts missing/
   assert.equal((await client.refresh()).ok, false); assert.equal(client.accountStart(), null);
 });
 
-test('late GET cannot overwrite a newer save; background refresh does not race an active save', async t => {
-  let resolveRead, resolveSave;
-  const client = settingsClient(t, { fetcher: (_, options) => new Promise(resolve => { if (options.method === 'GET') resolveRead = resolve; else resolveSave = resolve; }) });
+pageTest('late GET cannot overwrite a newer save; background refresh does not race an active save', async t => {
+  const get = Promise.withResolvers(), post = Promise.withResolvers();
+  const client = settingsClient(t, { fetcher: (_, options) => options.method === 'GET' ? get.promise : post.promise });
   const read = client.refresh(), save = client.save(value);
   assert.equal((await client.refresh()).ok, false);
-  resolveSave(response({ ok: true, ...value, reason: null })); await save;
-  resolveRead(response({ accountStart: null, reason: 'missing' })); await read;
+  post.resolve(response({ ok: true, ...value, reason: null }));
+  assert.deepEqual(await save, { ok: true });
+  get.resolve(response({ accountStart: null, reason: 'missing' }));
+  assert.equal((await read).ok, false);
   assert.deepEqual(client.accountStart(), value.accountStart);
 });
 
-test('a save needs a success receipt for the exact reviewed amount/date', async t => {
+pageTest('expiry while a save receipt is pending freezes the last confirmed account start', async t => {
+  const { boardSession } = await import('../public/joe/transport.js');
+  const reading = Promise.withResolvers(), receipt = Promise.withResolvers();
+  const calls = [], changes = [];
+  const client = settingsClient(t, {
+    changed: () => changes.push(client.snapshot()),
+    fetcher: async (_, { method }) => {
+      calls.push(method);
+      if (method === 'GET') return response({ ...value, reason: null });
+      return { status: 200, json() { reading.resolve(); return receipt.promise; } };
+    },
+  });
+  assert.deepEqual(await client.refresh(), { ok: true });
+  const save = client.save({ accountStart: null });
+  await reading.promise;
+  boardSession.observe('/joe/state.json', { status: 401 });
+  receipt.resolve({ ok: true, accountStart: null, reason: 'unset' });
+  const outcome = await save;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.abandoned, true);
+  assert.equal((await client.save(value)).ok, false);
+  assert.equal((await client.refresh()).ok, false);
+  assert.deepEqual(calls, ['GET', 'POST']);
+  assert.deepEqual(changes, [{ ...value, reason: null }]);
+  assert.deepEqual(client.snapshot(), { ...value, reason: null });
+});
+
+pageTest('a save needs a success receipt for the exact reviewed amount/date', async t => {
   let body;
   const client = settingsClient(t, { fetcher: async () => response(body) });
   for (body of [{ ...value, reason: null }, { ok: false, ...value, reason: null },
@@ -232,18 +271,18 @@ test('a save needs a success receipt for the exact reviewed amount/date', async 
   }
 });
 
-test('fetch/body timeouts abort, hide the base, release the save lock and ignore late answers', async t => {
+pageTest('fetch/body timeouts abort, hide the base, release the save lock and ignore late answers', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   for (const stage of ['fetch', 'body']) {
-    let release, signal, readingBody = false;
-    const late = new Promise(resolve => { release = resolve; });
+    let signal, readingBody = false;
+    const late = Promise.withResolvers(), reading = Promise.withResolvers();
     const client = settingsClient(t, { timeoutMs: 5, fetcher: async (_, options) => {
       signal = options.signal;
-      if (stage === 'fetch') return late;
-      return { status: 200, json: () => { readingBody = true; return late; } };
+      if (stage === 'fetch') return late.promise;
+      return { status: 200, json: () => { readingBody = true; reading.resolve(); return late.promise; } };
     } });
     const pending = client.save(value);
-    await nextTurn();
+    if (stage === 'body') await reading.promise;
     assert.equal(readingBody, stage === 'body');
     t.mock.timers.tick(4);
     assert.equal(signal.aborted, false);
@@ -253,7 +292,7 @@ test('fetch/body timeouts abort, hide the base, release the save lock and ignore
     assert.equal(signal.aborted, true);
     assert.deepEqual(client.snapshot(), { accountStart: null, reason: 'refresh_failed' });
     const body = { ok: true, ...value, reason: null };
-    release(stage === 'fetch' ? response(body) : body);
+    late.resolve(stage === 'fetch' ? response(body) : body);
     await nextTurn();
     assert.equal(client.accountStart(), null);
     const retry = await client.save(value);
@@ -261,7 +300,7 @@ test('fetch/body timeouts abort, hide the base, release the save lock and ignore
   }
 });
 
-test('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe independently', async t => {
+pageTest('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe independently', async t => {
   const board = await import('../public/joe/board-settings.js');
   const calls = [];
   let offSettings, offHero;
@@ -282,7 +321,7 @@ test('JOED-155 Low 4: Settings and hero listeners coexist and unsubscribe indepe
   }
 });
 
-test('Board saves reject accessor and serialization hooks before sending anything', async t => {
+pageTest('Board saves reject accessor and serialization hooks before sending anything', async t => {
   let calls = 0;
   const client = settingsClient(t, { fetcher: async () => { calls++; return response({ ok: true, ...value, reason: null }); } });
   const start = { ...value.accountStart };
@@ -297,7 +336,7 @@ test('Board saves reject accessor and serialization hooks before sending anythin
   assert.equal(calls, 1);
 });
 
-test('Board receipts must match the submitted snapshot through double clicks and caller edits', async t => {
+pageTest('Board receipts must match the submitted snapshot through double clicks and caller edits', async t => {
   const calls = [];
   const client = settingsClient(t, { fetcher: (_, init) => new Promise(resolve => calls.push({ init, resolve })) });
   const draft = structuredClone(value);
@@ -318,7 +357,7 @@ test('Board receipts must match the submitted snapshot through double clicks and
   assert.equal(client.accountStart().amountEur, 99);
 });
 
-test('Only an explicit unset receipt confirms clearing the account start', async t => {
+pageTest('Only an explicit unset receipt confirms clearing the account start', async t => {
   let reason;
   const client = settingsClient(t, { fetcher: async () => response({ ok: true, accountStart: null, reason }) });
   for (reason of ['missing', 'invalid', 'unreadable']) {
@@ -332,7 +371,7 @@ test('Only an explicit unset receipt confirms clearing the account start', async
   assert.equal(client.snapshot().reason, 'unset');
 });
 
-test('A rendering error cannot turn a confirmed write into a failure or skip another listener', async t => {
+pageTest('A rendering error cannot turn a confirmed write into a failure or skip another listener', async t => {
   const board = await import('../public/joe/board-settings.js');
   const { saveBoardSettings } = await import('../public/joe/board-settings-write.js');
   const failure = new Error('render failed'), errors = [], seen = [];

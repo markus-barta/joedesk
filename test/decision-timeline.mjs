@@ -9,12 +9,28 @@ const { createObservedEvents, filterTimeline, timelineCounts, OBSERVED_EVENTS_KE
 const { patch } = await import('../public/joe/ui.js');
 const { eventsHtml } = await builders('history.js', ['eventsHtml']);
 const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-const at = seconds => new Date(Date.parse('2026-10-25T00:30:00.000Z') + seconds * 1000).toISOString();
+const start = Date.parse('2026-10-25T00:30:00.000Z');
+const at = seconds => new Date(start + seconds * 1000).toISOString();
 const desk = { id: 'j', state: 'working', action: 'Watching' };
 const snapshot = (seconds, ...desks) => ({ generatedAt: at(seconds), desks, source: { label: 'Paper book' } });
 
+// Parse the real page once. The preview DOM has no cloneNode, so copy
+// just the list's panel with fresh attributes, styles and parent links.
+const panelTemplate = htmlDocument(html).getElementById('events').parentElement;
+function copyPanel(node, parent) {
+  if (typeof node === 'string') return node;
+  const copy = new node.constructor(node.tagName, { ...node.attributes }, parent);
+  copy.children = node.children.map(child => copyPanel(child, copy));
+  return copy;
+}
+function timelineDocument() {
+  const doc = htmlDocument('');
+  doc.children.push(copyPanel(panelTemplate, doc));
+  return doc;
+}
+
 function view(storage = null) {
-  const list = htmlDocument(html).getElementById('events');
+  const list = timelineDocument().getElementById('events');
   const events = createObservedEvents(storage, list);
   return { events, list, title: () => list.parentElement.querySelector('h2').textContent,
     render() {
@@ -37,10 +53,11 @@ function stored(events) {
 // Exercise the immediate change handler and the regular History patch that
 // follows it. The preview DOM does not implement native select defaults.
 function interactiveView(t, storage) {
-  const saved = globalThis.document;
-  t.after(() => { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; });
-  globalThis.document = htmlDocument(html);
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => { if (saved) Object.defineProperty(globalThis, 'document', saved); else delete globalThis.document; });
+  globalThis.document = timelineDocument();
   const list = document.getElementById('events'), events = createObservedEvents(storage);
+  t.after(events.dispose);
   const render = () => patch(list, eventsHtml({ events }));
   render();
   const panel = list.parentElement;

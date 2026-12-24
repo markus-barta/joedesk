@@ -10,11 +10,15 @@ const files = Object.fromEntries(readdirSync(root).filter(name => name.endsWith(
   .map(name => [name, readFileSync(new URL(name, root), 'utf8')]));
 const source = readFileSync(new URL('../scripts/check-joe-ui.mjs', import.meta.url), 'utf8');
 // Compile the actual writer guard once. Each candidate gets a fresh context.
-const guard = new Script(source.slice(source.indexOf("const WRITER ="),
-  source.indexOf('for (const [name, text] of modules) {\n  required(!/\\bmode')));
-function failures(extra = {}) {
-  const candidate = { ...files, ...extra }, errors = [];
-  guard.runInNewContext({ files: candidate, modules: Object.entries(candidate),
+const start = source.indexOf('const WRITER =');
+const end = source.indexOf('for (const [name, text] of modules) {\n  required(!/\\bmode', start);
+assert.ok(start >= 0 && end > start, 'locate the complete writer guard in check-joe-ui');
+const guard = new Script(source.slice(start, end));
+function failures(modules = files) {
+  // Scan the full tree once. The loop checks each module independently,
+  // while the facade and both writers always need the complete file map.
+  const errors = [];
+  guard.runInNewContext({ files: { ...files, ...modules }, modules: Object.entries(modules),
     required: (ok, message) => { if (!ok) errors.push(message); } });
   return errors;
 }
@@ -30,8 +34,21 @@ test('JOED-155 Low 5: real writer import guard rejects factory, aliases, namespa
     "export * from './board-settings-write.js';",
   ]) {
     for (const name of ['other.js', 'fleet-write.js']) {
-      assert.ok(failures({ [name]: text }).some(error => /only Settings/.test(error)), `${name}: ${text}`);
+      assert.ok(failures({ [name]: text }).includes(`${name}: only Settings may import the board display writer`), `${name}: ${text}`);
     }
+  }
+});
+
+test('the display writer must validate same-origin requests and stay off feed and policy routes', () => {
+  const name = 'board-settings-write.js', writer = files[name];
+  for (const [from, to, diagnostic] of [
+    ["credentials: 'same-origin'", "credentials: 'include'", 'validated same-origin display writes'],
+    ['validateBoardSettings(value)', 'null', 'validated same-origin display writes'],
+    ['./board-settings.json', './other.json', 'display writes stay on the board settings route through the shared transport'],
+    ['./board-settings.json', './inbox', 'display settings never write feeds or fleet policy'],
+    ['./board-settings.json', './fleet-config/propagate', 'display settings never write feeds or fleet policy'],
+  ]) {
+    assert.ok(failures({ [name]: writer.replace(from, to) }).includes(`${name}: ${diagnostic}`), from + ' → ' + to);
   }
 });
 
@@ -46,5 +63,10 @@ test('plain Node maps the browser contract URL to the real contracts package', a
 test('JOED-155 Low 5: page facade exports no writable client or save capability', async () => {
   const board = await import('../public/joe/board-settings.js');
   assert.deepEqual(Object.keys(board).sort(), ['accountStart', 'boardSettingsState', 'onBoardSettingsChange', 'refreshBoardSettings', 'validateBoardSettings'].sort());
-  assert.ok(failures({ 'board-settings.js': files['board-settings.js'] + "\nexport * from './board-settings-write.js';" }).length);
+  for (const extra of ['*', '{ saveBoardSettings as refresh }', '{ createBoardSettings }']) {
+    const facade = files['board-settings.js'] + `\nexport ${extra} from './board-settings-write.js';`;
+    assert.deepEqual(failures({ 'board-settings.js': facade }), [
+      'board-settings.js: only Settings may access saves; the page facade exports only the named read APIs and validation',
+    ]);
+  }
 });
