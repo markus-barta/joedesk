@@ -33,13 +33,13 @@ if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fi
     nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
   export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
   }
-  const M = await import('../public/joe/results-model.js');
-  const { decimalUnits } = await import('../contracts/decimal.mjs');
-  const { priorRollupBase, priorRollupPercent } = await import('../test/fixtures/period-base-reference.mjs');
+  const [M, { decimalUnits }, { priorRollupBase, priorRollupPercent }] = await Promise.all([
+    import('../public/joe/results-model.js'), import('../contracts/decimal.mjs'), import('../test/fixtures/period-base-reference.mjs'),
+  ]);
 
   const value = largeResults(NOW), ix = M.indexResults(value), { snapshot } = scenario(NOW);
-  const today = M.viennaDate(Date.parse(NOW)), all = [...M.DESK_IDS];
-  const inputs = { today, nowMs: Date.parse(NOW), cuts: [],
+  const nowMs = Date.parse(NOW), today = M.viennaDate(nowMs), all = [...M.DESK_IDS];
+  const inputs = { today, nowMs, cuts: [],
     todayUnits: all.map(id => decimalUnits(snapshot.desks.find(d => d.id === id).money.equity.amount)) };
   const previous = M.stepAnchor('month', today, -1, today, ix.meta.trackingStart);
   const selected = previous.slice(0, 8) + '01';

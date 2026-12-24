@@ -12,9 +12,12 @@ const contracts = ['index.mjs', 'schema-validator.mjs', 'semantics.mjs', 'vienna
   'manifest.json', 'data.schema.json', 'history.schema.json', 'results.schema.json',
   'fleet-config.schema.json', 'healthz.schema.json', 'common.schema.json', 'reason.schema.json'];
 const paths = [...contracts.map(name => '/contracts/' + name), '/fixtures/valid.json'];
-const files = new Map(await Promise.all(paths.map(async path => [
-  path, await readFile(new URL('..' + path, import.meta.url)),
-])));
+const files = new Map();
+async function loadFiles() {
+  await Promise.all(paths.map(async path => {
+    files.set(path, await readFile(new URL('..' + path, import.meta.url)));
+  }));
+}
 const page = `<!doctype html><body>pending<script type="module">
 try {
   // Product telemetry modules must not depend on layout or storage access.
@@ -62,10 +65,12 @@ const server = createServer((req, res) => {
   res.end(file);
 });
 async function verify(browser, url) {
-  const tab = await openPage(browser);
+  // Chrome can start the renderer while the fixed allowlist is being read.
+  // Navigation still requires every module, schema and fixture to be present.
+  const [tab] = await Promise.all([openPage(browser), loadFiles()]);
   functionalWaits(tab);
   const navigation = await tab.s('Page.navigate', { url });
-  if (navigation.errorText) throw new Error('Browser navigation failed');
+  if (!navigation || navigation.errorText) throw new Error(`Browser navigation failed: ${navigation?.errorText || 'missing response'}`);
   await waitFor(tab, `location.href === ${JSON.stringify(url)} && document.readyState === 'complete' &&
     (document.body.textContent === 'contract-browser-ok' || document.body.textContent.startsWith('FAILED:'))`);
   assert.equal(await tab.evaluate('document.body.outerHTML'), '<body>contract-browser-ok</body>');

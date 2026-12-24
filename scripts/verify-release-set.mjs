@@ -69,12 +69,14 @@ export function parseJSON(bytes, name) {
 export function readEvidenceJSON(file, name) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = fstatSync(fd);
+    const stat = fstatSync(fd, { bigint: true });
     requireThat(stat.isFile() && stat.size <= MAX_BYTES, `${name}: expected regular file up to 16 MiB`);
-    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    const bytes = Buffer.allocUnsafe(Number(stat.size) + 1);
     let size = 0;
     for (let n; (n = readSync(fd, bytes, size, bytes.length - size)) > 0;) size += n;
-    requireThat(size === stat.size, `${name}: file size changed while reading`);
+    const end = fstatSync(fd, { bigint: true });
+    requireThat(size === Number(stat.size) && end.size === stat.size, `${name}: file size changed while reading`);
+    requireThat(end.ctimeNs === stat.ctimeNs, `${name}: file changed while reading`);
     return parseJSON(bytes.subarray(0, size), name);
   } finally { closeSync(fd); }
 }
@@ -85,32 +87,10 @@ function git(root, args, input) {
 
 // Request by object ID, never by a newline-delimited path. Frame by byte
 // length so binary blobs, repeated objects and embedded newlines stay exact.
-function committedBlobs(root, commit) {
+function committedBlobs(root, tree) {
   const metadata = ['release.json', 'release/preparation.json', 'release/contracts.json', 'release/closure.json', 'scripts/check-release.mjs'];
-  const listing = git(root, ['ls-tree', '-rlz', '--full-tree', commit, '--', 'contracts/', ...metadata]);
-  const files = new Map(), entries = [];
-  function record(path, bytes) {
-    if (path.startsWith('contracts/')) entries.push({ path, size: bytes.length, sha256: sha256(bytes) });
-    // Keep only metadata after hashing each batch. Copy slices to allow the
-    // rest of the batch to be released even when it contains the manifest.
-    if (metadata.includes(path) || path === 'contracts/manifest.json') files.set(path, Buffer.from(bytes));
-  }
-  let batch = [], batchSize = 0;
-  function flush() {
-    if (!batch.length) return;
-    const bytes = git(root, ['cat-file', '--batch'], batch.map(f => f.id + '\n').join(''));
-    let offset = 0;
-    for (const { id, size, name } of batch) {
-      const header = `${id} blob ${size}\n`;
-      const start = offset + header.length, end = start + size;
-      requireThat(bytes.toString('utf8', offset, start) === header && bytes[end] === 10, 'source: invalid Git blob response');
-      record(name, bytes.subarray(start, end));
-      offset = end + 1;
-    }
-    requireThat(offset === bytes.length, 'source: unexpected Git blob data');
-    batch = [];
-    batchSize = 0;
-  }
+  const listing = git(root, ['ls-tree', '-rlz', '--full-tree', tree, '--', 'contracts/', ...metadata]);
+  const files = new Map(), entries = [], objects = new Map();
   for (const line of new TextDecoder('utf-8', { fatal: true }).decode(listing).split('\0')) {
     if (!line) continue;
     const tab = line.indexOf('\t'), name = line.slice(tab + 1);
@@ -118,12 +98,49 @@ function committedBlobs(root, commit) {
     const size = Number(length);
     requireThat(['100644', '100755'].includes(mode) && type === 'blob', 'contracts and release metadata: regular files required');
     requireThat(oid.test(id) && Number.isSafeInteger(size) && size >= 0 && size <= MAX_BYTES, 'source: invalid Git blob size or ID');
+    // Validate every path, but fetch each immutable object just once per tree.
+    if (!objects.has(id)) objects.set(id, { id, size, paths: [] });
+    const object = objects.get(id);
+    requireThat(object.size === size, 'source: inconsistent Git blob size');
+    object.paths.push(name);
+  }
+  function record({ paths, size }, bytes) {
+    requireThat(bytes.length === size, 'source: invalid Git blob size');
+    let digest;
+    for (const path of paths) {
+      if (path.startsWith('contracts/')) {
+        digest ??= sha256(bytes);
+        entries.push({ path, size, sha256: digest });
+      }
+      // Copy metadata slices so the full batch can be released.
+      if (metadata.includes(path) || path === 'contracts/manifest.json') files.set(path, Buffer.from(bytes));
+    }
+  }
+  let batch = [], batchSize = 0;
+  function flush() {
+    if (!batch.length) return;
+    const bytes = git(root, ['cat-file', '--batch'], batch.map(f => f.id + '\n').join(''));
+    let offset = 0;
+    for (const object of batch) {
+      const { id, size } = object;
+      const header = `${id} blob ${size}\n`;
+      const start = offset + header.length, end = start + size;
+      requireThat(bytes.toString('utf8', offset, start) === header && bytes[end] === 10, 'source: invalid Git blob response');
+      record(object, bytes.subarray(start, end));
+      offset = end + 1;
+    }
+    requireThat(offset === bytes.length, 'source: unexpected Git blob data');
+    batch = [];
+    batchSize = 0;
+  }
+  for (const object of objects.values()) {
+    const { id, size } = object;
     // Keep the old per-blob limit even if the batch header puts a single
     // blob over the subprocess output limit.
     const framedSize = size + `${id} blob ${size}\n\n`.length;
     if (batchSize + framedSize > MAX_BYTES) flush();
-    if (framedSize > MAX_BYTES) record(name, git(root, ['cat-file', 'blob', id]));
-    else { batch.push({ id, size, name }); batchSize += framedSize; }
+    if (framedSize > MAX_BYTES) record(object, git(root, ['cat-file', 'blob', id]));
+    else { batch.push(object); batchSize += framedSize; }
   }
   flush();
   for (const name of [...metadata, 'contracts/manifest.json']) requireThat(files.has(name), `${name}: missing at commit`);
@@ -131,11 +148,13 @@ function committedBlobs(root, commit) {
 }
 export function readCommitMetadata(root, commit) {
   requireThat(typeof commit === 'string' && oid.test(commit), 'source.commit: full Git SHA required');
-  let type;
-  try { type = git(root, ['cat-file', '-t', commit]).toString().trim(); }
-  catch { throw new Error('source.commit: commit does not exist locally'); }
-  requireThat(type === 'commit', 'source.commit: not a commit');
-  const { files, entries } = committedBlobs(root, commit);
+  const objects = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
+    `${commit}\n${commit}^{tree}\n`).toString().trim().split('\n');
+  requireThat(objects[0] !== `${commit} missing`, 'source.commit: commit does not exist locally');
+  requireThat(objects[0] === `${commit} commit`, 'source.commit: not a commit');
+  const tree = objects[1]?.match(/^([a-f0-9]{40}) tree$/)?.[1];
+  requireThat(objects.length === 2 && tree, 'source.tree: missing or invalid commit tree');
+  const { files, entries } = committedBlobs(root, tree);
   const json = name => parseJSON(files.get(name), name);
   const release = json('release.json'), prep = json('release/preparation.json');
   requireThat(release && prep?.reservation && prep.runtime?.image, 'release: committed reservation and runtime required');
@@ -151,22 +170,28 @@ export function readCommitMetadata(root, commit) {
   const pin = files.get('scripts/check-release.mjs').toString().match(/^export const CLOSURE_SHA256 = '([a-f0-9]{64})';$/m)?.[1];
   requireThat(pin && pin === sha256(files.get('release/closure.json')), 'closure_sha256: committed closure does not match CLOSURE_SHA256 pin');
   return {
-    release, tree: git(root, ['rev-parse', `${commit}^{tree}`]).toString().trim(),
+    release, commit, tree,
     contracts: { manifest_revision: manifest.revision, contract_set_sha256: contractSet, contracts_json_sha256: sha256(contractBytes) },
     closure_sha256: pin, base_image: prep.runtime.image,
   };
 }
 
-export function verifyReleaseSet(manifest, { root = process.cwd(), commit } = {}) {
-  validateReleaseSet(manifest);
-  if (commit !== undefined) requireThat(oid.test(commit) && commit === manifest.source.commit, '--commit: does not match source.commit (full SHA required)');
-  const expected = readCommitMetadata(root, manifest.source.commit);
+// Both assembly and standalone verification compare every field. The latter
+// always reads its own Git objects, even for an already verified manifest.
+export function checkCommitFields(manifest, expected) {
+  requireThat(manifest.source.commit === expected.commit, 'source.commit: does not match requested commit');
   requireThat(manifest.source.tree === expected.tree, 'source.tree: does not match commit tree');
   for (const k of ['version', 'version_scheme', 'release_channel', 'release_sequence']) requireThat(manifest[k] === expected.release[k], `${k}: does not match committed reservation`);
   for (const k of Object.keys(expected.contracts)) requireThat(manifest.contracts[k] === expected.contracts[k], `contracts.${k}: does not match commit`);
   requireThat(manifest.closure_sha256 === expected.closure_sha256, 'closure_sha256: does not match committed pin');
   requireThat(manifest.image.base_image === expected.base_image, 'image.base_image: does not match committed runtime pin');
   return manifest;
+}
+
+export function verifyReleaseSet(manifest, { root = process.cwd(), commit } = {}) {
+  validateReleaseSet(manifest);
+  if (commit !== undefined) requireThat(oid.test(commit) && commit === manifest.source.commit, '--commit: does not match source.commit (full SHA required)');
+  return checkCommitFields(manifest, readCommitMetadata(root, manifest.source.commit));
 }
 
 if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
