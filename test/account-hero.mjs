@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test, beforeEach } from 'node:test';
+import { matchesAccountRanges } from '../scripts/browser/account-hero.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
-import { MIN, HOUR, DAY, iso, valid, words, point, close, body, SNAP, NOW, history, ctxFor } from './fixtures/account-fixtures.mjs';
+import { MIN, HOUR, DAY, iso, valid, words, point, close, body, SNAP, NOW, history as buildHistory, ctxFor } from './fixtures/account-fixtures.mjs';
 
 import { freshPageSession } from './fixtures/board-session.mjs';
 beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
@@ -19,9 +20,28 @@ const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
   Date.parse(fallbackTrades.find(trade => trade.id === id).closedAt));
 
 // ---------- The hero on the real page ----------
+// Reuse only source text. Each test gets a fresh DOM and mutable wire data.
+const markup = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+const historyText = JSON.stringify(buildHistory());
+const history = () => JSON.parse(historyText);
+
+// Simple ID lookups dominate redraws. Stop at the first match in the live
+// tree, including any replacement nodes created by the latest patch.
+function byId(parent, id) {
+  for (const node of parent.children) {
+    if (typeof node === 'string') continue;
+    if (node.id === id) return node;
+    const found = byId(node, id);
+    if (found) return found;
+  }
+  return null;
+}
+
 // The Node DOM has no events: record listeners per element and run them by hand.
 function page(t, { phone = false, storage = new Map(), body: answer = history() } = {}) {
-  const proto = Object.getPrototypeOf(htmlDocument(''));
+  const doc = htmlDocument(markup), proto = Object.getPrototypeOf(doc);
+  const query = doc.querySelector.bind(doc);
+  doc.querySelector = selector => /^#[\w-]+$/.test(selector) ? byId(doc, selector.slice(1)) : query(selector);
   const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, fetch: globalThis.fetch,
     window: Object.getOwnPropertyDescriptor(globalThis, 'window'), add: Object.getOwnPropertyDescriptor(proto, 'addEventListener') };
   t.after(() => {
@@ -41,7 +61,7 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
     if (focus) Object.defineProperty(proto, 'focus', focus); else delete proto.focus;
     if (contains) Object.defineProperty(proto, 'contains', contains); else delete proto.contains;
   });
-  globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  globalThis.document = doc;
   globalThis.matchMedia = query => ({ matches: /reduce/.test(query) || (phone && /max-width: (480|700)px|coarse/.test(query)) });
   // The charts' memory (the hint, the vertical axis) is the window's storage, as on a page.
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { localStorage: storage instanceof Map
@@ -63,9 +83,8 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
 }
 
 test('JOED-156 hero: the account has a dedicated Desk slot and every module is on the release’s import map', () => {
-  const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-  assert.equal(htmlDocument(html).querySelectorAll('#scr-desk #acctHero').length, 1);
-  for (const name of ['account.js', 'account-model.js']) assert.match(html, new RegExp(`"/joe/${name}": "/joe/${name}\\?v=\\d{12}\\.0\\.0"`));
+  assert.equal(htmlDocument(markup).querySelectorAll('#scr-desk #acctHero').length, 1);
+  for (const name of ['account.js', 'account-model.js']) assert.match(markup, new RegExp(`"/joe/${name}": "/joe/${name}\\?v=\\d{12}\\.0\\.0"`));
   for (const file of ['../server.mjs', '../scripts/check-package.mjs']) {
     assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /"desk\.js", "account\.js", "account-model\.js"/, file);
   }
@@ -164,6 +183,24 @@ test('JOED-156 hero: a value that is not current and exact keeps its state, neve
   await p.render(ctx);
   assert.equal(words(p.$('#acctChange [data-clamp]').textContent), 'Last good value, 5 min ago · broker connection down');
   assert.equal(M.liveObservation(ctx.states.paperAccount, ctx.feeds.data.value), null);
+});
+
+test('the browser checks the drawing, selection and time span on every visit to a range', () => {
+  const readings = [...M.RANGES, '1M'].map(r => ({
+    r, state: { source: M.sourceOf(r), range: r, pressed: [r], x0: 0, x1: 1 },
+  }));
+  assert.ok(matchesAccountRanges(readings));
+  const sparse = readings.slice();
+  delete sparse[2];
+  for (const bad of [null, [], sparse, readings.slice(1), readings.toReversed()]) {
+    assert.equal(matchesAccountRanges(bad), false);
+  }
+  for (const change of [{ range: '6M' }, { source: 'short' }, { pressed: [] }, { pressed: ['1M', '1M'] },
+    { pressed: [['1M']] }, { x0: null }, { x0: NaN }, { x1: Infinity }, { x1: 0 }, { x1: -1 }]) {
+    const first = { r: '1M', state: { ...readings[2].state, ...change } };
+    assert.equal(matchesAccountRanges(readings.with(2, first)), false, 'a correct return to 1M cannot mask the first visit');
+  }
+  assert.ok(matchesAccountRanges(readings));
 });
 
 test('JOED-156 hero: each range draws its own store; a range longer than the record says since when it records', async t => {
@@ -278,6 +315,7 @@ test('Account details uses the shared tip, updates kept values in place and retu
     globalThis[key] = value;
   }
   const tips = initTips();
+  t.after(tips.cancel);
   const click = () => document.listeners.click({ target: button, preventDefault() {} });
   click();
   assert.ok(tip.classList.contains('on') && tip.classList.contains('pinned'));
@@ -304,7 +342,6 @@ test('Account details uses the shared tip, updates kept values in place and retu
   assert.equal(button.getAttribute('aria-expanded'), 'false');
   assert.equal(button.getAttribute('aria-describedby'), null);
   assert.ok(!tip.classList.contains('on'));
-  tips.hide();
 });
 
 test('JOED-156 hero: Controls lists the moves for this device and offers the vertical axis', async t => {
@@ -740,8 +777,9 @@ function lineWords(html, font, px) {
       const weight = bold ? 'bold' : 'regular', text = m[4].replace(/&(amp|lt|gt|quot|#39);/g, e => ENTITY[e]);
       const advance = ch => {
         if (DIGITS.includes(ch)) return widest[weight];
-        assert.ok(font[weight][ch] !== undefined, `no width for ${JSON.stringify(ch)}`);
-        return font[weight][ch];
+        const width = font[weight][ch];
+        if (!Number.isFinite(width)) assert.fail(`no width for ${JSON.stringify(ch)}`);
+        return width;
       };
       (nowrap ? [text] : text.split(' ')).forEach((part, k) => {
         if (k) words.push({ w: 0, gap: font[weight][' '] * px });
@@ -758,14 +796,28 @@ function lineWords(html, font, px) {
   }
   return words.filter(({ w }) => w > 0);
 }
-function lineCount(words, width) {
+// The separator joins the last head word to the first tail word. Wrap the
+// common prefix once per width, then try every tail from that same position.
+function mostLines(words, width, tails) {
   let lines = 1, used = 0;
-  for (const { w, gap } of words) {
+  function add(w, gap) {
     if (!used) used = w;
     else if (used + gap + w <= width) used += gap + w;
     else { lines++; used = w; }
   }
-  return lines;
+  const end = tails ? words.length - 1 : words.length;
+  for (let i = 0; i < end; i++) add(words[i].w, words[i].gap);
+  if (!tails) return lines;
+  const prefixLines = lines, prefixWidth = used, last = words[end];
+  let worst = 0;
+  for (const tail of tails) {
+    lines = prefixLines;
+    used = prefixWidth;
+    add(last.w + tail[0].w, last.gap);
+    for (let i = 1; i < tail.length; i++) add(tail[i].w, tail[i].gap);
+    worst = Math.max(worst, lines);
+  }
+  return worst;
 }
 // The bands, from the floor up: below `below` px of content width (the
 // rule's max-width is `below` − 0.02 px), `lines` lines; from the last width
@@ -863,16 +915,14 @@ test('JOED-156 r39: the Since start · Cash line reserves the lines its longest 
   // At the narrowest width of each band, every form fits the lines reserved
   // there: the floor, then just past the band before (its rule's max-width,
   // below − 0.02 px).
-  const joined = (head, tail) => head.slice(0, -1).concat([{ w: head.at(-1).w + tail[0].w, gap: head.at(-1).gap }], tail.slice(1));
   for (const [fontName, font] of Object.entries(LINE_FONTS)) {
-    const { narrow: { px: phone }, wide: { px: wider } } = RESERVE;
-    const lines = { narrow: narrow.map(h => [lineWords(h, font, phone)]),
-      wide: (() => { const t = tails.map(h => lineWords(h, font, wider)); return heads.map(h => { const w = lineWords(h, font, wider); return t.map(tail => joined(w, tail)); }); })() };
-    for (const [kind, { steps }] of Object.entries(RESERVE)) {
+    for (const [kind, { px, steps }] of Object.entries(RESERVE)) {
+      const lines = (kind === 'wide' ? heads : narrow).map(h => lineWords(h, font, px));
+      const endings = kind === 'wide' ? tails.map(h => lineWords(h, font, px)) : null;
       let at = LINE_FLOOR;
       for (const [below, reserved] of steps) {
         let need = 0;
-        for (const group of lines[kind]) for (const w of group) need = Math.max(need, lineCount(w, at));
+        for (const line of lines) need = Math.max(need, mostLines(line, at, endings));
         assert.ok(need <= reserved, `${fontName} ${kind} at ${at} px of line: ${need} lines needed, ${reserved} reserved`);
         if (below === Infinity) break;
         at = below - 0.02;

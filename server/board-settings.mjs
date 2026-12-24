@@ -33,9 +33,16 @@ export function validateBoardSettings(value) {
 
 export function createBoardSettingsStore({ dataDir, write = atomicWrite }) {
   const file = path.join(dataDir, 'board-settings.json');
+  // O_NOFOLLOW protects readJson against symlinks. A hard link also makes
+  // this private setting an alias of another file. Refuse both on save too.
+  function checkTarget() {
+    const target = lstatSync(file, { throwIfNoEntry: false });
+    if (target && (!target.isFile() || target.nlink !== 1)) throw new Error('storage_not_regular');
+  }
   return {
     read() {
       try {
+        checkTarget();
         const value = readJson(file, BOARD_SETTINGS_MAX_BYTES);
         if (validateBoardSettings(value)) return { accountStart: null, reason: 'invalid' };
         return { ...value, reason: value.accountStart === null ? 'unset' : null };
@@ -48,10 +55,7 @@ export function createBoardSettingsStore({ dataDir, write = atomicWrite }) {
       const issue = firstIssue(value);
       if (issue) throw Object.assign(new TypeError(issue.reason), { path: issue.path });
       const accountStart = value.accountStart === null ? null : { ...value.accountStart };
-      // Match the no-follow read policy. A failed read through a link must
-      // never turn a save into a silent replacement of that directory entry.
-      const target = lstatSync(file, { throwIfNoEntry: false });
-      if (target && !target.isFile()) throw new Error('storage_not_regular');
+      checkTarget();
       write(file, { accountStart }, BOARD_SETTINGS_MAX_BYTES, 0o600);
       return { accountStart, reason: accountStart === null ? 'unset' : null };
     },

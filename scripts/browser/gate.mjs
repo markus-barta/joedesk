@@ -42,8 +42,9 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
   const probe = document.createElement('i');
   probe.style.color = 'var(--paper-bg)';
   document.body.append(probe);
-  const want = getComputedStyle(probe).color;
-  probe.remove();
+  let want;
+  try { want = getComputedStyle(probe).color; }
+  finally { probe.remove(); }
   const label = { text: mode.textContent.trim(), icon: Boolean(mode.querySelector('use[href="#i-paper"]')),
     bg: getComputedStyle(mode).backgroundColor, want,
     inView: box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth };
@@ -51,17 +52,34 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
     window.scrollTo(0, y);
     return new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
   };
-  await scroll(document.documentElement.scrollHeight);
-  const end = document.getElementById('modeLabel').getBoundingClientRect();
-  const bottom = end.top >= 0 && end.bottom <= innerHeight;
-  await scroll(0);
+  let bottom;
+  try {
+    await scroll(document.documentElement.scrollHeight);
+    const end = document.getElementById('modeLabel').getBoundingClientRect();
+    bottom = end.top >= 0 && end.bottom <= innerHeight;
+  } finally { await scroll(0); }
   // Return the first match for each check instead of serializing every
   // text node. Only the placeholder scan exempts the displayed source path.
-  const text = __audit.text();
-  const plain = text.filter(t => !t.term).map(t => t.text).join(' ');
-  const parts = text.map(t => t.text), all = parts.join(' ');
-  const copy = text.filter(t => !t.sourcePath).map(t => t.text).join(' ');
+  const parts = [], outsideTerms = [], outsidePaths = [];
+  for (const { text, term, sourcePath } of __audit.text()) {
+    parts.push(text);
+    if (!term) outsideTerms.push(text);
+    if (!sourcePath) outsidePaths.push(text);
+  }
+  const all = parts.join(' ');
+  const plain = outsideTerms.length === parts.length ? all : outsideTerms.join(' ');
+  const copy = outsidePaths.length === parts.length ? all : outsidePaths.join(' ');
   const styles = new Map(), visible = el => __audit.visible(el, styles);
+  // Share one visibility measurement per control across both checks.
+  const icons = [], acting = [];
+  for (const control of document.querySelectorAll('button, a[href], input, select')) {
+    if (!visible(control)) continue;
+    const text = control.textContent, aria = control.getAttribute('aria-label');
+    if (control.matches('button') && !text.trim() && !aria) icons.push(control.outerHTML.slice(0, 80));
+    if (control.closest('.term, .learn, dialog') || control.matches('.term, .learn, #liveOpen')) continue;
+    const caption = (text + ' ' + (aria ?? '')).trim();
+    if (action.test(caption)) acting.push(caption);
+  }
   // Keep the first failure and counts, without shipping the text and
   // computed style of every passing term and control over the pipe.
   const terms = __audit.terms(), charts = __audit.charts();
@@ -81,12 +99,9 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
     underlines: terms.length,
     badTerm: terms.find(t => t.style !== 'dotted' || t.thickness !== '1px' || t.offset !== '3px' || !(t.alpha >= 0.3 && t.alpha <= 0.6)),
     chartCount: charts.length,
-    badChart: charts.find(c => c.zero ? !(c.lo <= 0 && c.hi >= 0) : c.base !== null && !((c.hi - c.lo) >= Math.abs(c.base) * 0.01 - 1e-6)),
-    icons: [...document.querySelectorAll('button')].filter(b => visible(b) && !b.textContent.trim() && !b.getAttribute('aria-label'))
-      .map(b => b.outerHTML.slice(0, 80)),
-    acting: [...document.querySelectorAll('button, a[href], input, select')]
-      .filter(b => visible(b) && !b.closest('.term, .learn, dialog') && !b.matches('.term, .learn, #liveOpen'))
-      .map(b => (b.textContent + ' ' + (b.getAttribute('aria-label') ?? '')).trim()).filter(t => action.test(t)),
+    badChart: charts.find(c => !Number.isFinite(c.lo) || !Number.isFinite(c.hi) || c.hi < c.lo ||
+      (c.zero ? !(c.lo <= 0 && c.hi >= 0) : c.base !== null && !((c.hi - c.lo) >= Math.abs(c.base) * 0.01 - 1e-6))),
+    icons, acting,
   };
 }
 
@@ -182,8 +197,9 @@ export async function tabThroughGate(page) {
 export const proportional = (bars, label) => {
   const groups = new Map();
   for (const { v, w, cur } of bars) {
-    if (!v) continue;
+    if (v === 0) continue;
     const ratio = w / Math.abs(v), range = groups.get(cur);
+    if (!Number.isFinite(v) || !Number.isFinite(w) || !Number.isFinite(ratio) || ratio <= 0) return { label, cur, v, w };
     if (!range) groups.set(cur, { min: ratio, max: ratio });
     else {
       range.min = Math.min(range.min, ratio);
@@ -197,12 +213,17 @@ export const proportional = (bars, label) => {
   return null;
 };
 export const shifted = (a, b, keys = ['top', 'left', 'height', 'width']) => {
-  const byKey = new Map(b.map(r => [r.key, r]));
+  const byKey = new Map();
+  for (const r of b) byKey.set(r.key, r);
   const moved = [];
   for (const r of a) {
     const o = byKey.get(r.key);
     if (!o) { moved.push({ key: r.key, gone: true }); continue; }
-    for (const k of keys) if (Math.abs(r[k] - o[k]) > 0.5) moved.push({ key: r.key, k, from: r[k], to: o[k] });
+    for (const k of keys) {
+      if (!Number.isFinite(r[k]) || !Number.isFinite(o[k]) || Math.abs(r[k] - o[k]) > 0.5) {
+        moved.push({ key: r.key, k, from: r[k], to: o[k] });
+      }
+    }
   }
   if (a.length !== b.length) moved.push({ count: [a.length, b.length] });
   return moved;

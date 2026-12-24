@@ -61,6 +61,26 @@ test('malformed mappings cannot add arbitrary names or hide later valid changes'
   assert.deepEqual(changedAuditKeys(null, after, null), []);
 });
 
+test('audit ignores malformed pairs and inaccessible fields without executing user code', () => {
+  let calls = 0;
+  const trap = () => { calls++; throw new Error('private value'); };
+  const revoked = Proxy.revocable([], {});
+  revoked.revoke();
+  const after = { mode: 'paper', desks: new Proxy({}, { getOwnPropertyDescriptor: trap }),
+    tools: { get entries() { return trap(); } } };
+  const pair = Object.defineProperty(['mode', 'mode'], 1, { get: trap });
+  const paths = [revoked.proxy, null, pair, ['desks.keep', 'desks.keep'], ['tools', 'tools.[read-only]'],
+    ['mode', 'mode']];
+  Object.defineProperty(paths, 1, { get: trap });
+  assert.deepEqual(changedAuditKeys({ tools: { entries: [] } }, after, paths), ['mode']);
+  const cyclic = {};
+  cyclic.entries = [cyclic];
+  assert.deepEqual(changedAuditKeys(null, { ...after, tools: cyclic }, paths), ['mode']);
+  assert.deepEqual(changedAuditKeys(null, revoked.proxy, paths), []);
+  assert.deepEqual(changedAuditKeys(null, after, revoked.proxy), []);
+  assert.equal(calls, 0);
+});
+
 test('hidden required fields cannot disappear on serialization and malformed inputs have value-free errors', () => {
   const config = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)))['fleet-config'];
   Object.defineProperty(config, 'rev', { enumerable: false });
@@ -72,6 +92,37 @@ test('hidden required fields cannot disappear on serialization and malformed inp
   assert.throws(() => validateFleetActions(log), { message: 'migration_fleet_actions_invalid', detail: expected });
   const unreadable = { get schema() { throw new Error('private value'); } };
   assert.deepEqual(inspectFleetConfig(unreadable).errors, expected);
+});
+
+test('fleet preflight never invokes input hooks or lets array overrides change the audit', () => {
+  const config = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)))['fleet-config'];
+  let calls = 0;
+  const trap = () => { calls++; throw new Error('private value'); };
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  for (const candidate of [
+    { ...config, get rev() { return trap(); } },
+    { ...config, desks: new Proxy(config.desks, { get: trap }) },
+    { ...config, desks: { ...config.desks, keep: Object.assign([], { includes: trap }) } },
+    { ...config, [Symbol('hidden')]: true },
+    { ...config, PRIVATE_KEY: { get toJSON() { return trap(); } } },
+    revoked.proxy,
+  ]) {
+    const result = inspectFleetConfig(candidate);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.added, []);
+    assert.doesNotMatch(JSON.stringify(result.errors), /PRIVATE_KEY|private value/);
+    assert.throws(() => normalizeFleetConfig(candidate, null), { message: 'migration_fleet_invalid', detail: result.errors });
+  }
+  const log = { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] };
+  for (const entries of [Object.assign([], { entries: trap }), Object.assign([], { [Symbol.iterator]: trap }),
+    Object.defineProperty([{}], 0, { get: trap }), revoked.proxy]) {
+    assert.throws(() => validateFleetActions({ ...log, entries }), { message: 'migration_fleet_actions_invalid' });
+  }
+  assert.throws(() => appendFleetNormalizationAudit(log, revoked.proxy, null, null), {
+    message: 'migration_fleet_actions_invalid', detail: [{ path: '$.revBefore', rule: 'revision' }],
+  });
+  assert.equal(calls, 0);
 });
 
 test('normalization audit requires an own consecutive revision pair and an exact receipt, and replays once', () => {

@@ -1,8 +1,9 @@
 // Compatibility for stored v1 Fleet Config only. Submitted settings still use
 // the unchanged contract; no other invalid field is repaired here.
 import { randomUUID } from 'node:crypto';
-import { validateContract } from '../contracts/index.mjs';
-import { checkSchema, validInstant } from '../contracts/schema-validator.mjs';
+import { types } from 'node:util';
+import { SCHEMAS, validateContract } from '../contracts/index.mjs';
+import { checkSchema, resolveRef, validInstant } from '../contracts/schema-validator.mjs';
 import { nextFleetRevision, withNextFleetRevision } from '../fleet-config.mjs';
 import actionSchema from '../public/joe/fleet-config-actions.schema.json' with { type: 'json' };
 
@@ -28,32 +29,43 @@ export function fleetInvalid(errors) {
   return Object.assign(new Error('migration_fleet_invalid'), { detail: diagnostics(errors) });
 }
 
-// Schema checks skip array holes and non-enumerable fields. Neither can
-// safely satisfy a required field in the JSON we will persist.
-function checkJsonFields(value, path, errors) {
-  if (!value || typeof value !== 'object' || errors.length) return;
-  if (typeof value.toJSON === 'function') {
-    errors.push({ path, rule: 'json' });
-    return;
-  }
+// Check descriptors before JSON.stringify, schema iteration or a deep
+// comparison can run input hooks. Only schema keys may appear in diagnostics.
+export function fleetJsonIssue(value, schema, path = '$', root = schema, depth = 0) {
+  if (types.isProxy(value) || typeof value === 'function') return { path, rule: 'json' };
+  if (!value || typeof value !== 'object') return;
+  // Both schemas are shallow and non-recursive. Bound traversal through
+  // unknown fields of malformed inputs, including cycles, before validation.
+  if (depth > 32) return { path, rule: 'json' };
+  if (schema?.$ref) schema = resolveRef(schema.$ref, root, {}).schema;
+  const proto = Object.getPrototypeOf(value);
   if (Array.isArray(value)) {
+    if (schema?.maxItems !== undefined && value.length > schema.maxItems) return { path, rule: 'maxItems' };
+    if (proto !== Array.prototype) return { path, rule: 'json' };
     for (let i = 0; i < value.length; i++) {
       const field = Object.getOwnPropertyDescriptor(value, i);
-      if (!field || !Object.hasOwn(field, 'value')) {
-        errors.push({ path: `${path}[${i}]`, rule: field ? 'json' : 'required' });
-        return;
-      }
-      checkJsonFields(field.value, `${path}[${i}]`, errors);
+      const at = `${path}[${i}]`;
+      if (!field) return { path: at, rule: 'required' };
+      if (!Object.hasOwn(field, 'value')) return { path: at, rule: 'json' };
+      const issue = fleetJsonIssue(field.value, schema?.items, at, root, depth + 1);
+      if (issue) return issue;
     }
-  } else {
-    for (const key of Object.getOwnPropertyNames(value)) {
-      const field = Object.getOwnPropertyDescriptor(value, key);
-      if (!field.enumerable || !Object.hasOwn(field, 'value')) {
-        errors.push({ path, rule: 'json' });
-        return;
-      }
-      checkJsonFields(field.value, `${path}.${key}`, errors);
-    }
+    // Only the indices and length survive serialization. Extra properties
+    // can shadow includes, entries, at or the array iterator.
+    if (Reflect.ownKeys(value).length !== value.length + 1) return { path, rule: 'json' };
+    return;
+  }
+  if (proto !== Object.prototype && proto !== null) {
+    // Preserve the missing-field diagnostic for inherited required fields.
+    const missing = schema?.required?.find(key => !Object.hasOwn(value, key));
+    return missing ? { path: `${path}.${missing}`, rule: 'required' } : { path, rule: 'json' };
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== 'string' || !field.enumerable || !Object.hasOwn(field, 'value')) return { path, rule: 'json' };
+    const child = schema?.properties && Object.hasOwn(schema.properties, key) ? schema.properties[key] : undefined;
+    const issue = fleetJsonIssue(field.value, child, child ? `${path}.${key}` : path, root, depth + 1);
+    if (issue) return issue;
   }
 }
 
@@ -64,9 +76,10 @@ export function inspectFleetConfig(config) {
   const errors = [];
   const invalid = () => ({ ok: false, value: config, added: [], errors: diagnostics(errors) });
   try {
+    const issue = fleetJsonIssue(config, SCHEMAS['fleet-config']);
+    if (issue) { errors.push(issue); return invalid(); }
     checked = validateContract('fleet-config', config);
     errors.push(...checked.errors.filter(e => e.path !== '$.desks.keep' || e.rule !== 'contains'));
-    checkJsonFields(config, '$', errors);
   } catch { errors.push({ path: '$', rule: 'json' }); }
   if (errors.length) return invalid();
   if (checked.ok) return { ok: true, value: config, added: [], errors };
@@ -93,14 +106,15 @@ export function normalizeFleetConfig(config, receivedAt) {
 }
 
 const actionsInvalid = errors => Object.assign(new Error('migration_fleet_actions_invalid'), { detail: diagnostics(errors) });
-const ownRevision = value => value && typeof value === 'object' && !Array.isArray(value)
+const ownRevision = value => value && typeof value === 'object' && !types.isProxy(value) && !Array.isArray(value)
   ? Object.getOwnPropertyDescriptor(value, 'rev')?.value : undefined;
 
 export function validateFleetActions(log) {
   const errors = [];
   try {
-    checkSchema(auditSchema, log, {}, errors);
-    checkJsonFields(log, '$', errors);
+    const issue = fleetJsonIssue(log, auditSchema);
+    if (issue) errors.push(issue);
+    else checkSchema(auditSchema, log, {}, errors);
   } catch { errors.push({ path: '$', rule: 'json' }); }
   if (!errors.length) {
     const ids = new Set();

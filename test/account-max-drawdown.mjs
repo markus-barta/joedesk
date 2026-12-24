@@ -41,6 +41,15 @@ test('rank before rounding, keeping the first of equal ratios and sub-cent losse
   assert.equal(words(figure(tiny).textContent), '<0,01 % · −€ 0,00000001');
 });
 
+test('half a basis point rounds away from zero and an absent amount cannot set the peak', () => {
+  const s = snapshots('200', '900', '199.99000001', '199.99');
+  delete s.u[1];
+  assert.deepEqual(drawdown(s, [s.t[0], s.t[3] - 1]), { change: units('-0.00999999'), pct: 0n });
+  assert.deepEqual(drawdown(s), { change: units('-0.01'), pct: -1n });
+  assert.equal(drawdown(s, [s.t[3], s.t[3]]), null);
+  assert.equal(words(figure(s).textContent), '−0,01 % · −€ 0,01');
+});
+
 test('invalid window edges cannot silently use the entire account history', () => {
   const s = snapshots('100', '90', '0');
   for (const shown of [[NaN, Infinity], [null, s.t[2]], [s.t[0], NaN], [s.t[1], s.t[0]], null]) {
