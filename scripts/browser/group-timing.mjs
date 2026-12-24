@@ -1,18 +1,23 @@
+// Group labels are emitted verbatim in a single Markdown table cell.
+export function validGroupName(name) {
+  return typeof name === 'string' && name.length > 0 && name === name.trim() && !/[|\r\n]/.test(name);
+}
+
 // Read only the append-only gate logs: this also counts checks inside shared
 // audits and screenshots captured directly, without wrapping either operation.
 export function createGroupTiming({ results, shots, now = () => performance.now() }) {
   const groups = new Map();
   const started = now();
-  let active = 'setup', since = started, invalidClock = false;
+  let active = 'setup', since = started, invalidClock = !Number.isFinite(started);
   let checks = results.length, screenshots = shots.length, shrank = false, report;
 
   function close(at) {
     // Report this only at finish. Entering cleanup or the worker join
     // must still succeed so every browser gets torn down.
     shrank ||= results.length < checks || shots.length < screenshots;
-    invalidClock ||= !Number.isFinite(at - since) || at < since;
+    invalidClock ||= !Number.isFinite(at) || at < since || !Number.isFinite(at - started);
     const group = groups.get(active) ?? { name: active, ms: 0, checks: 0, screenshots: 0 };
-    group.ms += at - since;
+    if (!invalidClock) group.ms += at - since;
     group.checks += results.length - checks;
     group.screenshots += shots.length - screenshots;
     groups.set(active, group);
@@ -35,6 +40,8 @@ export function createGroupTiming({ results, shots, now = () => performance.now(
         close(ended);
         if (shrank) throw new Error('Browser gate logs must be append-only');
         if (invalidClock) throw new Error('Browser group clock must be finite and monotonic');
+        for (const name of groups.keys()) if (!validGroupName(name)) throw new Error('Invalid browser group name');
+        // Stable sort preserves first entry order for ties, including zero-duration groups.
         report = { totalMs: ended - started, groups: [...groups.values()].sort((a, b) => b.ms - a.ms) };
       }
       return report;
@@ -50,7 +57,7 @@ export function reportedGroups({ timing, results, shots }) {
   const names = new Set();
   let checks = 0, screenshots = 0, elapsed = 0;
   for (const row of timing.groups) {
-    if (typeof row?.name !== 'string' || !row.name || names.has(row.name) || !Number.isFinite(row.ms) || row.ms < 0 ||
+    if (!validGroupName(row?.name) || names.has(row.name) || !Number.isFinite(row.ms) || row.ms < 0 ||
         !Number.isSafeInteger(row.checks) || row.checks < 0 || !Number.isSafeInteger(row.screenshots) || row.screenshots < 0) {
       throw new Error('Invalid browser group timing');
     }

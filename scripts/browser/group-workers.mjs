@@ -4,19 +4,29 @@
 // original thread keeps all unassigned groups, including future additions.
 import { availableParallelism } from 'node:os';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
-import { groupTimingTable, reportedGroups } from './group-timing.mjs';
+import { groupTimingTable, reportedGroups, validGroupName } from './group-timing.mjs';
 
 // These run independently in each browser, outside the selected groups.
 const shared = new Set(['setup', 'cleanup', 'network', 'host-timezone']);
 
 export function workerPlan(batches, cpus = availableParallelism()) {
-  const names = batches.flat();
-  if (!batches.every(Array.isArray) || new Set(names).size !== names.length ||
-      names.some(name => typeof name !== 'string' || !name || name !== name.trim() ||
-        shared.has(name) || name === 'budget' || name === 'wait for workers')) throw new Error('Invalid functional browser groups');
   // Reserve two logical CPUs per browser and never exceed three browsers.
   // A filtered-out batch should neither launch Chrome nor occupy a slot.
-  return batches.filter(batch => batch.length).slice(0, Math.max(0, Math.min(3, Math.floor(cpus / 2)) - 1));
+  const slots = Number.isSafeInteger(cpus) ? Math.min(3, Math.floor(cpus / 2)) - 1 : 0;
+  const plan = [], names = new Set();
+  if (!Array.isArray(batches)) throw new Error('Invalid functional browser groups');
+  for (const batch of batches) {
+    if (!Array.isArray(batch)) throw new Error('Invalid functional browser groups');
+    for (const name of batch) {
+      if (!validGroupName(name) || names.has(name) || shared.has(name) || name === 'budget' || name === 'wait for workers') {
+        throw new Error('Invalid functional browser groups');
+      }
+      names.add(name);
+    }
+    // Validate the report against the same snapshot passed to the thread.
+    if (batch.length && plan.length < slots) plan.push(batch.slice());
+  }
+  return plan;
 }
 
 async function runWorker(script, groups) {
@@ -44,9 +54,17 @@ async function runWorker(script, groups) {
   for (const name of names) {
     if (!shared.has(name) && !groups.includes(name)) throw new Error(`Unassigned browser group: ${name}`);
   }
-  for (const result of report.results) {
-    if (typeof result?.ok !== 'boolean') throw new Error(`Invalid browser check: ${groups}`);
+  const { results, passedNames = [] } = report;
+  if (!Array.isArray(passedNames)) throw new Error('Invalid browser check names');
+  let passed = 0;
+  for (let i = 0; i < results.length; i++) {
+    const row = results[i];
+    if (typeof row === 'string' && typeof passedNames[passed] === 'string') {
+      results[i] = { ac: row, name: passedNames[passed++], ok: true };
+    } else if (typeof row?.ok !== 'boolean') throw new Error(`Invalid browser check: ${groups}`);
   }
+  if (passed !== passedNames.length) throw new Error('Invalid browser check names');
+  delete report.passedNames;
   return report;
 }
 
@@ -61,8 +79,9 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
   // path through finally. Even a failed worker must not leave a sibling
   // contending with the next gate or a calibrated measurement.
   async function collect() {
-    if (plan.length) timing.enter('wait for workers');
-    const outcomes = await done;
+    let outcomes;
+    try { if (plan.length) timing.enter('wait for workers'); }
+    finally { outcomes = await done; }
     const failure = outcomes.find(r => r.status === 'rejected');
     if (failure) throw failure.reason;
     reports = outcomes.map(r => r.value);
@@ -78,15 +97,21 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
       finished = true;
       const local = timing.finish();
       if (assigned) {
-        // This thread exits after posting. Release passed snapshots in
-        // place instead of retaining two copies of the entire sweep log.
+        // Avoid cloning a separate object per passing sweep check. Send its
+        // AC in place and the names in order. Keep failed rows intact.
+        const passedNames = [];
         for (let i = 0; i < results.length; i++) {
           const r = results[i];
-          if (r.ok === true) results[i] = { ac: r.ac, name: r.name, ok: true };
+          if (r.ok === true) {
+            if (typeof r.ac !== 'string' || typeof r.name !== 'string') throw new Error('Invalid browser check');
+            results[i] = r.ac;
+            passedNames.push(r.name);
+          }
         }
-        parentPort.postMessage({ results, shots, timing: local, extra });
+        parentPort.postMessage({ results, passedNames, shots, timing: local, extra });
         process.exit(0);
       }
+      reportedGroups({ timing: local, results, shots });
       const tables = [groupTimingTable(local)];
       const files = new Set();
       for (const captures of [shots, ...reports.map(r => r.shots)]) {

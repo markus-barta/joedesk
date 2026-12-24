@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import childProcess, { execFileSync, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { boardSweepErrors, createBoardSweepPlan } from '../scripts/board-sweep-plan.mjs';
@@ -15,7 +18,8 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
   'fleet-config.json', 'fleet-config/actions.json', 'board-settings.json', 'account-history.json'];
 const matrix = mode => planSignedOutMatrix({ mode, widths, shapes: nativeAuthShapes, reasons, screens, endpoints });
 const subset = matrix('subset');
-const tagsFor = width => signedOutCaseTags(widthPlan(subset, width));
+const expectedTags = new Map(widths.map(width => [width, signedOutCaseTags(widthPlan(subset, width))]));
+const tagsFor = width => expectedTags.get(width).slice();
 
 test('only the two-width PR plan can fan out, with two CPUs per browser and no nested workers', () => {
   const full = matrix('full');
@@ -98,8 +102,54 @@ test('Board sweep keeps repeated queries, rejects mixed dynamic calls and identi
   assert.match(errors([...rounds, rounds[0]])[0], /unexpected light\/false\/desk\/360/);
 });
 
+test('direct removal verifies that the owned path disappeared before releasing it', async t => {
+  const dir = scratch('joed-cleanup-', undefined, { removeOnDiscard: true });
+  const cleanup = () => discard(dir, 'temporary directory', { strict: true });
+  t.after(cleanup);
+  const removal = t.mock.method(fsPromises, 'rm', async () => {});
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(cleanup(), /still present after cleanup/);
+    assert.ok(existsSync(dir));
+  } finally {
+    removal.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await cleanup();
+  assert.equal(existsSync(dir), false);
+});
+
+test('a timed-out Trash helper drains once, preserves strict failures and leaves cleanup retryable', async t => {
+  const root = scratch('joed-cleanup-', undefined, { removeOnDiscard: true });
+  t.after(() => discard(root, 'cleanup test'));
+  const dir = scratch('profile-', root), helper = new EventEmitter();
+  const { CI } = process.env;
+  const spawn = t.mock.method(childProcess, 'spawn', () => helper);
+  const log = t.mock.method(console, 'error', () => {});
+  syncBuiltinESMExports();
+  try {
+    process.env.CI = 'false';
+    const loose = discard(dir, 'temporary profile');
+    const strict = assert.rejects(discard(dir, 'private profile', { strict: true }), /profile cleanup failed/);
+    assert.equal(spawn.mock.callCount(), 1);
+    assert.deepEqual(spawn.mock.calls[0].arguments, ['trash', [dir], { stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL' }]);
+    helper.emit('close', null, 'SIGKILL');
+    await Promise.all([loose, strict]);
+    assert.equal(log.mock.callCount(), 1);
+    assert.ok(existsSync(dir));
+    process.env.CI = 'true';
+    await discard(dir, 'private profile', { strict: true });
+    assert.equal(existsSync(dir), false);
+    assert.equal(spawn.mock.callCount(), 1);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+    if (CI === undefined) delete process.env.CI; else process.env.CI = CI;
+  }
+});
+
 function lockFixture(t) {
-  const dir = scratch('joed-lock-guard-');
+  const dir = scratch('joed-lock-guard-', undefined, { removeOnDiscard: true });
   t.after(() => discard(dir, 'browser lock guard'));
   const lock = join(dir, 'lock'), wrapper = join(dir, 'wrapper.sh'), summary = join(dir, 'summary');
   const source = readFileSync(new URL('../scripts/with-browser-lock.sh', import.meta.url), 'utf8');
