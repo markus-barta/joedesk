@@ -4,6 +4,7 @@
  * user/mount/network namespace when needed.
  */
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, readdirSync, mkdtempSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -38,20 +39,46 @@ function isDisposableJoeBoardEnv() {
   }
 }
 
-function run(command, args, env = process.env) {
-  return new Promise(resolve => {
-    const child = spawn(command, args, { cwd: repoRoot, stdio: "inherit", env });
-    child.once("error", error => resolve({ error }));
-    child.once("close", (status, signal) => {
-      if (signal) console.error(`server-contract: ${command} terminated by ${signal}`);
-      resolve({ status });
-    });
-  });
+// A signal sent just to this runner must reach both fixtures, including
+// node --test's file process behind unshare. Wait for close so native
+// scratch cleanup still runs. Never signal the caller's process group.
+const children = new Set();
+const grouped = process.platform !== "win32";
+let interrupted = 0;
+function interrupt(status) {
+  interrupted ||= status;
+  for (const child of children) {
+    try {
+      if (grouped) process.kill(-child.pid, "SIGTERM");
+      else child.kill();
+    } catch (error) {
+      if (error.code !== "ESRCH") console.error(`server-contract: stopping child failed (${error.code})`);
+    }
+  }
+}
+process.on("SIGINT", () => interrupt(130));
+process.on("SIGTERM", () => interrupt(143));
+
+async function run(command, args, env = process.env) {
+  if (interrupted) return { status: interrupted };
+  const child = spawn(command, args, { cwd: repoRoot, stdio: "inherit", env, detached: grouped });
+  if (child.pid) children.add(child);
+  try {
+    const [status, signal] = await once(child, "close");
+    if (signal && !interrupted) console.error(`server-contract: ${command} terminated by ${signal}`);
+    return { status };
+  } catch (error) {
+    return { error };
+  } finally {
+    children.delete(child);
+  }
 }
 
 const testArgs = filters => ["--test", "--test-concurrency=2", ...filters, "test/server-contract.mjs"];
 const fixtureEnv = { ...process.env, JOE_INBOX_TOKEN: token };
 delete fixtureEnv.JOED_TEST_ROOT;
+// This is a new test runner, even when invoked by another Node test.
+delete fixtureEnv.NODE_TEST_CONTEXT;
 
 async function runNative(args, env) {
   const result = await run(process.execPath, args, env);
@@ -74,7 +101,7 @@ async function runIsolated(filters) {
   }
 
   const result = await run("docker", [
-    "run", "--rm", "--network", "none",
+    "run", "--rm", "--init", "--network", "none",
     "--tmpfs", DATA_DIR,
     "-e", `JOE_INBOX_TOKEN=${token}`,
     "-v", `${repoRoot}:/repo:ro`,
@@ -86,18 +113,18 @@ async function runIsolated(filters) {
   const isolated = await run("unshare", [
     "--user", "--map-root-user", "--mount", "--net", "--fork",
     "sh", "-c",
-    'set -eu; mount -t tmpfs tmpfs /var/lib; mkdir -p /var/lib/joe-board; mount -t tmpfs tmpfs /var/lib/joe-board; ip link set lo up; exec node "$@"',
-    "server-contract", ...args,
+    'set -eu; mount -t tmpfs tmpfs /var/lib; mkdir -p /var/lib/joe-board; mount -t tmpfs tmpfs /var/lib/joe-board; ip link set lo up; exec "$@"',
+    "server-contract", process.execPath, ...args,
   ], fixtureEnv);
   if (!isolated.error) {
-    if (isolated.status !== 0) console.error(`server-contract: Docker unavailable (${result.error.code}), unshare run failed`);
+    if (isolated.status !== 0 && !interrupted) console.error(`server-contract: Docker unavailable (${result.error.code}), unshare run failed`);
     return isolated.status ?? 1;
   }
   console.error(`docker run failed: ${result.error.message}`);
   console.error(`unshare failed: ${isolated.error.message}`);
   console.error(
     "Run manually with Docker:\n" +
-    `  docker run --rm --network none --tmpfs /var/lib/joe-board ` +
+    `  docker run --rm --init --network none --tmpfs /var/lib/joe-board ` +
     `-e JOE_INBOX_TOKEN='${token}' -v "$PWD:/repo:ro" -w /repo ${testImage} ` +
     "node --test --test-concurrency=2 test/server-contract.mjs",
   );
@@ -117,3 +144,4 @@ if (isDisposableJoeBoardEnv()) {
   const statuses = await Promise.all(groups.map(runIsolated));
   process.exitCode = statuses.find(status => status !== 0) ?? 0;
 }
+if (interrupted) process.exitCode = interrupted;
