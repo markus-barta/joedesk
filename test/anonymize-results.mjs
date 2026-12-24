@@ -25,7 +25,7 @@ function fixture(t) {
       ${fault}
       syncBuiltinESMExports();`;
     const result = await exec(process.execPath, ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64'),
-      script, ...args], { encoding: 'utf8', timeout: 10000 }).catch(error => {
+      script, ...args], { encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL' }).catch(error => {
       if (!Number.isInteger(error.code)) throw error;
       return error;
     });
@@ -83,7 +83,11 @@ test('hidden identifiers, accessors and malformed cyclic roots cannot pass eithe
 
 test('malformed bytes and escaped duplicate names in nested objects have value-free parse errors', t => {
   const { input, output } = fixture(t);
+  for (const args of [['--check', ''], [' ', output], [input, '\t']])
+    assert.throws(() => main(args), /^Error: usage: anonymize-results/);
   for (const [body, reason] of [
+    ['', 'invalid JSON'],
+    ['['.repeat(9000) + ']'.repeat(9000), 'invalid results contract'],
     [Buffer.from([0x22, 0xc3, 0x22]), 'invalid JSON'],
     ['{"private":', 'invalid JSON'],
     [String.raw`{"trades":[{"fx":{"source":"private","sour\u0063e":"source-1"}}]}`, 'duplicate JSON key'],
@@ -96,11 +100,8 @@ test('malformed bytes and escaped duplicate names in nested objects have value-f
 });
 
 // Overlap isolated CLIs. Mutations of the same fixture stay sequential.
-describe('Anonymizer CLI', { concurrency: 3 }, () => {
-  test('short reads are assembled, early EOF and concurrent grow or rewrite fail without publishing', async t => {
-    const { input, output, run } = fixture(t);
-    const original = fs.readFileSync(input);
-    const hook = `
+describe('Anonymizer CLI', { concurrency: 5 }, () => {
+  const hook = `
       const open = fs.openSync, read = fs.readSync;
       let inputFd;
       fs.openSync = (path, ...args) => {
@@ -108,7 +109,10 @@ describe('Anonymizer CLI', { concurrency: 3 }, () => {
         if (path === input) inputFd = fd;
         return fd;
       };`;
-    for (const change of ["fs.appendFileSync(input, ' ')", "fs.writeFileSync(input, Buffer.alloc(bytes.length, 32))", 'return 0']) {
+  test('concurrent grow or rewrite fails without publishing', async t => {
+    const { input, output, run } = fixture(t);
+    const original = fs.readFileSync(input);
+    for (const change of ["fs.appendFileSync(input, ' ')", "fs.writeFileSync(input, Buffer.alloc(bytes.length, 32))"]) {
       await run(`${hook}
         fs.readSync = (fd, bytes, ...rest) => {
           const n = read(fd, bytes, ...rest);
@@ -119,19 +123,33 @@ describe('Anonymizer CLI', { concurrency: 3 }, () => {
       assert.equal(fs.existsSync(output), false);
       fs.writeFileSync(input, original);
     }
+  });
+
+  test('early EOF fails without publishing and short reads are assembled on retry', async t => {
+    const { output, run } = fixture(t);
+    await run(`${hook}
+      fs.readSync = (fd, ...args) => {
+        const n = read(fd, ...args);
+        return fd === inputFd ? 0 : n;
+      };`, 'input read failed');
+    assert.equal(fs.existsSync(output), false);
     await run(`${hook}
       fs.readSync = (fd, bytes, offset, length, pos) =>
         read(fd, bytes, offset, fd === inputFd ? Math.min(7, length) : length, pos);`);
     assert.equal(assertAlreadyAnonymous(readResults(output)), true);
   });
 
-  test('only synced output becomes visible and a racing destination is never unlinked', async t => {
+  test('short writes and sync failures leave no partial output', async t => {
     const { output, run } = fixture(t);
     await run(`const write = fs.writeFileSync;
       fs.writeFileSync = fd => write(fd, 'short');`, 'output write failed');
     assert.equal(fs.existsSync(output), false);
     await run("fs.fsyncSync = () => { throw new Error('private error'); };", 'output write failed');
     assert.equal(fs.existsSync(output), false);
+  });
+
+  test('only synced output becomes visible and a racing destination is never unlinked', async t => {
+    const { output, run } = fixture(t);
     await run(`fs.fsyncSync = () => fs.writeFileSync(output, 'other writer', { flag: 'wx' });`, 'output write failed');
     assert.equal(fs.readFileSync(output, 'utf8'), 'other writer');
     fs.unlinkSync(output);
@@ -152,5 +170,16 @@ describe('Anonymizer CLI', { concurrency: 3 }, () => {
     await run('', 'output write failed', [input, join(link, 'output.json')]);
     assert.equal(fs.existsSync(output), false);
     assert.deepEqual(fs.readFileSync(input), fs.readFileSync(sample));
+  });
+
+  test('a long literal cannot exhaust the key scanner or hide a later duplicate', t => {
+    const { input } = fixture(t);
+    const literal = 'x'.repeat(8 * 1024 * 1024) + '" : {\\}';
+    const member = JSON.stringify(literal);
+    fs.writeFileSync(input, '{"note":' + member + '}');
+    assert.equal(readResults(input).note, literal);
+    fs.truncateSync(input, fs.statSync(input).size - 1);
+    fs.appendFileSync(input, ',"no\\u0074e" \r\n :0}');
+    assert.throws(() => readResults(input), { message: 'duplicate JSON key at $', exitCode: 2 });
   });
 });

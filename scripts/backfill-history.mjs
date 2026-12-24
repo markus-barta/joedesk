@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Offline only. Stop the board writer before importing into its data directory.
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readSync,
-  realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readSync,
+  realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as bufferLimits } from 'node:buffer';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
 import { GAP_MS, viennaDay } from '../time.mjs';
-import { atomicWrite, readJson } from '../server/storage.mjs';
+import { readJson } from '../server/storage.mjs';
 import { DESKS, HISTORY_CAP, HISTORY_POINTS, compactHistory, deskBasis, historyEnvelope, measureHistory,
   retainedContinuity, storedHistory, validateHistory } from '../server/history.mjs';
 import { CONTINUITY_CAP, continuityClaims, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
@@ -59,7 +59,7 @@ function* jsonLines(file) {
   try {
     const info = fstatSync(fd, { bigint: true });
     assert(info.isFile(), 'invalid_input');
-    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
     const chunk = Buffer.allocUnsafe(64 * 1024);
     let tail = '', offset = 0;
     for (;;) {
@@ -72,7 +72,7 @@ function* jsonLines(file) {
       assert(tail.length <= CONTRACTS.limits.history, 'input_line_too_large');
       for (const line of lines) {
         assert(Buffer.byteLength(line) <= CONTRACTS.limits.history, 'input_line_too_large');
-        if (line.trim()) yield JSON.parse(line);
+        if (!/^[ \t\r]*$/.test(line)) yield JSON.parse(line);
       }
       if (!n) break;
     }
@@ -117,6 +117,7 @@ function observations(rows, now, prior, short, fill, report) {
       account.add(point);
     }
   }
+  assert(history.submitted.size || account.submitted.size, 'empty_input');
   return { history: history.sorted(), account: account.sorted(), modified: history.modified,
     submitted: { history: history.submitted, account: account.submitted } };
 }
@@ -261,7 +262,10 @@ function mergeDays(value, candidates, key, fill, count) {
   const days = new Map(value.days.map(day => [day[key], day]));
   // Keep the existing Results cache intact. If an import spans more
   // dates than it can mirror, prefer recent dates and report the rest.
-  for (const [date, candidate] of [...candidates].sort(([a], [b]) => b.localeCompare(a))) {
+  // Only the bounded desk cache needs newest-first admission at capacity.
+  const entries = key === 'date' && days.size + candidates.size > DESK_DAYS
+    ? [...candidates].sort(([a], [b]) => a < b ? 1 : a > b ? -1 : 0) : candidates;
+  for (const [date, candidate] of entries) {
     const prior = days.get(date);
     if (!prior && key === 'date' && days.size >= DESK_DAYS) {
       count.skipped++;
@@ -284,7 +288,12 @@ function mergeDays(value, candidates, key, fill, count) {
     else count.skipped++;
   }
   if (!count.added) return value;
-  return { ...value, days: [...days.values()].sort((a, b) => a[key].localeCompare(b[key])) };
+  return { ...value, days: [...days.keys()].sort().map(date => days.get(date)) };
+}
+
+function syncDirectory(dir) {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
 // Finish every write and file sync before publishing even the sidecar.
@@ -296,14 +305,27 @@ function publish(dir, directory, originals, writes) {
   }
   recheck();
   const stage = mkdtempSync(join(dir, '.backfill-'));
+  const stagingDirectory = stat(stage);
   const staged = new Map();
   try {
-    for (const { name, value, cap } of writes) {
+    // This private directory is already the staging area. Write each
+    // premeasured body once and sync the directory once for the whole batch.
+    for (const { name, body, bytes } of writes) {
       const tmp = join(stage, name);
-      atomicWrite(tmp, value, cap, 0o600);
-      staged.set(tmp, stat(tmp));
+      const fd = openSync(tmp, 'wx', 0o600);
+      try {
+        fchmodSync(fd, 0o600);
+        writeFileSync(fd, body);
+        fsyncSync(fd);
+      } finally {
+        try { staged.set(tmp, fstatSync(fd, { bigint: true })); }
+        finally { closeSync(fd); }
+      }
+      assert(staged.get(tmp).size === BigInt(bytes), 'store_changed');
     }
+    syncDirectory(stage);
     recheck();
+    assert(sameFile(stagingDirectory, stat(stage)), 'store_changed');
     for (const [tmp, info] of staged)
       assert(info?.isFile() && info.nlink === 1n && unchanged(info, stat(tmp)), 'store_changed');
     for (const { name, file } of writes) {
@@ -311,12 +333,13 @@ function publish(dir, directory, originals, writes) {
       renameSync(tmp, file);
       staged.delete(tmp);
     }
-    const fd = openSync(dir, 'r');
-    try { fsyncSync(fd); } finally { closeSync(fd); }
+    syncDirectory(dir);
   } finally {
     // A replacement in the staging area does not belong to this import.
-    for (const [tmp, info] of staged) if (info && unchanged(info, stat(tmp))) unlinkSync(tmp);
-    try { rmdirSync(stage); } catch (error) { if (error.code !== 'ENOTEMPTY') throw error; }
+    if (sameFile(stagingDirectory, stat(stage))) {
+      for (const [tmp, info] of staged) if (unchanged(info, stat(tmp))) unlinkSync(tmp);
+      try { rmdirSync(stage); } catch (error) { if (error.code !== 'ENOTEMPTY') throw error; }
+    }
   }
 }
 
@@ -331,6 +354,8 @@ function run() {
   const dir = resolve(flags['data-dir']);
   const directory = stat(dir);
   assert(directory?.isDirectory() && realpathSync.native(flags['data-dir']) === dir, 'data_directory_required');
+  const parent = dirname(flags.input);
+  assert(realpathSync.native(parent) === resolve(parent), 'invalid_input');
   const now = new Date().toISOString();
   const report = { mode: flags.apply ? 'apply' : 'dry-run', history: counts(), accountHistory: counts(),
     deskCloses: counts(), accountCloses: counts(), files: [] };
@@ -366,12 +391,13 @@ function run() {
   }
   function plan(name, value, cap) {
     const file = join(dir, name);
-    assert(size(value) <= cap, 'storage_size_limit');
+    const body = JSON.stringify(value), bytes = Buffer.byteLength(body);
+    assert(bytes <= cap, 'storage_size_limit');
     const tmp = `${file}.next`;
     assert(!stat(tmp), 'pending_store_write');
     originals.set(tmp, undefined);
     report.files.push(name);
-    writes.push({ name, file, value, cap });
+    writes.push({ name, file, body, bytes });
   }
   // A new alternate store or loss journal would make the directory ambiguous
   // even when nothing we loaded changed. Include both names in the recheck.

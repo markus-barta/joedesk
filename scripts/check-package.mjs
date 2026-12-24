@@ -84,15 +84,16 @@ if (pkg.version !== joeVersion.APP_VERSION) {
   fail(`package.json version ${pkg.version} != JoeVersion.APP_VERSION ${joeVersion.APP_VERSION}`);
 }
 
-const appVersionSpanRe = /<span\b[^>]*\sid\s*=\s*["']appVersion["'][^>]*>([^<]*)<\/span>/gi;
-const appVersionMatches = [...indexHtml.matchAll(appVersionSpanRe)];
-if (appVersionMatches.length === 0) {
+const markup = indexHtml.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+const appVersionSpanRe = /<span\b[^>]*\sid\s*=\s*(["'])(appVersion)\1[^>]*>([^<]*)<\/span>/gi;
+const appVersionMatches = [...markup.matchAll(appVersionSpanRe)];
+if (appVersionMatches.length === 0 || appVersionMatches[0][2] !== 'appVersion') {
   fail("index.html missing static #appVersion fallback span");
 }
 if (appVersionMatches.length > 1) {
   fail(`index.html has ${appVersionMatches.length} #appVersion spans, expected exactly 1`);
 }
-const htmlFallbackVersion = appVersionMatches[0][1].trim();
+const htmlFallbackVersion = appVersionMatches[0][3].trim();
 if (htmlFallbackVersion !== joeVersion.APP_VERSION || htmlFallbackVersion !== pkg.version) {
   fail(
     `index.html #appVersion fallback "${htmlFallbackVersion}" must match package.json (${pkg.version}) and JoeVersion.APP_VERSION (${joeVersion.APP_VERSION})`,
@@ -104,10 +105,11 @@ const prep = parseJSON(prepText, "release/preparation.json");
 if (!["image", "nixpkgs_revision", "nixpkgs_nar_hash"].every(key => typeof prep?.runtime?.[key] === "string" && prep.runtime[key].trim())) {
   fail("release/preparation.json must include runtime pins for Docker and Nix");
 }
-const dockerLines = docker.split(/\r?\n/).map(line => line.trim());
+const dockerLines = docker.replace(/\\\r?\n/g, " ").split(/\r?\n/).map(line => line.trim());
 const lastStage = dockerLines.findLastIndex(line => /^FROM\s/i.test(line));
 if (dockerLines[lastStage] !== `FROM ${prep.runtime.image}` ||
-    !dockerLines.slice(lastStage + 1).some(line => /^RUN node scripts\/check-release\.mjs(?:\s|$)/.test(line)))
+    !dockerLines.slice(lastStage + 1).some(line =>
+      /^RUN node scripts\/check-release\.mjs(?:$|\s+&&\s+)/.test(line) && !/[|;&]/.test(line.replaceAll('&&', ''))))
   fail('Docker must verify the offline closure with the pinned runtime');
 if (!nix.includes(prep.runtime.nixpkgs_revision) || !nix.includes(prep.runtime.nixpkgs_nar_hash) || !nix.includes('node scripts/check-release.mjs') || nix.includes('<nixpkgs>')) fail('Nix must pin its default input and verify the offline closure');
 if (release?.version !== joeVersion.APP_VERSION || release.version_scheme !== 'inspr-calver-3' || joeVersion.VERSION_SCHEME !== release.version_scheme) {
@@ -142,7 +144,9 @@ if (JSON.stringify([...serverModules].sort()) !== JSON.stringify([...UI_MODULES]
 const shipped = publicFiles.filter(name => /^joe\/[^/]+\.(m?js|css|html)$/.test(name)).map(name => name.slice(4));
 const unlisted = shipped.filter(name => !STATIC_ROUTES.includes(name));
 if (unlisted.length) fail(`public/joe files without a route or check: ${unlisted.join(", ")}`);
-const importMap = parseJSON(indexHtml.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? "null", "index.html import map");
+const maps = [...markup.matchAll(/<script\b[^>]*\stype\s*=\s*(["'])importmap\1[^>]*>/gi)];
+if (maps.length !== 1) fail("index.html needs exactly one import map");
+const importMap = parseJSON(markup.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? "null", "index.html import map");
 if (!importMap?.imports) fail("index.html needs an import map");
 const versioned = [...UI_MODULES, ...VENDOR_FILES, "time.mjs", "market-calendar.json", ...CONTRACT_MODULES.map(name => `contracts/${name}`)];
 for (const name of versioned) {
@@ -150,7 +154,7 @@ for (const name of versioned) {
 }
 if (Object.keys(importMap.imports).length !== versioned.length) fail("import map lists an unknown module");
 for (const asset of ["app.css", "app.js"]) {
-  if (!indexHtml.includes(`./${asset}?v=${pkg.version}`)) fail(`index.html must load ./${asset}?v=${pkg.version}`);
+  if (!markup.includes(`./${asset}?v=${pkg.version}`)) fail(`index.html must load ./${asset}?v=${pkg.version}`);
 }
 if (/serviceWorker/.test(shipped.join(" ")) || /navigator\.serviceWorker/.test(app)) {
   fail("no service worker may ship");

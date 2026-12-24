@@ -21,12 +21,12 @@ const exec = promisify(execFile);
 function fixture(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'paper history #-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const dir = join(root, 'data'), input = join(root, 'source.jsonl');
+  const dir = join(root, 'data');
   fs.mkdirSync(dir);
   const file = name => join(dir, name);
   const contents = () => Object.fromEntries(fs.readdirSync(dir).map(name => [name, fs.readFileSync(file(name), 'utf8')]));
-  async function run(rows, { extra = [], directory = dir, fault, fail } = {}) {
-    fs.writeFileSync(input, rows.map(r => JSON.stringify(r)).join('\n'));
+  async function run(rows, { extra = [], directory = dir, fault, fail, input = join(root, 'source.jsonl') } = {}) {
+    fs.writeFileSync(input, typeof rows === 'string' ? rows : rows.map(r => JSON.stringify(r)).join('\n'));
     const preload = fault ? ['--import', 'data:text/javascript;base64,' + Buffer.from(`
       import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
@@ -35,7 +35,7 @@ function fixture(t) {
       syncBuiltinESMExports();
     `).toString('base64')] : [];
     const result = await exec(process.execPath, [...preload, script, '--apply', '--data-dir', directory, '--input', input, ...extra],
-      { encoding: 'utf8', timeout: 60000 }).catch(error => {
+      { encoding: 'utf8', timeout: 60000, killSignal: 'SIGKILL' }).catch(error => {
       if (!Number.isInteger(error.code)) throw error;
       return error;
     });
@@ -48,11 +48,11 @@ function fixture(t) {
     assert.equal(result.stderr, '');
     return JSON.parse(result.stdout);
   }
-  return { dir, file, run, contents, value: name => JSON.parse(fs.readFileSync(file(name))).value };
+  return { root, dir, file, run, contents, value: name => JSON.parse(fs.readFileSync(file(name))).value };
 }
 
 // Overlap isolated CLIs. Mutations of the same fixture stay sequential.
-describe('History backfill CLI', { concurrency: 3 }, () => {
+describe('History backfill CLI', { concurrency: 4 }, () => {
   test('at both hard limits a new bridge cannot evict the oldest proven gap from retained history', async t => {
     const { file, run, contents } = fixture(t);
     // Reuse the identical payload while generating all 50,000 timestamps.
@@ -147,6 +147,30 @@ describe('History backfill CLI', { concurrency: 3 }, () => {
     }
   });
 
+  test('empty imports and non-JSON whitespace never report a successful apply', async t => {
+    const { run, root, contents } = fixture(t);
+    const fail = /^backfill-history: empty_input\n$/;
+    for (const body of ['', ' \r\n\t\n']) await run(body, { fail });
+    for (const body of ['[]', '{"points":[]}']) await run(body, { input: join(root, 'source.json'), fail });
+    await run(JSON.stringify(row(at(0))) + '\n\u00a0\n', { fail: /^backfill-history: invalid_json\n$/ });
+    assert.deepEqual(contents(), {});
+  });
+
+  test('backfill and offline migration refuse an input through a linked parent before reading private bytes', async t => {
+    const { root, dir, contents, run } = fixture(t);
+    const alias = join(root, 'alias'), destination = join(root, 'destination');
+    fs.symlinkSync(root, alias);
+    for (const name of ['private.json', 'private.jsonl']) {
+      await run([row(at(0))], { input: join(alias, name), fail: /^backfill-history: invalid_input\n$/ });
+    }
+    const prepare = fileURLToPath(new URL('../scripts/prepare-data.mjs', import.meta.url));
+    await assert.rejects(exec(process.execPath, [prepare, 'migrate-v2', '--offline', dir, destination,
+      join(alias, 'private.json'), at(1)], { timeout: 10000, killSignal: 'SIGKILL' }),
+    { code: 1, stdout: '', stderr: 'Data preparation failed: snapshot_file_invalid\n' });
+    assert.deepEqual(contents(), {});
+    assert.equal(fs.existsSync(destination), false);
+  });
+
   test('a single replay rebuilds only its Vienna day from retained desks on both sides', async t => {
     const { run, file, value, contents } = fixture(t);
     const early = desk(at(15), '1'), middle = desk(at(25), '2');
@@ -215,6 +239,25 @@ describe('History backfill CLI', { concurrency: 3 }, () => {
       assert.deepEqual(contents(), { [name]: 'other writer' });
       fs.unlinkSync(file(name));
     }
+  });
+
+  test('a short staged write or a failed directory sync leaves no partial batch behind', async t => {
+    const { run, contents, file } = fixture(t);
+    const rows = [row(at(0))];
+    await run(rows, { fail: /^backfill-history: store_changed\n$/, fault: `
+      const write = fs.writeFileSync;
+      fs.writeFileSync = fd => write(fd, 'short');` });
+    assert.deepEqual(contents(), {});
+    await run(rows, { fail: /^backfill-history: EIO\n$/, fault: `
+      const sync = fs.fsyncSync;
+      fs.fsyncSync = fd => {
+        if (fs.fstatSync(fd).isDirectory()) throw Object.assign(new Error('private'), { code: 'EIO' });
+        return sync(fd);
+      };` });
+    assert.deepEqual(contents(), {});
+    const { files } = await run(rows);
+    assert.equal(files.length, 4);
+    for (const name of files) assert.equal(fs.statSync(file(name)).mode & 0o777, 0o600);
   });
 
   test('replacing an initially empty directory during input cannot redirect the import', async t => {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 // Opening a named pipe for reading can block before the store reader's fstat.
 // The live preflight only needs its two inputs unless this is a full backup.
@@ -26,8 +26,10 @@ function checkSource(dir, fleetOnly = false) {
 async function readSnapshot(file, receivedAt) {
   const { validInstant } = await import('../contracts/schema-validator.mjs');
   if (!validInstant(receivedAt)) throw new Error('migration_receipt_required');
-  const [{ CONTRACTS }, { acceptSnapshot }, { readJson }] = await Promise.all([
-    import('../contracts/index.mjs'), import('../contracts/accept.mjs'), import('../server/storage.mjs'),
+  const parent = dirname(file);
+  if (realpathSync.native(parent) !== resolve(parent)) throw new Error('snapshot_file_invalid');
+  const [{ CONTRACTS }, { readJson }] = await Promise.all([
+    import('../contracts/index.mjs'), import('../server/storage.mjs'),
   ]);
   // The store reader bounds allocation by the actual file size and rejects
   // changes during the read. Keep the offline CLI's snapshot diagnostics.
@@ -41,6 +43,7 @@ async function readSnapshot(file, receivedAt) {
     throw error;
   }
   // Catch receipt-dependent failures before migration creates the new store.
+  const { acceptSnapshot } = await import('../contracts/accept.mjs');
   const result = acceptSnapshot('data', snapshot, null, receivedAt);
   if (result.status !== 200) throw new Error(result.reason === 'clock_ahead' ? 'migration_acceptance_failed' : 'migration_requires_valid_v2_producer');
   return snapshot;

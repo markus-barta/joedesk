@@ -58,7 +58,9 @@ function walk(value, string, path = '$', shape = '$', ancestors = new Set()) {
   // Programmatic callers can supply fields that JSON would silently drop.
   // Reject hidden identifiers, accessors and holes, including in bad input
   // that failed the schema check before the validator inspected its shape.
-  if (ancestors.has(value)) throw invalidContract();
+  // Invalid roots can reach this diagnostic walk even when JSON.stringify
+  // overflowed in the validator. No Results path approaches this depth.
+  if (ancestors.size >= 64 || ancestors.has(value)) throw invalidContract();
   ancestors.add(value);
   const array = Array.isArray(value), keys = Reflect.ownKeys(value);
   if (array && (keys.pop() !== 'length' || keys.length !== value.length)) throw invalidContract();
@@ -144,15 +146,29 @@ export function assertAlreadyAnonymous(value) {
 // JSON.parse keeps only the last occurrence. A private identifier hidden
 // behind a second, canonical id must never pass --check in the original file.
 function checkUniqueKeys(text) {
-  const objects = [];
-  // Syntax is already validated. Skip complete string literals (including
-  // escaped quotes) and compare decoded member names in their own objects.
-  for (const [token, colon] of text.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?|[{}]/g)) {
-    if (token === '{') objects.push(new Set());
-    else if (token === '}') objects.pop();
-    else if (colon) {
-      const literal = token.slice(0, -colon.length);
-      const key = literal.includes('\\') ? JSON.parse(literal) : literal.slice(1, -1);
+  const objects = [], boundary = /["\\]/g;
+  // JSON.parse already checked syntax. Scan once without a regexp stack
+  // proportional to the longest string, and decode only escaped keys.
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '{') {
+      if (objects.length >= 64) throw invalidContract();
+      objects.push(new Set());
+    }
+    else if (text[i] === '}') objects.pop();
+    else if (text[i] === '"') {
+      const start = i;
+      let escaped = false;
+      boundary.lastIndex = i + 1;
+      while (boundary.test(text)) {
+        i = boundary.lastIndex - 1;
+        if (text[i] === '"') break;
+        escaped = true;
+        boundary.lastIndex++; // skip the escaped character
+      }
+      let next = i + 1;
+      while (text.charCodeAt(next) <= 32) next++;
+      if (text[next] !== ':') continue;
+      const key = escaped ? JSON.parse(text.slice(start, i + 1)) : text.slice(start + 1, i);
       const seen = objects.at(-1);
       if (seen.has(key)) throw new ResultsFixtureError('duplicate JSON key at $', 2);
       seen.add(key);
@@ -194,13 +210,14 @@ export function readResults(file) {
 }
 
 export function main(args) {
-  if (args.length === 2 && args[0] === '--check' && !args[1].startsWith('--')) {
+  const check = args[0] === '--check';
+  if (args.length !== 2 || args.some(arg => !arg.trim()) || args[1].startsWith('--') || (!check && args[0].startsWith('--')))
+    throw new ResultsFixtureError('usage: anonymize-results.mjs <in.json> <out.json> | --check <in.json>');
+  if (check) {
     assertAlreadyAnonymous(readResults(args[1]));
     console.log('anonymous check passed at $');
     return;
   }
-  if (args.length !== 2 || args.some(a => a.startsWith('--')))
-    throw new ResultsFixtureError('usage: anonymize-results.mjs <in.json> <out.json> | --check <in.json>');
   const { output, replacements } = anonymizeResults(readResults(args[0]));
   try {
     // Publish only the complete private file. A hard link, unlike rename,
@@ -231,7 +248,7 @@ export function main(args) {
   console.log(`anonymized strings: ${replacements}`);
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && process.argv[1] !== '-' && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) {
   try { main(process.argv.slice(2)); }
   catch (error) {
     console.error(error instanceof ResultsFixtureError ? error.message : 'anonymization failed at $');

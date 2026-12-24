@@ -34,7 +34,10 @@ export function staticCheck(check) {
     if (shared && listings.has(rel)) return listings.get(rel);
     try {
       const entries = await readdir(join(root, rel), options);
-      if (shared) listings.set(rel, entries);
+      if (shared) {
+        entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+        listings.set(rel, entries);
+      }
       return entries;
     } catch (error) { fail(`cannot list ${rel} (${error.code})`); }
   }
@@ -63,7 +66,11 @@ export function staticCheck(check) {
       readFile(join(root, rel), { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })));
     for (const [i, result] of results.entries()) {
       const rel = pending[i];
-      if (result.status === 'rejected') fail(`cannot read ${rel} (${result.reason.code})`);
+      if (result.status === 'rejected') {
+        const code = result.reason?.code;
+        fail(`cannot read ${rel} (${/^E[A-Z0-9_]+$/.test(code) ? code : 'EIO'})`);
+      }
+      if (!result.value.length) fail(`nonempty regular file required: ${rel}`);
       if (!isUtf8(result.value)) fail(`${rel}: invalid UTF-8`);
       sources.set(rel, result.value.toString('utf8'));
     }
@@ -93,4 +100,4 @@ async function runChecks() {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) runChecks();
+if (import.meta.main ?? (process.argv[1] && process.argv[1] !== '-' && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url))) runChecks();

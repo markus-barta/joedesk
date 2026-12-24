@@ -68,10 +68,35 @@ export function validateAdoption(record) {
   return record;
 }
 
+// After syntax validation each colon outside a string denotes one field.
+// JSON.parse drops shadowed fields, even when their names use escapes.
+// Count the surviving fields without retaining a second copy of evidence.
+function fieldCount(value) {
+  if (!value || typeof value !== 'object') return 0;
+  let count = 0;
+  if (Array.isArray(value)) {
+    for (const item of value) count += fieldCount(item);
+  } else {
+    for (const key of Object.keys(value)) count += 1 + fieldCount(value[key]);
+  }
+  return count;
+}
+function checkFields(bytes, value) {
+  let fields = fieldCount(value), quoted = false;
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] === 0x5c) i++; // escaped byte
+    else if (bytes[i] === 0x22) quoted = !quoted;
+    else if (!quoted && bytes[i] === 0x3a) fields--;
+  }
+  if (fields !== 0) throw new Error('duplicate_field');
+}
+
 function readJSON(file, name) {
   let bytes;
   try {
-    if (name === 'record' && !fs.lstatSync(path.dirname(file)).isDirectory()) throw new Error('invalid_directory');
+    const parent = path.dirname(file);
+    if (!fs.lstatSync(parent).isDirectory() || fs.realpathSync.native(parent) !== path.resolve(parent))
+      throw new Error('invalid_directory');
     // Same 16 MiB ceiling as the release-set CLI. Retain the exact bytes
     // parsed here for the digest check, even if the path is later replaced.
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -89,7 +114,10 @@ function readJSON(file, name) {
     } finally { fs.closeSync(fd); }
   } catch (error) { throw new Error(`adoption_${name}_${error.code === 'ENOENT' ? 'missing' : 'unreadable'}`); }
   let value;
-  try { value = parseJSON(bytes, name); }
+  try {
+    value = parseJSON(bytes, name);
+    checkFields(bytes, value);
+  }
   catch { throw new Error(`adoption_${name}_invalid_json`); }
   return { bytes, value };
 }
@@ -107,7 +135,7 @@ export function checkAdoption({ root, active, reservation, contractSet, releaseS
     // Query the source and its tree together. As in release-set verification,
     // local replace refs must affect neither object identity nor ancestry.
     const git = (args, input) => execFileSync('git', ['--no-replace-objects', ...args],
-      { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+      { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30000, killSignal: 'SIGKILL' }).trim();
     const { commit, tree } = record.source;
     let objects;
     try { objects = git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], `${commit}\n${commit}^{tree}\n`).split('\n'); }
