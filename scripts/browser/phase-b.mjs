@@ -1,11 +1,15 @@
 // Shared P3/P5 CI scenarios. No browser is launched by importing this module.
 import { readFileSync } from 'node:fs';
 import { checkPointer, configure, navigate, settle, waitFor, copyText, VIEWPORTS, THEMES } from './shots.mjs';
-import { WIDE_FONT } from './gate.mjs';
+import { readAfterPaint, WIDE_FONT } from './gate.mjs';
 import { clickDeskDisclosures, readDeskRects } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../../fixtures/phase-b.json', import.meta.url)));
+// Prepare ingress once. Parse a private copy for every actual push, including
+// the recovery after each mixed visit.
+const exactTemplate = JSON.stringify(ingress(fixtures.exact));
+const mixedTemplate = JSON.stringify(ingress(fixtures.mixed));
 export const DETAIL_MONEY_SELECTOR = '.dnums .v .bn';
 
 export function deskRankingSnapshot(data) {
@@ -19,14 +23,40 @@ export function deskRankingSnapshot(data) {
 // Replay the same ten-second ranking change on one board per layout. Move
 // the fixture's simultaneous observations with its clock, leaving the start
 // of the trading day alone. Each interaction still gets two real pushes.
-const rankingTemplate = JSON.stringify(ingress(fixtures.exact));
 export function deskRankingInitial(index) {
   const start = fixtures.exact.generatedAt;
   const now = at(start, index * 20);
-  const data = JSON.parse(rankingTemplate, (_, value) => value === start ? now : value);
+  const data = JSON.parse(exactTemplate, (_, value) => value === start ? now : value);
   data.seq += index * 2;
   return data;
 }
+
+// A manual refresh normally resolves with the change already rendered.
+// Start both frames only once it is visible. A late render gets the full
+// wait and its own paint, without sending the refresh again.
+export async function readPhaseBRefresh(page, ready, probe) {
+  const result = await readAfterPaint(page, `
+    await window.__joedesk.refresh();
+    if (!(${ready})) return null`, probe);
+  if (result !== null) return result;
+  await waitFor(page, ready);
+  return readAfterPaint(page, '', probe);
+}
+
+const orderIs = ids => `Array.from(document.querySelector('.desk-grid')?.children ?? [], e => e.id).join() === ${JSON.stringify(ids)}`;
+const initialOrder = orderIs('desk-j,desk-joel,desk-joe');
+const changedOrder = orderIs('desk-joe,desk-j,desk-joel');
+const released = `!document.querySelector('.desk-grid').contains(document.activeElement) && !document.getElementById('tip').classList.contains('on')`;
+const RANKING = `(() => {
+  const a = window.__rankAnchor, tip = document.getElementById('tip');
+  const rect = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
+  return { connected: a.isConnected, focused: document.activeElement === a,
+    tip: tip.classList.contains('on'), pinned: tip.classList.contains('pinned'),
+    described: a.getAttribute('aria-describedby'), expanded: a.getAttribute('aria-expanded'),
+    tipRect: rect(tip), anchorRect: rect(a), scroll: [scrollX, scrollY],
+    cards: [...document.querySelector('.desk-grid').children].map(e => [e.id, ...rect(e)]),
+    joe: document.querySelector('#desk-joe .dnums').textContent.replace(/\\s/g, '') };
+})()`;
 
 // A ranking refresh changes Joe only, so J's existing button identity is a
 // strict check of reordering, independent of the content-rebuild handoff.
@@ -41,37 +71,27 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
       b.setNow(data.generatedAt);
       const setup = visits[index - 1]?.theme === theme ? checkPointer : configure;
       const [initial] = await Promise.all([b.push(data), setup(page, viewport, theme)]);
-      check('AC-33', `${tag}: initial snapshot accepted`, initial.status === 200);
+      check('AC-33', `${tag}: initial snapshot accepted`, initial.status === 200, initial.body);
       // Disclosures render synchronously. Release any focus in the grid
       // before refreshing, then settle the scroll before taking focus.
       if (index === 0) await openDesk(page, b.url);
-      await page.evaluate(`(async () => {
+      const restored = await page.evaluate(`(async () => {
         window.scrollTo(0, 0);
         await document.fonts.ready;
         (${clickDeskDisclosures})(${mode !== 'phone-row'});
         document.activeElement.blur(); document.body.click();
         await window.__joedesk.refresh();
+        return ${initialOrder};
       })()`);
-      await waitFor(page, `[...document.querySelector('.desk-grid').children].map(e => e.id).join() === 'desk-j,desk-joel,desk-joe'`);
+      if (!restored) await waitFor(page, initialOrder);
       const selector = mode === 'phone-row' ? '#desk-j .desk-row' : '#desk-j [data-term="today"]';
       await settle(page, `document.querySelector(${JSON.stringify(selector)}).scrollIntoView({block:'center'})`);
-      await settle(page, `
+      const before = await readAfterPaint(page, `
         window.__rankAnchor = document.querySelector(${JSON.stringify(selector)});
         if (${JSON.stringify(mode)} === 'pinned-tip') {
           document.activeElement.blur(); __rankAnchor.click();
         } else __rankAnchor.focus({preventScroll:true});
-      `);
-      const inspect = () => page.evaluate(`(() => {
-        const a = window.__rankAnchor, tip = document.getElementById('tip');
-        const rect = e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
-        return { connected: a.isConnected, focused: document.activeElement === a,
-          tip: tip.classList.contains('on'), pinned: tip.classList.contains('pinned'),
-          described: a.getAttribute('aria-describedby'), expanded: a.getAttribute('aria-expanded'),
-          tipRect: rect(tip), anchorRect: rect(a), scroll: [scrollX, scrollY],
-          cards: [...document.querySelector('.desk-grid').children].map(e => [e.id, ...rect(e)]),
-          joe: document.querySelector('#desk-joe .dnums').textContent.replace(/\\s/g, '') };
-      })()`);
-      const before = await inspect();
+      `, RANKING);
       check('AC-33', `${tag}: interaction is active before refresh`, before.connected && before.joe.includes('−€25,00') &&
         (mode === 'pinned-tip' ? !before.focused && before.tip && before.pinned : before.focused) &&
         (mode === 'phone-row' || before.tip && before.described === 'tip' && before.expanded === 'true'), before);
@@ -79,10 +99,8 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
       b.setNow(next.generatedAt);
       const accepted = await b.push(next);
       check('AC-33', `${tag}: changed ranking accepted`, accepted.status === 200, accepted.body);
-      await page.evaluate('window.__joedesk.refresh()');
-      await waitFor(page, `document.querySelector('#desk-joe .dnums').textContent.replace(/\\s/g, '').includes('+€300,00')`);
-      await settle(page);
-      const after = await inspect();
+      const after = await readPhaseBRefresh(page,
+        `document.querySelector('#desk-joe .dnums')?.textContent.replace(/\\s/g, '').includes('+€300,00')`, RANKING);
       check('AC-33', `${tag}: refreshed values keep the identical focused button and open tip anchor`, after.connected &&
         (mode === 'pinned-tip' ? !after.focused && after.pinned : after.focused) &&
         (mode === 'phone-row' || after.tip && after.described === 'tip' && after.expanded === 'true' &&
@@ -91,10 +109,17 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
         JSON.stringify(after.cards) === JSON.stringify(before.cards) &&
         JSON.stringify(after.anchorRect) === JSON.stringify(before.anchorRect) &&
         JSON.stringify(after.scroll) === JSON.stringify(before.scroll), { before, after });
-      await page.evaluate(`document.activeElement.blur(); document.body.click(); window.__joedesk.refresh('state')`);
-      await waitFor(page, `[...document.querySelector('.desk-grid').children].map(e => e.id).join() === 'desk-joe,desk-j,desk-joel'`);
-      check('AC-33', `${tag}: latest ranking applies after focus and tip leave`, await page.evaluate(`
-        !document.querySelector('.desk-grid').contains(document.activeElement) && !document.getElementById('tip').classList.contains('on')`));
+      let done = await page.evaluate(`(async () => {
+        delete window.__rankAnchor;
+        document.activeElement.blur(); document.body.click();
+        await window.__joedesk.refresh('state');
+        return (${changedOrder}) ? (${released}) : null;
+      })()`);
+      if (done === null) {
+        await waitFor(page, changedOrder);
+        done = await page.evaluate(`(${changedOrder}) && (${released})`);
+      }
+      check('AC-33', `${tag}: latest ranking applies after focus and tip leave`, done);
     }
   }
 }
@@ -116,7 +141,7 @@ export const mixedDesksOk = result => /desk ledger not reconciled/.test(result.j
 // exact board. A mixed case always needs its own pre-recovery document.
 export function phaseBFonts(mixed, previous = null) {
   return [null, WIDE_FONT].map(font => {
-    const data = ingress(mixed ? fixtures.mixed : fixtures.exact);
+    const data = JSON.parse(mixed ? mixedTemplate : exactTemplate);
     const reuse = !mixed && previous !== null;
     if (reuse) data.seq = previous.seq + 1;
     previous = data;
@@ -203,8 +228,10 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
         details: document.getElementById('healthPop')?.textContent,
       };
     })()`;
-    const inspect = async state => {
-      const { money, boxes, ...result } = await page.evaluate(inspection);
+    const inspect = async (state, ready) => {
+      const { money, boxes, ...result } = ready
+        ? await readPhaseBRefresh(page, ready, inspection)
+        : await page.evaluate(inspection);
       check('AC-36', `${tag} ${state}: every detail amount fits its own fixed line`, money.length === 9 &&
         money.every(m => m.left >= 0 && m.right >= 0 && m.height === 26), money);
       return { result, boxes };
@@ -221,14 +248,11 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
         /position update is old/.test(result.positionReason) && result.positions.includes('$40,01') && !result.positions.includes('$30,02'), result);
       if (viewport.width !== 360) await auditScreen(page, viewport, theme, 'desk Phase B mixed');
       await shot(page, viewport, `${viewport.name}-${theme}${fontTag}-desk-phase-b-mixed`, 'Synthetic ledger, SOD and per-conid callback failures beside exact values');
-      const recovered = ingress(fixtures.exact); recovered.seq++; recovered.generatedAt = at(data.generatedAt, 30);
+      const recovered = JSON.parse(exactTemplate); recovered.seq++; recovered.generatedAt = at(data.generatedAt, 30);
       b.setNow(recovered.generatedAt);
       const recovery = await b.push(recovered);
       check('phase-b', `${tag}: exact recovery accepted`, recovery.status === 200, recovery.body);
-      await page.evaluate('window.__joedesk.refresh()');
-      await waitFor(page, `document.querySelectorAll('#heroL .performance-pct').length === 2`);
-      await settle(page);
-      const { result: exact, boxes: after } = await inspect('recovered');
+      const { result: exact, boxes: after } = await inspect('recovered', `document.querySelectorAll('#heroL .performance-pct').length === 2`);
       result = exact;
       check('no-shift', `${tag}: recovery moves detail money only by the removed warnings`,
         after.length === 27 && JSON.stringify(before) === JSON.stringify(after), { before, after });

@@ -12,7 +12,11 @@ import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
 import { scenario, NOW, at, advance } from '../scripts/browser/board.mjs';
 import { deskRankingSnapshot, mixedHeaderOk, mixedDesksOk, DETAIL_MONEY_SELECTOR } from '../scripts/browser/phase-b.mjs';
+// Run the shared browser probes against their offline fixtures in CI.
 import './browser-phase-b-speed.mjs';
+import './browser-desk-sessions-speed.mjs';
+import './browser-p3-helpers-speed.mjs';
+import './browser-audit-scans.mjs';
 const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
 const { heroLeft, positionsHtml, keptHtml, positionSectionReason, cellView, compactDesk, headerHealth, healthPop } = await import('../public/joe/desk.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);

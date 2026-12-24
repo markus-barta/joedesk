@@ -5,10 +5,38 @@ import { runInNewContext } from 'node:vm';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { at, ingress } from '../scripts/browser/board.mjs';
 import { WIDE_FONT } from '../scripts/browser/gate.mjs';
-import { deskRankingInitial, deskRankingSnapshot, phaseBViews, showPhaseB } from '../scripts/browser/phase-b.mjs';
+import { deskRankingInitial, deskRankingSnapshot, phaseBViews, readPhaseBRefresh, showPhaseB } from '../scripts/browser/phase-b.mjs';
 import { functionalWaits } from '../scripts/browser/shots.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
+
+test('Phase B refreshes once and measures after both frames even if readiness comes late', async () => {
+  for (const late of [false, true]) {
+    const events = [];
+    let ready = !late;
+    const context = {
+      window: { __joedesk: { async refresh() { await Promise.resolve(); events.push('refresh'); } } },
+      ready() { events.push('ready'); const seen = ready; ready = true; return seen; },
+      requestAnimationFrame(fn) { events.push('frame'); fn(); },
+      setTimeout(fn, delay) { events.push(delay); fn(); },
+      measure() { events.push('measure'); return 0; },
+    };
+    const page = { evaluate(source) { events.push('call'); return runInNewContext(source, context); } };
+    assert.equal(await readPhaseBRefresh(page, 'ready()', 'measure()'), 0);
+    assert.deepEqual(events, ['call', 'refresh', 'ready', ...(late ? ['call', 'ready', 'call'] : []), 'frame', 'frame', 0, 'measure']);
+  }
+});
+
+test('Phase B ingress copies isolate changes between fonts, boards, and ranking visits', () => {
+  for (const mixed of [false, true]) {
+    const views = phaseBViews(mixed);
+    views[0].data.desks.find(d => d.id === 'joel').money.equity.amount = 'changed';
+    const { desks } = mixed ? fixtures.mixed : fixtures.exact;
+    for (const { data } of views.slice(1)) assert.deepEqual(data.desks, desks);
+    assert.deepEqual(phaseBViews(mixed)[0].data.desks, desks);
+  }
+  assert.deepEqual(deskRankingInitial(0), ingress(fixtures.exact));
+});
 
 test('Phase B keeps both fonts and themes at every width, isolating mixed recoveries and the phone layout', () => {
   const expected = [1440, 1024, 390, 360].flatMap(width =>

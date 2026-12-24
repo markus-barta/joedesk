@@ -11,7 +11,7 @@
 // spacing and the phone's one row) is historyDesignChecks.
 // Reduced motion disables glides. Input can still schedule a later draw.
 import { waitFor, load } from './shots.mjs';
-import { clickAndPaint } from './gate.mjs';
+import { clickAndPaint, readAfterPaint } from './gate.mjs';
 
 const MOD = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
 const CODE = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, Tab: 9, Escape: 27, '+': 187, '-': 189, 0: 48 };
@@ -26,18 +26,19 @@ export async function press(page, key, modifiers = 0) {
 // The drawn window, the kept range, the controls' state and the strip's boxes.
 const STATE = `(() => {
   const svg = document.querySelector('#histChart > svg'), mini = document.getElementById('histMini'), win = document.getElementById('histWin');
+  const chart = document.getElementById('histChart'), from = mini.querySelector('[data-edge="from"]'), to = mini.querySelector('[data-edge="to"]');
   const box = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, width: r.width, height: r.height }; };
   return { x0: Number(svg.dataset.x0), x1: Number(svg.dataset.x1), k0: Number(mini.dataset.k0), k1: Number(mini.dataset.k1),
     label: svg.getAttribute('aria-label'), lines: svg.querySelectorAll('path[stroke^="var(--desk-"]').length,
     estimates: svg.querySelectorAll('[data-estimate]').length, gaps: svg.querySelectorAll('[data-gap]').length,
     follow: document.getElementById('histFollow').getAttribute('aria-pressed'),
     pressed: [...document.querySelectorAll('#histRange [aria-pressed="true"]')].map(b => b.dataset.range),
-    chart: box(document.getElementById('histChart')), panning: document.getElementById('histChart').matches('.pannable, .panning'),
+    chart: box(chart), panning: chart.matches('.pannable, .panning'),
     track: box(document.getElementById('histTrack')), win: box(win),
-    from: box(mini.querySelector('[data-edge="from"]')), to: box(mini.querySelector('[data-edge="to"]')),
+    from: box(from), to: box(to),
     slider: { role: win.getAttribute('role'), min: Number(win.getAttribute('aria-valuemin')), max: Number(win.getAttribute('aria-valuemax')),
       now: Number(win.getAttribute('aria-valuenow')), text: win.getAttribute('aria-valuetext') ?? '',
-      from: Number(mini.querySelector('[data-edge="from"]').getAttribute('aria-valuenow')), to: Number(mini.querySelector('[data-edge="to"]').getAttribute('aria-valuenow')) },
+      from: Number(from.getAttribute('aria-valuenow')), to: Number(to.getAttribute('aria-valuenow')) },
     focused: document.activeElement?.id || document.activeElement?.dataset?.edge || null, live: document.getElementById('histLive').textContent,
     scrollY, scrollWidth: document.documentElement.scrollWidth, innerWidth };
 })()`;
@@ -61,6 +62,31 @@ async function swipe(page, from, to, steps = 8) {
     await page.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }] });
   }
   await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+}
+
+// A compositor fling can outlast touchEnd by many frames. Arm before the
+// first contact so a short scroll that ends before touchEnd also counts.
+export async function scrollHistoryPage(page, from, to) {
+  await page.evaluate(`(() => {
+    const swipe = {};
+    swipe.done = new Promise(resolve => { swipe.end = resolve; });
+    document.addEventListener('scrollend', swipe.end, { once: true });
+    window.__historySwipe = swipe;
+  })()`);
+  try {
+    await swipe(page, from, to);
+    return await readAfterPaint(page, `
+      let timer;
+      try {
+        await Promise.race([window.__historySwipe.done, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('History swipe timed out waiting for scrollend at scrollY=' + scrollY)), 15000);
+        })]);
+      } finally { clearTimeout(timer); }`, STATE);
+  } finally {
+    await page.evaluate(`
+      document.removeEventListener('scrollend', window.__historySwipe.end);
+      delete window.__historySwipe`);
+  }
 }
 
 // Serialized into the page. These buttons render synchronously with reduced
@@ -122,19 +148,25 @@ export async function readHistoryState(page, ready, onTimeout, afterInput = fals
   }
 }
 
+const rangeClick = range => `document.querySelector('#histRange [data-range="${range}"]').click()`;
+
+// Presets draw synchronously with reduced motion. If the draw is late, keep
+// the full host deadline and retry painted readings without another click.
+export async function readHistoryPreset(page, range, timeout) {
+  const ready = s => s.pressed.join() === range && s.follow === 'true' && near(s.x1, s.k1, 1000);
+  const seen = await page.evaluate(`${rangeClick(range)}; ${STATE}`);
+  return ready(seen) ? seen : readHistoryState(page, ready, timeout, true);
+}
+
 async function exerciseControls({ page, viewport, theme, check, settle, configure, rects, moves }) {
   const tag = `${viewport.name} ${theme} history controls`;
   const timeout = (ready, seen) => check('JOED-145', `${tag}: timed out waiting for ${ready}`, false, seen);
   const state = ready => readHistoryState(page, ready, timeout);
   const afterInput = ready => readHistoryState(page, ready, timeout, true);
-  const selectRange = range => page.evaluate(`document.querySelector('#histRange [data-range="${range}"]').click()`);
-  const preset = async range => {
-    await selectRange(range);
-    return state(s => s.pressed.join() === range && s.follow === 'true' && near(s.x1, s.k1, 1000));
-  };
+  const preset = range => readHistoryPreset(page, range, timeout);
   const plot = (s, fraction) => ({ x: s.chart.left + 64 + (s.chart.width - 78) * fraction, y: s.chart.top + s.chart.height / 2 });
   const strip = (s, fraction) => ({ x: s.track.left + s.track.width * fraction, y: s.track.top + s.track.height / 2 });
-  const away = async () => { await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 }); await page.evaluate('document.activeElement?.blur()'); await settle(page); };
+  const away = async () => { await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 3, y: 3 }); await settle(page, 'document.activeElement?.blur()'); };
 
   // Presets: Fit all is everything kept; Day and Week end at the newest time;
   // a Month longer than the kept history shows all of it, Month pressed.
@@ -227,11 +259,12 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     await wheel(page, plot(s, 0.5), { deltaY: 240 });
     t = await afterInput(v => v.scrollY > s.scrollY);
     check('JOED-145', `${tag}: a plain vertical wheel over the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
-    await page.evaluate('window.scrollTo(0, 0)');
-    await settle(page);
-    await selectRange('1d');
-    // A wheel gesture keeps its meaning until the wheel rests for 200 ms.
-    await new Promise(resolve => setTimeout(resolve, 260));
+    // The wheel must rest for 200 ms after the vertical scroll. Keep the
+    // full margin while resetting the scroll and selecting Day.
+    await Promise.all([
+      new Promise(resolve => setTimeout(resolve, 260)),
+      settle(page, 'window.scrollTo(0, 0)').then(() => page.evaluate(rangeClick('1d'))),
+    ]);
     s = await afterInput(v => v.scrollY === 0 && v.pressed.join() === '1d');
     const chartPerPx = (s.x1 - s.x0) / (s.chart.width - 78);
     await wheel(page, plot(s, 0.5), { deltaX: -200 });
@@ -257,8 +290,7 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     t = await afterInput(v => v.pressed.join() === 'all' && v.follow === 'true' && near(v.x0, v.k0, 1000) && near(v.x1, v.k1, 1000));
     check('JOED-145', `${tag}: double-click shows everything kept`, near(t.x0, t.k0, 1000) && near(t.x1, t.k1, 1000) && t.pressed.join() === 'all' && t.follow === 'true', t);
     await drag(page, plot(t, 0.5), { x: plot(t, 0.5).x + 120, y: plot(t, 0.5).y });
-    await settle(page);
-    s = await state();
+    s = await readAfterPaint(page, '', STATE);
     check('JOED-145', `${tag}: with everything kept in view a drag moves nothing and leaves the cursor plain`, near(s.x0, t.x0, 1000) && near(s.x1, t.x1, 1000) && s.follow === 'true' && !s.panning, s);
     await away();
 
@@ -310,7 +342,7 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
       near(t.x0, fitted.x0, 1000) && near(t.x1, fitted.x1, 1000), { fitted, t });
     await press(page, 'Escape');
     await away();
-    await selectRange('1w');
+    await page.evaluate(rangeClick('1w'));
     return;
   }
 
@@ -318,76 +350,71 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
   // zooms; the strip and presets fit 320 to 390 px with 44 px targets.
   // Centre before reading coordinates. At scrollY=0 the lower pinch
   // contact can land on the phone nav and lift outside the viewport.
-  const centred = async range => {
-    await page.evaluate(`document.getElementById('histChart').scrollIntoView({ block: 'center', behavior: 'instant' })`);
-    await selectRange(range);
-    await settle(page);
-    return state();
-  };
+  const centred = range => readAfterPaint(page, `
+    document.getElementById('histChart').scrollIntoView({ block: 'center', behavior: 'instant' });
+    ${rangeClick(range)}`, STATE);
   let s = await centred('1d');
   const mid = plot(s, 0.5);
   await swipe(page, { x: mid.x - 60, y: mid.y }, { x: mid.x + 60, y: mid.y });
-  await settle(page);
-  let t = await state();
+  let t = await readAfterPaint(page, '', STATE);
   check('JOED-145', `${tag}: a sideways swipe on the chart pans earlier, same width`, t.x0 < s.x0 - (s.x1 - s.x0) * 0.05 && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t });
   s = t;
-  // touchEnd can start a compositor fling. Two frames (or scrollTo)
-  // don't stop it: the chart was still moving under CDP's fixed contacts.
-  // Arm before the swipe so even a short scroll cannot finish unnoticed.
-  await page.evaluate(`window.__historySwipeEnded = false;
-    document.addEventListener('scrollend', () => { window.__historySwipeEnded = true; }, { once: true })`);
-  await swipe(page, { x: mid.x, y: mid.y + 60 }, { x: mid.x + 4, y: mid.y - 120 });
-  await waitFor(page, 'window.__historySwipeEnded');
-  await settle(page);
-  t = await state();
+  t = await scrollHistoryPage(page, { x: mid.x, y: mid.y + 60 }, { x: mid.x + 4, y: mid.y - 120 });
   check('JOED-145', `${tag}: a vertical swipe on the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
   s = await centred('1w');
   await page.s('Input.synthesizePinchGesture', { ...plot(s, 0.5), scaleFactor: 2, relativeSpeed: 600, gestureSourceType: 'touch' });
-  await settle(page);
-  t = await state();
+  t = await readAfterPaint(page, '', STATE);
   check('JOED-145', `${tag}: a pinch zooms the chart in`, t.x1 - t.x0 < (s.x1 - s.x0) * 0.8 && t.lines >= 3 && t.scrollY === s.scrollY, { s, t });
   // The pinch's fingers lift beyond the chart (they spread past its top and
   // bottom): the chart still ends that gesture, so the next swipe pans.
   s = t;
   const after = plot(s, 0.5);
   await swipe(page, { x: after.x - 60, y: after.y }, { x: after.x + 60, y: after.y });
-  await settle(page);
-  t = await state();
+  t = await readAfterPaint(page, '', STATE);
   check('JOED-145', `${tag}: after a pinch whose fingers lift beyond the chart, a sideways swipe still pans`, t.x0 < s.x0 - (s.x1 - s.x0) * 0.05 &&
     near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t });
   // Day on the strip is narrower than a finger: the point at the window's
   // centre is the window itself, not an edge handle, and dragging it pans.
   // The strip comes on screen first, as a reader scrolls to it: at the top
   // of the page it lies under the bottom bar or past the screen's edge.
-  await selectRange('1d');
-  await page.evaluate(`document.getElementById('histMini').scrollIntoView({ block: 'center', behavior: 'instant' })`);
-  await settle(page);
-  s = await state();
+  s = await readAfterPaint(page, `${rangeClick('1d')};
+    document.getElementById('histMini').scrollIntoView({ block: 'center', behavior: 'instant' })`, STATE);
   const centre = { x: s.win.left + s.win.width / 2, y: s.track.top + s.track.height / 2 };
   const hit = await page.evaluate(`(() => { const el = document.elementFromPoint(${centre.x}, ${centre.y}); return { id: el?.id ?? null, edge: el?.closest('[data-edge]')?.dataset.edge ?? null }; })()`);
   await swipe(page, centre, { x: centre.x - 40, y: centre.y });
-  await settle(page);
-  t = await state();
+  t = await readAfterPaint(page, '', STATE);
   const stripPerPx = (s.k1 - s.k0) / s.track.width;
   check('JOED-145', `${tag}: on Day the strip's narrow window is the target at its centre, and dragging it 40 px pans by 40 px of strip time`, s.win.width < 44 &&
     hit.id === 'histWin' && hit.edge === null && near(s.x0 - t.x0, 40 * stripPerPx, 4 * stripPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t, hit, centre });
-  await selectRange('1w');
-  for (const width of [320, 360, 390]) {
-    await configure(page, { ...viewport, name: String(width), width }, theme);
+  await page.evaluate(rangeClick('1w'));
+  try {
+    for (const width of [320, 360, 390]) {
+      await configure(page, { ...viewport, name: String(width), width }, theme);
+      const fit = await readAfterPaint(page, '', `(${readPhoneTargets})()`);
+      check('JOED-145', `${tag} at ${width} px: no horizontal page scroll; Change | Money, presets, Follow, Controls and the strip fit with 44 px targets`, fit.scroll <= fit.client && fit.strip &&
+        fit.targets.every(x => x.inside && x.w >= 43.5 && x.h >= 43.5) && fit.win.w >= 43.5 && fit.win.h >= 43.5, fit);
+    }
+  } finally {
+    await configure(page, viewport, theme);
     await settle(page);
-    const fit = await page.evaluate(`(() => {
-      const r = el => el.getBoundingClientRect(), inside = el => r(el).left >= -0.5 && r(el).right <= document.documentElement.clientWidth + 0.5;
-      // Follow is the copy this width shows (index.html: one before Change | Money on a phone).
-      const targets = [...document.querySelectorAll('#histMeasure button, #histRange button, [data-follow], #histCtl, #histMini [data-edge]')].filter(el => el.getClientRects().length).map(el => ({ id: el.dataset.measure ?? el.dataset.range ?? el.dataset.edge ?? el.id, w: r(el).width, h: r(el).height, inside: inside(el) }));
-      const win = document.getElementById('histWin'), after = getComputedStyle(win, '::after'), inset = k => parseFloat(after[k]) || 0;
-      return { scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth, targets,
-        win: { w: r(win).width - inset('left') - inset('right'), h: r(win).height - inset('top') - inset('bottom') }, strip: inside(document.getElementById('histMini')) };
-    })()`);
-    check('JOED-145', `${tag} at ${width} px: no horizontal page scroll; Change | Money, presets, Follow, Controls and the strip fit with 44 px targets`, fit.scroll <= fit.client && fit.strip &&
-      fit.targets.every(x => x.inside && x.w >= 43.5 && x.h >= 43.5) && fit.win.w >= 43.5 && fit.win.h >= 43.5, fit);
   }
-  await configure(page, viewport, theme);
-  await settle(page);
+}
+
+// Serialized into the phone page. Follow has two copies, so measure the
+// visible one along with every other target at this width.
+function readPhoneTargets() {
+  const client = document.documentElement.clientWidth;
+  const inside = r => r.left >= -0.5 && r.right <= client + 0.5;
+  const controls = document.querySelectorAll('#histMeasure button, #histRange button, [data-follow], #histCtl, #histMini [data-edge]');
+  const targets = [...controls].filter(el => el.getClientRects().length).map(el => {
+    const r = el.getBoundingClientRect();
+    return { id: el.dataset.measure ?? el.dataset.range ?? el.dataset.edge ?? el.id, w: r.width, h: r.height, inside: inside(r) };
+  });
+  const win = document.getElementById('histWin'), box = win.getBoundingClientRect();
+  const after = getComputedStyle(win, '::after'), inset = k => parseFloat(after[k]) || 0;
+  return { scroll: document.documentElement.scrollWidth, client, targets,
+    win: { w: box.width - inset('left') - inset('right'), h: box.height - inset('top') - inset('bottom') },
+    strip: inside(document.getElementById('histMini').getBoundingClientRect()) };
 }
 
 // Whether the strip draws an observation at `when` (ms): J's line there
@@ -452,16 +479,19 @@ const STARTS = `(() => {
     return null; };
   return { zeroY: zero ? Number(zero.getAttribute('y1')) : null, starts: [...svg.querySelectorAll('path[stroke^="var(--desk-"]')].map(p => ({ desk: p.getAttribute('stroke'), y: at(p.getAttribute('d'), 64) })) };
 })()`;
-// Distances between neighbouring labels: money on the left, time along the
-// bottom, days on the strip.
-const LABELS = `(() => {
-  const svg = document.querySelector('#histChart > svg'), H = svg.viewBox.baseVal.height;
-  const y = [...svg.querySelectorAll('text[text-anchor="end"]')].filter(t => Number(t.getAttribute('x')) < 64).map(t => Number(t.getAttribute('y')));
-  const x = [...svg.querySelectorAll('text[text-anchor="start"]')].filter(t => Math.abs(Number(t.getAttribute('y')) - (H - 6)) < 0.5).map(t => Number(t.getAttribute('x')));
-  const strip = [...document.querySelectorAll('#histMiniPlot text')].map(t => Number(t.getAttribute('x')));
+// Serialized into the page. Each range click replaces the SVG synchronously.
+// Read all three sets of label positions before the next click replaces them.
+export function readHistorySpacing() {
   const apart = list => { const sorted = list.slice().sort((a, b) => a - b); return sorted.slice(1).map((v, i) => v - sorted[i]); };
-  return { y: apart(y), x: apart(x), strip: apart(strip), counts: [y.length, x.length, strip.length] };
-})()`;
+  return ['1d', '1w', '1m', 'ytd', 'all'].map(range => {
+    document.querySelector(`#histRange [data-range="${range}"]`).click();
+    const svg = document.querySelector('#histChart > svg'), H = svg.viewBox.baseVal.height;
+    const y = [...svg.querySelectorAll('text[text-anchor="end"]')].filter(t => Number(t.getAttribute('x')) < 64).map(t => Number(t.getAttribute('y')));
+    const x = [...svg.querySelectorAll('text[text-anchor="start"]')].filter(t => Math.abs(Number(t.getAttribute('y')) - (H - 6)) < 0.5).map(t => Number(t.getAttribute('x')));
+    const strip = [...document.querySelectorAll('#histMiniPlot text')].map(t => Number(t.getAttribute('x')));
+    return { range, y: apart(y), x: apart(x), strip: apart(strip), counts: [y.length, x.length, strip.length] };
+  });
+}
 const ROWS = `(() => { const r = id => document.getElementById(id).getBoundingClientRect(); return { desks: r('histDesks').top, follow: r('histFollow').top, measure: r('histMeasure').top, range: r('histRange').top, chart: r('histChart').top }; })()`;
 // The History tools as the eye reads them (row by row, then left to right)
 // and the one Tab is on; the key names a control by what it does.
@@ -481,25 +511,18 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   // Ranges, measures and the popover update in the click handler. Axis
   // changes schedule a chart draw, so wait for that draw before inspecting it.
   const click = selector => page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  const axis = async mode => {
-    await click(`#histAxis [data-axis="${mode}"]`);
-    await settle(page);
-    return state();
-  };
+  const axis = mode => readAfterPaint(page, `document.querySelector('#histAxis [data-axis="${mode}"]').click()`, DESIGN);
   const plot = (s, fraction) => ({ x: s.chart.left + 64 + (s.chart.width - 78) * fraction, y: s.chart.top + s.chart.height / 2 });
-  const base = await page.evaluate('location.origin + location.pathname');
   const pan = async s => {
     const at = plot(s, 0.5);
     if (viewport.mobile) await swipe(page, { x: at.x - 50, y: at.y }, { x: at.x + 50, y: at.y });
     else await wheel(page, at, { deltaX: -160 });
-    await settle(page);
+    return readAfterPaint(page, '', DESIGN);
   };
-  await page.evaluate('window.scrollTo(0, 0)');
-
   // Change is the default: every desk starts at 0 on the zero line at the
   // left edge, the comparison is in euros of change, the address says so.
-  await click('#histRange [data-range="1d"]');
-  const { design, starts } = await page.evaluate(`({ design: ${DESIGN}, starts: ${STARTS} })`);
+  const { base, design, starts } = await page.evaluate(`window.scrollTo(0, 0); ${rangeClick('1d')};
+    ({ base: location.origin + location.pathname, design: ${DESIGN}, starts: ${STARTS} })`);
   let s = design;
   check('JOED-154', `${tag}: History opens in Change; every desk's line starts at 0 on the zero line at the left edge`, s.measure === 'change' && s.pressedMeasure.join() === 'change' && s.zero &&
     s.ylo <= 0 && s.yhi >= 0 && starts.zeroY !== null && starts.starts.length >= 3 && starts.starts.every(p => p.y !== null && Math.abs(p.y - starts.zeroY) <= 1) &&
@@ -507,20 +530,14 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   check('JOED-154', `${tag}: Change compares in signed euros and the address names the view`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(s.compare) && !s.arrows &&
     s.hash === '#results?view=curve&range=day&desk=all&mode=change', s);
   // Money: the money as observed, no zero line, the comparison from one amount to the next.
-  await click('#histMeasure [data-measure="money"]');
-  s = await state();
+  s = await page.evaluate(`document.querySelector('#histMeasure [data-measure="money"]').click(); ${DESIGN}`);
   check('JOED-154', `${tag}: Money draws the money, compares start and end with an arrow, and the address follows`, s.measure === 'money' && s.pressedMeasure.join() === 'money' && !s.zero &&
     s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#results?view=curve&range=day&desk=all&mode=money' &&
     /^Each desk’s money as observed/.test(s.sub), s);
   await click('#histMeasure [data-measure="change"]');
 
   // Labels keep at least 56 px apart on every axis, at this width, for every preset.
-  const spacing = [];
-  for (const range of ['1d', '1w', '1m', 'ytd', 'all']) {
-    await click(`#histRange [data-range="${range}"]`);
-    const l = await page.evaluate(LABELS);
-    spacing.push({ range, ...l });
-  }
+  const spacing = await page.evaluate(`(${readHistorySpacing})()`);
   check('JOED-154', `${tag}: money, time and strip labels stay at least 56 px apart across all five ranges`, spacing.every(l => l.counts[0] >= 2 && l.counts[1] >= 1 &&
     [...l.y, ...l.x, ...l.strip].every(d => d >= 55.8)), spacing);
 
@@ -533,29 +550,22 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   }
   // Tab walks the tools in the order the eye reads them, row by row.
   const tools = await page.evaluate(TOOLS), walked = [];
-  await page.evaluate(`document.querySelector('.hist-tools button').focus()`);
-  walked.push(await page.evaluate(FOCUSED_TOOL));
+  walked.push(await page.evaluate(`document.querySelector('.hist-tools button').focus(); ${FOCUSED_TOOL}`));
   for (let i = 1; i < tools.visual.length; i++) { await press(page, 'Tab'); walked.push(await page.evaluate(FOCUSED_TOOL)); }
   check('JOED-154', `${tag}: Tab walks Desks, Follow, Change | Money and the presets in the order they are seen`, walked.join() === tools.visual.join() &&
     tools.visual.join() === 'desk:all,desk:j,desk:joe,desk:joel,histFollow,show:change,show:money,range:1d,range:1w,range:1m,range:ytd,range:all', { walked, visual: tools.visual, rows: tools.rows });
-  await page.evaluate('document.activeElement?.blur()');
-
   // Controls: the button opens the keys and the axis; Escape closes and
   // gives focus back, so does a click outside; nothing widens the page.
-  await click('#histRange [data-range="1d"]');
-  await page.evaluate(`document.getElementById('histCtl').focus()`);
-  await click('#histCtl');
-  s = await state();
+  s = await page.evaluate(`document.activeElement?.blur(); ${rangeClick('1d')};
+    document.getElementById('histCtl').focus(); document.getElementById('histCtl').click(); ${DESIGN}`);
   check('JOED-154', `${tag}: Controls opens its list and the vertical axis, inside the page`, s.open && s.expanded === 'true' && s.pressedAxis.join() === 'auto' && !s.form && s.scrollWidth <= s.clientWidth, s);
   await press(page, 'Escape');
-  await settle(page);
-  s = await state();
+  s = await readAfterPaint(page, '', DESIGN);
   check('JOED-154', `${tag}: Escape closes Controls and returns focus to its button`, !s.open && s.expanded === 'false' && s.focused === 'histCtl', s);
   await click('#histCtl');
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: 4, y: 4, button: 'left', clickCount: 1 });
   await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: 4, y: 4, button: 'left', clickCount: 1 });
-  await settle(page);
-  s = await state();
+  s = await readAfterPaint(page, '', DESIGN);
   check('JOED-154', `${tag}: a click outside closes Controls`, !s.open && s.expanded === 'false', s);
 
   // The vertical axis. Max holds all kept history, so moving never rescales
@@ -563,10 +573,8 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   await click('#histCtl');
   s = await axis('max');
   await press(page, 'Escape');
-  await settle(page);
-  const held = await view();
-  await pan(held);
-  const moved = await state();
+  const held = await readAfterPaint(page, '', STATE);
+  const moved = await pan(held);
   check('JOED-154', `${tag}: Max holds the axis while the window moves`, s.axis === 'max' && s.pressedAxis.join() === 'max' && moved.axis === 'max' && moved.x0 < held.x0 &&
     moved.ylo === s.ylo && moved.yhi === s.yhi, { s, moved });
   // Custom starts from the axis on screen and takes the reader's bounds; a
@@ -575,7 +583,10 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   s = await axis('custom');
   check('JOED-154', `${tag}: Custom starts from the axis on screen`, s.axis === 'custom' && s.form && s.min !== '' && s.max !== '' && s.ylo === Number(s.min.replace('−', '-').replace(',', '.')) &&
     s.yhi === Number(s.max.replace('−', '-').replace(',', '.')), s);
-  const submit = async (min, max) => { await page.evaluate(`(() => { document.getElementById('histAxisMin').value = ${JSON.stringify(min)}; document.getElementById('histAxisMax').value = ${JSON.stringify(max)}; document.getElementById('histAxisForm').requestSubmit(); })()`); await settle(page); return state(); };
+  const submit = (min, max) => readAfterPaint(page, `
+    document.getElementById('histAxisMin').value = ${JSON.stringify(min)};
+    document.getElementById('histAxisMax').value = ${JSON.stringify(max)};
+    document.getElementById('histAxisForm').requestSubmit()`, DESIGN);
   s = await submit('−12', '30,5');
   check('JOED-154', `${tag}: Custom draws exactly the reader's bottom and top, in euros of change`, s.axis === 'custom' && s.ylo === -12 && s.yhi === 30.5 && !s.error &&
     JSON.parse(s.saved ?? '{}')['history.change']?.max === 30.5, s);
@@ -596,8 +607,7 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     const FOOT = ['.hist-foot', '#histCtl', '.hist-help', '.hist-cols'];
     await click('#histRange [data-range="1d"]');
     const before = await rects(FOOT);
-    await pan(await view());
-    s = await state();
+    s = await pan(await view());
     const footMoves = moves(before, await rects(FOOT));
     check('JOED-154', `${tag}: the first drag or swipe retires the hint, and nothing moves`, s.hint.seen && s.hint.visibility === 'hidden' && !footMoves.length, { hint: s.hint, moved: footMoves });
     await load(page, base, 'history');
@@ -610,8 +620,7 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
       s.axis === 'auto' && s.hash === '#results?view=curve&range=day&desk=j,joel&mode=money', s);
     await page.evaluate(`location.hash = '#history?range=week&desk=all&mode=change'`);
     await waitFor(page, `document.querySelector('#histChart > svg')?.dataset.measure === 'change'`);
-    await settle(page);
-    s = await state();
+    s = await readAfterPaint(page, '', DESIGN);
     check('JOED-154', `${tag}: a new address on History applies at once`, s.pressedRange.join() === '1w' && s.pressedDesks.join() === 'all' && s.measure === 'change' && s.axis === 'custom', s);
   }
   // Back to Auto: the default is not stored.
@@ -619,7 +628,5 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   s = await axis('auto');
   check('JOED-154', `${tag}: Auto again re-fits and forgets the stored choice`, s.axis === 'auto' && !JSON.parse(s.saved ?? '{}')['history.change'], s);
   await press(page, 'Escape');
-  await click('#histRange [data-range="1w"]');
-  await page.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0)');
-  await settle(page);
+  await settle(page, `${rangeClick('1w')}; document.activeElement?.blur(); window.scrollTo(0, 0)`);
 }

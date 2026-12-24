@@ -3,11 +3,69 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures } from '../scripts/browser/results.mjs';
+import { clickDeskDisclosures, phoneAccountInView } from '../scripts/browser/desk-disclosures.mjs';
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import './fixtures/preview-dom.mjs';
 
-const { quietJoelResults, readSessionView, sessionViews } = await import('../scripts/browser/desk-sessions.mjs');
+const { quietJoelResults, readSessionView, sessionViews, touchChecks } = await import('../scripts/browser/desk-sessions.mjs');
 const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
+
+test('Desk names a malformed disclosure and restores both scroll axes after a failed scroll', async () => {
+  const document = {
+    querySelectorAll: () => [{ dataset: { deskDisclosure: 'joe' }, getAttribute: () => 'open' }],
+    getElementById: () => ({ scrollIntoView() { throw Error('interrupted'); } }),
+  };
+  assert.throws(() => runInNewContext(`(${clickDeskDisclosures})(true)`, { document }), /aria-expanded="open" for joe/);
+  let restored;
+  const window = { scrollX: 5, scrollTo: options => { restored = structuredClone(options); } };
+  await assert.rejects(phoneAccountInView({ evaluate: source => runInNewContext(source, { window, document, scrollY: 87 }) }), /interrupted/);
+  assert.deepEqual(restored, { top: 87, left: 5, behavior: 'instant' });
+});
+
+test('Desk drops the touch navigation listener even when the first contact fails', async () => {
+  const window = {}, listeners = new Set();
+  const context = {
+    window, URL,
+    addEventListener(name, fn) { assert.equal(name, 'hashchange'); listeners.add(fn); },
+    removeEventListener(name, fn) { assert.equal(name, 'hashchange'); assert.ok(listeners.delete(fn)); },
+  };
+  const page = {
+    evaluate: source => source.includes('getBoundingClientRect') ? { x: 20, y: 200 } : runInNewContext(source, context),
+    async s() {
+      assert.equal(listeners.size, 1);
+      for (const fn of listeners) fn({ newURL: 'http://fixture/#results' });
+      assert.deepEqual([...window.__barNav], ['#results']);
+      throw Error('touch failed');
+    },
+  };
+  const want = { bars: { joe: { 4: { day: '2026-10-07', units: null } } } };
+  await assert.rejects(touchChecks({ page, check: assert.fail, tag: 'phone', want }), /touch failed/);
+  assert.equal(listeners.size, 0);
+  assert.deepEqual(window, {});
+});
+
+test('Desk layout timeout preserves the wait error and reports the last card layout and bar count', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const page = {
+    async s() {},
+    async evaluate(source) {
+      if (source.includes('matchMedia')) return MOUSE;
+      if (source.includes('requestAnimationFrame')) return null;
+      if (source.startsWith('Boolean(')) { now += 16000; return false; }
+      const card = { id: 'desk-joe', dataset: { layout: 'card' }, querySelectorAll: () => Array(9) };
+      return runInNewContext(source, { document: {
+        body: { dataset: { screen: 'desk' } }, getElementById: () => ({ dataset: { reason: 'snapshot_stale' } }),
+        querySelectorAll: () => [card],
+      } });
+    },
+  };
+  await assert.rejects(readSessionView(page, 'unused', sessionViews(true)[1], 'ready()', 'measure()'), error => {
+    assert.match(error.cause.message, /timed out waiting for ready\(\)/);
+    assert.match(error.message, /"screen":"desk".*snapshot_stale.*\["desk-joe","card",9\]/);
+    return true;
+  });
+});
 
 test('journey normalizes the phone captions without walking unrelated snapshot data', () => {
   const ui = {
