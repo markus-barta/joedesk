@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { waitForQuietHost, machineLoadTable, quietWaitCells } from '../scripts/browser/machine-load.mjs';
 import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+
+// These synthetic files belong only to this test. Clean them up even on
+// workstations without a Trash command, including deliberately broken locks.
+function temporary(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'joed-quiet-host-'));
+  t.after(() => filesystem.rm(dir, { recursive: true }));
+  return dir;
+}
 
 test('period timing statistics load without the browser fixtures and keep finite samples finite', async t => {
-  const dir = scratch('joed-period-stats-');
-  t.after(() => discard(dir, 'standalone timing statistics'));
+  const dir = temporary(t);
   const file = join(dir, 'benchmark-period-base.mjs');
   await filesystem.copyFile(new URL('../scripts/benchmark-period-base.mjs', import.meta.url), file);
   const { stats } = await import(pathToFileURL(file));
@@ -53,6 +60,52 @@ test('JOED-180 (b): never quiet returns at 300 seconds with quiet false', async 
     /300\.0 \| no \| 13 \| 43\.00/);
 });
 
+test('a fractional deadline samples the noisy host exactly once at expiry and persists the verdict', async t => {
+  const root = temporary(t);
+  const budget = createQuietWaitBudget(root);
+  await budget(state => { state.remainingSeconds = 8.002; });
+  const h = host([9, 4.50001, 7, 0], () => 9);
+  // Node truncates fractional timer delays and enforces a 1 ms minimum.
+  const result = await waitForQuietHost({ ...h.options, budget, sleep: ms => h.options.sleep(Math.max(1, Math.trunc(ms))) });
+  assert.deepEqual(h.sleeps, [5000, 3002]);
+  assert.equal(h.reads, 3, 'a later quiet sample cannot change the final verdict');
+  assert.equal(result.threshold, 4.5);
+  assert.equal(result.endLoad1, 7);
+  assert.equal(result.quiet, false);
+  assert.equal(result.waitedSeconds, 8.002);
+  assert.equal(result.budgetAfterSeconds, 0);
+  const next = await waitForQuietHost({ ...h.options, budget: createQuietWaitBudget(root), sleep: assert.fail });
+  assert.equal(next.skipReason, 'an earlier wait never reached a quiet host');
+  assert.equal(next.quiet, true);
+  assert.equal(next.startLoad1, 0);
+});
+
+test('the first quiet sample wins even at expiry, and a late timer cannot refund extra time', async () => {
+  for (const delay of [0, 125]) {
+    const h = host([8, 12, 4.5, 9], () => 9);
+    await h.options.budget(state => { state.remainingSeconds = 5.25; });
+    const result = await waitForQuietHost({ ...h.options, sleep: ms => h.options.sleep(ms + delay) });
+    assert.deepEqual(h.sleeps, [5000 + delay, 250]);
+    assert.equal(h.reads, 3);
+    assert.equal(result.quiet, true);
+    assert.equal(result.endLoad1, 4.5);
+    assert.equal(result.waitedSeconds, 5.25 + delay / 1000);
+    assert.equal(result.budgetAfterSeconds, 0);
+    assert.deepEqual(await h.options.budget(state => state), { remainingSeconds: 0, failed: false });
+  }
+});
+
+test('an interrupted poll refunds only unused time and propagates the timer failure', async () => {
+  const h = host([8], () => 9);
+  const error = new Error('timer interrupted');
+  await assert.rejects(waitForQuietHost({ ...h.options, sleep: async () => {
+    await h.options.sleep(1250);
+    throw error;
+  } }), error);
+  assert.equal(h.reads, 1);
+  assert.deepEqual(await h.options.budget(state => state), { remainingSeconds: 298.75, failed: false });
+});
+
 test('JOED-180 (e): threshold uses availableParallelism before the injectable CPU-list fallback', async () => {
   const affinity = host([15, 13]);
   affinity.options.cpuList = () => { assert.fail('availableParallelism must take precedence'); };
@@ -78,9 +131,8 @@ test('JOED-180: an initially quiet host needs no sleep, and timer delays reduce 
   assert.equal(delayed.sleeps.length, 49);
 });
 
-test('JOED-180 (g): separate runner processes share only the remaining file-backed budget', t => {
-  const dir = scratch('joed-quiet-budget-');
-  t.after(() => discard(dir, 'JOED-180 shared budget test'));
+test('JOED-180 (g): separate runner processes share only the remaining file-backed budget', async t => {
+  const dir = temporary(t);
   const root = join(dir, 'job-temp');
   const module = new URL('../scripts/browser/machine-load.mjs', import.meta.url).href;
   const run = (quietAt, qaRoot = '') => {
@@ -89,18 +141,23 @@ test('JOED-180 (g): separate runner processes share only the remaining file-back
       const result = await waitForQuietHost({ load: () => [elapsed >= ${quietAt} ? 2 : 43],
         parallelism: () => 26, now: () => elapsed, sleep: async ms => { elapsed += ms; } });
       console.log(JSON.stringify(result));`;
-    const child = spawnSync(process.execPath, ['--input-type=module', '-e', source], {
+    return new Promise(resolve => execFile(process.execPath, ['--input-type=module', '-e', source], {
       encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: root, JOED_QA_ROOT: qaRoot }, timeout: 5000,
-    });
+    }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr })));
+  };
+  const result = child => {
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);
   };
-  const first = run(12_000); // Three 5 s polls; the unused allowance is returned.
+  const first = result(await run(12_000)); // Three 5 s polls; the unused allowance is returned.
   assert.equal(first.waitedSeconds, 15);
   assert.equal(first.budgetBeforeSeconds, 300);
   assert.equal(first.budgetAfterSeconds, 285);
   assert.equal(first.budgetState, 'created');
-  const second = run(Infinity);
+  // Both roots now have different allowances. Drain both child processes
+  // before the test can remove their stores, even if a child fails.
+  const [spent, independent] = await Promise.all([run(Infinity), run(0, join(dir, 'qa-root'))]);
+  const second = result(spent);
   assert.equal(second.waitedSeconds, 285);
   assert.equal(second.budgetBeforeSeconds, 285);
   assert.equal(second.budgetAfterSeconds, 0);
@@ -108,13 +165,15 @@ test('JOED-180 (g): separate runner processes share only the remaining file-back
   assert.equal(second.budgetState, 'existing');
   assert.deepEqual(JSON.parse(readFileSync(join(root, 'joedesk-quiet-wait-budget.json'))),
     { remainingSeconds: 0, failed: true });
-  const qa = run(0, join(dir, 'qa-root'));
+  const qa = result(independent);
   assert.equal(qa.budgetBeforeSeconds, 300, 'JOED_QA_ROOT takes precedence over RUNNER_TEMP');
+  assert.equal(qa.budgetState, 'created');
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'qa-root', 'joedesk-quiet-wait-budget.json'))),
+    { remainingSeconds: 300, failed: false });
 });
 
 test('JOED-180 (i): absent and corrupt budget files are safely initialised and the reset is recorded', async t => {
-  const dir = scratch('joed-quiet-corrupt-');
-  t.after(() => discard(dir, 'JOED-180 corrupt budget test'));
+  const dir = temporary(t);
   const file = join(dir, 'joedesk-quiet-wait-budget.json');
   for (const invalid of [undefined, '', '{', 'null', '{}', '{"remainingSeconds":301,"failed":false}',
     '{"remainingSeconds":-1,"failed":false}', '{"remainingSeconds":"300","failed":false}',
@@ -148,8 +207,7 @@ test('JOED-180: exhausted budgets skip without sleeping, and local calls share a
 });
 
 test('a formatted exhausted allowance stays byte-identical without staging, including a failed wait', async t => {
-  const root = scratch('joed-budget-read-only-');
-  t.after(() => discard(root, 'read-only budget test'));
+  const root = temporary(t);
   const file = join(root, 'joedesk-quiet-wait-budget.json');
   const budget = createQuietWaitBudget(root, { ...filesystem, writeFile: assert.fail });
   for (const failed of [false, true]) {
@@ -166,8 +224,7 @@ test('a formatted exhausted allowance stays byte-identical without staging, incl
 });
 
 test('a file blocking the quiet-wait lock fails on first inspection without deleting it', async t => {
-  const root = scratch('joed-budget-blocked-');
-  t.after(() => discard(root, 'blocked lock test'));
+  const root = temporary(t);
   const lock = join(root, 'joedesk-quiet-wait-budget.json.lock');
   writeFileSync(lock, 'unowned');
   let attempts = 0;
@@ -181,8 +238,7 @@ test('a file blocking the quiet-wait lock fails on first inspection without dele
 });
 
 test('the file lock covers the complete change and a rejected change cannot publish partial state', async t => {
-  const root = scratch('joed-budget-transaction-');
-  t.after(() => discard(root, 'transaction budget test'));
+  const root = temporary(t);
   const budget = createQuietWaitBudget(root);
   const file = join(root, 'joedesk-quiet-wait-budget.json');
   await budget(async state => {
@@ -206,8 +262,7 @@ for (const code of ['EEXIST', 'EACCES', 'ENOSPC', 'EISDIR']) {
     if (code === 'EEXIST') t.mock.method(performance, 'now', () => elapsed);
     for (const failingTransaction of [1, 2]) {
       const start = elapsed;
-      const root = scratch(`joed-budget-${code.toLowerCase()}-`);
-      t.after(() => discard(root, `JOED-180 ${code} budget test`));
+      const root = temporary(t);
       const file = join(root, 'joedesk-quiet-wait-budget.json');
       let transactions = 0;
       // Permission/disk-full failures are injected at the real I/O boundary,
@@ -266,8 +321,7 @@ for (const code of ['EEXIST', 'EACCES', 'ENOSPC', 'EISDIR']) {
 
 test('JOED-180 budget stale lock: abandoned reservation and refund locks skip safely and are recorded', async t => {
   for (const failingTransaction of [1, 2]) {
-    const root = scratch('joed-budget-stale-lock-');
-    t.after(() => discard(root, 'JOED-180 stale lock test'));
+    const root = temporary(t);
     const lock = join(root, 'joedesk-quiet-wait-budget.json.lock');
     const store = createQuietWaitBudget(root);
     let transactions = 0;
@@ -297,8 +351,7 @@ test('JOED-180 budget stale lock: abandoned reservation and refund locks skip sa
 
 test('JOED-180 budget refund: absent and corrupt resets record their own source without replenishing spent time', async t => {
   for (const source of ['created', 'corrupt (reset to 300 s)']) {
-    const root = scratch('joed-budget-refund-source-');
-    t.after(() => discard(root, 'JOED-180 refund source test'));
+    const root = temporary(t);
     const file = join(root, 'joedesk-quiet-wait-budget.json');
     const store = createQuietWaitBudget(root);
     await store(state => { state.remainingSeconds = 100; });
@@ -318,8 +371,7 @@ test('JOED-180 budget refund: absent and corrupt resets record their own source 
 });
 
 test('JOED-180: overlapping waits cannot spend the same allowance twice', async t => {
-  const root = scratch('joed-overlapping-waits-');
-  t.after(() => discard(root, 'JOED-180 overlapping waits test'));
+  const root = temporary(t);
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   let elapsed = 0;
   const first = waitForQuietHost({ budget: createQuietWaitBudget(root), parallelism: () => 26,
@@ -340,8 +392,7 @@ test('JOED-180: overlapping waits cannot spend the same allowance twice', async 
 });
 
 test('JOED-180: simultaneous file transactions preserve every budget deduction', async t => {
-  const root = scratch('joed-atomic-budget-');
-  t.after(() => discard(root, 'JOED-180 atomic budget test'));
+  const root = temporary(t);
   const remaining = await Promise.all(Array.from({ length: 8 }, () => createQuietWaitBudget(root)(state => {
     state.remainingSeconds -= 5;
     return state.remainingSeconds;

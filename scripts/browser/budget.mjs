@@ -11,17 +11,11 @@ import { VIEWPORTS, configure, go, settle, waitFor } from './shots.mjs';
 import { loadBudget as load, observeBudgetTasks, attributeBudgetTasks } from './budget-tasks.mjs';
 import { captureMachineLoad, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine, assessBudgetCheck } from './machine-load.mjs';
 import { runReferenceProbe, captureReferenceProbe, probeCell } from './reference-probe.mjs';
-import { PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
+import { CI_GUARD, TIMING_GUARDS, worstTiming as max, PROBE_CALIBRATION, validateCalibration,
+  attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
 
+export { REFERENCE_BUDGET, CI_GUARD, TIMING_GUARDS } from './ratio-guard.mjs';
 export const REFERENCE_DEVICES = Object.freeze(['mbp2606', 'mbp2607']);
-export const REFERENCE_BUDGET = Object.freeze({ name: 'reference budget', patchMs: 16, historyMs: 50, taskMs: 50, atMost: false });
-export const CI_GUARD = Object.freeze({ name: 'CI guard, 2.5 × the reference budget', patchMs: 2.5 * REFERENCE_BUDGET.patchMs,
-  historyMs: 2.5 * REFERENCE_BUDGET.historyMs, taskMs: 2.5 * REFERENCE_BUDGET.taskMs, atMost: true });
-
-const max = list => (list.length ? Math.max(...list) : NaN);
-// renderBudget is the cold History draw or a Results switch;
-// historyBudget is History's live update.
-export const TIMING_GUARDS = Object.freeze(['patchBudget', 'historyBudget', 'renderBudget', 'taskBudget']);
 
 // Only CI may repeat when every failed condition is a timing guard. The
 // second measurement is final, including any functional failure it finds;
@@ -79,7 +73,8 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       offendingTasks: first.row.longTaskDetails.filter(t => t.duration >= first.row.limitMs.taskMs) }];
     traces.push(rows[0]);
     console.log(budgetAttemptLine('Board', rows[0]));
-    let decision = decideTaskGuard(conditions(first), null, limits);
+    const firstConditions = conditions(first);
+    let decision = decideTaskGuard(firstConditions, null, limits);
     // Two explicit calls, never a retry loop: at most once per width/phase.
     const quietWait = decision.remeasure ? await waitForQuiet() : null;
     const secondLoad = decision.remeasure ? sampleLoad() : null;
@@ -93,7 +88,7 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       traces.push(rows[1]);
       console.log(budgetAttemptLine('Board', rows[1]));
     }
-    if (second) decision = decideTaskGuard(conditions(first), conditions(second), limits);
+    if (second) decision = decideTaskGuard(firstConditions, conditions(second), limits);
     for (const row of rows) Object.assign(row, { attempts: decision.attempts, remeasured: decision.remeasured });
     const result = decision.remeasured ? second : first;
     for (const { name, conditions } of result.checks) {

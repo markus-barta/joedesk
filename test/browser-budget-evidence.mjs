@@ -17,7 +17,8 @@ test('adjacent tasks share a boundary receipt, but only overlapping renders and 
   assert.deepEqual(details.map(d => d.events), [[render, receipt], [receipt]]);
   assert.deepEqual(details.map(d => d.frames), [[], [frame]]);
   assert.deepEqual(details.map(d => d.phases), [[], ['live']]);
-  for (const bad of [{ duration: NaN }, { duration: -1 }, { startTime: null }]) {
+  for (const bad of [{ duration: NaN }, { duration: -1 }, { duration: 0 }, { startTime: null }, { startTime: -1 },
+    { startTime: Number.MAX_VALUE }, { startTime: Number.MAX_VALUE, duration: Number.MAX_VALUE }]) {
     assert.throws(() => attributeBudgetTasks({ tasks: [{ ...frame, ...bad }], frames: [] }, [], []), /Invalid budget task/);
   }
 });

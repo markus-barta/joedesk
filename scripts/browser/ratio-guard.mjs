@@ -2,6 +2,21 @@
 // baseline from another width/kind, or learn one during a CI run.
 import { readFileSync, appendFileSync } from 'node:fs';
 
+// Keep the guard identities independent of the Board server and fixtures.
+export const REFERENCE_BUDGET = Object.freeze({ name: 'reference budget', patchMs: 16, historyMs: 50, taskMs: 50, atMost: false });
+export const CI_GUARD = Object.freeze({ name: 'CI guard, 2.5 × the reference budget', patchMs: 2.5 * REFERENCE_BUDGET.patchMs,
+  historyMs: 2.5 * REFERENCE_BUDGET.historyMs, taskMs: 2.5 * REFERENCE_BUDGET.taskMs, atMost: true });
+// renderBudget covers a cold History draw or a Results switch.
+// historyBudget covers a live History update.
+export const TIMING_GUARDS = Object.freeze(['patchBudget', 'historyBudget', 'renderBudget', 'taskBudget']);
+
+// A trace can exceed the engine's argument limit for Math.max(...list).
+export function worstTiming(list) {
+  let worst = -Infinity;
+  for (let i = 0; i < list.length; i++) worst = Math.max(worst, list[i]);
+  return list.length ? worst : NaN;
+}
+
 export const PROBE_WIDTHS = Object.freeze(['1440', '1024', '390']);
 export const PROBE_KINDS = Object.freeze(['board-live', 'results']);
 const medians = ['layoutMedianMs', 'jsMedianMs', 'medianMs'];
@@ -44,11 +59,15 @@ export function validateCalibrationSource(source) {
   for (const field of ['host', 'chrome']) {
     if (typeof source[field] !== 'string' || !source[field].trim() || /[\x00-\x1f|`]/.test(source[field])) fail(`source.${field}`);
   }
-  if (!Number.isInteger(source.attempt) || source.attempt < 1) fail('source.attempt');
-  if (typeof source.capturedAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(source.capturedAt) ||
-    !Number.isFinite(Date.parse(source.capturedAt)) ||
-    new Date(source.capturedAt).toISOString() !== source.capturedAt.replace(/Z$/, source.capturedAt.includes('.') ? 'Z' : '.000Z')) fail('source.capturedAt');
+  if (!Number.isSafeInteger(source.attempt) || source.attempt < 1) fail('source.attempt');
+  probeTimestampMs(source.capturedAt);
   return source;
+}
+export function probeTimestampMs(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) fail('source.capturedAt');
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms) || new Date(ms).toISOString() !== value.replace(/Z$/, value.includes('.') ? 'Z' : '.000Z')) fail('source.capturedAt');
+  return ms;
 }
 // Import-time validation fails loudly before a runner can open its browser.
 export const PROBE_CALIBRATION = validateCalibration(JSON.parse(readFileSync(new URL('./probe-calibration.json', import.meta.url), 'utf8')));
@@ -59,11 +78,20 @@ export function attemptGuard(limits, enabled, calibration, width, kind, captured
     : calibration.status === 'uncalibrated' ? 'uncalibrated: absolute guards' : 'same-width, same-kind quiet probe';
   if (enabled && calibration.status === 'calibrated') {
     if (!PROBE_WIDTHS.includes(width) || !PROBE_KINDS.includes(kind)) fail('attempt width/kind');
-    if (runSource.host !== calibration.source.host || runSource.chrome !== calibration.source.chrome) {
-      ratioReason = `calibration is for ${calibration.source.host}/${calibration.source.chrome}, this run is ${runSource.host ?? 'unknown'}/${runSource.chrome ?? 'unknown'}: absolute guards`;
-    } else if (!Number.isFinite(captured.probe?.medianMs) || captured.probe.medianMs <= 0) ratioReason = 'probe unavailable: k = 1, absolute guards';
-    else k = Math.max(1, captured.probe.medianMs / calibration.quiet[width][kind].medianMs);
-  } else if (enabled && !captured.probe) ratioReason += '; probe unavailable: k = 1';
+    if (runSource?.host !== calibration.source.host || runSource?.chrome !== calibration.source.chrome) {
+      ratioReason = `calibration is for ${calibration.source.host}/${calibration.source.chrome}, this run is ${runSource?.host ?? 'unknown'}/${runSource?.chrome ?? 'unknown'}: absolute guards`;
+    } else {
+      const quiet = calibration.quiet?.[width]?.[kind]?.medianMs;
+      if (!Number.isFinite(quiet) || quiet <= 0) fail(`quiet.${width}.${kind}.medianMs`);
+      const current = captured?.probe?.medianMs;
+      if (!Number.isFinite(current) || current <= 0) ratioReason = 'probe unavailable: k = 1, absolute guards';
+      else {
+        const ratio = current / quiet;
+        if (Number.isFinite(ratio)) k = Math.max(1, ratio);
+        else ratioReason = 'probe ratio overflow: k = 1, absolute guards';
+      }
+    }
+  } else if (enabled && !captured?.probe) ratioReason += '; probe unavailable: k = 1';
   const hostTooSlowToJudge = enabled && k > calibration.cap;
   const scale = hostTooSlowToJudge ? 1 : k;
   return { k, ratioReason, kind, calibration: calibrationSummary(calibration), hostTooSlowToJudge,
@@ -113,20 +141,21 @@ export function reportCalibration(record, traces = [], writeSummary = writeStepS
   const lines = [...slow.values()].map(row => `Host too slow to judge: ${context ? `${context} ` : ''}${row.viewport} ${row.kind}, k = ${row.k.toFixed(2)}× (cap ${row.cap}×); absolute guards applied`);
   const ms = value => Number.isFinite(value) ? value.toFixed(1) : 'unavailable';
   for (const row of traces) {
+    if (!row.inconclusiveChecks?.length) continue;
     const timings = {
       patchBudget: [row.deskWorst, row.limitMs?.patchMs],
       historyBudget: [row.historyWorst, row.limitMs?.historyMs],
       renderBudget: [row.switchWorst ?? row.renderWorst, row.limitMs?.[row.kind === 'results' ? 'patchMs' : 'historyMs']],
-      taskBudget: [row.longTasks?.length ? Math.max(...row.longTasks) : undefined, row.limitMs?.taskMs],
+      taskBudget: [row.longTasks?.length ? worstTiming(row.longTasks) : undefined, row.limitMs?.taskMs],
     };
-    for (const check of row.inconclusiveChecks ?? []) {
+    for (const check of row.inconclusiveChecks) {
       const measurements = (check.failed ?? []).map(key => {
         const [worst, limit] = timings[key];
         return `${key.replace('Budget', '')} worst ${ms(worst)} ms (applied limit ${ms(limit)} ms)`;
       });
       lines.push(`**Inconclusive:** ${context ? `${context} ` : ''}${check.name}${measurements.length ? `; ${measurements.join('; ')}` : ''}`);
     }
-    if (row.inconclusiveChecks?.length) lines.push(`Top load owners by summed pcpu (lifetime-average CPU, names only): ${Array.isArray(row.loadOwners) && row.loadOwners.length ? row.loadOwners.join(', ') : 'unavailable'}`);
+    lines.push(`Top load owners by summed pcpu (lifetime-average CPU, names only): ${Array.isArray(row.loadOwners) && row.loadOwners.length ? row.loadOwners.join(', ') : 'unavailable'}`);
   }
   writeSummary(`Probe calibration: ${calibrationSummary(record)}\n\n${lines.length ? `${lines.join('\n\n')}\n\n` : ''}`);
 }

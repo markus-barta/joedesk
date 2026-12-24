@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureMachineLoad, captureLoadOwners, assessBudgetCheck, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine } from '../scripts/browser/machine-load.mjs';
-import { TIMING_GUARDS } from '../scripts/browser/budget.mjs';
-import { reportCalibration, calibrationEvidence } from '../scripts/browser/ratio-guard.mjs';
+import { TIMING_GUARDS, reportCalibration, calibrationEvidence } from '../scripts/browser/ratio-guard.mjs';
 import { createGate } from '../scripts/browser/gate.mjs';
 
 test('JOED-197: load owners are the top five by CPU, with only executable names retained', () => {
@@ -198,7 +197,8 @@ const fakeCPUFiles = cgroup => new Map([
   [`/sys/fs/cgroup${cgroup === '/' ? '' : cgroup}/cpu.max`, '800000 100000\n'],
 ]);
 const fakeCPUSample = (files, extra = {}) => captureMachineLoad({
-  platform: 'linux', parallelism: () => 4, ps: () => ({ status: 0, stdout: '' }),
+  platform: 'linux', parallelism: () => 4, cpuList: () => Array(8), load: () => [2, 1, 0],
+  ps: () => ({ status: 0, stdout: '' }),
   readFile: (file, encoding) => {
     assert.equal(encoding, 'utf8');
     if (!files.has(file)) throw new Error('unreadable');
@@ -209,6 +209,7 @@ const fakeCPUSample = (files, extra = {}) => captureMachineLoad({
 test('JOED-186 CPU evidence reads the process affinity and its own v2 cgroup quota', () => {
   for (const cgroup of ['/job/worker', '/']) {
     const sample = fakeCPUSample(fakeCPUFiles(cgroup));
+    assert.equal(sample.cpuCount, 8);
     assert.deepEqual(evidenceKeys.map(key => sample[key]), [4, '0-5', cgroup, '800000 100000']);
   }
 });
@@ -284,6 +285,26 @@ test('unavailable process and CPU evidence cannot abort a budget attempt or inve
   assert.equal(sample.cpuCount, null);
   assert.equal(sample.loadavg, null);
   assert.match(budgetAttemptLine('Results', { machineLoad: sample }), /load1=unavailable/);
+});
+
+test('invalid CPU counts cannot classify a busy sample as quiet or excuse a breach', async () => {
+  for (const count of [0, -1, 1.5, '8', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const cpuList = () => ({ length: count }), load = () => [10, 4, 2];
+    const sample = captureMachineLoad({ cpuList, load, platform: 'linux', parallelism: () => count,
+      readFile: () => '', ps: () => null });
+    assert.equal(sample.cpuCount, null);
+    assert.equal(sample.availableParallelism, 'unavailable');
+    for (const parallelism of [null, () => count]) {
+      const state = { remainingSeconds: 30, failed: false };
+      const wait = await waitForQuietHost({ load, cpuList, parallelism, now: () => 0, sleep: assert.fail,
+        budget: change => change(state, 'existing') });
+      assert.equal(wait.threshold, null);
+      assert.equal(wait.quiet, null);
+      assert.deepEqual(state, { remainingSeconds: 30, failed: false });
+      const row = { attempt: 2, attempts: 2, remeasured: true, quietWait: wait, machineLoad: sample };
+      assert.equal(assessBudgetCheck('Board', { taskBudget: false }, row, TIMING_GUARDS).ok, false);
+    }
+  }
 });
 
 test('missing host evidence ends polling, refunds unused time and never excuses a timing breach', async () => {

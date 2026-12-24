@@ -15,6 +15,33 @@ async function fixture(t) {
   return { root, events, io, budget: createQuietWaitBudget(root, io) };
 }
 
+test('a queued local reservation sees the last committed balance after an interrupted transaction', async () => {
+  const budget = createQuietWaitBudget();
+  await budget(state => { state.remainingSeconds = 12.5; });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const interrupted = budget(async state => {
+    state.remainingSeconds = 0;
+    state.failed = true;
+    entered.resolve();
+    await release.promise;
+    throw new Error('transaction interrupted');
+  });
+  await entered.promise;
+  let started = false;
+  const next = budget((state, source) => {
+    started = true;
+    assert.equal(source, 'per-process');
+    assert.deepEqual(state, { remainingSeconds: 12.5, failed: false });
+    state.remainingSeconds -= 5;
+  });
+  try {
+    await Promise.resolve();
+    assert.equal(started, false);
+  } finally { release.resolve(); }
+  await Promise.all([assert.rejects(interrupted, /transaction interrupted/), next]);
+  assert.equal(await budget(state => state.remainingSeconds), 7.5);
+});
+
 test('published reservations need no unlink and exhausted budgets need no rewrite under lock', async t => {
   const { root, budget, events } = await fixture(t);
   await budget(state => { state.remainingSeconds = 0; });

@@ -52,6 +52,23 @@ export async function runReferenceProbe(page) {
   return page.evaluate(`(${referenceProbeWorkload.toString()})()`);
 }
 
+// Snapshot each measurement once. Calibration also accepts records with
+// just the three medians, but a partial or damaged sample must not pass as one.
+export function readProbeSample(value, { allowMediansOnly = false } = {}) {
+  const { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps } = value ?? {};
+  const mediansOnly = allowMediansOnly && value && !['minMs', 'maxMs', 'reps'].some(key => Object.hasOwn(value, key));
+  const sample = { layoutMedianMs, jsMedianMs, medianMs };
+  if (!mediansOnly) Object.assign(sample, { minMs, maxMs, reps });
+  if (Array.isArray(value) || !Object.values(sample).every(Number.isFinite)) {
+    throw new Error('Invalid reference probe: fields must be finite numbers');
+  }
+  if (layoutMedianMs <= 0 || layoutMedianMs > medianMs || jsMedianMs <= 0 || jsMedianMs > medianMs ||
+      (!mediansOnly && (reps !== 7 || minMs <= 0 || minMs > medianMs || medianMs > maxMs))) {
+    throw new Error('Invalid reference probe: inconsistent sample');
+  }
+  return sample;
+}
+
 // Discard the previous JoeDesk document (including pending layout) before
 // probing. The attempt's existing load() still opens a fresh measured page.
 // Evidence failures must never prevent that attempt or change its decisions.
@@ -61,18 +78,8 @@ export async function captureReferenceProbe(page, probe, waitFor, clock = () => 
     if (navigation?.errorText) throw new Error(navigation.errorText);
     await waitFor(page, `location.href === 'about:blank' && document.readyState === 'complete'`);
     const probeCapturedAt = clock().toISOString();
-    // Validate and report the same six measurements. Never retain a mutable
-    // probe result that could subsequently change a guard or its evidence.
-    const { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps } = await probe(page) ?? {};
-    const sample = { layoutMedianMs, jsMedianMs, medianMs, minMs, maxMs, reps };
-    if (!Object.values(sample).every(Number.isFinite)) {
-      throw new Error('Invalid reference probe: fields must be finite numbers');
-    }
-    if (reps !== 7 || minMs <= 0 || minMs > medianMs || medianMs > maxMs ||
-        layoutMedianMs <= 0 || layoutMedianMs > medianMs || jsMedianMs <= 0 || jsMedianMs > medianMs) {
-      throw new Error('Invalid reference probe: inconsistent sample');
-    }
-    return { probe: sample, probeMs: medianMs, probeCapturedAt };
+    const sample = readProbeSample(await probe(page));
+    return { probe: sample, probeMs: sample.medianMs, probeCapturedAt };
   } catch (error) {
     const probeReason = String(error?.message ?? error).replace(/[|\r\n]/g, ' ').slice(0, 60);
     return { probe: null, probeMs: null, probeReason };
@@ -80,6 +87,9 @@ export async function captureReferenceProbe(page, probe, waitFor, clock = () => 
 }
 
 export function probeCell(row) {
-  return row.probe ? `${row.probe.layoutMedianMs.toFixed(1)} / ${row.probe.jsMedianMs.toFixed(1)}`
-    : `unavailable${row.probeReason ? ` (${row.probeReason})` : ''}`;
+  const { layoutMedianMs, jsMedianMs } = row.probe ?? {};
+  if (Number.isFinite(layoutMedianMs) && layoutMedianMs > 0 && Number.isFinite(jsMedianMs) && jsMedianMs > 0) {
+    return `${layoutMedianMs.toFixed(1)} / ${jsMedianMs.toFixed(1)}`;
+  }
+  return `unavailable${row.probeReason ? ` (${row.probeReason})` : ''}`;
 }

@@ -11,9 +11,8 @@ import { loadBudget as load } from './budget-tasks.mjs';
 import { decideTaskGuard, TIMING_GUARDS, CI_GUARD } from './budget.mjs';
 import { captureMachineLoad, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine, assessBudgetCheck } from './machine-load.mjs';
 import { runReferenceProbe, captureReferenceProbe, probeCell } from './reference-probe.mjs';
-import { PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
-
-const max = list => list.length ? list.reduce((worst, ms) => Math.max(worst, ms), -Infinity) : NaN;
+import { worstTiming as max, PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard,
+  calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
 
 // Answer the page's (and its worker's) results.json reads with one record, in
 // its served form, and the board's clock.
