@@ -1,6 +1,32 @@
 import { checkPointer, configure as configurePage, go, settle } from './shots.mjs';
 import { setDeskDisclosures } from './desk-disclosures.mjs';
 
+// A disconnected page can fail both the load and script removal. Keep
+// the original failure visible, and never leave a script on later loads.
+export async function withDocumentScript(page, source, run) {
+  const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source });
+  let failure;
+  try { return await run(); }
+  catch (error) { failure = error; throw error; }
+  finally {
+    try { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    catch (error) {
+      if (failure) throw new AggregateError([failure, error], 'Fixture and document script cleanup failed');
+      throw error;
+    }
+  }
+}
+
+// Feed time is serverNow plus elapsed page time since the state response.
+// Pin the latter before the first fixture read, including the last good
+// one before a 404. Timers, animation frames and host deadlines still run.
+export function withFixtureClock(page, run) {
+  return withDocumentScript(page, `(() => {
+    const start = performance.now();
+    Object.defineProperty(performance, 'now', { value: () => start, configurable: true });
+  })()`, run);
+}
+
 // The PR sweep has room for the no-data cases once header checks stop
 // rescanning the page. Keep design on the parent and leave a full sweep
 // on its own with three browsers. workerPlan still enforces the CPU cap.
@@ -18,14 +44,18 @@ export function boardBatches(mode, cpus) {
 
 // Chrome may still be polling any board until it exits. After that the
 // stores are independent, but finish every close before a worker can exit.
-export async function closeBoardRun(browser, boards) {
-  const errors = [];
+export async function closeBoardRun(browser, boards, { workers, runErrors = [] } = {}) {
+  const errors = [...runErrors];
   try { await browser?.close(); }
   catch (error) { errors.push(error); }
   const closed = await Promise.allSettled(boards.map(async board => board.close()));
   for (const result of closed) if (result.status === 'rejected') errors.push(result.reason);
+  // A failed join before the budget returns the same rejection here.
+  // Keep the original check and any independent cleanup failures together.
+  try { await workers?.join(); }
+  catch (error) { if (!runErrors.includes(error)) errors.push(error); }
   if (errors.length === 1) throw errors[0];
-  if (errors.length) throw new AggregateError(errors, 'Browser and board cleanup failed');
+  if (errors.length) throw new AggregateError(errors, 'Board run or cleanup failed');
 }
 
 // Within a live sweep, touch and media emulation persist across width

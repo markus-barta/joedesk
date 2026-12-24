@@ -11,17 +11,17 @@ import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
 import { VIEWPORTS, THEMES, load as loadPage, go as goPage, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects } from './browser/desk-disclosures.mjs';
+import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
 import { runBudget, budgetTable, CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
 import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs';
 import { TERMS } from '../public/joe/terms.js';
-import { createGate, clickAndPaint, proportional, shifted, WIDE_FONT } from './browser/gate.mjs';
+import { createGate, clickAndPaint, readAfterPaint, proportional, shifted, WIDE_FONT } from './browser/gate.mjs';
 import { phaseBChecks, deskRankingFocusChecks } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
-import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines } from './browser/board-run.mjs';
+import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines, withDocumentScript, withFixtureClock } from './browser/board-run.mjs';
 import { historyControlChecks, historyFollowGrowthChecks, historyDesignChecks } from './browser/history-controls.mjs';
 import { headerNavChecks } from './browser/header-nav.mjs';
 import { accountHeroChecks } from './browser/account-hero.mjs';
@@ -61,7 +61,7 @@ const { boardCaptionCell, sharesBoardCaption, sharedSectionReason, disclosurePro
 // JOED-153: Desk beside a Results record, and the pure parts of the Desk
 // checks (both read the page's model, so after the hooks).
 const { deskSessionChecks } = await import('./browser/desk-sessions.mjs');
-const { percentText, keptOnlyInAccount, brokenJourneyTotalsOk, heroProblemCaption } = await import('./browser/desk-checks.mjs');
+const { percentText, keptOnlyInAccount, brokenJourneyTotalsOk, heroProblemCaption, HERO_PANELS, refreshEstimate } = await import('./browser/desk-checks.mjs');
 // The account's change line keeps the value's panel state even with the chart closed.
 const { stateLine } = await import('../public/joe/account.js');
 const HEALTH_LINES = Object.keys(REASON_COPY).map(reason => statusSentence({ reason, tone: reason === 'board_ok' ? 'green' : 'red' }, { receipt: 9, gatewayAge: 179 }));
@@ -206,14 +206,20 @@ async function deskChecks(page, viewport, theme, snapshot) {
     const kpi = k => ({ cell: k.dataset.cell, state: k.dataset.state, dt: k.querySelector('dt').innerText, value: k.querySelector('dd .bn, .cash-amount')?.innerText, cap: k.querySelector('.cash-caption .cash-description')?.innerText ?? k.querySelector('.c').innerText,
       cashReason: k.querySelector('.cash-caption .cash-reason')?.innerText.trim(), muted: Boolean(k.querySelector('.cash-amount.muted')) });
     const say = document.querySelector('#heroL .say > span');
+    const cards = [...document.querySelectorAll('.dcard')];
     return {
+      noStrip: !document.querySelector('#health, .hstrip, #footData'),
+      sinceCaption: __audit.deskCaption(document.querySelector('[data-cell="hero.since"]')),
+      equityLink: document.querySelector('[data-cell="hero.equity"] .fig-link')?.getAttribute('href'),
+      noDeskPercent: !document.querySelector('.dcard .performance-pct'), worth: __audit.bars('.vbar i[data-v]'),
       header, deskLive: /\\blive\\b/i.test(t('#scr-desk')), boardOkElsewhere: /Board OK/.test(rest), strip: t('#healthPop .health-facts'), freshCheckins: [...document.querySelectorAll('.dcard .hb')].some(e => e.textContent.trim()),
       display: t('#heroL .display'), kpis: [...document.querySelectorAll('#heroL .kpi')].map(kpi),
       account: (() => { const cash = [...document.querySelectorAll('#acctHero [data-cash]')].find(__audit.visible);
         return { title: t('#acctTitle'), includes: t('#acctIncludes'), value: t('#acctValue'), state: document.getElementById('acctValue').dataset.state,
           cash: cash ? { text: cash.innerText.replace(/\\s+/g, ' ').trim(), name: cash.getAttribute('aria-label'), state: cash.dataset.state, muted: Boolean(cash.querySelector('b.muted')) } : null }; })(),
       eyebrow: t('#desksEyebrow > span:first-of-type'), scopes: [...document.querySelectorAll('#scr-desk .scope-info')].filter(__audit.visible).map(b => b.dataset.term),
-      say: { text: say.innerText, lines: Math.round(say.scrollHeight / parseFloat(getComputedStyle(say).lineHeight)) },
+      say: { text: say.innerText, signed: [...document.querySelectorAll('#heroL .say .num')].every(n => /\\b(gain|loss)\\b/.test(n.className)),
+        lines: Math.round(say.scrollHeight / parseFloat(getComputedStyle(say).lineHeight)) },
       market: { title: t('#heroSession .mkt-t'), sub: t('#heroSession .mkt-s'), ny: t('#heroSession .mkt-ny'), bar: document.querySelector('#heroSession .daybar')?.getAttribute('aria-label'),
         slot: document.getElementById('sessSlot').getBoundingClientRect().height, line: Boolean(document.querySelector('#heroChart > svg')) },
       heroLayout: (() => {
@@ -226,9 +232,9 @@ async function deskChecks(page, viewport, theme, snapshot) {
       primary: [...document.querySelectorAll('#heroL .primary')].map(k => ({ cell: k.dataset.cell, phase: k.dataset.phase, label: k.querySelector('.term').textContent, value: k.querySelector('.bn').innerText, pct: k.querySelector('.performance-pct')?.textContent,
         dot: Boolean(k.querySelector('.live-dot')), link: k.querySelector('.fig-link')?.getAttribute('href') ?? null,
         top: k.getBoundingClientRect().top, left: k.getBoundingClientRect().left, width: k.getBoundingClientRect().width, size: parseFloat(getComputedStyle(k.querySelector('.display')).fontSize) })),
-      order: [...document.querySelectorAll('.dcard')].map(c => c.id.slice(5)),
+      order: cards.map(c => c.id.slice(5)),
       states: [...document.querySelectorAll('.dcard .state')].map(s => ({ icon: Boolean(s.querySelector('svg use')), text: s.innerText.trim() })),
-      cards: [...document.querySelectorAll('.dcard')].map(c => ({ id: c.id.slice(5), layout: c.dataset.layout, go: c.querySelector('.card-go')?.getAttribute('href'), head: c.querySelector('.spark-h')?.innerText.trim(),
+      cards: cards.map(c => ({ id: c.id.slice(5), layout: c.dataset.layout, go: c.querySelector('.card-go')?.getAttribute('href'), head: c.querySelector('.spark-h')?.innerText.trim(),
         why: c.querySelector('.bars-why')?.innerText.trim(), bars: c.querySelectorAll('.bars .b').length, box: c.querySelector('.bars')?.getBoundingClientRect().height })),
       plum: getComputedStyle(document.documentElement).getPropertyValue('--desk-j').trim(),
       positions: [...document.querySelectorAll('#positions .prow:not(.hd) .name b')].map(b => b.textContent),
@@ -237,13 +243,13 @@ async function deskChecks(page, viewport, theme, snapshot) {
       keptCap: t('#kept .keep-cap'), keptTerm: document.querySelector('.kept-section .scope-row .scope-info')?.dataset.term, keptState: t('#kept .pstate'), notJoe: document.body.innerText.includes('not traded by Joe'),
     }; })()`).then(copyText);
   check('AC-18', `${tag}: one freshness control and no fresh card check-ins or visible status strip`, /Updated \d+\ss/.test(d.header) && !/\blive\b/i.test(d.header) &&
-    !d.deskLive && !d.boardOkElsewhere && !d.freshCheckins && !await page.evaluate(`Boolean(document.querySelector('#health, .hstrip, #footData'))`), d);
+    !d.deskLive && !d.boardOkElsewhere && !d.freshCheckins && d.noStrip, d);
   // JOED-153: the desks' summary row is Open result and Desks' money; the
   // whole account (incl. kept holdings) and Cash are the whole-account block's,
   // below the open positions.
   const scope = await deskScopeText(page);
   const held = snapshot.positions.rows.filter(r => r.scope === 'stage0' && r.desk && decimalUnits(r.quantity) !== 0n).length;
-  const sinceCaption = copyText(await page.evaluate(`__audit.deskCaption(document.querySelector('[data-cell="hero.since"]'))`));
+  const { sinceCaption, worth } = d;
   check('AC-19', `${tag}: Today and Since start remain primary and name their session; the summary row and the whole-account block keep their captions`, Boolean(d.display) && d.primary.length === 2 &&
     d.primary.map(p => p.label).join() === 'Today · Wed 14 Oct,Since 10 Sep' && d.primary[0].phase === 'live' && d.primary[0].dot && !d.primary[1].dot &&
     d.kpis.map(k => k.dt).join() === 'Open result,Desks’ money' && d.kpis[0].cap === `${held} position${held === 1 ? '' : 's'}` && /^started with €\s15\.000 on 10\sSep$/.test(d.kpis[1].cap) &&
@@ -258,7 +264,7 @@ async function deskChecks(page, viewport, theme, snapshot) {
   check('AC-19', `${tag}: primary euros and percentages use the exact start-of-day and since-start bases, and Today names its base`, d.primary[0].value.replace(/\s/g, '') === fmt.eur(day, true).replace(/\s/g, '') && d.primary[1].value.replace(/\s/g, '') === fmt.eur(since, true).replace(/\s/g, '') &&
     d.primary[0].pct === percent(day, equity - day) && d.primary[1].pct === percent(since, decimalUnits('15000')) && scope.includes(norm(`start-of-day balance of ${fmt.eur(equity - day)}`)), d.primary);
   check('M6', `${tag}: the primary figures open Results for their day and for all time`, d.primary[0].link === '#results?period=day&date=2026-10-14&desk=all' && d.primary[1].link === '#results?period=all&date=2026-10-14&desk=all' &&
-    await page.evaluate(`document.querySelector('[data-cell="hero.equity"] .fig-link')?.getAttribute('href') === '#history?range=week&mode=money'`), d.primary);
+    d.equityLink === '#history?range=week&mode=money', { primary: d.primary, equityLink: d.equityLink });
   const layout = d.heroLayout, close = (a, b) => Math.abs(a - b) <= 0.5;
   const supportingLayout = layout.hero.top <= layout.eyebrow.top && layout.eyebrow.bottom <= layout.primary.top &&
     layout.primary.bottom <= layout.row.top && layout.row.bottom <= layout.hero.bottom && layout.hero.bottom <= layout.desks.top &&
@@ -267,20 +273,18 @@ async function deskChecks(page, viewport, theme, snapshot) {
   check('AC-19', `${tag}: Today leads beside Since, then ranked desks, market, positions, account and kept holdings at every width`,
     d.primary[0].top === d.primary[1].top && d.primary[0].left + d.primary[0].width <= d.primary[1].left && d.primary[0].size > d.primary[1].size && supportingLayout, { primary: d.primary, layout });
   check('P1-2', `${tag}: the sentence is the per-desk breakdown in sign colours, wrapping on phones`,
-    /^J ([+−]€\s[\d.]+,\d\d|flat) · Joe ([+−]€\s[\d.]+,\d\d|flat) · Joel ([+−]€\s[\d.]+,\d\d|flat)$/.test(copyText(d.say.text)) && (viewport.mobile ? d.say.lines >= 1 : d.say.lines === 1) &&
-    await page.evaluate(`[...document.querySelectorAll('#heroL .say .num')].every(n => /\\b(gain|loss)\\b/.test(n.className))`), d.say);
+    /^J ([+−]€\s[\d.]+,\d\d|flat) · Joe ([+−]€\s[\d.]+,\d\d|flat) · Joel ([+−]€\s[\d.]+,\d\d|flat)$/.test(copyText(d.say.text)) && (viewport.mobile ? d.say.lines >= 1 : d.say.lines === 1) && d.say.signed, d.say);
   check('M3', `${tag}: the market block is the linear New York day with now, the session and New York's own time; the session line keeps its room while live`,
     /^New York market\s*open\s*closes 22:00 · 2\sh\s17\smin left$/.test(d.market.title) && /^Regular session 15:30–22:00 Vienna$/.test(d.market.sub) && /^New York 13:42 · 6\sh behind$/.test(d.market.ny) &&
     /New York day begins at 06:00, regular session 15:30 to 22:00; now 19:42$/.test(d.market.bar ?? '') && close(d.market.slot, 46) && d.market.line, d.market);
   const ranked = snapshot.desks.map((desk, i) => ({ id: desk.id, i, result: decimalUnits(desk.money.totalPnl.amount) })).sort((a, b) => a.result === b.result ? a.i - b.i : a.result > b.result ? -1 : 1).map(desk => desk.id);
-  check('AC-20', `${tag}: desks rank by exact since-start result, with no unsupported per-desk percentages`, d.order.join() === ranked.join() && await page.evaluate(`!document.querySelector('.dcard .performance-pct')`), { actual: d.order, expected: ranked });
+  check('AC-20', `${tag}: desks rank by exact since-start result, with no unsupported per-desk percentages`, d.order.join() === ranked.join() && d.noDeskPercent, { actual: d.order, expected: ranked });
   check('AC-20', `${tag}: desk state is icon + word, then what the desk holds`, d.states.length === 3 && d.states.every(s => s.icon && /^(Working|Sitting out|Stuck)/.test(s.text)), d.states);
   // No closed-trade record in this scenario: the last sessions say why once, in
   // their own fixed box, and no desk is shown as one row (unknown is never none).
   check('M4', `${tag}: without Results each card's last sessions say why once, in the bars' own box; one Results link per card`, d.cards.length === 3 && d.cards.every(c => c.layout === 'card' && !c.bars &&
     c.why === 'Results unavailable · no data received yet' && c.head === 'Last sessions' && close(c.box, 76) && c.go === `#results?period=week&date=2026-10-14&desk=${c.id}`), d.cards);
   check('M4', `${tag}: J's identity colour is plum`, d.plum === (theme === 'dark' ? '#c0a2e8' : '#7b51a8'), d.plum);
-  const worth = await page.evaluate(`__audit.bars('.vbar i[data-v]')`);
   check('AC-42', `${tag}: worth bars proportional within each currency`, viewport.mobile || (worth.length >= 2 && !proportional(worth, 'worth')), worth);
   check('AC-7', `${tag}: kept holdings appear in their own list and never in desk positions`, !d.positions.some(s => ['SXR8', 'TSLA'].includes(s)) && d.kept.map(k => k.sym).join() === 'SXR8,TSLA' && d.kept.every(k => k.label) && !d.notJoe, { positions: d.positions, kept: d.kept });
   check('AC-8', `${tag}: kept rows are inert`, d.kept.every(k => k.interactive === 0 && !k.pointer), d.kept);
@@ -289,9 +293,7 @@ async function deskChecks(page, viewport, theme, snapshot) {
 
   // Details popover: opaque, anchored, closes on Escape, moves nothing.
   const before = await page.evaluate(`__audit.rects(${JSON.stringify(SHIFT_SELECTORS)})`);
-  await page.evaluate(`document.getElementById('hdrHealth').click()`);
-  await settle(page);
-  const pop = await page.evaluate(`({ ...__audit.opaque(document.getElementById('healthPop')), text: document.getElementById('healthPop').innerText })`);
+  const pop = await readAfterPaint(page, "document.getElementById('hdrHealth').click()", `({ ...__audit.opaque(document.getElementById('healthPop')), text: document.getElementById('healthPop').innerText })`);
   check('AC-41', `${tag}: health details are opaque`, pop.bgAlpha === 1 && pop.opacity === 1 && pop.visible === 'visible', pop);
   check('AC-18', `${tag}: details use today's copy`, /Numbers up to date/.test(pop.text) && /If a light turns yellow or red: reload once/.test(pop.text), pop.text.slice(0, 200));
   if (viewport.name !== '390' || theme === 'light') await shot(page, viewport, `${viewport.name}-${theme}-desk-details`, 'Desk with the health details open');
@@ -375,15 +377,14 @@ async function deskChecks(page, viewport, theme, snapshot) {
 
   // Theme switch: the button sets data-theme, saves it, and moves nothing.
   const pre = await page.evaluate(`__audit.rects(${JSON.stringify(SHIFT_SELECTORS)})`);
-  await page.evaluate(`document.getElementById('themeBtn').click()`);
-  await settle(page);
-  const after = await page.evaluate(`({ theme: document.documentElement.dataset.theme, stored: localStorage.getItem('joe-board-theme-v1'), label: document.getElementById('themeBtn').getAttribute('aria-label') })`);
+  const { after, post } = await readAfterPaint(page, "document.getElementById('themeBtn').click()", `({
+    after: { theme: document.documentElement.dataset.theme, stored: localStorage.getItem('joe-board-theme-v1'), label: document.getElementById('themeBtn').getAttribute('aria-label') },
+    post: __audit.rects(${JSON.stringify(SHIFT_SELECTORS)})
+  })`);
   const flipped = theme === 'light' ? 'dark' : 'light';
   check('AC-31', `${tag}: the theme button sets data-theme and remembers it`, after.theme === flipped && after.stored === flipped && after.label === `Switch to ${theme} theme`, after);
-  const post = await page.evaluate(`__audit.rects(${JSON.stringify(SHIFT_SELECTORS)})`);
   check('AC-31', `${tag}: switching theme moves nothing`, !shifted(pre, post).length, shifted(pre, post).slice(0, 4));
-  await page.evaluate(`localStorage.removeItem('joe-board-theme-v1'); delete document.documentElement.dataset.theme; window.__joedesk.setTheme('system')`);
-  await settle(page);
+  await settle(page, `localStorage.removeItem('joe-board-theme-v1'); delete document.documentElement.dataset.theme; window.__joedesk.setTheme('system')`);
 }
 
 // Today's sentence clicked (a tap on phones), and what the tip then shows.
@@ -595,6 +596,7 @@ const moves = (a, b) => shifted(a, b, ['top', 'left', 'height']);
 const parallelism = availableParallelism();
 const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : boardBatches(sweepPlan.mode, parallelism),
   { timing, results, shots, cpus: parallelism });
+const runErrors = [];
 try {
   // Start all browsers together. Even a failed setup must join the workers.
   browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
@@ -805,7 +807,6 @@ try {
   // reported and broken with a reason, each panel on its own; no blank page.
   // The desk hero's money cells. The paper account is the whole-account block's
   // (JOED-156): its own state and change line are checked apart, below.
-  const CELL = { 'hero.day': 'today.dayPnl', 'hero.open': 'today.openPnl', 'hero.since': 'today.totalPnl', 'hero.equity': 'today.equity' };
   const CASES = [
     ['e-layout-storage-unavailable', 'fresh', 'Board OK'], ['b-session-open-estimate', 'fresh', 'Board OK'], ['stale-receive-age', 'stale', 'Stale 1 min'],
     ['c-frozen-producer', 'stale', 'Stale 2 min'], ['missing-runtime-and-results', 'not reported', 'Board OK'], ['a-gateway-up-but-dead', 'broken', 'Needs fix'],
@@ -823,18 +824,11 @@ try {
   // the shared selector followed by the board display policy.
   const DERIVED = { 'p3-single-missing-desk': singleMissingDesk, 'p3-coupled-unavailable': coupledUnavailable, ...heroWordingFixtures(valid.data) };
   const RETAINED_GRACE_CASES = new Set(['b-incomplete-family', 'b-equity-null-gateway-ready', 'p3-single-missing-desk', 'p3-coupled-unavailable']);
-  const derive = id => {
-    const f = DERIVED[id]();
-    const feeds = { 'fleet-config': { value: valid['fleet-config'], receivedAt: valid.data.receivedAt }, data: acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt) };
-    const previous = panelStates(feeds, valid.data.receivedAt);
-    feeds.data = acceptSnapshot('data', f.payload, feeds.data, f.receivedAt);
-    return { ...f, id, expectedStatus: 200, expected: boardStates(feeds, f.now, previous) };
-  };
   const STORAGE_OFF = `Object.defineProperty(window, 'localStorage', { get() { throw new Error('storage unavailable'); } });
     Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('storage unavailable'); } });
     Object.defineProperty(window, 'GridStack', { get() { throw new Error('no layout manager'); } });`;
-  for (const [id, kind, label] of CASES) {
-    const f = DERIVED[id] ? derive(id) : fixture(id);
+  async function checkFixture([id, kind, label]) {
+    const f = DERIVED[id] ? DERIVED[id]() : fixture(id);
     const expectedFeeds = { 'fleet-config': { value: f.fleetConfig ?? valid['fleet-config'], receivedAt: valid.data.receivedAt },
       data: acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt) };
     const previousStates = panelStates(expectedFeeds, valid.data.receivedAt);
@@ -860,32 +854,29 @@ try {
     for (const viewport of viewports) {
       const theme = viewport.mobile ? 'dark' : 'light';
       await configure(page, viewport, theme);
-      let storageScript = null, unroute = null;
-      if (id === 'e-layout-storage-unavailable') storageScript = (await page.s('Page.addScriptToEvaluateOnNewDocument', { source: STORAGE_OFF })).identifier;
-      b.setNow(f.transportReason ? valid.data.receivedAt : f.now);
-      await load(page, b.url, 'desk');
-      let retainedBeforeAuth;
+      b.setNow(expectedNow);
+      if (id === 'e-layout-storage-unavailable') await withDocumentScript(page, STORAGE_OFF, () => load(page, b.url, 'desk'));
+      else await load(page, b.url, 'desk');
       if (f.transportReason === 'auth_required') {
-        await page.evaluate(`(() => { const at = performance.now(); Object.defineProperty(performance, 'now', { value: () => at }); return window.__joedesk.refresh(); })()`);
-        await settle(page);
-        retainedBeforeAuth = await page.evaluate(`(${retainedDocument.toString()})(document)`);
-      }
-      if (f.transportReason) {
-        b.setNow(f.now);
-        if (f.transportReason === 'auth_required') await page.setHeaders({});
-        if (f.transportReason === 'route_not_found') unroute = await route([{ path: 'state.json', status: 404, body: '{"ok":false,"error":"not found"}' }]);
-        if (f.transportReason === 'auth_required') {
+        const before = await readAfterPaint(page, 'await window.__joedesk.refresh()', `(${retainedDocument})(document)`);
+        try {
+          await page.setHeaders({});
+          b.setNow(f.now);
           await page.evaluate('window.__joedesk.refresh()');
-        } else { await page.evaluate('window.__joedesk.refresh()'); await settle(page); }
-      }
-      if (f.transportReason === 'auth_required') {
-        const after = await page.evaluate(`(${retainedDocument.toString()})(document)`);
-        let identical = true;
-        try { assertSignedOutPage(after, retainedBeforeAuth, id); } catch { identical = false; }
-        check('fixtures', `${id}: expired sign-in freezes the entire last good document`, identical);
-        await page.setHeaders({ 'x-auth-request-user': ACTOR });
+          const after = await page.evaluate(`(${retainedDocument})(document)`);
+          let failure;
+          try { assertSignedOutPage(after, before, id); } catch (error) { failure = error; }
+          check('fixtures', `${id}: expired sign-in freezes the entire last good document`, !failure, failure?.message);
+        } finally { await page.setHeaders({ 'x-auth-request-user': ACTOR }); }
         page.errors.length = 0;
         continue;
+      }
+      let unroute;
+      if (f.transportReason) {
+        // Intercept before advancing the server, including for automatic polls.
+        if (f.transportReason === 'route_not_found') unroute = await route([{ path: 'state.json', status: 404, body: '{"ok":false,"error":"not found"}' }]);
+        b.setNow(f.now);
+        await settle(page, 'await window.__joedesk.refresh()');
       }
       if (viewport.width <= 480) {
         await setDeskDisclosures(page, false);
@@ -900,11 +891,11 @@ try {
           check('phone-first', `${viewport.name} ${theme} ${id}: collapsed ${key} shows the worst panel state and short reason`, actual.hidden && actual.expanded === 'false' &&
             (expected ? actual.warning === expected.text && actual.icon === `#i-${expected.icon}` : !actual.warning && !actual.icon), { actual, expected });
         }
+        await setDeskDisclosures(page, true);
         if (id === 'a-gateway-up-but-dead') {
           const warnings = collapsed.controls.filter(c => ['account', 'positions', 'kept', 'j', 'joe', 'joel'].includes(c.key));
           check('fixtures', `${viewport.name} ${theme}: every collapsed outage section retains its icon and one broker-down reason in both short and accessible copy`, warnings.length === 6 &&
             warnings.every(c => c.icon && (c.warning.match(/broker connection down/g) ?? []).length === 1 && (c.detail.match(/broker connection down/g) ?? []).length === 1), warnings);
-          await setDeskDisclosures(page, true);
           const { account } = await phoneDeskSnapshot(page).then(copyText);
           check('fixtures', `${viewport.name} ${theme}: the open whole account states the broker-down reason once, Cash without repeating it`,
             (collapsed.account?.line?.match(/broker connection down/g) ?? []).length === 1 && !collapsed.account.cash &&
@@ -912,7 +903,6 @@ try {
             account.cash.name === 'Cash broker connection down', { collapsed: collapsed.account, account });
         }
         check('phone-first', `${viewport.name} ${theme} ${id}: collapsed panels do not scroll horizontally`, collapsed.horizontal.scroll <= collapsed.horizontal.inner, collapsed.horizontal);
-        await setDeskDisclosures(page, true);
       }
       const ui = await page.evaluate(`(() => ({
         label: document.querySelector('#hdrHealth').dataset.reason, sentence: document.querySelector('#hdrHealth').title,
@@ -946,7 +936,7 @@ try {
         ui.alertGeometry.size === ui.alertGeometry.bodySize && ui.alertGeometry.icon === (expectedStatus.statusTone === 'warn' ? '#i-half' : '#i-stop') && ui.alertGeometry.target >= 44 && ui.alertGeometry.gap >= 12, ui.alertGeometry);
       check('fixtures', `${tag}: no panel or page blanks`, Object.keys(ui.cells).length === 4 && Boolean(ui.account.value) && ui.desks.length === 3 && ui.desks.every(d => d.name && d.nums === 3) && ui.positions && ui.kept && ui.strip && !page.errors.length, { ui, errors: page.errors.slice(0, 3) });
       const expected = expectedCells;
-      const mismatch = Object.entries(CELL).filter(([key, panel]) => ui.cells[key].state !== expected[panel].state).map(([key, panel]) => ({ key, ui: ui.cells[key].state, want: expected[panel].state }));
+      const mismatch = Object.entries(HERO_PANELS).filter(([key, panel]) => ui.cells[key].state !== expected[panel].state).map(([key, panel]) => ({ key, ui: ui.cells[key].state, want: expected[panel].state }));
       const deskMismatch = ui.desks.flatMap(d => ['dayPnl', 'openPnl', 'totalPnl'].map((f2, k) => [d.id, f2, d.states[k]]))
         .filter(([desk, field, state]) => state !== expected[`desks.${desk}.${field}`].state);
       check('fixtures', `${tag}: every money cell shows its own panel state`, !mismatch.length && !deskMismatch.length, { mismatch, deskMismatch });
@@ -955,9 +945,15 @@ try {
       const accountLine = stateLine(expected.paperAccount);
       check('fixtures', `${tag}: the whole account's value shows its own panel state and states it in its change line`,
         ui.account.state === (expected.paperAccount?.state ?? 'not reported') && norm(ui.account.line ?? '') === norm(accountLine?.text ?? ''), { account: ui.account, want: accountLine?.text ?? null });
+      if (f.transportReason === 'route_not_found') {
+        const amount = fmt.eur(decimalUnits(valid.data.brokerAccount.equity.amount));
+        check('fixtures', `${tag}: the missing route retains the exact account value at the last state receipt`,
+          expected.paperAccount.reason === f.transportReason && expected.paperAccount.retained && expected.paperAccount.ageSeconds === 0 &&
+          ui.account.value.replace(/\s/g, '') === amount.replace(/\s/g, ''), { account: ui.account, amount });
+      }
       check('fixtures', `${tag}: positions and kept holdings show their own panel states`, ui.sections.positions === expected.positions.state && ui.sections.kept === expected.kept.state, { ui: ui.sections, want: [expected.positions.state, expected.kept.state] });
       if (expectedStatus.tone !== 'green') {
-        const openers = ['#hdrHealth', ...await page.evaluate(`document.getElementById('statusAlert').hasAttribute('data-visible') ? ['#statusAlertControl'] : []`)];
+        const openers = ui.alertGeometry.visible ? ['#hdrHealth', '#statusAlertControl'] : ['#hdrHealth'];
         for (const selector of openers) {
           const point = await page.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
           if (viewport.mobile) {
@@ -967,8 +963,7 @@ try {
             await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
             await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
           }
-          await settle(page);
-          const details = await page.evaluate(`(() => {
+          const details = await readAfterPaint(page, '', `(() => {
             const pop = document.getElementById('healthPop'), sentence = pop.querySelector('.status-sentence'), r = sentence.getBoundingClientRect(), box = pop.getBoundingClientRect();
             return { open: pop.classList.contains('on'), focused: document.activeElement === pop, sentence: sentence.textContent,
               expected: document.getElementById('hdrHealth').title, visible: __audit.visible(sentence) && r.top >= box.top && r.bottom <= box.bottom && sentence.scrollWidth <= sentence.clientWidth,
@@ -993,7 +988,7 @@ try {
           return ok ? [] : [{ desk: d.name, field, loneDay, words, status: d.status, dayName: d.dayName }];
         }));
       check('fixtures', `${tag}: every differing desk number keeps its own reason (a lone not-exact Today on its dash) and every affected number keeps a state icon`, !missingReasons.length && ui.desks.every(d => d.icons === d.states.filter(state => state !== 'fresh').length), missingReasons.slice(0, 3));
-      const repeated = Object.entries(CELL).filter(([key, panel]) => key !== 'hero.day' && sharesBoardCaption(expectedCells[panel], boardCaption) && ui.cells[key].cap);
+      const repeated = Object.entries(HERO_PANELS).filter(([key, panel]) => key !== 'hero.day' && sharesBoardCaption(expectedCells[panel], boardCaption) && ui.cells[key].cap);
       check('fixtures', `${tag}: matching money captions appear once on the board`, !repeated.length && (!boardCaption || ui.boardCaption.includes(cellReason(boardCaption.reason))), { repeated, caption: ui.boardCaption });
       const caps = norm([ui.boardCaption, ui.say, ...Object.values(ui.cells).map(c => c.cap)].join(' | '));
       if (kind === 'stale') check('fixtures', `${tag}: stale shows its age and reason`, /[Aa]s of \d+\s(s|min) ago · updates are (late|stuck)/.test(caps), caps);
@@ -1002,7 +997,7 @@ try {
         // Check every affected cell, including retained values after rejection.
         // A not-exact cell must never hide a different cell's real fault.
         const plain = html => norm(html.replace(/<[^>]*>/g, ''));
-        for (const [key, panel] of Object.entries(CELL)) {
+        for (const [key, panel] of Object.entries(HERO_PANELS)) {
           const cell = expectedCells[panel];
           if (cell.state === 'fresh') continue;
           const { section, text: want } = heroProblemCaption(expectedContext, key);
@@ -1015,76 +1010,57 @@ try {
       if (['e-layout-storage-unavailable', 'stale-receive-age', 'a-gateway-up-but-dead', 'b-incomplete-family', 'missing-runtime-and-results', 'c-old-producer-image', 'g-expired-sso', 'p3-single-missing-desk'].includes(id) && (viewport.name !== '390' || ['e-layout-storage-unavailable', 'a-gateway-up-but-dead'].includes(id))) {
         await shot(page, viewport, `${viewport.name}-${theme}-desk-state-${id}`, `Desk, P1 fixture ${id} (${kind})`);
       }
-      if (storageScript) await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier: storageScript });
       if (unroute) await unroute();
-      if (f.transportReason === 'auth_required') await page.setHeaders({ 'x-auth-request-user': ACTOR });
       page.errors.length = 0;
     }
   }
+  await withFixtureClock(page, async () => {
+    for (const row of CASES) await checkFixture(row);
+  });
   // JOED-95: change only the method, keeping every figure and box identical.
   // CI owns execution; the local night worker only prepares these assertions.
   {
     const estimateViewports = [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }];
-    const estimateMarks = `(() => {
-      const visible = [...document.querySelectorAll('.estimate-mark')].filter(e => __audit.visible(e));
-      return visible.map(e => {
-        const r = e.getBoundingClientRect(), label = e.parentElement, box = label.getBoundingClientRect();
-        // Measure every other label child, including the state icon. Text
-        // nodes need a Range; the absolutely positioned mark is excluded.
-        const content = [...label.childNodes].filter(n => n !== e &&
-          (n.nodeType === 3 ? n.textContent.trim() : n.nodeType === 1 && __audit.visible(n))).map(n => {
-          if (n.nodeType === 1) return n.getBoundingClientRect();
-          const range = document.createRange(); range.selectNode(n); return range.getBoundingClientRect();
-        });
-        return { text:e.textContent, label:e.getAttribute('aria-label'), role:e.getAttribute('role'), size:parseFloat(getComputedStyle(e).fontSize), title:e.getAttribute('title'),
-          contained:[r, ...content].every(c => c.left >= box.left && c.right <= box.right && c.top >= box.top && c.bottom <= box.bottom),
-          separate:content.length > 0 && content.every(c => r.right <= c.left || r.left >= c.right || r.bottom <= c.top || r.top >= c.bottom) };
-      });
-    })()`;
+    const sessionOpen = fixture('b-session-open-estimate').payload.pnlSources.day;
+    const selectors = [...DESK_SHIFT, '.dnums .k', '.dnums .v', '.compact-label', '.compact-figure .bn'];
+    const boxes = `(${readDeskRects})(${JSON.stringify(selectors)})`;
     for (const viewport of estimateViewports) for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
       const b = await newBoard(), estimate = ingress(valid.data), recovery = ingress(valid.data);
       let seq = valid.data.seq;
-      estimate.pnlSources.day = structuredClone(fixture('b-session-open-estimate').payload.pnlSources.day);
-      b.setNow(valid.data.receivedAt); await b.push(ingress(valid.data));
+      estimate.pnlSources.day = structuredClone(sessionOpen);
+      b.setNow(valid.data.receivedAt);
+      await Promise.all([b.push(ingress(valid.data)), configure(page, viewport, theme)]);
       b.setNow(at(valid.data.receivedAt, 9));
-      await configure(page, viewport, theme); await load(page, b.url, 'desk');
-      if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
-      const selectors = [...DESK_SHIFT, '.dnums .k', '.dnums .v', '.compact-label', '.compact-figure .bn'];
-      const before = await deskRects(page, selectors);
+      await load(page, b.url, 'desk');
+      const before = font ? await readAfterPaint(page, `document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`, boxes)
+        : await page.evaluate(boxes);
+      const refresh = (seconds, phase) => {
+        b.setNow(at(valid.data.receivedAt, seconds));
+        return refreshEstimate(page, selectors, phase);
+      };
       // A changed method is a new observation. Frozen generations deliberately
       // preserve the earlier last-good source through a later outage (JOED-120).
       estimate.seq = ++seq; estimate.generatedAt = at(valid.data.receivedAt, 1); b.setNow(estimate.generatedAt);
       check('fixtures', 'JOED-95 estimate accepted', (await b.push(estimate)).status === 200);
-      b.setNow(at(valid.data.receivedAt, 9)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-      const after = await deskRects(page, selectors);
       const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''}`;
-      const checkMarks = async state => {
-        const marks = await page.evaluate(estimateMarks);
+      const checkMarks = (state, { marks, money }) => {
         check('fixtures', `${tag}: ${state} estimated Today cells say Estimated visibly, accessibly, without overlapping the complete label and state icon`,
-          marks.length === 6 && marks.every(m => m.text === 'Estimated' && m.role === 'img' && m.label.startsWith('Estimated from the session open') && m.size >= 10 && !m.title && m.contained && m.separate), marks);
-        // M6: a value is its figure's link, a dash is bare; both are the amount.
-        const money = await page.evaluate(`Array.from(document.querySelectorAll('.dnums .v > .bn, .dnums .v > .fig-link > .bn'), el => {
-          const range = document.createRange(); range.selectNodeContents(el);
-          const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
-          return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
-        })`);
+          marks.length === 6 && marks.every(m => m.text === 'Estimated' && m.role === 'img' && m.label?.startsWith('Estimated from the session open') && m.size >= 10 && !m.title && m.contained && m.separate), marks);
         check('AC-36', `${tag}: ${state} detail amounts fit their fixed lines`, money.length === 9 &&
           money.every(m => m.left >= 0 && m.right >= 0 && m.height === 26), money);
       };
-      await checkMarks('fresh');
-      check('no-shift', `${tag}: exact → estimate adds only the estimate caption`, JSON.stringify(before) === JSON.stringify(after), shifted(before, after));
+      const fresh = await refresh(9, 'fresh');
+      checkMarks('fresh', fresh);
+      check('no-shift', `${tag}: exact → estimate adds only the estimate caption`, JSON.stringify(before) === JSON.stringify(fresh.boxes), shifted(before, fresh.boxes));
       recovery.seq = ++seq; recovery.generatedAt = at(valid.data.receivedAt, 2); b.setNow(recovery.generatedAt); await b.push(recovery);
-      b.setNow(at(valid.data.receivedAt, 9)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
+      const exact = await refresh(9, 'exact');
       check('no-shift', `${tag}: estimate → exact restores the layout and removes all estimate marks`,
-        JSON.stringify(before) === JSON.stringify(await deskRects(page, selectors)) &&
-        await page.evaluate(`document.querySelectorAll('.estimate-mark').length === 0`));
+        JSON.stringify(before) === JSON.stringify(exact.boxes) && exact.marks === 0, { marks: exact.marks, moved: shifted(before, exact.boxes) });
       if (viewport.mobile) {
         estimate.seq = ++seq; estimate.generatedAt = at(valid.data.receivedAt, 3); b.setNow(estimate.generatedAt); await b.push(estimate);
-        b.setNow(at(valid.data.receivedAt, 70)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-        check('fixtures', `${tag}: stale estimate really has a stale Today icon`,
-          await page.evaluate(`document.querySelector('#desk-j .dnums > div').dataset.state === 'stale' && document.querySelector('#desk-j .compact-state[aria-label^="Stale"]') !== null`));
-        await checkMarks('stale');
-        const stale = await deskRects(page, selectors);
+        const stale = await refresh(70, 'stale');
+        check('fixtures', `${tag}: stale estimate really has a stale Today icon`, stale.icon);
+        checkMarks('stale', stale);
         const outage = structuredClone(estimate); outage.seq = ++seq;
         outage.generatedAt = outage.safety.gateway.checkedAt = at(valid.data.receivedAt, 80);
         for (const bag of [outage.totals, ...outage.desks.map(d => d.money)]) {
@@ -1095,23 +1071,19 @@ try {
         });
         b.setNow(at(valid.data.receivedAt, 80));
         check('fixtures', `${tag}: estimate outage accepted`, (await b.push(outage)).status === 200);
-        b.setNow(at(valid.data.receivedAt, 85)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-        check('fixtures', `${tag}: outage really keeps the estimate with a broken Today icon`,
-          await page.evaluate(`document.querySelector('#desk-j .dnums > div').dataset.state === 'broken' && document.querySelector('#desk-j .compact-state[aria-label^="Broken"]') !== null && document.querySelector('#desk-j .compact-figure .bn').textContent !== '—'`));
-        await checkMarks('kept during outage');
-        const kept = await deskRects(page, selectors);
+        const kept = await refresh(85, 'kept');
+        check('fixtures', `${tag}: outage really keeps the estimate with a broken Today icon`, kept.icon);
+        checkMarks('kept during outage', kept);
         const byKey = boxes => JSON.stringify(boxes.toSorted((a, b) => a.key.localeCompare(b.key)));
-        check('no-shift', `${tag}: stale → kept estimate removes only the board warning`, byKey(stale) === byKey(kept), shifted(kept, stale));
+        check('no-shift', `${tag}: stale → kept estimate removes only the board warning`, byKey(stale.boxes) === byKey(kept.boxes), shifted(kept.boxes, stale.boxes));
         const restoredEstimate = structuredClone(estimate); restoredEstimate.seq = ++seq;
         restoredEstimate.generatedAt = restoredEstimate.safety.gateway.checkedAt = at(valid.data.receivedAt, 90);
         b.setNow(at(valid.data.receivedAt, 90));
         check('fixtures', `${tag}: estimate recovery accepted`, (await b.push(restoredEstimate)).status === 200);
-        b.setNow(at(valid.data.receivedAt, 160)); await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-        const restored = await deskRects(page, selectors);
-        check('no-shift', `${tag}: kept → stale estimate restores exactly the earlier layout`, JSON.stringify(stale) === JSON.stringify(restored), shifted(stale, restored));
+        const restored = await refresh(160, 'restored');
+        check('no-shift', `${tag}: kept → stale estimate restores exactly the earlier layout`, JSON.stringify(stale.boxes) === JSON.stringify(restored.boxes), shifted(stale.boxes, restored.boxes));
+        check('fixtures', `${tag}: estimate marks preserve the 44 px phone disclosure targets`, restored.targets);
       }
-      if (viewport.mobile) check('fixtures', `${tag}: estimate marks preserve the 44 px phone disclosure targets`,
-        await page.evaluate(`[...document.querySelectorAll('.desk-row')].every(e => e.getBoundingClientRect().height >= 44)`));
     }
   }
   // JOED-81: reuse the accepted broker-down fixture for a live transition.
@@ -1379,8 +1351,7 @@ try {
       await configure(page, viewport, theme);
       await load(page, b.url, 'desk');
       const ui = await page.evaluate(DESK_TEXT);
-      const CELL = { 'hero.day': 'today.dayPnl', 'hero.open': 'today.openPnl', 'hero.since': 'today.totalPnl', 'hero.equity': 'today.equity' };
-      const wrong = Object.entries(CELL).filter(([k, panel]) => ui.cells[k].state !== server.panels[panel].state || server.panels[panel].state !== 'stale').map(([k, panel]) => ({ k, ui: ui.cells[k].state, p1: server.panels[panel].state }));
+      const wrong = Object.entries(HERO_PANELS).filter(([k, panel]) => ui.cells[k].state !== server.panels[panel].state || server.panels[panel].state !== 'stale').map(([k, panel]) => ({ k, ui: ui.cells[k].state, p1: server.panels[panel].state }));
       if (ui.account.state !== server.panels.paperAccount.state || server.panels.paperAccount.state !== 'stale') wrong.push({ k: 'whole account', ui: ui.account.state, p1: server.panels.paperAccount.state });
       check('passthrough', `${tag}: every cell keeps the selector's stale state`, !wrong.length && ui.cards.every(c => c.nums.every(x => x === 'stale')) && ui.posState === 'stale' && ui.keptState === 'stale', { wrong, cards: ui.cards });
       const caps = Object.entries(ui.cells).filter(([k]) => k !== 'hero.day').map(([, c]) => c.cap);
@@ -1404,58 +1375,67 @@ try {
   // font at 390 and 1024: a box that fits only this machine's font fails
   // here, not first on CI.
   const journeys = [...VIEWPORTS.flatMap(v => THEMES.map(t => [v, t, null])), [VIEWPORTS[2], 'light', WIDE_FONT], [VIEWPORTS[1], 'dark', WIDE_FONT]];
+  // Each server writes its own store from the same read-only seed. All
+  // later snapshots are copies made by advance().
+  const { snapshot: base, history } = scenario(NOW);
+  const deskLayout = `(${readDeskRects})(${JSON.stringify(DESK_SHIFT)})`;
+  const historyLayout = `__audit.rects(${JSON.stringify(HIST_SHIFT)})`;
+  const historyView = `({ text: ${HIST_TEXT}, boxes: ${historyLayout} })`;
   for (const [viewport, theme, font] of journeys) {
     const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''}`;
-    const { snapshot: base, history } = scenario(NOW);
     const b = await newBoard({ history });
     b.setNow(NOW);
     await configure(page, viewport, theme);
-    const refresh = async until => { await page.evaluate('window.__joedesk.refresh()'); await waitFor(page, until); await settle(page); };
+    const refresh = async (until, read) => {
+      await page.evaluate('window.__joedesk.refresh()');
+      await waitFor(page, until);
+      return readAfterPaint(page, '', read);
+    };
     // Not reported: no snapshot has arrived yet.
     await load(page, b.url, 'desk');
-    if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
+    if (font) await settle(page, `document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`);
     let ui = await page.evaluate(DESK_TEXT);
     check('journey', `${tag} not reported: the health line and Today say that no data has arrived`, ui.label === 'No board data' && ui.cells['hero.day'].state === 'not reported' &&
       ui.strip.includes('No board data — reload; if still empty, tell Amy') && ui.strip.includes('Broker connection not reported') && ui.strip.includes('Emergency stop not reported') && ui.alert.startsWith('No board data') && ui.say === 'No numbers yet: no board data has arrived.', ui);
-    const boxes = [['not reported', await deskRects(page, STATE_BOXES)]];
+    const initial = await deskRects(page, STATE_BOXES);
     check('journey', `${tag}: fresh snapshot accepted`, (await b.push(base)).status === 200);
     b.setNow(at(NOW, 9));
-    await refresh(`document.querySelector('#hdrHealth').dataset.reason === 'board_ok' && [...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`);
-    boxes.push(['fresh', await deskRects(page, STATE_BOXES)]);
-    const desk0 = await deskRects(page, DESK_SHIFT);
+    const desk0 = await refresh(`document.querySelector('#hdrHealth').dataset.reason === 'board_ok' &&
+      [...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`, deskLayout);
     await go(page, 'history');
-    await page.evaluate("document.getElementById('howCounted').open = true");
-    await settle(page);
-    const hist0 = await rects(HIST_SHIFT);
+    const hist0 = await readAfterPaint(page, "document.getElementById('howCounted').open = true", historyLayout);
     await go(page, 'desk');
 
     // Stale: no update for 75 s. One board caption owns the matching age/reason;
     // all money cells retain their state/icon, sections retain their own lines.
     b.setNow(at(NOW, 75));
-    await refresh(`document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale'`);
-    ui = await page.evaluate(DESK_TEXT);
+    const stale = await refresh(`document.querySelector('#hdrHealth').dataset.reason === 'snapshot_stale'`, `({
+      text: ${DESK_TEXT}, boxes: ${deskLayout}, derived: {
+        totals: ['day', 'since', 'open', 'equity'].map(k => document.querySelector('[data-cell="hero.' + k + '"] .bn').textContent),
+        since: [...document.querySelectorAll('.dcard .dnums > div:last-child .bn')].map(e => e.textContent),
+        percentages: document.querySelectorAll('#heroL .performance-pct').length,
+        bars: document.querySelectorAll('.dcard .bars .b.today i.live, #positions .vbar i').length
+      }
+    })`);
+    ui = stale.text;
+    const staleDerived = stale.derived;
     const late = /^As of 1\smin ago · updates are late\.?$/;
     // The whole account states its value's condition in its own change line.
     check('journey', `${tag} stale: one board caption gives the matching age/reason; every number retains its state and icon`, Object.values(ui.cells).every(c => c.state === 'stale') && Object.entries(ui.cells).filter(([k]) => k !== 'hero.day').every(([, c]) => c.cap === '') && late.test(ui.boardCaption) &&
       ui.account.state === 'stale' && late.test(norm(ui.account.line ?? '')) &&
       ui.say === 'Today’s result is not available.' && ui.cards.every(c => c.label === 'Last sessions' && !c.status && c.icons === 3) && /^As of 1\smin ago · updates are late$/.test(ui.positions) &&
       /^As of 1\smin ago · updates are late · worth —$/.test(ui.kept), ui);
-    const staleDerived = await page.evaluate(`(() => ({
-      totals: ['day', 'since', 'open', 'equity'].map(k => document.querySelector('[data-cell="hero.' + k + '"] .bn').textContent),
-      since: [...document.querySelectorAll('.dcard .dnums > div:last-child .bn')].map(e => e.textContent),
-      percentages: document.querySelectorAll('#heroL .performance-pct').length,
-      bars: document.querySelectorAll('.dcard .bars .b.today i.live, #positions .vbar i').length
-    }))()`);
-    const staleMoves = moves(desk0, await deskRects(page, DESK_SHIFT));
+    const staleMoves = moves(desk0, stale.boxes);
     check('no-shift', `${tag}: fresh → stale hides derived amounts and keeps the expected warning layout`,
       staleDerived.totals.length === 4 && staleDerived.totals.every(v => v === '—') && staleDerived.since.length === 3 && staleDerived.since.every(v => v === '—') && staleDerived.percentages === 0 && staleDerived.bars === 0 &&
       !staleMoves.length, { derived: staleDerived, moves: staleMoves.slice(0, 5) });
-    boxes.push(['stale', await deskRects(page, STATE_BOXES)]);
     if (!font && viewport.name !== '1024') await shot(page, viewport, `${viewport.name}-${theme}-desk-state-stale`, 'Desk, stale: every panel with its age and reason');
     await go(page, 'history');
-    let h = await page.evaluate(HIST_TEXT);
+    const staleHistory = await page.evaluate(historyView);
+    let h = staleHistory.text;
+    const staleHistoryMoves = moves(hist0, staleHistory.boxes);
     check('journey', `${tag} stale: History keeps its age; J's since-start result is a dash with why`, h.state === 'stale' && /^History as of 1\smin ago · updates are late\.$/.test(h.status) && !h.retry && /J since 10\sSep\s+—\s·\sUnavailable · updates are late/.test(h.j), h);
-    check('no-shift', `${tag}: fresh → stale moves nothing on History`, !moves(hist0, await rects(HIST_SHIFT)).length, moves(hist0, await rects(HIST_SHIFT)).slice(0, 5));
+    check('no-shift', `${tag}: fresh → stale moves nothing on History`, !staleHistoryMoves.length, staleHistoryMoves.slice(0, 5));
     await go(page, 'desk');
     // Today's sentence pinned whole in the tip stays pinned through the
     // rebuild and then shows the new sentence.
@@ -1481,22 +1461,24 @@ try {
     const rc = await b.push(C);
     check('journey', `${tag}: Joe's open result and J's total withheld (accepted)`, rc.status === 200, rc.body);
     b.setNow(at(NOW, 115));
-    await refresh(`document.getElementById('desk-joe').innerText.includes('open result not available')`);
-    ui = await page.evaluate(DESK_TEXT);
+    const broken = await refresh(`document.getElementById('desk-joe').innerText.includes('open result not available')`,
+      `({ text: ${DESK_TEXT}, tip: ${SAY_TIP} })`);
+    ui = broken.text;
     const [j, joe, joel] = ['j', 'joe', 'joel'].map(id => ui.cards.find(c => c.id === id));
     const today = /^Today: not exact · waiting on the start-of-day value$/, open = /^Open result: last good, 3\d\ss ago · open result not available$/;
     check('journey', `${tag} broken: each affected desk number has its own line, age and reason`, j.lines.length === 3 && today.test(j.lines[0]) && open.test(j.lines[1]) &&
       /^Since 10\sSep: unavailable · carrying the last good value$/.test(j.lines[2]) && [joe, joel].every(c => c.lines.length === 2 && today.test(c.lines[0]) && open.test(c.lines[1])) &&
       JSON.stringify(j.nums) === '["broken","broken","broken"]' && [joe, joel].every(c => JSON.stringify(c.nums) === '["broken","broken","fresh"]'), ui.cards);
     check('journey', `${tag} broken: unavailable totals keep their own reasons; Today states its reason once`, brokenJourneyTotalsOk(ui), { cells: ui.cells, account: ui.account, say: ui.say });
-    const rebuiltSay = await page.evaluate(SAY_TIP);
+    const rebuiltSay = broken.tip;
     check('clamp', `${tag} broken: the pinned tip follows Today's rebuilt sentence`, sayWhole(rebuiltSay) && rebuiltSay.say === 'No desk has an exact result for today.' && pinnedSay.say !== rebuiltSay.say, { pinnedSay, rebuiltSay });
     if (!font && viewport.name === '390' && theme === 'light') await shot(page, viewport, '390-light-desk-say-tip', `Desk, broken: Today's phone sentence${rebuiltSay.clamped ? ' with its ellipsis' : ''}, a tap shows it whole in the explanation tip`);
     await key(page, 'Escape');
     await leaveSay(page);
     // Measure from the top again so scrolling to the sentence cannot move the sticky header.
-    check('no-shift', `${tag}: per-field warnings keep the fresh Desk layout`, !moves(desk0, await deskRects(page, DESK_SHIFT)).length, moves(desk0, await deskRects(page, DESK_SHIFT)).slice(0, 5));
-    boxes.push(['broken', await deskRects(page, STATE_BOXES)]);
+    const brokenBoxes = await deskRects(page, DESK_SHIFT);
+    const brokenMoves = moves(desk0, brokenBoxes);
+    check('no-shift', `${tag}: per-field warnings keep the fresh Desk layout`, !brokenMoves.length, brokenMoves.slice(0, 5));
     await auditScreen(page, viewport, theme, 'desk (broken numbers)');
     if (!font && (viewport.name !== '1024' || theme === 'light')) await shot(page, viewport, `${viewport.name}-${theme}-desk-state-per-field`, 'Desk, numbers broken field by field: each with its own age and reason');
     await go(page, 'history');
@@ -1504,12 +1486,11 @@ try {
     check('journey', `${tag} broken: J's unavailable since-start result in History keeps its reason`, /—.*Unavailable · carrying the last good value/.test(h.j) && h.state === 'fresh', h);
     // History's own read fails: the last good series stays, with why and Retry.
     const unroute = await route([{ path: 'history.json', status: 503, body: '{"ok":false,"reason":"history_size_limit"}' }]);
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, `document.getElementById('histRetry')`);
-    await settle(page);
-    h = await page.evaluate(HIST_TEXT);
+    const failedHistory = await refresh(`document.getElementById('histRetry')`, historyView);
+    h = failedHistory.text;
+    const failedMoves = moves(hist0, failedHistory.boxes);
     check('AC-21', `${tag}: History refresh failure keeps the last good series, says why and offers Retry`, h.state === 'broken' && /^History refresh failed: history is full\. Showing the last good history from \d+\ss ago\.$/.test(h.status) && h.retry && h.lines >= 3, h);
-    check('no-shift', `${tag}: History fresh → broken moves nothing`, !moves(hist0, await rects(HIST_SHIFT)).length, moves(hist0, await rects(HIST_SHIFT)).slice(0, 5));
+    check('no-shift', `${tag}: History fresh → broken moves nothing`, !failedMoves.length, failedMoves.slice(0, 5));
     await auditScreen(page, viewport, theme, 'history (refresh failed)');
     if (!font && (viewport.name !== '1024' || theme === 'light')) await shot(page, viewport, `${viewport.name}-${theme}-history-state-refresh-failed`, 'History, refresh failed: last good series kept, Retry');
     await unroute();
@@ -1519,20 +1500,26 @@ try {
     b.setNow(at(NOW, 120));
     check('journey', `${tag}: recovery snapshot accepted`, (await b.push(advance(base, at(NOW, 120), base.seq + 3))).status === 200);
     b.setNow(at(NOW, 125));
-    await refresh(`[...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`);
-    ui = await page.evaluate(DESK_TEXT);
+    const recovered = await refresh(`[...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`,
+      `({ text: ${DESK_TEXT}, boxes: ${deskLayout} })`);
+    ui = recovered.text;
     check('journey', `${tag} recovered: every panel is fresh again`, /^Updated \d+\ss ago$/.test(ui.label) && ui.cards.every(c => !c.lines.length && c.nums.every(x => x === 'fresh')) && ui.posState === 'fresh' &&
       /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(ui.kept), ui);
-    check('no-shift', `${tag}: broken → recovered moves nothing on Desk`, !moves(desk0, await deskRects(page, DESK_SHIFT)).length, moves(desk0, await deskRects(page, DESK_SHIFT)).slice(0, 5));
-    boxes.push(['recovered', await deskRects(page, STATE_BOXES)]);
-    // The same boxes, compared directly: position and size, never a pixel value.
-    const changed = boxes.slice(1).flatMap(([state, r]) => shifted(boxes[0][1], r).map(m => ({ state, ...m })));
-    check('no-shift', `${tag}: the health line and Today's sentence keep one box through not reported, fresh, stale, broken and recovered`, boxes[0][1].length === STATE_BOXES.length && !changed.length, changed.slice(0, 6));
+    const recoveredMoves = moves(desk0, recovered.boxes);
+    check('no-shift', `${tag}: broken → recovered moves nothing on Desk`, !recoveredMoves.length, recoveredMoves.slice(0, 5));
+    // DESK_SHIFT already includes every state box. Compare all four axes
+    // against the initial three boxes from the same readings as above.
+    const boxes = [['fresh', desk0], ['stale', stale.boxes], ['broken', brokenBoxes], ['recovered', recovered.boxes]];
+    const changed = boxes.flatMap(([state, layout]) => {
+      const lines = layout.filter(r => STATE_BOXES.some(selector => r.key.startsWith(selector + '#')));
+      return shifted(initial, lines).map(m => ({ state, ...m }));
+    });
+    check('no-shift', `${tag}: the health line and Today's sentence keep one box through not reported, fresh, stale, broken and recovered`, initial.length === STATE_BOXES.length && !changed.length, changed.slice(0, 6));
     await go(page, 'history');
     await waitFor(page, `!document.getElementById('histRetry')`);
-    await settle(page);
-    h = await page.evaluate(HIST_TEXT);
-    check('no-shift', `${tag}: History broken → recovered moves nothing`, h.state === 'fresh' && !moves(hist0, await rects(HIST_SHIFT)).length, { h, moved: moves(hist0, await rects(HIST_SHIFT)).slice(0, 5) });
+    const recoveredHistory = await readAfterPaint(page, '', historyView);
+    const historyMoves = moves(hist0, recoveredHistory.boxes);
+    check('no-shift', `${tag}: History broken → recovered moves nothing`, recoveredHistory.text.state === 'fresh' && !historyMoves.length, { h: recoveredHistory.text, moved: historyMoves.slice(0, 5) });
     page.errors.length = 0;
   }
   }
@@ -1883,10 +1870,11 @@ try {
     const writes = page.requests.filter(r => r.method !== 'GET');
     check('AC-5', budgetTrace ? 'the isolated render budget sent only reads' : 'the functional worker sent only reads', page.requests.length > 0 && !writes.length, writes);
   }
+} catch (error) {
+  runErrors.push(error);
 } finally {
   timing.enter('cleanup');
-  try { await closeBoardRun(browser, boards); }
-  finally { await workers.join(); }
+  await closeBoardRun(browser, boards, { workers, runErrors });
 }
 const timePerGroup = workers.finish({ sweepRan, sweepErrors }, report => {
   sweepRan ||= report.sweepRan;
