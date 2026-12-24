@@ -5,7 +5,8 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
 const { DESK_IDS, toColumns, transferables, sharedWindowCompare, windowDeskBreakdown, dailyEquityCloses, basisNotice } = await import('../public/joe/history-model.js');
-const at = minute => Date.parse('2026-10-14T16:00:00Z') + minute * 60000;
+const start = Date.parse('2026-10-14T16:00:00Z');
+const at = minute => start + minute * 60000;
 const desk = amount => ({ money: { equity: amount === null ? null : { amount: String(amount), currency: 'EUR' } } });
 function point(minute, j, joe, joel = null) {
   return { t: new Date(at(minute)).toISOString(), desks: { j: desk(j), joe: desk(joe), joel: desk(joel) }, totals: { equity: null } };
@@ -133,8 +134,9 @@ test('fractional bounds and board time clip comparisons and basis notices before
   assert.equal(sharedWindowCompare(cols, ids, [at(0), at(1) - 0.5], end).reason, 'insufficient-points');
 });
 
-test('the breakdown shows signed euros, percentages and tone in rank order, with unavailable desks separate', async () => {
-  const { deskBreakdownHtml } = await builders('history.js', ['deskBreakdownHtml']);
+const { HS, deskBreakdownHtml, renderWindowSummaries } = await builders('history.js', ['deskBreakdownHtml', 'renderWindowSummaries']);
+
+test('the breakdown shows signed euros, percentages and tone in rank order, with unavailable desks separate', () => {
   const render = (...rows) => htmlDocument(deskBreakdownHtml(read(rows)));
   const text = doc => doc.textContent.replace(/\s+/g, ' ').trim();
   assert.equal(deskBreakdownHtml(null), '');
@@ -153,12 +155,14 @@ test('the breakdown shows signed euros, percentages and tone in rank order, with
   assert.doesNotMatch(unavailable, /NaN|Infinity|undefined/);
 });
 
-test('the ranking follows daily moves or drawdown and clears on selection, clock and coverage changes', async t => {
-  const { HS, renderWindowSummaries } = await builders('history.js', ['renderWindowSummaries']);
+test('the ranking follows daily moves or drawdown and clears on selection, clock and coverage changes', t => {
   const doc = htmlDocument('<section><div id="histDrawdown"></div><p class="hist-help"></p></section>');
-  const prior = globalThis.document;
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document'), desks = HS.desks;
+  t.after(() => {
+    HS.desks = desks;
+    if (prior) Object.defineProperty(globalThis, 'document', prior); else delete globalThis.document;
+  });
   globalThis.document = doc;
-  t.after(() => { if (prior) globalThis.document = prior; else delete globalThis.document; });
   const rows = [point(-1440, 90, 50), point(0, 100, 50), point(1, 120, 45)];
   const cell = { state: 'fresh', value: { columns: toColumns(rows) } };
   const show = (ids, from = -1440) => {

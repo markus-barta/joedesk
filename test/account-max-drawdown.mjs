@@ -16,8 +16,9 @@ test('max drawdown pairs the largest percentage fall with its own euros, even af
   assert.deepEqual(maxDrawdown, { change: units('-50'), pct: -5000n });
   assert.deepEqual(summary.drawdown, { change: units('-60'), pct: -2000n });
   assert.equal(fromHigh.change, units('-10'));
-  assert.equal(words(figure(s).textContent), '−50,00 % · −€ 50,00');
-  assert.equal(figure(s).querySelectorAll('.loss').length, 2);
+  const doc = figure(s);
+  assert.equal(words(doc.textContent), '−50,00 % · −€ 50,00');
+  assert.equal(doc.querySelectorAll('.loss').length, 2);
 });
 
 test('only exact observations inside both edges can supply the peak and later trough', () => {
@@ -57,8 +58,9 @@ test('a positive high needs a later observation, while flat and rising windows s
   }
   for (const s of [snapshots('5', '5'), snapshots('1', '2', '3')]) {
     assert.deepEqual(drawdown(s), { change: 0n, pct: 0n });
-    assert.equal(words(figure(s).textContent), '0,00 % · € 0,00');
-    assert.equal(figure(s).querySelector('.loss'), null);
+    const doc = figure(s);
+    assert.equal(words(doc.textContent), '0,00 % · € 0,00');
+    assert.equal(doc.querySelector('.loss'), null);
   }
   assert.deepEqual(drawdown(snapshots('0', '-10', '2', '-1')), { change: units('-3'), pct: -15000n });
 });
@@ -66,10 +68,12 @@ test('a positive high needs a later observation, while flat and rising windows s
 test('the reserved hero line follows daily closes, snapshots and the live value without rereading history', async t => {
   const account = await import('../public/joe/account.js');
   const doc = htmlDocument(`<section id="acctHero">${account.accountSkeleton()}</section>`);
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
-  t.after(() => Object.assign(globalThis, saved));
-  globalThis.document = doc;
-  globalThis.matchMedia = query => ({ matches: /reduce|480px/.test(query) });
+  const matchMedia = query => ({ matches: /reduce|480px/.test(query) });
+  for (const [name, value] of Object.entries({ document: doc, matchMedia })) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    t.after(() => { if (saved) Object.defineProperty(globalThis, name, saved); else delete globalThis[name]; });
+  }
   Object.assign(doc.querySelector('#acctChart'), { clientWidth: 312, clientHeight: 120 });
   const history = body([point(SNAP - 30 * HOUR, '50000'), point(SNAP - MIN, '32000')], [
     close('2026-10-13', '2026-10-13T20:00:00.000Z', '35000'), close('2026-10-14', iso(SNAP - MIN), '60000'),

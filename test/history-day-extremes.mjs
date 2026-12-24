@@ -5,7 +5,8 @@ import { emptyContinuity } from '../public/joe/history-continuity.js';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 const { DESK_IDS, GAP_MS, toColumns, visibleDayExtremes, windowDailyMoves } = await import('../public/joe/history-model.js');
-const at = day => Date.parse('2026-10-10T12:00:00Z') + day * 864e5;
+const firstDay = Date.parse('2026-10-10T12:00:00Z');
+const at = day => firstDay + day * 864e5;
 const money = amount => amount === null ? null : { amount: String(amount), currency: 'EUR' };
 function point(day, j, joe = 20, joel = 30) {
   const values = [j, joe, joel];
@@ -83,11 +84,12 @@ test('a full day at the reporting limit counts, one longer intraday interval bre
 test('a broken desk or total column invalidates both adjacent moves even with proven continuity', () => {
   const rows = series(10, 15, 999, 12, 9), bounds = [at(0), at(4)];
   for (const column of ['equity', 'equityUnits']) {
-    for (const bad of [NaN, Infinity, -Infinity, undefined]) {
-      for (const total of [false, true]) {
-        const cols = toColumns(rows, claims(rows));
-        (total ? cols.totals : cols.desks.j)[column][2] = bad;
-        const readDays = ids => visibleDayExtremes(cols, ids, bounds, at(4));
+    for (const total of [false, true]) {
+      const cols = toColumns(rows, claims(rows));
+      const target = (total ? cols.totals : cols.desks.j)[column];
+      const readDays = ids => visibleDayExtremes(cols, ids, bounds, at(4));
+      for (const bad of [NaN, Infinity, -Infinity, undefined]) {
+        target[2] = bad;
         const moves = readDays(DESK_IDS);
         assert.deepEqual([moves.best.at, moves.worst.at, moves.averageUnits], [at(1), at(4), units('1')]);
         assert.equal(readDays(['j']).up, total ? 2 : 1);
@@ -102,9 +104,10 @@ test('a broken desk or total column invalidates both adjacent moves even with pr
 
 test('unknown or repeated selections cannot double a desk or accidentally select the family', () => {
   const rows = series(100, 101, 102);
+  const proven = toColumns(rows, claims(rows), 7), unproven = toColumns(rows);
   for (const ids of [['j', 'retired'], ['j', 'j'], ['j', 'joe', 'j']]) {
-    assert.equal(read(rows, ids), null);
-    assert.equal(windowDailyMoves(toColumns(rows), ids, [at(0), at(2)], at(2)), null);
+    assert.equal(visibleDayExtremes(proven, ids, [at(0), at(10)], at(10)), null);
+    assert.equal(windowDailyMoves(unproven, ids, [at(0), at(2)], at(2)), null);
   }
 });
 
@@ -133,23 +136,28 @@ test('compare exact units before rounding and keep the first equal day, includin
 test('the daily summary shows a single pair of signed changes and dates and follows the visible window', async t => {
   const { HS, renderWindowSummaries } = await builders('history.js', ['renderWindowSummaries']);
   const doc = htmlDocument('<section><div id="histDrawdown"></div><p class="hist-help"></p></section>');
-  const prior = globalThis.document;
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document'), desks = HS.desks;
+  t.after(() => {
+    HS.desks = desks;
+    if (prior) Object.defineProperty(globalThis, 'document', prior); else delete globalThis.document;
+  });
   globalThis.document = doc;
-  t.after(() => { if (prior) globalThis.document = prior; else delete globalThis.document; });
-  const show = (rows, ids = ['j'], end = 2) => {
+  const cell = rows => ({ state: 'fresh', value: { columns: toColumns(rows, claims(rows)) } });
+  const show = (history, ids = ['j'], end = 2) => {
     HS.desks = ids;
-    renderWindowSummaries({ state: 'fresh', value: { columns: toColumns(rows, claims(rows)) } }, [at(0), at(end)], at(3));
+    renderWindowSummaries(history, [at(0), at(end)], at(3));
     return doc.textContent.replace(/\s+/g, ' ').trim();
   };
   const rows = series(10000, 11500, 11000);
-  const text = show(rows);
+  const history = cell(rows);
+  const text = show(history);
   assert.match(text, /Days without gaps · J/);
   assert.match(text, /Best day \+€ 1\.500,00 on 11 Oct.*Worst day −€ 500,00 on 12 Oct/);
   assert.deepEqual(doc.querySelectorAll('time').map(el => el.getAttribute('datetime')), [rows[1].t, rows[2].t]);
-  assert.match(show(series(100, '100.00000001', 100)), /Up < € 0,01 on 11 Oct.*Down < € 0,01 on 12 Oct/);
-  assert.doesNotMatch(show(rows, ['j'], 1), /Days without gaps/);
-  assert.equal(show(rows, []), '');
-  assert.match(show(rows, DESK_IDS), /Days without gaps · Total/);
+  assert.match(show(cell(series(100, '100.00000001', 100))), /Up < € 0,01 on 11 Oct.*Down < € 0,01 on 12 Oct/);
+  assert.doesNotMatch(show(history, ['j'], 1), /Days without gaps/);
+  assert.equal(show(history, []), '');
+  assert.match(show(history, DESK_IDS), /Days without gaps · Total/);
   renderWindowSummaries();
   assert.equal(doc.getElementById('histDailyMoves'), null);
 });
