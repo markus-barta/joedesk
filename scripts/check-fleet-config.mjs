@@ -24,8 +24,11 @@ function required(condition, message) {
 }
 
 const closed = value => value?.type === "object" && value.additionalProperties === false &&
+  !Object.hasOwn(value, "patternProperties") &&
   Array.isArray(value.required) && new Set(value.required).size === value.required.length &&
   value.required.every(key => typeof key === "string" && Object.hasOwn(value.properties ?? {}, key));
+// A draft 2020-12 prefix would exempt the first entries from the items rule.
+const bounded = (value, max) => value?.type === "array" && value.maxItems === max && !Object.hasOwn(value, "prefixItems");
 const exactNames = (value, names) => Array.isArray(value) && value.length === names.length && names.every(name => value.includes(name));
 const revisionPattern = "^fc-[0-9]{6}$";
 
@@ -39,15 +42,15 @@ const slots = schema.properties.secretSlots, refs = schema.$defs?.secretRefs;
 required(schema.required.includes("secretSlots") && closed(slots) && exactNames(slots.required, ["agenix", "janus"]) &&
   exactNames(Object.keys(slots.properties ?? {}), ["agenix", "janus"]) &&
   slots.required.every(name => slots.properties[name]?.$ref === "#/$defs/secretRefs") &&
-  refs?.type === "array" && refs.maxItems === 32 && refs.uniqueItems === true &&
+  bounded(refs, 32) && refs.uniqueItems === true &&
   refs.items?.type === "string" && refs.items.minLength === 1 && refs.items.maxLength === 96 &&
   refs.items.pattern === "^[a-z][a-z0-9]*(?:[._/-][a-z0-9]+)*$",
   "Fleet Config schema must define bounded reference-only secret slots");
 required(closed(actionSchema) && actionSchema.properties?.schema?.const === "inspr.joe.fleet-config.actions.v1",
   "Fleet action-log schema id is invalid");
-const entries = actionSchema.properties.entries;
-required(exactNames(actionSchema.required, ["schema", "entries"]) &&
-  entries?.type === "array" && entries.maxItems === 200 && entries.items?.$ref === "#/$defs/action", "Fleet action log must be bounded and validate each action");
+const entries = actionSchema.properties.entries, logFields = ["schema", "entries"];
+required(exactNames(actionSchema.required, logFields) && exactNames(Object.keys(actionSchema.properties), logFields) &&
+  bounded(entries, 200) && entries.items?.$ref === "#/$defs/action", "Fleet action log must be bounded and validate each action");
 const action = actionSchema.$defs?.action;
 required(closed(action) &&
   ["changedKeys", "outcome"].every(key => action.required.includes(key) && action.properties?.[key]),
@@ -60,17 +63,35 @@ for (const key of ["revBefore", "revAfter"]) {
   required(exactNames(field?.type, ["string", "null"]) && field.pattern === revisionPattern,
     `Fleet action ${key} must allow only null or a six-digit revision`);
 }
-const keys = action.properties.changedKeys, names = keys.items?.enum;
-required(keys.type === "array" && keys.maxItems === 24 && keys.uniqueItems === true && keys.items?.type === "string" &&
+const { id, at, actor, reason, changedKeys: keys } = action.properties;
+required(id?.type === "string" && id.pattern === "^fa-[0-9]+-[a-f0-9]{8}$" &&
+  at?.type === "string" && at.format === "date-time" &&
+  actor?.type === "string" && actor.pattern === "^[A-Za-z0-9][A-Za-z0-9@._+\\-]{0,159}$",
+  "Fleet action id, timestamp and actor must be constrained");
+required(exactNames(reason?.enum, [
+  "write_started", "propagated", "origin_rejected", "content_type_rejected", "body_too_large", "body_rejected",
+  "json_rejected", "envelope_rejected", "config_unavailable", "revision_conflict", "schema_rejected",
+  "read_only_tools", "read_only_secret_slots", "no_changes", "store_failed",
+]), "Fleet action reasons are invalid");
+const names = keys.items?.enum;
+required(bounded(keys, 24) && keys.uniqueItems === true && keys.items?.type === "string" &&
   Array.isArray(names) && names.every(name => typeof name === "string" && name.length && name.trim() === name) &&
   new Set(names).size === names.length &&
-  exactNames(names.filter(name => /^(secretSlots|tools)\b/i.test(name)), ["secretSlots.[redacted]", "tools.[read-only]"]),
+  exactNames(names, [
+    "mode", "quota.grok.reservePct", "quota.codex.reservePct", "quota.behavior.green", "quota.behavior.amber",
+    "quota.behavior.red", "desks.maxBusyDesks", "desks.stage0.capEur", "desks.keep", "cadence.timeZone",
+    "cadence.usOpenArm", "cadence.deskWatch", "cadence.darwin", "cadence.quotaGovernor", "cadence.wakeWindows",
+    "amy.routines.morning", "amy.routines.review", "amy.routines.close", "mac.shared.configPath", "mac.shared.docsPath",
+    "mac.knobs.syncMode", "tools.[read-only]", "secretSlots.[redacted]",
+  ]),
   "Fleet action changed keys must be bounded, unique and redacted");
 required(exactNames(action.properties.outcome.enum, ["pending", "success", "failure"]), "Fleet action outcomes are invalid");
 const validated = validateFleetConfig(example);
 required(typeof validated?.ok === "boolean" && Array.isArray(validated.errors) && validated.ok === (validated.errors.length === 0),
   "Fleet Config validator must return a boolean ok consistent with its errors array");
 if (!validated.ok) fail(`Fleet Config example is invalid: ${validated.errors.join("; ")}`);
+required(exactNames(schema.required, Object.keys(example)) && exactNames(Object.keys(schema.properties), Object.keys(example)),
+  "Fleet Config schema must require exactly the example fields");
 required(example.rev === "fc-000000" && nextFleetRevision(example.rev) === "fc-000001", "Fleet Config revision fixture is invalid");
 required(nextFleetRevision("fc-999998") === "fc-999999", "Fleet Config must reach its final revision");
 for (const rev of ["fc-999999", "fc-00001", "fc-1000000"]) {

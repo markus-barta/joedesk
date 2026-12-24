@@ -9,13 +9,11 @@ import empty from '../fixtures/results/empty.json' with { type: 'json' };
 import decimals from '../fixtures/results/exact-decimals.json' with { type: 'json' };
 import valid from '../fixtures/valid.json' with { type: 'json' };
 
-const { boardStates } = await import('../public/joe/board-state.js');
-const { positionsHtml, keptHtml, renderDesk } = await import('../public/joe/desk.js');
-const { accountSkeleton } = await import('../public/joe/account.js');
-const { resultsView } = await import('../public/joe/results.js');
-const { indexResults } = await import('../public/joe/results-model.js');
-const { quantity } = await import('../public/joe/format.js');
-const { dayContent, dayNote } = await builders('results.js', ['dayContent', 'dayNote']);
+const [{ boardStates }, { positionsHtml, keptHtml, renderDesk }, { accountSkeleton }, { indexResults },
+  { quantity }, { resultsView, dayContent, dayNote }] = await Promise.all([
+  import('../public/joe/board-state.js'), import('../public/joe/desk.js'), import('../public/joe/account.js'),
+  import('../public/joe/results-model.js'), import('../public/joe/format.js'), builders('results.js', ['dayContent', 'dayNote']),
+]);
 const ALL = ['j', 'joe', 'joel'], DAY = '2026-10-14';
 function snapshot(q = '1') {
   const data = structuredClone(phaseB.exact);
@@ -86,6 +84,17 @@ test('JOED-132 zero: confirmed decimal zero is absent from open counts, rows and
   }
 });
 
+test('quantity length and precision are checked before a position can contribute to Results', () => {
+  const max = '1'.repeat(32);
+  for (const note of notes(context(snapshot(max)))) assert.match(note, /DEMO, J.*is still open/);
+  for (const q of [max + '0', '0.000000001', '1e-8', '00', 0, null]) {
+    const result = validateContract('data', snapshot(q));
+    assert.equal(result.ok, false);
+    assert.equal(result.status, 422);
+    assert.deepEqual(result.errors, [{ path: '$.positions.rows[0].quantity', rule: q === null ? 'reasonRequired' : 'anyOf' }]);
+  }
+});
+
 test('JOED-132 zero: mixed lists retain unknown and smallest nonzero quantities with honest counts', () => {
   const data = snapshot('0'), [base] = data.positions.rows;
   data.positions.rows.push({ ...base, symbol: 'TINY', quantity: '0.00000001' },
@@ -94,10 +103,11 @@ test('JOED-132 zero: mixed lists retain unknown and smallest nonzero quantities 
   const ctx = context(data), rendered = positionsHtml(ctx), doc = htmlDocument(rendered.html);
   assert.match(rendered.sub, /^3 open/);
   assert.equal(doc.querySelectorAll('.prow:not(.hd)').length, 3);
-  assert.match(doc.textContent, /TINY/);
-  assert.match(doc.textContent, /SHORT/);
-  assert.match(doc.textContent, /UNKNOWN/);
-  assert.doesNotMatch(doc.textContent, /Long 0(?:\s|$)/);
+  const text = doc.textContent;
+  assert.match(text, /TINY/);
+  assert.match(text, /SHORT/);
+  assert.match(text, /UNKNOWN/);
+  assert.doesNotMatch(text, /Long 0(?:\s|$)/);
   for (const note of notes(ctx)) {
     assert.match(note, /TINY/);
     assert.match(note, /SHORT/);
