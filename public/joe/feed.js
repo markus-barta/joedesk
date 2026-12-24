@@ -3,7 +3,6 @@
 // the shared acceptRead boundary and selector, then the board display policy.
 // The clock is the server's, anchored to a monotonic timer, so a
 // wrong browser clock cannot make old data look fresh.
-import { acceptRead } from './contracts/read.mjs';
 import { REASONS } from './contracts/index.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { boardStates } from './board-state.js';
@@ -20,7 +19,7 @@ export const TICK_MS = 1000;
 const NO_CLOCK = '1970-01-01T00:00:00.000Z';
 
 export { serverClock } from './transport.js';
-import { readJSON, createBoardSession, documentRegressed, AUTH_FAILURE } from './transport.js';
+import { acceptFeedRead, acceptStateData, readJSON, createBoardSession, documentRegressed, AUTH_FAILURE } from './transport.js';
 
 // Check the transfer envelope before publishing columns. The worker has
 // already validated the wire document, so this check is independent of size.
@@ -134,13 +133,11 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     if (res.status !== 200 || !d) {
       // Keep the last good snapshot and its original receipts; only the reason changes.
       anchorFrom(res);
-      settle('data', acceptRead('data', { status: res.status === 200 ? 0 : res.status, redirected: res.redirected }, feeds.data));
+      settle('data', acceptFeedRead('data', { status: res.status === 200 ? 0 : res.status, redirected: res.redirected }, feeds.data));
       onChange('data'); return;
     }
     const started = performance.now();
-    const accepted = acceptRead('data', d.value != null
-      ? { status: 200, payload: d.value, receivedAt: d.value.receivedAt, generatedAdvancedAt: d.generatedAdvancedAt, gatewayProgress: d.gatewayProgress, reason: d.reason ?? undefined }
-      : { status: 503, reason: d.reason ?? 'contract_invalid' });
+    const accepted = acceptStateData(d);
     // The clock and last-good panels belong to the same validated snapshot.
     // A clean re-serve may still clear a rejection or report clock rollback.
     if (retainOnFailure('data', accepted.value, accepted.reason)) return;
@@ -240,7 +237,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     anchorFrom(res, 'history');
     const reason = res.headers?.get('X-Joe-Feed-Reason') ?? undefined;
     const started = performance.now();
-    const accepted = acceptRead('history', res.status === 200 ? { status: 200, payload: res.payload, reason }
+    const accepted = acceptFeedRead('history', res.status === 200 ? { status: 200, payload: res.payload, reason }
       : { status: res.status, redirected: res.redirected, payload: res.payload, reason: res.payload?.reason ?? undefined });
     if (retainOnFailure('history', accepted.value, accepted.reason)) return;
     const v = accepted.value;
@@ -262,7 +259,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     anchorFrom(res, 'results');
     const reason = res.headers?.get('X-Joe-Feed-Reason') ?? undefined;
     const started = performance.now();
-    const accepted = acceptRead('results', res.status === 200 ? { status: 200, payload: res.payload, reason,
+    const accepted = acceptFeedRead('results', res.status === 200 ? { status: 200, payload: res.payload, reason,
       generatedAdvancedAt: res.headers?.get('X-Joe-Generated-Advanced-At') ?? undefined }
       : { status: res.status, redirected: res.redirected, payload: res.payload, reason: res.payload?.reason ?? undefined });
     if (retainOnFailure('results', accepted.value, accepted.reason)) return;
@@ -287,7 +284,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       }
       return;
     }
-    const accepted = acceptRead('fleet-config', res.status === 200
+    const accepted = acceptFeedRead('fleet-config', res.status === 200
       ? { status: 200, payload: res.payload, reason: header, receivedAt: res.headers?.get('X-Joe-Received-At') ?? undefined }
       : { status: res.status, redirected: res.redirected, payload: res.payload });
     if (accepted.value) {

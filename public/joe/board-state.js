@@ -1,6 +1,6 @@
 // Board display policy layered over the unchanged producer contract selector.
-import { panelStates, panelState, MONEY_FIELDS, positionRows } from './contracts/panel-state.mjs';
-import { isDecimal } from './contracts/decimal.mjs';
+import { panelStates, panelState, MONEY_FIELDS, PANELS } from './contracts/panel-state.mjs';
+import { isDecimal } from './format.js';
 import { nyDay } from './time.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 
@@ -83,6 +83,8 @@ export function absentPnl(states, data, field) {
   return plainMissing('today') && DESKS.filter(id => results[id].kind === 'fault').every(plainMissing);
 }
 const positionKey = row => JSON.stringify([row.scope, row.desk, row.symbol]);
+const positionRows = rows => Array.isArray(rows) && !rows.includes(undefined) &&
+  rows.every(row => typeof row?.symbol === 'string' && row.symbol.length) ? rows : null;
 const unavailable = (cell, reason = cell.reason) => ({ ...cell, state: cell.state === 'fresh' ? 'broken' : cell.state, value: null, retained: false, reason });
 // Hiding a derived amount does not erase the observation's health/grace.
 // Keep only value-free evidence; calculations and rendering still see null.
@@ -104,16 +106,45 @@ export function withGenerationAge(cell, feed, now) {
     : cell;
 }
 
+// The selector expects complete containers. Preserve usable siblings on a
+// partial board, and distinguish absent positions from a reported empty list.
+function selectorInputs(feeds, rows) {
+  const data = feeds.data?.value;
+  if (data == null) return feeds;
+  const desks = boardDesks(data).filter(Boolean).map(desk => desk.money ? desk : { ...desk, money: {} });
+  const value = { ...data, totals: data.totals ?? {}, safety: data.safety ?? {},
+    desks, positions: rows ? data.positions : null };
+  return { ...feeds, data: { ...feeds.data, value } };
+}
+
+// Server panels travel outside the validated document. The shared selector
+// parses retained receipts, so discard malformed anchors before selection.
+function priorPanels(previous) {
+  const panels = {};
+  for (const name of PANELS) {
+    const cell = previous?.[name];
+    if (cell) panels[name] = cell.valueReceivedAt != null && !validInstant(cell.valueReceivedAt)
+      ? { ...cell, valueReceivedAt: null } : cell;
+  }
+  return panels;
+}
+
 export function boardStates(feeds, now, previous = {}, readAt = {}) {
   feeds ??= {};
-  previous ??= {};
+  previous = priorPanels(previous);
   const data = feeds.data?.value;
-  const rows = positionRows(data?.positions?.rows) ?? [];
+  const reportedRows = positionRows(data?.positions?.rows);
+  const rows = reportedRows ?? [];
   const symbols = feeds['fleet-config']?.value?.desks?.keep;
   const keepSymbols = Array.isArray(symbols) ? symbols : [];
-  const states = panelStates(feeds, now, previous, keepSymbols);
+  const states = panelStates(selectorInputs(feeds, reportedRows), now, previous, keepSymbols);
   for (const name of ['gateway', 'halt', 'executor', 'history', 'results', 'fleet-config']) {
     const cell = states[name];
+    if ((typeof cell.value === 'number' && !Number.isFinite(cell.value)) ||
+        (cell.state === 'fresh' && !validInstant(cell.valueReceivedAt))) {
+      states[name] = unavailable(cell, 'contract_invalid');
+      continue;
+    }
     // A producer rejection can also say clock_regressed. Keep the known
     // age of an older receipt unless the read itself predates it.
     if (cell.valueReceivedAt > now || (cell.reason === 'clock_regressed' && cell.valueReceivedAt > readAt[name]))

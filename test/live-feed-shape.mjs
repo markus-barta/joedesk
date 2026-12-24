@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { validateContract } from '../contracts/index.mjs';
+import { PANELS } from '../contracts/panel-state.mjs';
 // Start the independent imports together after preview-dom installs its hooks.
 const [{ boardStates }, { cellReason }, { timeHMS },
   { PUSHER_STATUS, diffDesk, createObservedEvents, withoutPusherStatus, OBSERVED_EVENTS_KEY },
@@ -76,7 +77,7 @@ test('partial snapshots and malformed retained panels cannot supply fresh money 
   assert.equal(untrusted.valueReceivedAt, null);
   assert.equal(untrusted.ageSeconds, null);
   assert.equal(untrusted.value, null);
-  for (const bad of [NaN, {}, [null], Array(1), [{ symbol: '' }]]) {
+  for (const bad of [NaN, Infinity, {}, [null], Array(1), [{ symbol: '' }]]) {
     const previous = { positions: { value: bad, valueReceivedAt: now }, [key]: { value: bad, valueReceivedAt: now } };
     const selected = boardStates({ data: { value: unavailable } }, now, previous);
     for (const name of [key, 'positions']) {
@@ -88,6 +89,30 @@ test('partial snapshots and malformed retained panels cannot supply fresh money 
   assert.deepEqual(context(empty).states.positions.value, []);
   assert.equal(context({ ...data, positions: {} }).states.positions.value, null);
   assert.equal(data.positions.rows.length, 5);
+});
+
+test('partial feeds and invalid receipts leave every board panel with a finite or unknown age', () => {
+  const now = valid.receivedAt;
+  for (const data of [null, {}, { desks: [null, { id: 'j' }], positions: { rows: [null] } }]) {
+    const states = boardStates({ data: { value: data }, 'fleet-config': { value: {} } }, now, null);
+    assert.deepEqual(Object.keys(states), PANELS);
+    for (const cell of Object.values(states)) assert.ok(cell.ageSeconds === null || Number.isFinite(cell.ageSeconds));
+    assert.equal(states.positions.value, null);
+    assert.equal(states['fleet-config'].state, 'broken');
+  }
+  for (const invalid of [NaN, '', null, '2026-02-30T00:00:00.000Z']) {
+    const previous = { halt: { value: false, valueReceivedAt: invalid } };
+    const retained = boardStates({ data: { reason: 'refresh_failed' } }, now, previous).halt;
+    assert.equal(retained.ageSeconds, null);
+    assert.equal(retained.valueReceivedAt, null);
+    const halt = context({ ...valid, receivedAt: invalid, safety: { halt: false } }, now).states.halt;
+    assert.equal(halt.state, 'broken');
+    assert.equal(halt.value, null);
+  }
+  for (const halt of [NaN, Infinity]) {
+    assert.equal(context({ ...valid, safety: { halt } }).states.halt.value, null);
+    assert.equal(boardStates({ data: { reason: 'refresh_failed' } }, now, { halt: { value: halt, valueReceivedAt: now } }).halt.value, null);
+  }
 });
 
 test('JOED-206 desk changes: the pusher’s valuation sentences are never a desk change', () => {

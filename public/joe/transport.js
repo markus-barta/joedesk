@@ -7,6 +7,36 @@ import { validInstant } from './contracts/schema-validator.mjs';
 export const AUTH_FAILURE = 'AUTH_FAILURE';
 export const AUTHENTICATED = 'AUTHENTICATED';
 export const NO_EVIDENCE = 'NO_EVIDENCE';
+const AUTH = new Set([301, 302, 303, 307, 308, 401, 403]);
+
+// Revision 12 validates the document. Check the additional receipt and
+// progress metadata before replacing any cached value or clock.
+function validReadMetadata(kind, { payload, receivedAt, generatedAdvancedAt, gatewayProgress }) {
+  if (receivedAt != null && (!validInstant(receivedAt) || (payload.receivedAt && receivedAt !== payload.receivedAt))) return false;
+  if (kind === 'data' && generatedAdvancedAt === null) return false;
+  if (generatedAdvancedAt != null && (!validInstant(generatedAdvancedAt) || generatedAdvancedAt > payload.receivedAt)) return false;
+  if (gatewayProgress == null) return true;
+  const { checkedAt, advancedAt, initialAgeMs } = gatewayProgress;
+  return validInstant(advancedAt) && advancedAt <= payload.receivedAt &&
+    validInstant(checkedAt) && checkedAt <= payload.generatedAt &&
+    Number.isSafeInteger(initialAgeMs) && initialAgeMs >= 0 &&
+    initialAgeMs <= Date.parse(payload.generatedAt) - Date.parse(checkedAt);
+}
+
+export function acceptFeedRead(kind, response, previous = null) {
+  const read = acceptRead(kind, response ?? {}, previous);
+  if (response?.redirected || AUTH.has(response?.status)) return read;
+  const accepted = response?.status === 200 && read.value != null && read.value === response.payload;
+  if ((response?.reason != null && !REASONS.includes(response.reason)) || (accepted && !validReadMetadata(kind, response))) {
+    return { ...previous, value: previous?.value ?? null, reason: 'contract_invalid' };
+  }
+  return read;
+}
+
+export const acceptStateData = data => acceptFeedRead('data', data.value != null
+  ? { status: 200, payload: data.value, receivedAt: data.receivedAt ?? data.value.receivedAt,
+    generatedAdvancedAt: data.generatedAdvancedAt, gatewayProgress: data.gatewayProgress, reason: data.reason }
+  : { status: 503, reason: data.reason ?? 'contract_invalid' });
 
 // The endpoint owns validation; a parsed 200 alone never proves sign-in.
 function validBody(url, response) {
@@ -15,8 +45,7 @@ function validBody(url, response) {
     const data = body?.feeds?.data;
     if (data?.value === null) return REASONS.includes(data.reason);
     if (!data?.value) return false;
-    return acceptRead('data', { status: 200, payload: data.value, reason: data.reason,
-      generatedAdvancedAt: data.generatedAdvancedAt, gatewayProgress: data.gatewayProgress }).value === data.value;
+    return acceptStateData(data).value === data.value;
   }
   return false;
 }
@@ -29,7 +58,6 @@ export function classifyResponse(url, response = {}) {
   catch { return NO_EVIDENCE; }
 }
 
-const AUTH = new Set([301, 302, 303, 307, 308, 401, 403]);
 const HTML = /^\s*(?:<!doctype\s+html\b|<!--|<\/?[a-z][\w:-]*(?:\s|\/?>))/i;
 export function serverClock(headers) {
   if (typeof headers?.get !== 'function') return null;

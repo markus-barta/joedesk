@@ -3,7 +3,8 @@
 // units (10⁻⁸, contracts/decimal.mjs), rounded once, half away from zero.
 // Number remains available for chart geometry and non-money display.
 import { wall, VIENNA, NY } from './time.mjs';
-import { decimalUnits, isDecimal, roundUnits, UNIT } from './contracts/decimal.mjs';
+import { decimalUnits, roundUnits, UNIT } from './contracts/decimal.mjs';
+import common from './contracts/common.schema.json' with { type: 'json' };
 import { validDate, validInstant } from './contracts/schema-validator.mjs';
 
 export const MINUS = '−';
@@ -15,6 +16,10 @@ const SYMBOL = { EUR: '€', USD: '$' };
 
 export const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const currencyCode = value => typeof value === 'string' && /^[A-Z]{3}$/.test(value);
+// Check display and chart inputs against the wire grammar before coercion.
+const decimal = common.$defs.decimal;
+const decimalPattern = new RegExp(decimal.pattern);
+export const isDecimal = value => typeof value === 'string' && value.length <= decimal.maxLength && decimalPattern.test(value);
 export function amountOf(money) {
   return isDecimal(money?.amount) ? Number(money.amount) || 0 : null;
 }

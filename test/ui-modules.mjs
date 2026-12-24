@@ -280,8 +280,13 @@ test('format: Vienna day labels handle year zero, padded years and the five-digi
     ['9999-12-31T23:30:00.000Z', '10000-01-01', 'Sat 1 Jan 10000'],
   ]) {
     assert.equal(format.localDay(instant), key);
+    assert.equal(resultsModel.viennaDate(Date.parse(instant)), key);
     assert.equal(format.dayFull(instant), label);
   }
+  const rollover = ['9999-12-31T23:00:00.000Z', '0000-02-29T01:00:00.000Z', '0999-12-31T23:59:00.000Z',
+    '0001-01-01T00:00:00.000Z', valid.data.receivedAt, '9999-12-31T22:59:59.999Z'];
+  assert.deepEqual(rollover.map(t => resultsModel.viennaDate(Date.parse(t))).sort(resultsModel.compareDates),
+    ['0000-02-29', '0001-01-01', '1000-01-01', '2026-10-14', '9999-12-31', '10000-01-01']);
 });
 
 for (const [instant, hm, hms] of [

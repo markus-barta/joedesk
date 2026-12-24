@@ -1,12 +1,10 @@
 // Eight fractional digits, represented exactly. No Number arithmetic on money.
-export const isDecimal = value => typeof value === 'string' && value.length <= 32 &&
-  /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/.test(value);
-
 export function decimalUnits(value) {
-  if (!isDecimal(value)) throw new TypeError('Invalid decimal');
-  const dot = value.indexOf('.');
-  if (dot === -1) return BigInt(value) * UNIT;
-  return BigInt(value.slice(0, dot) + value.slice(dot + 1).padEnd(8, '0'));
+  if (typeof value !== 'string' || value.length > 32 || !/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]{1,8})?$/.test(value)) {
+    throw new TypeError('Invalid decimal');
+  }
+  const [whole, fraction = ''] = value.replace(/^-/, '').split('.');
+  return (BigInt(whole) * 100000000n + BigInt(fraction.padEnd(8, '0'))) * (value.startsWith('-') ? -1n : 1n);
 }
 
 // One unit is 10⁻⁸; a decimal string is exact in units and back.

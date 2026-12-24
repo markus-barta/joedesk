@@ -5,8 +5,9 @@
 // typed columns (one row per point, NaN for a missing value) so a 10,000-point
 // file never costs the page more than a few milliseconds.
 import { marketSession, zonedInstant, viennaDay, NY, VIENNA, GAP_MS } from './time.mjs';
-import { decimalUnits, isDecimal, unitsDecimal, divRound, UNIT } from './contracts/decimal.mjs';
-import { validInstant, validMillis } from './contracts/schema-validator.mjs';
+import { decimalUnits, unitsDecimal, divRound, UNIT } from './contracts/decimal.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
+import { isDecimal } from './format.js';
 import { continuityClaims } from './history-continuity.js';
 
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
@@ -18,6 +19,10 @@ export const ASSUMED_BASELINE = 5000;
 // OBSERVATION_INTERVAL_MS.
 export { GAP_MS };
 export const OBSERVATION_INTERVAL_MS = 5 * 60 * 1000;
+// Worker timestamps must still fit a four-digit wire year.
+const firstInstant = Date.parse('0000-01-01T00:00:00.000Z');
+const lastInstant = Date.parse('9999-12-31T23:59:59.999Z');
+export const validMillis = ms => Number.isSafeInteger(ms) && ms >= firstInstant && ms <= lastInstant;
 const RANGE_MS = { '1d': 864e5, '1w': 7 * 864e5, '1m': 30 * 864e5 };
 export function rangeSpanMs(range, endAt) {
   if (range !== 'ytd') return Object.hasOwn(RANGE_MS, range) ? RANGE_MS[range] : null;

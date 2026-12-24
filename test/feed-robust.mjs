@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import './fixtures/preview-dom.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
-const [{ createFeed }, { statusPresentation }, { readJSON, createBoardSession, boardSession, serverClock, startAuthProbe, classifyResponse },
+const [{ createFeed }, { statusPresentation }, { readJSON, createBoardSession, boardSession, serverClock, startAuthProbe, classifyResponse, acceptFeedRead },
   { createBoardSettings }, { history: accountHistory }] = await Promise.all([
   import('../public/joe/feed.js'), import('../public/joe/health.js'), import('../public/joe/transport.js'),
   import('../public/joe/board-settings-write.js'), import('./fixtures/account-fixtures.mjs'),
@@ -108,6 +108,58 @@ test('only canonical stamps or a real HTTP date can anchor the board clock', () 
   assert.equal(classifyResponse('./state.json', { status: '200', payload }), 'NO_EVIDENCE');
   payload.feeds.data.generatedAdvancedAt = null;
   assert.equal(classifyResponse('./state.json', { status: 200, payload }), 'NO_EVIDENCE');
+});
+
+test('invalid read metadata cannot replace the last receipt or prove sign-in', () => {
+  const previous = Object.freeze({ value: fixture.data, generatedAdvancedAt: stamp });
+  const later = new Date(Date.parse(stamp) + 1).toISOString();
+  const progress = { checkedAt: stamp, advancedAt: stamp, initialAgeMs: 0 };
+  const payload = { ...fixture.data, seq: fixture.data.seq + 1 };
+  for (const patch of [{ reason: '' }, { receivedAt: later }, { generatedAdvancedAt: later },
+    { generatedAdvancedAt: null }, { generatedAdvancedAt: '2026-02-30T00:00:00.000Z' },
+    ...[{ advancedAt: later }, { checkedAt: later }, { initialAgeMs: NaN }, { initialAgeMs: -1 },
+      { initialAgeMs: 0.5 }, { initialAgeMs: 1 }].map(change => ({ gatewayProgress: { ...progress, ...change } }))]) {
+    const read = acceptFeedRead('data', { status: 200, payload, ...patch }, previous);
+    assert.deepEqual(read, { ...previous, reason: 'contract_invalid' });
+    assert.equal(read.value, previous.value);
+    const body = { feeds: { data: { value: payload, ...patch } } };
+    assert.equal(classifyResponse('./state.json', { status: 200, payload: body }), 'NO_EVIDENCE');
+  }
+  assert.deepEqual(acceptFeedRead('data', null, previous), { ...previous, reason: 'refresh_failed' });
+  assert.equal(acceptFeedRead('data', { status: 401, reason: '' }, previous).reason, 'auth_required');
+  const clean = acceptFeedRead('data', { status: 200, payload, gatewayProgress: progress }, previous);
+  assert.equal(clean.reason, null);
+  assert.equal(clean.value, payload);
+});
+
+test('a bad progress header cannot advance the Results worker cache or the page fallback', async t => {
+  const messages = [];
+  property(t, 'Worker', undefined);
+  property(t, 'self', { postMessage(message) { messages.push(message); } });
+  let value = fixture.results, progress = stamp;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(value, {
+    headers: { 'X-Joe-Generated-Advanced-At': progress, 'X-Joe-Server-Now': stamp },
+  }));
+  await import('../public/joe/history-worker.js?progress-header');
+  const feed = testFeed(t);
+  const poll = async () => {
+    await Promise.all([feed.refreshResults(), self.onmessage({ data: 'results' })]);
+    return messages.at(-1);
+  };
+  assert.equal((await poll()).kind, 'results');
+  const prior = feed.feeds.results.value;
+  value = { ...value, seq: value.seq + 1 };
+  progress = '2026-02-30T00:00:00.000Z';
+  const rejected = await poll();
+  assert.equal(rejected.kind, 'unchanged');
+  assert.equal(rejected.reason, 'contract_invalid');
+  assert.equal(rejected.status['/joe/results.json'].document.seq, prior.seq);
+  assert.equal(feed.feeds.results.reason, 'contract_invalid');
+  assert.equal(feed.feeds.results.value, prior);
+  progress = stamp;
+  assert.equal((await poll()).index.meta.seq, value.seq);
+  assert.equal(feed.feeds.results.value.seq, value.seq);
+  assert.equal(feed.feeds.results.reason, null);
 });
 
 test('failed reads detach the caller and deadline on every retry, including late JSON completion', async t => {

@@ -5,10 +5,10 @@
 // function here can produce anything but mode "paper".
 import { age, digits, money, NB } from './format.js';
 import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
-import { observedInterval, toColumns } from './history-model.js';
+import { observedInterval, toColumns, validMillis } from './history-model.js';
 import { fmtDM, viennaDate, viennaMidnight } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
-import { validDate, validInstant, validMillis } from './contracts/schema-validator.mjs';
+import { validDate, validInstant } from './contracts/schema-validator.mjs';
 import { boardSettingsDiagnostics, validateBoardSettings } from './board-settings-validation.js';
 
 const FRESHNESS_LABELS = {

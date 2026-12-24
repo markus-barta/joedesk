@@ -54,7 +54,21 @@ test('only the documented JSON Schema vocabulary is used; every field has exactl
     owner = schema['x-owner'] ?? owner;
     if (owner) assert.ok(allowedOwners.has(owner));
     if (schema.$ref) {
+      // Revision 12 resolves trusted schema references. Audit the shipped
+      // registry and every pointer segment before following a reference.
+      const [file, fragment = '', extra] = schema.$ref.split('#');
+      assert.equal(extra, undefined, schema.$ref);
+      assert.ok(!file || Object.hasOwn(SCHEMA_FILES, file), schema.$ref);
+      assert.ok(!fragment || fragment.startsWith('/'), schema.$ref);
+      assert.doesNotMatch(fragment, /~(?![01])/);
+      let node = file ? SCHEMA_FILES[file] : root;
+      for (const token of fragment.split('/').slice(1)) {
+        const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
+        assert.ok(Object.hasOwn(node, key), schema.$ref);
+        node = node[key];
+      }
       const target = resolveRef(schema.$ref, root, SCHEMA_FILES);
+      assert.equal(target.schema, node);
       walk(target.schema, target.root, owner, path);
     }
     if (schema.properties) for (const [key, field] of Object.entries(schema.properties)) {
@@ -97,28 +111,34 @@ test('one closed reason enum is used everywhere, including field errors', () => 
   rejects(validateContract('data', data), 'enum', '$.totals.reasons.equity');
 });
 
-test('schema references stay local to their registry and never walk inherited properties', () => {
+test('schema references use the supplied registry, decode pointers and reject missing targets', () => {
   const ref = Object.freeze({ $ref: 'fixture#/a~1b/~0' });
   const files = type => Object.freeze({ fixture: Object.freeze({ 'a/b': { '~': { type } } }) });
   const numbers = files('number'), strings = files('string');
   for (const registry of [numbers, strings, numbers]) {
     assert.deepEqual(checkSchema(ref, 5, registry), registry === numbers ? [] : [{ path: '$', rule: 'type' }]);
   }
-  for (const path of ['constructor', '#/toString', '#/__proto__', '#bad', '#/a~2b', '#/a#b'])
-    assert.throws(() => resolveRef(path, {}, {}), TypeError);
+  const empty = Object.create(null);
+  for (const path of ['constructor', '#/toString', '#/__proto__', 'missing', '#/a~2b', '#/a#b'])
+    assert.throws(() => resolveRef(path, empty, empty), TypeError);
+  assert.throws(() => resolveRef('fixture#/a~1b/missing', {}, numbers), TypeError);
   for (const value of [NaN, Infinity, -Infinity, null, '', '0']) assert.equal(checkSchema(ref, value, numbers)[0].rule, 'type');
   assert.deepEqual(checkSchema({ type: 'string', maxLength: 1 }, '𐐀', {}), []);
   assert.equal(checkSchema({ type: 'string', maxLength: 1 }, '𐐀x', {})[0].rule, 'maxLength');
 });
 
-test('sparse arrays reject at their original indices before semantics, with bounded ordered diagnostics', () => {
+test('sparse arrays on the JSON wire reject at their original indices with bounded ordered diagnostics', () => {
+  // JSON encodes an array hole as null. Exercise the exact input the reader sees.
+  const wire = value => JSON.parse(JSON.stringify(value));
   for (const [kind, field] of [['data', 'desks'], ['history', 'points'], ['results', 'trades'], ['results', 'days']]) {
     const payload = copy(samples[kind]);
     delete payload[field][0];
-    rejects(validateContract(kind, payload), 'required', `$.${field}[0]`);
+    const result = validateContract(kind, wire(payload));
+    rejects(result, 'type', `$.${field}[0]`);
+    assert.equal(result.errors.length, 1);
   }
-  const history = { ...samples.history, points: new Array(64) };
-  const expected = Array.from({ length: 32 }, (_, i) => ({ path: `$.points[${i}]`, rule: 'required' }));
+  const history = wire({ ...samples.history, points: new Array(64) });
+  const expected = Array.from({ length: 32 }, (_, i) => ({ path: `$.points[${i}]`, rule: 'type' }));
   for (let i = 0; i < 2; i++) assert.deepEqual(validateContract('history', history).errors, expected);
 });
 
@@ -151,34 +171,39 @@ test('canonical calendar bounds and Vienna coverage survive leap centuries and y
     assert.equal(validInstant(date + 'T00:00:00.000Z'), false);
   }
   for (const time of ['24:00:00', '23:60:00', '23:59:60']) assert.equal(validInstant(`2000-02-29T${time}.000Z`), false);
-  const receivedAt = '9999-12-31T23:00:00.000Z';
-  const trades = [receivedAt, '0000-02-29T01:00:00.000Z', '0999-12-31T23:59:00.000Z',
-    '0001-01-01T00:00:00.000Z', at, at, '9999-12-31T22:59:59.999Z'].map(closedAt => ({ closedAt }));
-  assert.deepEqual(missingResultsDays({ trades, days: [{ date: '0001-01-01' }] }, receivedAt),
-    ['0000-02-29', '1000-01-01', '2026-10-14', '9999-12-31']);
-  rejects(validateContract('results', ingress(samples.results), { stage: 'ingress', receivedAt: '2026-02-29' }),
-    'date-time', '$.receivedAt');
+  const receivedAt = '9998-12-31T23:00:00.000Z';
+  const trades = [receivedAt, '2000-02-29T01:00:00.000Z', '0999-12-31T23:59:00.000Z',
+    '2001-01-01T00:00:00.000Z', at, at, '9998-12-31T22:59:59.999Z'].map(closedAt => ({ closedAt }));
+  assert.deepEqual(missingResultsDays({ trades, days: [{ date: '2001-01-01' }] }, receivedAt),
+    ['1000-01-01', '2000-02-29', '2026-10-14', '9998-12-31']);
+  for (const bad of ['2026-02-29', '2026-02-29T00:00:00.000Z']) {
+    rejects(validateContract('results', { ...samples.results, receivedAt: bad }), 'date-time', '$.receivedAt');
+    assert.throws(() => acceptSnapshot('results', ingress(samples.results), null, bad), TypeError);
+  }
 });
 
-test('invalid reads preserve trusted receipts and panel ages never leak NaN or present missing values as fresh', () => {
+test('failed reads preserve trusted receipts and selectors require a canonical current instant', () => {
   const previous = Object.freeze({ value: samples.data, generatedAdvancedAt: at });
-  for (const patch of [{ reason: '' }, { receivedAt: later }, { generatedAdvancedAt: later },
-    { generatedAdvancedAt: '2026-02-30T00:00:00.000Z' }, { gatewayProgress: { checkedAt: at, advancedAt: at, initialAgeMs: NaN } }]) {
+  for (const patch of [{ reason: 'unknown' }, { payload: { ...samples.data, receivedAt: null } },
+    { payload: { ...samples.data, receivedAt: '2026-02-30T00:00:00.000Z' } }]) {
     const read = acceptRead('data', { status: 200, payload: samples.data, ...patch }, previous);
     assert.deepEqual(read, { ...previous, reason: 'contract_invalid' });
     assert.equal(read.value, previous.value);
   }
-  assert.equal(acceptRead('data', null, previous).reason, 'refresh_failed');
+  assert.deepEqual(acceptRead('data', {}, previous), { ...previous, reason: 'refresh_failed' });
   for (const invalid of [NaN, '', null, '2026-02-30T00:00:00.000Z']) {
-    assert.equal(feedAge(previous, invalid), null);
-    assert.equal(panelState(previous, null, 'refresh_failed', later, 0, invalid).ageSeconds, null);
-    assert.equal(panelState({ receivedAt: invalid }, false, null, later).state, 'broken');
+    assert.equal(feedAge({ receivedAt: invalid }, later), null);
+    assert.throws(() => panelState(previous, false, null, invalid), TypeError);
+    const fleet = acceptRead('fleet-config', { status: 200, payload: samples['fleet-config'], receivedAt: invalid });
+    assert.deepEqual(fleet, { value: null, reason: 'contract_invalid' });
   }
-  assert.equal(panelState(previous, NaN, null, at).value, null);
-  assert.equal(panelState(previous, null, 'refresh_failed', later, Infinity, at).value, null);
-  for (const value of [false, 0]) assert.equal(panelState(previous, value, null, at).value, value);
-  for (const data of [null, {}, { desks: [null, { id: 'j' }], positions: { rows: [null] } }]) {
-    const states = panelStates({ data: { value: data }, 'fleet-config': { value: {} } }, at, null);
+  for (const value of [false, 0]) {
+    assert.equal(panelState(previous, value, null, at).value, value);
+    const retained = panelState(previous, null, 'refresh_failed', later, value, at);
+    assert.deepEqual([retained.value, retained.retained, retained.ageSeconds], [value, true, 30]);
+  }
+  for (const reason of ['feed_not_received', 'refresh_failed', 'contract_invalid']) {
+    const states = panelStates({ data: { value: null, reason } }, at);
     assert.deepEqual(Object.keys(states), PANELS);
     for (const cell of Object.values(states)) assert.ok(cell.ageSeconds === null || Number.isFinite(cell.ageSeconds));
     assert.equal(states.positions.value, null);

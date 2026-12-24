@@ -3,9 +3,6 @@ import { validInstant } from './schema-validator.mjs';
 // Two 30-second check cadences, matching the candidate's freshness bound.
 export const GATEWAY_CHECK_MAX_AGE_MS = 60000;
 
-export const validProgress = progress => validInstant(progress?.advancedAt) &&
-  validInstant(progress.checkedAt) && Number.isSafeInteger(progress.initialAgeMs) && progress.initialAgeMs >= 0;
-
 // Producer-relative check age plus elapsed time on the server's clock. Never
 // subtract a producer timestamp from server now; skew must not confirm/expire it.
 export function gatewayCheckAgeMs(gateway, generatedAt, elapsedMs = 0) {
