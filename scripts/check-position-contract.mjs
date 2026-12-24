@@ -36,17 +36,24 @@ for (const [label, mutate, expected] of [
   assertFail(malformed, expected, `board health ${label}`);
 }
 
-function assertOk(snapshot, label) {
+function checkSnapshot(snapshot, label) {
   checks++;
-  const { ok, errors } = validateHouseholdSnapshot(snapshot);
+  const result = validateHouseholdSnapshot(snapshot);
+  if (typeof result?.ok !== "boolean" || !Array.isArray(result.errors) || result.ok !== (result.errors.length === 0)) {
+    fail(`${label}: validator must return a boolean ok consistent with its errors array`);
+  }
+  return result;
+}
+
+function assertOk(snapshot, label) {
+  const { ok, errors } = checkSnapshot(snapshot, label);
   if (!ok) {
     fail(`${label}: expected acceptance, got ${JSON.stringify(errors)}`);
   }
 }
 
 function assertFail(snapshot, pattern, label) {
-  checks++;
-  const { ok, errors } = validateHouseholdSnapshot(snapshot);
+  const { ok, errors } = checkSnapshot(snapshot, label);
   if (ok) {
     fail(`${label}: expected rejection`);
   }
@@ -61,23 +68,14 @@ function assertCoverage(condition, message) {
   if (!condition) fail(message);
 }
 
+function positionState(value) {
+  if (!Object.hasOwn(value, "positions")) return "absent";
+  if (!Array.isArray(value.positions)) return "invalid";
+  return value.positions.length ? "present" : "empty";
+}
+
 function coverageStates(snapshot) {
-  const top = Object.prototype.hasOwnProperty.call(snapshot, "positions")
-    ? Array.isArray(snapshot.positions)
-      ? snapshot.positions.length ? "present" : "empty"
-      : "invalid"
-    : "absent";
-  const desks = Object.fromEntries(
-    snapshot.desks.map((desk) => [
-      desk.id,
-      Object.prototype.hasOwnProperty.call(desk, "positions")
-        ? Array.isArray(desk.positions)
-          ? desk.positions.length ? "present" : "empty"
-          : "invalid"
-        : "absent",
-    ]),
-  );
-  return { top, desks };
+  return { top: positionState(snapshot), desks: Object.fromEntries(snapshot.desks.map(desk => [desk.id, positionState(desk)])) };
 }
 
 function assertTimestamp(value, expected, label) {
@@ -100,7 +98,9 @@ assertTimestamp("2026-09-10T12:00:00+14:01", false, "offset beyond RFC3339 bound
 assertTimestamp("2026-09-08T08:00:00.123Z", true, "fractional seconds with UTC");
 assertTimestamp("2026-09-08T08:00:00+02:00", true, "numeric offset");
 assertTimestamp("2024-02-29T23:59:59.123456789-14:00", true, "leap day and maximum precision and offset");
+assertTimestamp("2000-02-29T23:59:59+14:00", true, "leap century and maximum positive offset");
 assertTimestamp("2100-02-29T00:00:00Z", false, "non-leap century");
+assertTimestamp("2026-09-10T12:00:00+12:60", false, "invalid offset minute below the hour limit");
 assertTimestamp("2024-02-29T23:59:59.1234567890Z", false, "too many fractional digits");
 assertTimestamp(sample.generatedAt, true, "sample offset timestamp");
 
@@ -192,18 +192,17 @@ const positionPnlWithoutEvidence = { ...sample };
 delete positionPnlWithoutEvidence.pnlSources;
 positionPnlWithoutEvidence.positions = [{ desk: "j", symbol: "SYNTH-ZERO", dayPnl: 0, openPnl: 0 }];
 assertFail(positionPnlWithoutEvidence, /position dayPnl requires available pnlSources\.day/, "position placeholder P&L requires matching source evidence");
+assertFail({ ...olderPnlPayload, positions: [{ desk: "j", symbol: "SYNTH-OPEN", openPnl: 0 }] },
+  /position openPnl requires available pnlSources\.open/, "zero OPEN without evidence");
 
 const olderPayload = { ...sample };
 delete olderPayload.brokerAccount;
 assertOk(olderPayload, "older snapshot without brokerAccount");
 
-const retainedBrokerAccount = structuredClone(sample);
-retainedBrokerAccount.brokerAccount.status = "unavailable";
+const retainedBrokerAccount = { ...sample, brokerAccount: { ...sample.brokerAccount, status: "unavailable" } };
 assertOk(retainedBrokerAccount, "last-good broker equity retained as unavailable");
 
-const unavailableBrokerAccount = structuredClone(sample);
-unavailableBrokerAccount.brokerAccount.status = "unavailable";
-unavailableBrokerAccount.brokerAccount.equity = null;
+const unavailableBrokerAccount = { ...sample, brokerAccount: { ...retainedBrokerAccount.brokerAccount, equity: null } };
 assertOk(unavailableBrokerAccount, "unavailable broker equity remains null");
 
 for (const [field, value, pattern] of [
@@ -213,8 +212,7 @@ for (const [field, value, pattern] of [
   ["scope", "virtual-desks", /scope invalid/],
   ["status", "stale", /status invalid/],
 ]) {
-  const invalidBrokerAccount = structuredClone(sample);
-  invalidBrokerAccount.brokerAccount[field] = value;
+  const invalidBrokerAccount = { ...sample, brokerAccount: { ...sample.brokerAccount, [field]: value } };
   assertFail(invalidBrokerAccount, pattern, `brokerAccount ${field} rejected`);
 }
 
@@ -335,7 +333,7 @@ for (const [mutate, pattern, label] of [
   [(captured) => { captured.points.at = "ignored"; captured.points[0].execId = "private"; }, /unknown key execId/, "raw id on point"],
   [(captured) => { captured.points[0].currency = "USD"; }, /unknown key currency/, "per-point currency"],
   [(captured) => { captured.points.at = "ignored"; captured.points[captured.points.length - 1].realizedPnl = -37; }, /endpoint must match/, "endpoint mismatch"],
-  [(captured) => { captured.points = Array.from({ length: 2049 }, (_, index) => ({ at: new Date(Date.parse(captured.fromInclusive) + index).toISOString(), realizedPnl: index })); }, /at most 2048/, "oversized curve"],
+  [(captured) => { captured.points = Array.from({ length: 2049 }, (_, index) => ({ at: new Date(start + index).toISOString(), realizedPnl: index })); }, /at most 2048/, "oversized curve"],
   [(captured) => { captured.realizedPnl = null; captured.currency = null; captured.method = "captured-fifo-matched-roundtrips"; captured.points = []; }, /method must be null/, "FIFO claim without subtotal"],
 ]) {
   const invalidCurve = structuredClone(curvedBackfill);
@@ -398,6 +396,18 @@ syntheticPerDesk.desks[1].positions = [];
 syntheticPerDesk.desks[2].positions = [];
 assertOk(syntheticPerDesk, "synthetic per-desk rows with optional extensions");
 
+// Exercise the nested array independently of the top-level position checks.
+const deskRow = syntheticPerDesk.desks[0].positions[0];
+function withDeskRows(positions) {
+  return { ...syntheticPerDesk, desks: [{ ...syntheticPerDesk.desks[0], positions }, ...syntheticPerDesk.desks.slice(1)] };
+}
+assertOk(withDeskRows([deskRow, { ...deskRow, symbol: "SYNTH-D", marketValue: null }]), "two rows for the same desk");
+assertFail(withDeskRows([deskRow, , deskRow]), /desks\[0\]\.positions\[1\] must be object/, "hole between per-desk positions");
+assertFail(withDeskRows([deskRow, { ...deskRow, desk: "joel" }]), /desks\[0\]\.positions\[1\]\.desk must match j/,
+  "second position mismatches its parent desk");
+assertFail(withDeskRows([deskRow, { ...deskRow, marketValue: -Infinity }]),
+  /desks\[0\]\.positions\[1\]\.marketValue must be number or null/, "non-finite market value in second per-desk position");
+
 const sparseDesks = structuredClone(syntheticPerDesk);
 delete sparseDesks.desks[2].positions;
 assertOk(sparseDesks, "a missing desk position list can coexist with reported positions and a known empty list");
@@ -423,6 +433,7 @@ syntheticTopLevel.positions = [
   },
 ];
 assertOk(syntheticTopLevel, "synthetic top-level rows with explicit desk");
+assertCoverage(positionState(syntheticTopLevel) === "present", "reported top-level rows must classify as present");
 
 // The last row is checked even after a valid prefix, and holes must not be
 // skipped by array iteration. Shared sample objects are never mutated.
@@ -432,6 +443,7 @@ assertOk(pair, "zero and null in a second position");
 for (const [field, value, pattern] of [
   ["desk", null, /positions\[1\]\.desk invalid/],
   ["symbol", "", /positions\[1\]\.symbol required/],
+  ["side", "both", /positions\[1\]\.side invalid/],
   ["quantity", Infinity, /positions\[1\]\.quantity must be number or null/],
   ["updatedAt", "2026-09-10T12:00:00-14:01", /positions\[1\]\.updatedAt invalid/],
 ]) {
@@ -458,6 +470,7 @@ assertFail(
   /desks\[0\]\.positions must be array/,
   "desk positions:null must not pass as empty",
 );
+assertCoverage(positionState(deskNullPositions.desks[0]) === "invalid", "desk positions:null must classify as invalid");
 
 const deskMismatch = structuredClone(sample);
 deskMismatch.desks[0].positions = [{ desk: "joe", symbol: "WRONG-DESK" }];

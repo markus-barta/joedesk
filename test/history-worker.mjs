@@ -27,6 +27,10 @@ test('continuity requires complete pairs and a matching sequence even for decade
     { ...proof, intervals: [[, dates[1]], proof.intervals[1]] },
     { ...proof, intervals: [proof.intervals[0], new Array(2)] },
     { ...proof, historySeq: null },
+    { ...proof, historySeq: Number.MAX_SAFE_INTEGER + 1 },
+    { ...proof, intervals: [proof.intervals[0], [dates[2], dates[2]]] },
+    { ...proof, intervals: [proof.intervals[0], [dates[3], dates[2]]] },
+    { ...proof, intervals: [proof.intervals[0], ['2026-02-29T12:00:00.000Z', dates[3]]] },
     { ...proof, intervals: [[dates[0], dates[2]], [dates[1], dates[3]]] },
     { ...full, intervals: [...full.intervals, [times.at(-1), dates.at(-1)]] },
   ]) {
@@ -57,10 +61,15 @@ test('history worker ignores deeply nested and oversized sidecars and recovers o
   const { send, messages } = await worker(t, url => url === sidecar ? new Response(raw) : Response.json(sparse));
   await send('poll');
   assert.deepEqual([...messages.at(-1).columns.continuous], [0, 0, 0, 0]);
-  for (const suffix of ['', ' '.repeat(CONTINUITY_CAP), '']) {
-    raw = JSON.stringify(proof) + suffix;
+  const text = JSON.stringify(proof), atCap = text.padEnd(CONTINUITY_CAP);
+  for (const [body, accepted] of [[text, true], [text + ' '.repeat(CONTINUITY_CAP), false], [text, true],
+    [atCap, true], [atCap + ' ', false], [atCap, true]]) {
+    raw = body;
     await send('poll');
-    assert.deepEqual([...messages.at(-1).columns.continuous], suffix ? [0, 0, 0, 0] : [0, 1, 0, 1]);
+    const message = messages.at(-1), label = `sidecar of ${Buffer.byteLength(body)} bytes`;
+    assert.equal(message.kind, 'history', label);
+    assert.equal(message.status[sidecar].reason, accepted ? null : 'contract_invalid', label);
+    assert.deepEqual([...message.columns.continuous], accepted ? [0, 1, 0, 1] : [0, 0, 0, 0], label);
   }
 });
 

@@ -3,37 +3,56 @@
 // Confirm, Send) and its diff, the change log, and the one writer's guard.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import * as nodeModule from 'node:module';
-import { test } from 'node:test';
+import { after, afterEach, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { SETTINGS_SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from '../scripts/browser/settings-checks.mjs';
-
-const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
-  (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
-  ? new URL(`../../${specifier.slice(2)}`, parentURL).href : specifier);
-if (nodeModule.registerHooks) {
-  nodeModule.registerHooks({ resolve: (specifier, context, next) => next(mapped(specifier, context.parentURL), context) });
-} else {
-  nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
-export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
-}
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 const M = await import('../public/joe/settings-model.js');
 const { validateContract } = await import('../contracts/index.mjs');
 const { withNextFleetRevision } = await import('../fleet-config.mjs');
 const schema = JSON.parse(readFileSync(new URL('../contracts/fleet-config.schema.json', import.meta.url)));
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+const actions = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url)));
+const auditNames = Object.freeze(actions.$defs.action.properties.changedKeys.items.enum);
 const NB = '\u00a0'; // numbers never part from their units
 // The page's window events under Node: Settings listens here before it is left.
 const leaving = new Set();
+for (const key of ['addEventListener', 'removeEventListener']) {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+  after(() => { if (prior) Object.defineProperty(globalThis, key, prior); else delete globalThis[key]; });
+}
+afterEach(() => leaving.clear());
 globalThis.addEventListener = (type, fn) => { if (type === 'beforeunload') leaving.add(fn); };
 globalThis.removeEventListener = (type, fn) => { if (type === 'beforeunload') leaving.delete(fn); };
 
 const panels = '<nav id="setNav"></nav><main id="setMain"></main><nav id="systemNav"></nav><main id="systemMain"></main>';
 const editor = panels + '<p id="fleetNotice" hidden></p><p id="setSub"></p><div id="editbar" hidden><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div>';
 
+// Draft changes repeatedly look up every control and description by ID.
+// Stop at the first match in document order, always walking the live tree
+// because changing a wake window can replace the controls.
+function editorDocument() {
+  const doc = htmlDocument(editor + '<div id="toast"></div>');
+  doc.documentElement = { dataset: {} };
+  doc.body = { dataset: {} };
+  function findId(parent, id) {
+    for (const child of parent.children) {
+      if (typeof child === 'string') continue;
+      if (child.id === id) return child;
+      const match = findId(child, id);
+      if (match) return match;
+    }
+    return null;
+  }
+  const query = doc.querySelector.bind(doc);
+  doc.querySelector = selector => /^#[\w-]+$/.test(selector) ? findId(doc, selector.slice(1)) : query(selector);
+  return doc;
+}
+
 test('Settings and System keep every section, with canonical links and working Settings bookmarks', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const previous = globalThis.document;
   const doc = htmlDocument(panels);
   doc.documentElement = { dataset: {} };
@@ -68,7 +87,8 @@ test('Settings and System keep every section, with canonical links and working S
     // The small Node DOM handles individual selectors; supply native union
     // semantics while running the exact function serialized by the browser gate.
     const root = { querySelectorAll: selector => [...new Set(selector.split(',').flatMap(part => doc.querySelectorAll(part.trim())))] };
-    const controls = () => Array.from(runInNewContext(`(${fleetSettingsControls.toString()})(root)`, { root }));
+    const scanControls = runInNewContext(`(${fleetSettingsControls.toString()})`);
+    const controls = () => Array.from(scanControls(root));
     assert.equal(controls().length, 0);
     assert.equal(main.querySelectorAll('[data-value]').some(node => node.textContent === 'Not available'), true);
 
@@ -89,17 +109,15 @@ test('Settings and System keep every section, with canonical links and working S
     // reusing an account input id, or by being outside the usual fleet rows.
     doc.querySelector('#set-how').insertAdjacentHTML('afterbegin', '<input id="accountStartAmount">');
     assert.equal(controls().length, 1);
-  } finally { globalThis.document = previous; }
+  } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; }
 });
 
-test('phone Settings note exactly describes the independent account and appearance settings', async () => {
-  const { htmlDocument } = await import('./fixtures/preview-dom.mjs');
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+test('phone Settings note exactly describes the independent account and appearance settings', () => {
+  const doc = htmlDocument(indexHtml);
   assert.equal(doc.querySelector('.set-phone-note').textContent.trim(), PHONE_SETTINGS_NOTE);
 });
 
 test('About shows six recent releases and keeps the complete older ledger in a closed disclosure', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const previous = globalThis.JoeVersion, previousDocument = globalThis.document;
   const releases = Array.from({ length: 8 }, (_, i) => ({
     version: `release-${8 - i}`,
@@ -121,7 +139,6 @@ test('About shows six recent releases and keeps the complete older ledger in a c
     assert.equal(disclosure.hasAttribute('open'), false);
     assert.equal(disclosure.querySelector('summary').textContent, 'Older releases (2)');
     assert.deepEqual(doc.querySelectorAll('[data-product-version]').map(node => node.dataset.productVersion), releases.map(v => v.version));
-    const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
     assert.match(css, /\.ver-more:not\(\[open\]\) > \.ver \{ display: none; \}/,
       'a closed native disclosure explicitly removes old release text from layout');
 
@@ -195,7 +212,6 @@ test('JOED-155 Low 2: reviewed unset replaces missing or damaged storage with an
 });
 
 test('account start rendered form requires confirmation, invalidates edited/stale reviews and keeps failed drafts', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const board = await import('../public/joe/board-settings.js');
   const realDocument = globalThis.document, realFetch = globalThis.fetch;
   const doc = htmlDocument(panels);
@@ -827,7 +843,6 @@ test('JOED-208 review: a wake window’s error names the window and the control 
 });
 
 test('JOED-208 rendered Settings: a refused review marks, describes and focuses the field, without a toast, until it is fixed', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
   const doc = htmlDocument(editor + '<div id="toast"></div>');
   let focused = null, scrolled = null;
@@ -836,7 +851,6 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
     el.focus = () => { focused = el; }; el.scrollIntoView = options => { scrolled = [el, options.block]; };
     return el;
   });
-  doc.getElementById = id => doc.querySelector(`#${id}`);
   doc.documentElement = { dataset: {} };
   doc.body = { dataset: {} };
   globalThis.document = doc;
@@ -905,10 +919,9 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
 // The real page and the real click handler: a link in the section list, and a
 // link from another screen (app.js calls showSection), must bring focus along.
 for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) test(`${screen} section links move focus and the highlight follows scrolling and resize`, async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'requestAnimationFrame', 'innerHeight', 'scrollY'];
   const before = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const doc = htmlDocument(indexHtml);
   const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
   let spacing = 300, frame;
   const starts = new Map();
@@ -1007,7 +1020,6 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
     for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
   }
   // The ring is the page's own: no rule may hide it on a section's heading.
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /^:focus-visible \{ outline: 2px solid var\(--focus\);/m);
   assert.doesNotMatch(css, /\.(?:sec-head|mode-panel) h2:focus(?:-visible)?[^{]*\{[^}]*outline: none/);
 });
@@ -1177,7 +1189,6 @@ test('JOED-117 fleet transport: healthy matching 304s preserve the feed object a
 });
 
 test('JOED-117 rendered Settings: failed reads label last-good values and a newer revision labels an unsent draft base replaced', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document;
   const doc = htmlDocument(editor + '<dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
   // Only the DOM operations used by the real render/update path; no browser.
@@ -1192,7 +1203,6 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
   };
   const selectAll = doc.querySelectorAll.bind(doc);
   doc.querySelectorAll = selector => selectAll(selector).map(decorate);
-  doc.getElementById = id => doc.querySelector(`#${id}`);
   doc.documentElement = { dataset: {} };
   doc.body = { dataset: {} }; // Section scrolling is outside this render test.
   globalThis.document = doc;
@@ -1260,7 +1270,6 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
 });
 
 test('rendered Settings: a draft under a newer version is reviewed against it, says what both changed, and survives a version saved during the review', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
   const doc = htmlDocument(editor + '<dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog><div id="toast"></div>');
   const selectAll = doc.querySelectorAll.bind(doc);
@@ -1271,7 +1280,6 @@ test('rendered Settings: a draft under a newer version is reviewed against it, s
   });
   doc.querySelector('#diffDlg h2').focus = () => {};
   for (const button of doc.querySelectorAll('button')) button.disabled = true; // as index.html has them
-  doc.getElementById = id => doc.querySelector(`#${id}`);
   doc.documentElement = { dataset: {} };
   doc.body = { dataset: {} };
   globalThis.document = doc;
@@ -1527,7 +1535,6 @@ test('newer version beside another note: a failed send, a refused value and an o
 });
 
 test('rendered Settings: a release 56 draft is stored again complete; one that cannot move is named, and only Discard or Save draft removes it', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const real = Object.fromEntries(['document', 'matchMedia', 'localStorage', 'fetch'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const put = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   const store = new Map();
@@ -1538,10 +1545,8 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
   const pages = [];
   // One load of the page: a fresh document and module, the same browser storage.
   const open = async (config, systemFirst = false) => {
-    const doc = htmlDocument(editor + '<div id="toast"></div>');
+    const doc = editorDocument();
     for (const button of doc.querySelectorAll('button')) button.disabled = true;
-    doc.getElementById = id => doc.querySelector(`#${id}`);
-    doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
     put('document', doc);
     const page = await builders('settings.js', ['buildSkeleton', 'update', 'saveDraft', 'discardDraft', 'send'], `stored-draft-${pages.length}`);
     pages.push(page);
@@ -1670,7 +1675,6 @@ test('a draft is called saved only when a reload would bring back exactly the ch
 });
 
 test('rendered Settings: the page says whether the draft is saved, and is not left with an unsaved one without asking', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const real = Object.fromEntries(['document', 'matchMedia', 'localStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const put = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   const store = new Map();
@@ -1678,11 +1682,8 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
   put('localStorage', { getItem: key => store.get(key) ?? null, removeItem: key => { store.delete(key); },
     setItem: (key, value) => { if (refuse) throw new Error('QuotaExceededError'); store.set(key, String(value)); } });
   put('matchMedia', () => ({ matches: false }));
-  const doc = htmlDocument(editor + '<div id="toast"></div>');
-  doc.getElementById = id => doc.querySelector(`#${id}`);
-  doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
+  const doc = editorDocument();
   put('document', doc);
-  leaving.clear();
   // What a reload does: every listener may ask; none listening asks nothing.
   const asks = () => {
     const event = { prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } };
@@ -1744,7 +1745,6 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
     assert.doesNotMatch(doc.querySelector('#fleetNotice').textContent, /local draft is kept/);
   } finally {
     clearTimeout(page?.toast.timer);
-    leaving.clear();
     for (const [name, descriptor] of Object.entries(real)) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
   }
 });
@@ -1759,8 +1759,7 @@ test('change log: newest first; outcomes in plain words; malformed logs are refu
   assert.deepEqual(log.map(e => e.id), ['fa-3-cccccccc', 'fa-2-bbbbbbbb', 'fa-1-aaaaaaaa']);
   assert.deepEqual(M.actionView(entries[0]), { tone: 'ok', word: 'Sent', versions: { from: 11, to: 12 }, actor: 'markus', keys: ['desks.maxBusyDesks', 'desks.stage0.capEur'], what: null });
   // Every audit name the server can log is accepted.
-  const names = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url))).$defs.action.properties.changedKeys.items.enum;
-  assert.ok(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: [{ ...entries[0], changedKeys: names }] }), 'all audit names');
+  assert.ok(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: [{ ...entries[0], changedKeys: auditNames }] }), 'all audit names');
   assert.deepEqual(M.actionView(entries[1]), { tone: 'bad', word: 'Not sent', versions: { from: 12, to: null, note: 'not changed' }, actor: 'markus', keys: ['desks.keep'], what: 'the version had changed' });
   assert.equal(M.actionView(entries[2]).versions.note, 'not confirmed');
   assert.equal(M.acceptActions({ schema: 'other', entries }), null);
@@ -1769,8 +1768,7 @@ test('change log: newest first; outcomes in plain words; malformed logs are refu
 });
 
 test('change log and send messages name every key the server can log as the page does; an unknown key stays as it is', () => {
-  const names = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url))).$defs.action.properties.changedKeys.items.enum;
-  for (const key of names) assert.ok(M.isNamed(key) && M.keyName(key) !== key, key);
+  for (const key of auditNames) assert.ok(M.isNamed(key) && M.keyName(key) !== key, key);
   for (const f of M.FIELDS) assert.equal(M.keyName(f.key), f.label);
   assert.deepEqual(['mode', 'tools.[read-only]', 'secretSlots.[redacted]'].map(M.keyName), ['Mode', 'Connections', 'Secret references']);
   for (const key of ['desks.futureKey', 'constructor', 'toString']) { assert.equal(M.keyName(key), key); assert.equal(M.isNamed(key), false); }
@@ -1785,7 +1783,6 @@ test('change log and send messages name every key the server can log as the page
 });
 
 test('the rendered change log shows page names with the exact key as tooltip, and an unknown key in mono', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const { logHtml, SECTIONS } = await builders('settings.js', ['logHtml']);
   assert.equal(SECTIONS.find(s => s.id === 'set-mode').nav, M.keyName('mode'));
   const entry = { id: 'fa-1-aaaaaaaa', at: '2026-10-09T18:12:44.000Z', actor: 'markus', revBefore: 'fc-000011', revAfter: 'fc-000011',
@@ -1873,6 +1870,11 @@ test('Settings rejects malformed coverage bounds and unusable histories without 
   assert.equal(M.historyCoverageSummary(history), null);
   history.value.points[0] = history.value.points[1];
   assert.equal(M.historyCoverageSummary(history), null);
+  const [first, last] = times.map(Date.parse);
+  for (const t of [[first], [first, NaN], [first, Infinity], [first, first], [last, first]]) {
+    const columns = { n: 2, t: new Float64Array(t), continuous: new Uint8Array([0, 1]) };
+    assert.equal(M.historyCoverageSummary({ value: { columns } }), null, `invalid History times ${t}`);
+  }
 });
 
 test('Conflicts and stored writes require the named version even after another edit or discard', () => {
@@ -1929,11 +1931,7 @@ test('A fleet refresh received during a write survives its older receipt, failur
 });
 
 async function openFleetEditor(t, config, name) {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
-  const doc = htmlDocument(editor + '<div id="toast"></div>');
-  doc.getElementById = id => doc.querySelector('#' + id);
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} };
+  const doc = editorDocument();
   const store = new Map(), globals = {
     document: doc, matchMedia: () => ({ matches: false }), fetch: globalThis.fetch,
     localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) },
@@ -1944,7 +1942,7 @@ async function openFleetEditor(t, config, name) {
     t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
   }
   const page = await builders('settings.js', ['buildSkeleton', 'toggleWindow', 'update', 'saveDraft', 'discardDraft', 'send', 'fleetReceipt'], name);
-  t.after(() => { clearTimeout(page.toast.timer); leaving.clear(); });
+  t.after(() => clearTimeout(page.toast.timer));
   const { addTerms } = await import('../public/joe/ui.js');
   addTerms(M.FIELD_TERMS);
   page.buildSkeleton();

@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { immutableJson } from '../server/account-store.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { scenario } from '../scripts/browser/board.mjs';
 
@@ -536,12 +537,18 @@ function stream({ days = 2, cap = Infinity, outages = [], night = true } = {}) {
     const hour = new Date(t).getUTCHours();
     t += night && (hour >= 22 || hour < 6) ? 900e3 : 30e3;
   }
-  return { points, continuity, cols: hm.toColumns(points, continuity), thinnedThrough, passes, end: Date.parse(points.at(-1).t) };
+  return { points, continuity, thinnedThrough, passes, end: Date.parse(points.at(-1).t) };
 }
 const bandsOf = (cols, end) => hm.missingBands(hm.DESK_IDS.map(id => hm.continuitySeries(cols, id, 'all', end).gaps));
 // Every interval longer than GAP_MS, as [from, to] times.
-const gapsIn = (points, continuity = null) => points.flatMap((p, i) => (i && Date.parse(p.t) - Date.parse(points[i - 1].t) > GAP && !continuityClaims(continuity).has(`${points[i - 1].t}/${p.t}`) ? [[points[i - 1].t, p.t]] : []));
-const steps = points => points.slice(1).map((p, i) => Date.parse(p.t) - Date.parse(points[i].t));
+function gapsIn(points, continuity = null) {
+  const claims = continuityClaims(continuity), gaps = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1].t, b = points[i].t;
+    if (Date.parse(b) - Date.parse(a) > GAP && !claims.has(`${a}/${b}`)) gaps.push([a, b]);
+  }
+  return gaps;
+}
 
 test('JOED-145 thinning: the server and the page share one GAP_MS, longer than the slowest normal cadence', () => {
   assert.equal(hm.GAP_MS, GAP);
@@ -566,13 +573,16 @@ test('JOED-145 thinning: two nearby outages keep both bands through one compacti
 
 test('JOED-145 thinning: a normally thinned 14-day store draws no band and no estimate, its 900-second nights included', () => {
   const store = stream({ days: 14, cap: 10000 });
-  const thinned = steps(store.points).filter((_, i) => Date.parse(store.points[i + 1].t) <= store.thinnedThrough);
+  const cols = hm.toColumns(store.points, store.continuity);
+  const times = store.points.map(p => Date.parse(p.t));
+  const steps = times.slice(1).map((t, i) => t - times[i]);
+  const thinned = steps.filter((_, i) => times[i + 1] <= store.thinnedThrough);
   assert.ok(store.passes >= 2 && Math.max(...thinned) > 10 * MIN, `thinned by ${store.passes} passes, up to ${Math.max(...thinned) / MIN} min between kept rows`);
-  assert.ok(Math.max(...steps(store.points)) > GAP, 'thinning is no longer blocked by GAP_MS');
+  assert.ok(Math.max(...steps) > GAP, 'thinning is no longer blocked by GAP_MS');
   assert.deepEqual(gapsIn(store.points, store.continuity), [], 'every long kept interval has explicit continuity');
-  assert.deepEqual(bandsOf(store.cols, store.end), [], 'thinning and the night cadence draw no band');
-  for (const id of hm.DESK_IDS) assert.deepEqual(hm.continuitySeries(store.cols, id, 'all', store.end).gaps, [], `${id}: no estimate either`);
-  const all = hm.keptRange(store.cols, store.end), result = hm.sharedWindowCompare(store.cols, hm.DESK_IDS, all, store.end);
+  assert.deepEqual(bandsOf(cols, store.end), [], 'thinning and the night cadence draw no band');
+  for (const id of hm.DESK_IDS) assert.deepEqual(hm.continuitySeries(cols, id, 'all', store.end).gaps, [], `${id}: no estimate either`);
+  const all = hm.keptRange(cols, store.end), result = hm.sharedWindowCompare(cols, hm.DESK_IDS, all, store.end);
   assert.deepEqual([result.ok, result.after, result.startAt], [true, null, store.points[0].t], 'the comparison runs over all 14 days');
 });
 
@@ -659,7 +669,8 @@ test('JOED-145 compaction: the size cap still holds, every gap kept', () => {
 
 test('JOED-145 absolute-grid compaction is byte-idempotent, including the 2,880-row reproduction', () => {
   for (const days of [1, 3, 14]) {
-    const points = Array.from({ length: days * 2880 }, (_, i) => row(K0 + i * 30e3, { j: 5000, joe: 5000, joel: 5000 }));
+    const points = immutableJson(Array.from({ length: days * 2880 }, (_, i) =>
+      row(K0 + i * 30e3, { j: 5000, joe: 5000, joel: 5000 })));
     const before = JSON.stringify(points), first = compactPoints(points);
     assert.equal(JSON.stringify(compactPoints(first)), JSON.stringify(first), `${days} days: no sidecar needed for row idempotence`);
     const full = compactHistory(points), continuity = { ...emptyContinuity(1), intervals: full.intervals };
