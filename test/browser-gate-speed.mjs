@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createGate, createLiveGateView, proportional, tabThroughGate } from '../scripts/browser/gate.mjs';
+import { createGate, createLiveGateView, proportional, shifted, tabThroughGate } from '../scripts/browser/gate.mjs';
 import { functionalWaits, MOUSE, THEMES, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 function auditPage() {
@@ -46,6 +46,45 @@ test('one screen audit call checks PAPER after the end scroll and returns to the
   ]);
   assert.equal(gate.results.length, 17);
   assert.deepEqual(gate.results.filter(r => !r.ok), []);
+});
+
+test('a failed screen audit releases its color probe and restores scroll after a failed end measurement', async () => {
+  const gate = createGate('unused'), page = auditPage(), { context, events } = page;
+  const audit = () => gate.auditScreen(page, VIEWPORTS[0], 'light', 'desk');
+  const style = context.getComputedStyle;
+  context.document.createElement = () => ({ style: {}, remove() { events.push('removed'); } });
+  context.getComputedStyle = () => { throw Error('style failed'); };
+  await assert.rejects(audit(), /style failed/);
+  assert.deepEqual(events.splice(0), [['label', 0], 'removed']);
+  context.getComputedStyle = style;
+  const label = context.document.getElementById('modeLabel');
+  const measure = label.getBoundingClientRect;
+  label.getBoundingClientRect = () => {
+    if (events.includes('frame')) throw Error('end measurement failed');
+    return measure();
+  };
+  await assert.rejects(audit(), /end measurement failed/);
+  assert.deepEqual(events, [['label', 0], 'removed', ['scroll', 0, 2000], 'frame', 0, ['scroll', 0, 0], 'frame', 0]);
+  assert.deepEqual(gate.results, []);
+});
+
+test('screen controls share visibility checks while retaining separate icon and action exemptions', async t => {
+  t.mock.method(console, 'error', () => {});
+  const gate = createGate('unused'), page = auditPage(), measured = [];
+  const button = (textContent, aria, exempt = false) => ({
+    textContent, outerHTML: '<button></button>', getAttribute: () => aria, closest: () => null,
+    matches: selector => selector === 'button' || exempt,
+  });
+  const controls = [button('', null, true), button('Buy', null, true), button('', 'Sell'), button('Pause', null)];
+  page.context.document.querySelectorAll = selector => selector.startsWith('button') ? controls : [];
+  page.context.__audit.visible = el => { measured.push(el); return el !== controls[3]; };
+  page.context.__audit.charts = () => [{ lo: NaN, hi: 1, base: null, zero: false }];
+  await gate.auditScreen(page, VIEWPORTS[0], 'light', 'desk');
+  assert.deepEqual(measured, controls);
+  const failures = gate.results.filter(r => !r.ok);
+  assert.deepEqual(failures.map(r => r.ac), ['AC-42', 'AC-33', 'AC-5']);
+  assert.deepEqual([...failures[1].detail], ['<button></button>']);
+  assert.deepEqual([...failures[2].detail], ['Sell']);
 });
 
 test('one phone audit retains target, clamp, text, chart and action failures in check order', async t => {
@@ -97,6 +136,20 @@ test('proportional keeps the per-currency extrema, absolute amounts and strict 3
   assert.equal(proportional(bars, 'worth'), null);
   bars.push({ cur: 'USD', w: 200, v: 2 }, { cur: 'EUR', w: 60, v: 1 });
   assert.deepEqual(proportional(bars, 'worth'), { label: 'worth', cur: 'EUR', spread: 0.4 });
+});
+
+test('invalid layout measurements cannot pass a scale or movement check through numeric coercion', () => {
+  const row = { key: 'label', top: 0 };
+  assert.deepEqual(shifted([row], [{ ...row, top: 0.5 }], ['top']), []);
+  for (const invalid of [NaN, Infinity, undefined, null, '0']) {
+    for (const bar of [{ w: invalid, v: 1 }, { w: 1, v: invalid }]) {
+      assert.deepEqual(proportional([{ ...bar, cur: 'EUR' }], 'worth'), { label: 'worth', cur: 'EUR', ...bar });
+    }
+    const broken = { ...row, top: invalid };
+    for (const [from, to] of [[row, broken], [broken, row]]) {
+      assert.deepEqual(shifted([from], [to], ['top']), [{ key: row.key, k: 'top', from: from.top, to: to.top }]);
+    }
+  }
 });
 
 test('LIVE gate keeps wide shots and phone startup fresh and settles every reused view', async () => {

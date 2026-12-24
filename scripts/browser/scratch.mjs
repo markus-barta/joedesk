@@ -1,6 +1,6 @@
 // Test scratch directories (browser profile, board store), made under the
 // system temp folder and removed when done. A workstation sends them to the
-// Trash. CI and disposable shard reports use direct removal. Only a directory
+// Trash. CI and disposable fixtures use direct removal. Only a directory
 // this run made is ever removed.
 import { lstatSync, mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -29,10 +29,14 @@ async function remove(dir, owned) {
   }
   if (owned.removeOnDiscard || process.env.CI === 'true') {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (lstatSync(dir, { throwIfNoEntry: false })) throw new Error('Scratch directory still present after cleanup');
     return true;
   }
   try {
-    const [status] = await once(spawn('trash', [dir], { stdio: 'ignore' }), 'close');
+    // A hung desktop helper must not hold the browser lock indefinitely.
+    // Wait for close even on timeout so a retry never races the old helper.
+    const child = spawn('trash', [dir], { stdio: 'ignore', timeout: 10000, killSignal: 'SIGKILL' });
+    const [status] = await once(child, 'close');
     return status === 0 && !lstatSync(dir, { throwIfNoEntry: false });
   } catch { return false; }
 }
@@ -43,7 +47,7 @@ export async function discard(dir, what, { strict = false } = {}) {
   // Share an in-flight removal, but leave failures retryable. Each caller
   // still decides whether a failed move to Trash must fail its run.
   owned.pending ??= remove(dir, owned).then(removed => {
-    if (removed) made.delete(dir);
+    if (removed && made.get(dir) === owned) made.delete(dir);
     return removed;
   }).finally(() => { delete owned.pending; });
   if (!await owned.pending) {
