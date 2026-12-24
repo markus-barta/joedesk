@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync, mkdirSync, copyFileSync, symlinkSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateContract } from '../contracts/index.mjs';
@@ -15,10 +15,35 @@ import { scratch, discard } from '../scripts/browser/scratch.mjs';
 
 const base = new URL('../fixtures/results/', import.meta.url);
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
-const fixture = () => read(new URL('exact-decimals.json', base));
+const decimalFixture = readFileSync(new URL('exact-decimals.json', base), 'utf8');
+const fixture = () => JSON.parse(decimalFixture);
 const script = fileURLToPath(new URL('../scripts/anonymize-results.mjs', import.meta.url));
 function temporary(t) { const dir = scratch('joed-40-'); t.after(() => discard(dir, 'JOED-40 test')); return dir; }
-function run(args) { return spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' }); }
+const cliOptions = { encoding: 'utf8', timeout: 30000 };
+function run(args) { return spawnSync(process.execPath, [script, ...args], cliOptions); }
+
+// Keep a real process per rejection. Give each its own paths, bound the
+// number of children and drain the whole batch before scratch cleanup.
+async function checkRejections(dir, cases) {
+  const check = async ({ bytes, status, message, checkOnly }, i) => {
+    const input = join(dir, `input-${i}.json`), output = join(dir, `output-${i}.json`);
+    writeFileSync(input, bytes, { mode: 0o600 });
+    const args = checkOnly ? ['--check', input] : [input, output];
+    const result = await new Promise(resolve => {
+      execFile(process.execPath, [script, ...args], cliOptions, (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+    });
+    assert.equal(result.error?.code, status, `CLI rejection ${i}`);
+    assert.equal(result.stdout, '');
+    if (typeof message === 'string') assert.equal(result.stderr, message);
+    else assert.match(result.stderr, message);
+    assert.equal(existsSync(output), false);
+  };
+  for (let start = 0; start < cases.length; start += 3) {
+    const batch = cases.slice(start, start + 3).map((item, i) => check(item, start + i));
+    const failed = (await Promise.allSettled(batch)).find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+}
 function injected() {
   const value = fixture();
   value.days[0].desks.j.equityClose.amount = '4999.00000000';
@@ -103,27 +128,19 @@ test('Results CLI writes 0600, preserves decimal bytes, refuses overwrite, and p
   assert.deepEqual(readFileSync(output), bytes);
 });
 
-test('Results CLI fails closed on unknown strings; contract and parse errors exit 2 without values', t => {
+test('Results CLI fails closed on unknown strings; contract and parse errors exit 2 without values', async t => {
   const dir = temporary(t), input = join(dir, 'input.json'), output = join(dir, 'output.json');
+  const cases = [];
   for (const field of ['accountId', 'accountHint', 'orderId', 'execId', 'permId', 'orderRef', 'person', 'host', 'unknown']) {
     const value = injected(); value.trades[0][field] = 'DU9999999-value-must-never-print';
-    writeFileSync(input, JSON.stringify(value), { mode: 0o600 });
-    const result = run([input, output]);
-    assert.equal(result.status, 1);
-    assert.equal(result.stdout, '');
-    assert.equal(result.stderr, `unclassified string at $.trades[0].${field}\n`);
-    assert.equal(existsSync(output), false);
+    cases.push({ bytes: JSON.stringify(value), status: 1, message: `unclassified string at $.trades[0].${field}\n` });
   }
   const invalid = injected(); invalid.trades[0].netEur.amount = '9999';
   for (const bytes of [JSON.stringify(invalid), '{"secret":"DU9999999-value-must-never-print"',
     JSON.stringify({ ...fixture(), seq: 0 }), JSON.stringify({ ...fixture(), seq: 'invalid-count' }), 'null', '"invalid-root"']) {
-    writeFileSync(input, bytes, { mode: 0o600 });
-    const result = run([input, output]);
-    assert.equal(result.status, 2);
-    assert.equal(result.stdout, '');
-    assert.match(result.stderr, /^invalid (results contract|JSON) at \$\n$/);
-    assert.equal(existsSync(output), false);
+    cases.push({ bytes, status: 2, message: /^invalid (results contract|JSON) at \$\n$/ });
   }
+  await checkRejections(dir, cases);
   writeFileSync(input, JSON.stringify(injected()), { mode: 0o600 });
   const checked = run(['--check', input]);
   assert.equal(checked.status, 1);
@@ -144,8 +161,9 @@ test('real Results discovery picks up a file drop and rejects identifying or inv
   const file = join(dir, 'producer.json');
   const anonymous = anonymizeResults(injected()).output;
   writeFileSync(file, JSON.stringify(anonymous));
-  assert.deepEqual(realResultsFixtures(dir).map(f => f.payload), [anonymous]);
-  assert.equal(realResultsFixtures(dir)[0].now, anonymous.receivedAt);
+  const discovered = realResultsFixtures(dir);
+  assert.deepEqual(discovered.map(f => f.payload), [anonymous]);
+  assert.equal(discovered[0].now, anonymous.receivedAt);
   writeFileSync(file, JSON.stringify(injected()));
   assert.throws(() => realResultsFixtures(dir), /identifier at/);
   writeFileSync(file, JSON.stringify({ ...anonymous, seq: 0 }));
@@ -153,6 +171,43 @@ test('real Results discovery picks up a file drop and rejects identifying or inv
   writeFileSync(file, JSON.stringify(anonymous));
   symlinkSync(file, join(dir, 'link.json'));
   assert.throws(() => realResultsFixtures(dir), /regular JSON file/);
+});
+
+test('fixture discovery distinguishes empty, missing and malformed inputs without exposing paths', t => {
+  const dir = temporary(t), missing = join(dir, 'private-producer');
+  const readers = [realResultsFixtures, realResultsFixtureNames];
+  const readFailure = { message: 'real fixture directory read failed at $', exitCode: 1 };
+  const file = join(dir, 'private.json');
+  for (const read of readers) {
+    assert.deepEqual(read(dir), []);
+    assert.throws(() => read(missing), readFailure);
+  }
+  writeFileSync(file, '{"secret":');
+  for (const read of readers) {
+    assert.throws(() => read(file), readFailure);
+    assert.throws(() => read(dir), { message: 'invalid JSON at $', exitCode: 2 });
+  }
+  writeFileSync(file, JSON.stringify(anonymizeResults(injected()).output));
+  symlinkSync(file, join(dir, 'README.md'));
+  for (const read of readers) assert.throws(() => read(dir), /regular JSON file at \$$/);
+  const empty = join(dir, 'empty');
+  mkdirSync(empty);
+  symlinkSync(empty, missing, 'dir');
+  for (const read of readers) assert.throws(() => read(missing), readFailure);
+});
+
+test('real fixture labels are locale independent and ingress clocks fall back to generation', t => {
+  const dir = temporary(t);
+  const served = { ...anonymizeResults(injected()).output, receivedAt: '2026-10-14T17:42:25.000Z' };
+  const { receivedAt, ...ingress } = served;
+  writeFileSync(join(dir, 'README.md'), 'Fixture instructions');
+  writeFileSync(join(dir, 'a.json'), JSON.stringify(ingress));
+  writeFileSync(join(dir, 'Z.json'), JSON.stringify(served));
+  assert.deepEqual(realResultsFixtureNames(dir), ['real-1', 'real-2']);
+  assert.deepEqual(realResultsFixtures(dir), [
+    { name: 'real-1', now: receivedAt, payload: served },
+    { name: 'real-2', now: ingress.generatedAt, payload: ingress },
+  ]);
 });
 
 test('deployment pin helper updates existing participants and adds the Results producer only on request', () => {
@@ -232,13 +287,13 @@ test('deployment pin CLI leaves failed writes byte-identical and permits each fl
     [missing, ['--producer', pin, '--executor', pin], /pin_manifest:.*participants\.executor/],
   ]) {
     const bytes = JSON.stringify(input, null, 2) + '\n'; writeFileSync(target, bytes);
-    const bad = spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8' });
+    const bad = spawnSync(process.execPath, [cli, ...args], cliOptions);
     assert.equal(bad.status, 1); assert.equal(bad.stdout, ''); assert.match(bad.stderr, message);
     assert.equal(readFileSync(target, 'utf8'), bytes);
   }
   for (const flag of ['--pusher', '--executor', '--producer']) {
     writeFileSync(target, JSON.stringify(manifest));
-    const good = spawnSync(process.execPath, [cli, flag, pin], { encoding: 'utf8' });
+    const good = spawnSync(process.execPath, [cli, flag, pin], cliOptions);
     assert.equal(good.status, 0, good.stderr); assert.equal(good.stderr, '');
     assert.deepEqual(read(target), setDeploymentPins(manifest, [flag, pin]));
     assert.equal(Object.hasOwn(read(target), 'producers'), false);
@@ -259,6 +314,7 @@ test('deployment pin output passes the repo release checker with only a temporar
     // As in test/release.mjs, reseal only our isolated scratch payload so the
     // unchanged checker reaches its real contract-set/compatibility checks.
     const sealed = { ...closure, files: closure.files.map(f => {
+      if (f.path !== 'release/contracts.json') return f;
       const bytes = readFileSync(join(root, f.path));
       return { path: f.path, size: bytes.length, sha256: sha(bytes) };
     }) };
@@ -266,7 +322,7 @@ test('deployment pin output passes the repo release checker with only a temporar
     writeFileSync(join(root, 'release/closure.json'), bytes);
     writeFileSync(join(root, 'scripts/check-release.mjs'), checker.replace(/export const CLOSURE_SHA256 = '[a-f0-9]{64}';/,
       `export const CLOSURE_SHA256 = '${sha(bytes)}';`));
-    return spawnSync(process.execPath, [join(root, 'scripts/check-release.mjs')], { encoding: 'utf8' });
+    return spawnSync(process.execPath, [join(root, 'scripts/check-release.mjs')], cliOptions);
   }
   for (const args of [['--pusher', pin], ['--executor', pin], ['--producer', pin],
     ['--producer', pin, '--pusher', pin, '--executor', pin]]) {
@@ -282,25 +338,21 @@ test('deployment pin output passes the repo release checker with only a temporar
   }
 });
 
-test('Results CLI refuses shadowed identifiers and malformed UTF-8 before anonymizing or checking', t => {
+test('Results CLI refuses shadowed identifiers and malformed UTF-8 before anonymizing or checking', async t => {
   const dir = temporary(t), file = join(dir, 'input.json'), output = join(dir, 'output.json');
   const body = JSON.stringify(anonymizeResults(injected()).output);
   const marker = '"id":"rt-anon-1"';
   assert.ok(body.includes(marker));
   const invalid = Buffer.from(body);
   invalid[invalid.indexOf('company-1')] = 255;
+  const cases = [];
   for (const bytes of [invalid, body.replace(marker, '"id":"private-id",' + marker),
     body.replace(marker, '"\\u0069d" : "private-id", ' + marker),
     '{"trades":[{"company":"private-id"}],' + body.slice(1)]) {
-    writeFileSync(file, bytes);
-    for (const args of [[file, output], ['--check', file]]) {
-      const result = run(args);
-      assert.equal(result.status, 2);
-      assert.equal(result.stdout, '');
-      assert.match(result.stderr, /^(duplicate JSON key|invalid JSON) at \$\n$/);
-      assert.equal(existsSync(output), false);
-    }
+    for (const checkOnly of [false, true])
+      cases.push({ bytes, checkOnly, status: 2, message: /^(duplicate JSON key|invalid JSON) at \$\n$/ });
   }
+  await checkRejections(dir, cases);
   const escaped = injected();
   escaped.trades[0].company = 'synthetic{"id":"value"}\\';
   writeFileSync(file, JSON.stringify(escaped, null, 2));
@@ -335,10 +387,12 @@ test('Results anonymizer rejects non-JSON inputs and removes only its own failed
     syncBuiltinESMExports();
     const { main } = await import('./scripts/anonymize-results.mjs');
     try { main(process.argv.slice(1)); } catch (error) { console.error(error.message); process.exitCode = error.exitCode; }
-  `, file, output], { encoding: 'utf8' });
+  `, file, output], cliOptions);
   assert.equal(failure.status, 1);
   assert.equal(failure.stderr, 'output write failed at $\n');
   assert.equal(existsSync(output), false);
+  assert.deepEqual(readdirSync(dir), ['input.json'], 'the partially written private file was removed');
+  assert.deepEqual(read(file), injected());
   assert.equal(run([file, output]).status, 0);
 });
 

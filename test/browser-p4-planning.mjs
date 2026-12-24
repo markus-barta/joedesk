@@ -36,7 +36,7 @@ test('a thrown spawn error marks the failing zone and leaves later zones unstart
   const errors = [], launched = [];
   t.mock.method(console, 'error', line => errors.push(line));
   const status = runResultsGate(['UTC', 'Europe/Vienna', 'America/New_York'], {
-    qaRoot, spawn(command, args, options) {
+    qaRoot, env: {}, spawn(command, args, options) {
       launched.push(options.env.TZ);
       if (launched.length === 2) throw new Error('spawn failed');
       return { status: 0 };
@@ -49,6 +49,45 @@ test('a thrown spawn error marks the failing zone and leaves later zones unstart
   assert.match(index, /UTC .*\| passed \|/);
   assert.match(index, /Europe\/Vienna .*\| failed \|/);
   assert.match(index, /America\/New_York .*\| not run \|/);
+});
+
+test('focused modes count the full inventory once per plan and keep their listings separate', () => {
+  const views = createP4Views(['real-1']);
+  const zones = parseResultsGateArgs(['--full', 'Europe/Vienna', '--subset', 'UTC', 'America/New_York']);
+  const options = { only: ['vienna', 'fixtures', 'budget'], deferBudget: true };
+  // This view is outside both the focus and the static subset.
+  let reads = 0;
+  const tracked = views.map(v => v.name === 'cards/normal/390/light' ?
+    { ...v, get checks() { reads++; return v.checks; } } : v);
+  selectP4Views(options, tracked);
+  const validation = reads;
+  reads = 0;
+  const { plan, subset } = planZoneRuns(zones, tracked, options);
+  assert.equal(reads, validation + 1);
+  assert.equal(plan[1].summary, plan[2].summary);
+  assert.deepEqual(plan[0].summary.groups, subset.groups);
+  assert.match(plan[0].listing, /fixtures\/real-1/);
+  assert.doesNotMatch(plan[1].listing, /fixtures\/real-1/);
+  assert.throws(() => planZoneRuns([{ timeZone: 'UTC', mode: 'typo' }], views), /Unknown Results gate mode/);
+});
+
+test('a focused gate forwards the same flags it planned and leaves the caller environment intact', t => {
+  const qaRoot = scratch('joed-p4-focus-');
+  t.after(() => discard(qaRoot, 'focused Results test'));
+  const env = Object.freeze({ TZ: 'Asia/Tokyo', JOED_QA_DIR: qaRoot, JOED_P4_ONLY: 'vienna,budget', JOED_DEFER_BUDGET: '1' });
+  const launched = [];
+  assert.equal(runResultsGate(['--full', 'Europe/Vienna', '--subset', 'UTC'], {
+    env, spawn(command, args, options) {
+      launched.push(options.env);
+      return { status: 0 };
+    },
+  }), 0);
+  assert.deepEqual(launched, ['Europe/Vienna', 'UTC'].map(TZ => ({ ...env, TZ, JOED_QA_DIR: join(qaRoot, TZ.replaceAll('/', '-')) })));
+  const index = readFileSync(join(qaRoot, 'index.md'), 'utf8');
+  assert.match(index, /Focused by JOED_P4_ONLY/);
+  assert.match(index, /Europe\/Vienna \| full \| 3 \| 24 \|/);
+  assert.match(index, /UTC \| subset \| 2 \| 14 \|/);
+  assert.ok(!index.includes('`budget/render`'));
 });
 
 test('default boards and records are independent even when an edited board comes first', () => {
@@ -88,6 +127,36 @@ test('Results overlaps pointer reset and origin lookup but waits for both before
     last.resolve(sameBoard);
     await assert.rejects(opening, /Page.navigate failed: net::ERR_FAILED/);
     assert.deepEqual(calls, ['pointer', 'origin', sameBoard ? 'about:blank' : 'http://fixture/joe/#results']);
+  }
+});
+
+test('a failed Results setup drains the other command before teardown without navigating', async () => {
+  for (const failPointer of [false, true]) {
+    const pending = Promise.withResolvers(), events = [];
+    const reply = fail => {
+      if (fail) throw new Error('setup failed');
+      return pending.promise.then(() => events.push('drained'));
+    };
+    const page = {
+      s(method) { assert.equal(method, 'Input.dispatchMouseEvent'); return reply(failPointer); },
+      evaluate() { return reply(!failPointer); },
+    };
+    const opening = assert.rejects(openResultsBoard(page, 'http://fixture/joe/', 'results'), /setup failed/)
+      .then(() => events.push('rejected'));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, []);
+    pending.resolve();
+    await opening;
+    assert.deepEqual(events, ['drained', 'rejected']);
+  }
+});
+
+test('invalid history and out-of-range trade counts fail before constructing the budget record', () => {
+  for (const history of [null, {}, { points: [] }, { points: 'invalid' }]) {
+    assert.throws(() => designResults(NOW, { history }), /require history points/);
+  }
+  for (const count of [-1, 0.1, '1', null, NaN, Infinity, 100001]) {
+    assert.throws(() => largeResults(NOW, count, null), /Invalid Results fixture trade count/);
   }
 });
 

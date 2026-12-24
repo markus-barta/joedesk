@@ -7,8 +7,17 @@ import { serveResults } from '../scripts/browser/results-budget.mjs';
 import { controlCentre, createSettingsSweep } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
-test('only same-board loads need a blank, and a ready previous board cannot satisfy the wait', async () => {
+test('only same-board loads need a blank, and a ready previous board cannot satisfy the wait', async t => {
   const url = 'http://fixture/joe/', events = [];
+  let now = 0;
+  const polls = [];
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, delay) => {
+    assert.ok(polls.length < 3, 'no extra poll after the target is ready');
+    polls.push(delay);
+    now += delay;
+    fn();
+  });
   const context = {
     location: new URL('http://previous/joe/#results'),
     document: {
@@ -43,6 +52,8 @@ test('only same-board loads need a blank, and a ready previous board cannot sati
   assert.deepEqual(events.splice(0), ['mouse', url + '#results', 'pending', 'fonts']);
   await openResultsBoard(page, url, 'desk');
   assert.deepEqual(events, ['mouse', 'about:blank', url + '#desk', 'pending', 'pending', 'fonts']);
+  assert.equal(polls.length, 3);
+  assert.ok(polls.every(delay => delay > 0 && delay <= 16), 'each pending document retries within one frame');
 });
 
 test('a reused Results view awaits the state render, fonts and header paint in one browser call', async () => {

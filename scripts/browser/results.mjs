@@ -5,9 +5,11 @@
 // New York session, with exact FX arithmetic: gross = quantity × price move ×
 // close rate, net = gross − fees.
 import { deserialize, serialize } from 'node:v8';
-import { scenario, NOW, valid } from './board.mjs';
-import { configure, navigate, settle, waitFor } from './shots.mjs';
-import { validateContract } from '../../contracts/index.mjs';
+import { ACTOR, scenario, startBoard, NOW, valid } from './board.mjs';
+import { launch, openPage } from './cdp.mjs';
+import { clickAndPaint } from './gate.mjs';
+import { configure, functionalWaits, navigate, settle, waitFor } from './shots.mjs';
+import { SCHEMAS, validateContract } from '../../contracts/index.mjs';
 import { marketSession, zonedInstant, viennaDay, NY } from '../../time.mjs';
 import { decimalUnits, unitsDecimal } from '../../contracts/decimal.mjs';
 
@@ -177,11 +179,14 @@ export function createResultsFixtures(build = scenario) {
 // separately. The caller settles the layout after any disclosure clicks.
 export async function openResultsBoard(page, url, screen) {
   const origin = new URL(url).origin;
-  const [, sameBoard] = await Promise.all([
-    page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 }),
-    page.evaluate(`location.origin === ${JSON.stringify(origin)}`),
+  // Drain both pipe replies before a failed setup can retry or tear down.
+  const [pointer, location] = await Promise.allSettled([
+    Promise.resolve().then(() => page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })),
+    Promise.resolve().then(() => page.evaluate(`location.origin === ${JSON.stringify(origin)}`)),
   ]);
-  if (sameBoard) {
+  if (pointer.status === 'rejected') throw pointer.reason;
+  if (location.status === 'rejected') throw location.reason;
+  if (location.value) {
     await navigate(page, 'about:blank');
     await waitFor(page, `location.href === 'about:blank'`);
   }
@@ -192,13 +197,52 @@ export async function openResultsBoard(page, url, screen) {
   await page.evaluate('document.fonts.ready.then(() => true)');
 }
 
+// Standalone report tests use one isolated board and browser each. Chrome
+// can start while we build the history used by both the board and its trades.
+export async function startResultsTest(t, phone, { preload = false } = {}) {
+  const browser = await launch({ commandTimeout: 30000 });
+  let board;
+  t.after(async () => {
+    try { await browser.close(); }
+    finally { await board?.close(); }
+  });
+  const { snapshot, history } = scenario();
+  board = await startBoard({ history });
+  board.setNow(NOW);
+  await board.push(snapshot);
+  const record = designResults(NOW, { history });
+  delete record.receivedAt;
+  if (preload) await board.pushResults(record);
+  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
+  functionalWaits(page);
+  await configure(page, phone, 'light');
+  await openResultsBoard(page, board.url, 'results');
+  await settle(page);
+  // Period and desk clicks render synchronously. A disclosure dispatches
+  // toggle in a later task and can schedule another render from that task.
+  const click = selector => clickAndPaint(page, selector);
+  const toggle = selector => settle(page, `
+    const panel = document.querySelector(${JSON.stringify(selector)});
+    const toggled = new Promise(resolve => panel.addEventListener('toggle', resolve, { once: true }));
+    panel.querySelector('summary').click();
+    await toggled`);
+  const refresh = async condition => {
+    await page.evaluate('window.__joedesk.refresh()');
+    await waitFor(page, condition);
+    await settle(page);
+  };
+  return { board, browser, page, record, click, toggle, refresh };
+}
+
 // Scope reuse to one frozen record. Phone text is fixed at startup and a
 // day selection opens a modal on phones, so both need fresh documents.
 export function createResultsView(page, url, { opensDay = false } = {}) {
-  let previous;
+  let previousMobile;
   return async (viewport, theme) => {
+    const reload = previousMobile === undefined || previousMobile !== viewport.mobile || (opensDay && viewport.mobile);
+    // A failed resize, navigation or refresh leaves no settled document.
+    previousMobile = undefined;
     await configure(page, viewport, theme);
-    const reload = !previous || previous.mobile !== viewport.mobile || (opensDay && viewport.mobile);
     if (reload) {
       await openResultsBoard(page, url, 'results');
       await settle(page);
@@ -212,12 +256,13 @@ export function createResultsView(page, url, { opensDay = false } = {}) {
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
       })()`);
     }
-    previous = viewport;
+    previousMobile = viewport.mobile;
     return reload;
   };
 }
 
 export function designResults(now = NOW, { trackingStart = '2026-09-10', seq = 412, history = scenario(now).history } = {}) {
+  if (!Array.isArray(history?.points) || !history.points.length) throw new Error('Design Results require history points');
   const R = random(20261015);
   const today = viennaDay(now);
   // The last observed equity of each Vienna date in the History scenario.
@@ -316,6 +361,9 @@ export function periodHintResults(now = '2026-10-16T12:00:00.000Z') {
 // The largest record the 8 MiB contract allows for this trade shape, for the
 // render budget: a year of sessions with many trades a day.
 export function largeResults(now = NOW, trades = 14000, history) {
+  if (!Number.isSafeInteger(trades) || trades < 0 || trades > SCHEMAS.results.properties.trades.maxItems) {
+    throw new RangeError('Invalid Results fixture trade count');
+  }
   const base = designResults(now, { history });
   const out = { ...base, trackingStart: '2025-10-01', trades: [] };
   const R = random(7);

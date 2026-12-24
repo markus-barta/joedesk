@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createP4Views, inZoneSubset, parseResultsGateArgs, selectP4Views, summarizeP4Views, P4_DATE_PATHS } from './results-gate-plan.mjs';
+import { createP4Views, createP4Summarizer, inZoneSubset, parseResultsGateArgs, selectP4Views, P4_DATE_PATHS } from './results-gate-plan.mjs';
 import { realResultsFixtureNames } from './results-fixtures.mjs';
 
 const script = fileURLToPath(new URL('./browser-p4.mjs', import.meta.url));
@@ -18,13 +18,15 @@ export function planZoneRuns(zones, allViews, { only = [], deferBudget = false }
   // that will actually run. Budget deferral cannot change the static subset.
   const full = selectP4Views({ only, deferBudget }, allViews);
   const baseline = allViews.filter(inZoneSubset);
-  const subset = summarizeP4Views(baseline, allViews);
+  const summarize = createP4Summarizer(allViews);
+  const subset = summarize(baseline);
   const modes = new Map();
   const plan = zones.map(run => {
+    if (run.mode !== 'full' && run.mode !== 'subset') throw new Error(`Unknown Results gate mode: ${run.mode}`);
     if (!modes.has(run.mode)) {
       const views = run.mode === 'full' ? full : only.length ? full.filter(inZoneSubset) : baseline;
       modes.set(run.mode, {
-        summary: views === baseline ? subset : summarizeP4Views(views, allViews),
+        summary: views === baseline ? subset : summarize(views),
         listing: views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`).join('\n'),
       });
     }
@@ -34,19 +36,20 @@ export function planZoneRuns(zones, allViews, { only = [], deferBudget = false }
 }
 
 export function runResultsGate(args, {
-  qaRoot = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p4'),
+  env = process.env,
+  qaRoot = env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p4'),
   spawn = spawnSync,
 } = {}) {
   const zones = parseResultsGateArgs(args);
   const allViews = createP4Views(realResultsFixtureNames());
   const { plan, subset } = planZoneRuns(zones, allViews, {
-    only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean),
-    deferBudget: process.env.JOED_DEFER_BUDGET === '1',
+    only: (env.JOED_P4_ONLY ?? '').split(',').filter(Boolean),
+    deferBudget: env.JOED_DEFER_BUDGET === '1',
   });
   mkdirSync(qaRoot, { recursive: true });
   const header = `# Results gate · zone runs
 
-${process.env.JOED_P4_ONLY ? 'Focused by JOED_P4_ONLY.\n' : ''}
+${env.JOED_P4_ONLY ? 'Focused by JOED_P4_ONLY.\n' : ''}
 Static subset: **${subset.views}/${allViews.length} views**, **${subset.checks}/${subset.fullChecks} checks (${(100 * subset.share).toFixed(2)}% of P4)**.
 Counts describe the successful baseline plan; each zone report records actual executed checks.
 Subset target: at most 25% of full P4 checks. Host-zone checks, measured screenshot variants and one representative per date code path repeat in UTC and New York.
@@ -73,17 +76,17 @@ ${subset.groups.map(g => `| ${g.name} | ${g.sensitive} | ${g.independent} |`).jo
     try {
       result = spawn(process.execPath, [script, ...(run.mode === 'subset' ? ['--zone-subset'] : [])], {
         stdio: 'inherit',
-        env: { ...process.env, TZ: run.timeZone, JOED_QA_DIR: join(qaRoot, run.directory) },
+        env: { ...env, TZ: run.timeZone, JOED_QA_DIR: join(qaRoot, run.directory) },
       });
     } catch (error) {
       result = { status: 1, error };
     }
-    const passed = result.status === 0 && !result.error && !result.signal;
+    const passed = result?.status === 0 && !result.error && !result.signal;
     run.status = passed ? 'passed' : 'failed';
     index();
-    if (result.error) console.error(`Results gate: ${run.timeZone} failed to start: ${result.error.message}`);
-    if (result.signal) console.error(`Results gate: ${run.timeZone} terminated by ${result.signal}`);
-    if (!passed) return result.status || 1;
+    if (result?.error) console.error(`Results gate: ${run.timeZone} failed to start: ${result.error.message}`);
+    if (result?.signal) console.error(`Results gate: ${run.timeZone} terminated by ${result.signal}`);
+    if (!passed) return Number.isInteger(result?.status) && result.status > 0 && result.status <= 255 ? result.status : 1;
   }
   return 0;
 }
