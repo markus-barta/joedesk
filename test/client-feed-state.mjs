@@ -16,7 +16,14 @@ const { heroLeft, healthPop } = await import('../public/joe/desk.js');
 const { statePhrase } = await import('../public/joe/ui.js');
 const words = html => htmlDocument(html).textContent.replace(/\s+/g, ' ');
 const details = ctx => words(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
-const at = seconds => new Date(Date.parse(sample.data.receivedAt) + seconds * 1000).toISOString();
+const start = Date.parse(sample.data.receivedAt);
+const at = seconds => new Date(start + seconds * 1000).toISOString();
+
+function testFeed(t) {
+  const feed = createFeed(() => {});
+  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  return feed;
+}
 
 function globalForTest(t, name, value) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -28,8 +35,7 @@ test('replayed and invalid state reads cannot replace the clock or last-good pan
   let elapsed = 0, body;
   t.mock.method(performance, 'now', () => elapsed);
   t.mock.method(globalThis, 'fetch', async () => Response.json(body));
-  const feed = createFeed(() => {});
-  t.after(feed.stop);
+  const feed = testFeed(t);
   const value = structuredClone(sample.data);
   value.desks[0].money.reasons = { equity: 'retained_values' };
   const key = 'desks.j.equity', prior = { value: value.desks[0].money.equity, valueReceivedAt: at(-10) };
@@ -67,8 +73,7 @@ test('offline and stale responses age the original snapshot until an advancing p
     if (!online) throw new TypeError('offline');
     return Response.json({ feeds: { data: { value } } }, { headers: { 'X-Joe-Server-Now': at(seconds) } });
   });
-  const feed = createFeed(() => {});
-  t.after(feed.stop);
+  const feed = testFeed(t);
   const check = (tone, reason) => {
     const ctx = feed.select(), health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
     assert.deepEqual([health.tone, health.reason], [tone, reason]);
@@ -92,6 +97,54 @@ test('offline and stale responses age the original snapshot until an advancing p
   check('yellow', 'snapshot_stale');
 });
 
+test('new receipts cannot reset a frozen producer at the stale and stopped boundaries', async t => {
+  let ms = 0, generatedAdvancedAt = at(0);
+  const value = structuredClone(sample.data);
+  t.mock.method(performance, 'now', () => ms);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    serverNow: at(ms / 1000), feeds: { data: { value, generatedAdvancedAt } },
+  }));
+  const feed = testFeed(t);
+  const check = (elapsed, age, state, reason, tone, warning) => {
+    ms = elapsed;
+    const ctx = feed.select(), cell = ctx.states['desks.j.equity'];
+    const health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
+    assert.equal(ctx.now, at(ms / 1000));
+    assert.equal(ctx.feeds.data.value.receivedAt, value.receivedAt);
+    assert.equal(cell.ageSeconds, age);
+    assert.deepEqual([cell.state, cell.reason, health.tone, health.reason], [state, reason, tone, warning]);
+  };
+  const receive = async receipt => {
+    ms = receipt * 1000;
+    value.seq++;
+    value.receivedAt = at(receipt);
+    await feed.refreshState();
+  };
+  await feed.refreshState();
+  check(0, 0, 'fresh', null, 'green', 'board_ok');
+  await receive(50);
+  check(59999, 9.999, 'fresh', null, 'green', 'board_ok');
+  check(60000, 60, 'stale', 'producer_frozen', 'yellow', 'snapshot_stale');
+  await receive(170);
+  check(179999, 179.999, 'stale', 'producer_frozen', 'yellow', 'snapshot_stale');
+  check(180000, 180, 'stale', 'producer_frozen', 'red', 'producer_stuck');
+  generatedAdvancedAt = value.generatedAt = value.safety.gateway.checkedAt = at(180);
+  await receive(180);
+  check(180000, 0, 'fresh', null, 'green', 'board_ok');
+});
+
+// Keep only the wire bodies. Both readers still parse and index all rows,
+// and the worker transfers its own buffers.
+let sparseBodies;
+function sparseHistory() {
+  const points = Array.from({ length: 10000 }, (_, i) => ({ t: at(i - 9999), desks: {}, totals: {} }));
+  points.at(-1).desks.j = sample.history.points[0].desks.j;
+  const history = { ...sample.history, points };
+  const sidecar = { schema: 'joedesk.history-continuity.v1', historySeq: history.seq,
+    intervals: [[points[0].t, points[1].t]] };
+  return { history: JSON.stringify(history), sidecar: JSON.stringify(sidecar), count: points.length };
+}
+
 for (const path of ['page', 'worker']) test(`failed ${path} reads preserve sparse history columns and continuity at the point limit`, async t => {
   if (path === 'worker') {
     let worker;
@@ -102,19 +155,16 @@ for (const path of ['page', 'worker']) test(`failed ${path} reads preserve spars
       postMessage(data) { self.onmessage({ data }); }
     });
   } else globalForTest(t, 'Worker', undefined);
-  const points = Array.from({ length: 10000 }, (_, i) => ({ t: at(i - 9999), desks: {}, totals: {} }));
-  points.at(-1).desks.j = sample.history.points[0].desks.j;
-  const history = { ...sample.history, points };
-  const sidecar = { schema: 'joedesk.history-continuity.v1', historySeq: history.seq,
-    intervals: [[points[0].t, points[1].t]] };
+  const { history, sidecar, count } = sparseBodies ??= sparseHistory();
   let failed = false;
   t.mock.method(globalThis, 'fetch', async url => failed ? new Response(null, { status: 503 })
-    : Response.json(url.includes('continuity') ? sidecar : history, { headers: { 'X-Joe-Server-Now': at(0) } }));
-  const feed = createFeed(() => {});
-  t.after(feed.stop);
+    : new Response(url.includes('continuity') ? sidecar : history, { headers: { 'Content-Type': 'application/json', 'X-Joe-Server-Now': at(0) } }));
+  const feed = testFeed(t);
+  assert.equal(feed.usesWorker(), path === 'worker');
   await feed.refreshHistory();
   const good = feed.select().states.history.value;
-  assert.equal(good.points, points.length);
+  assert.equal(good.points, count);
+  assert.equal(good.points, 10000);
   assert.equal(good.columns.continuous[1], 1);
   assert.ok(Number.isNaN(good.columns.desks.joel.equity.at(-1)));
   failed = true;
@@ -128,12 +178,11 @@ for (const path of ['page', 'worker']) test(`failed ${path} reads preserve spars
 // Use real HTTP responses, including conditional reads. Only the fixture
 // clock and the choice of which account store can write are controlled here.
 async function board(t, { newerAccountStore = false } = {}) {
-  const feed = createFeed(() => {});
-  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  const feed = testFeed(t);
   const { dataDir: dir, listen } = boardHttpFixture(t, 'joed-client-feed-');
   if (newerAccountStore) writeFileSync(join(dir, 'account-history-state.json'), JSON.stringify({ format: 'joedesk.account-history.v2' }));
   const time = { ms: 0, fail: null };
-  const clock = () => new Date(Date.parse(sample.data.receivedAt) + time.ms).toISOString();
+  const clock = () => new Date(start + time.ms).toISOString();
   const { server, origin } = await listen({ clock, write(file, ...args) {
     if (basename(file) === time.fail) throw new Error('fixture write failure');
     atomicWrite(file, ...args);
@@ -227,8 +276,7 @@ test('A feed that sees rollback before state uses its own clock to reject a futu
 test('Clock rollback survives both cached and cold fleet settings reads until a clean confirmation', async t => {
   const { feed, time } = await board(t);
   time.ms = -80000;
-  const cold = createFeed(() => {});
-  t.after(cold.stop);
+  const cold = testFeed(t);
   for (const page of [feed, cold]) {
     await page.refreshFleet();
     const config = page.feeds['fleet-config'];
@@ -245,7 +293,9 @@ test('Clock rollback survives both cached and cold fleet settings reads until a 
 
 async function renderHistory(t, feed, worker) {
   const account = await import(`../public/joe/account.js?client-feed-${t.name}`);
-  t.after(account.forgetAccountWorker);
+  t.after(async () => {
+    try { await account.accountHistoryIdle(); } finally { account.forgetAccountWorker(); }
+  });
   const doc = htmlDocument(`<section id="acctHero">${account.accountSkeleton()}</section>`);
   globalForTest(t, 'document', doc);
   globalForTest(t, 'matchMedia', query => ({ matches: /reduce/.test(query) }));
@@ -253,7 +303,7 @@ async function renderHistory(t, feed, worker) {
   const replies = [];
   if (worker) {
     globalForTest(t, 'self', {});
-    const { readAccount } = await import('../public/joe/account-worker.js?client-feed');
+    const { readAccount } = await import(`../public/joe/account-worker.js?client-feed-${t.name}`);
     globalForTest(t, 'JoeVersion', { APP_VERSION: 'fixture' });
     globalForTest(t, 'Worker', class {
       async postMessage({ have }) {
