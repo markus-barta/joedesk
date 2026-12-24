@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
+import { designFleet, longFleet } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
@@ -48,6 +49,30 @@ test('Settings reads the week once across boards and preserves shared money only
   assert.equal(fixtures.snapshot().totals.equity.amount, '10');
 });
 
+test('Settings keeps the cached design isolated across real boards, snapshots and long-form edits', () => {
+  const fleet = designFleet();
+  fleet.cadence.wakeWindows[0].days.pop();
+  fleet.quota.codex.reservePct = 99;
+  const long = longFleet();
+  assert.equal(long.cadence.wakeWindows[0].days.length, 5);
+  assert.equal(long.quota.codex.reservePct, 15);
+  assert.notEqual(long.cadence.deskWatch, designFleet().cadence.deskWatch);
+
+  const fixtures = createSettingsFixtures();
+  const original = fixtures.snapshot();
+  const first = fixtures.board();
+  assert.equal(first.snapshot.totals, first.history.points.at(-1).totals);
+  first.snapshot.totals.equity.amount = '0.00';
+  first.history.points.pop();
+  const next = fixtures.board();
+  assert.deepEqual(next.snapshot, original);
+  assert.equal(next.snapshot.totals, next.history.points.at(-1).totals);
+  assert.equal(next.history.points.length, first.history.points.length + 1);
+  next.snapshot.desks.pop();
+  assert.deepEqual(fixtures.snapshot(), original);
+  assert.equal(fixtures.board({ hint: null, executor: false }).snapshot.brokerAccount.accountHint, undefined);
+});
+
 test('Settings validates sweep widths before resizing and restores emulation after a failed pointer change', async () => {
   const widths = [], themes = [];
   let pointer = TOUCH;
@@ -77,8 +102,51 @@ test('Settings rejects a missing or empty crop before requesting a screenshot', 
       }),
       s() { assert.fail('requested an invalid crop'); },
     };
-    await assert.rejects(settingsPng(page, '#probe'), /missing or empty/);
+    await assert.rejects(settingsPng(page, '#probe'), /missing or empty: #probe/);
   }
+});
+
+test('Settings drains a pending resize after a failed second pointer read and reconfigures on retry', async () => {
+  const paint = Promise.withResolvers();
+  let reads = 0, themes = 0, finished = false;
+  const page = {
+    s(method) { if (method === 'Emulation.setEmulatedMedia') themes++; },
+    async evaluate(source) {
+      if (source.includes('matchMedia')) {
+        if (++reads === 4) throw new Error('pointer disconnected');
+        return MOUSE;
+      }
+      if (source.includes('window.__settleSweep(820, 900)')) return paint.promise;
+    },
+  };
+  const resize = await createSettingsSweep(page, 'light');
+  await resize(810);
+  const failure = assert.rejects(resize(820), /pointer disconnected/).then(() => { finished = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 4);
+  assert.equal(finished, false);
+  paint.resolve();
+  await failure;
+  assert.equal(await resize(830), MOUSE);
+  assert.equal(themes, 2);
+});
+
+test('Settings reports the selector for invalid crop geometry or a control lost while scrolling', async () => {
+  let removed = false;
+  const page = {
+    evaluate: source => runInNewContext(source, {
+      innerHeight: 900, scrollX: 0, scrollY: 0,
+      document: { querySelector: () => removed ? null : {
+        getBoundingClientRect: () => ({ top: 1000, bottom: 1040, left: NaN, width: 100, height: 40 }),
+        scrollIntoView() { removed = true; },
+      } },
+      requestAnimationFrame(fn) { fn(); },
+      setTimeout(fn) { fn(); },
+    }),
+    s() { assert.fail('requested an invalid crop'); },
+  };
+  await assert.rejects(settingsPng(page, '#section'), /bounds: #section/);
+  await assert.rejects(controlCentre(page, '#submit'), /Missing control: #submit/);
 });
 
 test('Settings skips scrolling only for fully visible, hittable fixed controls outside the scrolling dialog body', async () => {

@@ -40,12 +40,16 @@ export async function createSettingsSweep(page, theme) {
     // its reply to start the paint wait. Touch/theme changes still need
     // both frames after configuration.
     const resizeOnly = sweepFrom?.mobile === viewport.mobile && sweepFrom.width !== width;
-    const [media] = await Promise.all([
+    // Drain both calls even if one fails. A retry or teardown must not
+    // race an outstanding paint wait on the same document.
+    const [media, paint] = await Promise.allSettled([
       pointerMedia(page),
       resizeOnly ? page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`) : settle(page),
     ]);
+    if (media.status === 'rejected') throw media.reason;
+    if (paint.status === 'rejected') throw paint.reason;
     previous = viewport;
-    return media;
+    return media.value;
   };
 }
 
@@ -56,33 +60,35 @@ export async function settingsPng(page, selector) {
   if (selector) {
     options.captureBeyondViewport = true;
     options.clip = await page.evaluate(`(() => {
-      const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
-      if (!r || !(r.width > 0 && r.height > 0)) throw new Error('Settings screenshot section is missing or empty');
-      return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
+      const selector = ${JSON.stringify(selector)};
+      const r = document.querySelector(selector)?.getBoundingClientRect();
+      if (!r || !(r.width > 0 && r.height > 0)) throw new Error('Settings screenshot section is missing or empty: ' + selector);
+      const clip = { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
+      if (!Object.values(clip).every(Number.isFinite)) throw new Error('Invalid Settings screenshot bounds: ' + selector);
+      return clip;
     })()`);
   }
   const { data } = await page.s('Page.captureScreenshot', options);
   return Buffer.from(data, 'base64');
 }
 
-// Encode the validated week once per worker, only when a board needs it.
-// V8 preserves the money objects shared by the snapshot and last point
-// within each copy. No board gets a reference to the template or a sibling.
+// designSnapshot already gets an isolated copy of the encoded week from
+// board.mjs. Only independent builders need a second cache. Keep the small
+// snapshot separately so snapshot-only cases never copy the week again.
 export function createSettingsFixtures(build = designSnapshot) {
-  let template, encoded;
-  const design = () => template ??= build(NOW);
+  let pending, snapshot, encoded;
+  const design = () => pending ??= build(NOW);
   return {
     board(options) {
       if (options) return build(NOW, options);
-      if (encoded) return deserialize(encoded);
-      // Hand the first board its freshly built week. Keep only the small
-      // snapshot for snapshot() and the encoded week for subsequent boards.
+      if (snapshot) return encoded ? deserialize(encoded) : designSnapshot(NOW);
       const first = { ...design() };
-      encoded = serialize(first);
-      template = { snapshot: structuredClone(first.snapshot) };
+      if (build !== designSnapshot) encoded = serialize(first);
+      snapshot = structuredClone(first.snapshot);
+      pending = undefined;
       return first;
     },
-    snapshot: () => structuredClone(design().snapshot),
+    snapshot: () => structuredClone(snapshot ?? design().snapshot),
   };
 }
 
@@ -97,7 +103,12 @@ export function settingsBatches(cpus = availableParallelism()) {
 
 export async function controlCentre(page, sel, scroll = true) {
   return page.evaluate(`(async () => {
-    const control = () => document.querySelector(${JSON.stringify(sel)});
+    const selector = ${JSON.stringify(sel)};
+    const control = () => {
+      const node = document.querySelector(selector);
+      if (!node) throw new Error('Missing control: ' + selector);
+      return node;
+    };
     const centre = r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
     const e = control(), r = e.getBoundingClientRect(), point = centre(r);
     if (${JSON.stringify(scroll)} && (r.top < 120 || r.bottom > innerHeight - 140)) {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { createHeaderView, probeHeaderFits, reloadHeaderRoute } from '../scripts/browser/header-nav.mjs';
+import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
+import { createHeaderView, probeHeaderFits, reloadHeaderRoute, walkHeaderScreens } from '../scripts/browser/header-nav.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
 test('header walks refresh Desk in place but isolate captures, pointer changes and new walks', async () => {
@@ -55,6 +56,60 @@ test('header walks refresh Desk in place but isolate captures, pointer changes a
   // The tablet Settings edit must not leak into the following layout walk.
   await createHeaderView(page, url)({ width: 481, height: 900, mobile: true }, 'light');
   assert.deepEqual(events, [481, 'light', 'pointer', ...load]);
+
+  nav.click = () => { throw new Error('Desk click failed'); };
+  await assert.rejects(show({ width: 360, height: 900, mobile: true }, 'dark'), /Desk click failed/);
+  events.length = 0;
+  await show({ width: 360, height: 900, mobile: true }, 'dark');
+  assert.deepEqual(events, [360, 'dark', 'pointer', ...load], 'a failed walk cannot be reused');
+});
+
+test('one header walk reads every layout after its own click, frame and task and detects a missed Curve switch', async () => {
+  const events = [];
+  let screen = 'desk', curve = false;
+  const context = {
+    innerWidth: 390, location: { hash: '#results' },
+    document: {
+      querySelector: selector => ({ click() {
+        events.push(selector);
+        screen = selector === '#settingsBtn' ? 'settings' : 'results';
+        curve = selector.includes('curve');
+      } }),
+      getElementById: id => ({ hidden: (id === 'resultsCurve') !== curve }),
+    },
+    measure() { events.push('measure'); return { screen }; },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, delay) { events.push(delay); fn(); },
+  };
+  const source = `(${walkHeaderScreens})(['desk', 'results', 'history', 'settings'], measure)`;
+  const layouts = await runInNewContext(source, context);
+  assert.deepEqual(Array.from(layouts, l => l.screen), ['desk', 'results', 'results', 'settings']);
+  assert.deepEqual(events, ['measure', '.bottom-nav [data-go="results"]', 'frame', 0, 'measure',
+    '#resultsViews [data-view="curve"]', 'frame', 0, 'measure', '#settingsBtn', 'frame', 0, 'measure']);
+  screen = 'desk';
+  context.document.getElementById = id => ({ hidden: id === 'resultsCurve' });
+  await assert.rejects(runInNewContext(source, context), /expected history at 390px/);
+});
+
+test('header crop cleanup preserves both failures and runs even when mounting fails', async () => {
+  const capture = new Error('PNG failed'), cleanup = new Error('remove failed');
+  for (const failedCapture of [false, true]) {
+    const page = { evaluate(source) { if (source.includes('?.remove()')) throw cleanup; } };
+    await assert.rejects(captureHeaderCrop(page, {}, () => {
+      if (failedCapture) throw capture;
+    }), error => {
+      if (!failedCapture) return error === cleanup;
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, [capture, cleanup]);
+      return true;
+    });
+  }
+  const selectors = [];
+  const page = { evaluate: source => runInNewContext(source, {
+    document: { querySelector(selector) { selectors.push(selector); return null; } },
+  }) };
+  await assert.rejects(captureHeaderCrop(page, {}, () => assert.fail('captured a missing header')), /missing header.top/);
+  assert.deepEqual(selectors, ['header.top', '[data-joedesk-header-crop]']);
 });
 
 test('Results reload ignores a ready old document and waits for the new page to grow to the saved place', async () => {

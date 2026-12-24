@@ -4,10 +4,14 @@ import { runInNewContext } from 'node:vm';
 import { refreshP6Status, runP6Viewports, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
 
 const tags = ['1440-light', '1440-dark', '390-light', '390-dark'];
+const screenshots = tags => tags.flatMap(tag => {
+  const sections = tag.startsWith('390-') ? ['phone-separators'] : ['saved-desks', 'saved-amy'];
+  return ['version', 'version-revealed', 'version-semver', ...sections].map(s => `${tag}-${s}.png`);
+});
 const names = views => views.map(({ viewport, theme }) => `${viewport.name}-${theme}`);
 const report = views => ({
   checks: names(views),
-  shots: names(views).map(tag => `${tag}.png`),
+  shots: screenshots(names(views)),
   errors: [],
 });
 
@@ -28,7 +32,7 @@ test('P6 reserves two CPUs per browser and splits only the phone themes at six C
     assert.deepEqual(result, {
       browsers: calls.length,
       checks: [...tags, 'no browser errors'],
-      shots: tags.map(tag => `${tag}.png`),
+      shots: screenshots(tags),
     });
   }
 });
@@ -43,7 +47,7 @@ test('P6 overlaps both phone confirmations and preserves report order when dark 
   assert.deepEqual(started, [0, 2, 3]);
   light.resolve();
   assert.deepEqual(await result, {
-    browsers: 3, checks: [...tags, 'no browser errors'], shots: tags.map(tag => `${tag}.png`),
+    browsers: 3, checks: [...tags, 'no browser errors'], shots: screenshots(tags),
   });
 });
 
@@ -56,7 +60,7 @@ test('P6 overlaps the browsers but writes the desktop report first even when the
   assert.deepEqual(started, [0, 2]);
   desktop.resolve();
   assert.deepEqual((await result).checks, [...tags, 'no browser errors']);
-  assert.deepEqual((await result).shots, tags.map(tag => `${tag}.png`));
+  assert.deepEqual((await result).shots, screenshots(tags));
 });
 
 test('P6 waits for sibling teardown and preserves the original failures in plan order', async () => {
@@ -98,7 +102,8 @@ test('P6 rejects browser errors from any page and duplicate screenshot names', a
   for (const [cpus, failed] of [[4, 0], [4, 2], [6, 0], [6, 2], [6, 3]]) {
     await assert.rejects(runP6Viewports((views, offset) => ({
       ...report(views), errors: offset === failed ? ['page error'] : [],
-    }), cpus), /no browser errors/);
+    }), cpus), error => error.message.includes('no browser errors') &&
+      error.message.includes(tags[failed]) && error.message.includes('page error'));
   }
   await assert.rejects(runP6Viewports(views => ({
     ...report(views), shots: ['same.png'],
@@ -161,8 +166,22 @@ test('P6 waits for the real touch feedback mutation without polling and always d
       assert.equal(disconnected, 1);
     } else assert.equal(notify, undefined);
     await pending;
-    assert.deepEqual([reads, frames], [2, 2]);
+    assert.deepEqual([reads, frames], [1, 2]);
   }
+});
+
+test('P6 requires all 18 captures by name and rejects misleading check prefixes', async () => {
+  assert.equal(screenshots(tags).length, 18);
+  for (const missing of screenshots(tags)) {
+    await assert.rejects(runP6Viewports(views => {
+      const result = report(views);
+      result.shots = result.shots.filter(file => file !== missing);
+      return result;
+    }, 6), error => error.message.includes('missing P6 screenshots') && error.message.includes(missing));
+  }
+  await assert.rejects(runP6Viewports(views => ({
+    ...report(views), checks: names(views).map(tag => tag === '390-dark' ? '390-darker' : tag),
+  }), 4), /missing P6 checks for 390-dark/);
 });
 
 test('P6 refuses a clean worker exit missing checks or screenshots for one assigned theme', async () => {
