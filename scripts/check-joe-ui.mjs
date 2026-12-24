@@ -3,13 +3,34 @@
 // be read from source, the read-only transport with its one paper write, and
 // the term dictionary. The browser gates (scripts/browser-p3/p4/p5.mjs) check
 // the rendered pages; P5 also proves the write at the network layer.
+import { isUtf8 } from "node:buffer";
+import { constants, realpathSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../public/joe/", import.meta.url));
-const names = (await readdir(root)).filter(name => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
-const sources = await Promise.all(names.map(async name => [name, await readFile(join(root, name), "utf8")]));
+const entries = (await readdir(root, { withFileTypes: true })).filter(({ name }) => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
+const names = entries.map(entry => entry.name);
+// The package check has already verified the assets and read app.js and
+// index.html. Use that same snapshot in the aggregate run. The standalone
+// CLI also works with just the board sources.
+async function readSources() {
+  const standalone = import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
+  if (!standalone) {
+    const { staticCheck } = await import('./check-static.mjs');
+    return staticCheck('check-joe-ui').read(names.map(name => 'public/joe/' + name));
+  }
+  const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  return Promise.all(entries.map(async entry => {
+    if (!entry.isFile()) throw new Error(`${entry.name}: regular file required`);
+    const bytes = await readFile(join(root, entry.name), { flag });
+    if (!isUtf8(bytes)) throw new Error(`${entry.name}: invalid UTF-8`);
+    return bytes.toString('utf8');
+  }));
+}
+const texts = await readSources();
+const sources = names.map((name, i) => [name, texts[i]]);
 const files = Object.fromEntries(sources);
 const modules = sources.filter(([name]) => name.endsWith(".js"));
 const failures = [];
@@ -85,9 +106,11 @@ for (const [name, text] of modules) {
   for (const [, key] of text.matchAll(/localStorage\.(?:getItem|setItem|removeItem)\(([^)]+)\)/g)) {
     required(/THEME_KEY|OBSERVED_EVENTS_KEY|PREVIEW_KEY|joe-board-theme-v1/.test(key) || name === 'chart.js' && /^(CHART_AXES_KEY|CHART_HINT_KEY)\b/.test(key), `${name}: only theme, observed events, the fleet settings draft and the charts' vertical axis and first-visit hint use browser storage (${key})`);
   }
-  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
-  // Strip comments first: removing a block comment can join two halves of a marker.
-  // Quote delimiters are non-word characters, so the same boundaries apply here.
+  // Only block comments can join two halves of a marker. Line comments
+  // leave the line break, so most modules need no line or quote scan.
+  const joined = text.includes('/*') ? text.replace(/\/\*[\s\S]*?\*\//g, '') : text;
+  if (!COPY_MARKER.test(joined)) continue;
+  const code = joined.replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
   if (!COPY_MARKER.test(code)) continue;
   for (const [, quote, body] of code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)) {
     required(!COPY_MARKER.test(body) || name === "terms.js" && /OPS-266/.test(body), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
@@ -102,15 +125,15 @@ const model = files['settings-model.js'] ?? '';
 required(/PREVIEW_KEY = 'joe-fleet-config-preview-v1'/.test(model), "settings-model.js: the draft keeps today's browser key");
 required(/KEEP_FLOOR = Object\.freeze\(\['SXR8', 'TSLA'\]\)/.test(model) && /candidate\.mode = 'paper'/.test(model), "settings-model.js: the kept-holdings floor is SXR8 and TSLA, and a candidate is always paper");
 
-const { TERMS } = await import(pathToFileURL(join(root, "terms.js")).href);
+const [{ TERMS }, { isCanonicalJoeHost }] = await Promise.all(
+  ["terms.js", "host.js"].map(name => import(pathToFileURL(join(root, name)).href)));
 const used = new Set();
 for (const [, text] of [...modules, ["index.html", files["index.html"]]]) {
   for (const [, key] of text.matchAll(/(?:term|learnBtn|scopeInfo)\('([a-z0-9]+)'/g)) used.add(key);
   for (const [, key] of text.matchAll(/data-term="([a-z0-9]+)"/g)) used.add(key);
 }
-for (const key of used) required(TERMS[key], `term "${key}" has no explanation`);
+for (const key of used) required(Object.hasOwn(TERMS, key) && TERMS[key], `term "${key}" has no explanation`);
 
-const { isCanonicalJoeHost } = await import(pathToFileURL(join(root, "host.js")).href);
 required(isCanonicalJoeHost("cs0.barta.cm") && isCanonicalJoeHost("hsb1.lan") && !isCanonicalJoeHost("example.com"), "host gate: the production host is canonical");
 
 const desk = files["desk.js"] ?? "";

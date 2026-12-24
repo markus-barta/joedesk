@@ -13,7 +13,8 @@ import { guardCheck, ratioCells } from './ratio-guard.mjs';
 // In particular, it cannot excuse a timing failure on the final attempt.
 function readLoad(load) {
   try {
-    return load().map(n => Number.isFinite(n) && n >= 0 ? n : null);
+    // A typed array's own map would coerce missing observations to zero.
+    return Array.from(load(), n => Number.isFinite(n) && n >= 0 ? n : null);
   } catch { return null; }
 }
 const quietCell = quiet => quiet == null ? 'unavailable' : quiet ? 'yes' : 'no';
@@ -89,7 +90,10 @@ function cpuEvidence({ platform, parallelism, readFile }) {
   const evidence = { availableParallelism: 'unavailable', cpusAllowed: 'unavailable', cgroup: 'unavailable', cpuMax: 'unavailable' };
   if (platform !== 'linux') return evidence;
   const cell = value => value.trim().replace(/[|\r\n]/g, ' ').slice(0, 80) || 'unavailable';
-  try { evidence.availableParallelism = parallelism(); } catch {}
+  try {
+    const count = parallelism();
+    if (Number.isSafeInteger(count) && count > 0) evidence.availableParallelism = count;
+  } catch {}
   try { evidence.cpusAllowed = cell(readFile('/proc/self/status', 'utf8').match(/^Cpus_allowed_list:([^\r\n]*)$/m)?.[1] ?? ''); } catch {}
   try {
     const cgroup = readFile('/proc/self/cgroup', 'utf8').match(/^0::(\/[^\r\n]*)$/m)?.[1];
@@ -105,8 +109,8 @@ export function captureMachineLoad({ clock = () => new Date(), cpuList = os.cpus
   platform = process.platform, parallelism = os.availableParallelism, readFile = readFileSync } = {}) {
   let processes, cpuCount = null;
   try { processes = ps('ps', ['-A', '-o', 'comm='], { encoding: 'utf8', timeout: 2000, maxBuffer: 4 * 1024 * 1024 }); } catch {}
-  try { cpuCount = cpuList().length; } catch {}
-  const known = processes?.status === 0 && !processes.error && typeof processes.stdout === 'string';
+  try { cpuCount = cpuList().length || null; } catch {}
+  const known = processes?.status === 0 && !processes.error && typeof processes.stdout === 'string' && /\S/.test(processes.stdout);
   return { sampledAt: clock().toISOString(), loadavg: readLoad(load), cpuCount,
     ...cpuEvidence({ platform, parallelism, readFile }),
     browserProcesses: known ? processes.stdout.split('\n').filter(line =>

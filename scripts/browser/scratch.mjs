@@ -2,30 +2,48 @@
 // system temp folder and removed when done. A workstation sends them to the
 // Trash; a CI runner has none, so there they are deleted outright and no run
 // leaves a directory behind. Only a directory this run made is ever removed.
-import { mkdtempSync } from 'node:fs';
+import { lstatSync, mkdtempSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-const made = new Set();
+const made = new Map();
 export function scratch(prefix, parent = tmpdir()) {
-  const dir = mkdtempSync(join(parent, prefix));
-  made.add(dir);
+  const dir = mkdtempSync(join(resolve(parent), prefix));
+  const { dev, ino } = lstatSync(dir, { bigint: true });
+  made.set(dir, { dev, ino });
   return dir;
 }
 
-export async function discard(dir, what, { strict = false } = {}) {
-  if (!made.has(dir)) return; // already discarded, or not made here: never removed
+async function remove(dir, owned) {
+  const current = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (!current) return true;
+  if (!current.isDirectory() || current.dev !== owned.dev || current.ino !== owned.ino) {
+    throw new Error('Scratch directory changed before cleanup');
+  }
   if (process.env.CI === 'true') {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-    made.delete(dir);
-    return;
+    return true;
   }
-  const cleanup = spawnSync('trash', [dir], { stdio: 'ignore' });
-  if (cleanup.status !== 0) {
+  try {
+    const [status] = await once(spawn('trash', [dir], { stdio: 'ignore' }), 'close');
+    return status === 0;
+  } catch { return false; }
+}
+
+export async function discard(dir, what, { strict = false } = {}) {
+  const owned = made.get(dir);
+  if (!owned) return; // already discarded, or not made here: never removed
+  // Share an in-flight removal, but leave failures retryable. Each caller
+  // still decides whether a failed move to Trash must fail its run.
+  owned.pending ??= remove(dir, owned).then(removed => {
+    if (removed) made.delete(dir);
+    return removed;
+  }).finally(() => { delete owned.pending; });
+  if (!await owned.pending) {
     if (strict) throw new Error('Private browser profile cleanup failed');
     console.error(`${what} kept at ${dir}: trash failed`);
   }
-  else made.delete(dir);
 }

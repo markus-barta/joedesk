@@ -116,17 +116,20 @@ export function privateOutput(out, names) {
     if (stat.mode & 0o077) usageError('--out must have no group or other permission bits (0700 or stricter)');
     return stat;
   };
-  check(out);
-  const dir = fs.realpathSync(out), original = check(dir);
+  const original = check(out);
+  const dir = fs.realpathSync.native(out);
   const verify = () => {
     const stat = check(dir);
     if (stat.dev !== original.dev || stat.ino !== original.ino) usageError('--out directory changed during capture');
   };
+  verify();
   const allowed = new Set(names);
   for (const name of allowed) {
     if (!/^(?:summary\.json|(?:desk|positions|settings|results|history)-[0-9]{3,4}-(?:light|dark)\.png)$/.test(name)) usageError('invalid output filename');
-    try { fs.lstatSync(join(dir, name)); } catch (error) { if (error.code === 'ENOENT') continue; throw new CaptureError('cannot check output files'); }
-    usageError('output files must not already exist; use a fresh private directory');
+    let existing;
+    try { existing = fs.lstatSync(join(dir, name), { throwIfNoEntry: false }); }
+    catch { throw new CaptureError('cannot check output files'); }
+    if (existing) usageError('output files must not already exist; use a fresh private directory');
   }
   return {
     dir, verify,
@@ -178,8 +181,12 @@ function projectSummary(options, health, checks, totals = {}) {
     if (!Number.isInteger(w) || w < 320 || w > 3840) usageError('invalid summary width');
     return w;
   });
+  if (!widths.length || new Set(widths).size !== widths.length) usageError('invalid summary width');
+  // Frozen runs arrive in viewport order. Index by width once and emit in
+  // the requested screen order, including failed or absent combinations.
+  const byWidth = Map.groupBy(checks, c => c.width);
   const safeChecks = screens.flatMap(screen => widths.flatMap(width => themes.map(theme => {
-    const raw = checks.find(c => c.screen === screen && c.width === width && c.theme === theme);
+    const raw = byWidth.get(width)?.find(c => c.screen === screen && c.theme === theme);
     const sections = sectionsFor(screen).map(def => {
       const section = raw?.sections?.find(s => s.id === def.id);
       const present = section?.present === true, nonEmpty = section?.nonEmpty === true;
@@ -235,8 +242,10 @@ export async function restrictOrigin(browser, page, baseUrl, counts, actor = nul
     task.finally(() => pending.delete(task));
   };
   browser.on(listener);
-  await page.setFetch([{ urlPattern: '*', requestStage: 'Request' }], { strict: true });
-  return { drain: () => Promise.all([...pending]), dispose: () => browser.off(listener) };
+  const dispose = () => browser.off(listener);
+  try { await page.setFetch([{ urlPattern: '*', requestStage: 'Request' }], { strict: true }); }
+  catch (error) { dispose(); throw error; }
+  return { drain: () => Promise.all(pending), dispose };
 }
 
 async function readHealth(page, baseUrl) {
@@ -296,6 +305,7 @@ export async function capture(options, { launchBrowser = launch, log = console.l
         output.verify();
         const viewport = viewportFor(width);
         step = 'configure';
+        // Even a frozen page can lose its touch pointer after a clipped PNG.
         await configure(page, viewport, theme);
         if (!reuse || !loaded) {
           step = 'load';
@@ -358,16 +368,16 @@ export async function capture(options, { launchBrowser = launch, log = console.l
     counts.checkErrors++;
     logCheckError(log, step, error);
   } finally {
-    try { await browser?.close(); } catch { counts.checkErrors++; }
-    if (restriction) { await restriction.drain(); restriction.dispose(); }
-    if (onError) browser.off(onError);
-    counts.interceptionErrors += page?.routing.errors ?? 0;
-    process.umask(oldMask);
+    try {
+      try { await browser?.close(); } catch { counts.checkErrors++; }
+      if (restriction) { await restriction.drain(); restriction.dispose(); }
+      if (onError) browser.off(onError);
+      counts.interceptionErrors += page?.routing.errors ?? 0;
+    } finally { process.umask(oldMask); }
   }
   output.verify();
-  const serialized = serializeSummary(options, health, checks, { ...counts, permissionsValid: true });
-  output.write('summary.json', serialized);
-  const summary = JSON.parse(serialized);
+  const summary = projectSummary(options, health, checks, { ...counts, permissionsValid: true });
+  output.write('summary.json', JSON.stringify(summary, null, 2) + '\n');
   log(`preview-capture: ${passed(summary) ? 'ok' : 'failed'}`);
   return passed(summary) ? 0 : 1;
 }

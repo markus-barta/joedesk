@@ -14,12 +14,14 @@ const requireThat = (ok, reason) => { if (!ok) throw new Error(`adoption_${reaso
 const text = value => typeof value === 'string' && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value);
 function keys(value, expected, name) {
   requireThat(value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort()), `${name}_keys`);
+    Object.keys(value).length === expected.length &&
+    expected.every(key => Object.prototype.propertyIsEnumerable.call(value, key)), `${name}_keys`);
 }
 function instant(value, name) {
-  const normalized = typeof value === 'string' && value.replace(/(?<=:\d\d)Z$/, '.000Z');
-  requireThat(typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value) &&
-    Number.isFinite(Date.parse(normalized)) && new Date(normalized).toISOString() === normalized, `${name}_invalid`);
+  requireThat(typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value), `${name}_invalid`);
+  const normalized = value.includes('.') ? value : value.slice(0, -1) + '.000Z';
+  const ms = Date.parse(normalized);
+  requireThat(Number.isFinite(ms) && new Date(ms).toISOString() === normalized, `${name}_invalid`);
 }
 export function validateAdoption(record) {
   keys(record, ['schema', ...coordinates, 'source', 'release_set_sha256', 'image_digest', 'contract_set_sha256',
@@ -32,9 +34,12 @@ export function validateAdoption(record) {
   for (const name of ['release_set_sha256', 'contract_set_sha256']) requireThat(typeof record[name] === 'string' && hex.test(record[name]), `${name}_invalid`);
   requireThat(typeof record.image_digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(record.image_digest), 'image_digest_invalid');
   requireThat(typeof record.validation_run_id === 'string' && /^[1-9]\d*$/.test(record.validation_run_id), 'validation_run_id_invalid');
-  requireThat(Array.isArray(record.decisions) && record.decisions.length > 0 &&
-    record.decisions.every(id => typeof id === 'string' && uuid.test(id)) &&
-    new Set(record.decisions).size === record.decisions.length, 'decisions_invalid');
+  requireThat(Array.isArray(record.decisions) && record.decisions.length > 0, 'decisions_invalid');
+  const decisions = new Set();
+  for (const id of record.decisions) {
+    requireThat(typeof id === 'string' && uuid.test(id) && !decisions.has(id), 'decisions_invalid');
+    decisions.add(id);
+  }
   keys(record.deployment, ['deployed_at', 'operator_ticket', 'rollback_reference'], 'deployment');
   instant(record.deployment.deployed_at, 'deployment_deployed_at');
   requireThat(typeof record.deployment.operator_ticket === 'string' && /^[A-Z][A-Z0-9]*-[1-9]\d*$/.test(record.deployment.operator_ticket), 'deployment_operator_ticket_invalid');
@@ -86,7 +91,12 @@ export function checkAdoption({ root, active, reservation, contractSet, releaseS
   validateAdoption(record);
   for (const name of coordinates) requireThat(record[name] === active[name] && record[name] === reservation[name], `${name}_mismatch`);
   requireThat(record.contract_set_sha256 === contractSet, 'contract_set_sha256_mismatch');
-  if (fs.existsSync(path.join(root, '.git'))) {
+  // A dangling or unreadable Git marker must not silently select archive mode.
+  let marker;
+  try { marker = fs.lstatSync(path.join(root, '.git'), { throwIfNoEntry: false }); }
+  catch { throw new Error('adoption_source_commit_missing'); }
+  if (marker) {
+    requireThat(marker.isDirectory() || marker.isFile(), 'source_commit_invalid');
     // Query the source and its tree together. As in release-set verification,
     // local replace refs must affect neither object identity nor ancestry.
     const git = (args, input) => execFileSync('git', ['--no-replace-objects', ...args],

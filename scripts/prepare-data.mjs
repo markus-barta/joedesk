@@ -1,11 +1,6 @@
 #!/usr/bin/env node
 import { lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONTRACTS } from '../contracts/index.mjs';
-import { acceptSnapshot } from '../contracts/accept.mjs';
-import { validInstant } from '../contracts/schema-validator.mjs';
-import { readJson } from '../server/storage.mjs';
-import { backupStore, restoreStore, migrateToV2, verifyBackup, checkFleet } from '../release/data-migration.mjs';
 
 // Opening a named pipe for reading can block before the store reader's fstat.
 // The live preflight only needs its two inputs unless this is a full backup.
@@ -25,7 +20,11 @@ function checkSource(dir, fleetOnly = false) {
   }
 }
 
-function readSnapshot(file, receivedAt) {
+async function readSnapshot(file, receivedAt) {
+  const [{ CONTRACTS }, { acceptSnapshot }, { validInstant }, { readJson }] = await Promise.all([
+    import('../contracts/index.mjs'), import('../contracts/accept.mjs'),
+    import('../contracts/schema-validator.mjs'), import('../server/storage.mjs'),
+  ]);
   // The store reader bounds allocation by the actual file size and rejects
   // changes during the read. Keep the offline CLI's snapshot diagnostics.
   let snapshot;
@@ -50,8 +49,11 @@ const [command, offline, source, destination, schemaOrSnapshot, receivedAt] = ar
 const errorList = errors => errors.map(({ path, rule }) => `${path}/${rule}`).join(', ');
 try {
   if (args.some(arg => !arg.trim())) throw new Error('usage');
+  // Reject bad invocations and unsafe sources before loading the read model
+  // and its schemas. Keep the offline preflight ahead of every writer.
   if (command === 'check-fleet' && args.length === 2) {
     checkSource(offline, true);
+    const { checkFleet } = await import('../release/data-migration.mjs');
     const result = checkFleet(offline);
     if (result.errors.length) {
       console.log(`fleet invalid: ${errorList(result.errors)}`);
@@ -62,16 +64,17 @@ try {
   } else {
     if (offline !== '--offline') throw new Error('offline_writers_must_be_stopped');
     const arity = { backup: 5, restore: 5, 'migrate-v2': 6, verify: 3 };
-    if (arity[command] !== args.length) throw new Error('usage');
+    if (!Object.hasOwn(arity, command) || arity[command] !== args.length) throw new Error('usage');
     checkSource(source);
+    if (command === 'backup' && !['v1', 'v2'].includes(schemaOrSnapshot)) throw new Error('backup_schema_required');
+    const snapshot = command === 'migrate-v2' ? await readSnapshot(schemaOrSnapshot, receivedAt) : null;
+    const { backupStore, restoreStore, migrateToV2, verifyBackup } = await import('../release/data-migration.mjs');
     let result;
     if (command === 'backup') {
-      if (!['v1', 'v2'].includes(schemaOrSnapshot)) throw new Error('backup_schema_required');
       result = backupStore({ source, destination, boardSchema: schemaOrSnapshot });
     } else if (command === 'restore') {
       result = restoreStore({ backup: source, destination, boardSchema: schemaOrSnapshot });
     } else if (command === 'migrate-v2') {
-      const snapshot = readSnapshot(schemaOrSnapshot, receivedAt);
       result = migrateToV2({ backup: source, destination, snapshot, receivedAt });
     } else {
       result = { boardSchema: verifyBackup(source).boardSchema, verified: true };

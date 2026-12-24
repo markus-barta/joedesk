@@ -1,6 +1,6 @@
 // Viewports, themes, waiting and full-page screenshots for the P3 browser run.
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 export const VIEWPORTS = [
   { name: '1440', width: 1440, height: 1000, mobile: false },
@@ -52,8 +52,8 @@ export async function setPointer(page, mobile) {
   }
   if (!touching.has(page)) return;
   await page.s('Emulation.setTouchEmulationEnabled', { enabled: false });
-  touching.delete(page);
   await page.s('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 }, captureBeyondViewport: true });
+  touching.delete(page);
 }
 
 // The pointer the page's media queries see, to assert after a change.
@@ -76,7 +76,12 @@ export async function waitFor(page, expression, timeout = 15000) {
   const fast = functional.has(page);
   let delay = fast ? 10 : 100;
   for (;;) {
-    try { if (await page.evaluate(`Boolean(${expression})`)) return; } catch { /* the document is still navigating */ }
+    try { if (await page.evaluate(`Boolean(${expression})`)) return; }
+    catch (error) {
+      // Navigation can replace a document, but a closed CDP session cannot
+      // recover by polling the same page for another 15 or 30 seconds.
+      if (['Browser disconnected', 'Invalid browser pipe message', 'Runtime.evaluate: browser session detached'].includes(error?.message)) throw error;
+    }
     if (performance.now() > until) throw new Error(`timed out waiting for ${expression}`);
     await new Promise(r => setTimeout(r, delay));
     // Functional reloads usually settle in a few hundred ms. Check roughly
@@ -88,7 +93,7 @@ export async function waitFor(page, expression, timeout = 15000) {
 
 // Start both frames in the same browser task as the action that needs
 // painting. Header fitting can run one frame after the app's own render.
-export function settle(page, action = '', viewport) {
+export async function settle(page, action = '', viewport) {
   // A concurrent resize can still be showing the old layout. Tell the
   // caller to start both frames after the metrics acknowledgement then.
   if (viewport) action = `if (globalThis.innerHeight !== ${viewport.height} || innerWidth !== ${viewport.width} || devicePixelRatio !== 1) return false; ${action}`;
@@ -152,8 +157,11 @@ export async function go(page, screen) {
 async function resizeForShot(page, { width, mobile }, height) {
   const resized = page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   if (functional.has(page)) {
-    const [, painted] = await Promise.all([resized, settle(page, '', { width, height })]);
-    if (painted !== false) return;
+    // Even on error, finish both calls before a restore can change metrics.
+    const [ack, painted] = await Promise.allSettled([resized, settle(page, '', { width, height })]);
+    if (ack.status === 'rejected') throw ack.reason;
+    if (painted.status === 'rejected') throw painted.reason;
+    if (painted.value !== false) return;
   } else await resized;
   await settle(page);
 }
@@ -169,7 +177,8 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
       const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
       return r && { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
     })()`);
-    if (!clip || clip.width <= 0 || clip.height <= 0) throw new Error('Screenshot section is missing or empty');
+    if (!clip || ![clip.x, clip.y, clip.width, clip.height].every(Number.isFinite) ||
+        clip.width <= 0 || clip.height <= 0) throw new Error('Screenshot section is missing or empty');
     ({ data } = await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true }));
   } else {
     const height = Math.max(viewport.height, await page.evaluate('Math.ceil(document.documentElement.scrollHeight)'));
@@ -183,11 +192,18 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
     }
   }
   const bytes = Buffer.from(data, 'base64');
+  if (!bytes.length) throw new Error('Empty screenshot');
   // Private capture callers own their exclusive 0600 writer. Existing P-suite
   // callers keep their file-writing behavior and use the same capture code.
   if (file !== undefined) {
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, bytes);
+    // Most shots share an existing QA directory. Only create a missing
+    // parent, and await the write before the gate records the file.
+    try { await writeFile(file, bytes); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, bytes);
+    }
   }
   return bytes;
 }

@@ -39,7 +39,11 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
   const within = (ms, limit) => (limits.atMost ? ms <= limit : ms < limit);
   const displayMs = limit => Number.isInteger(limit) ? limit : limit.toFixed(1);
   const bound = limit => `${limits.atMost ? 'at most' : 'under'} ${displayMs(limit)} ms`;
-  const tooLong = (tasks, timing) => tasks.filter(ms => ms >= timing.taskMs);
+  const taskEvidence = (details, measured) => {
+    const longTaskDetails = [], setupTasks = [];
+    for (const task of details) (measured(task) ? longTaskDetails : setupTasks).push(task);
+    return { longTasks: longTaskDetails.map(t => t.duration), longTaskDetails, setupTasks };
+  };
   const observerSource = `(${observeBudgetTasks.toString()})()`;
   const loadObserved = async (url, screen, ready) => {
     const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
@@ -60,7 +64,7 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
           threshold: r.quietWait.threshold, endLoad1: r.quietWait.endLoad1, skipped: r.quietWait.skipped, skipReason: r.quietWait.skipReason } } : {}),
         ...(r === row ? judgment : {}) })),
       calibration: row.calibration,
-      offendingTasks: row.longTaskDetails?.filter(t => t.duration >= row.limitMs.taskMs), ...row,
+      offendingTasks: row.offendingTasks, ...row,
       ...(attemptRows ? { attemptRows } : {}), ...judgment });
   };
   const runViewport = async (viewport, measure) => {
@@ -112,15 +116,16 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // Page start-up is not a poll; the tasks that count begin with History's arrival.
     const arrived = work[0]?.at ?? Infinity;
     const details = attributeBudgetTasks(trace.tasks, trace.timings, [{ name: 'cold history', start: arrived, end: Infinity }]);
+    const tasks = taskEvidence(details, t => t.phases.length);
     const row = { viewport: viewport.name, phase: `cold ${full.history.points.length} points`, workerRead: max(work.map(x => x.ms)), renders: renders.length, renderWorst: max(renders),
       mainThreadHistory: trace.timings.filter(x => x.reason === 'history-accept').length,
-      longTasks: details.filter(t => t.phases.length).map(t => t.duration), startup: details.filter(t => !t.phases.length).map(t => t.duration),
-      longTaskDetails: details.filter(t => t.phases.length), setupTasks: details.filter(t => !t.phases.length), frameAttributionSupported: trace.tasks.hasFrames };
+      longTasks: tasks.longTasks, startup: tasks.setupTasks.map(t => t.duration),
+      longTaskDetails: tasks.longTaskDetails, setupTasks: tasks.setupTasks, frameAttributionSupported: trace.tasks.hasFrames };
     return { row, checks: [
       { name: `${viewport.name}: the ${full.history.points.length}-point (8 MiB) history is read and validated in the worker and drawn`,
         conditions: { worker: trace.worker, historyRead: work.length >= 1, noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
       { name: `${viewport.name}: drawing the full 8 MiB history takes ${bound(timing.historyMs)} with no task on the page reaching ${displayMs(timing.taskMs)} ms (${limits.name})`,
-        conditions: { measured: renders.length > 0, finite: renders.every(Number.isFinite), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: !tooLong(row.longTasks, timing).length } },
+        conditions: { measured: renders.length > 0, finite: renders.every(Number.isFinite), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
     ] };
   };
   for (const viewport of VIEWPORTS) await runViewport(viewport, measureCold);
@@ -208,17 +213,18 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // Reads and their worker time are not renders (P4 adds the closed-trade record's).
     const renders = list => list.filter(x => !/-(accept|worker)$/.test(x.reason)).map(x => x.ms);
     const deskRenders = renders(deskPhase), histRenders = renders(histPhase);
-    const work = [...deskPhase, ...histPhase].filter(x => x.reason === 'history-worker').map(x => x.ms);
-    const mainAccept = [...deskPhase, ...histPhase].filter(x => x.reason === 'history-accept').length;
+    const measuredTimings = [...deskPhase, ...histPhase];
+    const work = measuredTimings.filter(x => x.reason === 'history-worker').map(x => x.ms);
+    const mainAccept = measuredTimings.filter(x => x.reason === 'history-accept').length;
     const historyRedraws = histPhase.filter(x => x.reason === 'history').length;
     const accountWork = deskPhase.filter(x => x.reason === 'account-worker').map(x => x.ms);
-    const accountAccept = [...deskSetup.timings, ...deskPhase, ...histPhase].filter(x => x.reason === 'account-accept').length;
+    const accountAccept = [...deskSetup.timings, ...measuredTimings].filter(x => x.reason === 'account-accept').length;
+    const tasks = taskEvidence(details, measured);
     const row = { viewport: viewport.name, phase: 'live', deskRenders: deskRenders.length, deskWorst: max(deskRenders), historyRenders: histRenders.length, historyRedraws, historyWorst: max(histRenders),
       workerReads: work.length, workerWorst: max(work), mainThreadHistory: mainAccept,
       accountReads: accountWork.length, accountWorst: max(accountWork), mainThreadAccount: accountAccept,
       accountSnapshots: account.short.points.length, accountCloses: account.daily.days.length,
-      longTasks: details.filter(measured).map(t => t.duration), windows,
-      longTaskDetails: details.filter(measured), setupTasks: details.filter(t => !measured(t)), frameAttributionSupported: trace.tasks.hasFrames };
+      longTasks: tasks.longTasks, windows, longTaskDetails: tasks.longTaskDetails, setupTasks: tasks.setupTasks, frameAttributionSupported: trace.tasks.hasFrames };
     const kept = await (await fetch(`${b.url}history.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
     row.points = kept.points.length;
     row.sizeBytes = kept.sizeBytes;
@@ -230,7 +236,7 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       { name: `${viewport.name}: a History update with the near-maximum series renders in ${bound(timing.historyMs)} (${limits.name})`,
         conditions: { redraws: historyRedraws >= 3, historyBudget: within(row.historyWorst, timing.historyMs) } },
       { name: `${viewport.name}: no task on the page reaches ${displayMs(timing.taskMs)} ms during these updates (${limits.name})`,
-        conditions: { taskBudget: !tooLong(row.longTasks, timing).length } },
+        conditions: { taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
       { name: `${viewport.name}: history is read and validated in the worker, never on the page`,
         conditions: { worker: trace.worker, historyReads: work.length >= 3, noMainThreadHistory: !mainAccept } },
       { name: `${viewport.name}: the whole account's largest history (${account.short.points.length} snapshots, ${account.daily.days.length} closes) is read and converted in its worker on every Desk update, never on the page; the task budget above covers its arrival`,
