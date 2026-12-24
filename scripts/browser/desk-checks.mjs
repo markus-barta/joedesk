@@ -1,4 +1,4 @@
-// Pure parts of P3's Desk checks (deskChecks), importable without a browser,
+// P3's Desk checks, importable without a browser,
 // so a unit test holds their expectations against the page's own render.
 // JOED-153 gate finding 7: AC-9 read a hero figure that had moved to the
 // whole-account slot, and threw before the later groups (the slot is the
@@ -8,12 +8,14 @@ import { TERMS } from '../../public/joe/terms.js';
 import { digits } from '../../public/joe/format.js';
 import { divRound, UNIT } from '../../contracts/decimal.mjs';
 import { copyText } from './shots.mjs';
+import { readAfterPaint } from './gate.mjs';
+import { readDeskRects } from './desk-disclosures.mjs';
 import { boardCaptionCell, sharesBoardCaption, sharedSectionReason, sharedSectionPhrase, householdPnlReason } from '../../public/joe/desk.js';
 import { waitingOnPrices, absentPnl } from '../../public/joe/board-state.js';
 import { statePhrase } from '../../public/joe/ui.js';
 import { capital, cellReason } from '../../public/joe/health.js';
 
-const HERO_PANELS = { 'hero.day': 'today.dayPnl', 'hero.open': 'today.openPnl', 'hero.since': 'today.totalPnl', 'hero.equity': 'today.equity' };
+export const HERO_PANELS = { 'hero.day': 'today.dayPnl', 'hero.open': 'today.openPnl', 'hero.since': 'today.totalPnl', 'hero.equity': 'today.equity' };
 const HERO_KEYS = Object.values(HERO_PANELS);
 const PNL_FIELDS = { 'hero.day': 'dayPnl', 'hero.open': 'openPnl' };
 // Expected copy and its owner in the fixture walk. Use the approved household
@@ -58,3 +60,44 @@ export const keptOnlyInAccount = d => d.keptTerm === 'keptscope' &&
   /^Read-only · paper account \(€\s31\.482,75\)/.test(d.keptCap ?? '') &&
   /^Worth €\s12\.248,00 and \$\s441,20 now\.$/.test(d.keptState ?? '') &&
   d.kpis?.[1]?.value?.replace(/\s/g, '') === '€14.997,18' && d.account?.value?.replace(/\s/g, '') === '€31.482,75';
+
+// Serialized into Chrome. Read the marks and linked or bare amounts in
+// the same layout as the boxes used to check for movement.
+function readEstimateStep(phase, boxes) {
+  // The return to exact must remove even hidden marks.
+  if (phase === 'exact') return { boxes, marks: document.querySelectorAll('.estimate-mark').length };
+  if (phase === 'restored') {
+    const rows = [...document.querySelectorAll('.desk-row')];
+    return { boxes, targets: rows.length === 3 && rows.every(e => e.getBoundingClientRect().height >= 44) };
+  }
+  const visible = [...document.querySelectorAll('.estimate-mark')].filter(e => __audit.visible(e));
+  const marks = visible.map(e => {
+    const r = e.getBoundingClientRect(), label = e.parentElement, box = label.getBoundingClientRect();
+    // Measure every other label child, including the state icon. Text
+    // nodes need a Range; the absolutely positioned mark is excluded.
+    const content = [...label.childNodes].filter(n => n !== e &&
+      (n.nodeType === 3 ? n.textContent.trim() : n.nodeType === 1 && __audit.visible(n))).map(n => {
+      if (n.nodeType === 1) return n.getBoundingClientRect();
+      const range = document.createRange(); range.selectNode(n); return range.getBoundingClientRect();
+    });
+    return { text: e.textContent, label: e.getAttribute('aria-label'), role: e.getAttribute('role'), size: parseFloat(getComputedStyle(e).fontSize), title: e.getAttribute('title'),
+      contained: [r, ...content].every(c => c.left >= box.left && c.right <= box.right && c.top >= box.top && c.bottom <= box.bottom),
+      separate: content.length > 0 && content.every(c => r.right <= c.left || r.left >= c.right || r.bottom <= c.top || r.top >= c.bottom) };
+  });
+  const money = Array.from(document.querySelectorAll('.dnums .v > .bn, .dnums .v > .fig-link > .bn'), el => {
+    const range = document.createRange(); range.selectNodeContents(el);
+    const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
+    return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
+  });
+  const step = { boxes, marks, money };
+  if (phase === 'stale') step.icon = document.querySelector('#desk-j .dnums > div').dataset.state === 'stale' &&
+    document.querySelector('#desk-j .compact-state[aria-label^="Stale"]') !== null;
+  if (phase === 'kept') step.icon = document.querySelector('#desk-j .dnums > div').dataset.state === 'broken' &&
+    document.querySelector('#desk-j .compact-state[aria-label^="Broken"]') !== null && document.querySelector('#desk-j .compact-figure .bn').textContent !== '—';
+  return step;
+}
+
+export function refreshEstimate(page, selectors, phase) {
+  const boxes = `(${readDeskRects})(${JSON.stringify(selectors)})`;
+  return readAfterPaint(page, 'await window.__joedesk.refresh()', `(${readEstimateStep})(${JSON.stringify(phase)}, ${boxes})`);
+}

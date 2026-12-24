@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
 import { scratch, discard } from './scratch.mjs';
+import { nextDeskFixture } from './hero-wording-fixtures.mjs';
 import { createJoeServer } from '../../server.mjs';
 import { panelStates } from '../../contracts/panel-state.mjs';
 import { validateContract } from '../../contracts/index.mjs';
@@ -64,13 +65,20 @@ async function openBoard(dataDir, { fleetConfig = null, history = null, fleetCon
   const port = server.address().port;
   const accepted = new Map();
   const push = async (payload, kind = 'data', expected) => {
+    const fixed = frozen;
     const checked = preflightSnapshot(kind, payload, accepted.get(kind), clock(), expected);
     const response = await fetch(`http://127.0.0.1:${port}/joe/inbox${kind === 'results' ? '/results' : ''}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const body = await response.json();
     if (response.status !== checked.status || (body.reason ?? null) !== checked.reason) {
       throw new Error(`browser ${kind} inbox disagrees with preflight: ${response.status}; ${JSON.stringify(body)}`);
     }
-    if (checked.status === 200) accepted.set(kind, { ...checked, value: { ...checked.value, receivedAt: body.receivedAt } });
+    if (checked.status === 200) {
+      // Only a ticking board may advance between preflight and HTTP.
+      if (fixed && body.receivedAt !== checked.value.receivedAt) {
+        throw new Error(`browser ${kind} inbox: expected frozen receipt ${checked.value.receivedAt}, got ${body.receivedAt}`);
+      }
+      accepted.set(kind, fixed ? checked : { ...checked, value: { ...checked.value, receivedAt: body.receivedAt } });
+    }
     return { status: response.status, body };
   };
   return {
@@ -275,21 +283,17 @@ export function wideSnapshot(snapshot, when, seq, shift = 0) {
 // ADR deferred P3 rows: one missing desk beside two observed siblings, and
 // equity with total result both unavailable when they depend on missing marks.
 export function singleMissingDesk() {
-  const payload = ingress(valid.data);
-  payload.seq = 102; payload.generatedAt = at(valid.data.receivedAt, 30); payload.safety.gateway.checkedAt = payload.generatedAt;
-  for (const source of Object.values(payload.pnlSources)) source.observedAt = payload.generatedAt;
+  const next = nextDeskFixture(valid.data), { payload } = next;
   payload.desks[0].money.equity = null; payload.desks[0].money.reasons = { equity: 'retained_values' };
   payload.totals.equity = null; payload.totals.reasons = { equity: 'family_projection_unavailable' };
-  return { feed: 'data', payload, receivedAt: payload.generatedAt, now: at(payload.generatedAt, 9) };
+  return next;
 }
 export function coupledUnavailable() {
-  const payload = ingress(valid.data);
-  payload.seq = 102; payload.generatedAt = at(valid.data.receivedAt, 30); payload.safety.gateway.checkedAt = payload.generatedAt;
-  for (const source of Object.values(payload.pnlSources)) source.observedAt = payload.generatedAt;
+  const next = nextDeskFixture(valid.data), { payload } = next;
   for (const bag of [payload.totals, ...payload.desks.map(d => d.money)]) {
     bag.equity = null; bag.totalPnl = null; bag.reasons = { equity: 'all_desk_equity_unavailable', totalPnl: 'all_desk_equity_unavailable' };
   }
-  return { feed: 'data', payload, receivedAt: payload.generatedAt, now: at(payload.generatedAt, 9) };
+  return next;
 }
 
 export { panelStates, acceptSnapshot, historyPoint, measureHistory };
