@@ -1,5 +1,6 @@
 // Board display policy layered over the unchanged producer contract selector.
-import { panelStates, panelState, MONEY_FIELDS } from './contracts/panel-state.mjs';
+import { panelStates, panelState, MONEY_FIELDS, PANELS } from './contracts/panel-state.mjs';
+import { isDecimal } from './format.js';
 import { nyDay } from './time.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 
@@ -21,7 +22,8 @@ export const notExactDash = cell => cell?.value == null && NOT_EXACT_REASONS.has
 // The board's one test for a value it may treat as current and true: shown,
 // fresh, with no reason at all (no fault and not "not exact"), not an outage's
 // last good value, and not from a source that calls itself unavailable.
-export const trustedCurrent = cell => cell?.value != null && cell.state === 'fresh' && !cell.reason && !outageValue(cell) &&
+export const trustedCurrent = cell => cell?.value != null && cell.value !== '' &&
+  (typeof cell.value !== 'number' || Number.isFinite(cell.value)) && cell.state === 'fresh' && !cell.reason && !outageValue(cell) &&
   (cell.valueSource == null || cell.valueSource.status === 'available');
 const DESKS = ['j', 'joe', 'joel'];
 export const boardDesks = data => Array.isArray(data?.desks) ? data.desks : [];
@@ -81,6 +83,8 @@ export function absentPnl(states, data, field) {
   return plainMissing('today') && DESKS.filter(id => results[id].kind === 'fault').every(plainMissing);
 }
 const positionKey = row => JSON.stringify([row.scope, row.desk, row.symbol]);
+const positionRows = rows => Array.isArray(rows) && !rows.includes(undefined) &&
+  rows.every(row => typeof row?.symbol === 'string' && row.symbol.length) ? rows : null;
 const unavailable = (cell, reason = cell.reason) => ({ ...cell, state: cell.state === 'fresh' ? 'broken' : cell.state, value: null, retained: false, reason });
 // Hiding a derived amount does not erase the observation's health/grace.
 // Keep only value-free evidence; calculations and rendering still see null.
@@ -102,23 +106,45 @@ export function withGenerationAge(cell, feed, now) {
     : cell;
 }
 
-// The shared selector expects complete containers. Supply only those shapes
-// for partial views, without synthesizing amounts or a known-empty position list.
-function selectorData(data) {
-  if (!data) return data;
+// The selector expects complete containers. Preserve usable siblings on a
+// partial board, and distinguish absent positions from a reported empty list.
+function selectorInputs(feeds, rows) {
+  const data = feeds.data?.value;
+  if (data == null) return feeds;
   const desks = boardDesks(data).filter(Boolean).map(desk => desk.money ? desk : { ...desk, money: {} });
-  const rows = data.positions?.rows;
-  const positions = Array.isArray(rows) && !rows.includes(null) && !rows.includes(undefined) ? data.positions : undefined;
-  return { ...data, desks, positions, totals: data.totals ?? {}, safety: data.safety ?? {} };
+  const value = { ...data, totals: data.totals ?? {}, safety: data.safety ?? {},
+    desks, positions: rows ? data.positions : null };
+  return { ...feeds, data: { ...feeds.data, value } };
+}
+
+// Server panels travel outside the validated document. The shared selector
+// parses retained receipts, so discard malformed anchors before selection.
+function priorPanels(previous) {
+  const panels = {};
+  for (const name of PANELS) {
+    const cell = previous?.[name];
+    if (cell) panels[name] = cell.valueReceivedAt != null && !validInstant(cell.valueReceivedAt)
+      ? { ...cell, valueReceivedAt: null } : cell;
+  }
+  return panels;
 }
 
 export function boardStates(feeds, now, previous = {}, readAt = {}) {
-  const data = selectorData(feeds.data?.value);
+  feeds ??= {};
+  previous = priorPanels(previous);
+  const data = feeds.data?.value;
+  const reportedRows = positionRows(data?.positions?.rows);
+  const rows = reportedRows ?? [];
   const symbols = feeds['fleet-config']?.value?.desks?.keep;
   const keepSymbols = Array.isArray(symbols) ? symbols : [];
-  const states = panelStates(data ? { ...feeds, data: { ...feeds.data, value: data } } : feeds, now, previous, keepSymbols);
+  const states = panelStates(selectorInputs(feeds, reportedRows), now, previous, keepSymbols);
   for (const name of ['gateway', 'halt', 'executor', 'history', 'results', 'fleet-config']) {
     const cell = states[name];
+    if ((typeof cell.value === 'number' && !Number.isFinite(cell.value)) ||
+        (cell.state === 'fresh' && !validInstant(cell.valueReceivedAt))) {
+      states[name] = unavailable(cell, 'contract_invalid');
+      continue;
+    }
     // A producer rejection can also say clock_regressed. Keep the known
     // age of an older receipt unless the read itself predates it.
     if (cell.valueReceivedAt > now || (cell.reason === 'clock_regressed' && cell.valueReceivedAt > readAt[name]))
@@ -133,6 +159,11 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   };
   const numeric = ['paperAccount', 'paperCash', 'positions', 'kept',
     ...MONEY_FIELDS.flatMap(field => [`today.${field}`, ...DESKS.map(id => `desks.${id}.${field}`)])];
+  const localDays = new Map();
+  function sessionDay(instant) {
+    if (!localDays.has(instant)) localDays.set(instant, nyDay(instant));
+    return localDays.get(instant);
+  }
   for (const name of numeric) {
     const field = name.split('.').at(-1);
     const sourceReasons = name === 'paperAccount' ? [data?.brokerAccount?.reason]
@@ -146,7 +177,13 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
         prior?.value, prior?.valueReceivedAt);
     }
     states[name] = withGenerationAge(states[name], feeds.data, now);
-    const cell = states[name];
+    let cell = states[name];
+    // A prior server panel is outside the snapshot's schema. Never let a
+    // malformed retained value turn into a number or an empty list.
+    if (cell.value != null && (name === 'positions' || name === 'kept'
+      ? !positionRows(cell.value) : cell.value.currency !== 'EUR' || !isDecimal(cell.value.amount))) {
+      states[name] = cell = unavailable(cell, 'contract_invalid');
+    }
     // Scoped exactness failures still apply when a feed/gateway failure masks
     // their reason in the shared selector. An outage cannot restore an amount.
     const inexact = [cell.reason, ...sourceReasons]
@@ -167,7 +204,7 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
       const observedAt = cell.retained ? previous[name]?.valueObservedAt ?? cell.valueReceivedAt
         : (desk?.pnlSources?.day ?? data?.pnlSources?.day)?.observedAt ?? data?.generatedAt ?? cell.valueReceivedAt;
       cell.valueObservedAt = observedAt;
-      differentDay = !validInstant(observedAt) || nyDay(observedAt) !== nyDay(now);
+      differentDay = !validInstant(observedAt) || sessionDay(observedAt) !== sessionDay(now);
     }
     if (inexact || expired || differentDay) states[name] = {
       // Preserve scoped exactness for every existing cell/health consumer.
@@ -190,7 +227,7 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   // Withhold moved rows rather than inventing new scope/desk evidence or age.
   const keep = new Set(['SXR8', 'TSLA', ...keepSymbols]);
   const affectedDesks = new Set();
-  for (const row of [...(data?.positions?.rows ?? []), ...(states.positions.value ?? []), ...(states.kept.value ?? [])]) {
+  for (const row of [...rows, ...(states.positions.value ?? []), ...(states.kept.value ?? [])]) {
     if (keep.has(row.symbol) !== (row.scope === 'keep') || (keep.has(row.symbol) && row.desk !== null))
       for (const id of row.desk ? [row.desk] : DESKS) affectedDesks.add(id);
   }
@@ -205,7 +242,7 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   }
   // An outage can retain an older position list, but current per-field
   // exactness failures still invalidate those same older fields.
-  const currentRows = new Map((data?.positions?.rows ?? []).map(row => [positionKey(row), row]));
+  const currentRows = new Map(rows.map(row => [positionKey(row), row]));
   for (const name of ['positions', 'kept']) {
     const cell = states[name];
     if (!cell.value) continue;

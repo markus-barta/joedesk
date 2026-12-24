@@ -1,6 +1,7 @@
 import { CONTRACTS, SCHEMAS, validateContract } from '../contracts/index.mjs';
 import { MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
+import { validInstant } from '../contracts/schema-validator.mjs';
 import { viennaDay, GAP_MS } from '../time.mjs';
 import { emptyContinuity, continuityClaims, validContinuity } from '../public/joe/history-continuity.js';
 import { isImmutableJson } from './account-store.mjs';
@@ -80,6 +81,9 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
   };
   const series = p => [...DESKS.map(id => p.desks[id]?.money), p.totals];
   const previousStatus = [];
+  // Flat series often repeat the same exact decimal for many buckets.
+  // Retain at most one conversion per desk/field, even on a large import.
+  const amounts = [], converted = [];
   let previousBasis = [], previousDay, previousBucket;
   let dailyLast = [], extrema = new Map();
   // A prefix count lets us prove a kept interval contains no unknown/raw gap.
@@ -130,7 +134,11 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
       if (!value || reason) continue;
       dailyLast[index] = i;
       if (summarize) continue;
-      const units = decimalUnits(value.amount);
+      if (value.amount !== amounts[index] || converted[index] === undefined) {
+        converted[index] = decimalUnits(value.amount);
+        amounts[index] = value.amount;
+      }
+      const units = converted[index];
       if (!old) extrema.set(index, { min: units, max: units, minAt: i, maxAt: i });
       else {
         if (units < old.min) { old.min = units; old.minAt = i; }
@@ -207,27 +215,48 @@ export function measureHistory(value) {
 // new row with the shared contract in bounded batches. Always check the
 // current header and ordering, including across cached and batch boundaries.
 export function validateHistory(value) {
-  if (!Array.isArray(value.points) || !Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 0)
+  return checkHistory(value, 'history_write_failed');
+}
+
+function checkHistory(value, sizeError) {
+  if (!Array.isArray(value?.points) || !Number.isSafeInteger(value.sizeBytes) || value.sizeBytes < 0)
+    throw new Error('history_write_failed');
+  if (value.compactedThrough && (!value.points.length || value.compactedThrough > value.points.at(-1)?.t))
     throw new Error('history_write_failed');
   if (value.sizeBytes > HISTORY_CAP || value.points.length > HISTORY_POINTS) throw new Error('history_size_limit');
   const overhead = envelopeOverhead(value);
-  let batch = [], bytes = overhead, previous;
+  let total = overhead + Math.max(0, value.points.length - 1);
+  const bodies = new Map();
+  let batch = [], shared = [], bytes = overhead, previous;
   function check() {
     const page = { ...value, points: batch, sizeBytes: measuredBytes(bytes) };
     if (!validateContract('history', page).ok) throw new Error('history_write_failed');
     for (const point of batch) if (isImmutableJson(point)) checked.add(point);
-    batch = []; bytes = overhead;
+    for (const point of shared) checked.add(point);
+    batch = []; shared = []; bodies.clear(); bytes = overhead;
   }
   for (const point of value.points) {
     if (!point || (previous !== undefined && point.t <= previous)) throw new Error('history_write_failed');
     previous = point.t;
-    if (checked.has(point)) continue;
     const size = pointBytes(point);
+    total += size;
+    if (checked.has(point)) continue;
+    // Replayed flat observations can share both immutable subtrees. Their
+    // only independent field is t. Check its canonical form and ordering
+    // on every row, and validate the common body in this same batch.
+    if (point.totals && bodies.get(point.desks) === point.totals && isImmutableJson(point) &&
+        Object.keys(point).length === 3 && Object.hasOwn(point, 't') &&
+        Object.hasOwn(point, 'desks') && Object.hasOwn(point, 'totals') && validInstant(point.t)) {
+      shared.push(point);
+      continue;
+    }
     if (batch.length && (batch.length >= READ_POINTS || measuredBytes(bytes + 1 + size) > READ_BYTES)) check();
     bytes += size + (batch.length ? 1 : 0);
     batch.push(point);
+    if (isImmutableJson(point)) bodies.set(point.desks, point.totals);
   }
   check();
+  if (measuredBytes(total) !== value.sizeBytes) throw new Error(sizeError);
   return value;
 }
 
@@ -268,11 +297,10 @@ export function historyRead(value, continuity) {
 }
 
 export function storedHistory(stored) {
-  const value = stored.value;
-  if (Object.keys(stored).length !== 2 || stored.format !== historyEnvelope(value).format ||
-      value.generatedAt !== value.receivedAt ||
-      measureHistory({ ...value }) !== value.sizeBytes) throw new Error('contract_invalid');
-  return validateHistory(value);
+  const value = stored?.value;
+  if (!Array.isArray(value?.points) || Object.keys(stored).length !== 2 || stored.format !== historyEnvelope(value).format ||
+      value.generatedAt !== value.receivedAt) throw new Error('contract_invalid');
+  return checkHistory(value, 'contract_invalid');
 }
 
 export function boundHistory(value, continuity = emptyContinuity()) {

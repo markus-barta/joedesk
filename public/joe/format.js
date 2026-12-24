@@ -4,6 +4,8 @@
 // Number remains available for chart geometry and non-money display.
 import { wall, VIENNA, NY } from './time.mjs';
 import { decimalUnits, roundUnits, UNIT } from './contracts/decimal.mjs';
+import common from './contracts/common.schema.json' with { type: 'json' };
+import { validDate, validInstant } from './contracts/schema-validator.mjs';
 
 export const MINUS = '−';
 export const NB = ' ';
@@ -13,15 +15,15 @@ export const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'J
 const SYMBOL = { EUR: '€', USD: '$' };
 
 export const esc = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-function unitsOf(amount) {
-  if (typeof amount !== 'string') return null;
-  try { return decimalUnits(amount); } catch { return null; }
-}
+const currencyCode = value => typeof value === 'string' && /^[A-Z]{3}$/.test(value);
+// Check display and chart inputs against the wire grammar before coercion.
+const decimal = common.$defs.decimal;
+const decimalPattern = new RegExp(decimal.pattern);
+export const isDecimal = value => typeof value === 'string' && value.length <= decimal.maxLength && decimalPattern.test(value);
 export function amountOf(money) {
-  const units = unitsOf(money?.amount);
-  return units === null ? null : units === 0n ? 0 : Number(money.amount);
+  return isDecimal(money?.amount) ? Number(money.amount) || 0 : null;
 }
-export const currencySymbol = currency => SYMBOL[currency] ?? currency;
+export const currencySymbol = currency => Object.hasOwn(SYMBOL, currency) ? SYMBOL[currency] : currency;
 
 // Decimal MB/GB/TB, rounded half-even directly from integer bytes. Promote
 // after rounding too, so 999,95 MB reads 1,0 GB rather than 1000,0 MB.
@@ -49,9 +51,8 @@ export function ledgerSize(executor) {
 // Round only the display from exact units. The broker's original decimal
 // lexeme stays byte-for-byte in the tooltip and accessible name.
 export function cashAmount(value) {
-  const units = unitsOf(value?.amount);
-  if (units === null || !value.currency) return { text: '—', title: 'Cash: —' };
-  return { text: money(units, value.currency), title: `Cash: ${value.currency} ${value.amount}` };
+  if (!isDecimal(value?.amount) || !currencyCode(value.currency)) return { text: '—', title: 'Cash: —' };
+  return { text: money(decimalUnits(value.amount), value.currency), title: `Cash: ${value.currency} ${value.amount}` };
 }
 
 function exactParts(units, d) {
@@ -99,18 +100,16 @@ export function sumByCurrency(values) {
   if (!Array.isArray(values)) return null;
   const sums = new Map();
   for (const value of values) {
-    const units = unitsOf(value?.amount);
-    if (units === null || !value.currency) return null;
-    sums.set(value.currency, (sums.get(value.currency) ?? 0n) + units);
+    if (!isDecimal(value?.amount) || !currencyCode(value.currency)) return null;
+    sums.set(value.currency, (sums.get(value.currency) ?? 0n) + decimalUnits(value.amount));
   }
   return [...sums].map(([currency, units]) => ({ currency, units }));
 }
 
 export function quantity(value) {
   // Keep every accepted digit, including fractional precision, without a float.
-  const text = String(value), units = unitsOf(text);
-  if (units === null) return '—';
-  const [whole, fraction] = (units === 0n ? text.replace(/^-/, '') : text).split('.');
+  if (!isDecimal(value)) return '—';
+  const [whole, fraction] = value.replace(/^-(?=0(?:\.0+)?$)/, '').split('.');
   return whole.replace('-', MINUS).replace(/\B(?=(\d{3})+(?!\d))/g, '.') + (fraction === undefined ? '' : `,${fraction}`);
 }
 
@@ -118,9 +117,11 @@ export function quantity(value) {
 // instants hundreds of times, so the last ones are kept (display only).
 const seen = new Map();
 const parts = (instant, zone = VIENNA) => {
+  if (typeof instant !== 'string') return null;
   const key = `${zone}|${instant}`;
   const hit = seen.get(key);
   if (hit) return hit;
+  if (!validInstant(instant)) return null;
   const [calendar, hms] = wall(instant, zone).split(' '), [h, m] = hms.split(':');
   // Intl's year is unpadded and has no era. Keep the UTC instant's
   // astronomical year, adjusting for a local December/January rollover.
@@ -135,21 +136,21 @@ const parts = (instant, zone = VIENNA) => {
   seen.set(key, p);
   return p;
 };
-export const localDay = (instant, zone = VIENNA) => parts(instant, zone).day;
-export const timeHM = (instant, zone) => parts(instant, zone).hm;
+export const localDay = (instant, zone = VIENNA) => parts(instant, zone)?.day ?? null;
+export const timeHM = (instant, zone) => parts(instant, zone)?.hm ?? '—';
 // A Vienna wall time identifies an instant except during the repeated hour
 // when summer time ends. Name that hour's offset so two real instants never
 // both read as, for example, "02:30". Ordinary times stay just as compact.
 const exactViennaTimes = new Map(), HOUR_MS = 3600000;
 export function viennaTimeHM(instant) {
-  const key = String(instant), cached = exactViennaTimes.get(key);
+  const key = instant, cached = exactViennaTimes.get(key);
   if (cached) return cached;
-  const p = parts(instant, VIENNA), at = Date.parse(instant), minute = `${p.day} ${p.hm}`;
+  const p = parts(instant, VIENNA);
+  if (!p) return '—';
+  const at = Date.parse(instant), minute = `${p.day} ${p.hm}`;
   const repeated = [-HOUR_MS, HOUR_MS].some(by => {
-    try {
-      const other = parts(new Date(at + by).toISOString(), VIENNA);
-      return `${other.day} ${other.hm}` === minute;
-    } catch { return false; } // The neighbour may cross the contract's year 0000/9999 bounds.
+    const other = parts(new Date(at + by).toISOString(), VIENNA);
+    return other && `${other.day} ${other.hm}` === minute;
   });
   let text = p.hm;
   if (repeated) {
@@ -166,11 +167,11 @@ export function viennaTimeHM(instant) {
   exactViennaTimes.set(key, text);
   return text;
 }
-export const timeHMS = (instant, zone) => parts(instant, zone).hms;
-export const dayDM = (instant, zone) => { const p = parts(instant, zone); return `${p.d}${NB}${p.mon}`; };
-export const dayDDM = (instant, zone) => { const p = parts(instant, zone); return `${p.dow} ${p.d}${NB}${p.mon}`; };
-export const dayFull = (instant, zone) => { const p = parts(instant, zone); return `${p.dow} ${p.d}${NB}${p.mon} ${p.y}`; };
-export const dateTimeFull = (instant, zone) => { const p = parts(instant, zone); return `${p.d}${NB}${p.mon} ${p.y}, ${p.hms}`; };
+export const timeHMS = (instant, zone) => parts(instant, zone)?.hms ?? '—';
+export const dayDM = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.d}${NB}${p.mon}` : '—'; };
+export const dayDDM = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.dow} ${p.d}${NB}${p.mon}` : '—'; };
+export const dayFull = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.dow} ${p.d}${NB}${p.mon} ${p.y}` : '—'; };
+export const dateTimeFull = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.d}${NB}${p.mon} ${p.y}, ${p.hms}` : '—'; };
 export const nyDayDM = instant => dayDM(instant, NY);
 
 // A row's last update, short enough for a table column and never a bare time
@@ -180,7 +181,8 @@ export const nyDayDM = instant => dayDM(instant, NY);
 const dayNumber = day => Date.parse(`${day}T00:00:00Z`) / 86400000;
 export function updatedShort(instant, today) {
   const p = parts(instant);
-  const gap = today ? dayNumber(today) - parts(instant, NY).midnight / 86400000 : null;
+  if (!p) return '—';
+  const gap = validDate(today) ? dayNumber(today) - parts(instant, NY).midnight / 86400000 : null;
   if (gap === 0) return p.hm;
   if (gap >= 1 && gap <= 6) return `${p.dow}${NB}${p.hm}`;
   return `${p.d}${NB}${p.mon}${NB}${p.hm}`;
