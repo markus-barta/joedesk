@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { once } from 'node:events';
 import fs from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { listenFixture } from '../scripts/run-server-contract.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { backupStore, migrateToV2, checkFleet } from '../release/data-migration.mjs';
 import { createReadModel } from '../server/read-model.mjs';
@@ -33,12 +34,9 @@ const cases = [
 ];
 const servers = new Map();
 async function stopServer(root) {
-  const server = servers.get(root);
-  if (!server) return;
-  await new Promise((resolve, reject) => {
-    server.close(error => error ? reject(error) : resolve());
-    server.closeAllConnections();
-  });
+  const close = servers.get(root);
+  if (!close) return;
+  await close();
   servers.delete(root);
 }
 function temporary(t) {
@@ -156,15 +154,43 @@ for (const key of ['revBefore', 'revAfter']) {
 function assertAudit(log) {
   assert.deepEqual(checkSchema(auditSchema, log, {}), []);
 }
-const cli = args => spawnSync(process.execPath, ['scripts/prepare-data.mjs', ...args], { encoding: 'utf8' });
+const prepareData = fileURLToPath(new URL('../scripts/prepare-data.mjs', import.meta.url));
+function cli(args) {
+  return new Promise((resolve, reject) => {
+    // Bound a stuck CLI without treating a suspended CI host as a slow test.
+    const timeout = 180000;
+    execFile(process.execPath, [prepareData, ...args], { timeout, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+      // A failed launch, timeout or signal must never look like an expected
+      // validation failure, even in cases that only assert the exit status.
+      if (error && (error.killed || error.signal || !Number.isInteger(error.code))) {
+        const detail = error.killed ? `timeout after ${timeout}ms` : error.signal ?? error.code;
+        reject(new Error(`prepare-data ${args[0]} failed (${detail})`, { cause: error }));
+      } else resolve({ status: error?.code ?? 0, stdout, stderr });
+    });
+  });
+}
+
+// Keep slots busy across slow and fast stores. Always wait for every child
+// to close before reporting a failure and allowing scratch cleanup to run.
+async function cliBatch(commands) {
+  const pending = commands.entries(), results = [];
+  const slots = Math.min(commands.length, 6, availableParallelism());
+  const workers = Array.from({ length: slots }, async () => {
+    for (const [index, command] of pending) results[index] = await cli(command);
+  });
+  const done = await Promise.allSettled(workers);
+  const failure = done.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  return results;
+}
+
 async function listen(dataDir, clock = () => NOW) {
   // A restart must not leave the previous server attached to this store.
   await stopServer(dataDir);
   const server = createJoeServer({ dataDir, clock, inboxToken: 'joed-58-fixture' });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  servers.set(dataDir, server);
-  return `http://127.0.0.1:${server.address().port}/joe/`;
+  const { base, close } = await listenFixture(server);
+  servers.set(dataDir, close);
+  return base + '/joe/';
 }
 
 test('JOED-118: an uninitialized installation may keep using the starter across restart', async t => {
@@ -609,29 +635,24 @@ for (const outcome of ['pending', 'failure']) test(`JOED-58 board load: reuse th
 // Snapshot each independent store and backup before starting the batch.
 // Collect every exit, including failures, before assertions or teardown.
 async function checkStores(t, fixtures) {
-  const pairs = availableParallelism() >= 4 ? 2 : 1;
-  for (let i = 0; i < fixtures.length; i += pairs) {
-    const stores = fixtures.slice(i, i + pairs).flatMap(fixture => {
-      const { source, backup } = legacy(temporary(t), fixture.config, fixture.log);
-      return [source, backup].map(path => ({ ...fixture, path, before: contents(path) }));
-    });
-    const results = await Promise.all(stores.map(({ path }) => new Promise(resolve => {
-      execFile(process.execPath, ['scripts/prepare-data.mjs', 'check-fleet', path], (error, stdout, stderr) => {
-        resolve({ status: error ? error.code : 0, stdout, stderr });
-      });
-    })));
-    for (const [j, result] of results.entries()) {
-      const { path, before, output, status, actionsOk } = stores[j];
-      assert.equal(result.status, status, result.stderr);
-      assert.equal(result.stdout.trim(), output);
-      assert.equal(result.stderr, '');
-      if (actionsOk !== undefined) {
-        const checked = checkFleet(path);
-        assert.equal(checked.ok, actionsOk);
-        assert.equal(checked.actionsOk, actionsOk);
-      }
-      assert.deepEqual(contents(path), before);
+  const stores = fixtures.flatMap((fixture, index) => {
+    const { source, backup } = legacy(temporary(t), fixture.config, fixture.log);
+    return [source, backup].map(path => ({ ...fixture, path, before: contents(path),
+      label: `check-fleet fixture ${index + 1} ${path === source ? 'source' : 'backup'}` }));
+  });
+  const results = await cliBatch(stores.map(({ path }) => ['check-fleet', path]));
+  for (const [i, store] of stores.entries()) {
+    const { path, before, output, status, actionsOk, label } = store;
+    const result = results[i];
+    assert.equal(result.status, status, `${label}: ${result.stderr}`);
+    assert.equal(result.stdout.trim(), output, label);
+    assert.equal(result.stderr, '', label);
+    if (actionsOk !== undefined) {
+      const checked = checkFleet(path);
+      assert.equal(checked.ok, actionsOk, label);
+      assert.equal(checked.actionsOk, actionsOk, label);
     }
+    assert.deepEqual(contents(path), before, label);
   }
 }
 
@@ -646,13 +667,13 @@ test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; 
   ].map(([config, output, status]) => ({ config, output: output + '\nactions ok', status })));
   const paths = legacy(temporary(t), fleet([]));
   fs.appendFileSync(join(paths.backup, 'fleet-config.json'), ' ');
-  const before = contents(paths.backup), result = cli(['check-fleet', paths.backup]);
+  const before = contents(paths.backup), root = temporary(t);
+  fs.symlinkSync(join(paths.source, 'fleet-config.json'), join(root, 'fleet-config.json'));
+  const [result, linked] = await cliBatch([['check-fleet', paths.backup], ['check-fleet', root]]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /backup_digest_mismatch/);
   assert.deepEqual(contents(paths.backup), before);
-  const root = temporary(t);
-  fs.symlinkSync(join(paths.source, 'fleet-config.json'), join(root, 'fleet-config.json'));
-  assert.equal(cli(['check-fleet', root]).status, 1);
+  assert.equal(linked.status, 1);
 });
 
 test('JOED-58 check-fleet: actions ok for absent/full logs; actions invalid for bad JSON, schema or entries; read-only', async t => {
@@ -667,35 +688,33 @@ test('JOED-58 check-fleet: actions ok for absent/full logs; actions invalid for 
     return { config, log, actionsOk, status: actionsOk ? 0 : 1, output: fleetLine + '\nactions ' + (actionsOk ? 'ok' : 'invalid') };
   })));
   const paths = legacy(temporary(t), { ...fleet([]), mode: 'PRIVATE_FIELD_SENTINEL' }, { ...audit, entries: [{}] });
-  const before = contents(paths.source), result = cli(['check-fleet', paths.source]);
+  const before = contents(paths.source), result = await cli(['check-fleet', paths.source]);
   assert.equal(result.status, 1);
   assert.equal(result.stdout.trim(), 'fleet invalid: $.mode/const\nactions invalid');
   assert.equal(result.stderr, '');
   assert.deepEqual(contents(paths.source), before);
 });
 
-test('JOED-58 prepare-data: specific codes and value-free validator details replace generic usage', t => {
+test('JOED-58 prepare-data: specific codes and value-free validator details replace generic usage', async t => {
   const paths = legacy(temporary(t), { ...fleet([]), mode: 'PRIVATE_FIELD_SENTINEL' });
   const snapshot = join(temporary(t), 'snapshot.json'); fs.writeFileSync(snapshot, JSON.stringify(ingress()));
   const args = ['migrate-v2', '--offline', paths.backup, paths.destination, snapshot, NOW];
-  const invalid = cli(args);
+  const [invalid, receipt, offline] = await cliBatch([args, [...args.slice(0, -1), 'invalid'], ['verify', paths.backup]]);
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stderr.trim(), 'Data preparation failed: migration_fleet_invalid: $.mode/const');
   for (const forbidden of ['PRIVATE_FIELD_SENTINEL', paths.backup, 'Use backup', 'usage']) assert.equal(invalid.stderr.includes(forbidden), false);
-  const receipt = cli([...args.slice(0, -1), 'invalid']);
   assert.equal(receipt.status, 1);
   assert.match(receipt.stderr, /migration_receipt_required/);
-  const offline = cli(['verify', paths.backup]);
   assert.equal(offline.status, 1);
   assert.match(offline.stderr, /offline_writers_must_be_stopped/);
   fs.writeFileSync(snapshot, '{"private-json-sentinel":');
-  const malformed = cli(args);
+  const malformed = await cli(args);
   assert.equal(malformed.status, 1);
   assert.equal(malformed.stderr.trim(), 'Data preparation failed: input_json_invalid');
   assert.equal(fs.existsSync(paths.destination), false);
   const valid = legacy(temporary(t), fleet([]));
   fs.writeFileSync(snapshot, JSON.stringify(ingress()));
-  const migrated = cli(['migrate-v2', '--offline', valid.backup, valid.destination, snapshot, NOW]);
+  const migrated = await cli(['migrate-v2', '--offline', valid.backup, valid.destination, snapshot, NOW]);
   assert.equal(migrated.status, 0, migrated.stderr);
   assert.equal(JSON.parse(migrated.stdout).schema, 'inspr.joe.household.v2');
   assert.deepEqual(checkFleet(valid.destination), { ok: true, added: [], errors: [], actionsOk: true });
