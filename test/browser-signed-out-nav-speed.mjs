@@ -9,19 +9,24 @@ import { parseArgs, previewCases } from '../scripts/preview-capture.mjs';
 test('only successful static imports get private browser caching across signed-out reloads', async () => {
   // Exercise the real routing callback without starting the executable.
   const source = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('  const assets ='), end = source.indexOf('  await page.setFetch(', start);
+  assert.ok(start >= 0 && end > start, 'exercise the actual signed-out asset routing callback');
   const board = { url: 'http://fixture/joe/' }, failures = [], calls = [];
-  let handler;
+  let handler, bodyReads = 0;
   const browser = {
     on(fn) { handler = fn; },
     send(method, params) {
       calls.push({ method, ...structuredClone(params) });
-      if (method === 'Fetch.getResponseBody') return { body: 'module', base64Encoded: false };
+      if (method === 'Fetch.getResponseBody') { bodyReads++; return { body: 'module', base64Encoded: false }; }
     },
   };
-  runInNewContext(source.slice(source.indexOf('  const assets ='), source.indexOf('  await page.setFetch(')), {
-    board, browser, page: { owns: () => true }, URL, Buffer, failures, endpoints: ['state.json'], nonAuthOnly: null, only: null,
+  runInNewContext(source.slice(start, end), {
+    board, browser, page: { owns: id => id === 'page' }, URL, Buffer, failures, endpoints: ['state.json'], nonAuthOnly: null, only: null,
     f: { data: { receivedAt: 'now' } }, reason: null, fail503: true,
   });
+  assert.equal(typeof handler, 'function');
+  await handler({ method: 'Fetch.requestPaused', sessionId: 'detached' });
+  assert.deepEqual(calls, [], 'detached sessions cannot populate the cache');
   const request = async (path, response = {}, method = 'GET') => {
     await handler({ method: 'Fetch.requestPaused', sessionId: 'page', params: {
       requestId: 'request', request: { url: new URL(path, board.url).href, method }, ...response } });
@@ -29,11 +34,16 @@ test('only successful static imports get private browser caching across signed-o
   };
   const headers = [{ name: 'Cache-Control', value: 'no-store' }, { name: 'X-Content-Type-Options', value: 'nosniff' }];
   for (const path of ['app.js?v=1', 'app.css', 'v/1/time.mjs', 'v/1/market-calendar.json', 'contracts/data.schema.json', 'vendor/calver/display.json']) {
+    const before = bodyReads;
     assert.equal((await request(path)).interceptResponse, true);
     await request(path, { responseStatusCode: 503, responseHeaders: headers });
     assert.equal((await request(path)).interceptResponse, true);
+    await request(path, { responseStatusCode: 200, responseHeaders: headers, responseErrorReason: 'Aborted' });
+    assert.equal((await request(path)).interceptResponse, true);
+    assert.equal(bodyReads, before, 'failed and aborted responses have no cacheable body');
     await request(path, { responseStatusCode: 200, responseHeaders: headers });
     const cached = await request(path);
+    assert.equal(bodyReads, before + 1);
     assert.equal(cached.method, 'Fetch.fulfillRequest');
     assert.equal(cached.body, Buffer.from('module').toString('base64'));
     assert.deepEqual(cached.responseHeaders, [{ name: 'Cache-Control', value: 'private, max-age=3600, immutable' }, headers[1]]);
@@ -110,7 +120,8 @@ test('account initial read reports live details, pointer, storage and worker fai
     __audit: { visible: Boolean }, localStorage: { getItem() { reads++; return '1'; } },
     matchMedia: () => ({ matches: true }), window: { __joedesk: { accountWorker: () => true, timings: [] } },
   };
-  const read = view => structuredClone(runInNewContext(`(${accountState})('${view}')`, context));
+  const inspect = runInNewContext(`(${accountState})`, context);
+  const read = view => structuredClone(inspect(view));
   const initial = read('initial');
   assert.deepEqual(initial.pointer, { coarse: true, fine: false, touch: false });
   assert.equal(initial.hintStored, '1');

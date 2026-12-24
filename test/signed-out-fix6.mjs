@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, beforeEach } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { setImmediate } from 'node:timers/promises';
 import { htmlDocument, builders } from './fixtures/preview-dom.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
 beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
@@ -47,7 +48,15 @@ for (const pending of [false, true]) test(`JOED-173 fix6 version feedback and cl
   const hostAttributes = doc.querySelector('[data-product-version]').attributes;
   Object.defineProperty(hostAttributes, Symbol.iterator, { value: function* () { for (const [name, value] of Object.entries(this)) yield { name, value }; } });
   const old = new Map(['document', 'getComputedStyle', 'MutationObserver', 'matchMedia', 'navigator'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  t.after(() => { stopVersion?.(); boardSession.observe('version', good); for (const [key, value] of old) { if (value) Object.defineProperty(globalThis, key, value); else delete globalThis[key]; } });
+  t.after(() => {
+    try { stopVersion?.(); boardSession.observe('version', good); }
+    finally {
+      for (const [key, value] of old) {
+        if (value) Object.defineProperty(globalThis, key, value);
+        else delete globalThis[key];
+      }
+    }
+  });
   Object.defineProperties(globalThis, {
     document: { value: doc, configurable: true }, getComputedStyle: { value: () => ({ getPropertyValue: () => '#aa9900' }), configurable: true },
     MutationObserver: { value: class { observe() {} }, configurable: true }, matchMedia: { value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }), configurable: true },
@@ -60,11 +69,13 @@ for (const pending of [false, true]) test(`JOED-173 fix6 version feedback and cl
   }
   const V = await import(`../public/joe/version-display.js?fix6-${pending}`); stopVersion = V.initVersionDisplay();
   const host = doc.querySelector('[data-product-version]'); host.fire('click');
-  for (let i = 0; i < 8; i++) await Promise.resolve();
+  // Drain clipboard continuations without guessing their promise depth.
+  await setImmediate();
+  assert.equal(host.dataset.copyState, pending ? 'copying' : 'copied');
   boardSession.observe('version', { auth: true });
   const atFreeze = JSON.stringify([host.attributes, host.dataset, host.innerHTML, host.textContent]);
   if (pending) release(new Error('clipboard refused after freeze'));
-  for (let i = 0; i < 8; i++) await Promise.resolve();
+  await setImmediate();
   t.mock.timers.tick(3000);
   assert.equal(JSON.stringify([host.attributes, host.dataset, host.innerHTML, host.textContent]), atFreeze);
   assert.equal(invalidTimerReceivers, 0, 'browser timers require the global receiver');

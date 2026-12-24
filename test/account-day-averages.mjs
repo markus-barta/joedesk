@@ -13,6 +13,23 @@ const october = (...amounts) => acceptAccountHistory(body([], amounts.flatMap((a
 }))).daily;
 const line = (s, shown = full, narrow = false) => htmlDocument(windowHtml(s, shown, s, narrow)).querySelector('#acctDaily #acctAverages');
 
+test('a zero balance, a rounded zero average and no daily comparisons stay distinct', () => {
+  const s = october('0', '0', '0.00000001', null, '0', '0', '0');
+  const up = [-Infinity, s.t[2]], empty = [s.t[2] + 1, s.t[3] - 1], flat = [s.t[3], Infinity];
+  assert.deepEqual(dailyAverages(s, up), { upAvg: 0n, downAvg: null, upCount: 1, downCount: 0 });
+  assert.deepEqual(dailyAverages(s, flat), { upAvg: null, downAvg: null, upCount: 0, downCount: 0 });
+  assert.equal(dailyAverages(s, empty), null);
+  assert.equal(dailyAverages(s, [s.t[2], s.t[3]]), null, 'a missing day cannot manufacture a loss');
+  for (const narrow of [false, true]) {
+    const item = line(s, up, narrow);
+    assert.equal(words(item.textContent), 'Average up day <€ 0,01');
+    assert.ok(item.querySelector('.acct-fig.gain'));
+    assert.equal(item.querySelector('.loss'), null);
+    assert.equal(line(s, flat, narrow), null);
+    assert.equal(line(s, empty, narrow), null);
+  }
+});
+
 test('only visible pairs count and each direction has its own divisor, excluding flat days', () => {
   const s = october('900', '100', '150', '120', '120', '200', '1');
   const want = { upAvg: units('65'), downAvg: units('-30'), upCount: 2, downCount: 1 };
