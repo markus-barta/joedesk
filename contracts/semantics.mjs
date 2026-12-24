@@ -1,6 +1,7 @@
 import { decimalUnits } from './decimal.mjs';
 import { gatewayReason } from './gateway.mjs';
-import { viennaDay } from './vienna-date.mjs';
+import { validInstant } from './schema-validator.mjs';
+import { beforeDay, coverageDay, viennaDay } from './vienna-date.mjs';
 import resultsSchema from './results.schema.json' with { type: 'json' };
 
 const PARTIAL_REASONS = resultsSchema.properties.days.items.properties.partialReasons.items.enum;
@@ -25,7 +26,10 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
       if (value.fx.quote !== value.currency) fail(path, 'fxCurrency');
     }
     if (Object.hasOwn(value, 'rate') && Object.hasOwn(value, 'base') && decimalUnits(value.rate) <= 0n) fail(path, 'positiveFxRate');
-    Object.entries(value).forEach(([k, v]) => walk(v, `${path}.${k}`));
+    for (const key of Object.keys(value)) {
+      const child = value[key];
+      if (child && typeof child === 'object') walk(child, `${path}.${key}`);
+    }
   }
   walk(payload, '$');
   if (['data', 'history', 'results'].includes(kind)) {
@@ -97,6 +101,8 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
         checkPhaseBNull(desk.money[field], own?.reason, `$.desks[${i}].money.${field}`);
       });
     }
+    const gateway = payload.safety.gateway;
+    const sessionReason = gatewayReason(gateway, payload.generatedAt);
     payload.positions?.rows.forEach((p, i) => {
       if ((KEEP.includes(p.symbol) && p.scope !== 'keep') || (p.scope === 'keep' && p.desk !== null)) fail(`$.positions.rows[${i}]`, 'keepExcluded');
       if (p.scope === 'stage0' && !DESKS.includes(p.desk) && !(p.desk === null && p.reasons?.desk)) fail(`$.positions.rows[${i}]`, 'deskRequired');
@@ -104,19 +110,18 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
       for (const field of ['quantity', 'mark', 'marketValue', 'dayPnl', 'openPnl']) {
         checkPhaseBNull(p[field], p.reasons?.[field], `$.positions.rows[${i}].${field}`);
         if (Object.hasOwn(p, field)) unavailable(p[field], `$.positions.rows[${i}].${field}`,
-          p.reasons?.[field] || (gatewayReason(payload.safety.gateway, payload.generatedAt) && payload.positions.reason));
+          p.reasons?.[field] || (sessionReason && payload.positions.reason));
       }
       for (const field of ['mark', 'marketValue', 'dayPnl', 'openPnl']) {
         if (p[field] && p.mark && p[field].currency !== p.mark.currency) fail(`$.positions.rows[${i}].${field}`, 'nativeCurrency');
       }
     });
-    const gateway = payload.safety.gateway;
     if (gateway && !gateway.apiSessionReady && !gateway.reason) fail('$.safety.gateway.reason', 'reasonRequired');
     if (gateway?.apiSessionReady && gateway.reason) fail('$.safety.gateway', 'contradictorySession');
     // An advancing envelope cannot confirm an absent or relayed old check.
     // Validate producer-relative age here; selectors add server elapsed time
     // since the last advancing generation without mixing the two clocks.
-    if (gatewayReason(gateway, payload.generatedAt)) {
+    if (sessionReason) {
       payload.desks.forEach((desk, i) => {
         if (desk.moneyEvidence) fail(`$.desks[${i}].moneyEvidence`, 'sessionUnavailable');
       });
@@ -147,10 +152,9 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
   }
   if (kind === 'history') {
     if (payload.reason === 'history_compacted' && !payload.compactedThrough) fail('$.compactedThrough', 'required');
-    let previous = -Infinity;
+    // Schema validation guarantees fixed-width, canonical UTC instants.
     payload.points.forEach((p, i) => {
-      if (Date.parse(p.t) <= previous) fail(`$.points[${i}].t`, 'strictOrder');
-      previous = Date.parse(p.t);
+      if (i && p.t <= payload.points[i - 1].t) fail(`$.points[${i}].t`, 'strictOrder');
       checkBag(p.totals, `$.points[${i}].totals`);
       Object.entries(p.desks).forEach(([id, d]) => checkBag(d.money, `$.points[${i}].desks.${id}.money`));
       checkDeskSum(DESKS.map(id => p.desks[id]), p.totals, `$.points[${i}].totals`);
@@ -161,7 +165,8 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
     // Ingress gets the trusted server receipt from acceptSnapshot; served
     // validation uses the persisted receipt, never a reader's current clock.
     const receipt = stage === 'ingress' ? receivedAt : payload.receivedAt;
-    const today = receipt ? viennaDay(receipt) : null;
+    const today = validInstant(receipt) ? coverageDay(receipt) : null;
+    if (receipt !== undefined && !today) fail('$.receivedAt', 'date-time');
     const seen = new Set();
     const closed = new Map();
     payload.trades.forEach((t, i) => {
@@ -169,17 +174,18 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
       if (seen.has(t.id)) fail(`${at}.id`, 'uniqueTrade');
       seen.add(t.id);
       if (KEEP.includes(t.symbol)) fail(`${at}.symbol`, 'keepExcluded');
-      if (Date.parse(t.openedAt) > Date.parse(t.closedAt)) fail(at, 'tradeTimeOrder');
+      if (t.openedAt > t.closedAt) fail(at, 'tradeTimeOrder');
       if (decimalUnits(t.quantity) <= 0n) fail(`${at}.quantity`, 'positive');
       ['grossEur', 'feesEur', 'netEur'].forEach(f => eur(t[f], `${at}.${f}`));
       if (t.entryPrice.currency !== t.exitPrice.currency || t.fx.base !== t.entryPrice.currency) fail(at, 'fxCurrency');
-      if (decimalUnits(t.feesEur.amount) < 0n) fail(`${at}.feesEur`, 'nonnegative');
-      if (decimalUnits(t.grossEur.amount) - decimalUnits(t.feesEur.amount) !== decimalUnits(t.netEur.amount)) fail(at, 'netAfterFees');
+      const fees = decimalUnits(t.feesEur.amount), net = decimalUnits(t.netEur.amount);
+      if (fees < 0n) fail(`${at}.feesEur`, 'nonnegative');
+      if (decimalUnits(t.grossEur.amount) - fees !== net) fail(at, 'netAfterFees');
       const key = `${viennaDay(t.closedAt)}|${t.desk}`;
       const sum = closed.get(key) ?? { trades: 0, realisedNet: 0n, fees: 0n };
       sum.trades++;
-      sum.realisedNet += decimalUnits(t.netEur.amount);
-      sum.fees += decimalUnits(t.feesEur.amount);
+      sum.realisedNet += net;
+      sum.fees += fees;
       closed.set(key, sum);
     });
     // Partial days have incomplete numbers. Full days cover every
@@ -190,7 +196,7 @@ export function checkSemantics(kind, payload, stage, errors, receivedAt) {
       const at = `$.days[${i}]`;
       if (seenDays.has(day.date)) fail(`${at}.date`, 'uniqueDay');
       seenDays.add(day.date);
-      if (today && day.date < today && day.coverage === 'partial' && !day.partialReasons?.length)
+      if (today && beforeDay(day.date, today) && day.coverage === 'partial' && !day.partialReasons?.length)
         fail(`${at}.partialReasons`, 'partialReasonsRequired');
       if (day.partialReasons) {
         if (day.coverage !== 'partial') fail(`${at}.partialReasons`, 'partialCoverageRequired');

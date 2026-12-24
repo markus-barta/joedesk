@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import './fixtures/preview-dom.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
-const { createFeed } = await import('../public/joe/feed.js');
-const { statusPresentation } = await import('../public/joe/health.js');
-const { readJSON, createBoardSession, boardSession } = await import('../public/joe/transport.js');
-const { createBoardSettings } = await import('../public/joe/board-settings-write.js');
-const { history: accountHistory } = await import('./fixtures/account-fixtures.mjs');
+const [{ createFeed }, { statusPresentation }, { readJSON, createBoardSession, boardSession, serverClock, startAuthProbe, classifyResponse },
+  { createBoardSettings }, { history: accountHistory }] = await Promise.all([
+  import('../public/joe/feed.js'), import('../public/joe/health.js'), import('../public/joe/transport.js'),
+  import('../public/joe/board-settings-write.js'), import('./fixtures/account-fixtures.mjs'),
+]);
 
 function testFeed(t, options = {}, onChange = () => {}) {
   const feed = createFeed(onChange, undefined, '', options);
@@ -33,8 +34,10 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 const payloadFor = url => url.includes('state.json') ? { serverNow: stamp, feeds: { data: { value: fixture.data } }, panels: {} }
   : url.includes('actions.json') ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] }
     : url.includes('fleet-config') ? fixture['fleet-config'] : url.includes('history.json') ? fixture.history : fixture.results;
-function reply(url, headers = { 'X-Joe-Server-Now': stamp }) {
-  return { status: 200, ok: true, headers: new Headers({ ...headers, 'X-Joe-Received-At': stamp, ETag: '"fixture"' }),
+const replyHeaders = headers => new Headers({ ...headers, 'X-Joe-Received-At': stamp, ETag: '"fixture"' });
+const standardHeaders = replyHeaders({ 'X-Joe-Server-Now': stamp });
+function reply(url, headers) {
+  return { status: 200, ok: true, headers: headers ? replyHeaders(headers) : standardHeaders,
     json: async () => payloadFor(String(url)) };
 }
 function scheduler(t) {
@@ -86,6 +89,126 @@ test('a redirected response from another origin cannot supply a board clock', as
   assert.equal(result.status, 0);
   assert.equal(result.evidence, 'NO_EVIDENCE');
   assert.equal(result.clock, null);
+});
+
+test('only canonical stamps or a real HTTP date can anchor the board clock', () => {
+  const date = 'Wed, 14 Oct 2026 17:42:22 GMT';
+  for (const bad of ['', '0', '2026-02-29T12:00:00.000Z', '2026-10-14', '2026-10-14T17:42:22Z']) {
+    const headers = new Headers({ 'X-Joe-Server-Now': bad, Date: 'Mon, 30 Feb 2026 17:42:22 GMT' });
+    assert.equal(serverClock(headers), null);
+    headers.set('Date', date);
+    assert.deepEqual(serverClock(headers), { at: stamp, precise: false });
+  }
+  assert.deepEqual(serverClock(new Headers({ 'X-Joe-Server-Now': stamp, Date: date })), { at: stamp, precise: true });
+  assert.equal(serverClock({}), null);
+  const payload = payloadFor('state.json');
+  const session = createBoardSession();
+  assert.equal(session.accept('state', null), true);
+  assert.equal(classifyResponse('./state.json', null), 'NO_EVIDENCE');
+  assert.equal(classifyResponse('./state.json', { status: '200', payload }), 'NO_EVIDENCE');
+  payload.feeds.data.generatedAdvancedAt = null;
+  assert.equal(classifyResponse('./state.json', { status: 200, payload }), 'NO_EVIDENCE');
+});
+
+test('failed reads detach the caller and deadline on every retry, including late JSON completion', async t => {
+  const clock = scheduler(t), caller = new AbortController();
+  const read = fetcher => readJSON('./data.json', { signal: caller.signal }, { fetcher, text: true });
+  const clean = () => {
+    assert.deepEqual(getEventListeners(caller.signal, 'abort'), []);
+    assert.equal(clock.deadlines.size, 0);
+  };
+  for (const fail of [() => { throw new Error('offline'); }, () => ({ status: 200, text: async () => '{' }),
+    () => ({ status: 200, json: async () => { throw new Error('body'); } })]) {
+    assert.equal((await read(fail)).status, 0);
+    clean();
+  }
+  const held = heldRead();
+  let serialized = false;
+  const pending = read(() => ({ status: 200, json: held.read }));
+  await held.started;
+  assert.equal(getEventListeners(caller.signal, 'abort').length, 1);
+  clock.expire();
+  assert.equal((await pending).timedOut, true);
+  clean();
+  held.release({ toJSON() { serialized = true; } });
+  assert.equal((await read(() => reply('results.json'))).status, 200);
+  clean();
+  assert.equal(serialized, false);
+});
+
+test('pausing a probe aborts the active request and a late success after resume cannot reload', async t => {
+  const clock = scheduler(t), session = createBoardSession(), held = heldRead();
+  let signal, reloads = 0;
+  const stop = startAuthProbe(session, { read: s => { signal = s; return held.read(); }, reload: () => { reloads++; } });
+  t.after(stop);
+  session.observe('state', { status: 401 });
+  clock.expire(30000);
+  await held.started;
+  stop.pause();
+  assert.equal(signal.aborted, true);
+  stop.resume();
+  held.release({ status: 200, payload: payloadFor('state.json') });
+  await turn();
+  assert.equal(reloads, 0);
+  assert.deepEqual([...clock.deadlines.values()].map(timer => timer.ms), [60000]);
+  stop(); stop.resume();
+  assert.equal(clock.deadlines.size, 0);
+});
+
+test('partial worker replies release overlapping reads even when worker teardown throws', async t => {
+  const { indexResults } = await import('../public/joe/results-model.js');
+  const clock = scheduler(t), calls = [];
+  let worker;
+  property(t, 'Worker', class {
+    constructor() { worker = this; }
+    postMessage() {}
+    terminate() { throw new Error('already terminated'); }
+  });
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return reply(url); });
+  const document = { seq: fixture.results.seq, receivedAt: stamp };
+  const truncated = indexResults(fixture.results);
+  delete truncated.trades.offsets;
+  for (const index of [{ meta: document }, truncated, {}]) {
+    calls.length = 0;
+    const feed = testFeed(t);
+    const pending = [feed.refreshResults(), feed.refreshHistory(), feed.refreshResults()];
+    const outcome = index.meta ? { state: 'ok', document } : { state: 'error', reason: 'refresh_failed', document: null };
+    worker.onmessage({ data: { kind: 'results', index, status: { '/joe/results.json': outcome } } });
+    await Promise.all(pending);
+    assert.equal(feed.usesWorker(), false);
+    assert.deepEqual(calls.sort(), ['./history-continuity.json', './history.json', './results.json']);
+    assert.equal(feed.feeds.results.value.index.trades.n, fixture.results.trades.length);
+    assert.equal(feed.feeds.history.value.columns.n, fixture.history.points.length);
+    assert.equal(clock.deadlines.size, 0);
+  }
+});
+
+test('bad metadata and missing fleet headers preserve the accepted records until a clean retry', async t => {
+  const clock = scheduler(t);
+  property(t, 'Worker', undefined);
+  let bad = false;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!bad) return reply(url);
+    if (url.includes('fleet')) return { ...reply(url), headers: undefined };
+    const payload = payloadFor(url);
+    payload.feeds.data.generatedAdvancedAt = '2026-02-30T00:00:00.000Z';
+    payload.serverNow = '2026-10-14T16:42:22.000Z';
+    return { ...reply(url), json: async () => payload };
+  });
+  const feed = testFeed(t);
+  const refresh = () => Promise.all([feed.refreshState(), feed.refreshFleet()]);
+  await refresh();
+  const prior = { ...feed.feeds };
+  for (const fail of [true, false]) {
+    bad = fail;
+    await refresh();
+    for (const name of ['data', 'fleet-config']) {
+      assert.equal(feed.feeds[name].value, prior[name].value);
+      assert.equal(feed.feeds[name].reason, bad ? 'contract_invalid' : null);
+    }
+    assert.equal(feed.now(), stamp);
+    assert.equal(clock.deadlines.size, 0);
+  }
 });
 
 test('a late auxiliary read cannot rewind a newer server clock before state arrives', async t => {
@@ -509,9 +632,12 @@ test('JOED-173 fix1 Medium: transport is registered in package modules and pinne
 });
 
 for (const route of ['state.json', 'history.json', 'results.json', 'account-history.json', 'healthz']) {
-  for (const [name, response] of Object.entries(authResponses)) test(`JOED-173 shared boundary: ${route}, ${name}`, async t => {
-    t.mock.method(globalThis, 'fetch', async (_url, init) => { assert.equal(init.redirect, 'manual'); return response(); });
-    const res = await readJSON(`https://board.example/joe/${route}`);
+  for (const [name, response] of Object.entries(authResponses)) test(`JOED-173 shared boundary: ${route}, ${name}`, async () => {
+    let redirect;
+    const res = await readJSON(`https://board.example/joe/${route}`, {}, {
+      fetcher: (_url, init) => { redirect = init.redirect; return response(); },
+    });
+    assert.equal(redirect, 'manual');
     assert.equal(res.auth, true);
     assert.equal(res.payload, undefined, 'sign-in responses never become documents');
   });

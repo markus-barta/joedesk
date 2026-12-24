@@ -7,7 +7,7 @@ import { acceptRead } from './contracts/read.mjs';
 import { REASONS } from './contracts/index.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { boardStates } from './board-state.js';
-import { toColumns, sessionCloses, DESK_IDS } from './history-model.js';
+import { toColumns, sessionCloses, DESK_IDS, FIELDS } from './history-model.js';
 import { indexResults } from './results-model.js';
 import { acceptActions } from './settings-model.js';
 
@@ -21,6 +21,40 @@ const NO_CLOCK = '1970-01-01T00:00:00.000Z';
 
 export { serverClock } from './transport.js';
 import { readJSON, createBoardSession, documentRegressed, AUTH_FAILURE } from './transport.js';
+
+// Check the transfer envelope before publishing columns. The worker has
+// already validated the wire document, so this check is independent of size.
+const hasColumns = (group, length, fields) => fields.every(key => {
+  const column = group?.[key];
+  return (Array.isArray(column) || ArrayBuffer.isView(column)) && column.length === length;
+});
+
+function completeReply(kind, data, document, reason) {
+  if (reason !== null && !REASONS.includes(reason)) return false;
+  const meta = kind === 'results' ? data.index?.meta : data.meta;
+  if (!document) return data.kind === kind && reason !== null && (kind === 'results' ? data.index : data.meta) === null;
+  if (!Number.isSafeInteger(document.seq) || document.seq < 1 || !validInstant(document.receivedAt)) return false;
+  if (data.generatedAdvancedAt != null && (!validInstant(data.generatedAdvancedAt) || data.generatedAdvancedAt > document.receivedAt)) return false;
+  if (data.kind === 'unchanged') return true;
+  if (meta?.seq !== document.seq || meta.receivedAt !== document.receivedAt || !validInstant(meta.generatedAt)) return false;
+  if (kind === 'results') {
+    const { trades, agg, dates, close, netPrefix, symbols, symbolDesks } = data.index;
+    if (!Array.isArray(dates) || !Number.isSafeInteger(meta.trades) || meta.trades < 0 || trades?.n !== meta.trades) return false;
+    const cells = dates.length * DESK_IDS.length;
+    return hasColumns(trades, trades.n, ['desk', 'date', 'closedAt', 'openedAt', 'net', 'gross', 'fees']) &&
+      trades.offsets?.length === trades.n + 1 && typeof trades.blob === 'string' && trades.offsets[trades.n] === trades.blob.length &&
+      hasColumns(agg, cells, ['count', 'won', 'lost', 'net', 'gross', 'fees', 'winSum', 'lossSum', 'best', 'worst']) &&
+      hasColumns(close, cells, ['amount', 'state', 'entry']) && close.at?.length === dates.length && netPrefix?.length === dates.length &&
+      Array.isArray(symbols) && symbolDesks?.length === symbols.length && data.index.partialDays instanceof Set &&
+      data.index.missingDays instanceof Set && data.index.partialDetails instanceof Map;
+  }
+  const { columns, closes } = data;
+  const amounts = [...FIELDS, 'equityUnits'];
+  return Number.isSafeInteger(meta.points) && meta.points >= 0 && columns?.n === meta.points &&
+    hasColumns(columns, columns.n, ['t', 'continuous']) && Array.isArray(columns.basisKeys) &&
+    hasColumns(columns.totals, columns.n, amounts) && DESK_IDS.every(id => Array.isArray(closes?.[id]) &&
+      hasColumns(columns.desks?.[id], columns.n, [...amounts, 'basis', 'identified']));
+}
 
 export function createFeed(onChange, measure = () => {}, version = '', { actionsWanted = () => false, session = createBoardSession() } = {}) {
   let anchor = null, serverPanels = {}, clockWarnings = [], fleetTag = null;
@@ -53,7 +87,13 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     reads.set(kind, promise);
     return promise;
   };
-  const now = () => frozen ? frozen.now : (anchor ? new Date(Math.round(anchor.serverMs + performance.now() - anchor.perf)).toISOString() : null);
+  const now = () => {
+    if (frozen) return frozen.now;
+    if (!anchor) return null;
+    const instant = new Date(Math.round(anchor.serverMs + performance.now() - anchor.perf));
+    const year = instant.getUTCFullYear();
+    return year >= 0 && year <= 9999 ? instant.toISOString() : null;
+  };
   const settle = (key, value) => { feeds[key] = value; };
   // Keep the accepted snapshot or index together with its original receipt.
   // Neither sequence nor receipt may go backwards.
@@ -70,8 +110,8 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // state.json's serverNow owns the clock once it has answered; until then
   // any other read's stamp (or, failing that, its HTTP date) anchors it.
   function anchorTo(serverNow, source, perf = performance.now()) {
-    const ms = Date.parse(serverNow ?? '');
-    if (!Number.isFinite(ms)) return;
+    if (!validInstant(serverNow) || !Number.isFinite(perf)) return;
+    const ms = Date.parse(serverNow);
     // Independent bodies can finish in either order. Compare their clocks
     // at the same monotonic instant, but allow state to report real rollback.
     if (!anchor || source === 'state' || (source === 'stamp' && anchor.source === 'date') ||
@@ -83,7 +123,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // Its stamp can invalidate its own receipt without rewinding the board.
   const readAt = {};
   function anchorFrom(res, kind) {
-    if (kind) readAt[kind] = res.clock?.precise ? res.clock.at : null;
+    if (kind) readAt[kind] = res.clock?.precise && validInstant(res.clock.at) ? res.clock.at : null;
     if (res.clock) anchorTo(res.clock.at, res.clock.precise ? 'stamp' : 'date', res.at);
   }
 
@@ -98,14 +138,14 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       onChange('data'); return;
     }
     const started = performance.now();
-    const accepted = acceptRead('data', d.value
+    const accepted = acceptRead('data', d.value != null
       ? { status: 200, payload: d.value, receivedAt: d.value.receivedAt, generatedAdvancedAt: d.generatedAdvancedAt, gatewayProgress: d.gatewayProgress, reason: d.reason ?? undefined }
-      : { status: 503, payload: { reason: d.reason }, reason: d.reason ?? undefined });
+      : { status: 503, reason: d.reason ?? 'contract_invalid' });
     // The clock and last-good panels belong to the same validated snapshot.
     // A clean re-serve may still clear a rejection or report clock rollback.
     if (retainOnFailure('data', accepted.value, accepted.reason)) return;
     settle('data', accepted);
-    if (accepted.value !== d.value) { onChange('data'); return; }
+    if (accepted.value !== d.value || (d.value === null && !REASONS.includes(d.reason))) { onChange('data'); return; }
     if (validInstant(res.payload.serverNow)) anchorTo(res.payload.serverNow, 'state', res.at);
     else anchorFrom(res);
     // History and results have their own worker-fed reads; only the data panels carry over.
@@ -129,10 +169,11 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
   // otherwise silently skip the read (for example after a rejected push).
   const workerReads = new Map();
   function discardWorker() {
-    worker?.terminate?.();
+    const discarded = worker;
     worker = null;
     for (const complete of workerReads.values()) complete(false);
     workerReads.clear();
+    try { discarded?.terminate?.(); } catch { /* The reads have already been released. */ }
   }
   const readInWorker = (kind, message) => new Promise(resolve => {
     // Allow the worker's own 15 s fetch deadline and parsing time. If the
@@ -148,6 +189,8 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       const kind = ['unchanged', 'blocked'].includes(data?.kind) ? data.feed : data?.kind;
       const pending = workerReads.get(kind);
       if (!pending) return;
+      let handled = true;
+      const fallback = () => { handled = false; discardWorker(); };
       workerReads.delete(kind);
       try {
         const paths = kind === 'history' ? ['/joe/history.json', '/joe/history-continuity.json'] : ['/joe/results.json'];
@@ -156,19 +199,21 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
         for (const [key, status] of evidence) {
           if (status) session.accept(key, status);
         }
-        if (data.kind === 'blocked') return;
-        if (evidence.some(([, status]) => !['auth', 'ok', 'error'].includes(status?.state))) return;
+        if (!active()) return;
+        if (data.kind === 'blocked' || evidence.some(([, status]) => !['ok', 'error'].includes(status?.state))) return fallback();
         const status = data.status?.[`/joe/${kind}.json`], document = status?.document;
         const prior = feeds[kind]?.value;
         const reason = status?.reason ?? data.reason ?? null;
-        if (!session.accepting() || evidence.some(([, s]) => s?.auth === true)) return;
+        // Never replace a complete index or columns with a partial transfer.
+        // Dropping the worker also drops its cache before the page retries.
+        if (!completeReply(kind, data, document, reason)) return fallback();
+        const same = prior && document?.seq === prior.seq && document?.receivedAt === prior.receivedAt;
+        if (data.kind === 'unchanged' && !same) { handled = false; return; }
         anchorFrom(data, kind);
         measure(`${kind}-worker`, data.ms);
         // A failed worker read can re-send the old points without their
         // continuity. Keep the page's columns until a successful re-serve.
-        const same = prior && document?.seq === prior.seq && document?.receivedAt === prior.receivedAt;
         if (data.kind === 'unchanged' || (kind === 'history' && same && reason)) {
-          if (!same) return;
           settle(kind, { ...feeds[kind], reason,
             ...(data.generatedAdvancedAt ? { generatedAdvancedAt: data.generatedAdvancedAt } : {}) });
           onChange(kind); return;
@@ -177,7 +222,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
         if (kind === 'results') { settle('results', resultsFeed(data.index, reason, data.generatedAdvancedAt)); onChange('results'); return; }
         settle('history', { value: data.meta ? { ...data.meta, columns: data.columns, closes: data.closes } : null, reason });
         onChange('history');
-      } finally { pending(true); }
+      } finally { pending(handled); }
     };
     worker.onerror = worker.onmessageerror = () => {
       if (!worker) return;
@@ -235,7 +280,7 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     // Only a conditional response for the validated saved document can clear
     // a rejection. Its receipt still belongs to the original read.
     if (res.status === 304 && fleetTag && feeds['fleet-config']?.value && res.headers?.get('ETag') === fleetTag) {
-      const reason = header && !REASONS.includes(header) ? 'contract_invalid' : header;
+      const reason = header !== null && !REASONS.includes(header) ? 'contract_invalid' : header;
       if (feeds['fleet-config'].reason !== reason) {
         settle('fleet-config', { ...feeds['fleet-config'], reason });
         onChange('fleet');
@@ -243,14 +288,15 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
       return;
     }
     const accepted = acceptRead('fleet-config', res.status === 200
-      ? { status: 200, payload: res.payload, reason: header, receivedAt: res.headers.get('X-Joe-Received-At') ?? undefined }
-      : { status: res.status, redirected: res.redirected, payload: res.payload }, feeds['fleet-config']);
-    if (res.status === 200 && accepted.value && accepted.value === res.payload) {
+      ? { status: 200, payload: res.payload, reason: header, receivedAt: res.headers?.get('X-Joe-Received-At') ?? undefined }
+      : { status: res.status, redirected: res.redirected, payload: res.payload });
+    if (accepted.value) {
       fleetTag = res.headers.get('ETag');
       const path = res.headers.get('X-Joe-Fleet-Source-Path'), kind = res.headers.get('X-Joe-Fleet-Source-Kind');
       fleetSource = { path: path && /^\/[\x20-\x7e]{1,200}$/.test(path) ? path : null, kind: ['stored', 'example'].includes(kind) ? kind : null };
     }
-    settle('fleet-config', accepted);
+    settle('fleet-config', accepted.value ? accepted : { ...feeds['fleet-config'], reason: accepted.reason,
+      value: feeds['fleet-config']?.value ?? null });
     onChange('fleet');
   }); }
 

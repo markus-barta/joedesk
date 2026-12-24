@@ -1,6 +1,8 @@
 // All JSON reads use this boundary, on the page and in workers. Authentication
 // evidence is separate from a bad document or an unavailable board server.
-import { validateContract, REASONS } from './contracts/index.mjs';
+import { REASONS } from './contracts/index.mjs';
+import { acceptRead } from './contracts/read.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
 
 export const AUTH_FAILURE = 'AUTH_FAILURE';
 export const AUTHENTICATED = 'AUTHENTICATED';
@@ -11,16 +13,18 @@ function validBody(url, response) {
   const path = new URL(url, 'https://board/joe/').pathname, body = response.payload;
   if (path === '/joe/state.json') {
     const data = body?.feeds?.data;
-    return Boolean(data && (data.value ? validateContract('data', data.value).ok
-      : data.value === null && REASONS.includes(data.reason)));
+    if (data?.value === null) return REASONS.includes(data.reason);
+    if (!data?.value) return false;
+    return acceptRead('data', { status: 200, payload: data.value, reason: data.reason,
+      generatedAdvancedAt: data.generatedAdvancedAt, gatewayProgress: data.gatewayProgress }).value === data.value;
   }
   return false;
 }
 
 export function classifyResponse(url, response = {}) {
-  if (response.crossedOrigin) return NO_EVIDENCE;
+  if (!response || response.crossedOrigin) return NO_EVIDENCE;
   if (response.auth === true || AUTH.has(response.status)) return AUTH_FAILURE;
-  if (!(response.status >= 200 && response.status < 300)) return NO_EVIDENCE;
+  if (!Number.isInteger(response.status) || response.status < 200 || response.status >= 300) return NO_EVIDENCE;
   try { return validBody(url, response) ? AUTHENTICATED : NO_EVIDENCE; }
   catch { return NO_EVIDENCE; }
 }
@@ -28,10 +32,15 @@ export function classifyResponse(url, response = {}) {
 const AUTH = new Set([301, 302, 303, 307, 308, 401, 403]);
 const HTML = /^\s*(?:<!doctype\s+html\b|<!--|<\/?[a-z][\w:-]*(?:\s|\/?>))/i;
 export function serverClock(headers) {
-  const own = headers?.get('X-Joe-Server-Now');
-  if (own && Number.isFinite(Date.parse(own))) return { at: own, precise: true };
-  const date = headers?.get('Date');
-  return date && Number.isFinite(Date.parse(date)) ? { at: new Date(Date.parse(date)).toISOString(), precise: false } : null;
+  if (typeof headers?.get !== 'function') return null;
+  const own = headers.get('X-Joe-Server-Now');
+  if (validInstant(own)) return { at: own, precise: true };
+  // Require a real HTTP date. Date.parse also normalizes impossible dates
+  // and accepts bare numbers and local times.
+  const date = headers.get('Date');
+  if (typeof date !== 'string' || date.length !== 29) return null;
+  const instant = new Date(date);
+  return instant.toUTCString() === date ? { at: instant.toISOString(), precise: false } : null;
 }
 
 export async function readJSON(url, init = {}, { text = false, fetcher = (...args) => fetch(...args), timeoutMs = 15000 } = {}) {
@@ -69,7 +78,11 @@ export async function readJSON(url, init = {}, { text = false, fetcher = (...arg
             if (controller.signal.aborted) return { status: 0 };
             if (ok && HTML.test(body)) return { status: 401, auth: true, clock, at };
             payload = JSON.parse(body);
-          } else { payload = await response.json(); if (text) body = JSON.stringify(payload); }
+          } else {
+            payload = await response.json();
+            if (controller.signal.aborted) return { status: 0 };
+            if (text) body = JSON.stringify(payload);
+          }
         } catch { if (ok) return { status: 0, httpStatus: response.status, clock, at }; }
         return { status: response.status, payload, ...(text ? { text: body } : {}), headers: response.headers,
           ...(ok ? { auth: false } : {}), clock, at };
@@ -100,7 +113,7 @@ export function createBoardSession() {
     epoch: () => epoch,
     accepting: () => !frozen,
     observe(_key, response = {}) {
-      if (!frozen && !response.crossedOrigin && (response.auth === true || AUTH.has(response.status) || response.evidence === AUTH_FAILURE)) {
+      if (!frozen && response && !response.crossedOrigin && (response.auth === true || AUTH.has(response.status) || response.evidence === AUTH_FAILURE)) {
         frozen = true; epoch++;
         for (const listener of listeners) listener();
       }
@@ -116,14 +129,14 @@ export const PROBE_RELOAD_KEY = 'joe-auth-probe-reloads-v1';
 const RELOAD_WINDOW_MS = 10 * 60 * 1000;
 // One normal, validated protected read. This never accepts data into a store.
 export function startAuthProbe(session, {
-  read = () => readJSON('/joe/state.json'),
+  read = signal => readJSON('/joe/state.json', { signal }),
   reload = () => globalThis.location.reload(),
   storage = () => globalThis.sessionStorage,
   now = () => Date.now(),
   schedule = (fn, ms) => setTimeout(fn, ms),
   cancel = id => clearTimeout(id),
 } = {}) {
-  let timer = null, stopped = false, paused = false, pending = false, delay = 30000, pageReloads = 0, storageFailed = false;
+  let timer = null, stopped = false, paused = false, pending = null, delay = 30000, pageReloads = 0, storageFailed = false;
   const history = () => {
     if (storageFailed) return null;
     try {
@@ -141,10 +154,10 @@ export function startAuthProbe(session, {
   async function probe() {
     timer = null;
     if (stopped || paused || pending || !session.signedOut()) return;
-    pending = true;
+    pending = new AbortController();
     try {
-      const response = await read();
-      if (stopped || paused) return;
+      const response = await read(pending.signal);
+      if (stopped || paused || pending.signal.aborted) return;
       if (classifyResponse('/joe/state.json', response) === AUTHENTICATED) {
         const entries = history();
         if (!allowed(entries)) { stopped = true; return; }
@@ -159,7 +172,7 @@ export function startAuthProbe(session, {
       }
     } catch { /* Network/storage/reload failure leaves the marked document. */ }
     finally {
-      pending = false;
+      pending = null;
       if (!stopped && !paused) {
         delay = Math.min(delay * 2, 120000);
         arm();
@@ -170,7 +183,12 @@ export function startAuthProbe(session, {
   arm();
   // A cached document keeps its subscription, backoff and reload guard. Only
   // disposal is permanent; neither resume nor a late read can undo it.
-  const pause = () => { paused = true; if (timer !== null) cancel(timer); timer = null; };
+  const pause = () => {
+    paused = true;
+    pending?.abort();
+    if (timer !== null) cancel(timer);
+    timer = null;
+  };
   return Object.assign(() => { stopped = true; pause(); unsubscribe(); }, {
     pause,
     resume() { paused = false; arm(); },

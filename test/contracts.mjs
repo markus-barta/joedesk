@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CONTRACTS, SCHEMAS, SCHEMA_FILES, REASONS, validateContract, validateAndRetain } from '../contracts/index.mjs';
-import { resolveRef } from '../contracts/schema-validator.mjs';
+import { checkSchema, resolveRef, validDate, validInstant } from '../contracts/schema-validator.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
-import { decimalUnits } from '../contracts/decimal.mjs';
-import { panelState, panelStates, MONEY_FIELDS } from '../contracts/panel-state.mjs';
+import { acceptRead } from '../contracts/read.mjs';
+import { decimalUnits, divRound, roundUnits, unitsDecimal } from '../contracts/decimal.mjs';
+import { missingResultsDays } from '../contracts/vienna-date.mjs';
+import { feedAge, panelState, panelStates, MONEY_FIELDS, PANELS } from '../contracts/panel-state.mjs';
 import positionsNull from '../fixtures/positions-null.json' with { type: 'json' };
 import './validation-v1.mjs';
 import './pin-staging.mjs';
@@ -93,6 +95,94 @@ test('one closed reason enum is used everywhere, including field errors', () => 
   const data = copy(samples.data);
   data.totals.reasons = { equity: 'new-unreviewed-reason' };
   rejects(validateContract('data', data), 'enum', '$.totals.reasons.equity');
+});
+
+test('schema references stay local to their registry and never walk inherited properties', () => {
+  const ref = Object.freeze({ $ref: 'fixture#/a~1b/~0' });
+  const files = type => Object.freeze({ fixture: Object.freeze({ 'a/b': { '~': { type } } }) });
+  const numbers = files('number'), strings = files('string');
+  for (const registry of [numbers, strings, numbers]) {
+    assert.deepEqual(checkSchema(ref, 5, registry), registry === numbers ? [] : [{ path: '$', rule: 'type' }]);
+  }
+  for (const path of ['constructor', '#/toString', '#/__proto__', '#bad', '#/a~2b', '#/a#b'])
+    assert.throws(() => resolveRef(path, {}, {}), TypeError);
+  for (const value of [NaN, Infinity, -Infinity, null, '', '0']) assert.equal(checkSchema(ref, value, numbers)[0].rule, 'type');
+  assert.deepEqual(checkSchema({ type: 'string', maxLength: 1 }, '𐐀', {}), []);
+  assert.equal(checkSchema({ type: 'string', maxLength: 1 }, '𐐀x', {})[0].rule, 'maxLength');
+});
+
+test('sparse arrays reject at their original indices before semantics, with bounded ordered diagnostics', () => {
+  for (const [kind, field] of [['data', 'desks'], ['history', 'points'], ['results', 'trades'], ['results', 'days']]) {
+    const payload = copy(samples[kind]);
+    delete payload[field][0];
+    rejects(validateContract(kind, payload), 'required', `$.${field}[0]`);
+  }
+  const history = { ...samples.history, points: new Array(64) };
+  const expected = Array.from({ length: 32 }, (_, i) => ({ path: `$.points[${i}]`, rule: 'required' }));
+  for (let i = 0; i < 2; i++) assert.deepEqual(validateContract('history', history).errors, expected);
+});
+
+test('exact decimal limits, signed ties and invalid inputs do not depend on floating point', () => {
+  for (const value of ['9'.repeat(32), '-' + '9'.repeat(22) + '.00000001', '-0.00000001', '0.00000001'])
+    assert.equal(unitsDecimal(decimalUnits(value)), value);
+  for (const value of [NaN, Infinity, 1, null, [], ['1'], '', '+0', '00', '1.', '1e0', '1\n', '9'.repeat(33)])
+    assert.throws(() => decimalUnits(value), TypeError);
+  assert.equal(unitsDecimal(decimalUnits('-0.00000000')), '0');
+  for (const sign of [-1n, 1n]) {
+    assert.equal(divRound(5n * sign, -2n), -3n * sign);
+    for (let digits = 0; digits < 8; digits++) {
+      const step = 10n ** BigInt(8 - digits);
+      assert.equal(roundUnits(sign * (step / 2n - 1n), digits), 0n);
+      assert.equal(roundUnits(sign * step / 2n, digits), sign * step);
+    }
+  }
+  assert.equal(roundUnits(-1n, 8), -1n);
+  for (const d of [-1, 9, 0.1, null, NaN]) assert.throws(() => roundUnits(1n, d), TypeError);
+  assert.throws(() => divRound(1n, 0n), TypeError);
+});
+
+test('canonical calendar bounds and Vienna coverage survive leap centuries and year rollover', () => {
+  for (const date of ['0000-02-29', '0001-01-01', '2000-02-29', '9999-12-31']) {
+    assert.ok(validDate(date));
+    assert.ok(validInstant(date + 'T23:59:59.999Z'));
+  }
+  for (const date of ['0001-02-29', '1900-02-29', '2100-02-29', '2000-00-01', '2000-01-00', '2000-04-31', '2000-13-01']) {
+    assert.equal(validDate(date), false);
+    assert.equal(validInstant(date + 'T00:00:00.000Z'), false);
+  }
+  for (const time of ['24:00:00', '23:60:00', '23:59:60']) assert.equal(validInstant(`2000-02-29T${time}.000Z`), false);
+  const receivedAt = '9999-12-31T23:00:00.000Z';
+  const trades = [receivedAt, '0000-02-29T01:00:00.000Z', '0999-12-31T23:59:00.000Z',
+    '0001-01-01T00:00:00.000Z', at, at, '9999-12-31T22:59:59.999Z'].map(closedAt => ({ closedAt }));
+  assert.deepEqual(missingResultsDays({ trades, days: [{ date: '0001-01-01' }] }, receivedAt),
+    ['0000-02-29', '1000-01-01', '2026-10-14', '9999-12-31']);
+  rejects(validateContract('results', ingress(samples.results), { stage: 'ingress', receivedAt: '2026-02-29' }),
+    'date-time', '$.receivedAt');
+});
+
+test('invalid reads preserve trusted receipts and panel ages never leak NaN or present missing values as fresh', () => {
+  const previous = Object.freeze({ value: samples.data, generatedAdvancedAt: at });
+  for (const patch of [{ reason: '' }, { receivedAt: later }, { generatedAdvancedAt: later },
+    { generatedAdvancedAt: '2026-02-30T00:00:00.000Z' }, { gatewayProgress: { checkedAt: at, advancedAt: at, initialAgeMs: NaN } }]) {
+    const read = acceptRead('data', { status: 200, payload: samples.data, ...patch }, previous);
+    assert.deepEqual(read, { ...previous, reason: 'contract_invalid' });
+    assert.equal(read.value, previous.value);
+  }
+  assert.equal(acceptRead('data', null, previous).reason, 'refresh_failed');
+  for (const invalid of [NaN, '', null, '2026-02-30T00:00:00.000Z']) {
+    assert.equal(feedAge(previous, invalid), null);
+    assert.equal(panelState(previous, null, 'refresh_failed', later, 0, invalid).ageSeconds, null);
+    assert.equal(panelState({ receivedAt: invalid }, false, null, later).state, 'broken');
+  }
+  assert.equal(panelState(previous, NaN, null, at).value, null);
+  assert.equal(panelState(previous, null, 'refresh_failed', later, Infinity, at).value, null);
+  for (const value of [false, 0]) assert.equal(panelState(previous, value, null, at).value, value);
+  for (const data of [null, {}, { desks: [null, { id: 'j' }], positions: { rows: [null] } }]) {
+    const states = panelStates({ data: { value: data }, 'fleet-config': { value: {} } }, at, null);
+    assert.deepEqual(Object.keys(states), PANELS);
+    for (const cell of Object.values(states)) assert.ok(cell.ageSeconds === null || Number.isFinite(cell.ageSeconds));
+    assert.equal(states.positions.value, null);
+  }
 });
 
 test('rev 7 executor: rev 6 payloads remain valid; the reason enum is append-only', () => {

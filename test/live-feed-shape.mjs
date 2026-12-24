@@ -33,12 +33,18 @@ function liveRow(symbol, desk, position, price, currency, scope = 'stage0') {
     mark: { amount: String(price), currency }, marketValue: { amount: (position * price).toFixed(2), currency },
     dayPnl: null, openPnl: { amount: (position * 0.31).toFixed(2), currency }, updatedAt: valid.receivedAt, reasons: { dayPnl: 'not_exact_yet' } };
 }
-function liveSnapshot(edit = null) {
+// Build the common producer shape once. Edits and validation still run on
+// independent, freshly parsed wire documents.
+const liveText = (() => {
   const data = structuredClone(valid);
   data.source.label = 'hsb0 joe-board-pusher (paper Gateway projection)';
   for (const desk of data.desks) { desk.action = SENTENCES[0]; delete desk.learning; delete desk.heartbeatAt; }
   data.positions.rows = [liveRow('NVDA', 'j', 5, 181.2, 'USD'), liveRow('AMD', 'joel', -12, 142.07, 'USD'), liveRow('KO', 'joel', 3, 70.12, 'USD'),
     liveRow('SXR8', null, 20, 612.4, 'EUR', 'keep'), liveRow('TSLA', null, 1, 441.2, 'USD', 'keep')];
+  return JSON.stringify(data);
+})();
+function liveSnapshot(edit = null) {
+  const data = JSON.parse(liveText);
   if (edit) edit(data);
   const check = validateContract('data', data);
   assert.ok(check.ok, JSON.stringify(check.errors?.slice(0, 3)));
@@ -54,6 +60,35 @@ const store = (events = null) => {
 };
 const at = seconds => new Date(Date.parse(valid.generatedAt) + seconds * 1000).toISOString();
 const snapshot = (seconds, desks) => ({ generatedAt: at(seconds), source: { label: 'paper' }, desks });
+
+test('partial snapshots and malformed retained panels cannot supply fresh money or empty position counts', () => {
+  const data = liveSnapshot(), now = data.receivedAt;
+  const key = 'desks.j.equity';
+  const partial = { ...data, desks: [{ ...data.desks[0], money: { equity: { amount: '', currency: 'EUR' } } }, null, data.desks[2]] };
+  const states = context(partial).states;
+  assert.equal(states[key].reason, 'contract_invalid');
+  assert.equal(states[key].value, null);
+  assert.equal(states['today.equity'].value, null);
+  assert.equal(states['desks.joel.equity'].state, 'fresh');
+  const unavailable = { ...data, safety: {} };
+  const prior = { [key]: { value: data.desks[0].money.equity, valueReceivedAt: { toString: null } } };
+  const untrusted = boardStates({ data: { value: unavailable } }, now, prior)[key];
+  assert.equal(untrusted.valueReceivedAt, null);
+  assert.equal(untrusted.ageSeconds, null);
+  assert.equal(untrusted.value, null);
+  for (const bad of [NaN, {}, [null], Array(1), [{ symbol: '' }]]) {
+    const previous = { positions: { value: bad, valueReceivedAt: now }, [key]: { value: bad, valueReceivedAt: now } };
+    const selected = boardStates({ data: { value: unavailable } }, now, previous);
+    for (const name of [key, 'positions']) {
+      assert.equal(selected[name].value, null);
+      assert.equal(selected[name].reason, 'contract_invalid');
+    }
+  }
+  const empty = { ...data, positions: { ...data.positions, rows: [] } };
+  assert.deepEqual(context(empty).states.positions.value, []);
+  assert.equal(context({ ...data, positions: {} }).states.positions.value, null);
+  assert.equal(data.positions.rows.length, 5);
+});
 
 test('JOED-206 desk changes: the pusher’s valuation sentences are never a desk change', () => {
   assert.deepEqual([...PUSHER_STATUS], SENTENCES, 'the producer’s whole vocabulary, in one list');

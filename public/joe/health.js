@@ -3,6 +3,7 @@
 // contracts/panel-state.mjs; this module only ranks what the states say.
 import { feedAge, panelState } from './contracts/panel-state.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
+import { validInstant } from './contracts/schema-validator.mjs';
 import { isRTH } from './time.mjs';
 import { age } from './format.js';
 import { NOT_EXACT_REASONS, stoppedData, classifyDays, classifyCells, boardDesks } from './board-state.js';
@@ -79,7 +80,7 @@ export const CELL_REASON = Object.freeze({
   ledger_unreconciled: 'desk ledger not reconciled',
   position_stale: 'position update is old',
 });
-export const cellReason = reason => CELL_REASON[reason] ?? 'not available';
+export const cellReason = reason => typeof reason === 'string' && Object.hasOwn(CELL_REASON, reason) ? CELL_REASON[reason] : 'not available';
 export const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 const FALLBACK_COPY = 'the operator must check the details';
 const DESKS = ['j', 'joe', 'joel'];
@@ -119,8 +120,10 @@ export function brokerCheckAge(states, data) {
 // The data feed's own freshness, from the shared selector: receipt age, or the
 // generation-progress age when the producer froze. A rejection is ranked apart.
 export function dataAge(feeds, now) {
-  const value = feeds.data?.value;
+  const value = feeds?.data?.value;
   if (!value) return { receipt: null, frozen: null };
+  if (!validInstant(now) || !validInstant(value.receivedAt) || !validInstant(value.generatedAt))
+    return { receipt: null, frozen: null, state: 'broken', reason: 'contract_invalid' };
   if (value.receivedAt > now) return { receipt: null, frozen: null, state: 'broken', reason: 'clock_regressed' };
   const cell = panelState({ ...feeds.data, reason: null }, value.generatedAt, null, now);
   return { receipt: feedAge(feeds.data, now), frozen: cell.ageSeconds, state: cell.state, reason: cell.reason };
@@ -171,8 +174,9 @@ export function localBoardHealth(states, feeds, now) {
   // Scoped stalls have no independent age; a fresh envelope cannot date them.
   if (CARRIED_CELLS.some(name => observation(states[name]).retained || stoppedData(states[name]))) return { tone: 'yellow', reason: 'retained_values' };
   if (boardDesks(data).some(desk => desk?.state === 'stuck')) return { tone: 'yellow', reason: 'retained_values' };
-  if (isRTH(now) && !todayHolds(states, data)) return { tone: 'yellow', reason: 'day_pending' };
+  if (receipt === null) return { tone: 'yellow', reason: 'refresh_failed' };
   if (isRTH(now)) {
+    if (!todayHolds(states, data)) return { tone: 'yellow', reason: 'day_pending' };
     const opens = Object.values(classifyCells(states, data, 'openPnl'));
     if (opens.some(open => open.kind === 'fault')) return { tone: 'yellow', reason: 'open_fault_rth' };
     if (opens.some(open => open.kind !== 'exact')) return { tone: 'yellow', reason: 'open_unavailable_rth' };
@@ -245,7 +249,7 @@ export function boardDiagnostics(states, feeds, now) {
   }
   const gateway = data.safety?.gateway;
   const broker = brokerState(states, data);
-  const { receipt, frozen } = dataAge(feeds, now);
+  const { receipt, frozen, reason: ageReason } = dataAge(feeds, now);
   if (states.halt?.value === true) problems.push(`The emergency stop is on${data.safety?.haltReason ? `: ${cellReason(data.safety.haltReason, states)}` : ''}.`);
   if (broker.word === 'down' || broker.word === 'degraded') problems.push(`The broker connection is ${broker.word === 'down' ? 'down' : 'unstable'}: ${cellReason(gateway.reason, states)}.`);
   else if (broker.word === 'unsure') {
@@ -255,7 +259,7 @@ export function boardDiagnostics(states, feeds, now) {
       : `The broker connection last checked in ${age(gatewayAge)} ago; the current connection is unconfirmed.`);
   }
   if (feeds.data.reason === 'auth_required') problems.push('The sign-in has expired; reload the page to sign in again. The board shows the last good numbers.');
-  else if (data.receivedAt > now) problems.push(`${capital(cellReason('clock_regressed'))} · age unknown.`);
+  else if (receipt === null) problems.push(`${capital(cellReason(ageReason))} · age unknown.`);
   else if (feeds.data.reason === 'refresh_failed' || feeds.data.reason === 'route_not_found') problems.push(`The board could not load new numbers (${cellReason(feeds.data.reason, states)}); it shows the last good numbers.`);
   else if (feeds.data.reason) problems.push(`The last update was not used (${cellReason(feeds.data.reason, states)}); the board shows the last good numbers.`);
   if (frozen > receipt && frozen >= STALE_AFTER_S) problems.push(`The numbers have not changed for ${age(frozen)}, although updates arrive.`);
@@ -271,7 +275,7 @@ export function boardDiagnostics(states, feeds, now) {
     else if (cell?.value == null && cell?.reason && !notExact(cell)) problems.push(`${LABEL[id]}’s money is unavailable: ${cellReason(cell.reason, states)}.`);
   }
   for (const desk of boardDesks(data)) if (desk?.state === 'stuck') problems.push(`${desk.label} is stuck: ${STUCK_REASON}.`);
-  if (isRTH(now)) {
+  if (validInstant(now) && isRTH(now)) {
     // The same classifier as the light: each Today fault, household or desk, once.
     const days = classifyDays(states, data);
     if (days.today.kind === 'fault') problems.push(`${PNL_COPY.day} is unavailable during New York regular hours: ${cellReason(days.today.reason ?? data.pnlSources?.day?.reason ?? 'feed_not_received', states)}.`);

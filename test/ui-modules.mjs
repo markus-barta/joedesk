@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { runInNewContext, Script } from 'node:vm';
 import { validateContract } from '../contracts/index.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { observeBudgetTasks, attributeBudgetTasks } from '../scripts/browser/budget-tasks.mjs';
@@ -62,6 +62,8 @@ const { measure, lineCount } = await import('./fixtures/text-width.mjs');
 const { isCanonicalJoeHost } = await import('../public/joe/host.js');
 const health = await import('../public/joe/health.js');
 const hm = await import('../public/joe/history-model.js');
+const resultsModel = await import('../public/joe/results-model.js');
+const settingsModel = await import('../public/joe/settings-model.js');
 const { HS, historyChart, downsample, historyPointDetails, initHistoryInput, initHistoryControls, historyPreset, historyAxis, historyQuery, readHistoryRoute } = await import('../public/joe/history.js');
 const { axis } = await import('../public/joe/chart.js');
 const { diffDesk, createObservedEvents, learningLine } = await import('../public/joe/events.js');
@@ -87,6 +89,15 @@ const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.u
 const valid = read('valid.json');
 const ingress = value => { const copy = structuredClone(value); delete copy.receivedAt; return copy; };
 const at = (base, seconds) => new Date(Date.parse(base) + seconds * 1000).toISOString();
+// The warm starting document is identical across scenarios. Clone its
+// accepted representation so every test can still edit its own board.
+const warm = acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt);
+assert.equal(warm.status, 200);
+
+// Compile each simulated runner once. Every invocation still uses a new
+// VM context, page, trace and mock clock.
+const boardRunner = new Script(`(${runBudget.toString()})`);
+const resultsRunner = new Script(`(${runResultsBudget.toString()})`);
 
 // The browser's view of the server: the shared acceptance and selector, with
 // the previous accepted cells as retained last-good values.
@@ -95,7 +106,7 @@ function board(fixture, { cold = false, display = false } = {}) {
     results: { value: null, reason: 'feed_not_received' }, history: { value: structuredClone(valid.history) } };
   let previous = {};
   if (!cold) {
-    feeds.data = acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt);
+    feeds.data = structuredClone(warm);
     previous = panelStates(feeds, valid.data.receivedAt);
   }
   if (fixture.transportReason) feeds[fixture.feed] = { ...feeds[fixture.feed], reason: fixture.transportReason };
@@ -180,6 +191,86 @@ test('format: unavailable values cannot become zero, an arrow or a partial curre
   }
   assert.equal(format.sumByCurrency([good, , good]), null);
   assert.deepEqual(format.sumByCurrency(Object.freeze([good, { ...good, amount: '-1.00000001' }])), [{ currency: 'EUR', units: 0n }]);
+});
+
+test('malformed clocks and currency codes cannot borrow cached labels or appear as valid amounts', () => {
+  const stamp = valid.data.receivedAt;
+  assert.equal(format.viennaTimeHM(stamp), '19:42');
+  for (const bad of [null, '', NaN, [stamp], '2026-02-29T00:00:00.000Z', '2026-10-14']) {
+    for (const render of [format.timeHM, format.timeHMS, format.dayDM, format.dayDDM, format.dayFull,
+      format.dateTimeFull, format.viennaTimeHM, format.updatedShort]) assert.equal(render(bad), '—');
+    assert.equal(format.localDay(bad), null);
+    assert.equal(health.dataAge({ data: { value: valid.data } }, bad).receipt, null);
+  }
+  for (const currency of ['constructor', ' ', 'eur', ['EUR'], 123]) {
+    const bad = { currency, amount: '0' };
+    assert.equal(format.cashAmount(bad).text, '—');
+    assert.equal(format.sumByCurrency([bad]), null);
+  }
+  assert.equal(health.cellReason('constructor'), 'not available');
+  assert.equal(format.quantity(['1']), '—');
+  assert.equal(format.viennaTimeHM(stamp), '19:42');
+});
+
+test('History leaves invalid prices and undated rows out of both exact observations and drawings', () => {
+  const t = valid.data.receivedAt;
+  const row = (amount, instant = t) => {
+    const money = Object.fromEntries(hm.FIELDS.map(field => [field, { amount, currency: 'EUR' }]));
+    return { t: instant, totals: money, desks: { j: { money } } };
+  };
+  for (const bad of [null, NaN, Infinity, '0x10', '1e3', '00', ' ', '', '0.000000001']) {
+    const cols = hm.toColumns([row(bad)]);
+    for (const col of [cols.desks.j, cols.totals]) {
+      for (const field of hm.FIELDS) assert.ok(Number.isNaN(col[field][0]), field);
+      assert.equal(col.equityUnits[0], null);
+    }
+    assert.equal(hm.meaningful(cols, 'j', 0), false);
+  }
+  assert.equal(hm.toColumns(null).n, 0);
+  const damaged = hm.toColumns([null, , row('123', '2026-02-30T12:00:00.000Z')]);
+  assert.ok(damaged.t.every(Number.isNaN));
+  assert.deepEqual(hm.sessionCloses(damaged, 'j', 'totalPnl', 9), []);
+  assert.deepEqual(hm.dailyEquityCloses(damaged), []);
+  const good = hm.toColumns([row('-0.00000000'), row('1.00000001', at(t, 1))]);
+  assert.equal(good.desks.j.dayPnl[0], 0);
+  assert.deepEqual(good.totals.equityUnits, [0n, 100000001n]);
+  assert.deepEqual(hm.intraday(good, 'dayPnl', 'bad', at(t, 1)), []);
+  assert.deepEqual(hm.windowDrawdown(good, ['j', , 'joel'], [Date.parse(t), Date.parse(t) + 1000], Date.parse(t) + 1000),
+    { state: 'unselected' });
+  assert.equal(hm.observedInterval({ n: 2, t: [null, 1000] }, 1), false);
+  const outOfBounds = { ...good, t: [Number.MAX_VALUE, Infinity] };
+  assert.deepEqual(hm.sessionCloses(outOfBounds, 'j', 'totalPnl', 9), []);
+  assert.deepEqual(hm.dailyEquityCloses(outOfBounds), []);
+  assert.equal(hm.rangeSpanMs('ytd', Number.MAX_VALUE), null);
+  for (const now of [NaN, Infinity, '0']) {
+    assert.deepEqual(resultsModel.intraday(good, '2026-10-14', ['j'], now), { pts: [], cut: null });
+  }
+  assert.deepEqual(resultsModel.intraday(good, '2026-10-14', ['j'], Date.parse(t)).pts, [{ t: Date.parse(t), units: 0n }]);
+});
+
+test('Results and Settings reject incomplete columns, invalid metadata and out-of-range indices', () => {
+  const ix = resultsModel.indexResults(valid.results);
+  for (const k of [null, -1, 0.1, NaN, ix.trades.n]) assert.equal(resultsModel.trade(ix, k), null);
+  assert.equal(resultsModel.trade(ix, 0).id, valid.results.trades[0].id);
+  for (const partialReasons of [false, {}, 'history_gap', null]) assert.deepEqual(resultsModel.partialReasons({ partialReasons }), []);
+  for (const receivedAt of [null, '2026-02-29T00:00:00.000Z', '0']) {
+    assert.ok(Number.isNaN(resultsModel.reportCutoff({ meta: { ...ix.meta, receivedAt } })));
+  }
+  const good = Date.parse(valid.data.receivedAt);
+  for (const invalid of [-1e20, 1e20, good + 0.25, NaN]) {
+    assert.equal(settingsModel.historyCoverageSummary({ value: { columns: { n: 1, t: [invalid] } } }), null);
+    const trades = { n: 2, desk: [0, 1], closedAt: [good, invalid] };
+    assert.equal(settingsModel.resultsCoverageSummary({ index: { trades } }), null);
+  }
+  const entry = Object.freeze({ id: 'fa-1-aaaaaaaa', at: valid.data.receivedAt, actor: 'fixture',
+    revBefore: 'fc-000001', revAfter: 'fc-000002', changedKeys: ['desks.maxBusyDesks'], outcome: 'success', reason: 'propagated' });
+  const accept = entries => settingsModel.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries });
+  for (const patch of [{ at: '2026-02-30T00:00:00.000Z' }, { at: [entry.at] }, { id: '' }, { reason: 'constructor' },
+    { changedKeys: Array(1) }, { changedKeys: ['mode', 'mode'] }, { changedKeys: ['unknown'] }, { outcome: 'failure' },
+    { extra: null }]) assert.equal(accept([{ ...entry, ...patch }]), null);
+  assert.equal(accept([entry, entry]), null);
+  assert.equal(accept(Array(1)), null);
+  assert.deepEqual(accept(Object.freeze([entry])), [entry]);
 });
 
 test('format: Vienna day labels handle year zero, padded years and the five-digit rollover', () => {
@@ -2853,7 +2944,7 @@ async function simulatedBudget({ cold = [{}], live = [{}], viewports = ['390'], 
     },
     fetch: async () => ({ json: async () => ({ points: Array(7209), sizeBytes: 6 * 1048576 }) }),
   };
-  const execute = runInNewContext(`(${runBudget.toString()})`, context);
+  const execute = boardRunner.runInNewContext(context);
   try {
     await execute({ page, limits, runSource, traces, ...(probe ? { probe } : {}), ...(calibration ? { calibration } : {}),
       ...(!useDefaultWait ? { waitForQuiet: async () => {
@@ -3223,7 +3314,7 @@ async function simulatedResultsBudget({ samples = { 390: [{}] }, limits = CI_GUA
       }
     },
   };
-  const execute = runInNewContext(`(${runResultsBudget.toString()})`, context);
+  const execute = resultsRunner.runInNewContext(context);
   let loadSamples = 0;
   try {
     await execute({ page, limits, runSource, traces, ...(probe ? { probe } : {}), ...(calibration ? { calibration } : {}),
