@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { validateContract } from '../contracts/index.mjs';
+import { PANELS } from '../contracts/panel-state.mjs';
 // Start the independent imports together after preview-dom installs its hooks.
 const [{ boardStates }, { cellReason }, { timeHMS },
   { PUSHER_STATUS, diffDesk, createObservedEvents, withoutPusherStatus, OBSERVED_EVENTS_KEY },
@@ -33,12 +34,18 @@ function liveRow(symbol, desk, position, price, currency, scope = 'stage0') {
     mark: { amount: String(price), currency }, marketValue: { amount: (position * price).toFixed(2), currency },
     dayPnl: null, openPnl: { amount: (position * 0.31).toFixed(2), currency }, updatedAt: valid.receivedAt, reasons: { dayPnl: 'not_exact_yet' } };
 }
-function liveSnapshot(edit = null) {
+// Build the common producer shape once. Edits and validation still run on
+// independent, freshly parsed wire documents.
+const liveText = (() => {
   const data = structuredClone(valid);
   data.source.label = 'hsb0 joe-board-pusher (paper Gateway projection)';
   for (const desk of data.desks) { desk.action = SENTENCES[0]; delete desk.learning; delete desk.heartbeatAt; }
   data.positions.rows = [liveRow('NVDA', 'j', 5, 181.2, 'USD'), liveRow('AMD', 'joel', -12, 142.07, 'USD'), liveRow('KO', 'joel', 3, 70.12, 'USD'),
     liveRow('SXR8', null, 20, 612.4, 'EUR', 'keep'), liveRow('TSLA', null, 1, 441.2, 'USD', 'keep')];
+  return JSON.stringify(data);
+})();
+function liveSnapshot(edit = null) {
+  const data = JSON.parse(liveText);
   if (edit) edit(data);
   const check = validateContract('data', data);
   assert.ok(check.ok, JSON.stringify(check.errors?.slice(0, 3)));
@@ -54,6 +61,59 @@ const store = (events = null) => {
 };
 const at = seconds => new Date(Date.parse(valid.generatedAt) + seconds * 1000).toISOString();
 const snapshot = (seconds, desks) => ({ generatedAt: at(seconds), source: { label: 'paper' }, desks });
+
+test('partial snapshots and malformed retained panels cannot supply fresh money or empty position counts', () => {
+  const data = liveSnapshot(), now = data.receivedAt;
+  const key = 'desks.j.equity';
+  const partial = { ...data, desks: [{ ...data.desks[0], money: { equity: { amount: '', currency: 'EUR' } } }, null, data.desks[2]] };
+  const states = context(partial).states;
+  assert.equal(states[key].reason, 'contract_invalid');
+  assert.equal(states[key].value, null);
+  assert.equal(states['today.equity'].value, null);
+  assert.equal(states['desks.joel.equity'].state, 'fresh');
+  const unavailable = { ...data, safety: {} };
+  const prior = { [key]: { value: data.desks[0].money.equity, valueReceivedAt: { toString: null } } };
+  const untrusted = boardStates({ data: { value: unavailable } }, now, prior)[key];
+  assert.equal(untrusted.valueReceivedAt, null);
+  assert.equal(untrusted.ageSeconds, null);
+  assert.equal(untrusted.value, null);
+  for (const bad of [NaN, Infinity, {}, [null], Array(1), [{ symbol: '' }]]) {
+    const previous = { positions: { value: bad, valueReceivedAt: now }, [key]: { value: bad, valueReceivedAt: now } };
+    const selected = boardStates({ data: { value: unavailable } }, now, previous);
+    for (const name of [key, 'positions']) {
+      assert.equal(selected[name].value, null);
+      assert.equal(selected[name].reason, 'contract_invalid');
+    }
+  }
+  const empty = { ...data, positions: { ...data.positions, rows: [] } };
+  assert.deepEqual(context(empty).states.positions.value, []);
+  assert.equal(context({ ...data, positions: {} }).states.positions.value, null);
+  assert.equal(data.positions.rows.length, 5);
+});
+
+test('partial feeds and invalid receipts leave every board panel with a finite or unknown age', () => {
+  const now = valid.receivedAt;
+  for (const data of [null, {}, { desks: [null, { id: 'j' }], positions: { rows: [null] } }]) {
+    const states = boardStates({ data: { value: data }, 'fleet-config': { value: {} } }, now, null);
+    assert.deepEqual(Object.keys(states), PANELS);
+    for (const cell of Object.values(states)) assert.ok(cell.ageSeconds === null || Number.isFinite(cell.ageSeconds));
+    assert.equal(states.positions.value, null);
+    assert.equal(states['fleet-config'].state, 'broken');
+  }
+  for (const invalid of [NaN, '', null, '2026-02-30T00:00:00.000Z']) {
+    const previous = { halt: { value: false, valueReceivedAt: invalid } };
+    const retained = boardStates({ data: { reason: 'refresh_failed' } }, now, previous).halt;
+    assert.equal(retained.ageSeconds, null);
+    assert.equal(retained.valueReceivedAt, null);
+    const halt = context({ ...valid, receivedAt: invalid, safety: { halt: false } }, now).states.halt;
+    assert.equal(halt.state, 'broken');
+    assert.equal(halt.value, null);
+  }
+  for (const halt of [NaN, Infinity]) {
+    assert.equal(context({ ...valid, safety: { halt } }).states.halt.value, null);
+    assert.equal(boardStates({ data: { reason: 'refresh_failed' } }, now, { halt: { value: halt, valueReceivedAt: now } }).halt.value, null);
+  }
+});
 
 test('JOED-206 desk changes: the pusher’s valuation sentences are never a desk change', () => {
   assert.deepEqual([...PUSHER_STATUS], SENTENCES, 'the producer’s whole vocabulary, in one list');

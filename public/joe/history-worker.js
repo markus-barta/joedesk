@@ -3,12 +3,11 @@
 // main thread, through the same acceptRead boundary; the page receives typed
 // columns by transfer, never a copy. The page starts this worker under its
 // release's own path, so the imports below resolve to that same release.
-import { acceptRead } from './contracts/read.mjs';
 import { CONTRACTS } from './contracts/index.mjs';
 import { CONTINUITY_CAP, validContinuity } from './history-continuity.js';
 import { toColumns, transferables, sessionCloses, DESK_IDS } from './history-model.js';
 import { indexResults, transferables as resultsTransferables } from './results-model.js';
-import { readJSON, documentRegressed } from './transport.js';
+import { acceptFeedRead, readJSON, documentRegressed } from './transport.js';
 
 const previous = { history: null, results: null };
 const pending = new Map(), continuityUrl = '/joe/history-continuity.json';
@@ -96,7 +95,7 @@ async function poll(kind) {
   };
 
   try {
-    let accepted = acceptRead(kind, res, prior);
+    let accepted = acceptFeedRead(kind, res, prior);
     if (documentRegressed(prior?.value, accepted.value)) accepted = { ...prior, reason: 'sequence_replayed' };
     if (!accepted.value || accepted.value !== res.payload) {
       // The page already owns the last good columns and their gap evidence.

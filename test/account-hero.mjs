@@ -315,6 +315,7 @@ test('Account details uses the shared tip, updates kept values in place and retu
     globalThis[key] = value;
   }
   const tips = initTips();
+  t.after(tips.cancel);
   const click = () => document.listeners.click({ target: button, preventDefault() {} });
   click();
   assert.ok(tip.classList.contains('on') && tip.classList.contains('pinned'));
@@ -341,7 +342,6 @@ test('Account details uses the shared tip, updates kept values in place and retu
   assert.equal(button.getAttribute('aria-expanded'), 'false');
   assert.equal(button.getAttribute('aria-describedby'), null);
   assert.ok(!tip.classList.contains('on'));
-  tips.hide();
 });
 
 test('JOED-156 hero: Controls lists the moves for this device and offers the vertical axis', async t => {

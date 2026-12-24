@@ -5,7 +5,7 @@
 // function here can produce anything but mode "paper".
 import { age, digits, money, NB } from './format.js';
 import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
-import { observedInterval, toColumns } from './history-model.js';
+import { observedInterval, toColumns, validMillis } from './history-model.js';
 import { fmtDM, viennaDate, viennaMidnight } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { validDate, validInstant } from './contracts/schema-validator.mjs';
@@ -96,11 +96,11 @@ export function historyCoverageSummary(historyState) {
   if (historyState?.reason === 'auth_required' || historyState?.state === 'unavailable') return null;
   const { columns, points } = historyState?.value ?? {};
   const cols = columns ?? (Array.isArray(points) && points.every(p => validInstant(p?.t)) ? toColumns(points) : null);
-  if (!cols?.n || cols.t?.length !== cols.n) return null;
+  if (!Number.isSafeInteger(cols?.n) || cols.n <= 0 || cols.t?.length !== cols.n) return null;
 
   let days = 0, firstDate, lastDate, gapCount = 0;
   for (let i = 0; i < cols.n; i++) {
-    if (!Number.isFinite(cols.t[i]) || (i && cols.t[i] <= cols.t[i - 1])) return null;
+    if (!validMillis(cols.t[i]) || (i && cols.t[i] <= cols.t[i - 1])) return null;
     const date = viennaDate(cols.t[i]);
     firstDate ??= date;
     if (date !== lastDate) days++;
@@ -121,7 +121,7 @@ export function resultsCoverageSummary(resultsState) {
   const { trades, index } = value;
   const cols = index?.trades;
   if (cols) {
-    if (!Number.isSafeInteger(cols.n) || cols.closedAt?.length !== cols.n || cols.desk?.length !== cols.n) return null;
+    if (!Number.isSafeInteger(cols.n) || cols.n < 0 || cols.closedAt?.length !== cols.n || cols.desk?.length !== cols.n) return null;
   } else if (!Array.isArray(trades)) return null;
 
   // Match Results' inclusive report window. A bare trade list can omit either bound.
@@ -134,7 +134,9 @@ export function resultsCoverageSummary(resultsState) {
   const desks = new Set();
   let count = 0, first = Infinity, last = -Infinity, hasValidClose = false;
   for (let i = 0; i < n; i++) {
+    if (cols && !Number.isInteger(cols.desk[i])) return null;
     const desk = cols ? DESK_IDS[cols.desk[i]] : trades[i]?.desk;
+    if (cols && (!desk || !validMillis(cols.closedAt[i]))) return null;
     if (!DESK_IDS.includes(desk) || (!cols && !validInstant(trades[i].closedAt))) continue;
     const closed = cols ? cols.closedAt[i] : Date.parse(trades[i].closedAt);
     if (!Number.isFinite(closed)) continue;
@@ -947,12 +949,24 @@ const REASON_WORDS = Object.freeze({
   json_rejected: 'the request was malformed', envelope_rejected: 'the request was malformed', config_unavailable: 'the saved settings could not be read',
 });
 const ACTION_KEYS = ['id', 'at', 'actor', 'revBefore', 'revAfter', 'changedKeys', 'outcome', 'reason'];
+const actionKeys = new Set([...KEY_NAMES.keys()].filter(key => !/^(?:tools|secretSlots)\./.test(key))
+  .concat('tools.[read-only]', 'secretSlots.[redacted]'));
 export function acceptActions(payload) {
-  if (!payload || payload.schema !== 'inspr.joe.fleet-config.actions.v1' || !Array.isArray(payload.entries) || payload.entries.length > 200) return null;
-  const ok = e => e && typeof e === 'object' && ACTION_KEYS.every(k => Object.hasOwn(e, k)) && Number.isFinite(Date.parse(e.at)) &&
-    ['pending', 'success', 'failure'].includes(e.outcome) && Array.isArray(e.changedKeys) && e.changedKeys.every(k => typeof k === 'string' && /^[A-Za-z0-9.[\]-]{1,40}$/.test(k)) &&
+  if (payload?.schema !== 'inspr.joe.fleet-config.actions.v1' || Object.keys(payload).length !== 2 ||
+      !Object.hasOwn(payload, 'schema') || !Object.hasOwn(payload, 'entries') ||
+      !Array.isArray(payload.entries) || payload.entries.length > 200) return null;
+  const ok = e => e && typeof e === 'object' && Object.keys(e).length === ACTION_KEYS.length && ACTION_KEYS.every(k => Object.hasOwn(e, k)) &&
+    typeof e.id === 'string' && /^fa-\d+-[a-f0-9]{8}$/.test(e.id) && validInstant(e.at) &&
+    typeof e.reason === 'string' && Object.hasOwn(REASON_WORDS, e.reason) &&
+    e.outcome === (e.reason === 'write_started' ? 'pending' : e.reason === 'propagated' ? 'success' : 'failure') &&
+    Array.isArray(e.changedKeys) && e.changedKeys.length <= 24 && new Set(e.changedKeys).size === e.changedKeys.length &&
+    !e.changedKeys.includes(undefined) && e.changedKeys.every(k => actionKeys.has(k)) &&
     typeof e.actor === 'string' && /^[A-Za-z0-9][A-Za-z0-9@._+-]{0,159}$/.test(e.actor) && [e.revBefore, e.revAfter].every(r => r === null || vnum(r) !== null);
-  if (!payload.entries.every(ok)) return null;
+  const ids = new Set();
+  for (const entry of payload.entries) {
+    if (!ok(entry) || ids.has(entry.id)) return null;
+    ids.add(entry.id);
+  }
   return payload.entries.slice().reverse();
 }
 export function actionView(e) {
