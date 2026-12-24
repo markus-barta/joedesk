@@ -113,7 +113,9 @@ let browserTemp;
 try {
   // Chrome can leave temporary downloads outside its user-data directory.
   // Keep them under a run-owned root, separate from both output directories.
-  browserTemp = scratch('joed-preview-tmp-');
+  // Keep the prefix short. Chromium appends /org.chromium.Chromium.XXXXXX/SingletonSocket
+  // to TMPDIR and the full path must fit in 107 bytes on Linux.
+  browserTemp = scratch('joed-');
   scratchDirs.push(browserTemp);
   await listen(external);
   assert.equal((await board.push(snapshot)).status, 200);

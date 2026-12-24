@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { discard, scratch } from '../scripts/browser/scratch.mjs';
@@ -42,6 +42,29 @@ test('missing CPU information cannot silently skip preview cases', async () => {
   const seen = [];
   await runPreviewCaptures([1, 2, 3].map(id => async () => seen.push(id)), { cpus: NaN });
   assert.deepEqual(seen, [1, 2, 3]);
+});
+
+test('preview CI leaves room for the Chromium singleton socket and removes browser leftovers', t => {
+  const root = temporary(t), outputs = ['proxy', 'actor'].map(name => join(root, name));
+  for (const dir of outputs) fs.mkdirSync(dir, { mode: 0o700 });
+  const browser = join(root, 'browser');
+  fs.writeFileSync(browser, `#!/bin/sh
+echo "$TMPDIR" >> "$0.dirs"
+: > "$TMPDIR/download-$$"
+exit 1
+`, { mode: 0o700 });
+  const run = spawnSync(process.execPath, ['scripts/preview-capture-ci.mjs', ...outputs], {
+    encoding: 'utf8', timeout: 20000, env: { ...process.env, CI: 'true', TMPDIR: root, BROWSER_PATH: browser },
+  });
+  assert.ifError(run.error);
+  assert.equal(run.status, 1);
+  for (const dir of fs.readFileSync(`${browser}.dirs`, 'utf8').trim().split('\n')) {
+    assert.equal(dirname(dir), root);
+    assert.ok(!fs.existsSync(dir));
+    // Model agm2's 40-byte RUNNER_TEMP regardless of the test host's temp path.
+    const socket = join('x'.repeat(40), basename(dir), 'org.chromium.Chromium.XXXXXX', 'SingletonSocket');
+    assert.ok(Buffer.byteLength(socket) < 108, 'Chromium socket must fit Linux sun_path including the trailing NUL');
+  }
 });
 
 test('preview CI drains temporary files even when browser launch and board cleanup both fail', t => {
