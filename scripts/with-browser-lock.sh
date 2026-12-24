@@ -29,6 +29,14 @@ lock_unavailable() {
   if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$warning" >> "$GITHUB_STEP_SUMMARY"; fi
 }
 
+check_lock_file() {
+  # Never queue on an already unlinked descriptor, or run after a path
+  # swap. Only the kernel releases a stale flock, never remove the inode.
+  if [[ -L "$lock_path" || ! -f /dev/fd/9 || ! "$lock_path" -ef /dev/fd/9 ]]; then
+    acquisition_failed 1 "Lock file changed $1 $lock_path."
+  fi
+}
+
 acquisition_failed() {
   local failure="Browser host lock acquisition failed after $SECONDS seconds (exit $1; wait limit 3600 seconds); no browser phases started."
   if [ -n "${2:-}" ]; then failure="$failure $2"; fi
@@ -66,10 +74,7 @@ case "$runner_kind" in
       lock_unavailable "cannot open $lock_path; shared directory or group access may be missing"
     else
       umask "$previous_umask"
-      # If the shared path names our descriptor, it must still do so after
-      # waiting. A lock on a removed or replaced inode cannot guard the job.
-      check_inode=false
-      if [[ "$lock_path" -ef /dev/fd/9 ]]; then check_inode=true; fi
+      check_lock_file 'before waiting for'
       lock_timestamp JOED_BROWSER_LOCK_WAIT_STARTED_AT
       SECONDS=0
       waiting="Browser host lock (${lock_mode#--}): waiting since $JOED_BROWSER_LOCK_WAIT_STARTED_AT (limit 3600 seconds)."
@@ -87,9 +92,9 @@ case "$runner_kind" in
       JOED_BROWSER_LOCK_WAIT_SECONDS=$SECONDS
       if [ "$status" -eq 75 ] || [ "$status" -ge 128 ]; then
         acquisition_failed "$status"
-      elif [[ "$check_inode" == true && ( -L "$lock_path" || ! "$lock_path" -ef /dev/fd/9 ) ]]; then
-        acquisition_failed 1 "Lock file changed while waiting for $lock_path."
-      elif [ "$status" -ne 0 ]; then
+      fi
+      check_lock_file 'while waiting for'
+      if [ "$status" -ne 0 ]; then
         exec 9>&-
         lock_unavailable "flock failed (exit $status)"
       else

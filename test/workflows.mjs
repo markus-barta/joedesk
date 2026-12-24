@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { parse } from 'yaml';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { parseResultsGateArgs } from '../scripts/results-gate-plan.mjs';
@@ -18,7 +19,7 @@ const directory = new URL('../.github/workflows/', import.meta.url);
 const files = readdirSync(directory).filter(name => /\.ya?ml$/i.test(name)).sort();
 assert.ok(files.length, 'At least one workflow must be checked');
 
-test('release evidence binds one run to the committed tree even with local Git overrides', t => {
+test('release evidence binds one run to the committed tree even with local Git overrides', async t => {
   const cwd = scratch('joed-release-evidence-');
   t.after(() => discard(cwd, 'release evidence checkout'));
   const root = new URL('../', import.meta.url);
@@ -33,7 +34,7 @@ test('release evidence binds one run to the committed tree even with local Git o
   git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'candidate');
-  const commit = git('rev-parse', 'HEAD'), tree = git('rev-parse', 'HEAD^{tree}');
+  const [commit, tree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
   const result = run('ci-123');
   assert.equal(result.status, 0, result.stderr);
   const evidence = JSON.parse(result.stdout);
@@ -41,9 +42,12 @@ test('release evidence binds one run to the committed tree even with local Git o
   assert.equal(evidence.source_commit, commit);
   assert.equal(evidence.source_tree, tree);
   assert.equal(evidence.preparation_sha256, createHash('sha256').update(readFileSync(join(cwd, 'release/preparation.json'))).digest('hex'));
-  for (const args of [[], ['bad run'], ['ci-123', 'extra']]) {
-    const invalid = run(...args);
-    assert.equal(invalid.status, 1);
+  const execute = promisify(execFile);
+  const invalidRuns = await Promise.allSettled([[], ['bad run'], ['ci-123', 'extra']].map(args =>
+    execute(process.execPath, [script, ...args], { cwd, encoding: 'utf8', timeout: 10000 })));
+  for (const { status, reason: invalid } of invalidRuns) {
+    assert.equal(status, 'rejected');
+    assert.equal(invalid.code, 1);
     assert.equal(invalid.stdout, '');
     assert.equal(invalid.stderr, 'release-evidence: validation_run_required\n');
   }
@@ -55,7 +59,7 @@ test('release evidence binds one run to the committed tree even with local Git o
   assert.equal(dirty.stderr, 'release-evidence: clean_committed_source_required\n');
   git('add', 'untracked');
   git('commit', '-qm', 'next');
-  const head = git('rev-parse', 'HEAD'), nextTree = git('rev-parse', 'HEAD^{tree}');
+  const [head, nextTree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
   git('replace', head, commit);
   const replaced = run('ci-123');
   assert.equal(replaced.status, 0, replaced.stderr);
@@ -67,8 +71,9 @@ test('release smoke overlaps bounded probes, drains cancellations and keeps anon
   const expected = { version: healthz.version, version_scheme: healthz.versionScheme };
   const base = 'https://board.example.invalid/joe/';
   const routes = [...PROTECTED_READS, '', `app.js?v=${expected.version}`, 'healthz/', 'healthz-extra'];
-  for (const suffix of ['?', '#']) {
-    await assert.rejects(smokeRelease(base + suffix, expected, { fetcher: () => assert.fail('unexpected fetch') }),
+  for (const invalid of [base + '?', base + '#', base + ' ', base + '../joe/', base + '%2e/', base.replace('/joe/', '\\joe/'),
+    'https://@board.example.invalid/joe/', 'https://board.example.invalid:bad/joe/']) {
+    await assert.rejects(smokeRelease(invalid, expected, { fetcher: () => assert.fail('unexpected fetch') }),
       { message: 'smoke_base_invalid' });
   }
   for (const fail of [false, true]) {
@@ -182,6 +187,18 @@ const ci = workflows.get('ci.yml'), nightly = workflows.get('results-nightly.yml
 const browser = ci.jobs.browser;
 const runBrowser = "steps.paths.outputs.skip != 'true'";
 
+test('CI actions are pinned and no job can override read-only workflow permissions', () => {
+  for (const [name, workflow] of workflows) {
+    assert.deepEqual(workflow.permissions, { contents: 'read' }, name);
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      assert.equal(job.permissions, undefined, `${name}/${id}: unexpected permission override`);
+      for (const step of job.steps) {
+        if (step.uses) assert.match(step.uses, /^[\w.-]+\/[\w.-]+@[a-f0-9]{40}$/, `${name}/${id}: pin action to a full commit`);
+      }
+    }
+  }
+});
+
 test('browser plan skips only verified server-only merge diffs, including both sides of renames', t => {
   const checkout = browser.steps.find(step => step.id === 'checkout');
   assert.equal(checkout.if, "github.event_name == 'pull_request'");
@@ -191,27 +208,36 @@ test('browser plan skips only verified server-only merge diffs, including both s
   const step = browser.steps.find(step => step.id === 'paths');
   const dir = scratch('joed-browser-paths-');
   t.after(() => discard(dir, 'browser plan test'));
-  const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', ...args],
-    { cwd: dir, encoding: 'utf8' }).trim();
-  git('init', '-q');
-  const commit = (tree, ...parents) => git('commit-tree', tree, '-m', 'fixture', ...parents.flatMap(p => ['-p', p]));
-  const add = names => {
-    for (const name of names) {
-      mkdirSync(dirname(join(dir, name)), { recursive: true });
-      writeFileSync(join(dir, name), 'same contents');
-    }
-    if (names.length) git('add', '--', ...names);
-  };
-  add(['public/joe/app.js']);
-  const base = commit(git('write-tree'));
-  const output = join(dir, 'outputs');
-  function mergeFor(changes) {
-    git('read-tree', base);
-    if (changes.includes('-public/joe/app.js')) git('update-index', '--force-remove', 'public/joe/app.js');
-    add(changes.filter(path => path !== '-public/joe/app.js'));
-    const tree = git('write-tree'), head = commit(tree, base);
-    return { head, merge: commit(tree, base, head) };
+  const server = ['server/storage.mjs', 'server/health.mjs'];
+  const mixed = ['-public/joe/app.js', 'public/joe/app.css', 'server.mjs', 'server/new.mjs', 'server/read-model.mjs',
+    'server/storage.mjs\nunknown', 'server/health.mjs\t', 'package.json', 'test/package-lock.json', '.github/workflows/ci.yml', 'time.mjs',
+    'scripts/browser-p3.mjs', 'scripts/browser/board.mjs', 'scripts/with-browser-lock.sh', 'test/fixtures/some.mjs',
+    'fixtures/valid.json', 'contracts/index.mjs', 'unknown'];
+  // Import real two-parent merge commits in one pass. Every head starts
+  // from the same base. Quoted paths preserve tabs and embedded newlines.
+  const input = ['blob', 'mark :1', 'data 13', 'same contents'];
+  let mark = 1;
+  function commit(changes, ...parents) {
+    const id = ':' + ++mark;
+    input.push(`commit refs/heads/case-${mark}`, 'mark ' + id, 'committer CI <ci@example.test> 1700000000 +0000',
+      'data 7', 'fixture', ...parents.map((p, i) => (i ? 'merge ' : 'from ') + p));
+    for (const path of changes) input.push(path.startsWith('-') ? 'D ' + JSON.stringify(path.slice(1)) : 'M 100644 :1 ' + JSON.stringify(path));
+    input.push('', 'get-mark ' + id);
+    return id;
   }
+  const parent = commit(['public/joe/app.js']);
+  const cases = [server, [], [...server, 'server/account-store.mjs', 'server/fleet-audit.mjs'], ...mixed.map(path => [...server, path])];
+  for (const changes of cases) {
+    const head = commit(changes, parent);
+    commit(changes, parent, head);
+  }
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  const [base, ...ids] = execFileSync('git', ['-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet'], {
+    cwd: dir, input: input.join('\n') + '\n', encoding: 'utf8',
+  }).trim().split('\n');
+  assert.equal(ids.length, cases.length * 2);
+  const merges = cases.map((_, i) => ({ head: ids[i * 2], merge: ids[i * 2 + 1] }));
+  const output = join(dir, 'outputs');
   function skipped({ head, merge }, overrides = {}) {
     writeFileSync(output, '');
     const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
@@ -219,34 +245,40 @@ test('browser plan skips only verified server-only merge diffs, including both s
         GITHUB_EVENT_NAME: 'pull_request', BASE: base, HEAD_SHA: head, GITHUB_SHA: merge, ...overrides },
     });
     assert.equal(result.status, 0, result.stderr);
-    return readFileSync(output, 'utf8') === 'skip=true\n';
+    const value = readFileSync(output, 'utf8');
+    assert.ok(value === '' || value === 'skip=true\n', 'unexpected browser plan output');
+    return value === 'skip=true\n';
   }
-  const server = ['server/storage.mjs', 'server/health.mjs'];
-  const serverOnly = mergeFor(server);
+  const [serverOnly, empty, allAllowed, ...others] = merges;
   assert.equal(skipped(serverOnly), true);
-  assert.equal(skipped(mergeFor([])), false);
+  assert.equal(skipped(empty), false);
+  assert.equal(skipped(allAllowed), true);
   for (const overrides of [{ CHECKOUT: 'failure' }, { BASE: '' }, { HEAD_SHA: base }, { GITHUB_SHA: '0'.repeat(40) },
     { GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }]) {
     assert.equal(skipped(serverOnly, overrides), false);
   }
-  for (const path of ['-public/joe/app.js', 'public/joe/app.css', 'server.mjs', 'server/new.mjs', 'server/read-model.mjs',
-    'server/storage.mjs\nunknown', 'package.json', 'test/package-lock.json', '.github/workflows/ci.yml', 'time.mjs',
-    'scripts/browser-p3.mjs', 'scripts/browser/board.mjs', 'scripts/with-browser-lock.sh', 'test/fixtures/some.mjs',
-    'fixtures/valid.json', 'contracts/index.mjs', 'unknown']) {
-    assert.equal(skipped(mergeFor([...server, path])), false, path);
-  }
+  for (const [i, path] of mixed.entries()) assert.equal(skipped(others[i]), false, path);
 });
 
 test('release-set requires all three successful jobs and verifies the downloaded evidence at the workflow SHA', () => {
   const job = ci.jobs['release-set'];
+  assert.equal(job['continue-on-error'], undefined);
   assert.deepEqual(job.needs, ['package', 'browser', 'docker']);
   assert.equal(job.if, "${{ !cancelled() && needs.package.result == 'success' && needs.browser.result == 'success' && needs.docker.result == 'success' }}");
   const download = job.steps.find(step => step.uses?.startsWith('actions/download-artifact@'));
-  assert.equal(download.with.name, 'joedesk-oci-image');
+  assert.deepEqual(download.with, { name: 'joedesk-oci-image', path: '${{ runner.temp }}/image-evidence' });
   const verify = job.steps.find(step => step.run?.includes('node scripts/release-set.mjs manifest'));
+  assert.ok(verify.run.includes('"$RUNNER_TEMP/image-evidence/image-evidence.json" "$RUNNER_TEMP/release-set.json"'));
   assert.ok(verify.run.includes('node scripts/verify-release-set.mjs "$RUNNER_TEMP/release-set.json" --commit "$GITHUB_SHA"'));
   const upload = job.steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
   assert.equal(upload.with.name, 'joedesk-release-set');
+  assert.deepEqual(upload.with.path.trim().split('\n'), ['${{ runner.temp }}/release-set.json', '${{ runner.temp }}/release-set.json.sha256']);
+  assert.equal(upload.with['if-no-files-found'], 'error');
+  assert.equal(upload.with['retention-days'], 90);
+  for (const step of [download, verify, upload]) {
+    assert.equal(step.if, undefined);
+    assert.equal(step['continue-on-error'], undefined);
+  }
   assert.ok(job.steps.indexOf(download) < job.steps.indexOf(verify) && job.steps.indexOf(verify) < job.steps.indexOf(upload));
 });
 
@@ -265,6 +297,8 @@ test('browser is one required job and a server-only skip gates the suite without
   const locked = browser.steps.find(step => step.shell?.includes('with-browser-lock.sh'));
   assert.equal(locked.shell, 'bash scripts/with-browser-lock.sh {0}');
   assert.equal(locked.if, runBrowser);
+  assert.equal(locked['continue-on-error'], undefined);
+  assert.equal(browser['continue-on-error'], undefined);
   assert.equal(browser.steps.find(step => step.uses?.startsWith('actions/setup-node@')).if, runBrowser);
   assert.equal(browser.steps.find(step => step.name === 'Resolve browser path').if, runBrowser);
   assert.equal(browser.steps.find(step => step.name === 'Install Google Chrome').if,
@@ -396,6 +430,9 @@ test('browser resolution prefers executable BROWSER_PATH, falls back to PATH and
   assert.ok(browser.steps.indexOf(browserStep) < browser.steps.findIndex(step => step.run?.includes('scripts/browser-p3.mjs')));
   const bash = spawnSync('bash', ['--noprofile', '--norc', '-c', 'command -v bash'], { encoding: 'utf8' });
   assert.equal(bash.status, 0, bash.stderr);
+  const root = scratch('joed-workflow-browser-');
+  t.after(() => discard(root, 'workflow browser resolution test'));
+  let index = 0;
   for (const [kind, installed, expected, configuredMode] of [
     ['github-hosted', ['chromium'], '/usr/bin/google-chrome'],
     ['github-hosted', ['chromium'], '/usr/bin/google-chrome', 0o700],
@@ -408,8 +445,8 @@ test('browser resolution prefers executable BROWSER_PATH, falls back to PATH and
     ['self-hosted', ['chromium'], 'chromium', 0o600],
     ['self-hosted', [], null, 0o600],
   ]) {
-    const dir = scratch('joed-workflow-browser-');
-    t.after(() => discard(dir, 'workflow browser resolution test'));
+    const dir = join(root, String(++index));
+    mkdirSync(dir);
     const output = join(dir, 'github-output');
     // Keep lookup isolated from host browsers while resolving bash from PATH.
     symlinkSync(bash.stdout.trim(), join(dir, 'bash'));

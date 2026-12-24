@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext } from 'node:vm';
 import { runPreviewCaptures } from '../scripts/browser/preview-pair.mjs';
 import { discard, scratch } from '../scripts/browser/scratch.mjs';
 import { assertValueFree, capture, parseArgs } from '../scripts/preview-capture.mjs';
@@ -50,6 +50,20 @@ function mockBrowser(readHealth, { shots = [], waits = [], crops = [] } = {}) {
   let mobile = false, metrics;
   const leaf = { textContent: 'synthetic', getAttribute: () => null };
   const document = { querySelector: () => ({ ...leaf, querySelectorAll: () => [leaf] }) };
+  // Keep the browser's two mock documents isolated. Reuse their realms
+  // across evaluations, but reset the paint observations for every settle.
+  const sections = createContext({ document });
+  let frames, scrolled;
+  const paint = createContext({
+    document: { querySelector: selector => ({
+      scrollIntoView({ block }) { scrolled = true; crops.push([selector, block, frames]); },
+    }) },
+    requestAnimationFrame(fn) { frames++; fn(); },
+    setTimeout(fn, delay) {
+      if (scrolled) crops.push(frames);
+      waits.push([frames, delay]); fn();
+    },
+  });
   return {
     on() {}, off() {}, close() {},
     async send(method, params) {
@@ -63,7 +77,7 @@ function mockBrowser(readHealth, { shots = [], waits = [], crops = [] } = {}) {
       if (method !== 'Runtime.evaluate') return {};
       const source = params.expression;
       let value = true;
-      if (source.includes('inspectSections(')) value = runInNewContext(source, { document });
+      if (source.includes('inspectSections(')) value = runInContext(source, sections);
       else if (source.includes('const response = await fetch')) value = readHealth();
       else if (source.includes('matchMedia')) value = mobile ? 'no hover, coarse' : 'hover, fine';
       else if (source.includes('scrollHeight')) value = 1400;
@@ -71,18 +85,10 @@ function mockBrowser(readHealth, { shots = [], waits = [], crops = [] } = {}) {
         crops.push('measure');
         value = { x: 5, y: 10, width: 350, height: 300, scale: 1 };
       } else if (source.includes('requestAnimationFrame')) {
-        let frames = 0, scrolled = false;
-        value = await runInNewContext(source, {
-          innerWidth: metrics.width, innerHeight: metrics.height, devicePixelRatio: metrics.deviceScaleFactor,
-          document: { querySelector: selector => ({
-            scrollIntoView({ block }) { scrolled = true; crops.push([selector, block, frames]); },
-          }) },
-          requestAnimationFrame(fn) { frames++; fn(); },
-          setTimeout(fn, delay) {
-            if (scrolled) crops.push(frames);
-            waits.push([frames, delay]); fn();
-          },
-        });
+        frames = 0;
+        scrolled = false;
+        Object.assign(paint, { innerWidth: metrics.width, innerHeight: metrics.height, devicePixelRatio: metrics.deviceScaleFactor });
+        value = await runInContext(source, paint);
       }
       return { result: { value } };
     },
@@ -94,7 +100,7 @@ test('CI keeps both paint frames, every health read and all full-page and clippe
   const dirs = [];
   t.after(async () => {
     if (previous === undefined) delete process.env.CI; else process.env.CI = previous;
-    for (const dir of dirs) await discard(dir, 'preview speed test');
+    await Promise.all(dirs.map(dir => discard(dir, 'preview speed test')));
   });
   const captures = [];
   for (const ci of ['false', 'true']) {

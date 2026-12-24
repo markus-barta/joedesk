@@ -24,20 +24,23 @@ if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fi
     import('./browser/results.mjs'), import('./browser/board.mjs'),
   ]);
   // Mirror the server's shared-module routes, as test/results-model.mjs does.
-  const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
+  const ui = new URL('../public/joe/', import.meta.url).href;
+  const mapped = (specifier, parentURL) => (parentURL?.startsWith(ui) && !parentURL.startsWith(ui + 'contracts/') &&
     (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
     ? new URL(`../../${specifier.slice(2)}`, parentURL).href : specifier);
   if (nodeModule.registerHooks) {
     nodeModule.registerHooks({ resolve: (specifier, context, next) => next(mapped(specifier, context.parentURL), context) });
   } else {
-    nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
+    nodeModule.register(`data:text/javascript,${encodeURIComponent(`const ui = ${JSON.stringify(ui)};
+  const mapped = ${mapped.toString()};
   export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
   }
   const [M, { decimalUnits }, { priorRollupBase, priorRollupPercent }] = await Promise.all([
     import('../public/joe/results-model.js'), import('../contracts/decimal.mjs'), import('../test/fixtures/period-base-reference.mjs'),
   ]);
 
-  const value = largeResults(NOW), ix = M.indexResults(value), { snapshot } = scenario(NOW);
+  const { snapshot, history } = scenario(NOW);
+  const value = largeResults(NOW, undefined, history), ix = M.indexResults(value);
   const nowMs = Date.parse(NOW), today = M.viennaDate(nowMs), all = [...M.DESK_IDS];
   const inputs = { today, nowMs, cuts: [],
     todayUnits: all.map(id => decimalUnits(snapshot.desks.find(d => d.id === id).money.equity.amount)) };

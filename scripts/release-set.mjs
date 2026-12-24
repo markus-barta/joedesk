@@ -6,7 +6,7 @@ import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdtempSync, open
   rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JOBS, SBOM_FORMAT, PROVENANCE_FORMATS, sha256, parseJSON, readEvidenceJSON, requireThat,
+import { JOBS, SBOM_FORMAT, PROVENANCE_FORMATS, sha256, parseJSON, readEvidenceJSON, requireThat, keys,
   readCommitMetadata, validateReleaseSet, checkCommitFields } from './verify-release-set.mjs';
 
 const INDEX = 'application/vnd.oci.image.index.v1+json';
@@ -129,6 +129,10 @@ export function createImageEvidence(first, second, commit) {
 export function createReleaseSet(evidence, context, root = process.cwd()) {
   const { commit } = context;
   requireThat(evidence?.source_commit === commit, 'image evidence: source commit mismatch');
+  // Reject partial or ambiguous evidence before reading Git. In particular,
+  // the base image comes solely from the committed runtime reservation.
+  keys(evidence, ['source_commit', 'image', 'sbom', 'provenance', 'reproducible'], 'image evidence');
+  keys(evidence.image, ['digest', 'index_digest', 'config_digest', 'platform'], 'image evidence.image');
   // Read declarations once. readCommitMetadata verifies the reservation,
   // hashes the actual contract set and compares the closure with its pin.
   const expected = readCommitMetadata(root, commit);
@@ -168,7 +172,7 @@ function publish(file, record, checksum = false) {
     try { linkSync(payload, file); }
     catch (error) {
       if (checksum) {
-        const ours = lstatSync(sum), current = lstatSync(sidecar, { throwIfNoEntry: false });
+        const ours = lstatSync(sum, { bigint: true }), current = lstatSync(sidecar, { bigint: true, throwIfNoEntry: false });
         if (current?.dev === ours.dev && current.ino === ours.ino) unlinkSync(sidecar);
       }
       throw error;

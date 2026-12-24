@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
+import { isUtf8 } from 'node:buffer';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
@@ -15,7 +16,9 @@ const paths = [...contracts.map(name => '/contracts/' + name), '/fixtures/valid.
 const files = new Map();
 async function loadFiles() {
   await Promise.all(paths.map(async path => {
-    files.set(path, await readFile(new URL('..' + path, import.meta.url)));
+    const bytes = await readFile(new URL('..' + path, import.meta.url));
+    if (!isUtf8(bytes)) throw new Error(`Invalid UTF-8 in contract fixture ${path}`);
+    files.set(path, bytes);
   }));
 }
 const page = `<!doctype html><body>pending<script type="module">
@@ -99,7 +102,7 @@ try {
   // Observe only the one child created during this CLI's browser launch.
   phase = 'launching Chrome';
   const children = channel('child_process');
-  const track = ({ process }) => { chrome = process; };
+  const track = ({ process }) => { chrome ??= process; };
   children.subscribe(track);
   try { browser = await launch({ profileParent: tmpdir(), commandTimeout: 20000 }); }
   finally { children.unsubscribe(track); }

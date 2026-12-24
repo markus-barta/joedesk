@@ -72,6 +72,29 @@ test('preview pair reports both errors in capture order', async () => {
   });
 });
 
+test('a failed diagnostic write preserves capture errors and still flushes the other browser', async () => {
+  const capture = Error('proxy failed'), sink = Error('write failed'), logs = [];
+  await assert.rejects(runPreviewPair(
+    async write => { write('proxy'); throw capture; },
+    async write => { write('actor'); },
+    { cpus: 4, write(text) { logs.push(text); if (text === 'proxy') throw sink; } },
+  ), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [capture, sink]);
+    return true;
+  });
+  assert.deepEqual(logs, ['proxy', 'actor']);
+});
+
+test('corrupt preview summaries fail without echoing any captured values', t => {
+  const dir = scratch('joed-preview-summary-');
+  t.after(() => discard(dir, 'preview summary test'));
+  for (const bytes of ['{"value":"PRIVATE"', Buffer.from([0x22, 0xff, 0x22]), 'null', '[]']) {
+    fs.writeFileSync(join(dir, 'summary.json'), bytes, { mode: 0o600 });
+    assert.throws(() => readPreviewFiles(dir, []), { message: /^summary\.json: (invalid JSON|expected object)$/ });
+  }
+});
+
 test('preview negatives fill free slots without waiting for both full captures', async () => {
   const cases = ['proxy', 'actor', 'non-loopback', 'network', 'worker', 'nested worker', 'redirect',
     'errors', 'empty', 'post', 'worker post', 'nested worker post'];

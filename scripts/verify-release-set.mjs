@@ -13,9 +13,12 @@ export const PROVENANCE_FORMATS = [PROVENANCE_FORMAT, 'https://slsa.dev/provenan
 const hex = /^[a-f0-9]{64}$/;
 const oid = /^[a-f0-9]{40}$/;
 export function requireThat(ok, reason) { if (!ok) throw new Error(reason); }
-function keys(value, expected, name) {
+export function keys(value, expected, name) {
   requireThat(value && typeof value === 'object' && !Array.isArray(value) &&
-    JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...expected].sort()), `${name}: exact keys required`);
+    Reflect.ownKeys(value).length === expected.length && expected.every(key => {
+      const field = Object.getOwnPropertyDescriptor(value, key);
+      return field?.enumerable && Object.hasOwn(field, 'value');
+    }), `${name}: exact keys required`);
 }
 function text(value) { return typeof value === 'string' && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value); }
 export function validateReleaseSet(m) {
@@ -167,7 +170,9 @@ export function readCommitMetadata(root, commit) {
   requireThat(entries.length > 0 && contractSet === contracts?.contract_set_sha256, 'contracts.contract_set_sha256: committed contracts/ do not match');
   const manifest = json('contracts/manifest.json');
   requireThat(manifest?.revision === contracts.manifest_revision && Number.isSafeInteger(manifest?.revision), 'contracts.manifest_revision: committed manifest disagrees');
-  const pin = files.get('scripts/check-release.mjs').toString().match(/^export const CLOSURE_SHA256 = '([a-f0-9]{64})';$/m)?.[1];
+  const checker = new TextDecoder('utf-8', { fatal: true }).decode(files.get('scripts/check-release.mjs'));
+  const pins = [...checker.matchAll(/^export const CLOSURE_SHA256 = '([a-f0-9]{64})';$/gm)];
+  const pin = pins.length === 1 && pins[0][1];
   requireThat(pin && pin === sha256(files.get('release/closure.json')), 'closure_sha256: committed closure does not match CLOSURE_SHA256 pin');
   return {
     release, commit, tree,
