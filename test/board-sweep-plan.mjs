@@ -60,6 +60,24 @@ test('Board sweep: full adds code-derived boundaries in both themes/fonts; every
   assert.throws(() => createBoardSweepPlan({ css, javascript, compact: 1234 }), /COMPACT must match/);
 });
 
+test('Board sweep: repeated and reordered sources give identical plans, including optional calls', () => {
+  const styles = ['@media (max-width: 700px) {}', '@media (min-width: 360.5px) {}'];
+  const scripts = ["window.matchMedia?.('(max-width: 1439.5px)')", "matchMedia('(min-width: 800px)')"];
+  for (const mode of ['full', 'subset']) {
+    const make = (rules, javascript) => createBoardSweepPlan({ compact: 700, mode, css: rules.join('\n'), javascript });
+    const expected = make(styles, scripts);
+    assert.deepEqual(expected.breakpoints, [360.5, 700, 800, 1439.5]);
+    assert.deepEqual(expected.boundaryWidths, [360, 361, 370, 371, 690, 700, 710, 790, 800, 810, 1024, 1429, 1430, 1439, 1440]);
+    const actual = make([styles[1], ...styles], [scripts[1], ...scripts, scripts[0]]);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(keys(actual), keys(expected));
+    assert.equal(boardSweepTable(actual, true), boardSweepTable(expected, true));
+    assert.deepEqual(make(styles, [scripts[0], "mediaQuery('(min-width: 800px)')"]), expected);
+    assert.throws(() => make(styles, [...scripts, 'matchMedia?.(dynamicQuery)']), /Unsupported dynamic/);
+    assert.throws(() => make(styles, [...scripts, 'mediaQuery(dynamicQuery)']), /Unsupported dynamic/);
+  }
+});
+
 test('Board sweep: actual-count reconciliation rejects missing/extra checks, captures and resize variants in both plans', () => {
   for (const mode of ['full', 'subset']) {
     const p = plan(mode), counts = { checks: p.checks, screenshots: p.screenshots, rounds: keys(p) };

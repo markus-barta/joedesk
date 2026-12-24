@@ -104,7 +104,8 @@ function observations(rows, now, prior, short, fill, report) {
       const bags = Object.values(desks).map(d => d.money);
       assert(bags.some(bag => MONEY_FIELDS.some(f => bag[f] || bag.reasons?.[f])));
       for (const bag of [totals, ...bags]) for (const f of MONEY_FIELDS) {
-        if (Object.hasOwn(bag, f)) assert((bag[f] === null) === Boolean(bag.reasons?.[f]));
+        // A reason alone cannot turn an omitted field into gap evidence.
+        assert((bag[f] === null) === Boolean(bag.reasons?.[f]));
       }
       history.add(point);
     }
@@ -184,18 +185,22 @@ function summarize(before, after, submitted, count, previous, continuity) {
   const { added, gapFilled: updated, compacted = 0 } = count;
   const summary = { added, updated, unchanged: submitted.size - added - updated - compacted,
     compacted, gapsBridged: 0, gapsRemaining: 0 };
-  const oldClaims = continuityClaims(previous), claims = continuityClaims(continuity);
-  const gap = (a, b, pairs) => Date.parse(b) - Date.parse(a) > GAP_MS && !pairs.has(`${a}/${b}`);
+  const claims = continuityClaims(continuity);
+  const oldClaims = previous === continuity ? claims : continuityClaims(previous);
   if (continuity) summary.desksCovered = Object.fromEntries(DESKS.map(id => [id, 0]));
   // Both compactors preserve every old point during an import.
-  let next = 0, broken = false;
+  let next = 0, broken = false, previousTime, previousOldTime;
   for (const [i, point] of after.entries()) {
-    if (i && gap(after[i - 1].t, point.t, claims)) {
+    const time = Date.parse(point.t);
+    if (i && time - previousTime > GAP_MS && !claims.has(`${after[i - 1].t}/${point.t}`)) {
       summary.gapsRemaining++;
       broken = true;
     }
+    previousTime = time;
     if (point.t === before[next]?.t) {
-      if (next && !broken && gap(before[next - 1].t, point.t, oldClaims)) summary.gapsBridged++;
+      if (next && !broken && time - previousOldTime > GAP_MS &&
+          !oldClaims.has(`${before[next - 1].t}/${point.t}`)) summary.gapsBridged++;
+      previousOldTime = time;
       next++;
       broken = false;
     }
@@ -217,26 +222,30 @@ function dailyCandidates(history, account, submitted) {
     if (!dates.has(t)) dates.set(t, viennaDay(t));
     return dates.get(t);
   }
-  const deskDates = new Set();
-  for (const t of submitted.history.keys()) deskDates.add(dateOf(t));
   const accountDates = new Set();
   for (const { account: observation } of submitted.account.values()) {
     if (observation.observedAt) accountDates.add(dateOf(observation.observedAt));
   }
   const desks = new Map(), accounts = new Map();
-  // The merged desk series is chronological. Take the last exact value of
-  // each desk once, including when a later row reported a gap.
-  for (let i = history.length - 1; deskDates.size && i >= 0; i--) {
-    const { t, desks: observations } = history[i];
-    const date = dateOf(t);
-    if (!deskDates.has(date)) continue;
-    for (const [id, desk] of Object.entries(observations)) {
-      if (desks.get(date)?.desks[id] || !desk.money.equity || desk.money.reasons?.equity) continue;
-      const { amount, currency } = desk.money.equity;
-      const day = desks.get(date) ?? { date, desks: {} };
-      day.desks[id] = { equityClose: { amount, currency }, observedAt: t, basis: deskBasis(desk) };
-      desks.set(date, day);
+  // Only resolve Vienna dates near submissions. The full day can include
+  // retained observations on either side, with a different last exact
+  // equity per desk. Visit each touched day once, newest sample first.
+  for (let i = 0; submitted.history.size && i < history.length; i++) {
+    if (!submitted.history.has(history[i].t)) continue;
+    const date = dateOf(history[i].t);
+    let first = i;
+    while (first && dateOf(history[first - 1].t) === date) first--;
+    while (i + 1 < history.length && dateOf(history[i + 1].t) === date) i++;
+    const day = { date, desks: {} };
+    for (let k = i; k >= first; k--) {
+      const { t, desks: observations } = history[k];
+      for (const [id, desk] of Object.entries(observations)) {
+        if (day.desks[id] || !desk.money.equity || desk.money.reasons?.equity) continue;
+        const { amount, currency } = desk.money.equity;
+        day.desks[id] = { equityClose: { amount, currency }, observedAt: t, basis: deskBasis(desk) };
+      }
     }
+    if (Object.keys(day.desks).length) desks.set(date, day);
   }
   if (accountDates.size) for (const { account: observation } of account) {
     if (!ACCOUNT_FIELDS.some(f => observation[f])) continue;
@@ -248,6 +257,7 @@ function dailyCandidates(history, account, submitted) {
 }
 
 function mergeDays(value, candidates, key, fill, count) {
+  if (!candidates.size) return value;
   const days = new Map(value.days.map(day => [day[key], day]));
   // Keep the existing Results cache intact. If an import spans more
   // dates than it can mirror, prefer recent dates and report the rest.
@@ -273,6 +283,7 @@ function mergeDays(value, candidates, key, fill, count) {
     if (filled) count.gapFilled++;
     else count.skipped++;
   }
+  if (!count.added) return value;
   return { ...value, days: [...days.values()].sort((a, b) => a[key].localeCompare(b[key])) };
 }
 
@@ -386,7 +397,6 @@ function run() {
   const { history, account: mergedAccount, submitted, modified } =
     observations(readInput(flags.input), now, prior, short.value.points, fill, report);
   let account = mergedAccount;
-  const { desks, accounts } = dailyCandidates(history, account, submitted);
   let continuity = oldContinuity, nextHistory = old;
   if (changed(report.history)) {
     const receipt = old && history.at(-1).t === old.points.at(-1)?.t ? old.receivedAt : now;
@@ -434,10 +444,18 @@ function run() {
     validateAccountHistory(value);
     if (changed(report.accountHistory)) plan(accountName, { ...short, value }, ACCOUNT_HISTORY_CAP);
   }
-  ledger.value = validateDeskCloses(mergeDays(ledger.value, desks, 'date', fill, report.deskCloses));
-  daily.value = validateAccountCloses(mergeDays(daily.value, accounts, 'day', fill, report.accountCloses));
-  if (changed(report.deskCloses)) plan('desk-closes-state.json', ledger, DESK_CAP);
-  if (changed(report.accountCloses)) plan('account-closes-state.json', daily, ACCOUNT_CLOSES_CAP);
+  // Daily evidence includes accepted rows even when the point stores thin them.
+  const { desks, accounts } = dailyCandidates(history, mergedAccount, submitted);
+  ledger.value = mergeDays(ledger.value, desks, 'date', fill, report.deskCloses);
+  daily.value = mergeDays(daily.value, accounts, 'day', fill, report.accountCloses);
+  if (changed(report.deskCloses)) {
+    validateDeskCloses(ledger.value);
+    plan('desk-closes-state.json', ledger, DESK_CAP);
+  }
+  if (changed(report.accountCloses)) {
+    validateAccountCloses(daily.value);
+    plan('account-closes-state.json', daily, ACCOUNT_CLOSES_CAP);
+  }
   report.summary = {
     history: historySummary,
     accountHistory: summarize(short.value.points, account, submitted.account, report.accountHistory),

@@ -7,20 +7,19 @@ import { isUtf8 } from "node:buffer";
 import { constants, realpathSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../public/joe/", import.meta.url));
-const entries = (await readdir(root, { withFileTypes: true })).filter(({ name }) => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
+// The package check has already listed the board, verified the assets and
+// read app.js and index.html. Standalone needs only this CLI and the board.
+const root = fileURLToPath(new URL("../public/joe", import.meta.url));
+const standalone = import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
+const shared = standalone ? null : (await import('./check-static.mjs')).staticCheck('check-joe-ui');
+if (standalone && realpathSync.native(root) !== root) throw new Error('public/joe: real directory required');
+const listing = shared ? await shared.list('public/joe', { withFileTypes: true }) : await readdir(root, { withFileTypes: true });
+const entries = listing.filter(({ name }) => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
 const names = entries.map(entry => entry.name);
-// The package check has already verified the assets and read app.js and
-// index.html. Use that same snapshot in the aggregate run. The standalone
-// CLI also works with just the board sources.
 async function readSources() {
-  const standalone = import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
-  if (!standalone) {
-    const { staticCheck } = await import('./check-static.mjs');
-    return staticCheck('check-joe-ui').read(names.map(name => 'public/joe/' + name));
-  }
+  if (shared) return shared.read(names.map(name => 'public/joe/' + name));
   const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   return Promise.all(entries.map(async entry => {
     if (!entry.isFile()) throw new Error(`${entry.name}: regular file required`);
@@ -125,8 +124,13 @@ const model = files['settings-model.js'] ?? '';
 required(/PREVIEW_KEY = 'joe-fleet-config-preview-v1'/.test(model), "settings-model.js: the draft keeps today's browser key");
 required(/KEEP_FLOOR = Object\.freeze\(\['SXR8', 'TSLA'\]\)/.test(model) && /candidate\.mode = 'paper'/.test(model), "settings-model.js: the kept-holdings floor is SXR8 and TSLA, and a candidate is always paper");
 
-const [{ TERMS }, { isCanonicalJoeHost }] = await Promise.all(
-  ["terms.js", "host.js"].map(name => import(pathToFileURL(join(root, name)).href)));
+// Both modules are self-contained. Evaluate the checked bytes so a second
+// filesystem read cannot substitute a different dictionary or host gate.
+async function loadModule(name) {
+  try { return await import('data:text/javascript;base64,' + Buffer.from(files[name]).toString('base64')); }
+  catch { throw new Error(`${name}: invalid UI module`); }
+}
+const [{ TERMS }, { isCanonicalJoeHost }] = await Promise.all(["terms.js", "host.js"].map(loadModule));
 const used = new Set();
 for (const [, text] of [...modules, ["index.html", files["index.html"]]]) {
   for (const [, key] of text.matchAll(/(?:term|learnBtn|scopeInfo)\('([a-z0-9]+)'/g)) used.add(key);
