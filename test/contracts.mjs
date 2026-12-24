@@ -13,13 +13,16 @@ import './pin-staging.mjs';
 const samples = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const at = '2026-10-14T17:42:22.000Z';
 const later = '2026-10-14T17:42:52.000Z';
+const epoch = Date.parse(at);
+const atOffset = ms => new Date(epoch + ms).toISOString();
 const copy = v => structuredClone(v);
 const ingress = v => { const next = copy(v); delete next.receivedAt; return next; };
 const rejects = (result, rule, path, reason = 'contract_invalid') => {
-  assert.equal(result.status, 422);
-  assert.equal(result.reason, reason);
+  const expected = `${rule}@${path}`;
+  assert.equal(result.status, 422, expected);
+  assert.equal(result.reason, reason, expected);
   assert.ok(result.errors.some(e => e.rule === rule && e.path === path),
-    `Expected ${rule}@${path}: ${JSON.stringify(result.errors)}`);
+    `Expected ${expected}: ${JSON.stringify(result.errors)}`);
 };
 
 for (const kind of Object.keys(SCHEMAS)) {
@@ -161,14 +164,16 @@ test('rev 8 positions: panel reason applies only under the unchanged session-una
   const data = copy(samples.data), row = data.positions.rows[0];
   for (const field of ROW_FIELDS) row[field] = null;
   data.positions.reason = 'source_unavailable';
-  for (const field of ROW_FIELDS) rejects(validateContract('data', data), 'reasonRequired', `$.positions.rows[0].${field}`);
+  const missing = validateContract('data', data);
+  for (const field of ROW_FIELDS) rejects(missing, 'reasonRequired', `$.positions.rows[0].${field}`);
   for (const scenario of ['down', 'missing', 'stale-check']) {
     const unavailable = unavailableSession(copy(data));
     if (scenario === 'missing') delete unavailable.safety.gateway;
     if (scenario === 'stale-check') unavailable.safety.gateway = { apiSessionReady: true, checkedAt: '2026-10-14T17:40:22.000Z' };
     assert.equal(validateContract('data', unavailable).ok, true, scenario);
     delete unavailable.positions.reason;
-    for (const field of ROW_FIELDS) rejects(validateContract('data', unavailable), 'reasonRequired', `$.positions.rows[0].${field}`);
+    const noReason = validateContract('data', unavailable);
+    for (const field of ROW_FIELDS) rejects(noReason, 'reasonRequired', `$.positions.rows[0].${field}`);
     unavailable.positions.rows[0].reasons = Object.fromEntries(ROW_FIELDS.map(field => [field, 'source_unavailable']));
     rejects(validateContract('data', unavailable), 'reasonRequired', '$.positions.reason');
   }
@@ -834,7 +839,7 @@ test('fix2 finding 1: dead sessions cannot publish current money or marks throug
   let feed = acceptSnapshot('data', ingress(samples.data), null, at);
   let previous = panelStates({ data: feed }, at);
   for (let tick = 1; tick <= 20; tick++) {
-    const receivedAt = new Date(Date.parse(at) + tick * 30000).toISOString();
+    const receivedAt = atOffset(tick * 30000);
     const candidate = unavailableSession(ingress(samples.data));
     candidate.seq += tick;
     candidate.generatedAt = receivedAt;
@@ -991,7 +996,7 @@ for (const scenario of ['missing', 'frozen-ready']) {
     let previous = panelStates({ data: feed }, at);
     let lastGoodAt = at;
     for (let tick = 1; tick <= 20; tick++) {
-      const now = new Date(Date.parse(at) + tick * 30000).toISOString();
+      const now = atOffset(tick * 30000);
       const current = ingress(samples.data);
       current.seq += tick;
       current.generatedAt = now;
@@ -1027,10 +1032,11 @@ for (const scenario of ['missing', 'frozen-ready']) {
         assert.equal(states[name].state, 'broken', name);
         assert.equal(states[name].reason, 'gateway_unconfirmed', name);
       }
+      const age = (Date.parse(now) - Date.parse(lastGoodAt)) / 1000;
       for (const name of moneyPanels) {
         assert.equal(states[name].retained, true, name);
         assert.equal(states[name].valueReceivedAt, lastGoodAt, name);
-        assert.equal(states[name].ageSeconds, (Date.parse(now) - Date.parse(lastGoodAt)) / 1000, name);
+        assert.equal(states[name].ageSeconds, age, `${name} at ${now}`);
       }
       for (const name of ['positions', 'kept']) for (const row of states[name].value) {
         for (const field of ['mark', 'marketValue', 'dayPnl', 'openPnl']) assert.equal(row[field], null);
@@ -1044,7 +1050,8 @@ for (const scenario of ['missing', 'frozen-ready']) {
     recovered.generatedAt = recovered.safety.gateway.checkedAt = '2026-10-14T17:52:52.000Z';
     feed = acceptSnapshot('data', recovered, feed, recovered.generatedAt);
     assert.equal(feed.status, 200);
-    for (const name of gatedPanels) assert.equal(panelStates({ data: feed }, recovered.generatedAt, previous)[name].state, 'fresh', name);
+    const fresh = panelStates({ data: feed }, recovered.generatedAt, previous);
+    for (const name of gatedPanels) assert.equal(fresh[name].state, 'fresh', name);
   });
 }
 
@@ -1062,7 +1069,7 @@ test('fix3 finding 1: check age is bounded at 60s and future checks cannot confi
   assert.equal(expired.positions.valueReceivedAt, later);
   for (const offset of [59999, 60000, -1]) {
     const payload = copy(samples.data);
-    payload.generatedAt = new Date(Date.parse(at) + offset).toISOString();
+    payload.generatedAt = atOffset(offset);
     if (offset === 59999) assert.equal(validateContract('data', payload).ok, true);
     else rejects(validateContract('data', payload), 'sessionUnavailable', '$.totals.equity');
   }
@@ -1076,15 +1083,16 @@ test('fix4 A: receipt and frozen-generation boundaries stay stale instead of bec
   for (const [feed, staleReason] of [[initial, 'snapshot_stale'], [frozen, 'producer_frozen']]) {
     let previous = panelStates({ data: feed }, later);
     for (const elapsed of [59999, 60000, 60001, 90000]) {
-      const now = new Date(Date.parse(at) + elapsed).toISOString();
+      const now = atOffset(elapsed);
       const states = panelStates({ data: feed }, now, previous);
       for (const name of gatedPanels) {
-        assert.equal(states[name].state, elapsed < 60000 ? 'fresh' : 'stale', name);
-        assert.equal(states[name].reason, elapsed < 60000 ? null : staleReason, name);
+        const label = `${staleReason} at ${elapsed}ms: ${name}`;
+        assert.equal(states[name].state, elapsed < 60000 ? 'fresh' : 'stale', label);
+        assert.equal(states[name].reason, elapsed < 60000 ? null : staleReason, label);
         const age = (feed === frozen && elapsed < 60000 && name !== 'gateway' ? elapsed - 30000 : elapsed) / 1000;
-        assert.equal(states[name].ageSeconds, age, name);
-        assert.deepEqual(states[name].value, previous[name].value, name);
-        assert.equal(states[name].retained, false, name);
+        assert.equal(states[name].ageSeconds, age, label);
+        assert.deepEqual(states[name].value, previous[name].value, label);
+        assert.equal(states[name].retained, false, label);
       }
       previous = states;
     }
@@ -1095,7 +1103,7 @@ test('fix4 A: cold loads at and after 60 seconds show stale money without prior 
   const feed = acceptSnapshot('data', ingress(samples.data), null, at);
   const original = panelStates({ data: feed }, at);
   for (const elapsed of [60000, 609000]) {
-    const now = new Date(Date.parse(at) + elapsed).toISOString();
+    const now = atOffset(elapsed);
     const states = panelStates({ data: feed }, now);
     for (const name of moneyPanels) {
       assert.equal(states[name].state, 'stale', name);
@@ -1111,7 +1119,7 @@ for (const skewMs of [5000, -61000]) {
   test(`fix4 B: producer clock skew ${skewMs}ms confirms generation-time checks without flicker`, () => {
     let feed = null;
     for (let tick = 0; tick < 20; tick++) {
-      const receivedAt = new Date(Date.parse(at) + tick * 30000).toISOString();
+      const receivedAt = atOffset(tick * 30000);
       const payload = ingress(samples.data);
       payload.seq += tick;
       payload.generatedAt = payload.safety.gateway.checkedAt = new Date(Date.parse(receivedAt) + skewMs).toISOString();
@@ -1136,7 +1144,7 @@ test('fix4 B: gateway displays check age, including its initial age and frozen-g
   for (const [elapsed, state, reason] of [
     [9000, 'fresh', null], [45000, 'broken', 'gateway_unconfirmed'], [60000, 'stale', 'snapshot_stale'],
   ]) {
-    const now = new Date(Date.parse(at) + elapsed).toISOString();
+    const now = atOffset(elapsed);
     const gateway = panelStates({ data: initial }, now).gateway;
     assert.equal(gateway.state, state);
     assert.equal(gateway.reason, reason);
@@ -1196,7 +1204,7 @@ test('fix5 D: missing receipt or invalid receipt/progress timing fails closed be
     const feed = copy(initial);
     corrupt(feed);
     for (const elapsed of [0, 60000, 600000]) {
-      const now = new Date(Date.parse(at) + elapsed).toISOString();
+      const now = atOffset(elapsed);
       for (const prior of [{}, previous]) {
         const states = panelStates({ data: feed }, now, prior);
         for (const name of gatedPanels) {

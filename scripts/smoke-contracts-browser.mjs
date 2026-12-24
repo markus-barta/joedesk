@@ -37,7 +37,7 @@ try {
   for (const [kind, payload] of Object.entries(samples)) {
     if (!validateContract(kind, payload).ok) throw new Error(kind + ' rejected in browser');
     const old = validateContract(kind, {...payload, schema:'old.v0'});
-    if (old.status !== 422 || !old.errors.some(e => e.rule === 'const' && e.path === '$.schema')) throw new Error('old schema rule missing');
+    if (old.status !== 422 || !old.errors.some(e => e.rule === 'const' && e.path === '$.schema')) throw new Error(kind + ' old schema rule missing');
   }
   const results = structuredClone(samples.results); delete results.days[0].desks.j;
   const missingDesk = validateContract('results', results);
@@ -64,25 +64,40 @@ const server = createServer((req, res) => {
   res.writeHead(200, {'Content-Type': path.endsWith('.mjs') ? 'text/javascript' : 'application/json'});
   res.end(file);
 });
+let phase = 'starting the fixture server';
 async function verify(browser, url) {
   // Chrome can start the renderer while the fixed allowlist is being read.
   // Navigation still requires every module, schema and fixture to be present.
+  phase = 'opening the page and reading the allowlist';
   const [tab] = await Promise.all([openPage(browser), loadFiles()]);
   functionalWaits(tab);
+  phase = 'navigating to the contract fixture';
   const navigation = await tab.s('Page.navigate', { url });
   if (!navigation || navigation.errorText) throw new Error(`Browser navigation failed: ${navigation?.errorText || 'missing response'}`);
+  phase = 'waiting for the module result';
   await waitFor(tab, `location.href === ${JSON.stringify(url)} && document.readyState === 'complete' &&
     (document.body.textContent === 'contract-browser-ok' || document.body.textContent.startsWith('FAILED:'))`);
+  phase = 'checking the contract DOM and browser errors';
   assert.equal(await tab.evaluate('document.body.outerHTML'), '<body>contract-browser-ok</body>');
   assert.deepEqual(tab.errors, []);
 }
 
+// A signal to this CLI alone must still close Chrome and discard its profile.
+// Resolve even on an early signal so launch can finish transferring ownership.
+const interrupted = Promise.withResolvers();
+function interrupt(signal) {
+  process.exitCode ||= signal === 'SIGINT' ? 130 : 143;
+  interrupted.resolve();
+}
+process.on('SIGINT', interrupt);
+process.on('SIGTERM', interrupt);
 let browser, chrome, timer;
 try {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   // The shared client waits for exit but does not expose the exit status.
   // Observe only the one child created during this CLI's browser launch.
+  phase = 'launching Chrome';
   const children = channel('child_process');
   const track = ({ process }) => { chrome = process; };
   children.subscribe(track);
@@ -91,14 +106,24 @@ try {
   // Wait for the actual module result. Chrome can leave --dump-dom pending
   // even after every module and the fixture have finished loading.
   await Promise.race([
+    interrupted.promise,
     verify(browser, `http://127.0.0.1:${server.address().port}/`),
     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Browser smoke timed out')), 20000); }),
   ]);
+} catch (cause) {
+  throw new Error(`Browser smoke failed while ${phase}`, { cause });
 } finally {
   clearTimeout(timer);
-  const closed = new Promise(resolve => server.close(resolve));
-  server.closeAllConnections();
-  await Promise.all([closed, browser?.close()]);
+  try {
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections();
+    await Promise.all([closed, browser?.close()]);
+  } finally {
+    process.off('SIGINT', interrupt);
+    process.off('SIGTERM', interrupt);
+  }
 }
-if (chrome.exitCode !== 0) throw new Error(`Browser exited ${chrome.signalCode ?? chrome.exitCode}`);
-console.log('contract-browser-ok: five schemas, full-day/partial/unreported dates, 422 + last-good, panel selectors, storage unavailable');
+if (!process.exitCode) {
+  if (chrome.exitCode !== 0) throw new Error(`Browser exited ${chrome.signalCode ?? chrome.exitCode}`);
+  console.log('contract-browser-ok: five schemas, full-day/partial/unreported dates, 422 + last-good, panel selectors, storage unavailable');
+}
