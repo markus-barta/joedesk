@@ -3031,3 +3031,21 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 86: Speed up P3/P5 browser checks and harden board cleanup (#387). Speed up JoeDesk browser checks and harden reloads, fixtures and focus assertions (#388). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 87 candidate
+
+Reserved `261224111726.0.0` at `2026-12-24T11:17:26Z` using `inspr-calver-3`, stable sequence 87.
+The release ticket is `null`. The base is `7394009eec1711748e7b88d6ea0c007ab30625df`.
+
+- #390 Protect retained history, harden offline writes and batch static checks (`90822cbfd0311cd38e245ddf077b401638583e6d`)
+- #391 Reduce browser CI round trips and harden CDP sessions and worker reports (`bd979db8234015e63e3f87e5ffc803d53e2e6948`)
+- #392 Overlap long UI and history checks and harden test teardown (`7d48481a479bf69f9642e5520f07a1c23b9b102b`)
+- #393 Speed up release-set verification and harden smoke checks, browser locks and board sweeps (`8e1ed11577008f0e4b5abfffc046e2daadb0e364`)
+- #395 Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (`0800a354251bf5a7f8de63de8022719395889dd2`)
+
+Sequence 86 (`261224070413.0.0`) was published on `main` at `9310fa65f89de70c253bbf351c30034337492a13` by PR #389 and live on csb0 since 2026-12-24 10:29 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 87: Protect retained history, harden offline writes and batch static checks (#390). Reduce browser CI round trips and harden CDP sessions and worker reports (#391). Overlap long UI and history checks and harden test teardown (#392). Speed up release-set verification and harden smoke checks, browser locks and board sweeps (#393). Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (#395). The contract set is unchanged.
+
+Publication and deployment require separate approval.
