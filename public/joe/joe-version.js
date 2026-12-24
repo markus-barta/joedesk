@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261223205457.0.0",
+    APP_VERSION: "261224002700.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 84,
+    RELEASE_SEQUENCE: 85,
     VERSION_HISTORY: [
+      {
+        version: "261224002700.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-24",
+        title: "Release 85 · #381, #382, #383, #385",
+        changes: [
+          "Release 85: Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261223205457.0.0",
         versionScheme: "inspr-calver-3",
