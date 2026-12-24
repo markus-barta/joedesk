@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { runReferenceProbe, referenceProbeWorkload, captureReferenceProbe, probeCell } from '../scripts/browser/reference-probe.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { analyzeProbeCalibration } from '../scripts/probe-calibrate.mjs';
 
+const referenceSource = readFileSync(new URL('../scripts/budget-reference.mjs', import.meta.url), 'utf8');
+const referenceRun = `(async () => { ${referenceSource.slice(referenceSource.indexOf('const device ='))} })()`;
+
 test('reference runner closes Chrome even on version failure and drains both boards after sequential measurements', async () => {
-  const source = readFileSync(new URL('../scripts/budget-reference.mjs', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('const device ='));
   for (const failVersion of [true, false]) {
     const events = [], first = Promise.withResolvers(), limits = {};
     const browser = {
@@ -20,12 +21,12 @@ test('reference runner closes Chrome even on version failure and drains both boa
       events.push(name);
       await options.newBoard(name);
     };
-    const run = runInNewContext(`(async () => { ${body} })()`, {
+    const run = runInNewContext(referenceRun, {
       hostname: () => 'fixture', launch: () => browser, openPage: () => ({}), ACTOR: 'test',
       REFERENCE_BUDGET: limits, REFERENCE_DEVICES: [], runBudget: measure('board'), runResultsBudget: measure('results'),
       startBoard: name => ({ async close() { events.push(name + ' close'); if (name === 'board') await first.promise; } }),
       closeBoardRun, cpus: () => { events.push('cpus'); return []; }, budgetTable: () => '', resultsBudgetTable: () => '',
-      console: { log() {} }, process: { exit: status => events.push(status) },
+      console: { log() {} }, process: { set exitCode(status) { events.push(status); } },
     });
     if (failVersion) {
       await assert.rejects(run, /version failed/);
@@ -38,6 +39,20 @@ test('reference runner closes Chrome even on version failure and drains both boa
       assert.deepEqual(events.slice(6), ['cpus', 0]);
     }
   }
+});
+
+test('reference runner retains measurement and teardown failures together', async () => {
+  const measurement = new Error('board failed'), cleanup = new Error('board cleanup failed');
+  const run = runInNewContext(referenceRun, {
+    hostname: () => 'fixture', launch: () => ({ send() {}, close() {} }), openPage: () => ({}), ACTOR: 'test',
+    REFERENCE_BUDGET: {}, runBudget: async ({ newBoard }) => { await newBoard(); throw measurement; },
+    startBoard: () => ({ close() { throw cleanup; } }), closeBoardRun,
+  });
+  await assert.rejects(run, error => {
+    assert.equal(error.name, 'AggregateError');
+    assert.deepEqual([...error.errors], [measurement, cleanup]);
+    return true;
+  });
 });
 
 test('calibration validates and calculates the median and both extremes with one read per sample field', () => {
@@ -59,7 +74,7 @@ test('calibration validates and calculates the median and both extremes with one
 // implementation. No browser, JoeDesk data, wall-clock timing or layout engine.
 function fixture({ layoutError = false } = {}) {
   const created = [], roots = [], connected = new Set();
-  let layouts = 0, loops = 0, ticks = 0;
+  let layouts = 0, ticks = 0;
   const layoutDurations = [9, 2, 7, 4, 6, 1, 3];
   const jsDurations = [1, 8, 2, 6, 3, 7, 4];
   const document = {
@@ -85,13 +100,21 @@ function fixture({ layoutError = false } = {}) {
       return node;
     },
   };
-  const context = { document, performance: { now() {
+  const context = createContext({ document, performance: { now() {
     const tick = ticks++;
     const rep = Math.floor(tick / 3), part = tick % 3;
     return rep * 100 + (part ? layoutDurations[rep] : 0) + (part === 2 ? jsDurations[rep] : 0);
-  } }, Math: { imul(a, b) { loops++; return Math.imul(a, b); } } };
-  const page = { calls: 0, async evaluate(source) { this.calls++; return runInNewContext(source, context); } };
-  return { page, created, roots, connected, counts: () => ({ layouts, loops }) };
+  } } });
+  // Count every multiplication in the probe's own VM, avoiding 80 million
+  // calls across the context boundary per run.
+  const loops = runInContext(`(() => {
+    const imul = Math.imul;
+    let count = 0;
+    Math.imul = (a, b) => { count++; return imul(a, b); };
+    return () => count;
+  })()`, context);
+  const page = { calls: 0, async evaluate(source) { this.calls++; return runInContext(source, context); } };
+  return { page, created, roots, connected, counts: () => ({ layouts, loops: loops() }) };
 }
 
 test('JOED-186 (a): serialized reference probe repeats exactly the same isolated DOM and CPU shape without public imports', async () => {

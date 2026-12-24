@@ -10,10 +10,12 @@ import release from '../release.json' with { type: 'json' };
 const read = file => JSON.parse(readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
 const valid = read('valid.json');
 const table = read('panel-state-table.json');
-const baseline = () => Object.fromEntries(['data', 'history', 'results', 'fleet-config'].map(kind => [kind, {
-  value: structuredClone(valid[kind]), receivedAt: valid.data.receivedAt,
+const panelNames = [...PANELS].sort();
+const feedsTemplate = Object.fromEntries(['data', 'history', 'results', 'fleet-config'].map(kind => [kind, {
+  value: valid[kind], receivedAt: valid.data.receivedAt,
   generatedAdvancedAt: valid.data.receivedAt, status: 200, reason: null,
 }]));
+const baseline = () => structuredClone(feedsTemplate);
 
 test('health isolates missing feeds, malformed receipts and unknown diagnostics', () => {
   const feeds = baseline(), now = valid.data.receivedAt;
@@ -38,11 +40,12 @@ test('fixture table is exhaustive for a–j and declares every panel', () => {
   assert.deepEqual(table.panels, PANELS);
   assert.deepEqual([...new Set(table.cases.map(c => c.failureClass))].sort(), 'abcdefghij'.split(''));
   assert.equal(new Set(table.cases.map(c => c.id)).size, table.cases.length);
+  assert.equal(new Set(table.cases.map(c => c.file)).size, table.cases.length);
 });
 
 test('JOED-34 failure fixture: a closed partial day without reasons retains the accepted results', () => {
   const fixture = read('failures/results-closed-partial-without-reasons.json');
-  const previous = baseline().results;
+  const previous = structuredClone(feedsTemplate.results);
   const accepted = acceptSnapshot(fixture.feed, fixture.payload, previous, fixture.receivedAt);
   assert.equal(accepted.status, fixture.expectedStatus);
   assert.equal(accepted.reason, 'contract_invalid');
@@ -55,7 +58,7 @@ for (const entry of table.cases) test(`fixture ${entry.failureClass}: ${entry.id
   const fixture = read(entry.file);
   assert.equal(fixture.id, entry.id);
   assert.equal(fixture.failureClass, entry.failureClass);
-  assert.deepEqual(Object.keys(fixture.expected).sort(), [...PANELS].sort());
+  assert.deepEqual(Object.keys(fixture.expected).sort(), panelNames);
   const feeds = baseline();
   const previous = panelStates(feeds, valid.data.receivedAt);
   if (fixture.transportReason) {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
@@ -11,9 +13,10 @@ import { validateContract } from '../contracts/index.mjs';
 import { checkSchema } from '../contracts/schema-validator.mjs';
 import { inspectFleetConfig, normalizeFleetConfig } from '../server/fleet-normalization.mjs';
 import actionSchema from '../public/joe/fleet-config-actions.schema.json' with { type: 'json' };
+import fleetExample from '../public/joe/fleet-config.example.json' with { type: 'json' };
+import valid from '../fixtures/valid.json' with { type: 'json' };
 
-const json = file => JSON.parse(fs.readFileSync(new URL('../' + file, import.meta.url)));
-const sample = json('fixtures/valid.json').data;
+const sample = valid.data;
 const NOW = sample.receivedAt;
 const ingress = () => { const value = structuredClone(sample); delete value.receivedAt; return value; };
 const audit = { schema: 'inspr.joe.fleet-config.actions.v1', entries: [
@@ -28,9 +31,26 @@ const cases = [
   ['missing both (live shape)', ['EXAMPLE', 'ALPHA'], ['EXAMPLE', 'ALPHA', 'SXR8', 'TSLA']],
   ['empty KEEP', [], ['SXR8', 'TSLA']],
 ];
-function temporary(t) { const root = scratch('joed-58-test-'); t.after(() => discard(root, 'fleet migration test')); return root; }
+const servers = new Map();
+async function stopServer(root) {
+  const server = servers.get(root);
+  if (!server) return;
+  await new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+  servers.delete(root);
+}
+function temporary(t) {
+  const root = scratch('joed-58-test-');
+  t.after(async () => {
+    try { await stopServer(root); }
+    finally { await discard(root, 'fleet migration test'); }
+  });
+  return root;
+}
 function fleet(keep = ['SXR8', 'TSLA']) {
-  const value = json('public/joe/fleet-config.example.json');
+  const value = structuredClone(fleetExample);
   value.rev = 'fc-000019';
   value.desks.keep = keep;
   value.mac.shared = { configPath: '/fixture/config.json', docsPath: '/fixture/docs' };
@@ -124,32 +144,37 @@ function contents(dir) {
       bytes: stat.isFile() ? fs.readFileSync(file).toString('hex') : null };
   });
 }
+// Adapt only the unsupported union syntax once. Validate every log against
+// the actual audit schema independently of the implementation's check.
+const auditSchema = structuredClone(actionSchema);
+for (const key of ['revBefore', 'revAfter']) {
+  const field = auditSchema.$defs.action.properties[key];
+  assert.deepEqual(field.type, ['string', 'null']);
+  field.anyOf = field.type.map(type => ({ type }));
+  delete field.type;
+}
 function assertAudit(log) {
-  // Check the actual audit schema, adapting only the validator's unsupported
-  // union type syntax, independently of the implementation's validation call.
-  const schema = structuredClone(actionSchema);
-  for (const key of ['revBefore', 'revAfter']) {
-    schema.$defs.action.properties[key].anyOf = [{ type: 'string' }, { type: 'null' }];
-    delete schema.$defs.action.properties[key].type;
-  }
-  assert.deepEqual(checkSchema(schema, log, {}), []);
+  assert.deepEqual(checkSchema(auditSchema, log, {}), []);
 }
 const cli = args => spawnSync(process.execPath, ['scripts/prepare-data.mjs', ...args], { encoding: 'utf8' });
-async function listen(t, dataDir, clock = () => NOW) {
+async function listen(dataDir, clock = () => NOW) {
+  // A restart must not leave the previous server attached to this store.
+  await stopServer(dataDir);
   const server = createJoeServer({ dataDir, clock, inboxToken: 'joed-58-fixture' });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  servers.set(dataDir, server);
   return `http://127.0.0.1:${server.address().port}/joe/`;
 }
 
 test('JOED-118: an uninitialized installation may keep using the starter across restart', async t => {
   const root = temporary(t);
   for (let boot = 0; boot < 2; boot++) {
-    const base = await listen(t, root);
+    const base = await listen(root);
     const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-joe-fleet-source-kind'), 'example');
-    assert.deepEqual(await response.json(), json('public/joe/fleet-config.example.json'));
+    assert.deepEqual(await response.json(), fleetExample);
     assert.equal(fs.existsSync(join(root, 'fleet-config.json')), false);
   }
 });
@@ -162,17 +187,17 @@ for (const [first, rev] of [['read', 'fc-000019'], ['propagate', 'fc-000019'],
   config.desks.stage0.capEur = 1;
   const file = join(root, 'fleet-config.json'), offline = join(root, 'fleet-config.offline.json');
   fs.writeFileSync(file, JSON.stringify(config));
-  let base = await listen(t, root);
+  let base = await listen(root);
   const receipt = fs.readFileSync(join(root, 'fleet-receipt.json'));
   fs.renameSync(file, offline); // This test's own file, restored below.
-  if (first === 'restart') base = await listen(t, root, () => new Date(Date.parse(NOW) + 60000).toISOString());
+  if (first === 'restart') base = await listen(root, () => new Date(Date.parse(NOW) + 60000).toISOString());
   const request = (route, init = {}) => fetch(base + route, { ...init,
     headers: { 'x-auth-request-user': 'fixture', ...init.headers } });
   const state = async () => (await request('state.json')).json();
   const propagate = candidate => request('fleet-config/propagate', { method: 'POST', headers: {
     'content-type': 'application/json', origin: new URL(base).origin, 'sec-fetch-site': 'same-origin',
   }, body: JSON.stringify({ baseRev: candidate.rev, config: candidate }) });
-  const starter = json('public/joe/fleet-config.example.json'); starter.desks.maxBusyDesks = 2;
+  const starter = structuredClone(fleetExample); starter.desks.maxBusyDesks = 2;
   const changed = structuredClone(config); changed.desks.maxBusyDesks = 2;
   const assertUnavailable = async () => {
     const view = await state();
@@ -223,7 +248,7 @@ for (const [first, rev] of [['read', 'fc-000019'], ['propagate', 'fc-000019'],
 test('JOED-118: the read model rejects starter replacement of accepted policy, including after restart', t => {
   const root = temporary(t), config = fleet(['SXR8', 'TSLA', 'DEMO']);
   config.desks.maxBusyDesks = 1;
-  const starter = json('public/joe/fleet-config.example.json');
+  const starter = structuredClone(fleetExample);
   let model = createReadModel({ dataDir: root, clock: () => NOW });
   assert.equal(model.observeFleet(config).ok, true);
   const receipt = fs.readFileSync(join(root, 'fleet-receipt.json'));
@@ -349,7 +374,7 @@ test('JOED-58 board load: stored v1 KEEP normalizes once, persists, audits and s
   const root = temporary(t), config = fleet(['EXAMPLE']);
   fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(config));
   fs.writeFileSync(join(root, 'fleet-config-actions.json'), JSON.stringify(audit));
-  const base = await listen(t, root);
+  const base = await listen(root);
   const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
   assert.equal(response.status, 200);
   const migrated = await response.json();
@@ -360,7 +385,7 @@ test('JOED-58 board load: stored v1 KEEP normalizes once, persists, audits and s
   assertAudit(log);
   assert.equal(log.entries.at(-1).outcome, 'success');
   const before = contents(root);
-  const restart = await listen(t, root);
+  const restart = await listen(root);
   const again = await fetch(restart + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
   assert.equal(again.status, 200);
   assert.deepEqual(await again.json(), migrated);
@@ -370,6 +395,7 @@ test('JOED-58 board load: stored v1 KEEP normalizes once, persists, audits and s
     'x-auth-request-user': 'fixture', 'content-type': 'application/json', origin: new URL(restart).origin, 'sec-fetch-site': 'same-origin',
   }, body: JSON.stringify({ baseRev: migrated.rev, config: submitted }) });
   assert.equal(rejected.status, 422, 'submitted settings must still satisfy the unchanged contract');
+  await rejected.body?.cancel();
   assert.deepEqual(JSON.parse(fs.readFileSync(join(root, 'fleet-config.json'))), migrated);
 });
 
@@ -377,7 +403,7 @@ for (const count of [199, 200]) test(`JOED-58 board load: ${count} prior actions
   const root = temporary(t), config = fleet([]), prior = history(count);
   fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(config));
   fs.writeFileSync(join(root, 'fleet-config-actions.json'), JSON.stringify(prior));
-  const base = await listen(t, root);
+  const base = await listen(root);
   const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
   assert.equal(response.status, 200);
   const migrated = await response.json();
@@ -400,7 +426,7 @@ test('JOED-58 board load: unrelated invalid config or invalid audit stays unavai
     if (log === null) config.mode = 'invalid';
     fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(config));
     if (log !== null) fs.writeFileSync(join(root, 'fleet-config-actions.json'), typeof log === 'string' ? log : JSON.stringify(log));
-    const before = contents(root), base = await listen(t, root);
+    const before = contents(root), base = await listen(root);
     const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
     assert.equal(response.status, 503);
     await response.body?.cancel();
@@ -416,7 +442,7 @@ for (const count of [0, 199, 200]) test(`JOED-58 board load: failed startup and 
   fs.mkdirSync(blocker);
   const configBefore = contents(root).find(entry => entry.name === 'fleet-config.json');
   let receivedAt = NOW;
-  const base = await listen(t, root, () => receivedAt);
+  const base = await listen(root, () => receivedAt);
   const readLog = () => JSON.parse(fs.readFileSync(join(root, 'fleet-config-actions.json')));
   const id = readLog().entries.at(-1).id;
   function assertFailure() {
@@ -463,7 +489,7 @@ test('JOED-58 board load: recovery finalizes a pending audit after the normalize
   fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(normalized));
   fs.writeFileSync(join(root, 'fleet-config-actions.json'), JSON.stringify(pending));
 
-  const base = await listen(t, root);
+  const base = await listen(root);
   const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), normalized);
@@ -476,7 +502,7 @@ test('JOED-58 board load: recovery finalizes a pending audit after the normalize
   assert.deepEqual(JSON.parse(fs.readFileSync(join(root, 'fleet-config-actions.json'))), recovered);
 
   const beforeRestart = contents(root);
-  const restarted = await listen(t, root);
+  const restarted = await listen(root);
   const again = await fetch(restarted + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
   assert.equal(again.status, 200);
   assert.deepEqual(await again.json(), normalized);
@@ -493,7 +519,7 @@ test('JOED-58 board load: failed audit recovery keeps the committed config avail
   fs.mkdirSync(blocker);
   const pendingBytes = fs.readFileSync(actionFile);
 
-  const base = await listen(t, root);
+  const base = await listen(root);
   const headers = { 'x-auth-request-user': 'fixture' };
   const response = await fetch(base + 'fleet-config.json', { headers });
   assert.equal(response.status, 200);
@@ -549,7 +575,7 @@ test('JOED-58 board load: audit recovery ignores pending rows not proven by the 
     fs.writeFileSync(actionFile, JSON.stringify(pending));
     const before = fs.readFileSync(actionFile);
 
-    const base = await listen(t, root);
+    const base = await listen(root);
     const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
     assert.equal(response.status, 200, name);
     assert.deepEqual(await response.json(), normalized, name);
@@ -568,7 +594,7 @@ for (const outcome of ['pending', 'failure']) test(`JOED-58 board load: reuse th
   prior.entries[5].actor = 'fixture'; prior.entries[5].revBefore = config.rev;
   fs.writeFileSync(join(root, 'fleet-config.json'), JSON.stringify(config));
   fs.writeFileSync(join(root, 'fleet-config-actions.json'), JSON.stringify(prior));
-  const base = await listen(t, root);
+  const base = await listen(root);
   const response = await fetch(base + 'fleet-config.json', { headers: { 'x-auth-request-user': 'fixture' } });
   assert.equal(response.status, 200);
   const migrated = await response.json();
@@ -580,34 +606,44 @@ for (const outcome of ['pending', 'failure']) test(`JOED-58 board load: reuse th
   assertAudit(log);
 });
 
-// The store and its backup are separate read-only inputs. Snapshot both
-// before either CLI runs and join both processes before checking the files.
-function checkBoth({ source, backup }) {
-  const stores = [source, backup].map(path => ({ source: path, before: contents(path) }));
-  return Promise.all(stores.map(store => new Promise(resolve => {
-    execFile(process.execPath, ['scripts/prepare-data.mjs', 'check-fleet', store.source], (error, stdout, stderr) => {
-      resolve({ ...store, result: { status: error ? error.code : 0, stdout, stderr } });
+// Snapshot each independent store and backup before starting the batch.
+// Collect every exit, including failures, before assertions or teardown.
+async function checkStores(t, fixtures) {
+  const pairs = availableParallelism() >= 4 ? 2 : 1;
+  for (let i = 0; i < fixtures.length; i += pairs) {
+    const stores = fixtures.slice(i, i + pairs).flatMap(fixture => {
+      const { source, backup } = legacy(temporary(t), fixture.config, fixture.log);
+      return [source, backup].map(path => ({ ...fixture, path, before: contents(path) }));
     });
-  })));
+    const results = await Promise.all(stores.map(({ path }) => new Promise(resolve => {
+      execFile(process.execPath, ['scripts/prepare-data.mjs', 'check-fleet', path], (error, stdout, stderr) => {
+        resolve({ status: error ? error.code : 0, stdout, stderr });
+      });
+    })));
+    for (const [j, result] of results.entries()) {
+      const { path, before, output, status, actionsOk } = stores[j];
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(result.stdout.trim(), output);
+      assert.equal(result.stderr, '');
+      if (actionsOk !== undefined) {
+        const checked = checkFleet(path);
+        assert.equal(checked.ok, actionsOk);
+        assert.equal(checked.actionsOk, actionsOk);
+      }
+      assert.deepEqual(contents(path), before);
+    }
+  }
 }
 
 test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; no files, bytes or timestamps written', async t => {
-  for (const [config, output, status] of [
+  await checkStores(t, [
     [fleet(), 'fleet ok', 0],
     [fleet([]), 'fleet normalizable (keep: +SXR8 +TSLA)', 0],
     [fleet(['SXR8']), 'fleet normalizable (keep: +TSLA)', 0],
     [fleet(['TSLA']), 'fleet normalizable (keep: +SXR8)', 0],
     [{ ...fleet([]), mode: 'PRIVATE_FIELD_SENTINEL' }, 'fleet invalid: $.mode/const', 1],
     ['{"private-json-sentinel":', 'fleet invalid: $/json', 1],
-  ]) {
-    const paths = legacy(temporary(t), config);
-    for (const { source, before, result } of await checkBoth(paths)) {
-      assert.equal(result.status, status, result.stderr);
-      assert.equal(result.stdout.trim(), output + '\nactions ok');
-      assert.equal(result.stderr, '');
-      assert.deepEqual(contents(source), before);
-    }
-  }
+  ].map(([config, output, status]) => ({ config, output: output + '\nactions ok', status })));
   const paths = legacy(temporary(t), fleet([]));
   fs.appendFileSync(join(paths.backup, 'fleet-config.json'), ' ');
   const before = contents(paths.backup), result = cli(['check-fleet', paths.backup]);
@@ -621,22 +657,15 @@ test('JOED-58 check-fleet: config outcomes and actions ok for store and backup; 
 
 test('JOED-58 check-fleet: actions ok for absent/full logs; actions invalid for bad JSON, schema or entries; read-only', async t => {
   const invalidOldest = history(200); invalidOldest.entries[0] = {};
-  for (const config of [fleet(), fleet([])]) for (const [log, actionsOk] of [
+  const logs = [
     [null, true], [history(199), true], [history(200), true], [history(201), false],
     [invalidOldest, false], [{ ...audit, schema: 'PRIVATE_ACTIONS_SENTINEL' }, false],
     ['{"private-actions-sentinel":', false],
-  ]) {
-    const paths = legacy(temporary(t), config, log);
-    for (const { source, before, result } of await checkBoth(paths)) {
-      assert.equal(result.status, actionsOk ? 0 : 1, result.stderr);
-      const fleetLine = config.desks.keep.length ? 'fleet ok' : 'fleet normalizable (keep: +SXR8 +TSLA)';
-      assert.equal(result.stdout.trim(), fleetLine + '\nactions ' + (actionsOk ? 'ok' : 'invalid'));
-      assert.equal(result.stderr, '');
-      assert.equal(checkFleet(source).ok, actionsOk);
-      assert.equal(checkFleet(source).actionsOk, actionsOk);
-      assert.deepEqual(contents(source), before);
-    }
-  }
+  ];
+  await checkStores(t, [fleet(), fleet([])].flatMap(config => logs.map(([log, actionsOk]) => {
+    const fleetLine = config.desks.keep.length ? 'fleet ok' : 'fleet normalizable (keep: +SXR8 +TSLA)';
+    return { config, log, actionsOk, status: actionsOk ? 0 : 1, output: fleetLine + '\nactions ' + (actionsOk ? 'ok' : 'invalid') };
+  })));
   const paths = legacy(temporary(t), { ...fleet([]), mode: 'PRIVATE_FIELD_SENTINEL' }, { ...audit, entries: [{}] });
   const before = contents(paths.source), result = cli(['check-fleet', paths.source]);
   assert.equal(result.status, 1);

@@ -22,7 +22,7 @@ function check(ac, name, ok, detail) {
 
 const browser = await launch();
 const boards = [];
-let engine, traces, resultsTraces;
+let engine, traces, resultsTraces, measurementError;
 try {
   engine = await browser.send('Browser.getVersion');
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
@@ -31,8 +31,15 @@ try {
   traces = await runBudget({ page, newBoard, check, limits: REFERENCE_BUDGET });
   // P4: Results with the largest closed-trade record, on the same device.
   resultsTraces = await runResultsBudget({ page, newBoard, check, limits: REFERENCE_BUDGET, serve: (record, board) => serveResults(browser, page, board, record) });
+} catch (error) {
+  measurementError = error;
+  throw error;
 } finally {
-  await closeBoardRun(browser, boards);
+  try { await closeBoardRun(browser, boards); }
+  catch (error) {
+    if (measurementError) throw new AggregateError([measurementError, error], 'Reference measurement and cleanup failed');
+    throw error;
+  }
 }
 
 const failed = results.filter(r => !r.ok), cores = cpus();
@@ -45,4 +52,5 @@ Results (P4):
 
 ${resultsBudgetTable(resultsTraces, REFERENCE_BUDGET)}
 ${results.length - failed.length}/${results.length} ${REFERENCE_BUDGET.name} checks passed`);
-process.exit(failed.length ? 1 : 0);
+// Let piped reports drain before the process exits.
+process.exitCode = failed.length ? 1 : 0;

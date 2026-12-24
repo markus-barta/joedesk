@@ -13,7 +13,7 @@ import { captureMachineLoad, machineLoadTable, waitForQuietHost, quietWaitCells,
 import { runReferenceProbe, captureReferenceProbe, probeCell } from './reference-probe.mjs';
 import { PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
 
-const max = list => (list.length ? Math.max(...list) : NaN);
+const max = list => list.length ? list.reduce((worst, ms) => Math.max(worst, ms), -Infinity) : NaN;
 
 // Answer the page's (and its worker's) results.json reads with one record, in
 // its served form, and the board's clock.
@@ -61,16 +61,28 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   // Drain queued tasks too, even if the last observer callback is still pending.
   const observerSource = `(() => {
     const tasks = [];
-    const record = entries => { for (const e of entries) tasks.push([e.startTime, Math.round(e.duration)]); };
+    let invalid = false;
+    const record = entries => {
+      for (const { startTime, duration } of entries) {
+        if (!Number.isFinite(startTime) || !Number.isFinite(duration) || startTime < 0 || duration < 0) invalid = true;
+        else tasks.push([startTime, Math.round(duration)]);
+      }
+    };
     const observer = new PerformanceObserver(list => record(list.getEntries()));
     observer.observe({ type: 'longtask', buffered: true });
-    window.__longTasks = () => { record(observer.takeRecords()); return tasks; };
+    window.__longTasks = () => {
+      record(observer.takeRecords());
+      // Surface callback errors on the awaited read, before CDP serializes non-finite numbers as null.
+      if (invalid) throw new Error('Invalid Results long-task timing');
+      return tasks;
+    };
   })()`;
   // Keep each switch in its own task with the same two frames and 30 ms
   // post-paint delay as settle(). Re-query controls rebuilt by each render.
   const switches = `(async () => {
     const timings = window.__joedesk.timings;
-    const start = timings.find(t => t.reason === 'results-worker')?.at ?? 0;
+    const start = timings.find(t => t.reason === 'results-worker')?.at;
+    if (!Number.isFinite(start) || start < 0) throw new Error('Missing or invalid Results worker arrival time');
     // Discard initial renders, but a page-side acceptance during startup is
     // already a breach even if a later worker read succeeded.
     timings.splice(0, timings.length, ...timings.filter(t => t.reason === 'results-accept'));
@@ -88,9 +100,15 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
     } finally { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
     const arrived = await page.evaluate(switches);
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.slice(), long: window.__longTasks(), worker: window.__joedesk.worker() })`);
-    const renders = trace.timings.filter(t => t.reason.startsWith('results-') && !/-(accept|worker)$/.test(t.reason)).map(t => t.ms);
+    const renders = [], longTasks = [];
+    let mainThreadResults = 0;
+    for (const { reason, ms } of trace.timings) {
+      if (reason === 'results-accept') mainThreadResults++;
+      else if (reason.startsWith('results-') && !/-(accept|worker)$/.test(reason)) renders.push(ms);
+    }
+    for (const [start, ms] of trace.long) if (ms !== null && start + ms >= arrived) longTasks.push(ms);
     const row = { viewport: viewport.name, phase: `${record.trades.length} trades, ${record.days.length} days (${(sizeBytes / 1048576).toFixed(2)} MiB)`, switches: renders.length, switchWorst: max(renders),
-      mainThreadResults: trace.timings.filter(t => t.reason === 'results-accept').length, longTasks: trace.long.filter(([start, ms]) => start + ms >= arrived).map(([, ms]) => ms) };
+      mainThreadResults, longTasks };
     return { row, checks: [
       { name: `${viewport.name}: the ${record.trades.length}-trade record is read, validated and indexed in the worker, never on the page`,
         conditions: { worker: trace.worker, noMainThreadResults: !row.mainThreadResults } },
@@ -112,7 +130,8 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
       const rows = [{ ...first.row, machineLoad: firstLoad, ...firstProbe, attempt: 1 }];
       traces.push(rows[0]);
       console.log(budgetAttemptLine('Results', rows[0]));
-      let decision = decideTaskGuard(conditions(first), null, limits);
+      const firstConditions = conditions(first);
+      let decision = decideTaskGuard(firstConditions, null, limits);
       // Two explicit calls: only a CI timing-only breach gets a second sample.
       const quietWait = decision.remeasure ? await waitForQuiet() : null;
       const secondLoad = decision.remeasure ? sampleLoad() : null;
@@ -125,24 +144,26 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
         traces.push(rows[1]);
         console.log(budgetAttemptLine('Results', rows[1]));
       }
-      if (second) decision = decideTaskGuard(conditions(first), conditions(second), limits);
+      if (second) decision = decideTaskGuard(firstConditions, conditions(second), limits);
       for (const row of rows) Object.assign(row, { attempts: decision.attempts, remeasured: decision.remeasured });
       const result = decision.remeasured ? second : first;
+      const final = rows.at(-1);
+      const offendingTasks = final.longTasks.filter(ms => ms >= final.limitMs.taskMs);
+      const worstTasks = rows.map(r => r.longTasks.length ? max(r.longTasks) : null);
       for (const original of result.checks) {
         const label = decision.remeasured && Object.keys(original.conditions).some(key => TIMING_GUARDS.includes(key))
           ? original.name.replace(`(${limits.name})`, `(${limits.name}; re-measured once after a breach)`) : original.name;
-        const { name, conditions, failed, ok, ...judgment } = assessBudgetCheck(label, original.conditions, rows.at(-1), TIMING_GUARDS);
+        const { name, conditions, failed, ok, ...judgment } = assessBudgetCheck(label, original.conditions, final, TIMING_GUARDS);
         check('budget', name, ok, { failed, conditions,
           // Keep both concise samples ahead of potentially large task lists.
-          measurements: rows.map(r => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
-            switchMs: r.switchWorst, taskMs: r.longTasks.length ? max(r.longTasks) : null,
+          measurements: rows.map((r, i) => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
+            switchMs: r.switchWorst, taskMs: worstTasks[i],
             load1: r.machineLoad?.loadavg?.[0] ?? null, probeMs: r.probeMs,
             ...(r.quietWait ? { quietWait: { waitedSeconds: r.quietWait.waitedSeconds, quiet: r.quietWait.quiet,
               threshold: r.quietWait.threshold, endLoad1: r.quietWait.endLoad1, skipped: r.quietWait.skipped, skipReason: r.quietWait.skipReason } } : {}),
-            ...(r === rows.at(-1) ? judgment : {}) })),
-          calibration: rows.at(-1).calibration,
-          offendingTasks: rows.at(-1).longTasks.filter(ms => ms >= rows.at(-1).limitMs.taskMs),
-          ...rows.at(-1), ...(decision.remeasured ? { attemptRows: rows } : {}), ...judgment });
+            ...(r === final ? judgment : {}) })),
+          calibration: final.calibration, offendingTasks,
+          ...final, ...(decision.remeasured ? { attemptRows: rows } : {}), ...judgment });
       }
     }
   } finally { await unserve(); }

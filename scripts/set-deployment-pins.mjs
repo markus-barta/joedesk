@@ -1,14 +1,17 @@
 #!/usr/bin/env node
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync,
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readSync,
   realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 
 const validPin = value => typeof value === 'string' && /^[a-fA-F0-9]{40}$/.test(value);
 
 export function setDeploymentPins(manifest, args) {
+  return preparePins(manifest, args).output;
+}
+
+function preparePins(manifest, args) {
   const names = { '--producer': 'producer', '--pusher': 'pusher', '--executor': 'executor' };
   const pins = new Map();
   const usage = 'pin_usage: expected at least one of --producer <sha40>, --pusher <sha40>, --executor <sha40>; each pin must be a 40-hex nixcfg commit';
@@ -22,6 +25,7 @@ export function setDeploymentPins(manifest, args) {
   if (manifest?.schema !== 'joedesk.release-contracts.v1' || !object(manifest.participants))
     throw new Error('pin_manifest: expected release-contracts.v1 with participants');
   const output = structuredClone(manifest);
+  let changed = false;
   for (const [name, deployment_pin] of pins) {
     // The release validator permits an additional participant. Only the Results
     // producer is introduced here; existing participants must never be invented.
@@ -39,9 +43,10 @@ export function setDeploymentPins(manifest, args) {
         !Object.hasOwn(output.participants[name], 'deployment_pin') ||
         (output.participants[name].deployment_pin !== null && !validPin(output.participants[name].deployment_pin)))
       throw new Error(`pin_manifest: missing or invalid participants.${name}`);
+    if (output.participants[name].deployment_pin !== deployment_pin) changed = true;
     output.participants[name].deployment_pin = deployment_pin;
   }
-  return output;
+  return { output, changed };
 }
 
 export function main(args, file = new URL('../release/contracts.json', import.meta.url)) {
@@ -52,37 +57,45 @@ export function main(args, file = new URL('../release/contracts.json', import.me
   let original, manifest;
   try {
     original = fstatSync(fd, { bigint: true });
-    if (!original.isFile()) throw new Error('invalid_manifest');
+    if (!original.isFile() || original.nlink !== 1n) throw new Error('invalid_manifest');
     const bytes = readFileSync(fd);
     if (BigInt(bytes.length) !== original.size || !isUtf8(bytes)) throw new Error('invalid_manifest');
     manifest = JSON.parse(bytes.toString('utf8'));
   } finally { closeSync(fd); }
-  const output = setDeploymentPins(manifest, args);
+  const { output, changed } = preparePins(manifest, args);
   const stat = path => lstatSync(path, { bigint: true, throwIfNoEntry: false });
   const same = (a, b) => a && b && a.dev === b.dev && a.ino === b.ino;
   function unchanged() {
     const current = stat(file);
-    if (!same(original, current) || original.ctimeNs !== current.ctimeNs) throw new Error('manifest_changed');
+    if (!same(original, current) || original.ctimeNs !== current.ctimeNs || original.size !== current.size)
+      throw new Error('manifest_changed');
   }
   unchanged();
-  if (isDeepStrictEqual(manifest, output)) {
+  if (!changed) {
     console.log('deployment pins unchanged');
     return;
   }
   // Never truncate the active manifest. Refuse an interrupted or concurrent
   // update, and preserve the original file permissions on replacement.
-  const body = JSON.stringify(output, null, 2) + '\n', tmp = file + '.next';
-  const staged = openSync(tmp, 'wx', 0o600);
-  let owned;
+  const body = Buffer.from(JSON.stringify(output, null, 2) + '\n'), tmp = file + '.next';
+  const staged = openSync(tmp, 'wx+', 0o600);
+  let owned, verified;
   try {
     try {
       owned = fstatSync(staged, { bigint: true });
       writeFileSync(staged, body);
       fchmodSync(staged, Number(original.mode & 0o777n));
       fsyncSync(staged);
+      // Check the bytes through our own descriptor. A size check alone
+      // cannot detect a same-length change to a staged pin.
+      verified = fstatSync(staged, { bigint: true });
+      const actual = Buffer.alloc(body.length);
+      if (verified.size !== BigInt(body.length) || (verified.mode & 0o7777n) !== (original.mode & 0o777n) ||
+          readSync(staged, actual, 0, actual.length, 0) !== actual.length || !actual.equals(body))
+        throw new Error('manifest_changed');
     } finally { closeSync(staged); }
     const ready = stat(tmp);
-    if (!same(owned, ready) || ready.nlink !== 1n || ready.size !== BigInt(Buffer.byteLength(body)))
+    if (!same(owned, ready) || ready.nlink !== 1n || ready.size !== verified.size || ready.ctimeNs !== verified.ctimeNs)
       throw new Error('manifest_changed');
     unchanged();
     renameSync(tmp, file);

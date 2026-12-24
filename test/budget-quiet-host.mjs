@@ -147,6 +147,57 @@ test('JOED-180: exhausted budgets skip without sleeping, and local calls share a
   assert.equal(skipped.budgetAfterSeconds, 0);
 });
 
+test('a formatted exhausted allowance stays byte-identical without staging, including a failed wait', async t => {
+  const root = scratch('joed-budget-read-only-');
+  t.after(() => discard(root, 'read-only budget test'));
+  const file = join(root, 'joedesk-quiet-wait-budget.json');
+  const budget = createQuietWaitBudget(root, { ...filesystem, writeFile: assert.fail });
+  for (const failed of [false, true]) {
+    const bytes = JSON.stringify({ remainingSeconds: 0, failed }, null, 2) + '\n';
+    writeFileSync(file, bytes);
+    const h = host([43]);
+    const result = await waitForQuietHost({ ...h.options, budget });
+    assert.equal(result.skipReason, failed ? 'an earlier wait never reached a quiet host' : 'budget exhausted');
+    assert.equal(result.budgetState, 'existing');
+    assert.deepEqual(h.sleeps, []);
+    assert.equal(readFileSync(file, 'utf8'), bytes);
+    assert.deepEqual(readdirSync(root), ['joedesk-quiet-wait-budget.json']);
+  }
+});
+
+test('a file blocking the quiet-wait lock fails on first inspection without deleting it', async t => {
+  const root = scratch('joed-budget-blocked-');
+  t.after(() => discard(root, 'blocked lock test'));
+  const lock = join(root, 'joedesk-quiet-wait-budget.json.lock');
+  writeFileSync(lock, 'unowned');
+  let attempts = 0;
+  const budget = createQuietWaitBudget(root, { ...filesystem, mkdir(path) {
+    assert.equal(++attempts, 1);
+    return filesystem.mkdir(path);
+  } });
+  await assert.rejects(budget(assert.fail), { code: 'EEXIST' });
+  assert.equal(attempts, 1);
+  assert.equal(readFileSync(lock, 'utf8'), 'unowned');
+});
+
+test('the file lock covers the complete change and a rejected change cannot publish partial state', async t => {
+  const root = scratch('joed-budget-transaction-');
+  t.after(() => discard(root, 'transaction budget test'));
+  const budget = createQuietWaitBudget(root);
+  const file = join(root, 'joedesk-quiet-wait-budget.json');
+  await budget(async state => {
+    await new Promise(resolve => setImmediate(resolve));
+    state.remainingSeconds = 120;
+  });
+  await assert.rejects(budget(async state => {
+    state.remainingSeconds = 0;
+    assert.ok((await filesystem.stat(file + '.lock')).isDirectory());
+    throw new Error('transaction failed');
+  }), /transaction failed/);
+  assert.deepEqual(JSON.parse(readFileSync(file)), { remainingSeconds: 120, failed: false });
+  assert.deepEqual(readdirSync(root), ['joedesk-quiet-wait-budget.json']);
+});
+
 for (const code of ['EEXIST', 'EACCES', 'ENOSPC', 'EISDIR']) {
   test(`JOED-180 budget I/O ${code}: reservation and refund failures are recorded without rejecting`, async t => {
     // Keep the real lock, retry and deadline checks. Advance the monotonic

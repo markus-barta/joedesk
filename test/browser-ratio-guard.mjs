@@ -6,13 +6,64 @@ import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { CI_GUARD, REFERENCE_BUDGET, TIMING_GUARDS } from '../scripts/browser/budget.mjs';
 import { validateCalibration, attemptGuard, guardCheck, calibrationSummary, calibrationEvidence, reportCalibration, ratioCells } from '../scripts/browser/ratio-guard.mjs';
-import { calibrateProbe, analyzeProbeCalibration, readProbeEvidence } from '../scripts/probe-calibrate.mjs';
+import { calibrateProbe, analyzeProbeCalibration, readProbeEvidence, readProbeFiles } from '../scripts/probe-calibrate.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 
 const fixtureURL = new URL('./fixtures/probe-quiet.json', import.meta.url);
-const evidence = () => JSON.parse(readFileSync(fixtureURL, 'utf8'));
+const fixture = readFileSync(fixtureURL, 'utf8');
+const evidence = () => JSON.parse(fixture);
 const calibrated = () => calibrateProbe([evidence()]);
 const captured = medianMs => ({ probe: { medianMs } });
+
+test('calibration overlaps bounded reads, drains failures and keeps file and error order', async () => {
+  const files = Array.from({ length: 9 }, (_, i) => String(i + 1));
+  const pending = new Set(), completed = [];
+  let peak = 0;
+  const read = async file => {
+    pending.add(file);
+    peak = Math.max(peak, pending.size);
+    if (file === '1') await new Promise(resolve => setImmediate(resolve));
+    else await Promise.resolve();
+    pending.delete(file);
+    completed.push(file);
+    return Buffer.from(JSON.stringify({ source: { runId: file }, traces: [] }));
+  };
+  const records = await readProbeFiles(files, read);
+  assert.deepEqual(records.map(r => r.source.runId), files);
+  assert.equal(peak, 4);
+  assert.notEqual(completed[0], '1');
+  completed.length = 0;
+  await assert.rejects(readProbeFiles(files, async file => {
+    await read(file);
+    throw Object.assign(new Error('private contents'), { code: file === '1' ? 'ENOENT' : 'EACCES' });
+  }), { message: 'Evidence file 1: read failed (ENOENT)' });
+  assert.deepEqual(completed.sort(), files.slice(0, 4));
+  assert.equal(pending.size, 0);
+});
+
+test('even probe medians remain finite at the upper numeric boundary', () => {
+  const first = evidence(), second = evidence();
+  second.source.runId = '2';
+  for (const record of [first, second]) record.traces[0].probe.medianMs = Number.MAX_VALUE;
+  assert.equal(calibrateProbe([first, second]).quiet['1440']['board-live'].medianMs, Number.MAX_VALUE);
+});
+
+test('calibration refuses empty, malformed and non-UTF-8 inputs alongside a complete grid', async () => {
+  for (const [invalid, message] of [
+    [Buffer.from('[]'), 'No quiet run evidence'],
+    [Buffer.from('```json\n{"private":\n```'), 'Invalid JSON in quiet-probe evidence block'],
+    [Buffer.from([255]), 'Invalid UTF-8'],
+  ]) {
+    await assert.rejects(readProbeFiles(['complete', 'bad'], file => file === 'bad' ? invalid : Buffer.from(fixture)),
+      { message: `Evidence file 2: ${message}` });
+  }
+  assert.throws(() => calibrateProbe([null]), /Missing run source or traces/);
+  const broken = evidence();
+  broken.traces.push(null);
+  assert.throws(() => calibrateProbe([broken]), /Invalid probe trace in 41276169961\/2/);
+  const markdown = ['```json', fixture, '```', '```json', '{"traces":[]}', '```'].join('\r\n');
+  assert.throws(() => calibrateProbe(readProbeEvidence(markdown)), /Missing run source or traces/);
+});
 
 const busyFinalAttempt = () => ({ attempt: 2, attempts: 2, remeasured: true,
   quietWait: { waitedSeconds: 300, quiet: false, skipped: false, startLoad1: 43, endLoad1: 51, threshold: 3 } });
