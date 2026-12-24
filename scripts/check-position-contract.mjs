@@ -1,29 +1,27 @@
 #!/usr/bin/env node
 /** Focused HOSTD-32 position contract checks (synthetic fixtures only). */
-import { readFile } from "node:fs/promises";
-import { validateHouseholdSnapshot, validIsoTimestamp } from "../validate.mjs";
+import { staticCheck } from "./check-static.mjs";
 
-const sampleFile = new URL("../docs/examples/joe-data.sample.json", import.meta.url);
-const text = await readFile(sampleFile, "utf8");
+const { fail, parseJSON, read, verify } = staticCheck("check-position-contract");
+await verify(["validate.mjs", "docs/examples/joe-data.sample.json"]);
+const [{ validateHouseholdSnapshot, validIsoTimestamp }, [text]] = await Promise.all([
+  import("../validate.mjs"), read(["docs/examples/joe-data.sample.json"]),
+]);
+const sample = parseJSON(text, "joe-data.sample.json");
 let checks = 0;
-let sample;
-try { sample = JSON.parse(text); }
-catch { throw new Error("joe-data.sample.json: invalid JSON"); }
 assertOk(sample, "joe-data.sample.json");
 if (!sample.brokerAccount || !sample.pnlSources?.day || !sample.pnlSources?.open ||
     !["j", "joe", "joel"].every((id, i) => sample.desks[i]?.id === id)) {
-  throw new Error("joe-data.sample.json: expected broker account, DAY and OPEN sources and desks j, joe, joel in order");
+  fail("joe-data.sample.json: expected broker account, DAY and OPEN sources and desks j, joe, joel in order");
 }
 
-const legacyBoardHealth = structuredClone(sample);
+const legacyBoardHealth = { ...sample };
 delete legacyBoardHealth.boardHealth;
 delete legacyBoardHealth.shortReason;
 assertOk(legacyBoardHealth, "older snapshots without board health remain valid");
 
 for (const [tone, reason] of [["yellow", "day_pending"], ["yellow", "retained_values"], ["red", "day_unavailable_rth"]]) {
-  const snapshot = structuredClone(sample);
-  snapshot.boardHealth = tone;
-  snapshot.shortReason = reason;
+  const snapshot = { ...sample, boardHealth: tone, shortReason: reason };
   assertOk(snapshot, `compatible health ${tone}/${reason}`);
 }
 
@@ -33,7 +31,7 @@ for (const [label, mutate, expected] of [
   ["unknown reason", (snapshot) => { snapshot.shortReason = "not_a_reason"; }, /shortReason invalid/],
   ["mismatched reason", (snapshot) => { snapshot.shortReason = "gateway_down"; }, /does not match/],
 ]) {
-  const malformed = structuredClone(sample);
+  const malformed = { ...sample };
   mutate(malformed);
   assertFail(malformed, expected, `board health ${label}`);
 }
@@ -42,7 +40,7 @@ function assertOk(snapshot, label) {
   checks++;
   const { ok, errors } = validateHouseholdSnapshot(snapshot);
   if (!ok) {
-    throw new Error(`${label}: expected acceptance, got ${JSON.stringify(errors)}`);
+    fail(`${label}: expected acceptance, got ${JSON.stringify(errors)}`);
   }
 }
 
@@ -50,17 +48,17 @@ function assertFail(snapshot, pattern, label) {
   checks++;
   const { ok, errors } = validateHouseholdSnapshot(snapshot);
   if (ok) {
-    throw new Error(`${label}: expected rejection`);
+    fail(`${label}: expected rejection`);
   }
   const joined = errors.join("\n");
   if (pattern && !pattern.test(joined)) {
-    throw new Error(`${label}: expected ${pattern}, got ${JSON.stringify(errors)}`);
+    fail(`${label}: expected ${pattern}, got ${JSON.stringify(errors)}`);
   }
 }
 
 function assertCoverage(condition, message) {
   checks++;
-  if (!condition) throw new Error(message);
+  if (!condition) fail(message);
 }
 
 function coverageStates(snapshot) {
@@ -85,14 +83,12 @@ function coverageStates(snapshot) {
 function assertTimestamp(value, expected, label) {
   checks++;
   if (validIsoTimestamp(value) !== expected) {
-    throw new Error(`${label}: validIsoTimestamp(${JSON.stringify(value)}) expected ${expected}`);
+    fail(`${label}: validIsoTimestamp(${JSON.stringify(value)}) expected ${expected}`);
   }
 }
 
 function positionWithUpdatedAt(updatedAt) {
-  const snapshot = structuredClone(sample);
-  snapshot.positions = [{ desk: "j", symbol: "TS", updatedAt }];
-  return snapshot;
+  return { ...sample, positions: [{ desk: "j", symbol: "TS", updatedAt }] };
 }
 
 assertTimestamp("1", false, "numeric string");
@@ -103,6 +99,9 @@ assertTimestamp("2026-09-10T12:00:00+25:00", false, "impossible offset hour");
 assertTimestamp("2026-09-10T12:00:00+14:01", false, "offset beyond RFC3339 bounds");
 assertTimestamp("2026-09-08T08:00:00.123Z", true, "fractional seconds with UTC");
 assertTimestamp("2026-09-08T08:00:00+02:00", true, "numeric offset");
+assertTimestamp("2024-02-29T23:59:59.123456789-14:00", true, "leap day and maximum precision and offset");
+assertTimestamp("2100-02-29T00:00:00Z", false, "non-leap century");
+assertTimestamp("2024-02-29T23:59:59.1234567890Z", false, "too many fractional digits");
 assertTimestamp(sample.generatedAt, true, "sample offset timestamp");
 
 assertOk(positionWithUpdatedAt(null), "position updatedAt null accepted");
@@ -146,13 +145,13 @@ const unknownMoneyKey = structuredClone(openPnlTotals);
 unknownMoneyKey.desks[0].money.accountValue = 1;
 assertFail(unknownMoneyKey, /money unknown key accountValue/, "unknown money keys remain rejected");
 
-assertOk(structuredClone(sample), "snapshot with scoped broker account observation");
+assertOk(sample, "snapshot with scoped broker account observation");
 
 const ownedLotsOpen = structuredClone(sample);
 ownedLotsOpen.pnlSources.open.method = "owned-lots-current-mark-fx";
 assertOk(ownedLotsOpen, "OPEN evidence from owned lots with current marks and explicit FX");
 
-const olderPnlPayload = structuredClone(sample);
+const olderPnlPayload = { ...sample };
 delete olderPnlPayload.pnlSources;
 assertOk(olderPnlPayload, "older snapshot without P&L source evidence");
 
@@ -189,12 +188,12 @@ numericUnavailableDay.pnlSources.day = {
 };
 assertFail(numericUnavailableDay, /day unavailable requires null dayPnl/, "unavailable DAY evidence cannot carry placeholder numbers");
 
-const positionPnlWithoutEvidence = structuredClone(sample);
+const positionPnlWithoutEvidence = { ...sample };
 delete positionPnlWithoutEvidence.pnlSources;
 positionPnlWithoutEvidence.positions = [{ desk: "j", symbol: "SYNTH-ZERO", dayPnl: 0, openPnl: 0 }];
 assertFail(positionPnlWithoutEvidence, /position dayPnl requires available pnlSources\.day/, "position placeholder P&L requires matching source evidence");
 
-const olderPayload = structuredClone(sample);
+const olderPayload = { ...sample };
 delete olderPayload.brokerAccount;
 assertOk(olderPayload, "older snapshot without brokerAccount");
 
@@ -425,13 +424,29 @@ syntheticTopLevel.positions = [
 ];
 assertOk(syntheticTopLevel, "synthetic top-level rows with explicit desk");
 
+// The last row is checked even after a valid prefix, and holes must not be
+// skipped by array iteration. Shared sample objects are never mutated.
+const topRow = syntheticTopLevel.positions[0];
+const pair = { ...sample, positions: [topRow, { ...topRow, symbol: "SYNTH-C", quantity: 0, mark: null }] };
+assertOk(pair, "zero and null in a second position");
+for (const [field, value, pattern] of [
+  ["desk", null, /positions\[1\]\.desk invalid/],
+  ["symbol", "", /positions\[1\]\.symbol required/],
+  ["quantity", Infinity, /positions\[1\]\.quantity must be number or null/],
+  ["updatedAt", "2026-09-10T12:00:00-14:01", /positions\[1\]\.updatedAt invalid/],
+]) {
+  const positions = [topRow, { ...pair.positions[1], [field]: value }];
+  assertFail({ ...sample, positions }, pattern, `second position ${field}`);
+}
+assertFail({ ...sample, positions: [topRow, , topRow] }, /positions\[1\] must be object/, "sparse top-level position row");
+
 assertFail(
-  Object.assign(structuredClone(sample), { positions: null }),
+  { ...sample, positions: null },
   /positions must be array/,
   "positions:null must not pass as empty",
 );
 assertFail(
-  Object.assign(structuredClone(sample), { positions: "bad" }),
+  { ...sample, positions: "bad" },
   /positions must be array/,
   "positions:string must not pass as empty",
 );
@@ -452,7 +467,7 @@ assertFail(
   "per-desk row with mismatched desk",
 );
 
-const unknownKey = structuredClone(sample);
+const unknownKey = { ...sample };
 unknownKey.positions = [{ desk: "j", symbol: "X", brokerId: "secret-ish" }];
 assertFail(
   unknownKey,
@@ -460,7 +475,7 @@ assertFail(
   "unknown position keys rejected",
 );
 
-const badNumber = structuredClone(sample);
+const badNumber = { ...sample };
 badNumber.positions = [{ desk: "j", symbol: "X", mark: Number.NaN }];
 assertFail(
   badNumber,
@@ -468,7 +483,7 @@ assertFail(
   "non-finite optional numbers rejected",
 );
 
-const badDate = structuredClone(sample);
+const badDate = { ...sample };
 badDate.positions = [{ desk: "j", symbol: "X", updatedAt: "not-a-date" }];
 assertFail(
   badDate,
@@ -476,7 +491,7 @@ assertFail(
   "invalid updatedAt rejected",
 );
 
-const badCurrency = structuredClone(sample);
+const badCurrency = { ...sample };
 badCurrency.positions = [{ desk: "j", symbol: "X", currency: "eur" }];
 assertFail(
   badCurrency,
@@ -484,7 +499,7 @@ assertFail(
   "lowercase currency rejected",
 );
 
-const badScope = structuredClone(sample);
+const badScope = { ...sample };
 badScope.positions = [{ desk: "j", symbol: "X", accountingScope: "paper" }];
 assertFail(
   badScope,
@@ -528,12 +543,14 @@ console.log(
         curvedBackfill: true,
         longBackfill: true,
         sparseDesks: true,
+        multiplePositions: true,
         singletonBackfill: true,
         emptyBackfill: true,
         nullMethodBackfill: true,
         moneyOpenPnl: true,
       },
       rejected: [
+        "sparse top-level positions",
         "positions:null",
         "positions:string",
         "desk positions:null",
