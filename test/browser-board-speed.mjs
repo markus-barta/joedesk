@@ -1,9 +1,93 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { NOW, at, scenario } from '../scripts/browser/board.mjs';
+import { NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { returnToDesk } from '../scripts/browser/board-run.mjs';
 import { readAccountRanges } from '../scripts/browser/account-hero.mjs';
+import { functionalWaits, load } from '../scripts/browser/shots.mjs';
+
+test('board startup removes its private store after either a fixture or a listen failure', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'board-start-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [key, value] of Object.entries({ TMPDIR: root, CI: 'true' })) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+    process.env[key] = value;
+  }
+  const failed = Error('cannot listen');
+  t.mock.method(Server.prototype, 'listen', function () {
+    assert.equal(readdirSync(root).length, 1);
+    queueMicrotask(() => this.emit('error', failed));
+    return this;
+  });
+  await assert.rejects(startBoard({ fleetConfigRaw: {} }), { code: 'ERR_INVALID_ARG_TYPE' });
+  assert.deepEqual(readdirSync(root), []);
+  await assert.rejects(startBoard(), failed);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('P3/P5 skip the blank only across origins and start a single font and paint wait on the new board', async () => {
+  const url = 'http://fixture/joe/', events = [];
+  const context = {
+    location: new URL('http://previous/joe/#desk'),
+    document: {
+      readyState: 'complete', documentElement: { dataset: { ready: '1' } },
+      fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
+    },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, ms) { events.push(ms); fn(); },
+  };
+  const page = {
+    async s(method, params) {
+      if (method === 'Input.dispatchMouseEvent') { events.push('mouse'); return; }
+      assert.equal(method, 'Page.navigate');
+      events.push(params.url);
+      if (params.url === 'about:blank') context.location = new URL(params.url);
+    },
+    async evaluate(source) {
+      if (source.includes('document.fonts.ready')) assert.match(source, /requestAnimationFrame/);
+      const value = await runInNewContext(source, context);
+      if (source.includes('dataset.ready') && !value) {
+        events.push('pending');
+        context.location = new URL(url + '#results?view=curve');
+      }
+      return value;
+    },
+  };
+  functionalWaits(page);
+  const paint = ['pending', 'fonts', 'frame', 'frame', 0];
+  await load(page, url, 'history', { direct: true });
+  assert.deepEqual(events.splice(0), ['mouse', url + '#history', ...paint]);
+  await load(page, url, 'history', { direct: true });
+  assert.deepEqual(events, ['mouse', 'about:blank', url + '#history', ...paint]);
+});
+
+test('a stalled board reports the screen, document state and render reasons at the existing deadline', async t => {
+  const url = 'http://fixture/joe/';
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const context = {
+    location: new URL('about:blank'),
+    document: { readyState: 'complete', documentElement: { dataset: { ready: '0' } } },
+    window: { __joedesk: { renders: 1, timings: [{ reason: 'data-accept' }] } },
+  };
+  const page = {
+    async s(method, params) { if (method === 'Page.navigate') context.location = new URL(params.url); },
+    async evaluate(source) {
+      if (source.startsWith('Boolean(')) now += 15001;
+      return runInNewContext(source, context);
+    },
+  };
+  await assert.rejects(load(page, url, 'settings', { direct: true }),
+    /#settings: timed out waiting.*"target":true.*"document":"complete".*"ready":"0".*"renders":1.*data-accept/);
+});
 
 test('the fixed board week is isolated per case, including the snapshot’s shared last point', () => {
   const first = scenario();

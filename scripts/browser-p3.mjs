@@ -76,7 +76,7 @@ const SHIFT_SELECTORS = ['header.top', '#statusAlert', '#acctHero', '#deskHero',
 // Original checks read complete cards, charts and rows. Open their actual
 // disclosure controls first. Initial and collapsed checks opt out below.
 async function load(page, url, screen = 'desk', { details = true } = {}) {
-  await loadPage(page, url, screen);
+  await loadPage(page, url, screen, { direct: true });
   if (screen === 'desk' && details) await setDeskDisclosures(page, true);
 }
 async function go(page, screen) {
@@ -1628,12 +1628,17 @@ try {
       let previous;
       for (const width of widths) {
         const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
-        await configure(page, viewport, theme, { sweepFrom: previous });
+        // Start both frames as soon as the new width is visible, in
+        // parallel with the resize acknowledgement and both pointer reads.
+        // Touch or theme changes still need a paint after configuration.
+        const resizeOnly = previous?.mobile === viewport.mobile && previous.width !== width;
+        const [media, painted] = await Promise.all([
+          configure(page, viewport, theme, { sweepFrom: previous }).then(() => pointerMedia(page)),
+          resizeOnly ? settle(page, '', viewport) : false,
+        ]);
         previous = viewport;
-        // The pointer right after the resize, the phone↔desktop changes included.
-        const media = await pointerMedia(page);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
-        await settle(page);
+        if (painted === false) await settle(page);
         if (screen === 'desk') await setDeskDisclosures(page, true);
         const r = await page.evaluate(`__audit.sweep(${COMPACT}, ${screen === 'desk' ? JSON.stringify(light) : 'null'})`);
         rounds.push(`${theme}/${Boolean(font)}/${screen}/${width}`);

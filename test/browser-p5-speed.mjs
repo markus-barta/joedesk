@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { designSnapshot, NOW } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+
+test('P5 joins its workers and closes Chrome even if page setup fails', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('try {', source.indexOf('const workers = startGroupWorkers('));
+  const run = source.slice(start, source.indexOf('const timePerGroup = workers.finish()')).replaceAll('import.meta.url', 'moduleUrl');
+  const events = [];
+  const browser = {
+    async send() { return { product: 'Chrome' }; },
+    async close() { await Promise.resolve(); events.push('closed'); },
+  };
+  await assert.rejects(runInNewContext(`(async () => { let browser, page, reference; ${run} })()`, {
+    workers: { async join() { events.push('joined'); } },
+    launch: async () => browser, cpus: () => [], process: {}, ACTOR: 'fixture',
+    openPage: async () => { throw Error('page setup failed'); },
+    timing: { enter: name => events.push(name) }, closeBoardRun, boards: [],
+  }), /page setup failed/);
+  assert.deepEqual(events, ['cleanup', 'closed', 'joined']);
+});
 
 test('P5 configures each sweep and pointer change, then verifies the pointer twice at every width', async () => {
   const widths = [], themes = [], touch = [], reads = [];

@@ -9,6 +9,46 @@ import { assessBudgetCheck, budgetAttemptLine, waitForQuietHost } from '../scrip
 import * as guards from '../scripts/browser/ratio-guard.mjs';
 import { VIEWPORTS } from '../scripts/browser/shots.mjs';
 
+test('budget loads reject navigation errors and start the observer only on the completed target document', async t => {
+  const url = 'http://board/joe/';
+  const context = {
+    location: { href: 'about:blank' },
+    document: { readyState: 'complete', documentElement: { dataset: { ready: '1' } }, fonts: {} },
+    requestAnimationFrame(fn) { fn(); }, setTimeout(fn) { fn(); },
+  };
+  let failure = 'net::ERR_CONNECTION_REFUSED', polls = 0, observers = 0;
+  const page = {
+    async s(method, params) {
+      if (method !== 'Page.navigate') return;
+      assert.equal(params.url, url + '#history');
+      if (failure) return { errorText: failure };
+      context.location.href = 'http://previous/joe/#history';
+    },
+    async evaluate(source) {
+      if (source.includes('MutationObserver')) {
+        observers++;
+        assert.equal(context.location.href, url + '#results?view=curve');
+        assert.equal(context.document.readyState, 'complete');
+      }
+      return runInNewContext(source, context);
+    },
+  };
+  t.mock.method(globalThis, 'setTimeout', (fn, delay) => {
+    assert.equal(delay, 100);
+    assert.ok(++polls <= 2);
+    context.location.href = url + '#results?view=curve';
+    context.document.readyState = polls === 1 ? 'loading' : 'complete';
+    fn();
+  });
+  await assert.rejects(loadBudget(page, url, 'history'), /Page.navigate.*ERR_CONNECTION_REFUSED/);
+  assert.equal(polls, 0);
+  assert.equal(observers, 0);
+  failure = null;
+  await loadBudget(page, url, 'history');
+  assert.equal(polls, 2);
+  assert.equal(observers, 1);
+});
+
 test('budget loads reuse only a ready blank, wait for the board and fonts, then settle once', async () => {
   for (const state of ['loading', 'ready', 'timeout']) {
     const blank = state !== 'ready';

@@ -4,7 +4,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
-import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+import { functionalWaits, MOUSE, pointerMedia, settle, TOUCH } from '../scripts/browser/shots.mjs';
 
 // Rounded local baseline group seconds. Exercise the actual worker cap
 // without relying on the speed or load of the machine running the test.
@@ -41,6 +41,62 @@ test('P3 closes Chrome first, then drains independent board stores even if one f
   assert.deepEqual(events, ['chrome', 'first', 'second', 'done', 'reported']);
   await assert.rejects(closeBoardRun({ async close() { throw Error('browser failed'); } }, [boards[1]]), /browser failed/);
   assert.deepEqual(events.slice(-2), ['second', 'done']);
+});
+
+test('a synchronous store failure cannot skip siblings or mask other teardown failures', async () => {
+  const errors = ['browser', 'first', 'second'].map(name => Error(name));
+  let closed = false;
+  await assert.rejects(closeBoardRun({ close() { throw errors[0]; } }, [
+    { close() { throw errors[1]; } },
+    { async close() { throw errors[2]; } },
+    { async close() { await Promise.resolve(); closed = true; } },
+  ]), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, errors);
+    return true;
+  });
+  assert.equal(closed, true);
+});
+
+test('P3 overlaps both frames with resize only at the new size and still reads each pointer twice', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('let previous;', source.indexOf("if (run('sweep'))"));
+  const loop = source.slice(start, source.indexOf("if (screen === 'desk') await setDeskDisclosures", start));
+  const events = [], fail = { pointer: [] };
+  let pointer = MOUSE;
+  const context = {
+    innerHeight: 900, devicePixelRatio: 1,
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, ms) { events.push(ms); fn(); },
+  };
+  const page = {
+    async s(method, params) {
+      if (method === 'Emulation.setTouchEmulationEnabled') pointer = params.enabled ? TOUCH : MOUSE;
+      if (method !== 'Emulation.setDeviceMetricsOverride') return;
+      const { width } = params;
+      if (width !== 410) context.innerWidth = width;
+      await new Promise(resolve => setImmediate(resolve));
+      context.innerWidth = width;
+      events.push(width);
+    },
+    evaluate(source) {
+      if (source.includes('matchMedia')) { events.push(pointer); return pointer; }
+      return runInNewContext(source, context);
+    },
+  };
+  functionalWaits(page);
+  await runInNewContext(`(async () => { ${loop} events.push('audit'); } })()`, {
+    page, events, configure, pointerMedia, settle, TOUCH, MOUSE, fail, theme: 'light', widths: [390, 400, 410, 701, 710],
+  });
+  const paint = ['frame', 'frame', 0];
+  assert.deepEqual(events, [
+    390, TOUCH, TOUCH, ...paint, 'audit',
+    ...paint, 400, TOUCH, TOUCH, 'audit',
+    410, TOUCH, TOUCH, ...paint, 'audit',
+    701, MOUSE, MOUSE, ...paint, 'audit',
+    ...paint, 710, MOUSE, MOUSE, 'audit',
+  ]);
+  assert.deepEqual(fail.pointer, []);
 });
 
 test('P3 resizes and verifies every width, configuring media on entry and pointer changes', async () => {

@@ -1,6 +1,7 @@
 // Test-only: the real P2 board server in a private temporary store with an
 // injected clock, fed through its inbox. The synthetic scenario lives here,
 // never under public/; P1 fixtures drive the panel states.
+import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { deserialize, serialize } from 'node:v8';
@@ -34,8 +35,17 @@ export function preflightSnapshot(kind, payload, previous, receivedAt, { status 
   return checked;
 }
 
-export async function startBoard({ fleetConfig = null, history = null, fleetConfigRaw = null, fleetActions = null, accountHistory = null } = {}) {
+export async function startBoard(options = {}) {
   const dataDir = scratch('joed-p3-board-');
+  // The runner can only register a board for teardown once startup returns.
+  try { return await openBoard(dataDir, options); }
+  catch (error) {
+    await discard(dataDir, 'board store');
+    throw error;
+  }
+}
+
+async function openBoard(dataDir, { fleetConfig = null, history = null, fleetConfigRaw = null, fleetActions = null, accountHistory = null }) {
   if (fleetConfig) writeFileSync(join(dataDir, 'fleet-config.json'), JSON.stringify(fleetConfig));
   // P5: a stored file the server cannot read, and a seeded change log.
   if (fleetConfigRaw !== null) writeFileSync(join(dataDir, 'fleet-config.json'), fleetConfigRaw);
@@ -49,7 +59,8 @@ export async function startBoard({ fleetConfig = null, history = null, fleetConf
   let base = Date.parse(NOW), real = performance.now(), frozen = false;
   const clock = () => new Date(Math.round(base + (frozen ? 0 : performance.now() - real))).toISOString();
   const server = createJoeServer({ dataDir, clock, inboxToken: TOKEN });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   const port = server.address().port;
   const accepted = new Map();
   const push = async (payload, kind = 'data', expected) => {
@@ -66,8 +77,11 @@ export async function startBoard({ fleetConfig = null, history = null, fleetConf
     port, url: `http://127.0.0.1:${port}/joe/`, push, pushResults: (payload, expected) => push(payload, 'results', expected), clock, dataDir,
     setNow(iso, { freeze = true } = {}) { base = Date.parse(iso); real = performance.now(); frozen = freeze; },
     async close() {
-      server.closeAllConnections();
-      await new Promise(resolve => server.close(resolve));
+      // Stop accepting new connections before draining any remaining polls.
+      await new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
       await discard(dataDir, 'board store');
     },
   };
