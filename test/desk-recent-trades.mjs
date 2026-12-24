@@ -9,6 +9,7 @@ import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
 const { boardStates } = await import('../public/joe/board-state.js');
 const { indexResults } = await import('../public/joe/results-model.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);
+const report = ingress(valid.results);
 
 function close(symbol, time, net = '1', desk = 'j', side = 'long') {
   const closedAt = time.includes('T') ? time : `2026-10-14T${time}:00.000Z`;
@@ -19,10 +20,10 @@ function close(symbol, time, net = '1', desk = 'j', side = 'long') {
     netEur: { amount: net, currency: 'EUR' } };
 }
 
-function context(trades, { now = NOW, days = structuredClone(valid.results.days), generatedAt = now } = {}) {
+function context(trades, { now = NOW, days = report.days, generatedAt = now } = {}) {
   const feeds = { data: { value: valid.data } };
   if (trades) {
-    const record = withTradeSummaries({ ...ingress(valid.results), trades, days, generatedAt });
+    const record = withTradeSummaries({ ...report, trades, days: structuredClone(days), generatedAt });
     const value = preflightSnapshot('results', record, null, now).value;
     const index = indexResults(value);
     feeds.results = { value: { ...index.meta, index } };
@@ -34,8 +35,9 @@ const timeline = (ctx, id = 'j') => htmlDocument(deskCard(ctx, id)).querySelecto
 const words = element => element.textContent.replace(/\s+/g, ' ').trim();
 
 test('newest three recorded closes per desk, with deterministic ties and exact after-fee outcomes', () => {
-  const ctx = context([close('LOSS', '17:20', '-1.005', 'j', 'short'), close('ONLY', '17:40', '-3', 'joe'),
-    close('GAIN', '17:20', '0.005'), close('OLD', '12:00'), close('FLAT', '15:20', '-0.00499999')]);
+  const trades = [close('LOSS', '17:20', '-1.005', 'j', 'short'), close('ONLY', '17:40', '-3', 'joe'),
+    close('GAIN', '17:20', '0.005'), close('OLD', '12:00'), close('FLAT', '15:20', '-0.00499999')];
+  const ctx = context(trades);
   const list = timeline(ctx);
   assert.deepEqual(list.querySelectorAll('b').map(words), ['LOSS', 'GAIN', 'FLAT']);
   assert.deepEqual(list.querySelectorAll('.num').map(words), ['−€ 1,01', '+€ 0,01', '€ 0,00']);
@@ -47,6 +49,9 @@ test('newest three recorded closes per desk, with deterministic ties and exact a
   assert.deepEqual(timeline(ctx, 'joe').querySelectorAll('b').map(words), ['ONLY']);
   assert.match(words(timeline(ctx, 'joel')), /No closed trades recorded/);
   assert.notEqual(list.querySelectorAll('a')[0].id, list.querySelectorAll('a')[1].id);
+  const reversed = timeline(context(trades.toReversed()));
+  assert.deepEqual(reversed.querySelectorAll('b').map(words), ['LOSS', 'GAIN', 'FLAT']);
+  assert.deepEqual(reversed.querySelectorAll('a').map(a => a.id), list.querySelectorAll('a').map(a => a.id));
 });
 
 test('the close picks the Vienna day and disambiguates the repeated hour', () => {
@@ -59,7 +64,8 @@ test('the close picks the Vienna day and disambiguates the repeated hour', () =>
 });
 
 test('out-of-window trades never displace recorded closes or leak from an unavailable feed', () => {
-  const ctx = context([close('FUTURE', '17:40'), close('BEFORE', '2026-09-01T12:00:00.000Z'), close('ON', '17:30')],
+  const ctx = context([close('FUTURE', '17:40'), close('BEFORE', '2026-09-01T12:00:00.000Z'), close('ON', '17:30'),
+    close('LATE', '2026-10-14T17:30:00.001Z')],
     { generatedAt: '2026-10-14T17:30:00.000Z' });
   assert.deepEqual(timeline(ctx).querySelectorAll('b').map(words), ['ON']);
   for (const missing of [context(null), { ...ctx, now: null, feeds: {} }, { ...ctx, now: '2026-10-14T17:10:00.000Z' }]) {
@@ -69,9 +75,9 @@ test('out-of-window trades never displace recorded closes or leak from an unavai
     assert.doesNotMatch(words(list), /No closed trades/);
   }
   assert.match(words(timeline(context([]))), /No closed trades recorded/);
-  const future = context([close('FUTURE', '19:00')]);
-  assert.match(words(timeline(future)), /No closes within the reporting period/);
-  assert.equal(timeline(future).querySelector('a'), null);
+  const future = timeline(context([close('FUTURE', '19:00')]));
+  assert.match(words(future), /No closes within the reporting period/);
+  assert.equal(future.querySelector('a'), null);
 });
 
 test('stale and retained records keep age and reason beside the list, even after an empty refresh', () => {

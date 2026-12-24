@@ -15,7 +15,8 @@ const row = (symbol, value, desk = 'j', openedAt) => ({
 });
 const fresh = (...value) => ({ state: 'fresh', value });
 const context = (positions, now = NOW, data = valid.data) => ({ feeds: { data: { value: data } }, states: { positions }, now });
-const note = result => htmlDocument(result.html).querySelector('.position-summary [data-open-concentration]');
+const concentration = panel => panel.querySelector('.position-summary [data-open-concentration]');
+const note = result => concentration(htmlDocument(result.html));
 const words = el => el.textContent.replace(/\s+/g, ' ').trim();
 const render = (...rows) => note(positionsHtml(context(fresh(...rows))));
 
@@ -55,18 +56,18 @@ test('round the exact share once, including half points and units above safe int
 test('legacy holdings stay in the gross total but outside first-stage concentration and age', () => {
   const legacy = { ...row('OLD', '900', null, at(NOW, -86400)), scope: 'legacy' };
   const rows = [legacy, row('A', '60', 'j', NOW), row('B', '40', 'joe', at(NOW, -3600))];
-  const result = positionsHtml(context(fresh(...rows)));
-  assert.match(words(htmlDocument(result.html).querySelector('[data-open-exposure]')), /Gross value € 1\.000,00/);
-  assert.equal(words(note(result)), 'First stage Largest A € 60,00 (60 %) Concentrated Oldest B (Joe) · 1 h');
+  const panel = htmlDocument(positionsHtml(context(fresh(...rows))).html);
+  assert.match(words(panel.querySelector('[data-open-exposure]')), /Gross value € 1\.000,00/);
+  assert.equal(words(concentration(panel)), 'First stage Largest A € 60,00 (60 %) Concentrated Oldest B (Joe) · 1 h');
   assert.equal(openConcentration([legacy], nowMs), null);
   assert.equal(render(legacy), null);
 });
 
 test('one open position shows its age without ranking it against itself', () => {
   const only = row('ONLY', '-100', 'joe', at(NOW, -7500));
-  const result = positionsHtml(context(fresh(only)));
-  assert.equal(words(note(result)), 'ONLY € 100,00 (100 %) Open for 2 h 5 min');
-  assert.doesNotMatch(words(htmlDocument(result.html).querySelector('[data-open-exposure]')), /Gross value|across|Oldest|Largest/);
+  const panel = htmlDocument(positionsHtml(context(fresh(only))).html);
+  assert.equal(words(concentration(panel)), 'ONLY € 100,00 (100 %) Open for 2 h 5 min');
+  assert.doesNotMatch(words(panel.querySelector('[data-open-exposure]')), /Gross value|across|Oldest|Largest/);
   assert.equal(words(render({ ...only, openedAt: NOW, marketValue: money('0') })), 'Open for 0 s');
   assert.equal(render(row('ZERO', '0')), null);
 });
@@ -110,9 +111,9 @@ test('empty, stale, retained, non-paper and policy-excluded positions have no no
 test('a retained amount remains visible on its row without supplying a current share', () => {
   const a = { ...row('A', '75', 'j', NOW), reasons: { marketValue: 'retained_values' } };
   const cell = { ...fresh(a), state: 'broken', retained: true, reason: 'refresh_failed' };
-  const result = positionsHtml(context(cell));
-  assert.equal(note(result), null);
-  assert.equal(words(htmlDocument(result.html).querySelector('.prow:not(.hd) .c-worth .num')), '€ 75,00');
+  const panel = htmlDocument(positionsHtml(context(cell)).html);
+  assert.equal(concentration(panel), null);
+  assert.equal(words(panel.querySelector('.prow:not(.hd) .c-worth .num')), '€ 75,00');
 });
 
 test('the cached panel follows the board clock even between feed reads', () => {
@@ -120,9 +121,13 @@ test('the cached panel follows the board clock even between feed reads', () => {
   assert.doesNotMatch(words(note(positionsFor(ctx))), /Open for/);
   ctx.now = at(NOW, 1);
   assert.match(words(note(positionsFor(ctx))), /Open for 0 s/);
+  ctx.now = at(NOW, 60.999);
+  assert.match(words(note(positionsFor(ctx))), /Open for 59 s/);
   ctx.now = at(NOW, 61);
   const minute = positionsFor(ctx);
   assert.match(words(note(minute)), /Open for 1 min/);
   ctx.now = at(NOW, 62);
   assert.equal(positionsFor(ctx), minute);
+  ctx.now = NOW;
+  assert.doesNotMatch(words(note(positionsFor(ctx))), /Open for/);
 });
