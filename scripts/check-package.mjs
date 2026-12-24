@@ -2,8 +2,6 @@
 /**
  * Package layout + version sync checks (no runtime deps).
  */
-import { join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { staticCheck } from "./check-static.mjs";
 
 const { fail, list, parseJSON, read, verify } = staticCheck("check-package");
@@ -44,28 +42,36 @@ const STATIC_ROUTES = [
 
 // Check each asset once before evaluating any of the sources.
 const contractEntries = await list("contracts", { withFileTypes: true });
-const contractFiles = contractEntries.map(entry => entry.name).sort();
-const contractSources = contractFiles.filter(name => name.endsWith(".mjs"));
+const contractFiles = new Set(contractEntries.map(entry => entry.name));
+const contractSources = [...contractFiles].filter(name => name.endsWith(".mjs")).sort();
 await verify([...REQUIRED, ...STATIC_ROUTES.map(name => `public/joe/${name}`),
   ...contractSources.map(name => `contracts/${name}`)]);
 for (const entry of contractEntries) {
   if (!entry.isFile()) fail(`regular contract file required: contracts/${entry.name}`);
 }
 
+async function publicTree() {
+  const files = [], dirs = [""];
+  for (const dir of dirs) {
+    const entries = await list(dir ? `public/${dir}` : "public", { withFileTypes: true });
+    for (const entry of entries) {
+      const name = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) dirs.push(name);
+      else if (!entry.isFile()) fail(`unexpected file type under public: ${name}`);
+      files.push(name);
+    }
+  }
+  return files.sort();
+}
+
 const [[packageText, versionSource, indexHtml, releaseText, prepText, docker, nix, server, app, ...sources],
-  examples, publicEntries] = await Promise.all([
+  examples, publicFiles] = await Promise.all([
   read(["package.json", "public/joe/joe-version.js", "public/joe/index.html", "release.json",
     "release/preparation.json", "Dockerfile", "default.nix", "server.mjs", "public/joe/app.js",
     ...contractSources.map(name => `contracts/${name}`)]),
   list("docs/examples"),
-  list("public", { recursive: true, withFileTypes: true }),
+  publicTree(),
 ]);
-const publicRoot = fileURLToPath(new URL("../public/", import.meta.url));
-const publicFiles = publicEntries.map(entry => {
-  const name = relative(publicRoot, join(entry.parentPath, entry.name)).split(sep).join("/");
-  if (!entry.isFile() && !entry.isDirectory()) fail(`unexpected file type under public: ${name}`);
-  return name;
-}).sort();
 
 const pkg = parseJSON(packageText, "package.json");
 if (pkg?.name !== "joedesk") fail("package name must be joedesk");
@@ -126,7 +132,7 @@ for (const [i, name] of contractSources.entries()) {
     if (!specifier.startsWith('./') || specifier.split('/').includes('..')) {
       fail(`contracts/${name} must import only ./ paths: ${specifier}`);
     }
-    if (!contractFiles.includes(specifier.slice(2))) fail(`contracts/${name}: missing local import ${specifier}`);
+    if (!contractFiles.has(specifier.slice(2))) fail(`contracts/${name}: missing local import ${specifier}`);
   }
 }
 const moduleList = server.match(/const UI_MODULES = (\[[^\]]+\]);/)?.[1];

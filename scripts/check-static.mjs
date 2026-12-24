@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const directories = new Set(['.']), verified = new Set(), sources = new Map();
+const directories = new Set(['.']), listings = new Map(), verified = new Set(), sources = new Map();
 
 export function staticCheck(check) {
   function fail(message) {
@@ -27,10 +27,16 @@ export function staticCheck(check) {
     } catch (error) { fail(`missing or unreadable directory: ${rel} (${error.code})`); }
     directories.add(rel);
   }
+  // Keep the immediate entries so another check can reuse the same snapshot.
   async function list(rel, options) {
     directory(rel);
-    try { return await readdir(join(root, rel), options); }
-    catch (error) { fail(`cannot list ${rel} (${error.code})`); }
+    const shared = options?.withFileTypes && !options.recursive && !options.encoding;
+    if (shared && listings.has(rel)) return listings.get(rel);
+    try {
+      const entries = await readdir(join(root, rel), options);
+      if (shared) listings.set(rel, entries);
+      return entries;
+    } catch (error) { fail(`cannot list ${rel} (${error.code})`); }
   }
   async function verify(files) {
     const pending = [...new Set(files)].filter(rel => !verified.has(rel));

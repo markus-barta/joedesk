@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,28 +96,41 @@ function cli(root, args = []) {
 }
 const rejects = (root, reason, options = {}) => assert.rejects(checkAdoptedRelease({ root, ...options }), { message: `adoption_${reason}` });
 
-test('adoption: missing active-version record fails after existing checks', async t => {
-  const root = temporary(t);
-  await rejects(root, 'record_missing');
-  const other = good(); other.version = '261019102826.0.0';
-  fs.mkdirSync(join(root, 'adoption'));
-  fs.writeFileSync(join(root, 'adoption', `${other.version}.json`), JSON.stringify(other));
-  await rejects(root, 'record_missing');
-  const result = await cli(root, ['--require-adoption']);
-  assert.equal(result.status, 1); assert.equal(result.stderr, 'release-check: adoption_record_missing\n');
-  assert.equal(result.stdout, '');
-  fs.appendFileSync(join(root, 'server.mjs'), '\n');
-  await assert.rejects(checkAdoptedRelease({ root }), { message: 'closure_payload_mismatch' });
-});
+describe('Independent archive checks', { concurrency: 3 }, () => {
+  test('adoption: non-flag CLI bytes stay unchanged with absent, valid or malformed records and no adoption tools', async t => {
+    const root = temporary(t, { adoptionTools: false });
+    const expected = JSON.stringify({ ok: true, candidate: active.version, contractSet: contracts.contract_set_sha256,
+      presentation: 'integrated', authoritative: false }) + '\n';
+    for (const record of [undefined, good(), '{']) {
+      if (record !== undefined) { writeRecord(root, record); if (record === '{') fs.writeFileSync(recordPath(root), record); }
+      const result = await cli(root);
+      assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, expected); assert.equal(result.stderr, '');
+    }
+  });
 
-for (const fixture of [good, delegated]) test(`adoption: valid ${fixture().markus_ui_look.status} synthetic archive record passes without Git and returns only fixed release metadata`, async t => {
-  const root = temporary(t), record = fixture(); writeRecord(root, record);
-  assert.equal(validateAdoption(record), record);
-  assert.deepEqual(await checkAdoptedRelease({ root }), { ...checkRelease({ root }), authoritative: true, adopted: active.version });
-  const result = await cli(root, ['--require-adoption']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), await checkAdoptedRelease({ root }));
-  assert.equal(result.stderr, '');
+  test('adoption: missing active-version record fails after existing checks', async t => {
+    const root = temporary(t);
+    await rejects(root, 'record_missing');
+    const other = good(); other.version = '261019102826.0.0';
+    fs.mkdirSync(join(root, 'adoption'));
+    fs.writeFileSync(join(root, 'adoption', `${other.version}.json`), JSON.stringify(other));
+    await rejects(root, 'record_missing');
+    const result = await cli(root, ['--require-adoption']);
+    assert.equal(result.status, 1); assert.equal(result.stderr, 'release-check: adoption_record_missing\n');
+    assert.equal(result.stdout, '');
+    fs.appendFileSync(join(root, 'server.mjs'), '\n');
+    await assert.rejects(checkAdoptedRelease({ root }), { message: 'closure_payload_mismatch' });
+  });
+
+  for (const fixture of [good, delegated]) test(`adoption: valid ${fixture().markus_ui_look.status} synthetic archive record passes without Git and returns only fixed release metadata`, async t => {
+    const root = temporary(t), record = fixture(); writeRecord(root, record);
+    assert.equal(validateAdoption(record), record);
+    assert.deepEqual(await checkAdoptedRelease({ root }), { ...checkRelease({ root }), authoritative: true, adopted: active.version });
+    const result = await cli(root, ['--require-adoption']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), await checkAdoptedRelease({ root }));
+    assert.equal(result.stderr, '');
+  });
 });
 
 for (const field of ['status', 'checked_at', 'performed_by', 'delegation']) {
@@ -167,17 +180,6 @@ test('adoption schema: delegated look requires the same real UTC instant as conf
   assert.equal(validateAdoption(record), record);
 });
 
-test('adoption: non-flag CLI bytes stay unchanged with absent, valid or malformed records and no adoption tools', async t => {
-  const root = temporary(t, { adoptionTools: false });
-  const expected = JSON.stringify({ ok: true, candidate: active.version, contractSet: contracts.contract_set_sha256,
-    presentation: 'integrated', authoritative: false }) + '\n';
-  for (const record of [undefined, good(), '{']) {
-    if (record !== undefined) { writeRecord(root, record); if (record === '{') fs.writeFileSync(recordPath(root), record); }
-    const result = await cli(root);
-    assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, expected); assert.equal(result.stderr, '');
-  }
-});
-
 test('adoption: each active/reservation coordinate and contract mismatch has a distinct error', async t => {
   const root = temporary(t);
   for (const [field, value] of [['version', '261019102826.0.0'], ['version_scheme', 'inspr-calendar-v2'],
@@ -202,6 +204,25 @@ test('adoption: a linked active record or release set fails before following its
   fs.renameSync(file + '.original', file);
   fs.symlinkSync(file, join(root, 'linked.json'));
   await rejects(root, 'release_set_unreadable', { releaseSet: 'linked.json' });
+  fs.renameSync(dirname(file), join(root, 'real-records'));
+  fs.symlinkSync('real-records', dirname(file));
+  await rejects(root, 'record_unreadable');
+});
+
+test('adoption evidence requires own data fields and dense decision IDs independent of iteration', () => {
+  for (const change of [
+    ids => { Object.setPrototypeOf(ids, [ids.pop()]); ids.length = 1; },
+    ids => { ids[Symbol.iterator] = function* () {}; ids[0] = 'invalid'; },
+    ids => { Object.defineProperty(ids, '0', { enumerable: false }); },
+    ids => { ids.extra = 'unrecorded'; },
+  ]) {
+    const record = good();
+    change(record.decisions);
+    assert.throws(() => validateAdoption(record), { message: 'adoption_decisions_invalid' });
+  }
+  const record = good();
+  Object.defineProperty(record.markus_ui_look, 'status', { get() { throw new Error('private'); } });
+  assert.throws(() => validateAdoption(record), { message: 'adoption_markus_ui_look_keys' });
 });
 
 for (const field of ['', 'source', 'deployment', 'live_checks', ...Object.keys(good().live_checks).map(name => `live_checks.${name}`), 'markus_ui_look']) {

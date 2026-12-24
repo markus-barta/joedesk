@@ -52,16 +52,28 @@ function schemaPolicies() {
 const { policies, paths } = schemaPolicies();
 export function resultsStringPolicies() { return new Map(policies); }
 const invalidContract = () => new ResultsFixtureError('invalid results contract at $', 2);
-function walk(value, string, path = '$', shape = '$') {
+function walk(value, string, path = '$', shape = '$', ancestors = new Set()) {
   if (typeof value === 'string') return string(value, path, shape);
-  if (Array.isArray(value)) {
-    const keys = Object.keys(value);
-    if (keys.length !== value.length || keys.some((key, i) => key !== String(i))) throw invalidContract();
-    return value.map((v, i) => walk(v, string, `${path}[${i}]`, `${shape}[]`));
+  if (!value || typeof value !== 'object') return value;
+  // Programmatic callers can supply fields that JSON would silently drop.
+  // Reject hidden identifiers, accessors and holes, including in bad input
+  // that failed the schema check before the validator inspected its shape.
+  if (ancestors.has(value)) throw invalidContract();
+  ancestors.add(value);
+  const array = Array.isArray(value), keys = Reflect.ownKeys(value);
+  if (array && (keys.pop() !== 'length' || keys.length !== value.length)) throw invalidContract();
+  const output = array ? [] : {};
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i], field = Object.getOwnPropertyDescriptor(value, key);
+    if (typeof key !== 'string' || !field?.enumerable || !Object.hasOwn(field, 'value') ||
+        (array && key !== String(i))) throw invalidContract();
+    const next = array ? `${path}[${i}]` : `${path}.${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    const child = walk(field.value, string, next, array ? `${shape}[]` : `${shape}.${key}`, ancestors);
+    if (key === '__proto__') throw invalidContract();
+    output[key] = child;
   }
-  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) =>
-    [key, walk(v, string, `${path}.${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`, `${shape}.${key}`)]));
-  return value;
+  ancestors.delete(value);
+  return output;
 }
 
 function validate(value) {
@@ -108,7 +120,11 @@ function transform(value, checkOnly) {
     return token;
   });
   validate(output);
-  if (!isDeepStrictEqual(nonIdentifyingProjection(value), nonIdentifyingProjection(output)))
+  // Canonical inputs (in particular every passing --check) can compare all
+  // fields directly, without allocating two additional redacted copies.
+  const preserved = replacements === 0 ? isDeepStrictEqual(value, output) :
+    isDeepStrictEqual(nonIdentifyingProjection(value), nonIdentifyingProjection(output));
+  if (!preserved)
     throw new ResultsFixtureError('projection mismatch at $');
   if (checkOnly && firstIdentifier) throw new ResultsFixtureError(`identifier at ${firstIdentifier}`);
   return { output, replacements };

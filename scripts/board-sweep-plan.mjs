@@ -33,11 +33,15 @@ export function createBoardSweepPlan({ mode = 'full', css, javascript, compact }
   for (const [, query] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/@media\b([^{}]+)/gi)) {
     collect(query.trim(), true);
   }
-  // Scan each source once. Require a complete literal at the exact position
+  // Require a complete literal at the exact position
   // of each call, so a dynamic argument cannot disappear from the plan.
   const literal = /\s*(['"`])([^'"`]+)\1\s*\)/y;
-  for (const source of javascript) {
-    for (const call of source.matchAll(/\bmatchMedia\s*\(/g)) {
+  // theme.js forwards its argument unchanged. Consume that declaration
+  // and inspect calls to the wrapper just like direct viewport queries.
+  const forwarder = /\bfunction\s+mediaQuery\s*\(\s*(\w+)\s*\)\s*\{\s*try\s*\{\s*return\s+globalThis\.matchMedia\?\.\(\s*\1\s*\)/g;
+  for (const text of javascript) {
+    const source = text.includes('mediaQuery') ? text.replace(forwarder, '') : text;
+    for (const call of source.matchAll(/\b(?:matchMedia|mediaQuery)\s*(?:\?\.\s*)?\(/g)) {
       literal.lastIndex = call.index + call[0].length;
       const match = literal.exec(source);
       if (!match || (match[1] === '`' && match[2].includes('${'))) {

@@ -12,10 +12,13 @@ const oid = /^[a-f0-9]{40}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const requireThat = (ok, reason) => { if (!ok) throw new Error(`adoption_${reason}`); };
 const text = value => typeof value === 'string' && value.trim().length > 0 && !/[\x00-\x1f\x7f]/.test(value);
+function dataField(value, key) {
+  const field = Object.getOwnPropertyDescriptor(value, key);
+  return field?.enumerable && Object.hasOwn(field, 'value');
+}
 function keys(value, expected, name) {
   requireThat(value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    Object.keys(value).length === expected.length &&
-    expected.every(key => Object.prototype.propertyIsEnumerable.call(value, key)), `${name}_keys`);
+    Reflect.ownKeys(value).length === expected.length && expected.every(key => dataField(value, key)), `${name}_keys`);
 }
 function instant(value, name) {
   requireThat(typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value), `${name}_invalid`);
@@ -34,9 +37,12 @@ export function validateAdoption(record) {
   for (const name of ['release_set_sha256', 'contract_set_sha256']) requireThat(typeof record[name] === 'string' && hex.test(record[name]), `${name}_invalid`);
   requireThat(typeof record.image_digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(record.image_digest), 'image_digest_invalid');
   requireThat(typeof record.validation_run_id === 'string' && /^[1-9]\d*$/.test(record.validation_run_id), 'validation_run_id_invalid');
-  requireThat(Array.isArray(record.decisions) && record.decisions.length > 0, 'decisions_invalid');
+  requireThat(Array.isArray(record.decisions) && record.decisions.length > 0 &&
+    Reflect.ownKeys(record.decisions).length === record.decisions.length + 1, 'decisions_invalid');
   const decisions = new Set();
-  for (const id of record.decisions) {
+  for (let i = 0; i < record.decisions.length; i++) {
+    requireThat(dataField(record.decisions, i), 'decisions_invalid');
+    const id = record.decisions[i];
     requireThat(typeof id === 'string' && uuid.test(id) && !decisions.has(id), 'decisions_invalid');
     decisions.add(id);
   }
@@ -50,7 +56,7 @@ export function validateAdoption(record) {
     requireThat(record.live_checks[name].status === 'pass', `live_checks_${name}_status_invalid`);
     instant(record.live_checks[name].checked_at, `live_checks_${name}_checked_at`);
   }
-  const look = record.markus_ui_look, delegated = look?.status === 'delegated';
+  const look = record.markus_ui_look, delegated = look != null && dataField(look, 'status') && look.status === 'delegated';
   keys(look, ['status', 'checked_at', ...(delegated ? ['performed_by', 'delegation'] : [])], 'markus_ui_look');
   requireThat(look.status === 'confirmed' || delegated, 'markus_ui_look_status_invalid');
   instant(look.checked_at, 'markus_ui_look_checked_at');
@@ -65,6 +71,7 @@ export function validateAdoption(record) {
 function readJSON(file, name) {
   let bytes;
   try {
+    if (name === 'record' && !fs.lstatSync(path.dirname(file)).isDirectory()) throw new Error('invalid_directory');
     // Same 16 MiB ceiling as the release-set CLI. Retain the exact bytes
     // parsed here for the digest check, even if the path is later replaced.
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
