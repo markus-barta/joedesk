@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // Offline only. Diagnostics contain paths/counts, never payloads or I/O errors.
-import { constants, openSync, closeSync, fchmodSync, fstatSync, readFileSync, writeFileSync, realpathSync, unlinkSync } from 'node:fs';
+import { constants, openSync, closeSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync,
+  readSync, writeFileSync, realpathSync, unlinkSync } from 'node:fs';
 import { isUtf8 } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { CONTRACTS, SCHEMAS, SCHEMA_FILES, validateContract } from '../contracts/index.mjs';
@@ -52,7 +55,8 @@ const invalidContract = () => new ResultsFixtureError('invalid results contract 
 function walk(value, string, path = '$', shape = '$') {
   if (typeof value === 'string') return string(value, path, shape);
   if (Array.isArray(value)) {
-    if (Object.keys(value).length !== value.length) throw invalidContract();
+    const keys = Object.keys(value);
+    if (keys.length !== value.length || keys.some((key, i) => key !== String(i))) throw invalidContract();
     return value.map((v, i) => walk(v, string, `${path}[${i}]`, `${shape}[]`));
   }
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) =>
@@ -66,6 +70,9 @@ function validate(value) {
   let result;
   try { result = validateContract('results', value, { stage }); }
   catch { throw invalidContract(); }
+  // The transform classifies every string in a valid input. Only walk a
+  // rejected input here to provide the more specific path diagnostic.
+  if (result.ok) return;
   if (result.errors.some(e => e.rule === 'json' || e.rule === 'maxBytes')) throw invalidContract();
   // Unknown strings take precedence over the contract rejection so the operator
   // gets the precise unclassified path. Unknown numeric fields remain invalid.
@@ -74,7 +81,7 @@ function validate(value) {
       throw new ResultsFixtureError(`unclassified string at ${path}`);
     return v;
   });
-  if (!result.ok) throw invalidContract();
+  throw invalidContract();
 }
 
 export function nonIdentifyingProjection(value) {
@@ -85,40 +92,37 @@ export function nonIdentifyingProjection(value) {
   });
 }
 
-export function anonymizeResults(value) {
+function transform(value, checkOnly) {
   validate(value);
   const tokens = new Map();
-  let replacements = 0;
+  let replacements = 0, firstIdentifier;
   const output = walk(value, (v, path, shape) => {
     const policy = policies.get(shape);
+    if (!policy || policy === 'unknown') throw new ResultsFixtureError(`unclassified string at ${path}`);
     if (policy === 'keep') return v;
     if (!tokens.has(policy)) tokens.set(policy, new Map());
     const group = tokens.get(policy);
     if (!group.has(v)) group.set(v, `${policy}-${group.size + 1}`);
     const token = group.get(v);
-    if (v !== token) replacements++;
+    if (v !== token) { replacements++; firstIdentifier ??= path; }
     return token;
   });
   validate(output);
   if (!isDeepStrictEqual(nonIdentifyingProjection(value), nonIdentifyingProjection(output)))
     throw new ResultsFixtureError('projection mismatch at $');
+  if (checkOnly && firstIdentifier) throw new ResultsFixtureError(`identifier at ${firstIdentifier}`);
   return { output, replacements };
+}
+
+export function anonymizeResults(value) {
+  return transform(value, false);
 }
 
 export function assertAlreadyAnonymous(value) {
   // A closed schema plus exact canonical tokens is stronger than attempting to
   // enumerate account masks, broker ids, personal names and host name patterns.
-  const { output } = anonymizeResults(value);
-  walk(value, (v, path, shape) => {
-    if (policies.get(shape) !== 'keep' && !isDeepStrictEqual(v, getAtShape(output, path)))
-      throw new ResultsFixtureError(`identifier at ${path}`);
-    return v;
-  });
+  transform(value, true);
   return true;
-}
-
-function getAtShape(value, path) {
-  return path.slice(2).replace(/\[(\d+)\]/g, '.$1').split('.').reduce((v, key) => v?.[key], value);
 }
 
 // JSON.parse keeps only the last occurrence. A private identifier hidden
@@ -131,7 +135,8 @@ function checkUniqueKeys(text) {
     if (token === '{') objects.push(new Set());
     else if (token === '}') objects.pop();
     else if (colon) {
-      const key = JSON.parse(token.slice(0, -colon.length));
+      const literal = token.slice(0, -colon.length);
+      const key = literal.includes('\\') ? JSON.parse(literal) : literal.slice(1, -1);
       const seen = objects.at(-1);
       if (seen.has(key)) throw new ResultsFixtureError('duplicate JSON key at $', 2);
       seen.add(key);
@@ -142,14 +147,22 @@ function checkUniqueKeys(text) {
 export function readResults(file) {
   let bytes;
   try {
+    if (file instanceof URL) file = fileURLToPath(file);
+    if (realpathSync.native(dirname(file)) !== resolve(dirname(file))) throw new ResultsFixtureError('input read failed at $');
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      const stat = fstatSync(fd);
+      const stat = fstatSync(fd, { bigint: true });
       if (!stat.isFile()) throw new ResultsFixtureError('input read failed at $');
       // Allow indentation of the CLI's own output while bounding raw input.
       if (stat.size > 4 * CONTRACTS.limits.results) throw invalidContract();
-      bytes = readFileSync(fd);
-      if (bytes.length !== stat.size) throw new ResultsFixtureError('input read failed at $');
+      bytes = Buffer.allocUnsafe(Number(stat.size));
+      for (let offset = 0; offset < bytes.length;) {
+        const n = readSync(fd, bytes, offset, bytes.length - offset, offset);
+        if (!n) throw new ResultsFixtureError('input read failed at $');
+        offset += n;
+      }
+      const end = fstatSync(fd, { bigint: true });
+      if (end.size !== stat.size || end.ctimeNs !== stat.ctimeNs) throw new ResultsFixtureError('input read failed at $');
     } finally { closeSync(fd); }
   } catch (error) {
     if (error instanceof ResultsFixtureError) throw error;
@@ -173,16 +186,30 @@ export function main(args) {
   if (args.length !== 2 || args.some(a => a.startsWith('--')))
     throw new ResultsFixtureError('usage: anonymize-results.mjs <in.json> <out.json> | --check <in.json>');
   const { output, replacements } = anonymizeResults(readResults(args[0]));
-  let fd;
   try {
-    // Refuse existing outputs, symlinks and accidental in-place sanitization.
-    fd = openSync(args[1], 'wx', 0o600);
+    // Publish only the complete private file. A hard link, unlike rename,
+    // also refuses a destination created while the output was being synced.
+    const dir = dirname(args[1]);
+    if (realpathSync.native(dir) !== resolve(dir)) throw new Error();
+    const tmp = join(dir, `.anonymize-${randomUUID()}`);
+    const body = JSON.stringify(output, null, 2) + '\n';
+    const fd = openSync(tmp, 'wx', 0o600);
+    let owned;
+    const ours = stat => owned && stat?.dev === owned.dev && stat.ino === owned.ino;
     try {
-      fchmodSync(fd, 0o600);
-      writeFileSync(fd, JSON.stringify(output, null, 2) + '\n');
-    } finally { closeSync(fd); }
+      try {
+        owned = fstatSync(fd, { bigint: true });
+        fchmodSync(fd, 0o600);
+        writeFileSync(fd, body);
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      const ready = lstatSync(tmp, { bigint: true });
+      if (!ours(ready) || ready.nlink !== 1n || ready.size !== BigInt(Buffer.byteLength(body))) throw new Error();
+      linkSync(tmp, args[1]);
+    } finally {
+      if (ours(lstatSync(tmp, { bigint: true, throwIfNoEntry: false }))) unlinkSync(tmp);
+    }
   } catch {
-    if (fd !== undefined) try { unlinkSync(args[1]); } catch { /* keep diagnostics value-free */ }
     throw new ResultsFixtureError('output write failed at $');
   }
   console.log(`anonymized strings: ${replacements}`);

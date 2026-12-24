@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Offline only. Stop the board writer before importing into its data directory.
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readSync,
+  realpathSync, renameSync, rmdirSync, unlinkSync } from 'node:fs';
 import { constants as bufferLimits } from 'node:buffer';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { MONEY_FIELDS } from '../contracts/panel-state.mjs';
@@ -14,7 +15,7 @@ import { DESKS, HISTORY_CAP, HISTORY_POINTS, compactHistory, deskBasis, historyE
 import { CONTINUITY_CAP, continuityClaims, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
 import { ACCOUNT_FIELDS, ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_POINTS,
   ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_FORMAT, accountCloseForDay, compactAccountPoints, emptyAccountCloses,
-  emptyAccountHistory, exactEUR, validateAccountCloses, validateAccountHistory } from '../server/account-history.mjs';
+  emptyAccountHistory, exactEUR, validAccountObservation, validateAccountCloses, validateAccountHistory } from '../server/account-history.mjs';
 
 const usage = 'node scripts/backfill-history.mjs --data-dir DIR --input FILE.json[l] [--dry-run | --apply] [--fill-null-gaps]';
 const assert = (condition, message = 'contract_invalid') => { if (!condition) throw new Error(message); };
@@ -24,6 +25,9 @@ const size = value => Buffer.byteLength(JSON.stringify(value));
 const byTime = (a, b) => a.t < b.t ? -1 : a.t > b.t ? 1 : 0;
 const counts = () => ({ added: 0, skipped: 0, gapFilled: 0 });
 const changed = count => count.added || count.gapFilled;
+const stat = file => lstatSync(file, { throwIfNoEntry: false, bigint: true });
+const sameFile = (a, b) => a?.dev === b?.dev && a?.ino === b?.ino;
+const unchanged = (a, b) => sameFile(a, b) && a?.ctimeNs === b?.ctimeNs && a?.size === b?.size;
 
 // server.mjs owns this private Results projection. Keep the same v1 store
 // shape and limits, including exact decimal strings and composite bases.
@@ -106,8 +110,9 @@ function observations(rows, now, prior, short, fill, report) {
     }
     if (row.account !== undefined) {
       const point = { t, account: row.account };
-      validateAccountHistory({ ...emptyAccountHistory(), generatedAt: now, receivedAt: now, points: [point] });
-      assert(!point.account.observedAt || point.account.observedAt <= t);
+      // The row timestamp was checked above. Validate each observation (even
+      // duplicates) without building and measuring a one-point store per row.
+      assert(validAccountObservation(point.account) && (!point.account.observedAt || point.account.observedAt <= t));
       account.add(point);
     }
   }
@@ -155,10 +160,10 @@ function fillPoint(old, point) {
 // duplicate observations in memory, even on an out-of-order JSONL replay.
 function merger(old, fill, count) {
   const points = new Map(old.map(p => [p.t, p]));
-  const submitted = new Set(), modified = new Set();
+  const submitted = new Map(), modified = new Set();
   function add(point) {
-    submitted.add(point.t);
     const prior = points.get(point.t);
+    submitted.set(point.t, prior ?? point);
     if (!prior) {
       points.set(point.t, point);
       count.added++;
@@ -205,18 +210,28 @@ function summarize(before, after, submitted, count, previous, continuity) {
 // Rebuild candidates from accepted values, never from a conflicting duplicate.
 // A later observation in an import cannot replace an existing exact close.
 function dailyCandidates(history, account, submitted) {
+  // Resolve civil dates once across both series. Broker time can differ from
+  // generation time, and only the accepted row may select a recovery date.
+  const dates = new Map();
+  function dateOf(t) {
+    if (!dates.has(t)) dates.set(t, viennaDay(t));
+    return dates.get(t);
+  }
   const deskDates = new Set();
-  for (const t of submitted.history) deskDates.add(viennaDay(t));
+  for (const t of submitted.history.keys()) deskDates.add(dateOf(t));
   const accountDates = new Set();
-  if (submitted.account.size) for (const { t, account: observation } of account) {
-    if (submitted.account.has(t) && observation.observedAt) accountDates.add(viennaDay(observation.observedAt));
+  for (const { account: observation } of submitted.account.values()) {
+    if (observation.observedAt) accountDates.add(dateOf(observation.observedAt));
   }
   const desks = new Map(), accounts = new Map();
-  if (deskDates.size) for (const { t, desks: observations } of history) {
-    const date = viennaDay(t);
+  // The merged desk series is chronological. Take the last exact value of
+  // each desk once, including when a later row reported a gap.
+  for (let i = history.length - 1; deskDates.size && i >= 0; i--) {
+    const { t, desks: observations } = history[i];
+    const date = dateOf(t);
     if (!deskDates.has(date)) continue;
     for (const [id, desk] of Object.entries(observations)) {
-      if (!desk.money.equity || desk.money.reasons?.equity) continue;
+      if (desks.get(date)?.desks[id] || !desk.money.equity || desk.money.reasons?.equity) continue;
       const { amount, currency } = desk.money.equity;
       const day = desks.get(date) ?? { date, desks: {} };
       day.desks[id] = { equityClose: { amount, currency }, observedAt: t, basis: deskBasis(desk) };
@@ -225,7 +240,7 @@ function dailyCandidates(history, account, submitted) {
   }
   if (accountDates.size) for (const { account: observation } of account) {
     if (!ACCOUNT_FIELDS.some(f => observation[f])) continue;
-    const day = viennaDay(observation.observedAt);
+    const day = dateOf(observation.observedAt);
     if (!accountDates.has(day)) continue;
     accounts.set(day, accountCloseForDay(accounts.get(day), day, observation));
   }
@@ -261,19 +276,54 @@ function mergeDays(value, candidates, key, fill, count) {
   return { ...value, days: [...days.values()].sort((a, b) => a[key].localeCompare(b[key])) };
 }
 
+// Finish every write and file sync before publishing even the sidecar.
+// Renames are still per-file and require the writer to remain stopped.
+function publish(dir, directory, originals, writes) {
+  function recheck() {
+    assert(sameFile(directory, stat(dir)), 'store_changed');
+    for (const [file, info] of originals) assert(unchanged(info, stat(file)), 'store_changed');
+  }
+  recheck();
+  const stage = mkdtempSync(join(dir, '.backfill-'));
+  const staged = new Map();
+  try {
+    for (const { name, value, cap } of writes) {
+      const tmp = join(stage, name);
+      atomicWrite(tmp, value, cap, 0o600);
+      staged.set(tmp, stat(tmp));
+    }
+    recheck();
+    for (const [tmp, info] of staged)
+      assert(info?.isFile() && info.nlink === 1n && unchanged(info, stat(tmp)), 'store_changed');
+    for (const { name, file } of writes) {
+      const tmp = join(stage, name);
+      renameSync(tmp, file);
+      staged.delete(tmp);
+    }
+    const fd = openSync(dir, 'r');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } finally {
+    // A replacement in the staging area does not belong to this import.
+    for (const [tmp, info] of staged) if (info && unchanged(info, stat(tmp))) unlinkSync(tmp);
+    try { rmdirSync(stage); } catch (error) { if (error.code !== 'ENOTEMPTY') throw error; }
+  }
+}
+
 function run() {
-  const { values: flags } = parseArgs({ options: {
+  const { values: flags, tokens } = parseArgs({ tokens: true, options: {
     'data-dir': { type: 'string' }, input: { type: 'string' }, 'dry-run': { type: 'boolean' },
     apply: { type: 'boolean' }, 'fill-null-gaps': { type: 'boolean' },
   } });
-  const dir = flags['data-dir'], fill = flags['fill-null-gaps'];
-  assert(dir && flags.input && !(flags.apply && flags['dry-run']), usage);
-  assert(lstatSync(dir).isDirectory(), 'data_directory_required');
+  const fill = flags['fill-null-gaps'];
+  assert(flags['data-dir']?.trim() && flags.input?.trim() && !(flags.apply && flags['dry-run']) &&
+    tokens.length === Object.keys(flags).length, usage);
+  const dir = resolve(flags['data-dir']);
+  const directory = stat(dir);
+  assert(directory?.isDirectory() && realpathSync.native(flags['data-dir']) === dir, 'data_directory_required');
   const now = new Date().toISOString();
   const report = { mode: flags.apply ? 'apply' : 'dry-run', history: counts(), accountHistory: counts(),
     deskCloses: counts(), accountCloses: counts(), files: [] };
   const writes = [], originals = new Map();
-  const stat = file => lstatSync(file, { throwIfNoEntry: false, bigint: true });
   function load(name, cap) {
     const file = join(dir, name), info = stat(file);
     originals.set(file, info);
@@ -310,9 +360,16 @@ function run() {
     assert(!stat(tmp), 'pending_store_write');
     originals.set(tmp, undefined);
     report.files.push(name);
-    writes.push({ file, value, cap });
+    writes.push({ name, file, value, cap });
   }
-  const present = name => stat(join(dir, name)) || stat(join(dir, `${name}.discontinuity.json`));
+  // A new alternate store or loss journal would make the directory ambiguous
+  // even when nothing we loaded changed. Include both names in the recheck.
+  function present(name) {
+    const file = join(dir, name), journal = `${file}.discontinuity.json`;
+    originals.set(file, stat(file));
+    originals.set(journal, stat(journal));
+    return originals.get(file) || originals.get(journal);
+  }
   const accountName = present('account-history-state.json') ? 'account-history-state.json' : 'account-history.json';
   assert(accountName === 'account-history.json' || !present('account-history.json'), 'ambiguous_account_store');
   const saved = load('history-state.json', HISTORY_CAP);
@@ -342,6 +399,11 @@ function run() {
     if (history.length > HISTORY_POINTS || measureHistory(value) > HISTORY_CAP) {
       const preserve = new Set(prior.map(p => p.t));
       const compacted = compactHistory(history, { now: receipt, continuity, preserve });
+      // The bounded sidecar prefers recent pairs. A new bridge must not
+      // silently turn an unrelated, previously proven interval into a gap.
+      const kept = new Set(compacted.intervals.map(([a, b]) => `${a}/${b}`));
+      assert(continuity.intervals.every(([a, b]) => Date.parse(b) - Date.parse(a) <= GAP_MS ||
+        kept.has(`${a}/${b}`)), 'continuity_size_limit');
       value.points = compacted.points;
       value.compactedThrough = history.at(-1).t;
       continuity.intervals = compacted.intervals;
@@ -381,15 +443,7 @@ function run() {
     accountHistory: summarize(short.value.points, account, submitted.account, report.accountHistory),
   };
 
-  // Finish all validation before the first rename. The stopped-writer
-  // requirement still applies across these per-file atomic replacements.
-  if (flags.apply) {
-    for (const [file, info] of originals) {
-      const current = stat(file);
-      assert(info?.dev === current?.dev && info?.ino === current?.ino && info?.ctimeNs === current?.ctimeNs, 'store_changed');
-    }
-    for (const { file, value, cap } of writes) atomicWrite(file, value, cap, 0o600);
-  }
+  if (flags.apply && writes.length) publish(dir, directory, originals, writes);
   console.log(JSON.stringify(report));
 }
 

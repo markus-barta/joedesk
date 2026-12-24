@@ -1,50 +1,66 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
-import { validateFleetConfig, nextFleetRevision } from "../fleet-config.mjs";
+import { staticCheck } from "./check-static.mjs";
 
-const repoRoot = new URL("..", import.meta.url);
-async function readJSON(name) {
-  const text = await readFile(new URL(name, repoRoot), "utf8");
-  try { return JSON.parse(text); }
-  catch { throw new Error(`${name}: invalid JSON`); }
-}
+const { fail, parseJSON, read, verify } = staticCheck("check-fleet-config");
 
 // The legacy flip-plane editor retired with GridStack in P3 (JOED-23); the
 // rebuilt Settings screen (P5) is checked by check-joe-ui, test/settings-model.mjs
 // and scripts/browser-p5.mjs. The schema, example, propagate contract and docs
 // stay checked here.
-const [packageJson, schema, actionSchema, example, secretsDoc, humanDoc, scatterMap] = await Promise.all([
-  readJSON("package.json"),
-  readJSON("public/joe/fleet-config.schema.json"),
-  readJSON("public/joe/fleet-config-actions.schema.json"),
-  readJSON("public/joe/fleet-config.example.json"),
-  readFile(new URL("docs/joe-fleet-config-secrets.md", repoRoot), "utf8"),
-  readFile(new URL("docs/fleet-config-human.md", repoRoot), "utf8"),
-  readFile(new URL("docs/fleet-config-scatter-map.md", repoRoot), "utf8"),
+const files = [
+  "package.json", "public/joe/fleet-config.schema.json", "public/joe/fleet-config-actions.schema.json",
+  "public/joe/fleet-config.example.json", "docs/joe-fleet-config-secrets.md", "docs/fleet-config-human.md",
+  "docs/fleet-config-scatter-map.md",
+];
+await verify(["fleet-config.mjs", ...files]);
+const [{ validateFleetConfig, nextFleetRevision, FLEET_CONFIG_SCHEMA }, texts] = await Promise.all([
+  import("../fleet-config.mjs"), read(files),
 ]);
+const [packageJson, schema, actionSchema, example, secretsDoc, humanDoc, scatterMap] =
+  texts.map((text, i) => files[i].endsWith(".json") ? parseJSON(text, files[i]) : text);
 
 function required(condition, message) {
-  if (!condition) throw new Error(message);
+  if (!condition) fail(message);
 }
 
+const closed = value => value?.type === "object" && value.additionalProperties === false && Array.isArray(value.required);
+const exactNames = (value, names) => Array.isArray(value) && value.length === names.length && names.every(name => value.includes(name));
+
 required(typeof packageJson?.version === "string" && packageJson.version.trim(), "package.json must provide a version");
-required(schema?.$id && schema.properties?.mode?.const === "paper" && Array.isArray(schema.required) && schema.required.includes("mode"), "Fleet Config schema must be paper-only");
-required(schema.required.includes("secretSlots") && schema.properties?.secretSlots, "Fleet Config schema must define secret slots");
-required(actionSchema?.properties?.schema?.const === "inspr.joe.fleet-config.actions.v1", "Fleet action-log schema id is invalid");
+required(closed(schema) && schema.$id === "urn:inspr:joe:fleet-config:v1" && schema.required.includes("schema") &&
+  schema.properties?.schema?.const === FLEET_CONFIG_SCHEMA && schema.properties.mode?.const === "paper" &&
+  schema.required.includes("mode"), "Fleet Config schema must be paper-only");
+const slots = schema.properties.secretSlots, refs = schema.$defs?.secretRefs;
+required(schema.required.includes("secretSlots") && closed(slots) && exactNames(slots.required, ["agenix", "janus"]) &&
+  exactNames(Object.keys(slots.properties ?? {}), ["agenix", "janus"]) &&
+  slots.required.every(name => slots.properties[name]?.$ref === "#/$defs/secretRefs") &&
+  refs?.type === "array" && refs.maxItems === 32 && refs.uniqueItems === true &&
+  refs.items?.type === "string" && refs.items.minLength === 1 && refs.items.maxLength === 96 &&
+  refs.items.pattern === "^[a-z][a-z0-9]*(?:[._/-][a-z0-9]+)*$",
+  "Fleet Config schema must define bounded reference-only secret slots");
+required(closed(actionSchema) && actionSchema.properties?.schema?.const === "inspr.joe.fleet-config.actions.v1",
+  "Fleet action-log schema id is invalid");
 const entries = actionSchema.properties.entries;
 required(Array.isArray(actionSchema.required) && actionSchema.required.includes("entries") && actionSchema.required.includes("schema") &&
   entries?.type === "array" && entries.maxItems === 200 && entries.items?.$ref === "#/$defs/action", "Fleet action log must be bounded and validate each action");
 const action = actionSchema.$defs?.action;
-required(action?.additionalProperties === false && Array.isArray(action.required) &&
+required(closed(action) &&
   ["changedKeys", "outcome"].every(key => action.required.includes(key) && action.properties?.[key]),
   "Fleet action schema must require redacted changed keys and outcomes");
+const keys = action.properties.changedKeys, names = keys.items?.enum;
+required(keys.type === "array" && keys.maxItems === 24 && keys.uniqueItems === true && keys.items?.type === "string" &&
+  Array.isArray(names) && names.every(name => typeof name === "string") && new Set(names).size === names.length &&
+  exactNames(names.filter(name => /^(secretSlots|tools)\b/i.test(name)), ["secretSlots.[redacted]", "tools.[read-only]"]),
+  "Fleet action changed keys must be bounded, unique and redacted");
+required(exactNames(action.properties.outcome.enum, ["pending", "success", "failure"]), "Fleet action outcomes are invalid");
 const validated = validateFleetConfig(example);
 required(validated.ok, `Fleet Config example is invalid: ${validated.errors.join("; ")}`);
 required(example.rev === "fc-000000" && nextFleetRevision(example.rev) === "fc-000001", "Fleet Config revision fixture is invalid");
 required(example.mode === "paper", "Fleet Config example must remain paper-only");
 required(!/(?:password|apiKey|tokenValue|secretValue)/i.test(JSON.stringify(example)), "Fleet Config example contains a plaintext-secret field");
-required(Array.isArray(example.secretSlots?.agenix) && example.secretSlots.agenix.every((ref) => typeof ref === "string"), "example secret slots must be reference names");
-required(schema.properties?.secretSlots?.description && /plaintext/i.test(schema.properties.secretSlots.description), "schema must forbid plaintext credentials on secret slots");
+required(slots.required.every(name => Array.isArray(example.secretSlots?.[name]) &&
+  example.secretSlots[name].every(ref => typeof ref === "string")), "example secret slots must be reference names");
+required(typeof slots.description === "string" && /plaintext/i.test(slots.description), "schema must forbid plaintext credentials on secret slots");
 required(/Plaintext policy vs AGE secrets/.test(secretsDoc) && /Janus\/agenix ops/.test(secretsDoc), "secrets doc must explain AGE vs plaintext and point at ops");
 required(/click \*\*Fleet Config\*\*/.test(humanDoc) && /\*\*Propagate\*\*/.test(humanDoc), "human Fleet Config guide is incomplete");
 required(/single source of truth/.test(scatterMap) && /quota-state\.json/.test(scatterMap) && /trading-team\/CONFIG\.md/.test(scatterMap) && /nixcfg/.test(scatterMap), "scatter map lacks required surfaces");
