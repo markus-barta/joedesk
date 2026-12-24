@@ -1,7 +1,7 @@
 import { availableParallelism } from 'node:os';
 import { deserialize, serialize } from 'node:v8';
 import { configure as configureSweep } from './board-run.mjs';
-import { pointerMedia, settle } from './shots.mjs';
+import { pointerMedia, runBoth, screenshotBytes, settle } from './shots.mjs';
 import { designSnapshot, NOW } from './settings-fixtures.mjs';
 
 // Serialized into one sweep document. Chrome can start painting the new
@@ -42,14 +42,11 @@ export async function createSettingsSweep(page, theme) {
     const resizeOnly = sweepFrom?.mobile === viewport.mobile && sweepFrom.width !== width;
     // Drain both calls even if one fails. A retry or teardown must not
     // race an outstanding paint wait on the same document.
-    const [media, paint] = await Promise.allSettled([
-      pointerMedia(page),
-      resizeOnly ? page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`) : settle(page),
-    ]);
-    if (media.status === 'rejected') throw media.reason;
-    if (paint.status === 'rejected') throw paint.reason;
+    const [media] = await runBoth(
+      () => pointerMedia(page),
+      () => resizeOnly ? page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`) : settle(page));
     previous = viewport;
-    return media.value;
+    return media;
   };
 }
 
@@ -69,7 +66,7 @@ export async function settingsPng(page, selector) {
     })()`);
   }
   const { data } = await page.s('Page.captureScreenshot', options);
-  return Buffer.from(data, 'base64');
+  return screenshotBytes(data);
 }
 
 // designSnapshot already gets an isolated copy of the encoded week from
@@ -77,12 +74,23 @@ export async function settingsPng(page, selector) {
 // snapshot separately so snapshot-only cases never copy the week again.
 export function createSettingsFixtures(build = designSnapshot) {
   let pending, snapshot, encoded;
-  const design = () => pending ??= build(NOW);
+  function design(options) {
+    const fixture = options ? build(NOW, options) : pending ??= build(NOW);
+    if (!fixture?.snapshot || typeof fixture.snapshot !== 'object' || Array.isArray(fixture.snapshot)) {
+      pending = undefined;
+      throw new Error('Missing or malformed Settings snapshot');
+    }
+    return fixture;
+  }
   return {
     board(options) {
-      if (options) return build(NOW, options);
-      if (snapshot) return encoded ? deserialize(encoded) : designSnapshot(NOW);
-      const first = { ...design() };
+      if (!options && snapshot) return encoded ? deserialize(encoded) : designSnapshot(NOW);
+      const first = { ...design(options) };
+      if (!Array.isArray(first.history?.points) || !first.history.points.length) {
+        pending = undefined;
+        throw new Error('Missing or empty Settings board history');
+      }
+      if (options) return first;
       if (build !== designSnapshot) encoded = serialize(first);
       snapshot = structuredClone(first.snapshot);
       pending = undefined;
@@ -109,20 +117,25 @@ export async function controlCentre(page, sel, scroll = true) {
       if (!node) throw new Error('Missing control: ' + selector);
       return node;
     };
-    const centre = r => ({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
-    const e = control(), r = e.getBoundingClientRect(), point = centre(r);
+    const centre = r => {
+      if (![r.left, r.top, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) {
+        throw new Error('Invalid control bounds: ' + selector);
+      }
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    const e = control(), r = e.getBoundingClientRect();
     if (${JSON.stringify(scroll)} && (r.top < 120 || r.bottom > innerHeight - 140)) {
       // Scrolling the page cannot centre a fixed bar or dialog button.
       // Keep the normal scroll for the dialog's scrollable review body.
       const panel = e.parentElement?.closest('#editbar, dialog[open]');
       if (panel && getComputedStyle(panel).position === 'fixed' && !e.closest('.dlg-b') &&
           r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth &&
-          e.contains(document.elementFromPoint(point.x, point.y))) return point;
+          e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) return centre(r);
       e.scrollIntoView({ block: 'center' });
       // Re-query after both frames in case the scroll replaced the control.
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
       return centre(control().getBoundingClientRect());
     }
-    return point;
+    return centre(r);
   })()`);
 }

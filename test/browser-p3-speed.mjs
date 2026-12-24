@@ -168,6 +168,45 @@ test('fixed P3 boards reload at pointer and theme boundaries and settle every li
   }
 });
 
+test('a failed live resize cannot reuse an unconfirmed viewport on retry', async () => {
+  const phone = width => ({ width, height: 844, mobile: true });
+  let pointer = TOUCH, loads = 0, themes = 0;
+  const page = {
+    s(method) { if (method === 'Emulation.setEmulatedMedia') themes++; },
+    evaluate: () => pointer,
+  };
+  const show = fixedBoardWidths(page, 'dark', () => { loads++; });
+  assert.equal(await show(phone(390)), false);
+  pointer = MOUSE;
+  await assert.rejects(show(phone(400)), /pointer/);
+  pointer = TOUCH;
+  assert.equal(await show(phone(390)), false);
+  assert.deepEqual([loads, themes], [2, 2]);
+  await assert.rejects(show(phone(0)), /Invalid viewport/);
+  assert.equal(await show(phone(400)), false);
+  assert.deepEqual([loads, themes], [3, 3]);
+});
+
+test('a P3 route never leaves the Fetch handler attached after setup or teardown fails', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('async function route('), source.indexOf('const STATE_BOXES'));
+  const handlers = new Set();
+  for (const failSetup of [true, false]) {
+    const route = runInNewContext(code + 'route', {
+      browser: { on: handler => handlers.add(handler), off: handler => handlers.delete(handler) },
+      page: { setFetch(patterns) { if (Boolean(patterns) === failSetup) throw Error('fetch failed'); } },
+    });
+    const install = route([{ path: 'state.json' }]);
+    if (failSetup) await assert.rejects(install, /fetch failed/);
+    else {
+      const release = await install;
+      assert.equal(handlers.size, 1);
+      await assert.rejects(release(), /fetch failed/);
+    }
+    assert.equal(handlers.size, 0);
+  }
+});
+
 test('P3 probes all lines and restores both status labels, nested amounts and titles even on failure', () => {
   const labels = [{ textContent: 'full' }, { textContent: 'short' }];
   const why = { title: 'initial', querySelectorAll: () => labels };

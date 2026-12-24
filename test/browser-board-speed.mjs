@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { returnToDesk } from '../scripts/browser/board-run.mjs';
 import { readAccountRanges } from '../scripts/browser/account-hero.mjs';
 import { functionalWaits, load } from '../scripts/browser/shots.mjs';
@@ -22,7 +22,7 @@ test('board startup removes its private store after either a fixture or a listen
     process.env[key] = value;
   }
   const failed = Error('cannot listen');
-  t.mock.method(Server.prototype, 'listen', function () {
+  const listener = t.mock.method(Server.prototype, 'listen', function () {
     assert.equal(readdirSync(root).length, 1);
     queueMicrotask(() => this.emit('error', failed));
     return this;
@@ -31,14 +31,48 @@ test('board startup removes its private store after either a fixture or a listen
   assert.deepEqual(readdirSync(root), []);
   await assert.rejects(startBoard(), failed);
   assert.deepEqual(readdirSync(root), []);
+  listener.mock.restore();
+
+  // A failure after bind must close the socket before discarding the store.
+  let bound;
+  const address = t.mock.method(Server.prototype, 'address', function () {
+    bound = this;
+    return null;
+  });
+  await assert.rejects(startBoard(), /did not bind a port/);
+  assert.equal(bound.listening, false);
+  assert.deepEqual(readdirSync(root), []);
+  address.mock.restore();
+
+  const board = await startBoard();
+  try {
+    board.setNow(NOW);
+    assert.throws(() => board.setNow('bad clock'), /board clock/);
+    assert.equal(board.clock(), NOW);
+  } finally {
+    await Promise.all([board.close(), board.close()]);
+  }
+  assert.deepEqual(readdirSync(root), []);
+
+  const broken = await startBoard();
+  const close = Server.prototype.close;
+  t.mock.method(Server.prototype, 'close', function (done) {
+    return close.call(this, () => done(Error('close failed')));
+  });
+  await assert.rejects(broken.close(), /close failed/);
+  assert.deepEqual(readdirSync(root), []);
 });
 
-test('P3/P5 skip the blank only across origins and start a single font and paint wait on the new board', async () => {
+test('P3/P5 skip the blank only across origins and start a single font and paint wait on the new board', async t => {
   const url = 'http://fixture/joe/', events = [];
+  const delays = [];
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { delays.push(ms); setImmediate(fn); });
   const context = {
     location: new URL('http://previous/joe/#desk'),
     document: {
       readyState: 'complete', documentElement: { dataset: { ready: '1' } },
+      body: { dataset: { screen: 'results' } },
+      getElementById: id => ({ hidden: id !== 'resultsCurve' }),
       fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
     },
     requestAnimationFrame(fn) { events.push('frame'); fn(); },
@@ -67,6 +101,34 @@ test('P3/P5 skip the blank only across origins and start a single font and paint
   assert.deepEqual(events.splice(0), ['mouse', url + '#history', ...paint]);
   await load(page, url, 'history', { direct: true });
   assert.deepEqual(events, ['mouse', 'about:blank', url + '#history', ...paint]);
+  assert.deepEqual(delays, [10, 10]);
+});
+
+test('a ready target still needs its requested screen and visible Results pane', async t => {
+  const url = 'http://fixture/joe/', polls = [];
+  t.mock.method(globalThis, 'setTimeout', fn => setImmediate(fn));
+  const context = {
+    location: new URL('about:blank'),
+    document: {
+      readyState: 'complete', documentElement: { dataset: { ready: '1' } },
+      body: { dataset: { screen: 'desk' } }, getElementById: id => ({ hidden: id !== 'resultsCurve' || polls.length < 2 }),
+      fonts: { get ready() { assert.deepEqual(polls, [false, false, true]); return Promise.resolve(); } },
+    },
+    requestAnimationFrame: fn => fn(), setTimeout: fn => fn(),
+  };
+  const page = {
+    s(method, params) { if (method === 'Page.navigate') context.location = new URL(params.url); },
+    evaluate(source) {
+      const value = runInNewContext(source, context);
+      if (source.startsWith('Boolean(')) {
+        polls.push(value);
+        context.document.body.dataset.screen = 'results';
+      }
+      return value;
+    },
+  };
+  await load(page, url, 'history?range=week', { direct: true });
+  assert.deepEqual(polls, [false, false, true]);
 });
 
 test('a stalled board reports the screen, document state and render reasons at the existing deadline', async t => {
@@ -103,8 +165,35 @@ test('the fixed board week is isolated per case, including the snapshot’s shar
 
   const short = scenario(NOW, { historyFrom: at(NOW, -240), stepMinutes: 1 });
   assert.equal(short.history.points.length, 4);
-  assert.equal(scenario(at(NOW, 60)).snapshot.generatedAt, at(NOW, 60));
+  const later = scenario(at(NOW, 60));
+  assert.equal(later.snapshot.generatedAt, at(NOW, 60));
+  assert.equal(later.snapshot.safety.gateway.checkedAt, at(NOW, 51));
+  assert.equal(later.history.generatedAt, original.history.generatedAt);
+  assert.equal(later.snapshot.desks[0].accounting, later.history.points[0].desks.j.accounting);
+  later.snapshot.desks[0].accounting.method = 'changed';
+  assert.equal(next.snapshot.desks[0].accounting.method, original.snapshot.desks[0].accounting.method);
   assert.deepEqual(scenario(), original);
+});
+
+test('board history keeps the grid across outages and rejects unusable steps, dates and empty windows', () => {
+  const historyFrom = at(NOW, -240);
+  const { history } = scenario(NOW, { historyFrom, stepMinutes: 1, outage: [at(NOW, -181), at(NOW, -120)] });
+  assert.deepEqual(history.points.map(p => p.t), [-240, -120, -60].map(seconds => at(NOW, seconds)));
+  const options = { historyFrom, stepMinutes: 4 };
+  assert.equal(scenario(at(NOW, 29), options).history.generatedAt, historyFrom);
+  assert.equal(scenario(at(NOW, 30), options).history.generatedAt, NOW);
+  for (const stepMinutes of [0, -1, NaN, Infinity, '1', 1e-10]) {
+    assert.throws(() => scenario(NOW, { historyFrom, stepMinutes }), /history step/);
+  }
+  assert.throws(() => scenario(NOW, { historyFrom: NOW }), /history start/);
+  for (const make of [scenario, accountScenario]) {
+    assert.throws(() => make('invalid'), /scenario time/);
+    for (const outage of [null, [], [NOW], ['bad', NOW], [NOW, historyFrom]]) {
+      assert.throws(() => make(NOW, { outage }), /fixture outage/);
+    }
+    assert.throws(() => make(NOW, { outage: [at(NOW, -8 * 86400), NOW] }), /history points outside outage/);
+  }
+  assert.throws(() => accountScenario(NOW, { closeDays: Infinity }), /close days/);
 });
 
 test('each Account range gets its own drawing and layout, including both visits to 1M', async () => {

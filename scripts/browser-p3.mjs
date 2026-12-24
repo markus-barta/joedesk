@@ -10,7 +10,7 @@ import { retainedDocument, assertSignedOutPage } from '../test/fixtures/signed-o
 import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, load as loadPage, go as goPage, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, load as loadPage, go as goPage, navigate, runBoth, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
@@ -130,6 +130,7 @@ async function phoneFirstScreenChecks(page, viewport, theme, snapshot) {
     check('phone-first', `${tag}: long desk amounts wrap without clipping`, wrapped);
   }
   check('phone-first', `${tag}: Today, Since start, the breakdown and all ranked rows fit above the bottom navigation before the account`,
+    d.width === viewport.width && d.height === viewport.height &&
     d.primary.length === 2 && d.primary.every(p => /€/.test(p.euros) && /%/.test(p.pct) && p.top >= d.header.bottom - 0.5 && p.bottom <= d.sentence.top) &&
     d.rows.length === 3 && d.rows.every(r => r.icon && r.state && r.top >= d.sentence.bottom && r.bottom <= Math.min(844, d.bottomBar.top) - 8) &&
     d.account && d.desks.bottom < d.account.top && await page.evaluate('scrollY === 0'), d);
@@ -533,8 +534,10 @@ async function resultsChecks(page, viewport, theme) {
 }
 
 // Focused runs stay sequential. The budget always runs on the original thread.
-const ONLY = (process.env.JOED_P3_ONLY ?? '').split(',').filter(Boolean);
+const ONLY = (process.env.JOED_P3_ONLY ?? '').split(',').map(name => name.trim()).filter(Boolean);
+const pendingGroups = new Set(ONLY);
 const run = name => {
+  pendingGroups.delete(name);
   if (name === 'budget' && process.env.JOED_DEFER_BUDGET === '1') return false;
   const selected = workers.owns(name) && (!ONLY.length || ONLY.includes(name));
   if (selected) timing.enter(name);
@@ -562,8 +565,12 @@ async function route(rules) {
       body: Buffer.from(rule.body ?? '').toString('base64') }, m.sessionId).catch(() => {});
   };
   browser.on(handler);
-  await page.setFetch(rules.map(r => ({ urlPattern: `*${r.path}*` })));
-  return async () => { await page.setFetch(null); browser.off(handler); };
+  try { await page.setFetch(rules.map(r => ({ urlPattern: `*${r.path}*` }))); }
+  catch (error) { browser.off(handler); throw error; }
+  return async () => {
+    try { await page.setFetch(null); }
+    finally { browser.off(handler); }
+  };
 }
 // The two state lines that clamp, and the wide font that stands in for Linux's.
 const STATE_BOXES = ['#statusAlert', '#hdrHealth', '#heroL .say'];
@@ -1029,7 +1036,7 @@ try {
       let seq = valid.data.seq;
       estimate.pnlSources.day = structuredClone(sessionOpen);
       b.setNow(valid.data.receivedAt);
-      await Promise.all([b.push(ingress(valid.data)), configure(page, viewport, theme)]);
+      await runBoth(() => b.push(ingress(valid.data)), () => configure(page, viewport, theme));
       b.setNow(at(valid.data.receivedAt, 9));
       await load(page, b.url, 'desk');
       const before = font ? await readAfterPaint(page, `document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`, boxes)
@@ -1619,15 +1626,19 @@ try {
         // parallel with the resize acknowledgement and both pointer reads.
         // Touch or theme changes still need a paint after configuration.
         const resizeOnly = previous?.mobile === viewport.mobile && previous.width !== width;
-        const [media, painted] = await Promise.all([
+        const [pointer, paint] = await Promise.allSettled([
           configure(page, viewport, theme, { sweepFrom: previous }).then(() => pointerMedia(page)),
           resizeOnly ? settle(page, '', viewport) : false,
         ]);
+        if (pointer.status === 'rejected') throw pointer.reason;
+        if (paint.status === 'rejected') throw paint.reason;
+        const media = pointer.value;
         previous = viewport;
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
-        if (painted === false) await settle(page);
+        if (paint.value === false) await settle(page);
         if (screen === 'desk') await setDeskDisclosures(page, true);
         const r = await page.evaluate(`__audit.sweep(${COMPACT}, ${screen === 'desk' ? JSON.stringify(light) : 'null'})`);
+        if (r.inner !== width) throw new Error(`${tag}: expected width ${width}, measured ${r.inner}`);
         rounds.push(`${theme}/${Boolean(font)}/${screen}/${width}`);
         if (r.scroll > r.inner) fail.scroll.push({ width, scroll: r.scroll });
         if (r.past.length) fail.past.push({ width, past: r.past.slice(0, 3) });
@@ -1695,7 +1706,6 @@ try {
     for (const [viewport, theme] of [[VIEWPORTS[1], 'light'], [VIEWPORTS[2], 'dark']]) {
       await configure(page, viewport, theme);
       await load(page, b.url, 'history');
-      await settle(page);
       const h = await page.evaluate(HIST_TEXT);
       const want = server.panels.history;
       const words = want.reason ? cellReason(want.reason) : null;
@@ -1795,7 +1805,7 @@ try {
     // as on a slower runner. Until it has, the page is not ready and does not
     // ask for desks that are already chosen; once ready, it compares the chart.
     await configure(page, VIEWPORTS[1], 'light');
-    await page.s('Page.navigate', { url: 'about:blank' });
+    await navigate(page, 'about:blank');
     await waitFor(page, `location.href === 'about:blank'`);
     // Keep the real read pending until we have observed the loading state.
     // A timer could let the worker answer before a busy host took the sample.
@@ -1803,7 +1813,7 @@ try {
     const unroute = await route([{ path: 'history.json', hold: paused.resolve }]);
     let timer;
     try {
-      await page.s('Page.navigate', { url: `${b.url}#history` });
+      await navigate(page, `${b.url}#history`);
       timer = setTimeout(() => paused.reject(new Error('History request was not intercepted')), 15000);
       const resume = await paused.promise;
       await waitFor(page, `window.__joedesk?.renders > 0 && !/clock/.test(document.getElementById('histCompare').innerText)`);
@@ -1828,7 +1838,7 @@ try {
   {
     const from = page.requests.length;
     await configure(page, VIEWPORTS[2], 'light');
-    await page.s('Page.navigate', { url: `http://joedesk.example.test:${board.port}/joe/` });
+    await navigate(page, `http://joedesk.example.test:${board.port}/joe/`);
     await waitFor(page, `document.documentElement.dataset.ready === 'private'`);
     const p = await page.evaluate(`({ gate: !document.getElementById('privateGate').hidden, app: document.getElementById('app').hidden, text: document.getElementById('privateGate').innerText })`);
     const reads = page.requests.slice(from).filter(r => /(state|data|history|fleet-config)\.json/.test(r.url));
@@ -1870,6 +1880,7 @@ try {
     const writes = page.requests.filter(r => r.method !== 'GET');
     check('AC-5', budgetTrace ? 'the isolated render budget sent only reads' : 'the functional worker sent only reads', page.requests.length > 0 && !writes.length, writes);
   }
+  if (pendingGroups.size) throw new Error(`Unknown JOED_P3_ONLY groups: ${[...pendingGroups].join(', ')}`);
 } catch (error) {
   runErrors.push(error);
 } finally {

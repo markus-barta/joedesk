@@ -9,6 +9,16 @@ export const VIEWPORTS = [
 ];
 export const THEMES = ['light', 'dark'];
 
+// Neither teardown nor a retry can safely race the other operation on a
+// page. Start both immediately and collect synchronous failures too.
+export async function runBoth(first, second) {
+  const results = await Promise.allSettled([first, second].map(async start => start()));
+  const failures = results.filter(r => r.status === 'rejected').map(r => r.reason);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Both browser operations failed');
+  return results.map(r => r.value);
+}
+
 // Word comparisons accept the product's phone NBSP before a middle dot.
 // Preserve unit/date whitespace. P6 checks the raw DOM's separator characters.
 export function copyText(value) {
@@ -18,8 +28,16 @@ export function copyText(value) {
   return value;
 }
 
+export function setViewport(page, { width, height, mobile }, scale = 1) {
+  if (!Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0 ||
+      typeof mobile !== 'boolean' || !Number.isFinite(scale) || scale <= 0) {
+    throw new RangeError(`Invalid viewport ${width}×${height}, mobile=${mobile}, scale=${scale}`);
+  }
+  return page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile });
+}
+
 export async function configure(page, viewport, theme, { scale = 1 } = {}) {
-  await page.s('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: scale, mobile: viewport.mobile });
+  await setViewport(page, viewport, scale);
   await setPointer(page, viewport.mobile);
   await page.s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
   await checkPointer(page, viewport, theme);
@@ -82,7 +100,7 @@ export async function waitFor(page, expression, timeout = 15000) {
       // recover by polling the same page for another 15 or 30 seconds.
       if (['Browser disconnected', 'Invalid browser pipe message', 'Runtime.evaluate: browser session detached'].includes(error?.message)) throw error;
     }
-    if (performance.now() > until) throw new Error(`timed out waiting for ${expression}`);
+    if (performance.now() >= until) throw new Error(`timed out waiting for ${expression}`);
     await new Promise(r => setTimeout(r, delay));
     // Functional reloads usually settle in a few hundred ms. Check roughly
     // once per frame in that window instead of sleeping up to 100 ms past
@@ -108,27 +126,43 @@ export async function navigate(page, url) {
   if (result?.errorText) throw new Error(`Page.navigate failed: ${result.errorText}`);
 }
 
+const ready = `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`;
+
+// Results rewrites the hash. Reject both the previous document and a
+// ready board that hasn't opened the requested pane yet.
+export async function waitForBoard(page, url, screen) {
+  const [route, query] = screen.split('?');
+  const target = route === 'desk' ? `location.href === ${JSON.stringify(url + '#' + screen)}`
+    : `location.href.split('#')[0] === ${JSON.stringify(url)}`;
+  const active = `document.body?.dataset.screen === ${JSON.stringify(route === 'history' ? 'results' : route)}`;
+  const curve = route === 'history' || (route === 'results' && new URLSearchParams(query).get('view') === 'curve');
+  const pane = curve ? 'resultsCurve' : route === 'results' ? 'resultsSummary' : null;
+  const visible = pane ? ` && document.getElementById('${pane}')?.hidden === false` : '';
+  try { await waitFor(page, `${target} && ${ready} && ${active}${visible}`); }
+  catch (error) {
+    let state;
+    try {
+      state = await page.evaluate(`({ target: ${target}, document: document.readyState,
+        ready: document.documentElement?.dataset.ready, screen: document.body?.dataset.screen, hash: location.hash,
+        renders: window.__joedesk?.renders, timings: window.__joedesk?.timings?.slice(-8).map(t => t.reason) })`);
+    } catch { state = null; }
+    throw new Error(`Loading #${screen}: ${error.message}; last board state: ${JSON.stringify(state)}`, { cause: error });
+  }
+}
+
 export async function load(page, url, screen = 'desk', { direct = false } = {}) {
-  await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
   // P3/P5 boards have distinct origins. Only a return to the same board
   // can become a hash change instead of a fresh document.
-  if (!direct || await page.evaluate(`location.origin === ${JSON.stringify(new URL(url).origin)}`)) {
+  const [, sameBoard] = await runBoth(
+    () => page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 }),
+    () => direct && page.evaluate(`location.origin === ${JSON.stringify(new URL(url).origin)}`));
+  if (!direct || sameBoard) {
     await navigate(page, 'about:blank');
     await waitFor(page, `location.href === 'about:blank'`);
   }
   await navigate(page, `${url}#${screen}`);
-  // Results rewrites the hash. Reject the old document before starting
-  // any font or paint promise that navigation could interrupt.
-  const ready = `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`;
   if (direct) {
-    const target = `location.href.split('#')[0] === ${JSON.stringify(url)}`;
-    try { await waitFor(page, `${target} && ${ready}`); }
-    catch (error) {
-      const state = await page.evaluate(`({ target: ${target}, document: document.readyState,
-        ready: document.documentElement?.dataset.ready, renders: window.__joedesk?.renders,
-        timings: window.__joedesk?.timings.map(t => t.reason).slice(-8) })`).catch(() => null);
-      throw new Error(`Loading #${screen}: ${error.message}; last board state: ${JSON.stringify(state)}`, { cause: error });
-    }
+    await waitForBoard(page, url, screen);
     return settle(page, 'await document.fonts.ready');
   }
   await waitFor(page, ready);
@@ -146,8 +180,14 @@ export async function go(page, screen) {
     return;
   }
   const nav = screen === 'history' ? 'results' : screen;
-  await page.evaluate(`(document.querySelector('.top-in [data-go="${nav}"]') ?? document.querySelector('.bottom-nav [data-go="${nav}"]')).click()`);
-  if (nav === 'results') await page.evaluate(`document.querySelector('#resultsViews [data-view="${screen === 'history' ? 'curve' : 'summary'}"]').click()`);
+  const click = `(document.querySelector('.top-in [data-go="${nav}"]') ?? document.querySelector('.bottom-nav [data-go="${nav}"]')).click()`;
+  const view = `document.querySelector('#resultsViews [data-view="${screen === 'history' ? 'curve' : 'summary'}"]').click()`;
+  // Only fold the last click into the paint wait in functional suites.
+  // Keep the calibrated workload's original command boundaries.
+  if (nav === 'results') await page.evaluate(click);
+  const last = nav === 'results' ? view : click;
+  if (functional.has(page)) return settle(page, last);
+  await page.evaluate(last);
   await settle(page);
 }
 
@@ -155,22 +195,27 @@ export async function go(page, screen) {
 // functional paint wait as soon as the requested height is visible. If
 // the old layout wins the race, start both frames after the ack as usual.
 async function resizeForShot(page, { width, mobile }, height) {
-  const resized = page.s('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  const resize = () => setViewport(page, { width, height, mobile });
   if (functional.has(page)) {
     // Even on error, finish both calls before a restore can change metrics.
-    const [ack, painted] = await Promise.allSettled([resized, settle(page, '', { width, height })]);
-    if (ack.status === 'rejected') throw ack.reason;
-    if (painted.status === 'rejected') throw painted.reason;
-    if (painted.value !== false) return;
-  } else await resized;
+    const [, painted] = await runBoth(resize, () => settle(page, '', { width, height }));
+    if (painted !== false) return;
+  } else await resize();
   await settle(page);
+}
+
+export function screenshotBytes(data) {
+  if (typeof data !== 'string' || !data.length) throw new Error('Empty screenshot');
+  const bytes = Buffer.from(data, 'base64');
+  if (!bytes.length) throw new Error('Empty screenshot');
+  return bytes;
 }
 
 export async function screenshot(page, viewport, file, { selector = null } = {}) {
   // Chrome can spend less time compressing each lossless functional PNG.
   // Keep the normal encoding for preview assets and reference captures.
   const png = functional.has(page) ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
-  let data;
+  let bytes;
   if (selector) {
     await settle(page, `document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
     const clip = await page.evaluate(`(() => {
@@ -179,20 +224,30 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
     })()`);
     if (!clip || ![clip.x, clip.y, clip.width, clip.height].every(Number.isFinite) ||
         clip.width <= 0 || clip.height <= 0) throw new Error('Screenshot section is missing or empty');
-    ({ data } = await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true }));
+    bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true })).data);
   } else {
-    const height = Math.max(viewport.height, await page.evaluate('Math.ceil(document.documentElement.scrollHeight)'));
+    const scrollHeight = await page.evaluate('Math.ceil(document.documentElement.scrollHeight)');
+    if (!Number.isSafeInteger(scrollHeight) || scrollHeight <= 0) throw new Error('Invalid screenshot document height');
+    const height = Math.max(viewport.height, scrollHeight);
+    let failure;
     try {
       await resizeForShot(page, viewport, height);
-      ({ data } = await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false }));
+      bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false })).data);
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
       // Short functional shots already used the original metrics. Restore
       // on every failure, and keep preview and reference waits unchanged.
-      if (!data || height !== viewport.height || !functional.has(page)) await resizeForShot(page, viewport, viewport.height);
+      if (!bytes || height !== viewport.height || !functional.has(page)) {
+        try { await resizeForShot(page, viewport, viewport.height); }
+        catch (error) {
+          if (failure) throw new AggregateError([failure, error], 'Screenshot and viewport restoration failed');
+          throw error;
+        }
+      }
     }
   }
-  const bytes = Buffer.from(data, 'base64');
-  if (!bytes.length) throw new Error('Empty screenshot');
   // Private capture callers own their exclusive 0600 writer. Existing P-suite
   // callers keep their file-writing behavior and use the same capture code.
   if (file !== undefined) {
