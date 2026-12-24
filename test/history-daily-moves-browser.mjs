@@ -4,8 +4,10 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { ACTOR, NOW, at, measureHistory, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { configure, load, screenshot, settle, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { configure, functionalWaits, load, screenshot, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 const money = amount => ({ equity: { amount: String(amount), currency: 'EUR' } });
 function point(minutes, j, joe) {
@@ -21,23 +23,19 @@ test('daily moves follow History’s window and selection alongside comparison a
   measureHistory(history);
   assert.equal(validateContract('history', history).ok, true);
   const board = await startBoard({ history });
-  t.after(() => board.close());
+  let browser;
+  t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
-  const browser = await launch();
-  t.after(() => browser.close());
+  browser = await launch();
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
-  const text = async (id = 'histDailyMoves') =>
-    (await page.evaluate(`document.getElementById('${id}')?.innerText ?? ''`)).replace(/\s+/g, ' ').trim();
-  const click = async (selector, shiftKey = false) => {
-    await page.evaluate(`document.querySelector('${selector}').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shiftKey} }))`);
-    await settle(page);
-    return text();
-  };
-  const key = async (selector, key) => {
-    await page.evaluate(`document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '${key}' }))`);
-    await settle(page);
-    return text();
-  };
+  functionalWaits(page);
+  const clean = value => value.replace(/\s+/g, ' ').trim();
+  const text = id => `document.getElementById('${id}')?.innerText ?? ''`;
+  const act = async action => clean(await readAfterPaint(page, action, text('histDailyMoves')));
+  const click = (selector, shiftKey = false) => act(
+    `document.querySelector('${selector}').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shiftKey} }))`);
+  const key = (selector, key) => act(
+    `document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '${key}' }))`);
   async function checkLayout(viewport) {
     const layout = await page.evaluate(`(() => {
       const group = document.getElementById('histDailyMoves'), box = group.getBoundingClientRect();
@@ -57,18 +55,20 @@ test('daily moves follow History’s window and selection alongside comparison a
   }
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
     await configure(page, viewport, theme);
-    await load(page, board.url, 'results?view=curve&range=fit&desk=all&mode=change');
-    assert.equal(await page.evaluate('getComputedStyle(document.documentElement).colorScheme'), theme);
-    const total = await text();
+    await load(page, board.url, 'results?view=curve&range=fit&desk=all&mode=change', { direct: true });
+    const initial = await page.evaluate(`({ theme: getComputedStyle(document.documentElement).colorScheme,
+      total: ${text('histDailyMoves')}, drawdown: ${text('histDrawdown')}, compare: ${text('histCompare')} })`);
+    assert.equal(initial.theme, theme);
+    const total = clean(initial.total);
     assert.equal(total, 'Daily moves · Total 2 up · 1 down · 1 flat Average daily move +€ 62,50 ' +
       'Best day · 11 Oct +€ 300,00 (+2,00 %) Worst day · 13 Oct −€ 150,00 (−0,98 %)');
-    assert.match(await text('histDrawdown'), /Max drawdown · Total −€ 300,00 \(−1,97 %\).*Recovered 14 Oct 19:42/);
-    assert.match(await text('histCompare'), /Change .*J € 0,00 · Joe € 0,00 · Joel € 0,00/);
+    assert.match(clean(initial.drawdown), /Max drawdown · Total −€ 300,00 \(−1,97 %\).*Recovered 14 Oct 19:42/);
+    assert.match(clean(initial.compare), /Change .*J € 0,00 · Joe € 0,00 · Joel € 0,00/);
     await checkLayout(viewport);
     if (process.env.JOED_QA_DIR) await screenshot(page, viewport,
       join(process.env.JOED_QA_DIR, `daily-moves-${viewport.width}-${theme}.png`), { selector: '.hcard' });
     assert.equal(await click('[data-measure=money]'), total);
-    assert.match(await text('histCompare'), /J € 5\.300,00.*Joe € 4\.950,00/);
+    assert.match(clean(await page.evaluate(text('histCompare'))), /J € 5\.300,00.*Joe € 4\.950,00/);
     assert.match(await click('[data-hdesk=j]'), /Daily moves · J .*Average daily move \+€ 75,00 .*Worst day · 12 Oct −€ 100,00 \(−1,89 %\)/);
     assert.match(await click('[data-hdesk=joe]', true), /Daily moves · J \+ Joe .*Best day · 11 Oct \+€ 300,00 \(\+3,00 %\)/);
     await click('[data-hdesk=joe]');
@@ -80,7 +80,7 @@ test('daily moves follow History’s window and selection alongside comparison a
     assert.equal(day, 'Daily moves · Total 1 up · 0 down Average daily move +€ 100,00 ' +
       'Best day · 14 Oct +€ 100,00 (+0,66 %) Worst day · 14 Oct +€ 100,00 (+0,66 %)');
     assert.equal(await key('#histTrack [data-edge=from]', 'End'), '', 'two points on one date');
-    assert.match(await text('histDrawdown'), /No drop observed/);
+    assert.match(clean(await page.evaluate(text('histDrawdown'))), /No drop observed/);
     assert.equal(await key('#histWin', 'Home'), '', 'only one observation');
     assert.equal(await key('#histWin', 'PageUp'), '', 'no observations');
     assert.equal(await click('#histRange [data-range=all]'), total);

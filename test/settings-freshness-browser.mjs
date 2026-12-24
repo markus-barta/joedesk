@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults } from '../scripts/browser/results.mjs';
-import { configure, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, waitFor } from '../scripts/browser/shots.mjs';
 
 async function readCard(page) {
-  await page.evaluate("document.getElementById('freshnessRows').closest('section').scrollIntoView({ block: 'center' })");
-  await settle(page);
-  return page.evaluate(`(() => {
+  return readAfterPaint(page,
+    "document.getElementById('freshnessRows').closest('section').scrollIntoView({ block: 'center' })", `(() => {
     const list = document.getElementById('freshnessRows'), card = list.closest('section');
     const text = node => node.textContent.replace(/\\s+/g, ' ').trim();
     const fits = node => {
@@ -29,29 +30,44 @@ async function readCard(page) {
   })()`);
 }
 
+// A failed reply can leave the refresh waiting forever. Watch for that
+// failure from the moment routing is enabled and always undo interception.
+async function signOut(browser, page) {
+  const failed = Promise.withResolvers();
+  const signIn = message => {
+    if (message.method !== 'Fetch.requestPaused' || !page.owns(message.sessionId)) return;
+    browser.send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
+      body: Buffer.from('<html>Sign in</html>').toString('base64') }, message.sessionId).catch(failed.reject);
+  };
+  browser.on(signIn);
+  try {
+    await Promise.race([page.setFetch([{ urlPattern: '*/joe/state.json' }], { strict: true }), failed.promise]);
+    await Promise.race([page.evaluate("window.__joedesk.refresh('state')"), failed.promise]);
+  } finally {
+    try { await page.setFetch(null, { strict: true }); }
+    finally { browser.off(signIn); }
+  }
+}
+
 test('Settings shows live feed ages and preserves last-known readings on sign-out', async t => {
   const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
   const board = await startBoard({ history });
-  t.after(() => board.close());
+  let browser;
+  t.after(() => closeBoardRun(browser, [board]));
   board.setNow(at(NOW, -75));
   await board.pushResults(ingress(designResults(board.clock())));
   board.setNow(NOW);
   await board.push(snapshot);
-  const browser = await launch();
-  t.after(() => browser.close());
+  browser = await launch();
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
   // Advance only the monotonic timer. The real one-second tick repaints the card.
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'window.elapsedMs = 0; performance.now = () => window.elapsedMs;' });
-  browser.on(message => {
-    if (message.method !== 'Fetch.requestPaused' || !page.owns(message.sessionId)) return;
-    browser.send('Fetch.fulfillRequest', { requestId: message.params.requestId, responseCode: 200,
-      responseHeaders: [{ name: 'Content-Type', value: 'text/html' }],
-      body: Buffer.from('<html>Sign in</html>').toString('base64') }, message.sessionId);
-  });
 
   for (const width of [360, 1440]) for (const theme of ['light', 'dark']) await t.test(`${width}px ${theme}`, async () => {
     await configure(page, { width, height: 900, mobile: width === 360 }, theme);
-    await load(page, board.url, 'settings');
+    await load(page, board.url, 'settings', { direct: true });
     const first = await readCard(page);
     assert.equal(first.heading, 'Feed & broker freshness');
     assert.ok(first.fits && !first.stale);
@@ -73,9 +89,7 @@ test('Settings shows live feed ages and preserves last-known readings on sign-ou
     assert.equal(later.rows[3][1], 'Current · 2 h 18 min ago');
     assert.equal(later.rows[4][1], 'Unsure · 2 h 18 min ago');
 
-    await page.setFetch([{ urlPattern: '*/joe/state.json' }]);
-    await page.evaluate("window.__joedesk.refresh('state')");
-    await page.setFetch(null);
+    await signOut(browser, page);
     await waitFor(page, "document.querySelector('#app[inert]') && document.querySelector('#signedOutBanner:not([hidden])').innerText.includes('Signed out')");
     await page.evaluate("window.elapsedMs += 60000; window.dispatchEvent(new Event('resize'))");
     const expired = await readCard(page);

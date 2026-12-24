@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { configure, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { configure, functionalWaits, load, waitFor } from '../scripts/browser/shots.mjs';
 
 async function readCard(page, theme) {
-  await page.evaluate("document.getElementById('deskStatusRows').closest('section').scrollIntoView({ block: 'center' })");
-  await settle(page);
-  const card = await page.evaluate(`(() => {
+  const card = await readAfterPaint(page,
+    "document.getElementById('deskStatusRows').closest('section').scrollIntoView({ block: 'center' })", `(() => {
     const list = document.getElementById('deskStatusRows'), section = list.closest('section');
     const text = node => node.textContent.replace(/\\s+/g, ' ').trim();
     const fits = node => {
@@ -40,19 +41,20 @@ async function readCard(page, theme) {
 test('Settings refreshes each paper desk and ages its check-in independently of the feed', async t => {
   const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
   const board = await startBoard({ history });
-  t.after(() => board.close());
+  let browser;
+  t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
   let seq = snapshot.seq;
   const push = value => board.push({ ...value, seq: seq++ });
-  const browser = await launch();
-  t.after(() => browser.close());
+  browser = await launch();
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'window.elapsedMs = 0; performance.now = () => window.elapsedMs;' });
 
   for (const width of [1440, 390]) for (const theme of ['light', 'dark']) await t.test(`${width}px ${theme}`, async () => {
     await configure(page, { width, height: width === 390 ? 844 : 1000, mobile: width === 390 }, theme);
     await push(snapshot);
-    await load(page, board.url, 'settings');
+    await load(page, board.url, 'settings', { direct: true });
     const first = await readCard(page, theme);
     assert.equal(first.summary, '3 of 3 checked in within the last minute.');
     assert.deepEqual(first.rows, [
