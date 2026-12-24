@@ -3016,3 +3016,18 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 85: Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 86 candidate
+
+Reserved `261224070413.0.0` at `2026-12-24T07:04:13Z` using `inspr-calver-3`, stable sequence 86.
+The release ticket is `null`. The base is `974433a660085e21a753e018aee3c5a6479b89ca`.
+
+- #387 Speed up P3/P5 browser checks and harden board cleanup (`7b92fc295737812b28b4f1b4e5f787f49356445a`)
+- #388 Speed up JoeDesk browser checks and harden reloads, fixtures and focus assertions (`9c3b5225b5603be5f09a2c7a1f5f4825887f10ff`)
+
+Sequence 85 (`261224002700.0.0`) was published on `main` at `f1c868ef7693c9e0fd84bcbdf26b8a2ac4720cc6` by PR #386 and live on csb0 since 2026-12-24 04:24 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 86: Speed up P3/P5 browser checks and harden board cleanup (#387). Speed up JoeDesk browser checks and harden reloads, fixtures and focus assertions (#388). The contract set is unchanged.
+
+Publication and deployment require separate approval.
