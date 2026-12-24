@@ -32,9 +32,10 @@ test('reference runner closes Chrome even on version failure and drains both boa
       await assert.rejects(run, /version failed/);
       assert.deepEqual(events, ['Browser.getVersion', 'browser close']);
     } else {
-      await new Promise(resolve => setImmediate(resolve));
-      assert.deepEqual(events, ['Browser.getVersion', 'board', 'results', 'browser close', 'board close', 'results close']);
-      first.resolve();
+      try {
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(events, ['Browser.getVersion', 'board', 'results', 'browser close', 'board close', 'results close']);
+      } finally { first.resolve(); }
       await run;
       assert.deepEqual(events.slice(6), ['cpus', 0]);
     }
@@ -105,13 +106,12 @@ function fixture({ layoutError = false } = {}) {
     const rep = Math.floor(tick / 3), part = tick % 3;
     return rep * 100 + (part ? layoutDurations[rep] : 0) + (part === 2 ? jsDurations[rep] : 0);
   } } });
-  // Count every multiplication in the probe's own VM, avoiding 80 million
-  // calls across the context boundary per run.
+  // Keep the counter on one VM-local object. Updating a captured variable
+  // in this hot loop is much costlier on V8. Still count every multiplication.
   const loops = runInContext(`(() => {
-    const imul = Math.imul;
-    let count = 0;
-    Math.imul = (a, b) => { count++; return imul(a, b); };
-    return () => count;
+    const imul = Math.imul, counter = { calls: 0 };
+    Math.imul = (a, b) => { counter.calls++; return imul(a, b); };
+    return () => counter.calls;
   })()`, context);
   const page = { calls: 0, async evaluate(source) { this.calls++; return runInContext(source, context); } };
   return { page, created, roots, connected, counts: () => ({ layouts, loops: loops() }) };
@@ -206,6 +206,20 @@ test('JOED-187: malformed probe results become unavailable inside capture, befor
 test('failed blank navigation skips the readiness timeout and cannot reuse a previous probe', async () => {
   const result = await captureReferenceProbe({ s: () => ({ errorText: 'navigation failed' }) }, assert.fail, assert.fail);
   assert.deepEqual(result, { probe: null, probeMs: null, probeReason: 'navigation failed' });
+});
+
+test('missing or partial records cannot break the probe column or replace a full capture', async () => {
+  for (const probe of [undefined, null, {}, { medianMs: 16 }, { layoutMedianMs: '5', jsMedianMs: 7 }]) {
+    assert.equal(probeCell({ probe }), 'unavailable');
+    const result = await captureReferenceProbe({ s() {} }, () => probe, () => {});
+    assert.equal(result.probe, null);
+    assert.equal(result.probeMs, null);
+    assert.match(result.probeReason, /finite numbers/);
+  }
+  const medians = { layoutMedianMs: 5, jsMedianMs: 7, medianMs: 12 };
+  const result = await captureReferenceProbe({ s() {} }, () => medians, () => {});
+  assert.equal(result.probe, null);
+  assert.match(result.probeReason, /finite numbers/);
 });
 
 test('only seven positive and consistently ordered probe samples can scale CI limits', async () => {

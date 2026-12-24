@@ -46,25 +46,36 @@ export async function waitForQuietHost({ load = os.loadavg, parallelism = os.ava
       skipReason: error.staleLock ? 'abandoned quiet-wait budget lock (>10 s)' : 'quiet-wait budget unavailable',
       budgetState: `unavailable (${error.code ?? 'unknown'})` };
   }
-  const started = now(), startLoad1 = sample();
-  let load1 = startLoad1;
-  while (!reservation.skipped && isQuiet(load1) === false) {
-    const remaining = reservation.budgetBeforeSeconds * 1000 - (now() - started);
-    if (remaining <= 0) break;
-    await sleep(Math.min(5000, remaining));
-    load1 = sample();
-  }
-  const waitedSeconds = reservation.skipped ? 0 : (now() - started) / 1000;
-  const quiet = isQuiet(load1);
-  let budgetAfterSeconds = reservation.budgetBeforeSeconds, refundBudgetState, refundReason;
-  if (!reservation.skipped) {
+  const { budgetBeforeSeconds, skipped } = reservation;
+  const started = skipped ? 0 : now(), startLoad1 = sample();
+  if (skipped) return { waitedSeconds: 0, quiet: isQuiet(startLoad1), threshold, startLoad1,
+    endLoad1: startLoad1, ...reservation, budgetAfterSeconds: budgetBeforeSeconds };
+
+  // Use integer nanoseconds for the deadline and refund. For example,
+  // 8.002 * 1000 slightly exceeds 8002 and can cause an extra timer and poll.
+  const allowanceNs = Math.round(budgetBeforeSeconds * 1e9);
+  const elapsedNs = () => Math.round((now() - started) * 1e6);
+  let load1 = startLoad1, quiet, waitedSeconds, budgetAfterSeconds, refundBudgetState, refundReason;
+  try {
+    while (isQuiet(load1) === false) {
+      const remainingNs = allowanceNs - elapsedNs();
+      if (remainingNs <= 0) break;
+      await sleep(Math.min(5000, remainingNs / 1e6));
+      load1 = sample();
+    }
+    quiet = isQuiet(load1);
+  } finally {
+    // An interrupted timer still owes the job its unused reservation. Only
+    // a completed busy wait sets the persistent failed flag.
+    const spentNs = elapsedNs();
+    waitedSeconds = spentNs / 1e9;
     try {
       budgetAfterSeconds = await budget((state, source) => {
         refundBudgetState = source;
         // A reset during refund must not replenish already-spent time.
         const remaining = source === 'existing' || source === 'per-process' ? state.remainingSeconds : 0;
         state.remainingSeconds = Math.min(QUIET_WAIT_SECONDS,
-          remaining + Math.max(0, reservation.budgetBeforeSeconds - waitedSeconds));
+          remaining + Math.max(0, allowanceNs - spentNs) / 1e9);
         state.failed ||= quiet === false;
         return state.remainingSeconds;
       });
@@ -75,7 +86,7 @@ export async function waitForQuietHost({ load = os.loadavg, parallelism = os.ava
     }
   }
   return { waitedSeconds, quiet, threshold, startLoad1, endLoad1: load1, ...reservation, budgetAfterSeconds,
-    ...(!reservation.skipped ? { refundBudgetState } : {}), ...(refundReason ? { refundReason } : {}) };
+    refundBudgetState, ...(refundReason ? { refundReason } : {}) };
 }
 
 const loadCell = n => Number.isFinite(n) ? n.toFixed(2) : 'unavailable';
@@ -109,7 +120,10 @@ export function captureMachineLoad({ clock = () => new Date(), cpuList = os.cpus
   platform = process.platform, parallelism = os.availableParallelism, readFile = readFileSync } = {}) {
   let processes, cpuCount = null;
   try { processes = ps('ps', ['-A', '-o', 'comm='], { encoding: 'utf8', timeout: 2000, maxBuffer: 4 * 1024 * 1024 }); } catch {}
-  try { cpuCount = cpuList().length || null; } catch {}
+  try {
+    const count = cpuList().length;
+    if (Number.isSafeInteger(count) && count > 0) cpuCount = count;
+  } catch {}
   const known = processes?.status === 0 && !processes.error && typeof processes.stdout === 'string' && /\S/.test(processes.stdout);
   return { sampledAt: clock().toISOString(), loadavg: readLoad(load), cpuCount,
     ...cpuEvidence({ platform, parallelism, readFile }),

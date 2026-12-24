@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { NOW, at } from '../scripts/browser/board.mjs';
-import { CI_GUARD, TIMING_GUARDS, decideTaskGuard, runBudget } from '../scripts/browser/budget.mjs';
+import { CI_GUARD, TIMING_GUARDS, budgetTable, decideTaskGuard, runBudget } from '../scripts/browser/budget.mjs';
 import { loadBudget, observeBudgetTasks, attributeBudgetTasks } from '../scripts/browser/budget-tasks.mjs';
 import { resultsBudgetTable, runResultsBudget } from '../scripts/browser/results-budget.mjs';
 import { assessBudgetCheck, budgetAttemptLine, waitForQuietHost } from '../scripts/browser/machine-load.mjs';
@@ -119,29 +119,30 @@ test('Results batches all 11 switches per document with independent paints and t
     '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]', '#prevPer', '#periodSeg [data-period="day"]',
     '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
   const events = [], timings = [], window = { __joedesk: { timings, worker: () => true } };
-  let batches = 0;
+  let batches = 0, context;
   const page = {
     async s(method, params) {
       if (method === 'Page.addScriptToEvaluateOnNewDocument') {
-        runInNewContext(params.source, { window, PerformanceObserver: class {
-          constructor(callback) { this.callback = callback; }
-          observe() { this.callback({ getEntries: () => [{ startTime: 1, duration: 50 }] }); }
-          takeRecords() { return [{ startTime: 40, duration: 60 }]; }
-        } });
+        context = createContext({
+          window, PerformanceObserver: class {
+            constructor(callback) { this.callback = callback; }
+            observe() { this.callback({ getEntries: () => [{ startTime: 1, duration: 50 }] }); }
+            takeRecords() { return [{ startTime: 40, duration: 60 }]; }
+          },
+          document: { querySelector: selector => ({ click() {
+            events.push(selector);
+            timings.push({ reason: 'results-period', ms: timings.length + 1 });
+          } }) },
+          requestAnimationFrame(fn) { events.push('frame'); fn(); },
+          setTimeout(fn, ms) { events.push(ms); fn(); },
+        });
+        runInContext(params.source, context);
       }
       return { identifier: 'observer' };
     },
     async evaluate(source) {
       if (source.includes('.click()')) batches++;
-      return runInNewContext(source, {
-        window,
-        document: { querySelector: selector => ({ click() {
-          events.push(selector);
-          timings.push({ reason: 'results-period', ms: timings.length + 1 });
-        } }) },
-        requestAnimationFrame(fn) { events.push('frame'); fn(); },
-        setTimeout(fn, ms) { events.push(ms); fn(); },
-      });
+      return runInContext(source, context);
     },
   };
   const rows = await exercise(runResultsBudget, page, {
@@ -192,16 +193,22 @@ test('Results rejects missing worker and damaged task timings and removes both h
   }
 });
 
-test('Results tables retain the worst task and exact breach count on large traces', () => {
+test('Results and Board retain the worst task and exact breach count on large traces', () => {
   const longTasks = Array(200_000).fill(50);
   longTasks.push(CI_GUARD.taskMs, 175);
   const table = resultsBudgetTable([{ viewport: '390', phase: 'results', switchWorst: 4, switches: 11, longTasks }], CI_GUARD);
   assert.match(table, /4\.0 \| 11 \| 175\.0 \| 200002 \| 2 \|/);
+  const row = { viewport: '390', phase: 'live', kind: 'board-live', limitMs: CI_GUARD, longTasks,
+    inconclusiveChecks: [{ name: 'Board', failed: ['taskBudget'] }] };
+  assert.match(budgetTable([row], CI_GUARD), /175\.0 \| 200002 \| 2 \|/);
+  let summary;
+  guards.reportCalibration(guards.PROBE_CALIBRATION, [row], text => { summary = text; });
+  assert.match(summary, /task worst 175\.0 ms \(applied limit 125\.0 ms\)/);
 });
 
 test('Board builds nine inputs once and observes five Desk and three History updates per fresh live board', async () => {
   const built = [], boards = [], refreshes = [], marks = [], timings = [], historyFeeds = [];
-  let screen, mark, settles = 0, pending = 0, verified = 0;
+  let screen, mark, context, settles = 0, pending = 0, verified = 0;
   const hooks = {
     timings, worker: () => true, accountWorker: () => true,
     async refresh(kind) {
@@ -229,16 +236,7 @@ test('Board builds nine inputs once and observes five Desk and three History upd
     async s() { return { identifier: 'observer' }; },
     async evaluate(source) {
       if (source.includes('.refresh()')) assert.match(source, /timings\.filter[\s\S]*\.refresh\(\)/);
-      return runInNewContext(source, {
-        window: { __joedesk: hooks, __budgetTasks: { snapshot: () => ({ tasks: [], frames: [] }) } },
-        performance, document: {
-          querySelectorAll: () => Array(3),
-          querySelector(selector) {
-            if (selector.includes('.c-px')) { marks.push(mark); return { textContent: mark }; }
-            return { click() {} };
-          },
-        },
-      });
+      return runInContext(source, context);
     },
   };
   await exercise(runBudget, page, {
@@ -256,6 +254,17 @@ test('Board builds nine inputs once and observes five Desk and three History upd
       } };
     },
     load: async (_, url, panel, ready) => {
+      // CDP evaluations share one global until the next document loads.
+      context = createContext({
+        window: { __joedesk: hooks, __budgetTasks: { snapshot: () => ({ tasks: [], frames: [] }) } },
+        performance, document: {
+          querySelectorAll: () => Array(3),
+          querySelector(selector) {
+            if (selector.includes('.c-px')) { marks.push(mark); return { textContent: mark }; }
+            return { click() {} };
+          },
+        },
+      });
       screen = panel;
       timings.length = 0;
       if (screen === 'history') await hooks.refresh();

@@ -42,18 +42,24 @@ export async function loadBudget(page, url, screen, ready, timeout) {
 // This function is serialized into the page and must have no module closure.
 export function observeBudgetTasks() {
   const tasks = [], frames = [];
-  const taskEntries = entries => tasks.push(...entries.map(e => ({
-    startTime: e.startTime, duration: e.duration, name: e.name,
-    attribution: [...e.attribution].map(a => ({ name: a.name, containerType: a.containerType,
-      containerId: a.containerId, containerName: a.containerName, containerSrc: a.containerSrc })),
-  })));
-  const frameEntries = entries => frames.push(...entries.map(e => ({
-    startTime: e.startTime, duration: e.duration, blockingDuration: e.blockingDuration,
-    renderStart: e.renderStart, styleAndLayoutStart: e.styleAndLayoutStart,
-    scripts: [...e.scripts].map(s => ({ invoker: s.invoker, invokerType: s.invokerType,
-      sourceURL: s.sourceURL, sourceFunctionName: s.sourceFunctionName,
-      startTime: s.startTime, duration: s.duration, forcedStyleAndLayoutDuration: s.forcedStyleAndLayoutDuration })),
-  })));
+  // Drain entries directly, including large queued batches, without
+  // constructing a second array or spreading the entire batch into push.
+  const taskEntries = entries => {
+    for (const e of entries) tasks.push({
+      startTime: e.startTime, duration: e.duration, name: e.name,
+      attribution: Array.from(e.attribution, a => ({ name: a.name, containerType: a.containerType,
+        containerId: a.containerId, containerName: a.containerName, containerSrc: a.containerSrc })),
+    });
+  };
+  const frameEntries = entries => {
+    for (const e of entries) frames.push({
+      startTime: e.startTime, duration: e.duration, blockingDuration: e.blockingDuration,
+      renderStart: e.renderStart, styleAndLayoutStart: e.styleAndLayoutStart,
+      scripts: Array.from(e.scripts, s => ({ invoker: s.invoker, invokerType: s.invokerType,
+        sourceURL: s.sourceURL, sourceFunctionName: s.sourceFunctionName,
+        startTime: s.startTime, duration: s.duration, forcedStyleAndLayoutDuration: s.forcedStyleAndLayoutDuration })),
+    });
+  };
   const observer = new PerformanceObserver(list => taskEntries(list.getEntries()));
   observer.observe({ type: 'longtask', buffered: true });
   const hasFrames = PerformanceObserver.supportedEntryTypes.includes('long-animation-frame');
@@ -77,12 +83,14 @@ export function attributeBudgetTasks(trace, timings, windows) {
   const overlaps = (a, b) => a.startTime < b.end && a.startTime + a.duration > b.start;
   return trace.tasks.map(task => {
     // An unusable interval must never disappear into unmeasured setup.
-    if (!Number.isFinite(task.startTime) || !Number.isFinite(task.duration) || task.duration <= 0) {
+    const { startTime, duration } = task;
+    if (!Number.isFinite(startTime) || startTime < 0 || !Number.isFinite(duration) || duration <= 0) {
       throw new Error('Invalid budget task interval');
     }
-    const span = { start: task.startTime, end: task.startTime + task.duration };
+    const span = { start: startTime, end: startTime + duration };
+    if (!Number.isFinite(span.end) || span.end <= span.start) throw new Error('Invalid budget task interval');
     return { ...task,
-      phases: windows.filter(w => overlaps(task, w)).map(w => w.name),
+      phases: windows.filter(w => span.start < w.end && span.end > w.start).map(w => w.name),
       events: timings.filter((t, i) => receipts[i]
         ? t.at >= span.start && t.at <= span.end
         : t.at < span.end && t.at + t.ms > span.start),

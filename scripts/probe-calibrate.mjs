@@ -3,12 +3,14 @@
 import { isUtf8 } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { PROBE_WIDTHS, PROBE_KINDS, validateCalibration, validateCalibrationSource } from './browser/ratio-guard.mjs';
+import { PROBE_WIDTHS, PROBE_KINDS, probeTimestampMs, validateCalibration, validateCalibrationSource } from './browser/ratio-guard.mjs';
+import { readProbeSample } from './browser/reference-probe.mjs';
 
 export function readProbeEvidence(text) {
   try { return [JSON.parse(text)].flat(); } catch { /* Markdown evidence blocks below. */ }
   const records = [];
-  for (const match of text.matchAll(/```json\s*\n([\s\S]*?)\n```/g)) {
+  for (const match of text.matchAll(/```json[ \t]*\r?\n([\s\S]*?)(\n```|$)/g)) {
+    if (!match[2]) throw new Error('Unterminated quiet-probe evidence block');
     let value;
     try { value = JSON.parse(match[1]); }
     catch { throw new Error('Invalid JSON in quiet-probe evidence block'); }
@@ -73,29 +75,31 @@ export function analyzeProbeCalibration(records) {
     const run = runs.get(id);
     for (const row of record.traces) {
       if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error(`Invalid probe trace in ${id}`);
-      const load1 = row.load1 ?? row.machineLoad?.loadavg?.[0];
+      const load1 = Object.hasOwn(row, 'load1') ? row.load1 : row.machineLoad?.loadavg?.[0];
       if (!Number.isFinite(load1) || load1 < 0 || load1 >= 5) throw new Error('Refusing calibration: load1 must be known and < 5 for every attempt');
       if (!PROBE_WIDTHS.includes(row.viewport) || !PROBE_KINDS.includes(row.kind)) throw new Error('Unknown probe width/kind');
       const isCold = row.kind === 'board-live' && row.phase !== 'live';
       // Provenance comes from the actual probe, never the browser launch.
-      validateCalibrationSource({ ...record.source, capturedAt: row.probeCapturedAt });
-      const probeCapturedAtMs = Date.parse(row.probeCapturedAt);
+      const capturedAt = row.probeCapturedAt;
+      const probeCapturedAtMs = probeTimestampMs(capturedAt);
       const identity = JSON.stringify([record.source.runId, record.source.attempt, row.viewport, isCold, row.kind, probeCapturedAtMs]);
       if (seen.has(identity)) throw new Error('Refusing calibration: duplicate probe evidence');
       seen.add(identity);
       if (probeCapturedAtMs > run.latest) {
         run.latest = probeCapturedAtMs;
-        run.source.capturedAt = row.probeCapturedAt;
+        run.source.capturedAt = capturedAt;
       }
       // The Board cold read is evidence too, but the requested baseline kind
       // is board-live. Never mix its cold probe into that live baseline.
-      for (const key of fields) {
-        const value = row.probe?.[key];
-        if (!Number.isFinite(value) || value <= 0) throw new Error('Refusing calibration: probe unavailable or invalid');
-        if (!isCold) grouped[row.viewport][row.kind][key].push(value);
-        else if (key === 'medianMs') cold[row.viewport].push(value);
+      let sample;
+      try { sample = readProbeSample(row.probe, { allowMediansOnly: true }); }
+      catch (cause) { throw new Error('Refusing calibration: probe unavailable or invalid', { cause }); }
+      if (isCold) {
+        cold[row.viewport].push(sample.medianMs);
+      } else {
+        for (const key of fields) grouped[row.viewport][row.kind][key].push(sample[key]);
+        run.cells.add(`${row.viewport}/${row.kind}`);
       }
-      if (!isCold) run.cells.add(`${row.viewport}/${row.kind}`);
     }
   }
   for (const run of runs.values()) for (const width of PROBE_WIDTHS) for (const kind of PROBE_KINDS) {

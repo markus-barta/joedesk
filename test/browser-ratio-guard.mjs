@@ -1,18 +1,31 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import { readFileSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { after, before, test } from 'node:test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { CI_GUARD, REFERENCE_BUDGET, TIMING_GUARDS } from '../scripts/browser/budget.mjs';
-import { validateCalibration, attemptGuard, guardCheck, calibrationSummary, calibrationEvidence, reportCalibration, ratioCells } from '../scripts/browser/ratio-guard.mjs';
+import { CI_GUARD, REFERENCE_BUDGET, TIMING_GUARDS, validateCalibration, attemptGuard, guardCheck,
+  calibrationSummary, calibrationEvidence, reportCalibration, ratioCells } from '../scripts/browser/ratio-guard.mjs';
 import { calibrateProbe, analyzeProbeCalibration, readProbeEvidence, readProbeFiles } from '../scripts/probe-calibrate.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+
+// Each CLI input has a distinct name. Keep one private directory until
+// all subprocesses and the summary writer have finished.
+let dir;
+before(() => { dir = mkdtempSync(join(tmpdir(), 'joed-ratio-guard-')); });
+after(() => rm(dir, { recursive: true }));
+const cli = fileURLToPath(new URL('../scripts/probe-calibrate.mjs', import.meta.url));
+function runNode(...args) {
+  return new Promise(resolve => execFile(process.execPath, args, { encoding: 'utf8', timeout: 15000 },
+    (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr })));
+}
 
 const fixtureURL = new URL('./fixtures/probe-quiet.json', import.meta.url);
 const fixture = readFileSync(fixtureURL, 'utf8');
 const evidence = () => JSON.parse(fixture);
-const calibrated = () => calibrateProbe([evidence()]);
+const baseline = calibrateProbe([evidence()]);
+const calibrated = () => structuredClone(baseline);
 const captured = medianMs => ({ probe: { medianMs } });
 
 test('calibration overlaps bounded reads, drains failures and keeps file and error order', async () => {
@@ -44,7 +57,9 @@ test('calibration overlaps bounded reads, drains failures and keeps file and err
 test('even probe medians remain finite at the upper numeric boundary', () => {
   const first = evidence(), second = evidence();
   second.source.runId = '2';
-  for (const record of [first, second]) record.traces[0].probe.medianMs = Number.MAX_VALUE;
+  for (const record of [first, second]) {
+    Object.assign(record.traces[0].probe, { medianMs: Number.MAX_VALUE, maxMs: Number.MAX_VALUE });
+  }
   assert.equal(calibrateProbe([first, second]).quiet['1440']['board-live'].medianMs, Number.MAX_VALUE);
 });
 
@@ -63,6 +78,26 @@ test('calibration refuses empty, malformed and non-UTF-8 inputs alongside a comp
   assert.throws(() => calibrateProbe([broken]), /Invalid probe trace in 41276169961\/2/);
   const markdown = ['```json', fixture, '```', '```json', '{"traces":[]}', '```'].join('\r\n');
   assert.throws(() => calibrateProbe(readProbeEvidence(markdown)), /Missing run source or traces/);
+  assert.throws(() => readProbeEvidence(markdown.slice(0, -3)), /Unterminated quiet-probe evidence block/);
+});
+
+test('one damaged probe invalidates a complete grid even if the aggregate medians look valid', () => {
+  const good = evidence().traces[0].probe;
+  const damaged = [{ jsMedianMs: 12 }, { layoutMedianMs: 11 }, { minMs: 11 }, { maxMs: 9 },
+    { minMs: 0 }, { reps: 6 }, { reps: null }, { maxMs: undefined }].map(change => ({ ...good, ...change }));
+  for (const phase of ['live', 'cold 9000 points']) {
+    for (const probe of [undefined, null, {}, ...damaged]) {
+      const record = evidence(), row = record.traces[0];
+      record.traces.push({ ...row, phase, probe, probeCapturedAt: '2026-11-04T10:00:01Z' });
+      assert.throws(() => calibrateProbe([record]), /probe unavailable or invalid/);
+    }
+  }
+  const record = evidence(), row = record.traces[0];
+  row.machineLoad = { loadavg: [1, 2, 3] };
+  row.load1 = null;
+  assert.throws(() => calibrateProbe([record]), /load1/);
+  delete row.load1;
+  assert.deepEqual(calibrateProbe([record]), calibrated());
 });
 
 const busyFinalAttempt = () => ({ attempt: 2, attempts: 2, remeasured: true,
@@ -133,9 +168,7 @@ test('JOED-197: quiet final waits, first attempts, absent waits and passing chec
   assert.match(overCap.name, /host too slow to judge \(absolute guards applied\)$/);
 });
 
-test('JOED-197: the default summary writer appends visible inconclusive checks to GITHUB_STEP_SUMMARY', async t => {
-  const dir = scratch('joed-197-summary-');
-  t.after(() => discard(dir, 'JOED-197 step summary fixture'));
+test('JOED-197: the default summary writer appends visible inconclusive checks to GITHUB_STEP_SUMMARY', () => {
   const path = join(dir, 'summary.md');
   writeFileSync(path, 'Existing summary\n\n');
   const verdict = guardCheck('1024: Results render budget', { renderBudget: false }, busyFinalAttempt(), TIMING_GUARDS);
@@ -163,6 +196,44 @@ test('JOED-187 (d/f): ratios floor at one and use only the same width and kind',
     }
   }
   assert.equal(attemptGuard(REFERENCE_BUDGET, false, calibration, '1440', 'results', captured(700), calibration.source).k, 1);
+});
+
+test('absent and zero probes keep absolute limits, and invalid baselines cannot be divisors', () => {
+  const calibration = calibrated();
+  const guard = sample => attemptGuard(CI_GUARD, true, calibration, '1440', 'board-live', sample, calibration.source);
+  for (const sample of [undefined, null, {}, { probe: null }, { probe: {} },
+    ...[0, -1, null, '20', NaN, Infinity].map(captured)]) {
+    const result = guard(sample);
+    assert.equal(result.k, 1);
+    assert.equal(result.hostTooSlowToJudge, false);
+    assert.match(result.ratioReason, /probe unavailable/);
+    assert.deepEqual(result.limitMs, { patchMs: 40, historyMs: 125, taskMs: 125 });
+  }
+  for (const value of [0, -1, NaN, Infinity, undefined]) {
+    calibration.quiet['1440']['board-live'].medianMs = value;
+    assert.throws(() => guard(captured(20)), /Invalid probe calibration.*medianMs/);
+  }
+});
+
+test('the ratio uses one reading and the exact cap, even when both sides display identically', () => {
+  const calibration = calibrated();
+  const guard = probe => attemptGuard(CI_GUARD, true, calibration, '1440', 'board-live', { probe }, calibration.source);
+  let reads = 0;
+  const atCap = guard({ get medianMs() { reads++; return reads === 1 ? 30 : 0; } });
+  assert.equal(reads, 1);
+  assert.equal(atCap.k, 3);
+  assert.equal(atCap.hostTooSlowToJudge, false);
+  assert.deepEqual(atCap.limitMs, { patchMs: 120, historyMs: 375, taskMs: 375 });
+  const above = guard({ medianMs: 30.000000000000004 });
+  assert.ok(above.k > 3);
+  assert.equal(above.hostTooSlowToJudge, true);
+  assert.deepEqual(above.limitMs, { patchMs: 40, historyMs: 125, taskMs: 125 });
+  for (const result of [atCap, above]) assert.match(ratioCells(result, CI_GUARD), /^ 3\.00 \|/);
+  calibration.quiet['1440']['board-live'] = { layoutMedianMs: 0.1, jsMedianMs: 0.1, medianMs: 0.2 };
+  const overflow = guard({ medianMs: Number.MAX_VALUE });
+  assert.equal(overflow.k, 1);
+  assert.match(overflow.ratioReason, /overflow/);
+  assert.deepEqual(overflow.limitMs, above.limitMs);
 });
 
 test('JOED-187 M2: calibration applies only to its exact host and Chrome, including hosted fallback', () => {
@@ -204,6 +275,7 @@ test('JOED-187 (g): strict calibration validator rejects malformed records and a
     r => { r.source.capturedAt = '2026-02-31T12:00:00Z'; },
     r => { r.source.host = ''; },
     r => { r.source.attempt = 0; },
+    r => { r.source.attempt = Number.MAX_SAFE_INTEGER + 1; },
     r => { r.source.runId = 'run|bad'; },
     r => { r.source.runId = 'local-12345'; },
     r => { r.sources = null; },
@@ -251,11 +323,12 @@ test('JOED-187 L2/L6/L7: several quiet runs use median per cell, retain provenan
     r.source.capturedAt = '2026-11-04T12:00:00.000Z';
     for (const row of r.traces) {
       row.probeCapturedAt = `2026-11-04T10:0${i}:00.000Z`;
-      for (const field of ['layoutMedianMs', 'jsMedianMs', 'medianMs']) row.probe[field] *= scale;
+      for (const field of ['layoutMedianMs', 'jsMedianMs', 'medianMs', 'minMs', 'maxMs']) row.probe[field] *= scale;
     }
     for (const width of ['1440', '1024', '390']) {
       const live = r.traces.find(row => row.viewport === width && row.kind === 'board-live');
-      r.traces.push({ ...live, phase: 'cold 9000 points', probe: { ...live.probe, medianMs: live.probe.medianMs * 1.5 } });
+      const medianMs = live.probe.medianMs * 1.5;
+      r.traces.push({ ...live, phase: 'cold 9000 points', probe: { ...live.probe, medianMs, minMs: medianMs - 1, maxMs: medianMs + 1 } });
     }
     return r;
   });
@@ -276,32 +349,28 @@ test('JOED-187 L2/L6/L7: several quiet runs use median per cell, retain provenan
   const repeatedAnalysis = analyzeProbeCalibration(repeated);
   assert.equal(repeatedAnalysis.record.quiet['1440']['board-live'].medianMs, 30, 'all recorded sample medians contribute within their cell');
   assert.deepEqual(repeatedAnalysis.spread['1440']['board-live'].medianMs, { min: 10, max: 1000 });
-  const dir = scratch('joed-187-multi-calibrate-');
-  try {
-    const paths = records.map((r, i) => { const path = join(dir, `run-${i}.json`); writeFileSync(path, JSON.stringify(r)); return path; });
-    const cli = fileURLToPath(new URL('../scripts/probe-calibrate.mjs', import.meta.url));
-    const run = spawnSync(process.execPath, [cli, ...paths], { encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(JSON.parse(run.stdout), record);
-    assert.match(run.stderr, /1440\/board-live spread \(ms\): layoutMedianMs 4\.0–16\.0, jsMedianMs 6\.0–24\.0, medianMs 10\.0–40\.0/);
-    for (const width of ['1440', '1024', '390']) assert.ok(run.stderr.includes(`${width} cold/live ratio: 1.50`));
-    const duplicate = spawnSync(process.execPath, [cli, paths[0], paths[0]], { encoding: 'utf8' });
-    assert.notEqual(duplicate.status, 0);
-    assert.equal(duplicate.stdout, '');
-    assert.match(duplicate.stderr, /duplicate probe evidence/);
-    const splitPaths = records.slice(0, 2).flatMap((r, i) => {
-      const bundles = [r.traces.filter(row => row.kind === 'board-live'),
-        ...['1440', '1024', '390'].map(width => r.traces.filter(row => row.kind === 'results' && row.viewport === width))];
-      return bundles.map((traces, j) => {
-        const path = join(dir, `run-${i}-phase-${j}.json`);
-        writeFileSync(path, JSON.stringify({ source: r.source, traces }));
-        return path;
-      });
+  const paths = records.map((r, i) => { const path = join(dir, `run-${i}.json`); writeFileSync(path, JSON.stringify(r)); return path; });
+  const splitPaths = records.slice(0, 2).flatMap((r, i) => {
+    const bundles = [r.traces.filter(row => row.kind === 'board-live'),
+      ...['1440', '1024', '390'].map(width => r.traces.filter(row => row.kind === 'results' && row.viewport === width))];
+    return bundles.map((traces, j) => {
+      const path = join(dir, `run-${i}-phase-${j}.json`);
+      writeFileSync(path, JSON.stringify({ source: r.source, traces }));
+      return path;
     });
-    const split = spawnSync(process.execPath, [cli, ...splitPaths], { encoding: 'utf8' });
-    assert.equal(split.status, 0, split.stderr);
-    assert.deepEqual(JSON.parse(split.stdout), calibrateProbe(records.slice(0, 2)));
-  } finally { await discard(dir, 'multi-run calibration fixtures'); }
+  });
+  const [run, duplicate, split] = await Promise.all([
+    runNode(cli, ...paths), runNode(cli, paths[0], paths[0]), runNode(cli, ...splitPaths),
+  ]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), record);
+  assert.match(run.stderr, /1440\/board-live spread \(ms\): layoutMedianMs 4\.0–16\.0, jsMedianMs 6\.0–24\.0, medianMs 10\.0–40\.0/);
+  for (const width of ['1440', '1024', '390']) assert.ok(run.stderr.includes(`${width} cold/live ratio: 1.50`));
+  assert.equal(duplicate.status, 1, duplicate.stderr);
+  assert.equal(duplicate.stdout, '');
+  assert.match(duplicate.stderr, /duplicate probe evidence/);
+  assert.equal(split.status, 0, split.stderr);
+  assert.deepEqual(JSON.parse(split.stdout), calibrateProbe(records.slice(0, 2)));
   assert.throws(() => calibrateProbe(Array.from({ length: 6 }, (_, i) => ({ ...evidence(), source: { ...evidence().source, runId: `4127616996${i}` } }))), /1–5/);
   for (const mutate of [r => { r.source.runId = 'local-42'; }, r => { delete r.traces[0].probeCapturedAt; }]) {
     const invalid = evidence(); mutate(invalid); assert.throws(() => calibrateProbe([invalid]));
@@ -355,20 +424,23 @@ test('JOED-187 L1: calibration accepts genuinely different runs with distinct pr
 });
 
 test('JOED-187 (g): malformed committed calibration fails loudly on module import before any browser starts', async () => {
-  const dir = scratch('joed-187-validator-');
-  try {
-    writeFileSync(join(dir, 'ratio-guard.mjs'), readFileSync(new URL('../scripts/browser/ratio-guard.mjs', import.meta.url)));
-    writeFileSync(join(dir, 'probe-calibration.json'), '{"status":"calibrated","cap":0}');
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(join(dir, 'ratio-guard.mjs')).href)})`], { encoding: 'utf8' });
-    assert.notEqual(run.status, 0);
-    assert.match(run.stderr, /Invalid probe calibration/);
-  } finally { await discard(dir, 'validator fixture'); }
+  writeFileSync(join(dir, 'ratio-guard.mjs'), readFileSync(new URL('../scripts/browser/ratio-guard.mjs', import.meta.url)));
+  writeFileSync(join(dir, 'probe-calibration.json'), '{"status":"calibrated","cap":0}');
+  const run = await runNode('--input-type=module', '-e', `await import(${JSON.stringify(pathToFileURL(join(dir, 'ratio-guard.mjs')).href)})`);
+  assert.equal(run.status, 1, run.stderr);
+  assert.match(run.stderr, /Invalid probe calibration/);
 });
 
 test('JOED-187 (h): calibration CLI prints the quiet fixture candidate and never writes its input', async () => {
   const before = readFileSync(fixtureURL, 'utf8');
-  const cli = fileURLToPath(new URL('../scripts/probe-calibrate.mjs', import.meta.url));
-  const run = spawnSync(process.execPath, [cli, fileURLToPath(fixtureURL)], { encoding: 'utf8' });
+  const paths = [5, 8, null].map(load1 => {
+    const loaded = evidence();
+    loaded.traces[0].load1 = load1;
+    const path = join(dir, `loaded-${load1}.json`);
+    writeFileSync(path, JSON.stringify(loaded));
+    return path;
+  });
+  const [run, ...failures] = await Promise.all([fileURLToPath(fixtureURL), ...paths].map(path => runNode(cli, path)));
   assert.equal(run.status, 0, run.stderr);
   const record = JSON.parse(run.stdout);
   assert.deepEqual(record, calibrated());
@@ -377,17 +449,11 @@ test('JOED-187 (h): calibration CLI prints the quiet fixture candidate and never
   assert.deepEqual(record.quiet['1440']['board-live'], { layoutMedianMs: 4, jsMedianMs: 6, medianMs: 10 });
   assert.equal(record.cap, 3);
   assert.equal(readFileSync(fixtureURL, 'utf8'), before);
-  const dir = scratch('joed-187-calibrate-');
-  try {
-    for (const load1 of [5, 8, null]) {
-      const loaded = evidence(); loaded.traces[0].load1 = load1;
-      const path = join(dir, 'loaded.json'); writeFileSync(path, JSON.stringify(loaded));
-      const rejected = spawnSync(process.execPath, [cli, path], { encoding: 'utf8' });
-      assert.notEqual(rejected.status, 0);
-      assert.equal(rejected.stdout, '');
-      assert.match(rejected.stderr, /load1/);
-    }
-  } finally { await discard(dir, 'calibration fixtures'); }
+  for (const rejected of failures) {
+    assert.equal(rejected.status, 1, rejected.stderr);
+    assert.equal(rejected.stdout, '');
+    assert.match(rejected.stderr, /load1/);
+  }
 });
 
 test('JOED-187 (h): calibration rejects missing probes, incomplete grids and mixed provenance, and preserves lossless index evidence', () => {
