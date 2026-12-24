@@ -207,6 +207,7 @@ test('term tips capture native focus, survive an unrelated Details close, and su
     focus() { if (doc.activeElement !== this) { doc.activeElement = this; emit('focus', this); } },
   });
   const tips = initTips(), inside = anchor('broker'), outside = anchor('today');
+  t.after(tips.cancel);
   assert.equal(captures.get('focus'), true, 'delegated native focus must be captured because it does not bubble');
   const pop = { contains: el => el === inside };
   inside.focus();
@@ -386,14 +387,14 @@ function termTipFixture(t, options) {
       if (previous) emit('focusout', previous, { relatedTarget: this });
       emit('focus', this);
     } });
-  const api = initTips(options);
+  const tips = initTips(options);
+  t.after(tips.cancel);
   t.after(() => {
-    api.hide();
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
     }
   });
-  return { emit, anchor, tip, classes, doc, api, hit, frame: () => frames.splice(0).forEach(fn => fn()) };
+  return { emit, anchor, tip, classes, doc, tips, hit, frame: () => frames.splice(0).forEach(fn => fn()) };
 }
 
 for (const width of [1024, 1440, 390]) test(`AC-39 at ${width}: focus survives its native scroll with the pointer at the hero click`, t => {
@@ -555,7 +556,7 @@ test('an unpinned tip flipped upward leaves the header Details control clear', t
 });
 
 test('switching a pinned term clears its old ARIA description through dismissal', t => {
-  const { emit, anchor, tip, classes, api } = termTipFixture(t);
+  const { emit, anchor, tip, classes, tips } = termTipFixture(t);
   const today = anchor('today'), broker = anchor('broker');
   emit('click', today);
   assert.equal(today.attrs['aria-describedby'], 'tip');
@@ -564,7 +565,7 @@ test('switching a pinned term clears its old ARIA description through dismissal'
   assert.equal(today.attrs['aria-describedby'], undefined, 'Today must not describe itself with Broker content');
   assert.equal(broker.attrs['aria-describedby'], 'tip');
   assert.ok(tip.innerHTML.startsWith('<b>Broker connection</b>'));
-  api.hide();
+  tips.hide();
   assert.ok(!classes.has('on'));
   for (const button of [today, broker]) {
     assert.equal(button.attrs['aria-expanded'], 'false');

@@ -12,6 +12,7 @@ import { createJoeServer, resolveInboxToken } from '../server.mjs';
 import { viennaDay } from '../time.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { immutableJson } from '../server/account-store.mjs';
+import { ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, emptyAccountHistory } from '../server/account-history.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import { historyEnvelope, appendHistory, boundHistory, compactPoints, measureHistory, HISTORY_CAP, HISTORY_WARNING, storedHistory } from '../server/history.mjs';
 import { validateContract, CONTRACTS } from '../contracts/index.mjs';
@@ -2053,14 +2054,22 @@ test('P2 durability: a post-rename sync failure cannot roll sequence back in mem
 });
 
 test('P2 corrupt history: snapshots advance while malformed, untrusted, invalid and oversized history stays untouched and broken', async t => {
-  for (const damage of ['json', 'contract', 'receipt-mismatch', 'bytes', 'oversize']) {
+  for (const damage of ['json', 'truncated', 'contract', 'receipt-mismatch', 'future-compaction', 'bytes', 'oversize']) {
     const s = await setup(t); await s.push(snapshot());
     s.time.ms = 1000; await s.push(snapshot(102, 1000));
     const file = join(s.dataDir, 'history-state.json');
     const invalidBytes = JSON.parse(readFileSync(file)); invalidBytes.value.sizeBytes++;
     let body;
     if (damage === 'json') body = '{';
+    else if (damage === 'truncated') body = readFileSync(file, 'utf8').slice(0, -1);
     else if (damage === 'contract') body = JSON.stringify({ format: 'joedesk.history-store.v2', value: { schema: 'old' } });
+    else if (damage === 'future-compaction') {
+      const stored = JSON.parse(readFileSync(file));
+      stored.value.compactedThrough = at(1001);
+      measureHistory(stored.value);
+      assert.equal(validateContract('history', stored.value).ok, true);
+      body = JSON.stringify(stored);
+    }
     else if (damage === 'receipt-mismatch') {
       const untrustedReceipt = JSON.parse(readFileSync(file));
       untrustedReceipt.value.receivedAt = at(0);
@@ -2269,13 +2278,13 @@ test('P2 daily closes: compaction retains every Vienna day final observed equity
 });
 
 function atCap(target, metadata = {}) {
-  const value = { ...historySeries(), ...metadata };
+  const value = { ...historySeries(0), ...metadata };
+  const base = immutableJson(structuredClone(samples.history.points[0]));
+  const accounting = { periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) };
+  const desks = Object.fromEntries(Object.entries(base.desks).map(([id, desk]) => [id, { ...desk, accounting }]));
   // Every point is a real basis boundary; compaction cannot drop it to fit.
-  value.points.forEach((p, i) => {
-    p.desks.j.historyBasis = `j.${i % 2}`;
-    for (const desk of Object.values(p.desks)) desk.accounting = {
-      periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) };
-  });
+  value.points = Array.from({ length: 10000 }, (_, i) => ({ ...base, t: at(i * 1000),
+    desks: { ...desks, j: { ...desks.j, historyBasis: `j.${i % 2}` } } }));
   let delta = target - measureHistory(value);
   assert.ok(delta > 0);
   for (const p of value.points) {
@@ -2283,7 +2292,9 @@ function atCap(target, metadata = {}) {
     p.desks.j.historyBasis += 'x'.repeat(extra); delta -= extra;
     if (!delta) break;
   }
-  assert.equal(delta, 0); assert.equal(measureHistory(value), target);
+  assert.equal(delta, 0);
+  immutableJson(value.points);
+  assert.equal(measureHistory(value), target);
   return value;
 }
 
@@ -2296,7 +2307,10 @@ test('P2 hard cap: exact 32MiB complete envelope writes; +1 byte fails explicitl
   atomicWrite(join(s.dataDir, 'history-state.json'), historyEnvelope(exact), HISTORY_CAP);
   assert.equal((await stat(join(s.dataDir, 'history-state.json'))).size, HISTORY_CAP);
   const original = readFileSync(join(s.dataDir, 'history-state.json'));
-  const over = structuredClone(exact); over.points[0].desks.j.historyBasis += 'x';
+  const over = { ...exact, points: [...exact.points] };
+  over.points[0] = structuredClone(exact.points[0]);
+  over.points[0].desks.j.historyBasis += 'x';
+  assert.equal(measureHistory(over), HISTORY_CAP + 1);
   assert.throws(() => boundHistory(over), /history_size_limit/);
   assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original);
   assert.equal(storedHistory(historyEnvelope(exact)), exact);
@@ -2314,6 +2328,36 @@ test('P2 hard cap: exact 32MiB complete envelope writes; +1 byte fails explicitl
   recovery.time.ms += 15 * 86400000;
   assert.equal((await recovery.push(snapshot(103, recovery.time.ms))).body.historyReason, 'history_size_limit');
   assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original, 'age cannot evict protected basis cuts');
+});
+
+test('a full 8 MiB account series keeps every sparse date when the next observation cannot fit', async t => {
+  const dataDir = mkdtempSync(join(ROOT, 'full-account-')), file = join(dataDir, 'account-history-state.json');
+  const value = { ...emptyAccountHistory(), generatedAt: at(-1), receivedAt: at(-1) };
+  const envelope = { format: ACCOUNT_HISTORY_FORMAT, value };
+  const row = (t, digits = 32) => ({ t, account: { observedAt: t,
+    equity: { amount: '1'.repeat(digits), currency: 'EUR' }, cash: { amount: '2'.repeat(32), currency: 'EUR' } } });
+  const available = ACCOUNT_HISTORY_CAP - Buffer.byteLength(JSON.stringify(envelope)) + 1;
+  const stride = Buffer.byteLength(JSON.stringify(row(at(0)))) + 1, count = Math.ceil(available / stride);
+  let excess = count * stride - available;
+  // Every row is a gap edge. Shorten a few amounts to fill the final byte.
+  for (let i = 0; i < count; i++) {
+    const trim = Math.min(31, excess);
+    value.points.push(row(at((i - count) * 86400000), 32 - trim));
+    excess -= trim;
+  }
+  atomicWrite(file, envelope, ACCOUNT_HISTORY_CAP);
+  const original = readFileSync(file);
+  assert.equal(original.length, ACCOUNT_HISTORY_CAP);
+  const s = await setup(t, { dataDir });
+  assert.equal(s.model.accountHistory().reason, null);
+  assert.equal(s.model.accountHistory().points.length, count);
+  assert.equal((await s.push(snapshot())).status, 200);
+  const retained = s.model.accountHistory();
+  assert.equal(retained.reason, 'history_write_failed');
+  assert.deepEqual(retained.points.map(p => p.t), value.points.map(p => p.t));
+  assert.deepEqual(readFileSync(file), original);
+  assert.equal(readdirSync(dataDir).some(name => name.includes('.damaged-') || name.endsWith('.next')), false);
+  assert.equal(s.model.feeds().history.reason, null);
 });
 
 test('P2 history metadata: compacted history stays fresh across restart and turns snapshot_stale at 60 seconds', async t => {

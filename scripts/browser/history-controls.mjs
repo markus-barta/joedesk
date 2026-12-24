@@ -58,10 +58,16 @@ async function wheel(page, at, { deltaX = 0, deltaY = 0, modifiers = 0 } = {}) {
 }
 async function swipe(page, from, to, steps = 8) {
   await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y }] });
-  for (let i = 1; i <= steps; i++) {
-    await page.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }] });
+  try {
+    for (let i = 1; i <= steps; i++) {
+      await page.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }] });
+    }
+    await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } catch (error) {
+    try { await page.s('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'History swipe and cancellation failed'); }
+    throw error;
   }
-  await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
 // A compositor fling can outlast touchEnd by many frames. Arm before the
@@ -102,7 +108,11 @@ export async function readHistorySwitches(selectors) {
   ]) {
     document.querySelector(`.hist-tools ${step}`).dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
     await new Promise(requestAnimationFrame);
-    const desk = new URLSearchParams(location.hash.split('?')[1]).get('desk');
+    const [route, query] = location.hash.split('?'), params = new URLSearchParams(query);
+    if (route !== '#results' || params.get('view') !== 'curve' || params.getAll('desk').length !== 1) {
+      throw new Error(`Invalid History route after ${step}: ${location.hash}`);
+    }
+    const desk = params.get('desk');
     readings.push({ step, expected, shiftKey, desk, boxes: __audit.rects(selectors) });
   }
   return readings;
@@ -599,7 +609,7 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     // One fresh History load exercises both storage keys. Keep the custom
     // axis and start with the first-visit hint unseen.
     await page.evaluate(`localStorage.removeItem('${HINT_KEY}')`);
-    await load(page, base, 'history');
+    await load(page, base, 'history', { direct: true });
     s = await state();
     check('JOED-154', `${tag}: the vertical axis is remembered in this browser`, s.measure === 'change' && s.axis === 'custom' && s.ylo === -12 && s.yhi === 30.5, s);
     const words = viewport.mobile ? /^Swipe · pinch · double-tap$/ : /^Drag or swipe to move · ⌘\/Ctrl-scroll or pinch to zoom$/;
@@ -610,11 +620,11 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     s = await pan(await view());
     const footMoves = moves(before, await rects(FOOT));
     check('JOED-154', `${tag}: the first drag or swipe retires the hint, and nothing moves`, s.hint.seen && s.hint.visibility === 'hidden' && !footMoves.length, { hint: s.hint, moved: footMoves });
-    await load(page, base, 'history');
+    await load(page, base, 'history', { direct: true });
     s = await state();
     check('JOED-154', `${tag}: once retired the hint stays away after a reload`, s.hint.seen && s.hint.visibility === 'hidden', s.hint);
     // An address opens its view, also while History is shown.
-    await load(page, base, 'history?range=day&desk=j,joel&mode=money');
+    await load(page, base, 'history?range=day&desk=j,joel&mode=money', { direct: true });
     s = await state();
     check('JOED-154', `${tag}: #history?range=day&desk=j,joel&mode=money opens that view`, s.pressedRange.join() === '1d' && s.pressedDesks.join() === 'j,joel' && s.measure === 'money' &&
       s.axis === 'auto' && s.hash === '#results?view=curve&range=day&desk=j,joel&mode=money', s);

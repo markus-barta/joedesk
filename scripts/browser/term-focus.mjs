@@ -3,50 +3,60 @@
 export async function focusTermTips(scope, heads) {
   const out = [];
   const selector = `${scope} [data-term]`;
-  // Use the animation clock across frames, even on a board that has
-  // frozen performance.now() for its displayed ages.
-  const now = document.timeline?.currentTime != null ? () => document.timeline.currentTime : Date.now;
-  const counts = new Map();
+  // The fixture can freeze performance.now and the document timeline
+  // can pause. Read the underlying monotonic clock when available.
+  const now = globalThis.Performance?.prototype.now?.bind(globalThis.performance) ??
+    (document.timeline?.currentTime != null ? () => document.timeline.currentTime : Date.now);
+  const groups = new Map(), terms = [];
   // Share ancestor styles only inside a single synchronous visibility scan.
   // Focus, blur and frame callbacks can all change the live ordinals.
   const styles = new Map();
-  const visible = [...document.querySelectorAll(selector)].filter(node => __audit.visible(node, styles));
-  const terms = visible.map(t => {
-    const term = t.dataset.term, index = counts.get(term) ?? 0;
-    counts.set(term, index + 1);
-    return { term, index };
-  });
-  function findTerm(term, index, candidates) {
+  let first;
+  for (const node of document.querySelectorAll(selector)) {
+    if (!__audit.visible(node, styles)) continue;
+    first ??= node;
+    const term = node.dataset.term;
+    if (!groups.has(term)) groups.set(term, { term, count: 0, expectedHead: Object.hasOwn(heads, term) ? heads[term] : null });
+    const group = groups.get(term);
+    terms.push({ group, index: group.count++ });
+  }
+  function findTerm(group, index) {
+    const { term } = group;
+    // Reuse the escaped selector, never the live candidates or their styles.
+    group.selector ??= globalThis.CSS?.escape ? `${scope} [data-term="${CSS.escape(term)}"]` : selector;
     const styles = new Map();
-    for (const node of document.querySelectorAll(candidates)) {
+    for (const node of document.querySelectorAll(group.selector)) {
       if (node.dataset.term === term && __audit.visible(node, styles) && index-- === 0) return node;
     }
   }
-  for (const [i, { term, index }] of terms.entries()) {
+  for (const [i, { group, index }] of terms.entries()) {
+    const { term, expectedHead } = group;
     const until = now() + 2000;
     // Nothing has run between the initial scan and the very first focus.
     // After any focus, blur or frame, look up the live ordinal again.
-    const candidates = globalThis.CSS?.escape ? `${scope} [data-term="${CSS.escape(term)}"]` : selector;
-    let t = i === 0 ? visible[0] : findTerm(term, index, candidates);
+    let focused, t = i === 0 ? first : findTerm(group, index);
     try {
       for (;;) {
-        if (t && document.activeElement !== t) t.focus({ preventScroll: true });
+        if (t) {
+          focused = t;
+          if (document.activeElement !== t) t.focus({ preventScroll: true });
+        }
         const tip = document.getElementById('tip');
         const describedBy = t?.getAttribute('aria-describedby') ?? '';
         const head = tip?.querySelector('b')?.textContent, expanded = t?.getAttribute('aria-expanded');
         const conditions = { pageFocused: document.hasFocus(), connected: Boolean(t?.isConnected), focused: Boolean(t && document.activeElement === t),
-          tipOpen: Boolean(tip?.classList.contains('on')), ownHead: Boolean(head && Object.hasOwn(heads, term) && head === heads[term]),
-          ownTip: Boolean(tip && describedBy.split(/\s+/).includes(tip.id)), expanded: expanded === 'true' };
+          sameTerm: t?.dataset.term === term, tipOpen: Boolean(tip?.classList.contains('on')), ownHead: Boolean(head && head === expectedHead),
+          ownTip: Boolean(tip?.id && describedBy.split(/\s+/).includes(tip.id)), expanded: expanded === 'true' };
         const failed = Object.keys(conditions).filter(k => !conditions[k]);
         if (!failed.length || now() >= until) {
-          out.push({ term, index, head: head ?? null, expectedHead: heads[term], describedBy, expanded: expanded ?? null, conditions, failed });
+          out.push({ term, index, head: head ?? null, expectedHead, describedBy, expanded: expanded ?? null, conditions, failed });
           break;
         }
         // Elapsed time never makes an unsettled tip pass.
         await new Promise(requestAnimationFrame);
-        t = findTerm(term, index, candidates);
+        t = findTerm(group, index);
       }
-    } finally { t?.blur(); }
+    } finally { focused?.blur(); }
   }
   return out;
 }

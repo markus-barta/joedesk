@@ -267,16 +267,19 @@ test('shared tips retire old listeners, pending placement and the Escape focus o
   const focus = button.focus = () => { doc.activeElement = button; };
   button.closest = selector => selector.includes('[data-term]') ? button : null;
   const listeners = new Map(), frames = new Map();
+  let frameId = 0;
   doc.addEventListener = (type, fn) => {
     if (!listeners.has(type)) listeners.set(type, new Set());
     listeners.get(type).add(fn);
   };
-  doc.removeEventListener = (type, fn) => listeners.get(type).delete(fn);
+  doc.removeEventListener = (type, fn) => listeners.get(type)?.delete(fn);
+  // A stale window listener can be removed before this fixture adds its own.
+  doc.removeEventListener('scroll', focus);
   const emit = (type, key) => {
     for (const fn of listeners.get(type)) fn({ target: button, key, preventDefault() {}, stopImmediatePropagation() {} });
   };
   browserGlobals(t, { document: doc, innerWidth: 700, innerHeight: 500,
-    requestAnimationFrame(fn) { frames.set(1, fn); return 1; }, cancelAnimationFrame(id) { frames.delete(id); },
+    requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; }, cancelAnimationFrame(id) { frames.delete(id); },
     addEventListener: doc.addEventListener, removeEventListener: doc.removeEventListener });
   const stop = trapDialogs();
   t.after(stop);
@@ -292,6 +295,7 @@ test('shared tips retire old listeners, pending placement and the Escape focus o
   assert.equal(frames.size, 0);
   assert.equal(listeners.get('keydown').size, 2);
   first.cancel();
+  assert.equal(listeners.get('scroll').size, 1, 'retiring the old controller leaves the new window listener intact');
   emit('click');
   assert.ok(tip.classList.contains('pinned'));
   emit('keydown', 'Escape');
@@ -305,6 +309,7 @@ test('shared tips retire old listeners, pending placement and the Escape focus o
   stop();
   assert.equal(listeners.get('keydown').size, 1);
   stopAgain();
+  assert.ok([...listeners.values()].every(group => !group.size));
 });
 
 test('patch ticks repeated and escaped age keys in order without replacing their DOM nodes', async t => {

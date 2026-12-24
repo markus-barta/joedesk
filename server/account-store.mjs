@@ -1,14 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { validInstant } from '../contracts/schema-validator.mjs';
-import { atomicWrite, readJson } from './storage.mjs';
+import { atomicWrite, fileRevision, readJson, readPrefix } from './storage.mjs';
 
-// Compare the directory entry, including dangling links. A cached writer
-// must not treat a replacement (or a restored backup) as its own old file.
-export function fileRevision(file) {
-  const info = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  return info ? `${info.dev}/${info.ino}/${info.size}/${info.ctimeNs}` : null;
-}
+export { fileRevision };
 
 // Model-owned JSON is shared with readers. Freeze each subtree only once,
 // so another read never copies years of observations or mutates a later write.
@@ -29,16 +24,12 @@ function readEnvelope(file, cap) {
     if (!(error instanceof SyntaxError) && error.message !== 'storage_size_limit') throw error;
     // A future writer may have left a truncated, differently encoded or
     // oversized body. Only inspect the leading format field in that case.
-    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const header = readPrefix(file, 4096).toString('utf8');
+    const match = /^\s*\{\s*("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*")/.exec(header);
     try {
-      const info = fs.fstatSync(fd);
-      if (!info.isFile()) throw Object.assign(new Error('storage_not_regular'), { code: 'EINVAL' });
-      const header = Buffer.alloc(Math.min(info.size, 4096));
-      if (fs.readSync(fd, header, 0, header.length, 0) !== header.length)
-        throw Object.assign(new Error('storage_changed'), { code: 'EIO' });
-      const match = /^\s*\{\s*"format"\s*:\s*"([^"\\]*)"/.exec(header.toString('utf8'));
-      return { format: match?.[1] };
-    } finally { fs.closeSync(fd); }
+      if (match && JSON.parse(match[1]) === 'format') return { format: JSON.parse(match[2]) };
+    } catch { /* Invalid string escape in the damaged header. */ }
+    return {};
   }
 }
 
@@ -71,7 +62,7 @@ export function openAccountStore({ file, format, cap, empty, validate, clock, wr
     } catch (error) {
       discontinuity = null;
       if (error.code !== 'ENOENT' || markerRevision) {
-        retryRead = Boolean(error.code);
+        retryRead = !(error instanceof SyntaxError) && !['storage_size_limit', 'contract_invalid'].includes(error.message);
         reason = retryRead ? 'history_write_failed' : 'contract_invalid'; readOnly = true;
       }
     }
@@ -95,10 +86,12 @@ export function openAccountStore({ file, format, cap, empty, validate, clock, wr
         } else discontinuity ??= embedded ?? null;
       }
     } catch (error) {
-      const ioError = error.code && (error.code !== 'ENOENT' || revision);
-      reason ??= ioError ? 'history_write_failed' : error.code === 'ENOENT' ? 'feed_not_received' : 'contract_invalid';
-      retryRead ||= Boolean(ioError);
-      damaged = !error.code;
+      // Only a known bad envelope justifies quarantine. A device or
+      // injected reader can fail without supplying an OS error code.
+      damaged = error.message === 'contract_invalid';
+      const missing = error.code === 'ENOENT' && !revision;
+      retryRead ||= !damaged && !missing;
+      reason ??= damaged ? 'contract_invalid' : missing ? 'feed_not_received' : 'history_write_failed';
     }
     try {
       if (ambiguous()) { reason = 'contract_invalid'; readOnly = true; }
@@ -125,8 +118,9 @@ export function openAccountStore({ file, format, cap, empty, validate, clock, wr
       }
       if (readOnly) return;
       if (ambiguous()) { reason = 'contract_invalid'; return; }
-      const next = update(value);
-      if (next === value) return;
+      const previous = value, next = update(previous);
+      if (previous !== value) throw new Error('storage_changed');
+      if (next === previous) return;
       validate(next);
       immutableJson(next);
       if (changed() || ambiguous()) throw new Error('storage_changed');
@@ -139,24 +133,32 @@ export function openAccountStore({ file, format, cap, empty, validate, clock, wr
         let preservedAs = base, suffix = 0;
         while (fs.lstatSync(path.join(dir, preservedAs), { throwIfNoEntry: false })) preservedAs = `${base}-${++suffix}`;
         const marker = immutableJson({ at, reason: 'contract_invalid', preservedAs });
-        write(markerFile, marker, 4096);
-        if (revision !== fileRevision(file)) throw new Error('storage_changed');
+        write(markerFile, marker, 4096, 0o600, markerRevision);
+        markerRevision = fileRevision(markerFile);
+        if (changed() || ambiguous()) throw new Error('storage_changed');
         // Unlike rename, link fails atomically if the chosen name became
         // occupied while the journal was being flushed.
-        fs.linkSync(file, path.join(dir, preservedAs));
+        const preserved = path.join(dir, preservedAs);
+        fs.linkSync(file, preserved);
+        // Linking changes ctime. Both names must still refer to that
+        // post-link revision when the directory flush completes.
+        const linked = fileRevision(preserved);
         const fd = fs.openSync(dir, 'r');
         try {
           fs.fsyncSync(fd);
+          if (!linked || linked !== fileRevision(file) || linked !== fileRevision(preserved) ||
+              markerRevision !== fileRevision(markerFile) || ambiguous()) throw new Error('storage_changed');
           fs.unlinkSync(file);
           discontinuity = marker;
           damaged = false;
           preservationTime = null;
-          rememberFiles();
+          revision = null;
           fs.fsyncSync(fd);
         } finally { fs.closeSync(fd); }
       }
       const envelope = { format, value: next, ...(discontinuity ? { discontinuity } : {}) };
-      try { write(file, envelope, cap); }
+      if (changed() || ambiguous()) throw new Error('storage_changed');
+      try { write(file, envelope, cap, 0o600, revision); }
       catch (error) {
         if (error?.committed) { value = next; rememberFiles(); }
         throw error;

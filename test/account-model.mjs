@@ -144,6 +144,16 @@ test('JOED-156 model: the endpoint becomes two compact series; anything off the 
   assert.deepEqual([seen.short.reason, seen.daily.reason, seen.daily.loss?.at], ['history_write_failed', 'contract_invalid', '2026-10-12T08:00:00.000Z']);
 });
 
+test('all 255 unavailable reason codes fit, duplicates reuse a code and a 256th never wraps to zero', () => {
+  const reason = i => 'missing_' + String.fromCharCode(97 + Math.floor(i / 26), 97 + i % 26);
+  const points = Array.from({ length: 255 }, (_, i) => point(SNAP + i, null, reason(i)));
+  const s = shortOf([...points, point(SNAP + 255, null, reason(0)), point(SNAP + 256, '0')]);
+  assert.equal(s.reasons.length, 255);
+  assert.deepEqual([...s.why.slice(-3)], [255, 1, 0]);
+  assert.deepEqual([254, 255, 256].map(i => M.reasonAt(s, i)), [reason(254), reason(0), null]);
+  assert.throws(() => shortOf([...points, point(SNAP + 255, null, reason(255))]), /contract_invalid/);
+});
+
 test('account model keeps contract-valid exact values beyond signed 64-bit units', () => {
   const amount = '9007199254740993.12345678', later = '9007199254740994.12345678', b = freshHistory();
   b.points[0].account.equity.amount = amount;
@@ -405,6 +415,16 @@ test('Account fallback-hour axis labels stay inside the right edge', () => {
 // ---------- Fix round 1 (the Codex gate's findings) ----------
 const T10 = Date.parse('2026-10-14T08:00:00.000Z'); // 10:00 Vienna
 const atMin = m => T10 + m * MIN;
+
+test('a twenty-minute interval joins exactly at the boundary, one extra millisecond breaks it', () => {
+  for (const extra of [0, 1]) {
+    const end = atMin(20) + extra;
+    const s = shortOf([point(T10, '1'), point(end, '2')]);
+    assert.deepEqual(compactedChart(s).bands, extra ? [[T10, end]] : []);
+    assert.equal(M.gapToNow(s, 0, end), Boolean(extra));
+    assert.equal(M.rangeChange(s, [T10 + 1, end])?.change ?? null, extra ? null : decimalUnits('1'));
+  }
+});
 
 test('a window deep inside a long run of unavailable samples keeps both gap edges', () => {
   const end = 10008;

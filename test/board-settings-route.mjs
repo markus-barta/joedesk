@@ -15,9 +15,9 @@ async function setup(t, options = {}) {
   const { dataDir, listen } = boardHttpFixture(t, 'joed-155-route-');
   const { origin: base } = await listen({ clock: () => '2026-10-29T10:00:00.000Z', ...options });
   const headers = { ...actor, origin: base, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' };
-  // Reuse a single connection for the refusal matrix and inspect each
-  // original HTTP response, including redirects, before reusing its socket.
-  const agent = new Agent({ keepAlive: true });
+  // Bound independent reads and paired refusals to two reusable sockets.
+  // Inspect each original HTTP response, including redirects.
+  const agent = new Agent({ keepAlive: true, maxSockets: 2 });
   t.after(() => agent.destroy());
   const getResponse = (url, { method, headers, body } = {}) => new Promise((resolve, reject) => {
     httpRequest(url, { agent, method, headers }, resolve).on('error', reject).end(body);
@@ -28,7 +28,7 @@ async function setup(t, options = {}) {
     return { status: response.statusCode, body: raw ? JSON.parse(raw) : null, headers: response.headers };
   };
   const post = (body = encoded, override = {}) => request({ method: 'POST', headers: { ...headers, ...override },
-    body: typeof body === 'string' ? body : JSON.stringify(body) });
+    body: typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body) });
   return { dataDir, listen, request, post, headers, getResponse };
 }
 
@@ -60,13 +60,13 @@ test('board settings read routes', async t => {
       ['board-settings-validation.js', /export function validateBoardSettings/],
       ['board-settings-write.js', /export function createBoardSettings/],
     ]) {
-      for (const route of [`/joe/${name}`, `/joe/v/${release.version}/${name}`]) {
+      await Promise.all([`/joe/${name}`, `/joe/v/${release.version}/${name}`].map(async route => {
         const response = await s.getResponse(s.headers.origin + route);
         const source = await text(response);
         assert.equal(response.statusCode, 200);
         assert.match(response.headers['content-type'], /javascript/);
         assert.match(source, content);
-      }
+      }));
     }
   });
   await t.test('GET is authenticated, no-store, CSP protected and gives explicit unset reasons', async () => {
@@ -100,8 +100,10 @@ test('write mirrors Fleet Settings identity and CSRF refusals, including Bearer-
     { 'sec-fetch-site': 'none' },
   ]) {
     const headers = { ...s.headers, ...override };
-    const board = await s.post(encoded, override);
-    const fleet = await s.request({ method: 'POST', headers, body: '{}' }, '/joe/fleet-config/propagate');
+    const [board, fleet] = await Promise.all([
+      s.post(encoded, override),
+      s.request({ method: 'POST', headers, body: '{}' }, '/joe/fleet-config/propagate'),
+    ]);
     assert.equal(board.status, 403); assert.equal(board.status, fleet.status);
     assert.equal(board.body.error, fleet.body.error);
   }
@@ -116,6 +118,8 @@ test('write mirrors Fleet Settings identity and CSRF refusals, including Bearer-
 });
 
 test('write rejects content type, JSON, oversize and invalid values without replacing saved settings', async t => {
+  const logs = [];
+  t.mock.method(console, 'info', message => logs.push(JSON.parse(message)));
   const s = await setup(t);
   assert.equal((await s.post()).status, 200);
   const limit = 262144;
@@ -123,15 +127,26 @@ test('write rejects content type, JSON, oversize and invalid values without repl
   const exact = await s.post(padded);
   assert.equal(exact.status, 200);
   assert.deepEqual(exact.body, { ok: true, ...value, reason: null });
+  const file = path.join(s.dataDir, 'board-settings.json'), before = fs.readFileSync(file);
   for (const [body, headers, status] of [
     [encoded, { 'content-type': 'text/plain' }, 415], [encoded, { 'content-type': '' }, 415],
     ['{', {}, 400], [' '.repeat(limit + 1), {}, 413], [padded + ' ', {}, 413],
+    [padded + ' ', { 'transfer-encoding': 'chunked' }, 413],
+    [Buffer.concat([Buffer.from('{"accountStart":"'), Buffer.from([0xff]), Buffer.from('"}')]), {}, 400],
+    ['', {}, 400], [null, {}, 422], [[], {}, 422], [{ accountStart: false }, {}, 422],
+    ['{"accountStart":null,"__proto__":"PRIVATE_SENTINEL"}', {}, 422],
+    ['{"accountStart":{"amountEur":1e999,"date":"2024-02-29"}}', {}, 422],
     [{ ...value, actor: 'fixture' }, {}, 422], [{ accountStart: { amountEur: 0, date: '2024-02-29' } }, {}, 422],
     [{ accountStart: { amountEur: 1.001, date: '2024-02-29' } }, {}, 422],
     [{ accountStart: { amountEur: 1, date: '2023-02-29' } }, {}, 422],
   ]) {
+    const count = logs.length;
     const answer = await s.post(body, headers);
     assert.equal(answer.status, status); assert.equal(answer.body.ok, false); assert.ok(answer.body.error);
+    assert.equal(logs.length, count + 1);
+    assert.equal(logs.at(-1).outcome, 'failure');
+    assert.doesNotMatch(JSON.stringify([answer.body, logs.at(-1)]), /PRIVATE_SENTINEL/);
+    assert.deepEqual(fs.readFileSync(file), before);
     assert.deepEqual((await s.request({ headers: actor })).body, { ...value, reason: null });
   }
 });
@@ -162,10 +177,27 @@ test('save, restart read and clear never modify executor policy and log only act
 });
 
 test('failed atomic writes return a clear failure and preserve the previous base', async t => {
+  const logs = [];
+  t.mock.method(console, 'info', message => logs.push(JSON.parse(message)));
   let fail = false;
-  const s = await setup(t, { write: (file, ...args) => { if (fail && file.endsWith('board-settings.json')) throw new Error('fixture failure'); atomicWrite(file, ...args); } });
+  const s = await setup(t, { write: (file, ...args) => {
+    if (!fail || !file.endsWith('board-settings.json')) return atomicWrite(file, ...args);
+    if (fail === 'committed') atomicWrite(file, ...args);
+    throw Object.assign(new Error('fixture failure'), { committed: fail === 'committed' });
+  } });
   assert.equal((await s.post()).status, 200); fail = true;
   const answer = await s.post({ accountStart: null });
   assert.equal(answer.status, 500); assert.equal(answer.body.error, 'board settings store failed');
   assert.deepEqual((await s.request({ headers: actor })).body, { ...value, reason: null });
+  fail = 'committed';
+  const uncertain = await s.post({ accountStart: null });
+  assert.equal(uncertain.status, 500);
+  assert.deepEqual(uncertain.body, { ok: false, error: 'board settings replaced but durability could not be confirmed; reload before retrying' });
+  assert.deepEqual((await s.request({ headers: actor })).body, { accountStart: null, reason: 'unset' });
+  assert.deepEqual(logs.slice(2).map(log => [log.outcome, log.reason]), [
+    ['pending', 'write_started'], ['failure', 'store_failed'], ['pending', 'write_started'], ['failure', 'store_failed'],
+  ]);
+  assert.equal(fs.existsSync(path.join(s.dataDir, 'board-settings.json.next')), false);
+  fail = false;
+  assert.equal((await s.post()).status, 200);
 });

@@ -29,7 +29,8 @@ test('missing, unset and corrupt storage never invent an account start', () => {
   const padded = JSON.stringify(value).padEnd(BOARD_SETTINGS_MAX_BYTES);
   fs.writeFileSync(file, padded);
   assert.deepEqual(store.read(), { ...value, reason: null });
-  for (const body of ['{', '{}', 'null', JSON.stringify({ ...value, policy: 'paper' }),
+  for (const body of ['{', '{}', 'null', '[]', '{"accountStart":false}', Buffer.from([0xff]),
+    JSON.stringify({ ...value, policy: 'paper' }),
     ' '.repeat(BOARD_SETTINGS_MAX_BYTES + 1), padded + ' ']) {
     fs.writeFileSync(file, body);
     assert.deepEqual(store.read(), { accountStart: null, reason: 'invalid' });
@@ -83,6 +84,31 @@ test('board saves refuse linked destinations and changing or revoked proxy recor
   assert.throws(() => store.save({ accountStart: null }), /storage_not_regular/);
   assert.equal(fs.readlinkSync(file), target);
   assert.deepEqual(fs.readFileSync(target), original);
+  fs.unlinkSync(file);
+  fs.linkSync(target, file);
+  assert.deepEqual(store.read(), { accountStart: null, reason: 'unreadable' });
+  assert.throws(() => store.save({ accountStart: null }), /storage_not_regular/);
+  assert.equal(fs.statSync(target).nlink, 2);
+  assert.deepEqual(fs.readFileSync(file), original);
+});
+
+test('a failed board replacement cleans its staging file and can be retried', t => {
+  const dataDir = temporary(), store = createBoardSettingsStore({ dataDir });
+  const file = path.join(dataDir, 'board-settings.json');
+  store.save(value);
+  const before = fs.readFileSync(file);
+  const failure = new Error('injected rename failure');
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    assert.equal(from, file + '.next');
+    assert.equal(to, file);
+    assert.deepEqual(JSON.parse(fs.readFileSync(from)), { accountStart: null });
+    throw failure;
+  }, { times: 1 });
+  assert.throws(() => store.save({ accountStart: null }), failure);
+  assert.deepEqual(fs.readdirSync(dataDir), ['board-settings.json']);
+  assert.deepEqual(fs.readFileSync(file), before);
+  assert.deepEqual(store.save({ accountStart: null }), { accountStart: null, reason: 'unset' });
+  assert.deepEqual(store.read(), { accountStart: null, reason: 'unset' });
 });
 
 test('a concurrent board reader sees complete values on either side of the rename', t => {
@@ -116,6 +142,8 @@ test('invalid board writes identify the field and leave the last saved bytes int
     [{ accountStart: { amountEur: 1 } }, 'accountStart.date'],
     [{ accountStart: hidden }, 'accountStart'],
     [{ accountStart: inherited }, 'accountStart'],
+    [{ accountStart: { ...value.accountStart, [Symbol('extra')]: true } }, 'accountStart'],
+    [{ accountStart: { ...value.accountStart, get date() { throw new Error('must not be read'); } } }, 'accountStart'],
     [{ get accountStart() { throw new Error('must not be read'); } }, '$'],
     [JSON.parse('{"accountStart":null,"__proto__":{"private":true}}'), '$'],
     [{ accountStart: { ...value.accountStart, constructor: { prototype: {} } } }, 'accountStart'],
