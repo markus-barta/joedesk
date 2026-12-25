@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun } from '../scripts/browser/board-run.mjs';
-import { launch } from '../scripts/browser/cdp.mjs';
+import { ACTOR, NOW, at, ingress, valid } from '../scripts/browser/board.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { designResults } from '../scripts/browser/results.mjs';
 import { openSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
+import { startSettingsTest } from '../scripts/browser/settings-run.mjs';
 import { waitFor } from '../scripts/browser/shots.mjs';
 
 async function readCard(page) {
@@ -33,15 +31,13 @@ async function readCard(page) {
 }
 
 test('Settings shows live feed ages and preserves last-known readings on sign-out', { concurrency: 4 }, async t => {
-  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
-  const board = await startBoard({ history });
-  let browser;
-  t.after(() => closeBoardRun(browser, [board]));
+  const { browser, board, snapshot } = await startSettingsTest(t);
+  // Only the age of this accepted record matters. Avoid generating a week
+  // of intraday history and an unrelated month of trades for its receipt.
   board.setNow(at(NOW, -75));
-  await board.pushResults(ingress(designResults(board.clock())));
+  await board.pushResults({ ...ingress(valid.results), generatedAt: at(board.clock(), -20) });
   board.setNow(NOW);
   await board.push(snapshot);
-  browser = await launch({ commandTimeout: 30000 });
   const cases = await openSettingsCases(browser, board.url, { 'x-auth-request-user': ACTOR }, [
     { width: 360, height: 900, mobile: true }, { width: 1440, height: 900, mobile: false },
   ]);

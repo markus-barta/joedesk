@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun } from '../scripts/browser/board-run.mjs';
-import { launch } from '../scripts/browser/cdp.mjs';
+import { ACTOR, NOW, at } from '../scripts/browser/board.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { openSettingsCases, readSettingsCases, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
+import { startSettingsTest } from '../scripts/browser/settings-run.mjs';
 
-async function readCard(page, theme) {
-  const card = await readAfterPaint(page,
-    "document.getElementById('deskStatusRows').closest('section').scrollIntoView({ block: 'center' })", `(() => {
+async function readCard(page, theme, refresh = false) {
+  const card = await readAfterPaint(page, `
+    ${refresh ? "await window.__joedesk.refresh('state');" : ''}
+    document.getElementById('deskStatusRows').closest('section').scrollIntoView({ block: 'center' })`, `(() => {
     const list = document.getElementById('deskStatusRows'), section = list.closest('section');
     const text = node => node.textContent.replace(/\\s+/g, ' ').trim();
     const fits = node => {
@@ -39,11 +39,7 @@ async function readCard(page, theme) {
 }
 
 test('Settings refreshes each paper desk and ages its check-in independently of the feed', { concurrency: 4 }, async t => {
-  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
-  const board = await startBoard({ history });
-  let browser;
-  t.after(() => closeBoardRun(browser, [board]));
-  board.setNow(NOW);
+  const { browser, board, snapshot } = await startSettingsTest(t);
   let seq = snapshot.seq;
   const push = value => board.push({ ...value, seq: seq++ });
   const quiet = structuredClone(snapshot);
@@ -56,16 +52,12 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
   delete mixed.desks[2].heartbeatAt;
 
   await push(snapshot);
-  browser = await launch({ commandTimeout: 30000 });
   const cases = await openSettingsCases(browser, board.url, { 'x-auth-request-user': ACTOR }, [
     { width: 1440, height: 1000, mobile: false }, { width: 390, height: 844, mobile: true },
   ]);
   const initial = await readSettingsCases(cases, ({ page, theme }) => readCard(page, theme));
   await push(quiet);
-  const missing = await readSettingsCases(cases, async ({ page, theme }) => {
-    await page.evaluate("window.__joedesk.refresh('state')");
-    return readCard(page, theme);
-  });
+  const missing = await readSettingsCases(cases, ({ page, theme }) => readCard(page, theme, true));
   await push(mixed);
   await Promise.all(cases.map(({ page, theme, name }, i) => t.test(name, async () => {
     const first = initial[i], absent = missing[i];
@@ -80,8 +72,7 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
     assert.deepEqual(absent.rows, first.rows.map(([label]) => [label, 'Positions not reported']));
     assert.deepEqual(absent.badges, ['ok', 'none', 'ok']);
 
-    await page.evaluate("window.__joedesk.refresh('state')");
-    const partial = await readCard(page, theme);
+    const partial = await readCard(page, theme, true);
     assert.equal(partial.summary, '1 of 3 checked in within the last minute.');
     assert.deepEqual(partial.rows, [
       ['J · Working', 'Checked in 59 s ago · 1 open position'],

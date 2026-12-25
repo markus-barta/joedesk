@@ -3,7 +3,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures } from '../scripts/browser/results.mjs';
-import { clickDeskDisclosures, phoneAccountInView } from '../scripts/browser/desk-disclosures.mjs';
+import { clickDeskDisclosures, launchDeskBrowser, phoneAccountInView } from '../scripts/browser/desk-disclosures.mjs';
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import './fixtures/preview-dom.mjs';
 
@@ -42,6 +42,34 @@ test('Desk drops the touch navigation listener even when the first contact fails
   await assert.rejects(touchChecks({ page, check: assert.fail, tag: 'phone', want }), /touch failed/);
   assert.equal(listeners.size, 0);
   assert.deepEqual(window, {});
+});
+
+test('Desk shares a close in progress and retries after a failed browser exit', async t => {
+  let calls = 0;
+  const browser = await launchDeskBrowser(() => ({
+    async close() { if (++calls === 1) throw Error('still running'); },
+  }));
+  t.after(() => browser.close());
+  const first = browser.close();
+  assert.equal(browser.close(), first);
+  await assert.rejects(first, /still running/);
+  await browser.close();
+  await browser.close();
+  assert.equal(calls, 2);
+});
+
+test('Desk preserves a lost listener setup reply and a failed cleanup together', async () => {
+  const setup = Error('setup'), cleanup = Error('cleanup');
+  const page = { evaluate(script) {
+    if (script.includes('addEventListener')) throw setup;
+    assert.match(script, /removeEventListener/);
+    throw cleanup;
+  } };
+  await assert.rejects(touchChecks({ page }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [setup, cleanup]);
+    return true;
+  });
 });
 
 test('a session tap must open one unambiguous Results day and desk in any query order', () => {
@@ -95,6 +123,9 @@ test('journey normalizes the phone captions without walking unrelated snapshot d
 
 test('Desk checks stale bars once at 1440 light, between the last live desktop and a fresh phone', () => {
   const views = sessionViews(true);
+  assert.deepEqual(views.filter(view => view.reload).map(view => view.viewport.width), [1440, 390]);
+  assert.deepEqual(views.filter(view => view.touch).map(view => [view.viewport.width, view.theme]),
+    [[390, 'light'], [390, 'dark'], [360, 'light'], [360, 'dark']]);
   const index = views.findLastIndex(view => !view.viewport.mobile);
   assert.deepEqual(views.filter(view => view.staleAfter), [views[index]]);
   assert.deepEqual(views[index].staleAfter, { viewport: VIEWPORTS[0], theme: 'light', reload: false });
@@ -110,7 +141,8 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
     click() { expanded = true; events.push('click'); },
   };
   const context = {
-    document: { querySelectorAll: () => [button] },
+    document: { body: { dataset: { screen: 'desk' } }, querySelectorAll: () => [button] },
+    location: { hash: '#desk' },
     requestAnimationFrame(fn) { events.push('frame'); fn(); },
     setTimeout(fn, ms) { events.push(ms); fn(); },
     window: {
@@ -157,11 +189,14 @@ test('Desk reuses settled loads, settles resizes and waits for late layouts befo
   assert.equal(await show(narrow), true);
   assert.equal(calls, 3, 'late views poll with the original timeout and measure after a second paint');
   assert.deepEqual(events, [1024, 'light', 'settle', 'combined', [0, 0], 'state', ...paint, 'ready', 'ready', 'settle', ...paint, 'measure']);
+  context.location.hash = '#results';
+  await assert.rejects(show(dark), /Expected Desk/);
 });
 
 test('quiet Joel reuses the live design without rewriting its trade summaries', () => {
   let builds = 0;
-  const fixtures = createResultsFixtures(when => { builds++; return scenario(when); });
+  // The trade summary builder only needs daily closes, not intraday bars.
+  const fixtures = createResultsFixtures(when => { builds++; return scenario(when, { stepMinutes: 240 }); });
   const live = fixtures.record();
   const original = structuredClone(live);
   const quiet = quietJoelResults(NOW, when => {

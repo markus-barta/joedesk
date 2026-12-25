@@ -2,9 +2,10 @@
 // windows, one host secret reference), its change log, and the snapshot with
 // the producer-masked paper account hint. Never shipped, never under public/.
 import { valid, scenario, NOW, at } from './board.mjs';
-import { validateContract } from '../../contracts/index.mjs';
+import { SCHEMAS, validateContract } from '../../contracts/index.mjs';
 
 const ACCOUNT_HINT = 'DU…0597';
+const maskedHint = new RegExp(SCHEMAS.data.properties.brokerAccount.properties.accountHint.pattern);
 
 // Callers edit nested fields and wake windows. Keep the validated template
 // private and give every board, including longFleet, its own copy.
@@ -55,6 +56,10 @@ export function designActions() {
 
 // The design snapshot with the paper account hint, masked by the producer.
 export function designSnapshot(now = NOW, { hint = ACCOUNT_HINT, executor = true } = {}) {
+  // Reject malformed overrides before building the week. Avoid including
+  // the supplied account number in any diagnostic.
+  if (hint !== null && (typeof hint !== 'string' || !maskedHint.test(hint))) throw new TypeError('Expected a masked Settings account hint or null');
+  if (typeof executor !== 'boolean') throw new TypeError('Expected a boolean Settings executor flag');
   const { snapshot, history } = scenario(now);
   if (hint) snapshot.brokerAccount.accountHint = hint;
   if (!executor) delete snapshot.safety.executor;
@@ -117,6 +122,7 @@ export function switchSetSnapshot(now = '2026-10-14T21:05:00.000Z') {
     }
   }
   const unmapped = snapshot.positions.rows.find(row => row.scope === 'stage0');
+  if (!unmapped) throw new Error('Settings switch set needs a stage0 position to unmap');
   unmapped.desk = null; unmapped.reasons.desk = 'desk_unmapped';
   const checked = validateContract('data', snapshot, { stage: 'ingress' });
   if (!checked.ok) throw new Error(`switch set invalid: ${JSON.stringify(checked.errors.slice(0, 5))}`);
