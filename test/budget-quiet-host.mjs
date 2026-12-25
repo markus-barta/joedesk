@@ -106,6 +106,36 @@ test('an interrupted poll refunds only unused time and propagates the timer fail
   assert.deepEqual(await h.options.budget(state => state), { remainingSeconds: 298.75, failed: false });
 });
 
+test('clock failures cannot strand a reservation, loop forever or mark an interrupted wait as failed', async () => {
+  const broken = () => { throw new Error('clock failed'); };
+  for (const now of [broken, () => NaN, () => Infinity, () => '0']) {
+    const h = host([43]);
+    await assert.rejects(waitForQuietHost({ ...h.options, now }), /clock/);
+    assert.deepEqual(h.sleeps, []);
+    assert.deepEqual(await h.options.budget(state => state), { remainingSeconds: 300, failed: false });
+  }
+  for (const failedClock of [broken, () => NaN, () => 0, () => 1]) {
+    const h = host([43, 42, 0]);
+    const now = () => h.sleeps.length ? failedClock() : 1;
+    await assert.rejects(waitForQuietHost({ ...h.options, now }), /clock/);
+    assert.deepEqual(h.sleeps, [5000]);
+    assert.deepEqual(await h.options.budget(state => state), { remainingSeconds: 295, failed: false });
+  }
+});
+
+test('a budget rejection without an error object still allows the retry and reports unknown state', async () => {
+  for (const failure of [1, 2]) {
+    const h = host([43, 2]);
+    let calls = 0;
+    const budget = change => ++calls === failure ? Promise.reject(null) : h.options.budget(change);
+    const wait = await waitForQuietHost({ ...h.options, budget });
+    assert.equal(wait.skipped, failure === 1);
+    assert.equal(wait.budgetAfterSeconds, null);
+    assert.equal(failure === 1 ? wait.budgetState : wait.refundBudgetState, 'unavailable (unknown)');
+    assert.equal(wait.waitedSeconds, failure === 1 ? 0 : 5);
+  }
+});
+
 test('JOED-180 (e): threshold uses availableParallelism before the injectable CPU-list fallback', async () => {
   const affinity = host([15, 13]);
   affinity.options.cpuList = () => { assert.fail('availableParallelism must take precedence'); };
@@ -135,28 +165,33 @@ test('JOED-180 (g): separate runner processes share only the remaining file-back
   const dir = temporary(t);
   const root = join(dir, 'job-temp');
   const module = new URL('../scripts/browser/machine-load.mjs', import.meta.url).href;
-  const run = (quietAt, qaRoot = '') => {
+  const run = (quietAt, qaRoot = '', after) => {
     const source = `import { waitForQuietHost } from ${JSON.stringify(module)};
+      ${after ? "await new Promise(resolve => process.stdin.once('end', resolve).resume());" : ''}
       let elapsed = 0;
       const result = await waitForQuietHost({ load: () => [elapsed >= ${quietAt} ? 2 : 43],
         parallelism: () => 26, now: () => elapsed, sleep: async ms => { elapsed += ms; } });
       console.log(JSON.stringify(result));`;
-    return new Promise(resolve => execFile(process.execPath, ['--input-type=module', '-e', source], {
-      encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: root, JOED_QA_ROOT: qaRoot }, timeout: 5000,
-    }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr })));
+    return new Promise(resolve => {
+      const child = execFile(process.execPath, ['--input-type=module', '-e', source], {
+        encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: root, JOED_QA_ROOT: qaRoot }, timeout: 5000,
+      }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, stdout, stderr }));
+      if (after) after.then(() => child.stdin.end());
+    });
   };
   const result = child => {
     assert.equal(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);
   };
-  const first = result(await run(12_000)); // Three 5 s polls; the unused allowance is returned.
+  // Overlap Node startup and imports. EOF releases the second reservation
+  // only after the first process exits. Drain all three before assertions.
+  const initial = run(12_000);
+  const [returned, spent, independent] = await Promise.all([initial, run(Infinity, '', initial), run(0, join(dir, 'qa-root'))]);
+  const first = result(returned); // Three 5 s polls; the unused allowance is returned.
   assert.equal(first.waitedSeconds, 15);
   assert.equal(first.budgetBeforeSeconds, 300);
   assert.equal(first.budgetAfterSeconds, 285);
   assert.equal(first.budgetState, 'created');
-  // Both roots now have different allowances. Drain both child processes
-  // before the test can remove their stores, even if a child fails.
-  const [spent, independent] = await Promise.all([run(Infinity), run(0, join(dir, 'qa-root'))]);
   const second = result(spent);
   assert.equal(second.waitedSeconds, 285);
   assert.equal(second.budgetBeforeSeconds, 285);

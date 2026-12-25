@@ -1,20 +1,35 @@
 #!/usr/bin/env node
 // Print a candidate only. A coordinator commits calibration after LEAD review.
-import { isUtf8 } from 'node:buffer';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { PROBE_WIDTHS, PROBE_KINDS, probeTimestampMs, validateCalibration, validateCalibrationSource } from './browser/ratio-guard.mjs';
 import { readProbeSample } from './browser/reference-probe.mjs';
 
 export function readProbeEvidence(text) {
-  try { return [JSON.parse(text)].flat(); } catch { /* Markdown evidence blocks below. */ }
+  if (typeof text !== 'string' || !text.trim()) throw new Error('No quiet run evidence');
+  try {
+    const value = JSON.parse(text);
+    if (Array.isArray(value) && !value.length) throw new Error('No quiet run evidence');
+    return Array.isArray(value) ? value : [value];
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
   const records = [];
-  for (const match of text.matchAll(/```json[ \t]*\r?\n([\s\S]*?)(\n```|$)/g)) {
-    if (!match[2]) throw new Error('Unterminated quiet-probe evidence block');
+  const fences = /^[ \t]*```json[ \t]*\r?$/gm, closing = /^[ \t]*```[ \t]*\r?$/gm;
+  while (fences.exec(text)) {
+    closing.lastIndex = fences.lastIndex;
+    const end = closing.exec(text);
+    if (!end) throw new Error('Unterminated quiet-probe evidence block');
     let value;
-    try { value = JSON.parse(match[1]); }
+    try { value = JSON.parse(text.slice(fences.lastIndex, end.index)); }
     catch { throw new Error('Invalid JSON in quiet-probe evidence block'); }
-    if (value && (Object.hasOwn(value, 'source') || Object.hasOwn(value, 'traces'))) records.push(value);
+    fences.lastIndex = closing.lastIndex;
+    // Ignore unrelated JSON blocks. Once a bundle contains evidence, keep
+    // every member so a malformed or busy run cannot silently disappear.
+    const bundle = Array.isArray(value) ? value : [value];
+    if (bundle.some(r => r && (Object.hasOwn(r, 'source') || Object.hasOwn(r, 'traces')))) {
+      for (const record of bundle) records.push(record);
+    }
   }
   if (!records.length) throw new Error('No lossless quiet-probe JSON evidence found; use JOED-187 index.md or JSON evidence');
   return records;
@@ -22,16 +37,18 @@ export function readProbeEvidence(text) {
 // A run can be split across many phase files. Bound open files and report
 // the first bad input in argument order, regardless of read completion order.
 export async function readProbeFiles(files, read = readFile) {
+  if (!Array.isArray(files) || !files.length) throw new Error('No quiet run evidence');
   const records = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   for (let i = 0; i < files.length; i += 4) {
     const batch = await Promise.allSettled(files.slice(i, i + 4).map(async file => read(file)));
     for (const [j, result] of batch.entries()) {
       try {
         if (result.status === 'rejected') throw new Error(`read failed (${result.reason?.code ?? 'unknown'})`);
-        if (!isUtf8(result.value)) throw new Error('Invalid UTF-8');
-        const inputs = readProbeEvidence(result.value.toString('utf8'));
-        if (!inputs.length) throw new Error('No quiet run evidence');
-        for (const input of inputs) records.push(input);
+        let text;
+        try { text = decoder.decode(result.value); }
+        catch { throw new Error('Invalid UTF-8'); }
+        for (const input of readProbeEvidence(text)) records.push(input);
       } catch (error) {
         throw new Error(`Evidence file ${i + j + 1}: ${error.message}`, { cause: error });
       }
@@ -62,7 +79,7 @@ function grid(cell) {
 export function analyzeProbeCalibration(records) {
   if (!Array.isArray(records) || !records.length) throw new Error('No quiet run evidence');
   const host = records[0]?.source?.host, chrome = records[0]?.source?.chrome;
-  const runs = new Map(), seen = new Set();
+  const runs = new Map();
   const grouped = grid(() => Object.fromEntries(fields.map(key => [key, []])));
   const cold = Object.fromEntries(PROBE_WIDTHS.map(width => [width, []]));
   for (const record of records) {
@@ -70,7 +87,7 @@ export function analyzeProbeCalibration(records) {
     validateCalibrationSource(record.source);
     if (record.source.host !== host || record.source.chrome !== chrome) throw new Error('Evidence mixes hosts or Chromes');
     const id = `${record.source.runId}/${record.source.attempt}`;
-    if (!runs.has(id)) runs.set(id, { source: { ...record.source, capturedAt: null }, latest: -Infinity, cells: new Set() });
+    if (!runs.has(id)) runs.set(id, { source: { ...record.source, capturedAt: null }, latest: -Infinity, cells: new Map() });
     if (runs.size > 5) throw new Error('Use 1–5 quiet CI runs');
     const run = runs.get(id);
     for (const row of record.traces) {
@@ -82,10 +99,12 @@ export function analyzeProbeCalibration(records) {
       // Provenance comes from the actual probe, never the browser launch.
       const capturedAt = row.probeCapturedAt;
       const probeCapturedAtMs = probeTimestampMs(capturedAt);
-      const identity = JSON.stringify([record.source.runId, record.source.attempt, row.viewport, isCold, row.kind, probeCapturedAtMs]);
-      if (seen.has(identity)) throw new Error('Refusing calibration: duplicate probe evidence');
-      seen.add(identity);
-      if (probeCapturedAtMs > run.latest) {
+      const cell = `${row.viewport}/${isCold ? 'cold' : row.kind}`;
+      if (!run.cells.has(cell)) run.cells.set(cell, new Set());
+      const instants = run.cells.get(cell);
+      if (instants.has(probeCapturedAtMs)) throw new Error('Refusing calibration: duplicate probe evidence');
+      instants.add(probeCapturedAtMs);
+      if (probeCapturedAtMs > run.latest || (probeCapturedAtMs === run.latest && capturedAt.length > run.source.capturedAt.length)) {
         run.latest = probeCapturedAtMs;
         run.source.capturedAt = capturedAt;
       }
@@ -98,7 +117,6 @@ export function analyzeProbeCalibration(records) {
         cold[row.viewport].push(sample.medianMs);
       } else {
         for (const key of fields) grouped[row.viewport][row.kind][key].push(sample[key]);
-        run.cells.add(`${row.viewport}/${row.kind}`);
       }
     }
   }
@@ -112,7 +130,12 @@ export function analyzeProbeCalibration(records) {
     spread[width][kind][key] = { min, max };
   }
   const coldLiveRatio = Object.fromEntries(PROBE_WIDTHS.map(width => [width, cold[width].length ? sampleStats(cold[width]).median / quiet[width]['board-live'].medianMs : null]));
-  const sources = [...runs.values()].sort((a, b) => a.latest - b.latest).map(r => r.source);
+  // Run IDs are decimal strings up to 20 digits. Do not lose precision on
+  // tied probe timestamps or make the chosen source depend on file order.
+  const sources = [...runs.values()].sort((a, b) => {
+    const x = a.source.runId, y = b.source.runId;
+    return a.latest - b.latest || x.length - y.length || (x < y ? -1 : x > y ? 1 : a.source.attempt - b.source.attempt);
+  }).map(r => r.source);
   const source = sources.at(-1);
   return { record: validateCalibration({ status: 'calibrated', quiet, source, cap: 3, ...(sources.length > 1 ? { sources } : {}) }), spread, coldLiveRatio };
 }

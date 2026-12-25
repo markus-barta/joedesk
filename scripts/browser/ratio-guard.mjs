@@ -44,9 +44,11 @@ export function validateCalibration(record) {
   if (Object.hasOwn(record, 'sources')) {
     if (!Array.isArray(record.sources) || record.sources.length < 2 || record.sources.length > 5) fail('sources must contain 2–5 quiet runs');
     const identities = new Set();
+    const latest = Date.parse(record.source.capturedAt);
     for (const source of record.sources) {
       validateCalibrationSource(source);
       if (source.host !== record.source.host || source.chrome !== record.source.chrome) fail('sources must share host and Chrome');
+      if (Date.parse(source.capturedAt) > latest) fail('source must identify the latest probe');
       identities.add(`${source.runId}/${source.attempt}`);
     }
     if (identities.size !== record.sources.length || !record.sources.some(s => Object.keys(record.source).every(key => s[key] === record.source[key]))) fail('sources provenance');
@@ -104,9 +106,19 @@ export function applyAttemptGuard(result, guard) {
   return result;
 }
 export function guardCheck(name, conditions, row, timingKeys) {
-  const failed = Object.keys(conditions).filter(key => !conditions[key]);
+  if (!conditions || typeof conditions !== 'object' || Array.isArray(conditions)) throw new Error('Invalid budget conditions');
+  const keys = Object.keys(conditions);
+  if (!keys.length) throw new Error('Missing budget conditions');
+  const failed = [];
+  let timingOnly = true;
+  for (const key of keys) {
+    const value = conditions[key];
+    if (value === true) continue;
+    failed.push(key);
+    if (value !== false || !TIMING_GUARDS.includes(key) || !timingKeys.includes(key)) timingOnly = false;
+  }
   const check = { name, conditions, failed, ok: !failed.length, inconclusive: false };
-  if (!failed.length || !failed.every(key => timingKeys.includes(key))) return check;
+  if (!failed.length || !timingOnly) return check;
   const label = row.hostTooSlowToJudge ? `${name}; k = ${row.k.toFixed(2)}× (cap ${row.cap}×)` : name;
   const wait = row.quietWait;
   // Only the single allowed retry can be inconclusive. Missing attempt
@@ -138,7 +150,9 @@ export function reportCalibration(record, traces = [], writeSummary = writeStepS
     if (!slow.has(key) || row.k > slow.get(key).k) slow.set(key, row);
   }
   const context = [phase, zone].filter(Boolean).join(' ');
-  const lines = [...slow.values()].map(row => `Host too slow to judge: ${context ? `${context} ` : ''}${row.viewport} ${row.kind}, k = ${row.k.toFixed(2)}× (cap ${row.cap}×); absolute guards applied`);
+  const ordered = [...slow.values()].sort((a, b) => PROBE_WIDTHS.indexOf(a.viewport) - PROBE_WIDTHS.indexOf(b.viewport)
+    || PROBE_KINDS.indexOf(a.kind) - PROBE_KINDS.indexOf(b.kind));
+  const lines = ordered.map(row => `Host too slow to judge: ${context ? `${context} ` : ''}${row.viewport} ${row.kind}, k = ${row.k.toFixed(2)}× (cap ${row.cap}×); absolute guards applied`);
   const ms = value => Number.isFinite(value) ? value.toFixed(1) : 'unavailable';
   for (const row of traces) {
     if (!row.inconclusiveChecks?.length) continue;
