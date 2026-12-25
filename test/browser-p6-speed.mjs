@@ -2,8 +2,63 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createContext, runInContext, runInNewContext } from 'node:vm';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { createP6View, prepareP6Page, refreshP6Status, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
-import { MOUSE, screenshot, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { MOUSE, screenshot, screenshotBytes, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+
+test('P6 opens Details and measures the correct Results pane and layout after two frames in one call', async () => {
+  const script = readFileSync(new URL('../scripts/browser-p6.mjs', import.meta.url), 'utf8');
+  const source = script.slice(script.indexOf('      const expectedScreen ='), script.indexOf('      // Focus handlers'));
+  const events = [];
+  let expanded = false;
+  const button = {
+    focus() { events.push('focus'); },
+    click() { events.push('click'); queueMicrotask(() => { expanded = true; }); },
+    getAttribute(key) { assert.equal(key, 'aria-expanded'); return String(expanded); },
+  };
+  const page = { evaluate(expression, options) {
+    assert.equal(options.retrySafe, false);
+    events.push('evaluate');
+    return runInNewContext(expression, {
+      document: { body: { dataset: { screen: 'results' } }, getElementById(id) {
+        if (id === 'hdrHealth') return button;
+        if (id === 'healthPop') return { classList: { contains: name => name === 'on' && expanded } };
+        assert.equal(id, 'resultsCurve');
+        return { hidden: false };
+      } },
+      requestAnimationFrame(fn) { queueMicrotask(() => { events.push('frame'); fn(); }); },
+      setTimeout(fn, delay) { events.push(delay); fn(); },
+      measure() { events.push('layout'); return [1, 2]; },
+    });
+  } };
+  await runInNewContext(`(async () => { ${source} })()`, { page, readAfterPaint, screen: 'history', tag: 'phone',
+    before: [1, 2], rectangles: 'measure()', test(name, ok) { assert.equal(ok, true, name); events.push('checked'); } });
+  assert.deepEqual(events, ['evaluate', 'focus', 'click', 'frame', 'frame', 0, 'layout', 'checked']);
+});
+
+test('direct P4 crops and P6 viewport shots refuse empty bytes before recording a file', async () => {
+  for (const phase of ['p4', 'p6']) {
+    const script = readFileSync(new URL(`../scripts/browser-${phase}.mjs`, import.meta.url), 'utf8');
+    const source = phase === 'p4' ? script.slice(script.indexOf('const viewShot ='), script.indexOf('const key = async'))
+      : script.slice(script.indexOf('  const capture ='), script.indexOf('  const test ='));
+    const shots = [], files = [];
+    let data = '';
+    const page = { s(method, options) {
+      assert.equal(method, 'Page.captureScreenshot');
+      assert.equal(options.format, 'png');
+      assert.equal(options.optimizeForSpeed, true);
+      return { data };
+    } };
+    const capture = runInNewContext(`${source}\n${phase === 'p4' ? '() => viewShot(page, "test", "crop")' : '() => capture("test.png")'}`,
+      { page, shots, screenshotBytes, QA_DIR: '.', output: '.', join: (_, name) => name, writeFileSync: (...args) => files.push(args) });
+    await assert.rejects(capture(), /Empty screenshot/);
+    assert.deepEqual([files, shots], [[], []]);
+    data = 'AQID';
+    await capture();
+    assert.deepEqual(files, [['test.png', Buffer.from([1, 2, 3])]]);
+    assert.equal(shots.length, 1);
+  }
+});
 
 test('P6 resets the phone between themes and isolates desktop drafts and viewport changes', async () => {
   const [desktop, , phone] = VIEWPORTS;

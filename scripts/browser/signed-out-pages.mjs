@@ -32,10 +32,10 @@ if (fanOut) {
 // headers still come from the current case on every intercepted read.
 const accountBody = Buffer.from(JSON.stringify(accountHistory())).toString('base64');
 const board = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
-board.setNow(f.data.receivedAt);
 let browser, checked = 0, stage = 'launch';
 const failures = [], visited = new Set(), tags = [];
 try {
+  board.setNow(f.data.receivedAt);
   browser = await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
@@ -57,25 +57,35 @@ try {
   };
   // The state fixture changes only when the preamble advances its sequence
   // or a new reason selects different panels. Never cache response headers.
-  let state;
+  const states = new Map();
+  let stateSeq;
   const stateBody = () => {
-    if (!state || state.seq !== f.data.seq || state.reason !== reason) {
-      const value = { serverNow: f.data.receivedAt, feeds: { data: { value: f.data, reason } }, panels: reason ? panels() : {} };
-      state = { seq: f.data.seq, reason, body: Buffer.from(JSON.stringify(value)).toString('base64') };
+    if (stateSeq !== f.data.seq) {
+      stateSeq = f.data.seq;
+      states.clear();
     }
-    return state.body;
+    if (!states.has(reason)) {
+      const value = { serverNow: f.data.receivedAt, feeds: { data: { value: f.data, reason } }, panels: reason ? panels() : {} };
+      states.set(reason, encode(value));
+    }
+    return states.get(reason);
   };
   // Arm before the click. Both writes must reach the interceptor, and a
   // failed click or timeout must never authorize a later request.
   let pendingPost = null;
   const clickForPost = async (id, path) => {
+    if (pendingPost) throw new Error(`Another POST is pending while arming ${path}`);
     const posted = Promise.withResolvers();
     pendingPost = { path, resolve: posted.resolve };
     let timer;
     try {
-      await page.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
-      timer = setTimeout(() => posted.reject(new Error(`POST ${path} did not reach interception`)), 10000);
-      return await posted.promise;
+      // Bound the click acknowledgement too, even if the request arrived first.
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`POST ${path} did not reach interception or finish clicking`)), 10000);
+      });
+      const clicked = page.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+      const [, reply] = await Promise.race([Promise.all([clicked, posted.promise]), deadline]);
+      return reply;
     } finally {
       clearTimeout(timer);
       pendingPost = null;
@@ -102,16 +112,18 @@ try {
   }
   browser.on(async m => {
     if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
-    const { requestId, request } = m.params, url = new URL(request.url);
+    const { requestId, request } = m.params;
     const fulfill = (code, body, headers = []) => browser.send('Fetch.fulfillRequest', { requestId, responseCode: code,
       responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Received-At', value: f.data.receivedAt },
         ...(reason ? [{ name: 'X-Joe-Feed-Reason', value: reason }] : []), ...headers], body }, m.sessionId);
     const send = (code, payload, headers) => fulfill(code, encode(payload), headers);
     try {
+      const url = new URL(request.url);
       const local = url.origin === boardOrigin;
       if (local && request.method === 'POST' && url.pathname === pendingPost?.path) {
         if (url.pathname === '/joe/board-settings.json') settingsValue = { ...JSON.parse(request.postData), reason: null };
-        pendingPost.resolve(send); pendingPost = null; return;
+        pendingPost.path = null;
+        pendingPost.resolve(send); return;
       }
       if (!local || request.method !== 'GET') {
         failures.push('unexpected external request or write');
@@ -164,7 +176,12 @@ try {
         bodies.set(path, Buffer.from(JSON.stringify(value)).toString('base64'));
       }
       await fulfill(200, bodies.get(path));
-    } catch (error) { failures.push(`interception: ${error.message}`); }
+    } catch (error) {
+      failures.push(`interception: ${error.message}`);
+      // A failed body read can leave Chrome paused until navigation times out.
+      try { await browser.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }, m.sessionId); }
+      catch { /* The target may already be gone. Keep the original error. */ }
+    }
   });
   await page.setFetch([{ urlPattern: '*' }], { strict: true });
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === ${JSON.stringify(boardOrigin)}) {
@@ -248,8 +265,10 @@ try {
     };
   })()` });
   let lastBody;
-  const capture = async () => {
-    const current = await page.evaluate('window.__captureRetained()');
+  const capture = async (action = '') => {
+    const current = await page.evaluate(action
+      ? `(async () => { ${action}; return window.__captureRetained(); })()`
+      : 'window.__captureRetained()');
     if (current.dom === null) current.dom = lastBody;
     else lastBody = current.dom;
     return current;
@@ -272,8 +291,10 @@ try {
       await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
     } catch (error) {
       const last = await page.evaluate(`({ generation: window.__pageGeneration, ready: document.documentElement?.dataset.ready,
-        marked: document.getElementById('app')?.hasAttribute('data-last-known'), renders: window.__joedesk?.renders })`).catch(() => null);
-      throw new Error(`${error.message}; last page: ${JSON.stringify(last)}`, { cause: error });
+        marked: document.getElementById('app')?.hasAttribute('data-last-known'), renders: window.__joedesk?.renders,
+        worker: window.__joedesk?.worker?.(), timings: window.__joedesk?.timings?.slice(-10).map(t => t.reason) })`).catch(() => null);
+      const diagnostics = { ...last, routingErrors: page.routing?.errors, pageErrors: page.errors?.slice(-3) };
+      throw new Error(`${error.message}; last page: ${JSON.stringify(diagnostics)}`, { cause: error });
     }
     assert.equal(await page.evaluate('window.__pageGeneration'), generation + 1, 'validated probe causes exactly one fresh page load');
     await refresh();
@@ -304,11 +325,10 @@ try {
     // not create a newer good render between the baseline and the failure.
     const endpoint = only ?? 'board-settings.json';
     const readName = { 'state.json': 'state', 'history.json': 'history', 'history-continuity.json': 'history', 'results.json': 'results', 'fleet-config.json': 'fleet', 'fleet-config/actions.json': 'actions' }[endpoint];
-    if (readName) await page.evaluate(`window.__joedesk.refresh(${JSON.stringify(readName)})`);
-    else if (endpoint === 'account-history.json') await page.evaluate('window.__joedesk.refreshAccount()');
-    else await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
-    await refresh();
-    const frozen = await capture();
+    const first = readName ? `window.__joedesk.refresh(${JSON.stringify(readName)})`
+      : endpoint === 'account-history.json' ? 'window.__joedesk.refreshAccount()'
+      : `import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`;
+    const frozen = await capture(`await ${first}; await ${reads}`);
     assertSignedOutPage(frozen, before, tag);
     compareFrozen(frozen);
     await frozenVisuals(tag);

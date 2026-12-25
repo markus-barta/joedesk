@@ -35,7 +35,7 @@ const waitGroupGone = (pgid, ms) => new Promise(resolve => {
   const poll = setInterval(() => {
     if (!groupAlive(pgid)) { clearInterval(poll); resolve(true); }
     else if (performance.now() >= end) { clearInterval(poll); resolve(false); }
-  }, 50);
+  }, Math.min(50, ms));
 });
 async function drainGroup(pgid, killAfterMs) {
   if (pgid === undefined || !groupAlive(pgid)) return true;
@@ -45,9 +45,9 @@ async function drainGroup(pgid, killAfterMs) {
   return waitGroupGone(pgid, killAfterMs);
 }
 
-// Never rejects: a shard that cannot start resolves as failed and calls
-// onStartFailure, so the runner stops and awaits the shards already running.
-function runShard({ spawnShard, script, index, count, report, env, children, onStartFailure, killAfterMs }) {
+// A failed start or nonzero exit stops sibling browsers, including any
+// that would otherwise stay stuck after this phase has already failed.
+function runShard({ spawnShard, script, index, count, report, env, children, cancel, killAfterMs }) {
   const label = `shard ${index}/${count}`, started = performance.now();
   return new Promise(resolve => {
     let child, settled = false;
@@ -60,19 +60,22 @@ function runShard({ spawnShard, script, index, count, report, env, children, onS
       child = spawnShard(process.execPath, [script, '--full', '--shard', `${index}/${count}`, '--report', report],
         { stdio: ['ignore', 'pipe', 'pipe'], env, detached: true });
     } catch (error) {
-      onStartFailure(label); done({ code: 1, error: error.message }); return;
+      cancel(`${label} failed to start`); done({ code: 1, error: error.message }); return;
     }
     children.add(child);
     // Handlers first. A failed spawn (no pid) reports 'error' and may never
     // close; any other 'error' (e.g. a failed kill) waits for 'close'.
     child.on('error', error => {
       if (child.pid !== undefined) { console.error(`[${label}] ${error.message}`); return; }
-      onStartFailure(label); done({ code: 1, error: error.message });
+      cancel(`${label} failed to start`); done({ code: 1, error: error.message });
     });
     // A surviving helper can inherit the shard's output pipes and prevent
     // 'close' indefinitely. Start draining at 'exit', then await both.
     let draining;
-    child.once('exit', () => { draining = drainGroup(child.pid, killAfterMs); });
+    child.once('exit', (code, signal) => {
+      if (code !== 0) cancel(`${label} exited ${signal ?? code}`);
+      draining = drainGroup(child.pid, killAfterMs);
+    });
     child.once('close', async (code, signal) => {
       const drained = await (draining ?? drainGroup(child.pid, killAfterMs));
       done(drained ? { code: code ?? 1, signal } : { code: 1, signal, error: 'process group did not exit' });
@@ -81,7 +84,7 @@ function runShard({ spawnShard, script, index, count, report, env, children, onS
       prefixLines(child.stdout, process.stdout, label);
       prefixLines(child.stderr, process.stderr, label);
     } catch (error) {
-      onStartFailure(label); signalGroup(child.pid, 'SIGKILL');
+      cancel(`${label} output setup failed: ${error.message}`); signalGroup(child.pid, 'SIGKILL');
     }
   });
 }
@@ -121,7 +124,7 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
     const results = await Promise.all(Array.from({ length: count }, (_, i) => cancelled
       ? Promise.resolve({ label: `shard ${i + 1}/${count}`, code: 1, signal: 'not started', minutes: '0.0' })
       : runShard({ spawnShard, script, index: i + 1, count, report: join(dir, `shard-${i + 1}.json`), env, children,
-        onStartFailure: label => cancel(`${label} failed to start`), killAfterMs })));
+        cancel, killAfterMs })));
     peak = Math.max(peak, loadavg()[0]);
     console.log(`Signed-out shards: ${results.map(r => `${r.label} ${r.minutes} min exit ${r.signal ?? r.code}`).join('; ')}; wall ${minutes(started)} min; peak load1 ${peak.toFixed(2)}`);
     if (cancelled) {
