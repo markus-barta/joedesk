@@ -7,14 +7,21 @@ import { loadavg, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { mergeSignedOutShards, shardSignedOutPlan } from '../signed-out-plan.mjs';
+import { prepareSignedOutMerge } from '../signed-out-plan.mjs';
 import { discard, scratch } from './scratch.mjs';
 
 const pagesScript = fileURLToPath(new URL('./signed-out-pages.mjs', import.meta.url));
 const minutes = since => ((performance.now() - since) / 60000).toFixed(1);
 
-function prefixLines(input, output, label) {
-  if (input) createInterface({ input, crlfDelay: Infinity }).on('line', line => output.write(`[${label}] ${line}\n`));
+function prefixLines(input, output, label, cancel) {
+  if (input) createInterface({ input, crlfDelay: Infinity })
+    .on('error', error => cancel(`${label} output failed: ${error.message}`))
+    .on('line', line => output.write(`[${label}] ${line}\n`));
+}
+
+function readReport({ label, report }) {
+  try { return JSON.parse(readFileSync(report, 'utf8')); }
+  catch (error) { throw new Error(`${label}: cannot read report (${error.code ?? 'invalid JSON'})`, { cause: error }); }
 }
 
 const KILL_AFTER_MS = 10000;
@@ -23,10 +30,11 @@ const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 };
 // Each shard leads its own process group, which also holds its Chromium and
 // helpers. A shard counts as finished only once its whole group is gone.
 const groupAlive = pgid => {
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) return false;
   try { process.kill(-pgid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 };
 const signalGroup = (pgid, signal) => {
-  if (pgid === undefined) return;
+  if (!Number.isSafeInteger(pgid) || pgid <= 1) return;
   try { process.kill(-pgid, signal); } catch {}
 };
 const waitGroupGone = (pgid, ms) => new Promise(resolve => {
@@ -66,7 +74,7 @@ function runShard({ spawnShard, script, index, count, report, env, children, can
     // Handlers first. A failed spawn (no pid) reports 'error' and may never
     // close; any other 'error' (e.g. a failed kill) waits for 'close'.
     child.on('error', error => {
-      if (child.pid !== undefined) { console.error(`[${label}] ${error.message}`); return; }
+      if (child.pid !== undefined) { cancel(`${label} process error: ${error.message}`); return; }
       cancel(`${label} failed to start`); done({ code: 1, error: error.message });
     });
     // A surviving helper can inherit the shard's output pipes and prevent
@@ -81,8 +89,8 @@ function runShard({ spawnShard, script, index, count, report, env, children, can
       done(drained ? { code: code ?? 1, signal } : { code: 1, signal, error: 'process group did not exit' });
     });
     try {
-      prefixLines(child.stdout, process.stdout, label);
-      prefixLines(child.stderr, process.stderr, label);
+      prefixLines(child.stdout, process.stdout, label, cancel);
+      prefixLines(child.stderr, process.stderr, label, cancel);
     } catch (error) {
       cancel(`${label} output setup failed: ${error.message}`); signalGroup(child.pid, 'SIGKILL');
     }
@@ -96,8 +104,8 @@ function runShard({ spawnShard, script, index, count, report, env, children, can
 export async function runSignedOutShards({ count, plan, shapes, endpoints, script = pagesScript, signal, spawnShard = spawn, killAfterMs = KILL_AFTER_MS }) {
   // Use the planner's full-mode and shard limits before allocating reports,
   // registering signal handlers or starting even the first browser.
-  shardSignedOutPlan(plan, 1, count);
   if (!Number.isInteger(killAfterMs) || killAfterMs < 1 || killAfterMs > 2147483647) throw new RangeError('Invalid shard kill timeout');
+  const merge = prepareSignedOutMerge(plan, count, { shapes, endpoints });
   if (signal?.aborted) return 1;
   // On CI a forced exit can bypass a child's profile and board cleanup.
   // Contain them under the runner's directory until every group drains.
@@ -121,10 +129,22 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
   try {
     signal?.addEventListener('abort', onAbort, { once: true });
     console.log(`Signed-out matrix: full; ${plan.caseCount} planned cases in ${count} parallel shards`);
-    const results = await Promise.all(Array.from({ length: count }, (_, i) => cancelled
-      ? Promise.resolve({ label: `shard ${i + 1}/${count}`, code: 1, signal: 'not started', minutes: '0.0' })
-      : runShard({ spawnShard, script, index: i + 1, count, report: join(dir, `shard-${i + 1}.json`), env, children,
-        cancel, killAfterMs })));
+    // Keep every job alive through close and group teardown, even if an
+    // earlier report is invalid. No report files are needed after acceptance.
+    const results = await Promise.all(Array.from({ length: count }, async (_, i) => {
+      const index = i + 1, label = `shard ${index}/${count}`;
+      if (cancelled) return { label, code: 1, signal: 'not started', minutes: '0.0' };
+      try {
+        const result = await runShard({ spawnShard, script, index, count, report: join(dir, `shard-${index}.json`),
+          env, children, cancel, killAfterMs });
+        if (result.code !== 0) cancel(`${label} failed`);
+        else if (!cancelled) merge.accept(index, readReport(result));
+        return result;
+      } catch (error) {
+        cancel(error.message);
+        return { label, code: 1, minutes: minutes(started) };
+      }
+    }));
     peak = Math.max(peak, loadavg()[0]);
     console.log(`Signed-out shards: ${results.map(r => `${r.label} ${r.minutes} min exit ${r.signal ?? r.code}`).join('; ')}; wall ${minutes(started)} min; peak load1 ${peak.toFixed(2)}`);
     if (cancelled) {
@@ -132,16 +152,7 @@ export async function runSignedOutShards({ count, plan, shapes, endpoints, scrip
       console.error(`Signed-out shards cancelled (${cancelled})`);
       return SIGNAL_EXIT[cancelled] ?? 1;
     }
-    const failed = results.filter(r => r.code !== 0);
-    if (failed.length) {
-      console.error(`Signed-out shards failed: ${failed.map(r => `${r.label}${r.error ? ` (${r.error})` : ''}`).join(', ')}`);
-      return 1;
-    }
-    const reports = results.map(({ label, report }) => {
-      try { return JSON.parse(readFileSync(report, 'utf8')); }
-      catch (error) { throw new Error(`${label}: cannot read report (${error.code ?? 'invalid JSON'})`, { cause: error }); }
-    });
-    const total = mergeSignedOutShards(plan, reports, { shapes, endpoints });
+    const total = merge.finish();
     console.log(`${total} signed-out browser cases passed across ${count} shards, each exactly once; all native auth shapes exercised on every transport`);
     return 0;
   } catch (error) {

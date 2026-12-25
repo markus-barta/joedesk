@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { parallelWidths, runSignedOutWidths, runWidth, widthPlan } from '../scripts/browser/signed-out-widths.mjs';
 import { runSignedOutShards } from '../scripts/browser/signed-out-shards.mjs';
-import { mergeSignedOutShards, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
+import { withCleanup } from '../scripts/browser/shots.mjs';
+import { mergeSignedOutShards, prepareSignedOutMerge, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
 import { nativeAuthShapes, pageFixture, reasons, screens, widths } from './fixtures/signed-out-cases.mjs';
 
 const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'results.json',
@@ -17,7 +20,7 @@ test('signed-out CLI rejects invalid argument lists and unusable report names be
   for (const args of [null, {}, '', new Array(1), ['--parallel', 4], ['--shard', null]]) {
     assert.throws(() => parseSignedOutOptions(args), /use --full or --subset/);
   }
-  for (const path of ['', ' \t ', 'file\0name', null, 1]) {
+  for (const path of ['', ' \t ', 'file\0name', 'file\nname', 'file\tname', null, 1]) {
     assert.throws(() => parseSignedOutOptions(['--shard', '1/2', '--report', path]), /use --full or --subset/);
   }
   assert.deepEqual(parseSignedOutOptions(['--shard', '16/16', '--report', 'my report.json']).shard, { index: 16, count: 16 });
@@ -36,6 +39,10 @@ test('invalid widths and ambiguous signed-out case tags cannot enter a plan', ()
   for (const [key, value] of [['shapes', 'opaque-only'], ['reasons', 'null'], ['screens', 'a/b']]) {
     assert.throws(() => planSignedOutMatrix({ ...inputs, [key]: [value] }), new RegExp(key));
   }
+  assert.throws(() => planSignedOutMatrix({ ...inputs, screens: ['desk', 'desk: cross-shape DOM invariant'] }), /screens/);
+  for (const path of ['/joe', 'joe/', 'a//b', './b', 'a/../b', 'a?b', 'a#b', 'a\\b']) {
+    assert.throws(() => planSignedOutMatrix({ ...inputs, endpoints: [path] }), /endpoints/);
+  }
   const tiny = planSignedOutMatrix({ widths: [1], shapes: ['401'], reasons: ['failed'], screens: ['desk'], endpoints: ['fleet-config/actions.json'] });
   assert.deepEqual(signedOutCaseTags(tiny), ['1/401/null/desk', '1/401/failed/desk', '1/opaque-only/fleet-config/actions.json/desk']);
 });
@@ -49,6 +56,18 @@ test('shard reports cannot narrow transport coverage or hide corrupt visits in a
       visited: options.shapes.flatMap(shape => options.endpoints.map(endpoint => `${shape}/${endpoint}`)) };
   });
   assert.equal(mergeSignedOutShards(full, reports, options), full.caseCount);
+  const merge = prepareSignedOutMerge(full, 2, options);
+  merge.accept(2, reports[1]);
+  assert.throws(() => merge.accept(2, reports[1]), /duplicate shard/);
+  assert.throws(() => merge.accept(1, reports[1]), /foreign report/);
+  assert.throws(() => merge.finish(), /exactly once/);
+  merge.accept(1, reports[0]);
+  assert.equal(merge.finish(), full.caseCount);
+  const mutable = structuredClone(options);
+  const incomplete = prepareSignedOutMerge(full, 2, mutable);
+  mutable.endpoints.pop();
+  for (const [i, report] of reports.entries()) incomplete.accept(i + 1, { ...report, visited: report.visited.slice(0, -1) });
+  assert.throws(() => incomplete.finish(), /403\/fleet-config\/actions.json: actual auth response/);
   for (const invalid of [null, [], reports.slice(1)]) {
     assert.throws(() => mergeSignedOutShards(full, invalid, options), /shard reports/);
   }
@@ -152,7 +171,7 @@ test('a remaining helper holding the output pipe is drained before close, with s
     queueMicrotask(() => child.emit('exit', 0, null));
     return child;
   };
-  assert.equal(await runSignedOutShards({ count: 2, plan, spawnShard }), 1);
+  assert.equal(await runSignedOutShards({ count: 2, plan, shapes: nativeAuthShapes, endpoints, spawnShard }), 1);
   assert.deepEqual(stopped, [9000000, 9000001]);
   assert.match(errors.join('\n'), /shard 1\/2: cannot read report \(ENOENT\)/);
 });
@@ -165,8 +184,82 @@ test('empty and duplicate width reports fail even with a clean exit', async () =
   await Promise.all([
     assert.rejects(runWidth(390, 'matrix', script([['case'], ['case']])), /390px matrix worker sent duplicate reports/),
     assert.rejects(runWidth(1440, 'all', script([[]])), /1440px all worker exited 0 without a complete report/),
+    assert.rejects(runWidth(390, 'matrix', script([[null]])), /without a complete report/),
   ]);
+  for (const port of [0, -1, 123.5, '8000', 65536, null]) {
+    await assert.rejects(runWidth(390, 'matrix', script([['case']]), port), /board port/);
+  }
+  await assert.rejects(runWidth(0, 'matrix', script([])), /width or part/);
+  await assert.rejects(runWidth(390, 'invalid', script([])), /width or part/);
 });
+
+test('one board serves all subset workers and closes after the last worker, preserving both errors', async () => {
+  const source = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', import.meta.url), 'utf8');
+  const fanOut = source.slice(source.indexOf('if (fanOut) {'), source.indexOf('const sharedURL ='));
+  const events = [], failure = new Error('matrix'), cleanup = new Error('close');
+  const f = pageFixture();
+  await assert.rejects(runInNewContext(`(async () => { ${fanOut} })()`, {
+    f, fanOut: true, plan: subset, runSignedOutWidths, withCleanup, availableParallelism: () => 6, performance,
+    startBoard() {
+      events.push('open');
+      return { port: 4321, setNow: now => events.push(now), close() { events.push('close'); throw cleanup; } };
+    },
+    async runWidth(width, part, script, port) {
+      assert.equal(port, 4321);
+      if (width === 390 && part === 'matrix') throw failure;
+      await new Promise(resolve => setImmediate(resolve));
+      events.push([width, part]);
+      return tagsFor(width, part);
+    },
+  }), error => {
+    assert.deepEqual(error.errors, [failure, cleanup]);
+    return true;
+  });
+  assert.deepEqual(events, ['open', f.data.receivedAt, [1440, 'matrix'], [390, 'comparisons'], [1440, 'comparisons'], 'close']);
+});
+
+for (const fault of ['invalid JSON', 'missing cases', 'process error', 'output failed']) {
+  test(`shard ${fault} cancels siblings immediately and drains them before removing reports`, async t => {
+    const plan = planSignedOutMatrix({ widths, shapes: nativeAuthShapes, reasons, screens, endpoints });
+    const children = new Map(), errors = [], stopped = [];
+    let dir;
+    t.mock.method(console, 'error', line => errors.push(line));
+    t.mock.method(process, 'kill', (pid, signal) => {
+      const child = children.get(-pid);
+      if (!child) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+      if (signal === 'SIGTERM') {
+        stopped.push(child.pid);
+        children.delete(child.pid);
+        setImmediate(() => {
+          assert.ok(existsSync(dir), 'the last process still owns its report directory');
+          child.emit('exit', null, signal);
+          child.emit('close', null, signal);
+        });
+      }
+    });
+    const spawnShard = (_, args) => {
+      const child = Object.assign(new EventEmitter(), { pid: 9000001 + children.size, stdout: new PassThrough() });
+      children.set(child.pid, child);
+      dir = dirname(args.at(-1));
+      if (children.size === 1) queueMicrotask(() => {
+        if (fault === 'output failed') return child.stdout.emit('error', new Error('pipe'));
+        if (fault === 'process error') return child.emit('error', new Error('child'));
+        writeFileSync(args.at(-1), fault === 'invalid JSON' ? '{' :
+          JSON.stringify({ schema: 'joedesk.signed-out-shard.v1', shard: '1/2', tags: [], caseCount: 0, visited: [] }));
+        children.delete(child.pid);
+        child.emit('exit', 0, null);
+        child.emit('close', 0, null);
+      });
+      return child;
+    };
+    const code = await runSignedOutShards({ count: 2, plan, shapes: nativeAuthShapes, endpoints, spawnShard });
+    assert.equal(code, 1);
+    assert.ok(stopped.includes(9000002));
+    assert.equal(children.size, 0);
+    assert.equal(existsSync(dir), false);
+    assert.match(errors.join('\n'), new RegExp(fault === 'missing cases' ? 'planned cases' : fault));
+  });
+}
 
 test('a failed shard stops a stuck sibling and waits for its pipes to close', async t => {
   const plan = planSignedOutMatrix({ widths, shapes: nativeAuthShapes, reasons, screens, endpoints });
@@ -192,7 +285,7 @@ test('a failed shard stops a stuck sibling and waits for its pipes to close', as
     });
     return child;
   };
-  assert.equal(await runSignedOutShards({ count: 2, plan, spawnShard }), 1);
+  assert.equal(await runSignedOutShards({ count: 2, plan, shapes: nativeAuthShapes, endpoints, spawnShard }), 1);
   assert.deepEqual(events, ['SIGTERM', 'exit', 'close']);
   assert.match(errors.join('\n'), /shard 1\/2 exited 7/);
 });
@@ -252,13 +345,16 @@ test('only stable success bodies are reused across reasons, failures and account
 test('invalid shard plans and timer overflows fail before spawning or listening for cancellation', async () => {
   const plan = planSignedOutMatrix({ mode: 'full', shapes: nativeAuthShapes, widths, reasons, screens, endpoints });
   let started = 0;
-  const options = { plan, count: 4, spawnShard() { started++; throw new Error('unexpected spawn'); } };
+  const options = { plan, count: 4, shapes: nativeAuthShapes, endpoints, spawnShard() { started++; throw new Error('unexpected spawn'); } };
   const listeners = () => ['SIGINT', 'SIGTERM'].map(name => process.listenerCount(name));
   const before = listeners();
   for (const count of [0, 1, 2.5, '4', 17, NaN]) await assert.rejects(runSignedOutShards({ ...options, count }), /shard count/);
   await assert.rejects(runSignedOutShards({ ...options, plan: subset }), /full matrix/);
   await assert.rejects(runSignedOutShards({ ...options, plan: shardSignedOutPlan(plan, 1, 2) }), /full matrix/);
   for (const killAfterMs of [0, -1, Infinity, 2 ** 31]) await assert.rejects(runSignedOutShards({ ...options, killAfterMs }), /kill timeout/);
+  await assert.rejects(runSignedOutShards({ ...options, endpoints: endpoints.slice(1) }), /transport endpoints/);
+  await assert.rejects(runSignedOutShards({ ...options, shapes: [] }), /transport shapes/);
+  await assert.rejects(runSignedOutShards({ ...options, plan: { ...plan, caseCount: 1 } }), /exactly once/);
   assert.equal(started, 0);
   assert.deepEqual(listeners(), before);
 });
