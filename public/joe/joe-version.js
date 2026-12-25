@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261225052729.0.0",
+    APP_VERSION: "261225074838.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 89,
+    RELEASE_SEQUENCE: 90,
     VERSION_HISTORY: [
+      {
+        version: "261225074838.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-25",
+        title: "Release 90 · #434, #435, #436",
+        changes: [
+          "Release 90: Speed up P3, P5 and Results browser checks and harden failure cleanup (#434). Speed up Desk sessions and Settings tests and harden browser cleanup (#435). Speed up Results and Desk tests and harden browser cleanup (#436). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261225052729.0.0",
         versionScheme: "inspr-calver-3",
