@@ -6,13 +6,14 @@ import { PassThrough, Readable } from 'node:stream';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 import { createJoeServer } from '../server.mjs';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
 const T0 = '2026-10-24T21:59:59.000Z';
-const sample = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).data;
+const sample = { ...valid.data };
 delete sample.receivedAt;
 const eur = amount => ({ amount, currency: 'EUR' });
 function snapshot(t = T0, seq = sample.seq) {
@@ -24,11 +25,8 @@ function snapshot(t = T0, seq = sample.seq) {
 const headers = { 'x-auth-request-user': 'synthetic-account-reader' };
 const post = { method: 'POST', headers: { authorization: 'Bearer synthetic-account-test-inbox' } };
 const upload = { ...post, body: snapshot() };
-function directory(t, prefix) {
-  const dir = scratch(prefix);
-  t.after(() => discard(dir, 'account endpoint fixture'));
-  return dir;
-}
+// Each endpoint still has a private store. Drain them in one suite cleanup.
+const newStore = boardStoreFactory('joed-account-endpoints-');
 
 function requests(dataDir, clock = () => T0) {
   const server = createJoeServer({ dataDir, clock, inboxToken: 'synthetic-account-test-inbox' });
@@ -58,8 +56,8 @@ async function readHistory(request, name, receivedAt = T0) {
   return response.body;
 }
 
-test('a concurrent incomplete inbox upload cannot replace or degrade a completed snapshot', { timeout: 5000 }, async t => {
-  const dir = directory(t, 'inbox-overlap-');
+test('a concurrent incomplete inbox upload cannot replace or degrade a completed snapshot', { timeout: 5000 }, async () => {
+  const dir = newStore();
   const request = requests(dir);
   const body = new PassThrough();
   const pending = request('/joe/inbox', { ...post, body });
@@ -84,8 +82,8 @@ test('a concurrent incomplete inbox upload cannot replace or degrade a completed
   assert.equal(reopened.dailyCloses.days.length, 1);
 });
 
-test('the inbox releases its body listeners after completion, failure and early size rejection', async t => {
-  const dir = directory(t, 'inbox-listeners-');
+test('the inbox releases its body listeners after completion, failure and early size rejection', async () => {
+  const dir = newStore();
   const request = requests(dir);
   for (const [payload, status] of [[upload.body, 200], ['{', 400], ['x'.repeat(CONTRACTS.limits.data + 1), 413]]) {
     const body = new PassThrough();
@@ -96,15 +94,18 @@ test('the inbox releases its body listeners after completion, failure and early 
   }
 });
 
-test('health cannot confirm a gateway watermark later than the stored snapshot receipt', async t => {
-  const dir = directory(t, 'health-progress-');
+test('health cannot confirm a gateway watermark later than the stored snapshot receipt', async () => {
+  const dir = newStore();
   assert.equal((await requests(dir)('/joe/inbox', upload)).status, 200);
   const file = join(dir, 'data-state.json'), stored = JSON.parse(readFileSync(file));
   stored.gatewayProgress.advancedAt = new Date(Date.parse(T0) + 1000).toISOString();
   const bytes = JSON.stringify(stored);
   writeFileSync(file, bytes);
-  for (const now of [T0, stored.gatewayProgress.advancedAt]) {
-    const response = await requests(dir, () => now)('/joe/healthz');
+  let now = T0;
+  const request = requests(dir, () => now);
+  for (const time of [T0, stored.gatewayProgress.advancedAt]) {
+    now = time;
+    const response = await request('/joe/healthz');
     assert.equal(response.status, 200);
     const health = response.body;
     assert.equal(validateContract('healthz', health).ok, true);
@@ -114,8 +115,8 @@ test('health cannot confirm a gateway watermark later than the stored snapshot r
   assert.equal(readFileSync(file, 'utf8'), bytes);
 });
 
-test('malformed targets and disallowed methods return bounded JSON and route-specific headers', async t => {
-  const dir = directory(t, 'inbox-routing-');
+test('malformed targets and disallowed methods return bounded JSON and route-specific headers', async () => {
+  const dir = newStore();
   const request = requests(dir);
   const malformed = await request('/joe/healthz', { headers: { host: '[invalid' } });
   assert.equal(malformed.status, 400);
@@ -132,7 +133,7 @@ test('malformed targets and disallowed methods return bounded JSON and route-spe
 test('audit retries replace a partial file and refuse links to account history', async t => {
   t.mock.method(console, 'error', () => {});
   for (const link of [linkSync, symlinkSync, null]) {
-    const dir = directory(t, 'linked-audit-');
+    const dir = newStore();
     const request = requests(dir);
     assert.equal((await request('/joe/inbox', upload)).status, 200);
     const file = join(dir, 'account-history-state.json'), before = readFileSync(file);
@@ -155,8 +156,8 @@ test('audit retries replace a partial file and refuse links to account history',
   }
 });
 
-test('read-only account endpoint exposes both stores with existing auth, cache and CSP; desk endpoint stays v2', async t => {
-  const dataDir = directory(t, 'joed-150-http-');
+test('read-only account endpoint exposes both stores with existing auth, cache and CSP; desk endpoint stays v2', async () => {
+  const dataDir = newStore();
   const request = requests(dataDir);
   const route = '/joe/account-history.json';
   for (const path of [route, '/joe/history.json', '/joe/history-continuity.json']) {
@@ -201,8 +202,8 @@ test('read-only account endpoint exposes both stores with existing auth, cache a
   assert.equal(desk.sizeBytes, statSync(join(dataDir, 'history-state.json')).size);
 });
 
-test('reopening keeps both sides of Vienna leap-day midnight after decades without a report', async t => {
-  const dir = directory(t, 'history-leap-day-');
+test('reopening keeps both sides of Vienna leap-day midnight after decades without a report', async () => {
+  const dir = newStore();
   const times = ['2000-02-29T22:59:59.999Z', '2000-02-29T23:00:00.000Z', T0];
   let now = times[0];
   const push = requests(dir, () => now);
@@ -231,8 +232,8 @@ describe('history retention and backfill', { concurrency: 2 }, () => {
   });
 });
 
-async function reopenedBackfill(t) {
-  const dir = directory(t, 'history-backfill-http-');
+async function reopenedBackfill() {
+  const dir = newStore();
   const input = join(dir, 'observations.json');
   const run = promisify(execFile);
   const script = fileURLToPath(new URL('../scripts/backfill-history.mjs', import.meta.url));

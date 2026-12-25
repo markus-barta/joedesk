@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ACTOR, NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
 import { shifted } from '../scripts/browser/gate.mjs';
@@ -12,8 +12,9 @@ import { VIEWPORTS, configure, functionalWaits, load, settle, waitFor } from '..
 test('JOED-145 390 light: both pinch contacts start on a stationary chart and lift beyond its edges', async t => {
   const runs = Number(process.env.JOED_PINCH_RUNS ?? 1);
   assert.ok(Number.isSafeInteger(runs) && runs > 0);
-  const { snapshot, history } = scenario(NOW);
-  const board = await startBoard({ history, accountHistory: accountScenario(NOW) });
+  // Match the desktop controls fixture, including its outage and full week.
+  const { snapshot, history } = scenario(NOW, { stepMinutes: 15 });
+  const board = await startBoard({ history });
   let browser;
   t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);

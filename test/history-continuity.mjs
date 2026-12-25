@@ -11,7 +11,7 @@ import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import { compactHistory, appendHistory, measureHistory, historyEnvelope, HISTORY_CAP, HISTORY_WARNING } from '../server/history.mjs';
 import { CONTINUITY_SCHEMA, CONTINUITY_CAP, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
-import { CONTRACTS, validateContract } from '../contracts/index.mjs';
+import { CONTRACTS, SCHEMAS, validateContract } from '../contracts/index.mjs';
 import { boardStoreFactory } from './board-http-fixture.mjs';
 import fixture from '../fixtures/valid.json' with { type: 'json' };
 import './fixtures/preview-dom.mjs';
@@ -48,7 +48,7 @@ const flat = immutableJson(largePoint(START));
 function flatRows(count, step) {
   return Array.from({ length: count }, (_, i) => ({ ...flat, t: iso(START + i * step) }));
 }
-let initial, template;
+let initial;
 function seedValue() {
   if (initial) return initial;
   const value = historyValue(flatRows(1231, 900e3));
@@ -57,15 +57,25 @@ function seedValue() {
   initial = immutableJson(value);
   return initial;
 }
-function seed(dir) {
-  const value = seedValue();
+// The persistence test below covers the byte trigger with full FX records.
+// For repeated fault injection hit the point trigger on the next append
+// instead. Every restart still reads a real private v2 file from disk.
+let template;
+function seedForWrite(dir) {
   if (!template) {
+    const limit = SCHEMAS.history.properties.points.maxItems;
+    const points = Array.from({ length: limit }, (_, i) => ({
+      t: iso(START + i * 30000), desks: { j: { money: { equity: { amount: '5000', currency: 'EUR' } } } }, totals: {},
+    }));
+    const value = historyValue(points);
+    assert.ok(measureHistory(value) < HISTORY_WARNING);
+    assertHistory(value);
     const file = join(newStore(), 'history-state.json');
     atomicWrite(file, historyEnvelope(value), HISTORY_CAP);
-    template = file;
+    template = { file, now: iso(START + limit * 30000) };
   }
-  copyFileSync(template, join(dir, 'history-state.json'));
-  return value;
+  copyFileSync(template.file, join(dir, 'history-state.json'));
+  return template.now;
 }
 function ingress(now) {
   const data = structuredClone(fixture.data); delete data.receivedAt;
@@ -134,7 +144,8 @@ test('JOED-145: large rows with independent money extrema retain headroom at the
 });
 
 test('JOED-145: sidecar persists atomically alongside unchanged v2 rows, survives restart and a 15-day gap', () => {
-  const dir = newStore(), original = seed(dir), now = iso(Date.parse(original.points.at(-1).t) + 900e3), writes = [];
+  const dir = newStore(), original = seedValue(), now = iso(Date.parse(original.points.at(-1).t) + 900e3), writes = [];
+  atomicWrite(join(dir, 'history-state.json'), historyEnvelope(original), HISTORY_CAP);
   const model = createReadModel({ dataDir: dir, clock: () => now, write(file, ...args) { writes.push(file); atomicWrite(file, ...args); } });
   assert.equal(model.accept(ingress(now)).historyReason, null);
   const bytes = readFileSync(join(dir, 'history-state.json'));
@@ -200,7 +211,7 @@ for (const kind of ['missing', 'corrupt', 'future', 'oversized', 'wrong-sequence
 });
 
 for (const failure of ['sidecar', 'sidecar-committed', 'history', 'history-committed']) test(`JOED-145: ${failure} write failure cannot attach claims to a different history sequence`, () => {
-  const dir = newStore(), initial = seed(dir), now = iso(Date.parse(initial.points.at(-1).t) + 900e3);
+  const dir = newStore(), now = seedForWrite(dir);
   const original = readFileSync(join(dir, 'history-state.json'));
   const model = createReadModel({ dataDir: dir, clock: () => now, write(file, ...args) {
     if (file.endsWith(failure.startsWith('sidecar') ? 'history-continuity.json' : 'history-state.json')) {
@@ -221,11 +232,14 @@ for (const failure of ['sidecar', 'sidecar-committed', 'history', 'history-commi
 });
 
 test('JOED-145: sibling GET is protected, read-only, uncached and uses the History security headers', async t => {
-  const dir = newStore(), value = seed(dir), now = iso(Date.parse(value.points.at(-1).t) + 900e3);
+  const dir = newStore(), now = seedForWrite(dir);
   const server = createJoeServer({ dataDir: dir, clock: () => now });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  t.after(() => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  }));
   const base = `http://127.0.0.1:${server.address().port}/joe/`, headers = { 'x-auth-request-user': 'joed145-fixture' };
   const route = base + 'history-continuity.json';
   assert.equal((await fetch(route)).status, 401);
@@ -240,6 +254,7 @@ test('JOED-145: sibling GET is protected, read-only, uncached and uses the Histo
   const body = await response.json();
   assert.deepEqual(Object.keys(body).sort(), ['historySeq', 'intervals', 'schema']);
   assert.equal(body.schema, CONTINUITY_SCHEMA); assert.equal(validContinuity(body), true);
+  assert.ok(body.intervals.length > 0, 'the append produced real continuity evidence');
   assert.deepEqual(body, server.readModel.historyContinuity());
   const release = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
   assert.equal((await fetch(base + `v/${release.version}/history-continuity.js`)).status, 200);

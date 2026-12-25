@@ -30,7 +30,9 @@ const boards = [];
 let browser, fixture;
 after(() => closeBoardRun(browser, boards));
 async function openAccount(t, accountHistory) {
-  fixture ??= scenario();
+  // The window uses the account stores. One household point is enough
+  // for the inbox snapshot, including the case with no account history.
+  fixture ??= scenario(NOW, { historyFrom: at(NOW, -30), outage: [] });
   const snapshot = structuredClone(fixture.snapshot);
   const board = await startBoard({ history: fixture.history, accountHistory });
   boards.push(board);
@@ -74,7 +76,12 @@ test('Account window follows all ranges, zoom, pan and live equity in both theme
   const key = (name, shift = false) => readAfterPaint(page,
     `document.getElementById('acctChart').dispatchEvent(new KeyboardEvent('keydown', {key:"${name}", shiftKey:${shift}, bubbles:true}))`, figureText);
   for (const view of [desktop, phone]) for (const theme of ['light', 'dark']) {
-    await show(view, theme);
+    if (theme === 'light') await show(view, theme);
+    else {
+      // Reuse the loaded account and reset the zoom through its own UI.
+      await configure(page, view, theme);
+      await click('1M');
+    }
     await waitFor(page, `document.querySelector('#acctWindowTitle')?.innerText === 'Visible window'`);
     assert.equal(await page.evaluate('getComputedStyle(document.documentElement).colorScheme'), theme);
     assert.deepEqual(await figures(page), ['High € 31.500,00 14 Oct 2026', 'Low € 28.500,00 24 Sep 2026', 'Biggest drop −€ 1.200,00 −4,00 %']);
