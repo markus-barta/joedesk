@@ -1,3 +1,5 @@
+import { withCleanup } from './shots.mjs';
+
 // Capture production header markup without stopping the live board. Disabling
 // scripts can consume a pending rAF without invoking it (JOED-47).
 function mountHeaderCrop(view) {
@@ -36,18 +38,11 @@ export async function captureHeaderCrop(page, view, capture) {
   if (cropping.has(page)) throw new Error('Header crop already in progress on this page');
   cropping.add(page);
   const selector = '[data-joedesk-header-crop]';
-  const failures = [];
   try {
-    await page.evaluate(`(${mountHeaderCrop.toString()})(${JSON.stringify(view)})`);
-    await capture(selector);
-  } catch (error) {
-    failures.push(error);
-  }
-  try {
-    await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.remove()`);
-  } catch (error) {
-    failures.push(error);
+    await withCleanup(async () => {
+      await page.evaluate(`(${mountHeaderCrop})(${JSON.stringify(view)})`);
+      await capture(selector);
+    }, () => page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.remove()`),
+    'Header crop and cleanup failed');
   } finally { cropping.delete(page); }
-  if (failures.length === 1) throw failures[0];
-  if (failures.length) throw new AggregateError(failures, 'Header crop and cleanup failed');
 }

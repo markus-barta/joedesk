@@ -20,19 +20,20 @@ const measure = (cols, ids = ['j'], bounds = [at(0), at(cols.n - 1)], now = boun
 const read = (rows, ...args) => measure(toColumns(rows), ...args);
 
 test('the largest euro drawdown, its own peak and first recovery stay inside the visible window', () => {
-  const rows = series(1000, 100, 60, 200, 200, 180, 150, 150, 200, 210, 190, 0);
-  const result = read(rows, ['j'], [at(0) + 0.5, at(11) - 0.5], at(11));
+  const cols = toColumns(series(1000, 100, 60, 200, 200, 180, 150, 150, 200, 210, 190, 0));
+  const result = measure(cols, ['j'], [at(0) + 0.5, at(11) - 0.5], at(11));
   assert.deepEqual(result, { state: 'drop', dropUnits: units('-50'), peakUnits: units('200'), peakAt: at(4),
     troughAt: at(6), recoveredAt: at(8), recovery: 'recovered', belowAgain: true, lastAt: at(10), reset: false, gaps: false });
-  const before = read(rows, ['j'], [at(1), at(11)], at(7));
+  const before = measure(cols, ['j'], [at(1), at(11)], at(7));
   assert.equal(before.recovery, 'below', 'a future recovery is invisible');
   assert.equal(before.lastAt, at(7));
-  assert.equal(read(rows, ['j'], [at(6), at(9)], at(11)).state, 'no-drop');
+  assert.equal(measure(cols, ['j'], [at(6), at(9)], at(11)).state, 'no-drop');
   assert.equal(read(series(100, 90, 110, 100)).troughAt, at(1), 'equal drops retain the first trough');
 });
 
 test('one desk, two desks and All use only the selected exact observations, including after worker transfer', () => {
-  const rows = [point(0, 110, 90, 10), point(1, 100, 80, 60), point(2, 102, 98, 15)];
+  const middlePoint = () => point(1, 100, 80, 60);
+  const rows = [point(0, 110, 90, 10), middlePoint(), point(2, 102, 98, 15)];
   const cols = toColumns(rows);
   const received = structuredClone(cols, { transfer: transferables(cols) });
   const pair = measure(received, ['j', 'joe']), family = measure(received, DESK_IDS);
@@ -47,7 +48,7 @@ test('one desk, two desks and All use only the selected exact observations, incl
     p => { p.totals.reasons = { equity: 'retained_values' }; },
     p => { p.desks.joel.money.reasons = { equity: 'retained_values' }; },
   ]) {
-    const middle = structuredClone(rows[1]);
+    const middle = middlePoint();
     change(middle);
     const adjusted = toColumns([rows[0], middle, rows[2]]);
     assert.equal(measure(adjusted, DESK_IDS).state, 'sparse');
@@ -176,8 +177,8 @@ test('sparse and unselected windows are distinct from flat or rising observation
   assert.equal(read(precise).dropUnits, -1n);
 });
 
-test('the summary distinguishes sub-minute observations, tiny dips, zero peaks and retained history', async t => {
-  const { HS, drawdownHtml } = await builders('history.js', ['drawdownHtml']);
+const { HS, drawdownHtml } = await builders('history.js', ['drawdownHtml']);
+test('the summary distinguishes sub-minute observations, tiny dips, zero peaks and retained history', t => {
   const desks = HS.desks;
   t.after(() => { HS.desks = desks; });
   HS.desks = ['j'];
@@ -194,8 +195,7 @@ test('the summary distinguishes sub-minute observations, tiny dips, zero peaks a
   assert.match(drawdownHtml(null), /Waiting for the board clock/);
 });
 
-test('drawdown becomes stale at exactly one minute without changing the last observed drop', async () => {
-  const { drawdownHtml } = await builders('history.js', ['drawdownHtml']);
+test('drawdown becomes stale at exactly one minute without changing the last observed drop', () => {
   const value = { receivedAt: new Date(at(1)).toISOString(), columns: toColumns(series(100, 80)) };
   const show = elapsed => {
     const now = at(1) + elapsed;

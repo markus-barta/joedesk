@@ -14,7 +14,7 @@ export function historyChangeText(result) {
   if (!record(result) || !Object.hasOwn(result, 'ok')) throw new Error('Invalid History comparison interval or break reason');
   const { ok, after, startAt, endAt, desks, reason } = result;
   if (ok === false) {
-    if ((reason !== undefined && !unavailable.includes(reason)) ||
+    if ((reason !== undefined && (!Object.hasOwn(result, 'reason') || !unavailable.includes(reason))) ||
         [startAt, endAt, after, desks].some(value => value !== undefined)) {
       throw new Error('Invalid unavailable History comparison');
     }
@@ -22,7 +22,7 @@ export function historyChangeText(result) {
   }
   if (ok !== true || reason !== undefined || !['startAt', 'endAt', 'desks'].every(key => Object.hasOwn(result, key)) ||
       !validInstant(startAt) || !validInstant(endAt) || startAt >= endAt ||
-      (after != null && !breaks.includes(after))) {
+      (after != null && (!Object.hasOwn(result, 'after') || !breaks.includes(after)))) {
     throw new Error('Invalid History comparison interval or break reason');
   }
   if (!Array.isArray(desks) || desks.length < 2 || desks.length > LABEL.size) {

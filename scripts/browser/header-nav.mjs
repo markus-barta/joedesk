@@ -12,7 +12,7 @@
 // (elementFromPoint) stay whole across every fitted step. Browser execution
 // belongs to CI; Node tests cover the route and place rules (test/header-nav.mjs).
 import { scenario, NOW, at } from './board.mjs';
-import { THEMES, configure, load, settle, waitFor } from './shots.mjs';
+import { THEMES, configure, load, settle, waitFor, withCleanup } from './shots.mjs';
 import { readAfterPaint, WIDE_FONT } from './gate.mjs';
 
 const J = JSON.stringify;
@@ -134,13 +134,25 @@ export async function reloadHeaderRoute(page) {
 export async function probeHeaderFits() {
   const style = document.createElement('style'), seen = new Map();
   const width = document.getElementById('modeLabel').getBoundingClientRect().width;
+  const health = document.getElementById('hdrHealth');
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+  // Growing PAPER first consumes the light's auto margin and, on narrow
+  // screens, its flexible width down to min-width. Stay on the 8 px grid
+  // and stop short of overflow so we still audit the first width of each fit.
+  const nextStep = () => {
+    const css = getComputedStyle(health);
+    const px = value => value.endsWith('px') ? parseFloat(value) : 0;
+    const flexible = Number(css.flexShrink) > 0 && css.minWidth.endsWith('px')
+      ? Math.max(0, px(css.width) - px(css.minWidth)) : 0;
+    const room = px(css.marginLeft) + flexible;
+    return Math.max(8, Math.floor(room / 8) * 8);
+  };
   document.head.append(style);
   try {
     // Write inside a frame, before ResizeObserver delivery. The app fits
     // on the next frame and we read on the one after it, then write again.
     await frame();
-    for (let grow = 0; grow <= 1600; grow += 8) {
+    for (let grow = 0; grow <= 1600; grow += nextStep()) {
       // fitHeader observes the content box. Padding alone grows the border
       // box without notifying it (the 1024 px CI case stayed at no steps).
       style.textContent = '#modeLabel { width: ' + (width + grow) + 'px; }';
@@ -159,7 +171,9 @@ export async function probeHeaderFits() {
 }
 
 export async function headerNavChecks({ page, newBoard, check, shot }) {
-  const { snapshot, history } = scenario(NOW);
+  // Keep the entire week and outage at the normal overnight cadence. Each
+  // isolated layout load still exercises both Results panes and the worker.
+  const { snapshot, history } = scenario(NOW, { stepMinutes: 15 });
   const b = await newBoard({ history });
   b.setNow(NOW);
   check('routes', 'design snapshot accepted', (await b.push(snapshot)).status === 200);
@@ -202,8 +216,8 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
     a.setAttribute('href', '#history?range=week&mode=money');
     a.textContent = 'History this week';
     document.body.append(a);
-    a.click();
-  `, `(() => { try { return ${STATE}; } finally { a.remove(); } })()`);
+    try { a.click(); } finally { a.remove(); }
+  `, STATE);
   // History names its whole view in its address (JOED-154): the link's range and
   // measure, and the desks it keeps (all), corrected in place.
   const historyLink = 'view=curve&range=week&desk=all&mode=money';
@@ -233,10 +247,13 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // screen, left 5000 px down, comes back there, not clamped to Results' height.
   // Back has already returned to the settled Desk. The next click replaces
   // the forward branch with a new Results entry.
-  const deepLeft = await stateAfter(`const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000)`);
-  await click('.top-in [data-go="results"]');
-  const deepBack = await step('history.back()', `document.body.dataset.screen === 'desk'`);
-  await settle(page, `document.getElementById('placeProbe').remove(); scrollTo(0, 0)`);
+  const { deepLeft, deepBack } = await withCleanup(async () => {
+    const deepLeft = await stateAfter(`const s = document.createElement('div'); s.id = 'placeProbe'; s.style.height = '6000px'; document.getElementById('scr-desk').append(s); scrollTo(0, 5000)`);
+    await click('.top-in [data-go="results"]');
+    const deepBack = await step('history.back()', `document.body.dataset.screen === 'desk'`);
+    return { deepLeft, deepBack };
+  }, () => settle(page, `document.getElementById('placeProbe')?.remove(); scrollTo(0, 0)`),
+  'Header scroll check and probe cleanup failed');
   check('routes', 'the place is read before the screen changes: Desk left 5000 px down comes back there, not clamped to the shorter Results', deepLeft.scroll === 5000 && Math.abs(deepBack.scroll - 5000) <= 1, { deepLeft, deepBack });
   // Leaving by the browser keeps the place too: Desk, Results, scroll Results, Back, Forward.
   // This push replaces the forward branch. The actual reload below still
@@ -293,15 +310,18 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // 4a · A simulated 34 px home-indicator inset at 390 px: the bar pads by
   // it, the page reserve follows, and Details still ends 8 px above the bar.
   await phoneDesk({ name: '390', width: 390, height: 844, mobile: true }, 'light');
-  await settle(page, `document.documentElement.style.setProperty('--safe-bottom', '34px')`);
-  const inset = await click('#hdrHealth', `(() => {
+  const inset = await withCleanup(() => readAfterPaint(page, `
+    document.documentElement.style.setProperty('--safe-bottom', '34px');
+    document.getElementById('hdrHealth').click();
+  `, `(() => {
     const nav = document.querySelector('.bottom-nav'), bar = nav.getBoundingClientRect(), pop = document.getElementById('healthPop'), r = pop.getBoundingClientRect();
     return { open: pop.classList.contains('on'), barTop: bar.top, barHeight: bar.height, padding: parseFloat(getComputedStyle(nav).paddingBottom),
       reserve: parseFloat(getComputedStyle(document.getElementById('main')).paddingBottom), popTop: r.top, popBottom: r.bottom,
       tallest: r.top + parseFloat(getComputedStyle(pop).maxHeight), inner: innerHeight };
-  })()`);
-  await click('#hdrHealth');
-  await settle(page, `document.documentElement.style.removeProperty('--safe-bottom')`);
+  })()`), () => settle(page, `
+    document.documentElement.style.removeProperty('--safe-bottom');
+    if (document.getElementById('healthPop').classList.contains('on')) document.getElementById('hdrHealth').click();
+  `), 'Header inset check and cleanup failed');
   check('bar', '390 light, a simulated 34 px bottom inset: the bar pads by it (40 px, 103 px tall, still docked), the page reserve follows, and Details ends at least 8 px above the bar at its tallest',
     inset.open && inset.padding === 40 && Math.abs(inset.barHeight - 103) <= 0.5 && Math.abs(inset.barTop + inset.barHeight - inset.inner) <= 0.5 &&
     Math.abs(inset.reserve - inset.barHeight) <= 0.5 && inset.tallest <= inset.barTop - 8 + 0.5 && inset.popBottom <= inset.barTop - 8 + 0.5, inset);
@@ -311,17 +331,20 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   await configure(page, { name: '820', width: 820, height: 900, mobile: false }, 'light');
   await load(page, b.url, 'settings', { direct: true });
   check('bar', 'Settings has no edit bar before a change', await page.evaluate(`!__audit.visible(document.getElementById('editbar'))`));
-  await click('[data-switch="quota.behavior.amber"]');
-  const lifted = await readAfterPaint(page, `document.documentElement.style.setProperty('--safe-bottom', '21px')`, `(() => {
+  const lifted = await withCleanup(() => readAfterPaint(page, `
+    document.querySelector('[data-switch="quota.behavior.amber"]').click();
+    document.documentElement.style.setProperty('--safe-bottom', '21px');
+  `, `(() => {
     scrollTo(0, document.documentElement.scrollHeight);
     const bar = document.getElementById('editbar').getBoundingClientRect(), foot = document.querySelector('footer.foot').getBoundingClientRect();
-    const out = { visible: __audit.visible(document.getElementById('editbar')), barTop: bar.top, barBottom: bar.bottom, footBottom: foot.bottom, inner: innerHeight };
-    scrollTo(0, 0); return out;
-  })()`);
-  await settle(page, `document.documentElement.style.removeProperty('--safe-bottom')`);
+    return { visible: __audit.visible(document.getElementById('editbar')), barTop: bar.top, barBottom: bar.bottom, footBottom: foot.bottom, inner: innerHeight };
+  })()`), () => settle(page, `
+    scrollTo(0, 0);
+    document.documentElement.style.removeProperty('--safe-bottom');
+    document.getElementById('discardBtn').click();
+  `), 'Settings inset check and cleanup failed');
   check('bar', '820 light Settings, a simulated 21 px bottom inset: the floating edit bar rises by it (8 + 21 px) and, at the end of the page, the footer still ends 12 px above it',
     lifted.visible && Math.abs(lifted.inner - lifted.barBottom - 29) <= 0.5 && lifted.footBottom <= lifted.barTop - 12 + 0.5, lifted);
-  await click('#discardBtn');
 
   // 5 · Tablets and narrow windows, 481–820 px: the nav stays in the header.
   const headerDesk = createHeaderView(page, b.url);

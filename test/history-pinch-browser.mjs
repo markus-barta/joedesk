@@ -2,25 +2,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun } from '../scripts/browser/board-run.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { ACTOR, NOW, scenario } from '../scripts/browser/board.mjs';
+import { openPage } from '../scripts/browser/cdp.mjs';
 import { shifted } from '../scripts/browser/gate.mjs';
-import { historyControlChecks } from '../scripts/browser/history-controls.mjs';
+import { historyControlChecks, startHistoryRun } from '../scripts/browser/history-controls.mjs';
 import { VIEWPORTS, configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 test('JOED-145 390 light: both pinch contacts start on a stationary chart and lift beyond its edges', async t => {
   const runs = Number(process.env.JOED_PINCH_RUNS ?? 1);
   assert.ok(Number.isSafeInteger(runs) && runs > 0);
   // Match the desktop controls fixture, including its outage and full week.
-  const { snapshot, history } = scenario(NOW, { stepMinutes: 15 });
-  const board = await startBoard({ history });
-  let browser;
-  t.after(() => closeBoardRun(browser, [board]));
-  board.setNow(NOW);
-  await board.push(snapshot);
-  board.setNow(at(NOW, 9));
-  browser = await launch({ commandTimeout: 30000 });
+  const { board, browser } = await startHistoryRun(t, scenario(NOW, { stepMinutes: 15 }));
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
   await page.s('Page.addScriptToEvaluateOnNewDocument', {
@@ -35,8 +27,10 @@ test('JOED-145 390 light: both pinch contacts start on a stationary chart and li
   });
   const rects = selectors => page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
   const moves = (a, b) => shifted(a, b, ['top', 'left', 'height']);
+  // The phone walk finishes at this same width. Each run still gets a new
+  // document and contact log, while CDP keeps the viewport and touch settings.
+  await configure(page, viewport, theme);
   for (let run = 1; run <= runs; run++) {
-    await configure(page, viewport, theme);
     await load(page, board.url, 'history', { direct: true });
     await waitFor(page, 'document.querySelector("#histChart > svg")');
     await page.evaluate(`document.querySelector('#howCounted summary').click();

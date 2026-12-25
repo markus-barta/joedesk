@@ -237,7 +237,7 @@ test('Results reload cannot swallow a disconnected session during scroll restora
   await assert.rejects(reloadHeaderRoute(page), error => error === failure);
 });
 
-test('PAPER grows in 8 px steps and audits each new fit after two frames', async () => {
+test('PAPER keeps 8 px steps without measurable space and audits each new fit after two frames', async () => {
   const widths = [], audits = [], header = { dataset: { fit: '' } };
   const fits = ['', '', 'word', 'word', 'word labels', 'word labels tight', 'word labels tight icons', 'word labels tight icons squeeze'];
   let frames = 0, pending, width;
@@ -254,6 +254,7 @@ test('PAPER grows in 8 px steps and audits each new fit after two frames', async
       getElementById: () => ({ getBoundingClientRect: () => ({ width: 80 }) }),
       querySelector: () => header, querySelectorAll: () => [],
     },
+    getComputedStyle: () => ({ marginLeft: 'auto', flexShrink: '1', minWidth: 'auto' }),
     requestAnimationFrame(done) {
       // Deliver the previous resize's fit, then queue this width for the next frame.
       frames++;
@@ -269,4 +270,36 @@ test('PAPER grows in 8 px steps and audits each new fit after two frames', async
   assert.deepEqual(steps.map(s => s.fit), [...new Set(fits)]);
   assert.equal(header.dataset.fit, '', 'cleanup waits for the original fit');
   assert.equal(frames, 1 + 2 * widths.length + 2, 'align once, then two frames per width and for cleanup');
+});
+
+test('PAPER skips only free space and still checks the first 8 px step across each fit boundary', async () => {
+  const widths = [], audits = [], health = {}, header = { dataset: { fit: '' } };
+  let width, pending;
+  const style = {
+    set textContent(css) { width = Number(/width: ([\d.]+)px/.exec(css)[1]); widths.push(width); },
+    remove() { width = undefined; },
+  };
+  const context = {
+    document: {
+      createElement: () => style, head: { append() {} },
+      getElementById: id => id === 'hdrHealth' ? health : { getBoundingClientRect: () => ({ width: 80 }) },
+      querySelector: () => header, querySelectorAll: () => [],
+    },
+    requestAnimationFrame(done) {
+      header.dataset.fit = pending ?? '';
+      pending = width > 153 ? 'word squeeze' : width > 113 ? 'word' : '';
+      done();
+    },
+    getComputedStyle(el) {
+      assert.equal(el, health);
+      return width <= 113
+        ? { marginLeft: (113 - width) + 'px', flexShrink: '0', width: '256px', minWidth: 'auto' }
+        : { marginLeft: '0px', flexShrink: '1', width: (168 + 153 - width) + 'px', minWidth: '168px' };
+    },
+    __audit: { hits() { audits.push(width); return []; } },
+  };
+  await runInNewContext(`(${probeHeaderFits})()`, context);
+  assert.deepEqual(widths, [80, 112, 120, 152, 160]);
+  assert.deepEqual(audits, [80, 120, 160]);
+  assert.equal(header.dataset.fit, '');
 });

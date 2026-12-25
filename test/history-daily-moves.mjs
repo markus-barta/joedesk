@@ -62,7 +62,8 @@ test('Vienna midnight separates dates even on a 23-hour or 25-hour day, the repe
 });
 
 test('selection uses one shared row and honours withheld totals and retained desk values after worker transfer', () => {
-  const rows = [point(0, 100, 50, 25), point(1, 110, 30, 50), point(1.1, 120, 45, 80)];
+  const lastPoint = () => point(1.1, 120, 45, 80);
+  const rows = [point(0, 100, 50, 25), point(1, 110, 30, 50), lastPoint()];
   const cols = toColumns(rows), received = structuredClone(cols, { transfer: transferables(cols) });
   const move = ids => windowDailyMoves(received, ids, [at(0), at(2)], at(2)).best;
   assert.equal(move(['j']).changeUnits, units('20'));
@@ -73,7 +74,7 @@ test('selection uses one shared row and honours withheld totals and retained des
     p => { p.totals.reasons = { equity: 'retained_values' }; },
     p => { p.desks.joel.money.reasons = { equity: 'retained_values' }; },
   ]) {
-    const last = structuredClone(rows[2]);
+    const last = lastPoint();
     change(last);
     const adjusted = toColumns([rows[0], rows[1], last]);
     assert.equal(windowDailyMoves(adjusted, DESK_IDS, [at(0), at(10)], at(10)).best.changeUnits, units('15'));
@@ -87,10 +88,11 @@ test('selection uses one shared row and honours withheld totals and retained des
 test('panning cannot resurrect an older bookkeeping basis, including a reset on just one selected desk', () => {
   const rows = series(1000, 100, null, 20, 18);
   for (const row of rows.slice(3)) row.desks.j.historyBasis = 'j.paper.v2';
-  assert.equal(read(rows, DESK_IDS).worst.changeUnits, units('-2'));
-  assert.equal(read(rows, ['j', 'joe'], [at(0), at(1)], at(4)), null);
-  assert.equal(read(rows, ['j'], [at(0), at(1)], at(1)).worst.changeUnits, units('-900'));
-  assert.equal(read(rows, ['joe']).flat, 4);
+  const cols = toColumns(rows);
+  assert.equal(windowDailyMoves(cols, DESK_IDS, [at(0), at(10)], at(10)).worst.changeUnits, units('-2'));
+  assert.equal(windowDailyMoves(cols, ['j', 'joe'], [at(0), at(1)], at(4)), null);
+  assert.equal(windowDailyMoves(cols, ['j'], [at(0), at(1)], at(1)).worst.changeUnits, units('-900'));
+  assert.equal(windowDailyMoves(cols, ['joe'], [at(0), at(10)], at(10)).flat, 4);
 });
 
 test('rank euro moves before rounding, keep the earliest ties and include flats in the mean', () => {

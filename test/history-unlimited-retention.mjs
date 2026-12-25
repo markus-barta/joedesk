@@ -12,6 +12,7 @@ import { emptyContinuity, validContinuity } from '../public/joe/history-continui
 import { boardStoreFactory } from './board-http-fixture.mjs';
 import valid from '../fixtures/valid.json' with { type: 'json' };
 import { createJoeServer } from '../server.mjs';
+import { immutableJson } from '../server/account-store.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { appendHistory, compactHistory, historyEnvelope, historyPoint, measureHistory,
   storedHistory, HISTORY_CAP, HISTORY_POINTS } from '../server/history.mjs';
@@ -59,10 +60,15 @@ function twoYearsOfHistory(t) {
   const dateKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna' });
   const desks = [], accounts = [], daily = new Map(), offset = 731 * day;
   const basisCut = 1234, gap = 4321, outage = 5432;
+  // The series cycles through 97 amounts. Share only immutable values,
+  // keeping every timestamp and the independent desk and account gaps.
+  const amounts = immutableJson(Array.from({ length: 97 }, (_, i) => eur(String(i))));
+  const cash = immutableJson(eur('-0.00000001'));
   for (let i = 0; i < offset / (15 * minute); i++) {
     if (i === outage) continue;
     const offsetMs = i * 15 * minute, time = at(offsetMs), date = dateKey.format(start + offsetMs);
-    const value = row(time, String((i * 43) % 97));
+    const equity = amounts[(i * 43) % amounts.length];
+    const value = { t: time, desks: { j: { money: { equity } } }, totals: {}, account: { observedAt: time, equity, cash } };
     if (i >= basisCut) value.desks.j.historyBasis = 'changed';
     if (i === gap) {
       value.desks.j.money = { equity: null, reasons: { equity: 'desk_unmapped' } };
@@ -180,6 +186,9 @@ test('inbox records two exact desks and their closes through unmatched, unavaila
 
 const backfill = fileURLToPath(new URL('../scripts/backfill-history.mjs', import.meta.url));
 const execute = promisify(execFile);
+// Keep real, independent CLI processes. Share only Node's compiled modules
+// in the suite's private scratch tree, outside all input and data directories.
+let compileCache;
 function importer() {
   const dir = newStore(), data = join(dir, 'data');
   mkdirSync(data);
@@ -189,7 +198,9 @@ function importer() {
     const input = join(dir, jsonl ? 'input.jsonl' : 'input.json');
     writeFileSync(input, raw ? rows : jsonl ? rows.map(r => JSON.stringify(r)).join('\n') + '\n' : JSON.stringify(rows));
     const args = [backfill, '--data-dir', data, '--input', input, ...flags];
-    const { code = 0, stdout, stderr } = await execute(process.execPath, args, { timeout: 60000 }).catch(error => {
+    compileCache ??= process.env.NODE_COMPILE_CACHE ?? newStore();
+    const env = { ...process.env, NODE_COMPILE_CACHE: compileCache };
+    const { code = 0, stdout, stderr } = await execute(process.execPath, args, { timeout: 60000, env }).catch(error => {
       // Only a clean CLI refusal is an expected negative result.
       if (error.code !== 1 || error.killed || error.signal) throw error;
       return error;
@@ -216,7 +227,13 @@ describe('history retention and offline backfill', { concurrency: 3 }, () => {
   test('a full store retains new continuity proof even when the bridging sample is thinned', async () => {
     const { run, contents, file } = importer();
     const point = m => observation(at(m * minute));
-    const points = Array.from({ length: HISTORY_POINTS }, (_, i) => point(i ? i + 39 : 0));
+    // The bridge and its whole day have exact balances. Fill the intervening
+    // dates with timestamp-only observations up to the same hard point cap.
+    const balance = immutableJson(point(0));
+    const points = Array.from({ length: HISTORY_POINTS }, (_, i) => {
+      const t = at((i ? i + 39 : 0) * minute);
+      return i < 1440 || i === HISTORY_POINTS - 1 ? { ...balance, t } : { t, desks: {}, totals: {} };
+    });
     const receipt = points.at(-1).t;
     const initial = { schema: CONTRACTS.contracts.history, seq: 5, generatedAt: receipt, receivedAt: receipt, points };
     measureHistory(initial);
@@ -516,7 +533,7 @@ describe('history retention and offline backfill', { concurrency: 3 }, () => {
     for (const mutate of [p => { p.t = 'invalid'; }, p => { p.account.equity.amount = 2; },
       p => { p.account.observedAt = at(day); }, p => { p.desks.j.money.equity.currency = 'USD'; },
       p => { p.totals.equity = eur('0'); }, p => { p.desks.j.money.equity.amount = '01'; }]) {
-      const bad = structuredClone(good); mutate(bad);
+      const bad = row(good.t); mutate(bad);
       await run([good, bad], apply, { reject: 'contract_invalid' });
       assert.deepEqual(contents(), {});
     }
