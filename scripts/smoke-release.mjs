@@ -12,6 +12,16 @@ export const APP_ORIGIN_HEADER = 'x-joedesk-origin';
 const AUTH_STATUSES = [301, 302, 303, 307, 308, 401, 403];
 const PROBE_BATCH_SIZE = 5;
 
+function validRedirect(location, requestURL) {
+  if (!location || !URL.canParse(location, requestURL)) return false;
+  const target = new URL(location, requestURL);
+  // Fragments never reach the edge. A redirect to the same request would
+  // loop forever and cannot establish that the edge handed off to SSO.
+  target.hash = '';
+  return ['http:', 'https:'].includes(target.protocol) && !target.username && !target.password &&
+    target.href !== requestURL.href;
+}
+
 // Always drain cancellation. Keep an existing exposure diagnostic and fail
 // an otherwise successful probe if the response stream cannot be cancelled.
 async function cancelBody(body, failure) {
@@ -44,6 +54,10 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
     if (response.status !== 200 || response.redirected) return cancelBody(response.body, 'health_unavailable');
     if (response.headers.get(APP_ORIGIN_HEADER) !== 'app') return cancelBody(response.body, 'app_origin_not_proven');
     if (!response.body) throw new Error('health_contract_invalid');
+    // Fetch exposes decoded bytes. Only compare an unencoded length here,
+    // and still enforce the streaming limit when the header is absent or low.
+    if (!response.headers.has('content-encoding') && Number(response.headers.get('content-length')) > bytes.length)
+      return cancelBody(response.body, 'health_size_limit');
     let size = 0;
     const reader = response.body.getReader();
     try {
@@ -82,14 +96,15 @@ export async function smokeRelease(baseURL, expected, { fetcher = fetch, maxSnap
   }
   const routes = [...PROTECTED_READS, '', `app.js?v=${encodeURIComponent(expected.version)}`, 'healthz/', 'healthz-extra'];
   async function probe(route, spoof) {
-    const read = await request(new URL(route, base), spoof ? {
+    const url = new URL(route, base);
+    const read = await request(url, spoof ? {
       'x-auth-request-user': 'joedesk-smoke-spoof', 'x-forwarded-user': 'joedesk-smoke-spoof',
     } : {});
     let failure;
     try {
       if (!AUTH_STATUSES.includes(read.status) || read.redirected) {
         failure = spoof ? 'spoofed_identity_exposed' : PROTECTED_READS.includes(route) ? 'protected_read_exposed' : 'protected_ui_exposed';
-      } else if (read.headers.has(APP_ORIGIN_HEADER) || (read.status < 400 && !read.headers.get('location'))) {
+      } else if (read.headers.has(APP_ORIGIN_HEADER) || (read.status < 400 && !validRedirect(read.headers.get('location'), url))) {
         failure = 'sso_not_proven';
       }
     } finally { await cancelBody(read.body, failure); }

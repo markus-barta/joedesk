@@ -89,6 +89,38 @@ test('browser lock cannot-open hint names group access', () => {
   assert.ok(source.includes('shared directory or group access may be missing'));
 });
 
+test('browser lock rejects a missing step before taking the lock or reading stdin', () => {
+  for (const args of [[], ['--shared'], ['--shared', '--shared'], ['-c'], ['-c', '']]) {
+    const result = spawnSync(bash, [wrapper, ...args], { encoding: 'utf8', input: 'echo PHASE_STARTED\n',
+      env: { ...process.env, RUNNER_ENVIRONMENT: 'github-hosted' } });
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /requires a step script/);
+    assert.equal(result.stdout, '');
+  }
+});
+
+test('unavailable browser summaries cannot stall lock acquisition or replace the step or timeout status', t => {
+  const dir = scratch('joed-browser-lock-summary-');
+  t.after(() => discard(dir, 'browser lock summary test'));
+  const local = hostWrapper(dir), pipe = join(dir, 'pipe');
+  const fifo = spawnSync('mkfifo', [pipe]);
+  assert.equal(fifo.status, 0, fifo.stderr?.toString());
+  for (const [summary, status] of [[pipe, 0], [join(dir, 'missing', 'summary'), 75]]) {
+    writeFileSync(join(dir, 'flock'), `#!/bin/sh\nexit ${status}\n`, { mode: 0o700 });
+    const result = spawnSync(bash, [local, '-c', 'echo "PHASE_STARTED $JOED_BROWSER_LOCK_STATE"; exit 7'], {
+      encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL', env: { ...process.env, PATH: dir,
+        RUNNER_ENVIRONMENT: 'self-hosted', GITHUB_STEP_SUMMARY: summary, JOED_TEST_LOCK: join(dir, 'lock') },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status || 7, result.stderr);
+    assert.equal(result.stderr.match(/::warning::Cannot write browser lock step summary/g)?.length, 1);
+    if (status) {
+      assert.match(result.stderr, /acquisition failed.*exit 75/);
+      assert.doesNotMatch(result.stdout, /PHASE_STARTED/);
+    } else assert.match(result.stdout, /PHASE_STARTED held/);
+  }
+});
+
 test('browser lock opens under umask 007 and creates a group-readable and group-writable file', t => {
   assert.match(source, /umask 007[\s\S]*exec 9>> "\$lock_path"/);
   const dir = scratch('joed-browser-lock-mode-');

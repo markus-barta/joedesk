@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // Verify source evidence using Git objects, never the potentially dirty checkout.
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
-export const JOBS = ['package', 'browser', 'docker'];
+export const sha256 = bytes => hash('sha256', bytes);
+export const JOBS = Object.freeze(['package', 'browser', 'docker']);
 export const SBOM_FORMAT = 'https://spdx.dev/Document';
 export const PROVENANCE_FORMAT = 'https://slsa.dev/provenance/v0.2';
-export const PROVENANCE_FORMATS = [PROVENANCE_FORMAT, 'https://slsa.dev/provenance/v1'];
+export const PROVENANCE_FORMATS = Object.freeze([PROVENANCE_FORMAT, 'https://slsa.dev/provenance/v1']);
 const hex = /^[a-f0-9]{64}$/;
 const oid = /^[a-f0-9]{40}$/;
 export function requireThat(ok, reason) { if (!ok) throw new Error(reason); }
@@ -58,7 +58,13 @@ export function validateReleaseSet(m) {
   const path = `/${m.source.repository}/actions/runs/${m.validation_run.id}`;
   requireThat(m.validation_run.url === `https://github.com${path}` && new URL(m.validation_run.url).pathname === path,
     'validation_run.url: must identify this repository and run');
-  requireThat(JSON.stringify(m.validation_run.jobs) === JSON.stringify(JOBS), 'validation_run.jobs: package, browser, docker required');
+  const { jobs } = m.validation_run;
+  requireThat(Array.isArray(jobs) && jobs.length === JOBS.length && Reflect.ownKeys(jobs).length === JOBS.length + 1 &&
+    JOBS.every((job, i) => {
+      const field = Object.getOwnPropertyDescriptor(jobs, i);
+      return field?.enumerable && field.value === job;
+    }),
+    'validation_run.jobs: package, browser, docker required');
   requireThat(typeof m.generated_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(m.generated_at) &&
     Number.isFinite(Date.parse(m.generated_at)) && new Date(m.generated_at).toISOString() === m.generated_at, 'generated_at: UTC instant required');
   return m;
@@ -90,9 +96,19 @@ function git(root, args, input) {
 
 // Request by object ID, never by a newline-delimited path. Frame by byte
 // length so binary blobs, repeated objects and embedded newlines stay exact.
-function committedBlobs(root, tree) {
+function committedBlobs(root, commit) {
   const metadata = ['release.json', 'release/preparation.json', 'release/contracts.json', 'release/closure.json', 'scripts/check-release.mjs'];
-  const listing = git(root, ['ls-tree', '-rlz', '--full-tree', tree, '--', 'contracts/', ...metadata]);
+  // ls-tree accepts a commit directly, but also accepts tags and bare trees.
+  // Check its exact object type and tree ID in the first blob batch below.
+  let listing;
+  try { listing = git(root, ['ls-tree', '-rlz', '--full-tree', commit, '--', 'contracts/', ...metadata]); }
+  catch (error) {
+    if (error.status !== 128) throw error;
+    const type = git(root, ['cat-file', '--batch-check=%(objecttype)'], commit + '\n').toString().trim();
+    requireThat(type !== `${commit} missing`, 'source.commit: commit does not exist locally');
+    requireThat(type === 'commit', 'source.commit: not a commit');
+    throw new Error('source.tree: cannot read commit tree');
+  }
   const files = new Map(), entries = [], objects = new Map();
   for (const line of new TextDecoder('utf-8', { fatal: true }).decode(listing).split('\0')) {
     if (!line) continue;
@@ -119,11 +135,21 @@ function committedBlobs(root, tree) {
       if (metadata.includes(path) || path === 'contracts/manifest.json') files.set(path, Buffer.from(bytes));
     }
   }
-  let batch = [], batchSize = 0;
+  // Reserve room for two info lines (OID, type and decimal object size).
+  let tree, batch = [], batchSize = 160;
   function flush() {
-    if (!batch.length) return;
-    const bytes = git(root, ['cat-file', '--batch'], batch.map(f => f.id + '\n').join(''));
+    if (tree && !batch.length) return;
+    const info = tree ? '' : `info ${commit}\ninfo ${commit}^{tree}\n`;
+    const bytes = git(root, ['cat-file', '--batch-command'], info + batch.map(f => `contents ${f.id}\n`).join(''));
     let offset = 0;
+    if (!tree) {
+      const first = bytes.indexOf(10), second = bytes.indexOf(10, first + 1);
+      const identity = bytes.toString('utf8', 0, first).match(/^([a-f0-9]{40}) commit \d+$/);
+      requireThat(identity?.[1] === commit, 'source.commit: not a commit');
+      tree = bytes.toString('utf8', first + 1, second).match(/^([a-f0-9]{40}) tree \d+$/)?.[1];
+      requireThat(tree, 'source.tree: missing or invalid commit tree');
+      offset = second + 1;
+    }
     for (const object of batch) {
       const { id, size } = object;
       const header = `${id} blob ${size}\n`;
@@ -147,17 +173,11 @@ function committedBlobs(root, tree) {
   }
   flush();
   for (const name of [...metadata, 'contracts/manifest.json']) requireThat(files.has(name), `${name}: missing at commit`);
-  return { files, entries };
+  return { files, entries, tree };
 }
 export function readCommitMetadata(root, commit) {
   requireThat(typeof commit === 'string' && oid.test(commit), 'source.commit: full Git SHA required');
-  const objects = git(root, ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
-    `${commit}\n${commit}^{tree}\n`).toString().trim().split('\n');
-  requireThat(objects[0] !== `${commit} missing`, 'source.commit: commit does not exist locally');
-  requireThat(objects[0] === `${commit} commit`, 'source.commit: not a commit');
-  const tree = objects[1]?.match(/^([a-f0-9]{40}) tree$/)?.[1];
-  requireThat(objects.length === 2 && tree, 'source.tree: missing or invalid commit tree');
-  const { files, entries } = committedBlobs(root, tree);
+  const { files, entries, tree } = committedBlobs(root, commit);
   const json = name => parseJSON(files.get(name), name);
   const release = json('release.json'), prep = json('release/preparation.json');
   requireThat(release && prep?.reservation && prep.runtime?.image, 'release: committed reservation and runtime required');

@@ -11,6 +11,7 @@ import { feedAge, panelState, panelStates, MONEY_FIELDS, PANELS } from '../contr
 import positionsNull from '../fixtures/positions-null.json' with { type: 'json' };
 import './validation-v1.mjs';
 import './pin-staging.mjs';
+import './set-deployment-pins.mjs';
 
 const samples = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const at = '2026-10-14T17:42:22.000Z';
