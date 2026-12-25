@@ -10,7 +10,7 @@ import dstWeeks from '../fixtures/results/dst-weeks.json' with { type: 'json' };
 import { immutableJson } from '../server/account-store.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { scenario } from '../scripts/browser/board.mjs';
-import { drag, historyControlChecks, scrollHistoryPage } from '../scripts/browser/history-controls.mjs';
+import { drag, historyControlChecks, historySummaryControls, press, scrollHistoryPage } from '../scripts/browser/history-controls.mjs';
 import { navigate, screenshot, setPointer, waitFor } from '../scripts/browser/shots.mjs';
 
 const hm = await import('../public/joe/history-model.js');
@@ -213,6 +213,55 @@ test('JOED-145 overview: the window stays a 44 px drag target and the edge handl
   const wide = overviewTargets({ width: 190, left: 0, right: 190, hit: 44 });
   assert.deepEqual([wide.from.x, wide.to.x], [0, 146], 'a full window keeps its handles at the strip ends');
   assert.deepEqual(overviewTargets({ width: 30, left: 10, right: 12, hit: 16 }).win.hit, { x: 0, w: 30 }, 'a strip narrower than a finger is all target');
+});
+
+test('History reads each summary once after the click observer or the scheduled key draw', async () => {
+  const events = [], frames = [];
+  let summary;
+  class Input {
+    constructor(type, options) { this.type = type; Object.assign(this, options); }
+  }
+  const document = {
+    querySelector: selector => selector === '#missing' ? null : {
+      dispatchEvent(event) {
+        events.push([selector, event.type, event.bubbles]);
+        const paint = () => { summary = { innerText: event.shiftKey ? ' J  +  Joe ' : event.key }; };
+        if (event.type === 'click') queueMicrotask(paint);
+        else frames.push(paint);
+      },
+    },
+    getElementById(id) { assert.equal(id, 'histDailyMoves'); return summary; },
+  };
+  const page = { evaluate: source => runInNewContext(source, {
+    document, MouseEvent: Input, KeyboardEvent: Input,
+    requestAnimationFrame(done) { events.push('frame'); frames.shift()(); done(); },
+  }) };
+  const { click, key } = historySummaryControls(page, 'histDailyMoves');
+  assert.equal(await click('[data-hdesk="joe"]', true), 'J + Joe');
+  assert.equal(await key('#histWin', 'End'), 'End');
+  await assert.rejects(click('#missing'), /Missing History control: #missing/);
+  assert.deepEqual(events, [['[data-hdesk="joe"]', 'click', true], ['#histWin', 'keydown', true], 'frame']);
+});
+
+test('History releases unacknowledged input and preserves both failures', async () => {
+  for (const [run, down, up] of [
+    [page => press(page, 'ArrowLeft'), 'keyDown', 'keyUp'],
+    [page => drag(page, { x: 1, y: 1 }, { x: 2, y: 2 }), 'mousePressed', 'mouseReleased'],
+    [page => scrollHistoryPage(page, {}, {}), 'touchStart', 'touchCancel'],
+  ]) {
+    const sent = [], lost = Error('lost acknowledgement'), release = Error('release');
+    const page = { evaluate() {}, s(_, { type }) {
+      if (type === 'mouseMoved') return;
+      sent.push(type);
+      throw type === down ? lost : release;
+    } };
+    await assert.rejects(run(page), error => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, [lost, release]);
+      return true;
+    });
+    assert.deepEqual(sent, [down, up]);
+  }
 });
 
 test('History releases an interrupted drag at its last successful move and reports a failed release too', async () => {
@@ -451,10 +500,18 @@ test('JOED-154 tooltip: in Change each value is the signed change since the wind
   assert.doesNotMatch(historyPointDetails([{ v: 4 }], x, ['j'], false, null, [true]).text, /estimated start/, 'Money has no start to name');
 });
 
+const zoomFixtures = new Map();
 function zoomedHistory(t, stepMinutes, measure, startMinute) {
-  const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, state: { ...HS } };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; Object.assign(HS, saved.state); });
+  if (!zoomFixtures.has(stepMinutes)) {
+    const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
+    zoomFixtures.set(stepMinutes, immutableJson(history));
+  }
+  const history = zoomFixtures.get(stepMinutes), saved = { ...HS };
+  t.after(() => { Object.assign(HS, saved); });
+  for (const key of ['document', 'matchMedia']) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (prior) Object.defineProperty(globalThis, key, prior); else delete globalThis[key]; });
+  }
   globalThis.document = htmlDocument('<div id="histChart"><div class="ctip"></div></div><div id="histLive"></div>');
   globalThis.matchMedia = () => ({ matches: true });
   const chart = document.querySelector('#histChart'), tip = chart.querySelector('.ctip'), live = document.querySelector('#histLive');
@@ -580,6 +637,8 @@ test('History comparison rejects contradictory failures and missing or inherited
     assert.equal(historyChangeText({ ok: false, reason }), null);
   }
   assert.throws(() => historyChangeText({ ok: false, reason: 'unknown' }), /unavailable/);
+  assert.throws(() => historyChangeText({ __proto__: { reason: 'gap' }, ok: false }), /unavailable/);
+  assert.throws(() => historyChangeText({ __proto__: { after: 'gap' }, ...result }), /interval/);
   assert.throws(() => historyChangeText({ ...result, ok: false }), /unavailable/);
   assert.throws(() => historyChangeText({ ...result, reason: 'gap' }), /interval/);
   const sparse = [desk, ,];

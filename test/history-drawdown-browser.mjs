@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
-import { ACTOR, NOW, at, measureHistory, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { ACTOR, NOW, at, measureHistory } from '../scripts/browser/board.mjs';
+import { withFixtureClock } from '../scripts/browser/board-run.mjs';
+import { openPage } from '../scripts/browser/cdp.mjs';
+import { historySummaryControls, startHistoryRun } from '../scripts/browser/history-controls.mjs';
 import { checkPointer, configure, functionalWaits, load, screenshot, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 const money = amount => ({ equity: { amount: String(amount), currency: 'EUR' } });
@@ -23,21 +23,13 @@ test('History follows the selection and window, preserves breaks and fits 360 an
   const history = { schema: CONTRACTS.contracts.history, generatedAt: NOW, receivedAt: NOW, seq: points.length, points };
   measureHistory(history);
   assert.equal(validateContract('history', history).ok, true);
-  const board = await startBoard({ history });
-  let browser;
-  t.after(() => closeBoardRun(browser, [board]));
-  board.setNow(NOW);
-  browser = await launch({ commandTimeout: 30000 });
+  const { board, browser } = await startHistoryRun(t, { history });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
   functionalWaits(page);
   const clean = value => value.replace(/\s+/g, ' ').trim();
   const drawdown = "document.getElementById('histDrawdown').innerText";
   const text = async () => clean(await page.evaluate(drawdown));
-  const act = async action => clean(await readAfterPaint(page, action, drawdown));
-  const click = (selector, shiftKey = false) => act(
-    `document.querySelector('${selector}').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shiftKey} }))`);
-  const key = (selector, key) => act(
-    `document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '${key}' }))`);
+  const { click, key } = historySummaryControls(page, 'histDrawdown');
   const phone = { width: 360, height: 844, mobile: true }, desktop = { width: 1440, height: 900, mobile: false };
   async function checkLayout(viewport, theme) {
     const { scheme, size, fits, problems } = await page.evaluate(`({

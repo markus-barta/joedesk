@@ -7,7 +7,7 @@
 // (scripts/browser/header-nav.mjs, the P3/P5 sweeps) owns pixels.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import { createContext, runInContext, Script } from 'node:vm';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { probeHeaderFits } from '../scripts/browser/header-nav.mjs';
@@ -25,6 +25,9 @@ const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8
 const doc = htmlDocument(html);
 const elements = node => node.children.filter(child => typeof child !== 'string');
 const DESK = { screen: 'desk', anchor: null, query: '', known: false };
+
+// A simulated page installs a writer that closes over its whole VM and DOM.
+afterEach(() => onAddress(undefined));
 
 test('routes: a screen, an anchor to scroll to and the screen’s own query; anything else is Desk', () => {
   assert.deepEqual(SCREENS, ['desk', 'results', 'settings', 'system']);
@@ -281,11 +284,16 @@ function headerProbePage({ failAudit = false } = {}) {
   const context = {
     document: {
       createElement: tag => { assert.equal(tag, 'style'); return style; },
-      getElementById: id => { assert.equal(id, 'modeLabel'); return { getBoundingClientRect: () => ({ width: 80 }) }; },
+      getElementById: id => {
+        if (id === 'hdrHealth') return buttons[0];
+        assert.equal(id, 'modeLabel');
+        return { getBoundingClientRect: () => ({ width: 80 }) };
+      },
       head: { append: node => { assert.equal(node, style); attached = true; } },
       querySelector: selector => { assert.equal(selector, '.top-in'); return header; },
       querySelectorAll: selector => { assert.equal(selector, '.top-in button'); return buttons; },
     },
+    getComputedStyle: () => ({ marginLeft: '0px', flexShrink: '0', minWidth: 'auto' }),
     requestAnimationFrame: done => queueMicrotask(() => {
       if (pending !== null) { header.dataset.fit = pending; pending = null; }
       // 18 px padding, unchanged by width-based growth. Padding-only growth
@@ -603,8 +611,14 @@ test('Results switches views in one step and old History shortcuts reveal the re
     if (before) Object.defineProperty(globalThis, 'document', before); else delete globalThis.document;
     Object.assign(HS, saved);
     onRoute('results', undefined);
+    results.requestResultsRoute('');
   });
-  const page = htmlDocument(html), $ = selector => page.querySelector(selector);
+  const page = htmlDocument(html);
+  // Both panels stay mounted. Index fixed IDs once, but look up changing
+  // selectors (current, pressed and open) against the live nodes each time.
+  const ids = new Map(page.querySelectorAll('[id]').map(el => [el.id, el]));
+  page.getElementById = id => ids.get(id) ?? null;
+  const $ = selector => /^#[\w-]+$/.test(selector) ? page.getElementById(selector.slice(1)) : page.querySelector(selector);
   Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
   page.body = $('body');
   let click, reads = 0, scrolled = false;

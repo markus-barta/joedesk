@@ -20,19 +20,19 @@ const { createFeed } = await import('../public/joe/feed.js');
 const DAY = 864e5, START = Date.parse('2026-10-01T00:00:00.000Z');
 const iso = ms => new Date(ms).toISOString();
 const fields = ['equity', 'dayPnl', 'openPnl', 'totalPnl'];
+const fx = immutableJson({ base: 'USD', quote: 'EUR', rate: '0.90000001', source: 'é'.repeat(71), observedAt: iso(START) });
+const accounting = immutableJson({ periodStart: iso(START), method: 'execution-fifo-net-current-fx', detail: 'é'.repeat(240) });
 function largePoint(t) {
-  const money = amount => Object.fromEntries(fields.map(f => [f, { amount, currency: 'EUR', fx: {
-    base: 'USD', quote: 'EUR', rate: '0.90000001', source: 'é'.repeat(71), observedAt: iso(START),
-  } }]));
+  const money = amount => Object.fromEntries(fields.map(f => [f, { amount, currency: 'EUR', fx }]));
   return { t: iso(t), desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, {
-    money: money('5000.12345678'), accounting: { periodStart: iso(START), method: 'execution-fifo-net-current-fx', detail: 'é'.repeat(240) },
+    money: money('5000.12345678'), accounting,
     historyBasis: `${id}.paper.v2xxxxx`,
   }])), totals: money('15000.37037034') };
 }
 const historyValue = points => ({ schema: CONTRACTS.contracts.history, seq: 1, generatedAt: points.at(-1).t,
   receivedAt: points.at(-1).t, points, sizeBytes: 0 });
 function appendLarge(previous, t, continuity) {
-  const p = largePoint(t), states = {};
+  const p = { ...flat, t: iso(t) }, states = {};
   for (const id of hm.DESK_IDS) for (const f of fields) states[`desks.${id}.${f}`] = { state: 'fresh', value: p.desks[id].money[f] };
   for (const f of fields) states[`today.${f}`] = { state: 'fresh', value: p.totals[f] };
   return appendHistory(previous, { generatedAt: p.t, desks: hm.DESK_IDS.map(id => ({ id, ...p.desks[id] })) }, states, p.t, continuity);
@@ -51,7 +51,7 @@ function flatRows(count, step) {
 let initial;
 function seedValue() {
   if (initial) return initial;
-  const value = historyValue(flatRows(1231, 900e3));
+  const value = historyValue(immutableJson(flatRows(1231, 900e3)));
   measureHistory(value);
   assertHistory(value);
   initial = immutableJson(value);
@@ -64,18 +64,23 @@ let template;
 function seedForWrite(dir) {
   if (!template) {
     const limit = SCHEMAS.history.properties.points.maxItems;
+    // One run of exact balances produces the proof. Only timestamps are
+    // needed to fill the rest of the page and trigger thinning on append.
+    const balances = { j: { money: { equity: { amount: '5000', currency: 'EUR' } } } };
+    const exactRows = 120;
     const points = Array.from({ length: limit }, (_, i) => ({
-      t: iso(START + i * 30000), desks: { j: { money: { equity: { amount: '5000', currency: 'EUR' } } } }, totals: {},
+      t: iso(START + i * 30000), desks: i < exactRows ? balances : {}, totals: {},
     }));
     const value = historyValue(points);
     assert.ok(measureHistory(value) < HISTORY_WARNING);
     assertHistory(value);
     const file = join(newStore(), 'history-state.json');
     atomicWrite(file, historyEnvelope(value), HISTORY_CAP);
-    template = { file, now: iso(START + limit * 30000) };
+    template = { file, now: iso(START + limit * 30000), bytes: readFileSync(file),
+      exactInterval: [points[0].t, points[exactRows - 1].t] };
   }
   copyFileSync(template.file, join(dir, 'history-state.json'));
-  return template.now;
+  return template;
 }
 function ingress(now) {
   const data = structuredClone(fixture.data); delete data.receivedAt;
@@ -86,9 +91,9 @@ const noData = cols => hm.missingBands(hm.DESK_IDS.map(id => hm.continuitySeries
 
 test('JOED-145: the gate’s 1,231 large rows at 900 seconds keep recording beyond 14 days', t => {
   // Every row includes all 16 money/FX cells and maximal bookkeeping detail.
-  let history = { ...seedValue() };
+  let history = seedValue();
   const continuity = emptyContinuity(1);
-  assert.ok(measureHistory(history) >= HISTORY_WARNING);
+  assert.ok(history.sizeBytes >= HISTORY_WARNING);
   assert.ok(history.sizeBytes < HISTORY_CAP);
   t.diagnostic(`gate starting store: ${history.points.length} rows, ${history.sizeBytes} bytes`);
   for (let i = 1231; i <= 16 * 96; i++) {
@@ -211,8 +216,7 @@ for (const kind of ['missing', 'corrupt', 'future', 'oversized', 'wrong-sequence
 });
 
 for (const failure of ['sidecar', 'sidecar-committed', 'history', 'history-committed']) test(`JOED-145: ${failure} write failure cannot attach claims to a different history sequence`, () => {
-  const dir = newStore(), now = seedForWrite(dir);
-  const original = readFileSync(join(dir, 'history-state.json'));
+  const dir = newStore(), { now, bytes: original, exactInterval } = seedForWrite(dir);
   const model = createReadModel({ dataDir: dir, clock: () => now, write(file, ...args) {
     if (file.endsWith(failure.startsWith('sidecar') ? 'history-continuity.json' : 'history-state.json')) {
       if (failure.endsWith('-committed')) { atomicWrite(file, ...args); throw Object.assign(new Error('fsync'), { committed: true }); }
@@ -228,18 +232,17 @@ for (const failure of ['sidecar', 'sidecar-committed', 'history', 'history-commi
   if (failure !== 'history-committed') {
     assert.deepEqual(readFileSync(join(dir, 'history-state.json')), original);
     assert.deepEqual(cold.historyContinuity().intervals, []);
-  } else assert.ok(cold.historyContinuity().intervals.length);
+  } else assert.deepEqual(cold.historyContinuity().intervals[0], exactInterval);
 });
 
 test('JOED-145: sibling GET is protected, read-only, uncached and uses the History security headers', async t => {
-  const dir = newStore(), now = seedForWrite(dir);
+  const dir = newStore(), { now, exactInterval } = seedForWrite(dir);
   const server = createJoeServer({ dataDir: dir, clock: () => now });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => new Promise((resolve, reject) => {
+  t.after(() => server.listening && new Promise((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve());
     server.closeAllConnections();
   }));
+  await once(server.listen(0, '127.0.0.1'), 'listening');
   const base = `http://127.0.0.1:${server.address().port}/joe/`, headers = { 'x-auth-request-user': 'joed145-fixture' };
   const route = base + 'history-continuity.json';
   assert.equal((await fetch(route)).status, 401);
@@ -254,7 +257,7 @@ test('JOED-145: sibling GET is protected, read-only, uncached and uses the Histo
   const body = await response.json();
   assert.deepEqual(Object.keys(body).sort(), ['historySeq', 'intervals', 'schema']);
   assert.equal(body.schema, CONTINUITY_SCHEMA); assert.equal(validContinuity(body), true);
-  assert.ok(body.intervals.length > 0, 'the append produced real continuity evidence');
+  assert.deepEqual(body.intervals[0], exactInterval, 'the append proved the run of exact balances');
   assert.deepEqual(body, server.readModel.historyContinuity());
   const release = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
   assert.equal((await fetch(base + `v/${release.version}/history-continuity.js`)).status, 200);
@@ -277,11 +280,14 @@ test('JOED-145: real worker transfer and page fallback use the sidecar, includin
   const raw = flatRows(3 * 2880, 30e3);
   const full = compactHistory(raw), value = historyValue(full.points); value.compactedThrough = value.generatedAt; measureHistory(value);
   let sidecar = { ...emptyContinuity(value.seq), intervals: full.intervals }, status = 200;
-  const calls = [];
+  // The worker and page must parse a fresh response each time. Only the
+  // sidecar changes between reads of this same History receipt.
+  const historyBody = JSON.stringify(value), calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push([String(url), init]);
     const continuity = String(url).includes('history-continuity.json');
-    return Response.json(continuity ? sidecar : value, { status: continuity ? status : 200, headers: { 'X-Joe-Server-Now': value.receivedAt } });
+    return new Response(continuity ? JSON.stringify(sidecar) : historyBody, { status: continuity ? status : 200,
+      headers: { 'Content-Type': 'application/json', 'X-Joe-Server-Now': value.receivedAt } });
   };
   const replies = [];
   globalThis.self = { postMessage(data, transfer) { replies.push(structuredClone(data, { transfer })); } };

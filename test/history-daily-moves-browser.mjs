@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
-import { ACTOR, NOW, at, measureHistory, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun, fixedBoardWidths } from '../scripts/browser/board-run.mjs';
+import { ACTOR, NOW, at, measureHistory } from '../scripts/browser/board.mjs';
+import { fixedBoardWidths } from '../scripts/browser/board-run.mjs';
 import { openIsolatedPage } from '../scripts/browser/settings-checks.mjs';
-import { launch } from '../scripts/browser/cdp.mjs';
-import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { historySummaryControls, startHistoryRun } from '../scripts/browser/history-controls.mjs';
 import { load, screenshot, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 const money = amount => ({ equity: { amount: String(amount), currency: 'EUR' } });
@@ -23,11 +22,7 @@ test('daily moves follow History’s window and selection alongside comparison a
   const history = { schema: CONTRACTS.contracts.history, generatedAt: NOW, receivedAt: NOW, seq: points.length, points };
   measureHistory(history);
   assert.equal(validateContract('history', history).ok, true);
-  const board = await startBoard({ history });
-  let browser;
-  t.after(() => closeBoardRun(browser, [board]));
-  board.setNow(NOW);
-  browser = await launch({ commandTimeout: 30000 });
+  const { board, browser } = await startHistoryRun(t, { history });
   await Promise.all(THEMES.map(theme => t.test(theme, () => checkTheme(board, browser, theme))));
 });
 
@@ -35,11 +30,7 @@ async function checkTheme(board, browser, theme) {
   const page = await openIsolatedPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
   const clean = value => value.replace(/\s+/g, ' ').trim();
   const text = id => `document.getElementById('${id}')?.innerText ?? ''`;
-  const act = async action => clean(await readAfterPaint(page, action, text('histDailyMoves')));
-  const click = (selector, shiftKey = false) => act(
-    `document.querySelector('${selector}').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: ${shiftKey} }))`);
-  const key = (selector, key) => act(
-    `document.querySelector('${selector}').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: '${key}' }))`);
+  const { click, key } = historySummaryControls(page, 'histDailyMoves');
   async function checkLayout(viewport) {
     const layout = await page.evaluate(`(() => {
       const group = document.getElementById('histDailyMoves'), box = group.getBoundingClientRect();

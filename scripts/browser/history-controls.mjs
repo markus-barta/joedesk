@@ -10,8 +10,30 @@
 // the address, Controls with the vertical axis, the first-visit hint, label
 // spacing and the phone's one row) is historyDesignChecks.
 // Reduced motion disables glides. Input can still schedule a later draw.
-import { waitFor, load, withCleanup } from './shots.mjs';
+import { NOW, at, startBoard } from './board.mjs';
+import { closeBoardRun } from './board-run.mjs';
+import { launch } from './cdp.mjs';
+import { waitFor, load, runBoth, withCleanup } from './shots.mjs';
 import { clickAndPaint, readAfterPaint } from './gate.mjs';
+
+// One board and Chrome per standalone test, shared by its themes and widths.
+// Wait for both starts even on failure so teardown sees every live resource.
+export async function startHistoryRun(t, { history, snapshot }) {
+  let board, browser;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
+  await runBoth(async () => {
+    browser = await launch({ commandTimeout: 30000 });
+  }, async () => {
+    board = await startBoard({ history });
+    board.setNow(NOW);
+    if (snapshot) {
+      const { body } = await board.push(snapshot);
+      if (body.historyReason) throw new Error(`History fixture failed: ${body.historyReason}`);
+      board.setNow(at(NOW, 9));
+    }
+  });
+  return { board, browser };
+}
 
 const MOD = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
 const CODE = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Home: 36, End: 35, PageUp: 33, PageDown: 34, Tab: 9, Escape: 27, '+': 187, '-': 189, 0: 48 };
@@ -19,8 +41,33 @@ const KEY_CODE = { '+': 'Equal', '-': 'Minus', 0: 'Digit0' };
 export async function press(page, key, modifiers = 0) {
   const text = key.length === 1 ? { text: key } : {};
   const base = { key, code: KEY_CODE[key] ?? key, windowsVirtualKeyCode: CODE[key], modifiers };
-  await page.s('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...text });
-  await page.s('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+  await withCleanup(() => page.s('Input.dispatchKeyEvent', { type: 'keyDown', ...base, ...text }),
+    () => page.s('Input.dispatchKeyEvent', { type: 'keyUp', ...base }), 'History key press and release failed');
+}
+
+// Desk, measure and range clicks render in the handler. Let the text
+// observer run before reading innerText. Slider keys queue a frame first.
+async function readSummary({ id, selector, key, shiftKey }) {
+  const control = document.querySelector(selector);
+  if (!control) throw new Error('Missing History control: ' + selector);
+  if (key !== undefined) {
+    control.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key }));
+    await new Promise(requestAnimationFrame);
+  } else {
+    control.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+    await Promise.resolve();
+  }
+  const summary = document.getElementById(id);
+  if (!summary && id === 'histDailyMoves') return ''; // Removed for a single day.
+  return summary.innerText.replace(/\s+/g, ' ').trim();
+}
+
+export function historySummaryControls(page, id) {
+  const act = input => page.evaluate(`(${readSummary})(${JSON.stringify({ id, ...input })})`);
+  return {
+    click: (selector, shiftKey = false) => act({ selector, shiftKey }),
+    key: (selector, key) => act({ selector, key }),
+  };
 }
 
 // The drawn window, the kept range, the controls' state and the strip's boxes.
@@ -47,9 +94,9 @@ const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 
 export async function drag(page, from, to, { steps = 6, modifiers = 0 } = {}) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y, modifiers });
-  await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1, modifiers });
   let at = from;
   await withCleanup(async () => {
+    await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1, modifiers });
     for (let i = 1; i <= steps; i++) {
       const next = { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps };
       await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', ...next, button: 'left', buttons: 1, modifiers });
@@ -62,15 +109,15 @@ async function wheel(page, at, { deltaX = 0, deltaY = 0, modifiers = 0 } = {}) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX, deltaY, modifiers });
 }
 async function swipe(page, from, to, steps = 8) {
-  await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y }] });
   try {
+    await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y }] });
     for (let i = 1; i <= steps; i++) {
       await page.s('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps }] });
     }
     await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   } catch (error) {
     try { await page.s('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] }); }
-    catch (cleanup) { throw new AggregateError([error, cleanup], 'History swipe and cancellation failed'); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], `History swipe and cancellation failed: ${error?.message ?? error}`); }
     throw error;
   }
 }
@@ -637,12 +684,11 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     s = await pan(await view());
     const footMoves = moves(before, await rects(FOOT));
     check('JOED-154', `${tag}: the first drag or swipe retires the hint, and nothing moves`, s.hint.seen && s.hint.visibility === 'hidden' && !footMoves.length, { hint: s.hint, moved: footMoves });
-    await load(page, base, 'history', { direct: true });
-    s = await state();
-    check('JOED-154', `${tag}: once retired the hint stays away after a reload`, s.hint.seen && s.hint.visibility === 'hidden', s.hint);
-    // An address opens its view, also while History is shown.
+    // Reload through a deep link so both the retired hint and the incoming
+    // filters are checked on a fresh document before changing the hash live.
     await load(page, base, 'history?range=day&desk=j,joel&mode=money', { direct: true });
     s = await state();
+    check('JOED-154', `${tag}: once retired the hint stays away after a reload`, s.hint.seen && s.hint.visibility === 'hidden', s.hint);
     check('JOED-154', `${tag}: #history?range=day&desk=j,joel&mode=money opens that view`, s.pressedRange.join() === '1d' && s.pressedDesks.join() === 'j,joel' && s.measure === 'money' &&
       s.axis === 'auto' && s.hash === '#results?view=curve&range=day&desk=j,joel&mode=money', s);
     await page.evaluate(`location.hash = '#history?range=week&desk=all&mode=change'`);
