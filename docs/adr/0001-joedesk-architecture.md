@@ -3123,3 +3123,19 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 90: Speed up P3, P5 and Results browser checks and harden failure cleanup (#434). Speed up Desk sessions and Settings tests and harden browser cleanup (#435). Speed up Results and Desk tests and harden browser cleanup (#436). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 91 candidate
+
+Reserved `261225091454.0.0` at `2026-12-25T09:14:54Z` using `inspr-calver-3`, stable sequence 91.
+The release ticket is `null`. The base is `26edd7ec13a9051ae11b12c12fc34b8984a773c9`.
+
+- #437 Speed up board fixtures and UI checks and harden browser cleanup and offline writes (`e282c40d5c101ac38db9a7b20d859b6b7057eaef`)
+- #438 Speed up History and Header-Nav CI checks and harden browser cleanup (`9857b0d1fae2eb4393b6d6e1f3397d788d564468`)
+- #439 Speed up signed-out CI and cancel sibling shards on invalid reports (`50c225959c6045b5fa8073133d207fff41710282`)
+
+Sequence 90 (`261225074838.0.0`) was published on `main` at `f902f2f6d139f38146eb4ed6afee2343219f487a` by PR #440 and live on csb0 since 2026-12-25 10:14 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 91: Speed up board fixtures and UI checks and harden browser cleanup and offline writes (#437). Speed up History and Header-Nav CI checks and harden browser cleanup (#438). Speed up signed-out CI and cancel sibling shards on invalid reports (#439). The contract set is unchanged.
+
+Publication and deployment require separate approval.
