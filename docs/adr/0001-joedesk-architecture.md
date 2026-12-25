@@ -3107,3 +3107,19 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 89: Speed up browser budget attribution and harden CI probe and quiet-host checks (#425). Speed up Results and static CI tests and harden offline input handling (#426). Speed up P4 and P6 browser checks and harden signed-out runners (#427). Harden release evidence and browser checks, speed up verification tests (#424). Speed up release and workflow checks and harden CI evidence handling (#431). Speed up account and History tests and harden browser cleanup (r132-b) (#432). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 90 candidate
+
+Reserved `261225074838.0.0` at `2026-12-25T07:48:38Z` using `inspr-calver-3`, stable sequence 90.
+The release ticket is `null`. The base is `7451467bdb46b71a3412d088242f9066988fdcaf`.
+
+- #434 Speed up P3, P5 and Results browser checks and harden failure cleanup (`76d65b24977227dc00b715095972c1f5eac762d4`)
+- #435 Speed up Desk sessions and Settings tests and harden browser cleanup (`fa723b14d5b1f1cfd4accae8d731cfceca8ff042`)
+- #436 Speed up Results and Desk tests and harden browser cleanup (`b48cff27d6647958ff7d34f56ae1af24037f3829`)
+
+Sequence 89 (`261225052729.0.0`) was published on `main` at `d8affb783109a2ffb9fc4dedd7abdc02ff3e8db7` by PR #433 and live on csb0 since 2026-12-25 07:33 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 90: Speed up P3, P5 and Results browser checks and harden failure cleanup (#434). Speed up Desk sessions and Settings tests and harden browser cleanup (#435). Speed up Results and Desk tests and harden browser cleanup (#436). The contract set is unchanged.
+
+Publication and deployment require separate approval.
