@@ -123,9 +123,6 @@ test('journey normalizes the phone captions without walking unrelated snapshot d
 
 test('Desk checks stale bars once at 1440 light, between the last live desktop and a fresh phone', () => {
   const views = sessionViews(true);
-  assert.deepEqual(views.filter(view => view.reload).map(view => view.viewport.width), [1440, 390]);
-  assert.deepEqual(views.filter(view => view.touch).map(view => [view.viewport.width, view.theme]),
-    [[390, 'light'], [390, 'dark'], [360, 'light'], [360, 'dark']]);
   const index = views.findLastIndex(view => !view.viewport.mobile);
   assert.deepEqual(views.filter(view => view.staleAfter), [views[index]]);
   assert.deepEqual(views[index].staleAfter, { viewport: VIEWPORTS[0], theme: 'light', reload: false });

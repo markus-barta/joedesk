@@ -212,13 +212,13 @@ async function checkBarTaps({ page, check, tag, want }) {
 const alpha = color => { const m = color.match(/^rgba\(.*,\s*([\d.]+)\)$/) ?? color.match(/\/\s*([\d.]+)\)$/); return m ? Number(m[1]) : 1; };
 const overlap = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
 
-// Each touch case returns to Desk and removes its navigation listener.
-// Only crossing the phone boundary needs fresh startup-specific text.
+// A frozen record can be resized and rethemed in place. Start a new document
+// for phone-specific text, and after any visit to Results with its history entry.
 export function sessionViews(live) {
   const views = [];
   for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
     const previous = views.at(-1);
-    const reload = !previous || previous.viewport.mobile !== viewport.mobile;
+    const reload = !previous || previous.viewport.mobile !== viewport.mobile || previous.touch;
     views.push({ viewport, theme, reload, touch: live && viewport.mobile });
   }
   // The stale clock changes the account chart. Exercise it last on desktop
