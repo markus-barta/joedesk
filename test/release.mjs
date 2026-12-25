@@ -129,20 +129,20 @@ test('P6 reservation: one UTC second, no collisions, continued sequence, mixed-e
   const later = reserveVersion({ ...next, version_scheme: 'inspr-calendar-v2' }, laterUTC);
   assert.equal(later.version_scheme, 'inspr-calver-3'); assert.equal(later.release_sequence, next.release_sequence + 1);
 });
-test('release 88: closure names the active candidate version', () => {
+test('release 89: closure names the active candidate version', () => {
   assert.equal(read('release/closure.json').candidate_version, active.version);
 });
-test('release 88: sequence 88 follows deployed 87 and preserves About history', () => {
-  assert.equal(prep.ticket, null, 'no release-88 ticket is recorded; feature and integration PR numbers are not release tickets');
-  assert.equal(next.release_sequence, 88);
+test('release 89: sequence 89 follows deployed 88 and preserves About history', () => {
+  assert.equal(prep.ticket, null, 'no release-89 ticket is recorded; feature and integration PR numbers are not release tickets');
+  assert.equal(next.release_sequence, 89);
   assert.equal(active.status, 'candidate');
-  assert.equal(active.note, "Release 88: Batch History and Phase B browser checks and harden Desk audits (#396). Speed up History and Settings suites and harden fleet and position checks (#400). Fix P3’s one-second fixture flake and batch Desk browser checks (#401). Speed up P5, History and Settings browser checks and harden teardown (#402). Recover collected CDP promises and harden browser CI (#403). Speed up board and account tests and harden UI and feed edge cases (#404). Speed up server contract and Open result tests and fix stale fixture sockets (#405). Speed up account history tests and harden retention, continuity and endpoint contracts (#406). Speed up board settings and feed tests and harden position claims and v1 validation (#407). Speed up history backfill and static checks and harden offline inputs (#410). Speed up browser budget tests and harden probe validation and quiet waits (#409). Speed up account and signed-out tests and cover retention and layout boundaries (#411). Speed up signed-out CI tests and harden browser sharding, scans and cleanup (#408). Speed up CI fixtures and harden release, preview and browser lock checks (#412). Speed up JoeDesk model and history tests and harden boundary cases (#414). Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (#415). Speed up History and Settings browser checks and harden preview capture (#416). Speed up Results tests and harden fixture and gate validation (#417). Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (#413). Harden server history recovery and cut contract test runtime (#419). Harden board settings, fleet validation and gateway health while speeding up CI tests (#418). Speed up browser runner checks and harden CDP, worker reports and cleanup (#422). Speed up Desk and account tests and harden browser checks (r129-b) (#423). Harden JoeDesk contract validation and client feed recovery (#420). Fix shared tooltip teardown in CI and speed up feed and navigation checks (#428). Speed up board sweeps and harden browser preview capture (#429). The contract set is unchanged.");
+  assert.equal(active.note, "Release 89: Speed up browser budget attribution and harden CI probe and quiet-host checks (#425). Speed up Results and static CI tests and harden offline input handling (#426). Speed up P4 and P6 browser checks and harden signed-out runners (#427). Harden release evidence and browser checks, speed up verification tests (#424). Speed up release and workflow checks and harden CI evidence handling (#431). Speed up account and History tests and harden browser cleanup (r132-b) (#432). The contract set is unchanged.");
   assert.deepEqual(oldRelease, {
-    product: 'JoeDesk', version_scheme: 'inspr-calver-3', version: '261224111726.0.0',
-    release_channel: 'stable', release_sequence: 87, status: 'published-candidate',
-    source_branch: 'main', source_commit: 'f96378b7c18f8296c0b5649f9d0b2054999199b3',
+    product: 'JoeDesk', version_scheme: 'inspr-calver-3', version: '261225011941.0.0',
+    release_channel: 'stable', release_sequence: 88, status: 'published-candidate',
+    source_branch: 'main', source_commit: '36a7e87f2a1d8ec6fec9e5235a2bf6022ed365f3',
     release_set_ticket: null, disposition: 'deployed', deployed: true,
-    note: 'live on csb0 since 2026-12-24 22:32 Europe/Vienna; /joe/healthz verified; no adoption record in this repository',
+    note: 'live on csb0 since 2026-12-25 05:24 Europe/Vienna; /joe/healthz verified; no adoption record in this repository',
   });
   // Sequence 46 stays adopted; its supplied record is kept byte for byte.
   const adoption = read('adoption/261111154448.0.0.json');
@@ -188,6 +188,7 @@ test('release 88: sequence 88 follows deployed 87 and preserves About history', 
   assert.equal(fs.existsSync(new URL('../adoption/261224002700.0.0.json', import.meta.url)), false);
   assert.equal(fs.existsSync(new URL('../adoption/261224070413.0.0.json', import.meta.url)), false);
   assert.equal(fs.existsSync(new URL('../adoption/261224111726.0.0.json', import.meta.url)), false);
+  assert.equal(fs.existsSync(new URL('../adoption/261225011941.0.0.json', import.meta.url)), false);
   assert.equal(adoption.version, '261111154448.0.0');
   assert.equal(adoption.release_sequence, 46);
   assert.equal(adoption.source.commit, '6d5d25708206abeb0e4cb1e9bade7c11ed6f51b7');
@@ -195,9 +196,9 @@ test('release 88: sequence 88 follows deployed 87 and preserves About history', 
   assert.equal(adoption.adopted_at, '2026-11-12T10:30:54Z');
   assert.deepEqual(prep.anchor, { legacy_scheme: 'calendar', last_legacy_version: '26.09.21.12.00',
     last_legacy_sequence: 23, first_calendar_version: '261016151218.0.0', first_calendar_sequence: 24 });
-  assert.equal(lastDeployed.version, '261224111726.0.0');
-  assert.equal(lastDeployed.release_sequence, 87);
-  assert.equal(lastDeployed.note, 'live on csb0 since 2026-12-24 22:32 Europe/Vienna; /joe/healthz verified; no adoption record in this repository');
+  assert.equal(lastDeployed.version, '261225011941.0.0');
+  assert.equal(lastDeployed.release_sequence, 88);
+  assert.equal(lastDeployed.note, 'live on csb0 since 2026-12-25 05:24 Europe/Vienna; /joe/healthz verified; no adoption record in this repository');
   const releaseContracts = read('release/contracts.json');
   assert.equal(releaseContracts.manifest_revision, 12);
   assert.equal(releaseContracts.contract_set_sha256, '67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8');
@@ -218,221 +219,226 @@ test('release 88: sequence 88 follows deployed 87 and preserves About history', 
     active.note,
   ]);
   assert.deepEqual(ui.VERSION_HISTORY[1], {
-    version: oldRelease.version, versionScheme: 'inspr-calver-3', date: '2026-12-24',
+    version: oldRelease.version, versionScheme: 'inspr-calver-3', date: '2026-12-25',
+    title: "Release 88 · #396, #400, #401, #402, #403, #404, #405, #406, #407, #410, #409, #411, #408, #412, #414, #415, #416, #417, #413, #419, #418, #422, #423, #420, #428, #429",
+    changes: ["Release 88: Batch History and Phase B browser checks and harden Desk audits (#396). Speed up History and Settings suites and harden fleet and position checks (#400). Fix P3’s one-second fixture flake and batch Desk browser checks (#401). Speed up P5, History and Settings browser checks and harden teardown (#402). Recover collected CDP promises and harden browser CI (#403). Speed up board and account tests and harden UI and feed edge cases (#404). Speed up server contract and Open result tests and fix stale fixture sockets (#405). Speed up account history tests and harden retention, continuity and endpoint contracts (#406). Speed up board settings and feed tests and harden position claims and v1 validation (#407). Speed up history backfill and static checks and harden offline inputs (#410). Speed up browser budget tests and harden probe validation and quiet waits (#409). Speed up account and signed-out tests and cover retention and layout boundaries (#411). Speed up signed-out CI tests and harden browser sharding, scans and cleanup (#408). Speed up CI fixtures and harden release, preview and browser lock checks (#412). Speed up JoeDesk model and history tests and harden boundary cases (#414). Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (#415). Speed up History and Settings browser checks and harden preview capture (#416). Speed up Results tests and harden fixture and gate validation (#417). Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (#413). Harden server history recovery and cut contract test runtime (#419). Harden board settings, fleet validation and gateway health while speeding up CI tests (#418). Speed up browser runner checks and harden CDP, worker reports and cleanup (#422). Speed up Desk and account tests and harden browser checks (r129-b) (#423). Harden JoeDesk contract validation and client feed recovery (#420). Fix shared tooltip teardown in CI and speed up feed and navigation checks (#428). Speed up board sweeps and harden browser preview capture (#429). The contract set is unchanged."],
+  });
+  assert.deepEqual(ui.VERSION_HISTORY[2], {
+    version: '261224111726.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-24',
     title: "Release 87 · #390, #391, #392, #393, #395",
     changes: ["Release 87: Protect retained history, harden offline writes and batch static checks (#390). Reduce browser CI round trips and harden CDP sessions and worker reports (#391). Overlap long UI and history checks and harden test teardown (#392). Speed up release-set verification and harden smoke checks, browser locks and board sweeps (#393). Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (#395). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[2], {
+  assert.deepEqual(ui.VERSION_HISTORY[3], {
     version: '261224070413.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-24',
     title: "Release 86 · #387, #388",
     changes: ["Release 86: Speed up P3/P5 browser checks and harden board cleanup (#387). Speed up JoeDesk browser checks and harden reloads, fixtures and focus assertions (#388). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[3], {
+  assert.deepEqual(ui.VERSION_HISTORY[4], {
     version: '261224002700.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-24',
     title: "Release 85 · #381, #382, #383, #385",
     changes: ["Release 85: Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[4], {
+  assert.deepEqual(ui.VERSION_HISTORY[5], {
     version: '261223205457.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-23',
     title: "Release 84 · #364, #367, #365, #370, #371, #372, #376, #379, #378, #369, #368, #373, #374, #375, #377",
     changes: ["Release 84: Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[5], {
+  assert.deepEqual(ui.VERSION_HISTORY[6], {
     version: '261223102446.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-23',
     title: "Release 83 · #350, #351, #349, #352, #353, #354, #355, #357, #356, #359, #358, #360, #362, #363, #361",
     changes: ["Release 83: Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[6], {
+  assert.deepEqual(ui.VERSION_HISTORY[7], {
     version: '261222092530.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-22',
     title: "Release 82 · #346, #347",
     changes: ["Release 82: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[7], {
+  assert.deepEqual(ui.VERSION_HISTORY[8], {
     version: '261221211913.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-21',
     title: "Fix r78 review findings: USD average size, Results coverage window, and History streak",
     changes: ["Release 81: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[8], {
+  assert.deepEqual(ui.VERSION_HISTORY[9], {
     version: '261221022505.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-21',
     title: "Release 80 · #336, #337, #338",
     changes: ["Release 80: Results: best and worst trade (r101-a) (#336). Desk: open positions count per desk (r101-b) (#337). Fix JOED-173 fix3 snapshot timeout under release local checks (r103-a) (#338). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[9], {
+  assert.deepEqual(ui.VERSION_HISTORY[10], {
     version: '261220144810.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-20',
     title: "Release 79 · #333, #334",
     changes: ["Release 79: Desk: per-desk time since last trade (r99-a) (#333). Account: max drawdown over selected range (r99-b) (#334). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[10], {
+  assert.deepEqual(ui.VERSION_HISTORY[11], {
     version: '261220084908.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-20',
     title: "Release 78 · #316, #317, #318, #322, #312, #315, #319, #320, #324, #326, #327, #328, #329, #330, #331, #321",
     changes: ["Release 78: Speed up board fixtures and Account hero browser checks (r91-b) (#316). Speed up the P5 gate browser checks by 24% locally (r92-b) (#317). Speed up phase-b browser checks by reusing settled Desk views (r92-a) (#318). r94-b · Speed up P3 Desk browser sessions (#322). Show average up and down days in the visible Account window (#312). Show open paper positions ahead, behind and average size by desk (r91-a) (#315). Show average win, average loss and current streak in Results (r93-a) (#319). r93-b · Show up and down days and the current streak in History (#320). r95-a · Speed up P3 header navigation browser checks (#324). r95-b: Speed up Board and Results browser budget checks (#326). r96-a: Speed up Chrome startup, CDP commands and page setup (#327). r96-b: Speed up browser contract smoke and Results gate orchestration (#328). r97-b · Speed up P5 Settings browser checks (#329). r97-a · Speed up P6 viewport and signed-out browser checks (#330). CI: run release-set and docker on hosted Ubuntu (agm2 runner starvation) (#331). Settings: show closed paper trade coverage (r94-a) (#321). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[11], {
+  assert.deepEqual(ui.VERSION_HISTORY[12], {
     version: '261219152704.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-19',
     title: "Release 77 · #305, #308, #313, #307, #310, #311",
     changes: ["Release 77: Speed up P3 History and Desk browser checks (#305). Speed up static board UI checks by removing redundant scans and copies (#308). r90-b · Speed up P4 Results browser checks (#313). Results: show closed paper trades by desk in Trade profile (r88-a) (#307). History: show the best and worst days without reporting gaps (r89-a) (#310). r89-b — Show paper history coverage in Settings (#311). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[12], {
+  assert.deepEqual(ui.VERSION_HISTORY[13], {
     version: '261219092917.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-19',
     title: "Release 76 · #295, #296, #299, #292, #293, #297, #304, #303, #300, #301",
     changes: ["Release 76: Speed up P6 browser checks and preserve all 18 screenshots (r82-a) (#295). r80-a: Reduce repeated work in the signed-out browser gate (#296). r83-a: Speed up synthetic preview capture in CI (#299). Rank desks by euro change in the visible History window (r81-b) (#292). r83-b · Summarize feed and broker readiness in Settings (#293). Results: show Long vs Short in Trade profile (r84-a) (#297). r87-a · Speed up the P5 Settings browser gate (#304). r86 · Retain paper history without age pruning, isolate desk faults and import historical observations (#303). Account · Show distance from the visible window high (r85-a) (#300). Desk: Show the largest symbol’s share and oldest open position (r84-b) (#301). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[13], {
+  assert.deepEqual(ui.VERSION_HISTORY[14], {
     version: '261219032050.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-19',
     title: "Release 75 · #285, #286, #287, #288, #290, #291",
     changes: ["Release 75: r78-a · Speed up the P4 Results browser gate (#285). r79-b: Speed up the package CI test suites (#286). Speed up P3 browser checks by balancing groups and reusing sweep settings (#287). Results: show top winning and losing symbols (r80-b) (#288). Show Long, Short and net exposure in Desk open positions (r81-a) (#290). r82-b · Show up days and the current streak in the Account window (#291). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[14], {
+  assert.deepEqual(ui.VERSION_HISTORY[15], {
     version: '261218211634.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-18',
     title: "Release 74 · #275, #276, #284, #277, #278, #279, #280, #281",
     changes: ["Release 74: Cut CI preview time by 39.5% locally with parallel proxy and actor captures (#275). Run signed-in P6 desktop and phone checks in parallel on 4+ CPUs (#276). r78-b · Speed up the P5 Settings browser gate (#284). Show best and worst days in the visible Account window (#277). History: summarize daily moves in the visible window (#278). Results: summarize active trading days in Trade profile (r76-b) (#279). r77-b · Show paper desk check-ins and runtime status in Settings (#280). Desk: Show unrealized P&L movers for open paper positions (#281). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[15], {
+  assert.deepEqual(ui.VERSION_HISTORY[16], {
     version: '261218154345.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-18',
     title: "Release 73 · #273, #265, #268, #270, #271",
     changes: ["Release 73: Cut signed-out PR browser time by 16.5% with a third browser slot (#273). Show maximum drawdown and recovery for the visible History window (#265). Show a Trade profile for the selected Results period and desks (#268). Show open paper exposure and concentration in Desk positions (#270). Show feed and broker freshness in Settings (#271). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[16], {
+  assert.deepEqual(ui.VERSION_HISTORY[17], {
     version: '261218113405.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-18',
     title: "Release 72 · #266, #269",
     changes: ["Release 72: Stabilize the History pinch check and speed up functional PNG captures (#266). Show highs, lows and the biggest drop in the visible Account window (#269). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[17], {
+  assert.deepEqual(ui.VERSION_HISTORY[18], {
     version: '261218074104.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-18',
     title: "Release 71 · #262, #264",
     changes: ["Release 71: Speed up browser CI with parallel signed-out widths under one lock (#262). Show gross, fees and net by symbol in paper Results (#264). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[18], {
+  assert.deepEqual(ui.VERSION_HISTORY[19], {
     version: '261218031828.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-18',
     title: "Compare today’s closed paper trades with the week on each desk",
     changes: ["Release 70: Compare today’s closed paper trades with the week on each desk (#261). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[19], {
+  assert.deepEqual(ui.VERSION_HISTORY[20], {
     version: '261217222823.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-17',
     title: "Show elapsed time and gaps in Desk sparklines",
     changes: ["Release 69: Show elapsed time and gaps in Desk sparklines (#259). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[20], {
+  assert.deepEqual(ui.VERSION_HISTORY[21], {
     version: '261217172825.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-17',
     title: "Show what happened and what to check next on each paper desk",
     changes: ["Release 68: Show what happened and what to check next on each paper desk (#257). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[21], {
+  assert.deepEqual(ui.VERSION_HISTORY[22], {
     version: '261217135658.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-17',
     title: "Show each desk’s latest paper trades and after-fee outcomes",
     changes: ["Release 67: Show each desk’s latest paper trades and after-fee outcomes (#254). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[22], {
+  assert.deepEqual(ui.VERSION_HISTORY[23], {
     version: '261217102040.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-17',
     title: "Release 66 · #251, #253, #252",
     changes: ["Release 66: Explain incomplete desk totals and surface rollback and Account History failures (#251). Speed up browser CI with CPU-limited parallel groups and exact DOM reuse (#253). Speed up package tests, OCI builds and release-set verification (#252). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[23], {
+  assert.deepEqual(ui.VERSION_HISTORY[24], {
     version: '261217032824.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-17',
     title: "Withhold incomplete desk totals and correct feed ages and Account History headers",
     changes: ["Release 65: Withhold incomplete desk totals and correct feed ages and Account History headers (#249). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[24], {
+  assert.deepEqual(ui.VERSION_HISTORY[25], {
     version: '261216172247.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-16',
     title: "r64: UX polish (Tick r63 L1 + remaining P-items)",
     changes: ["Release 64: r64: UX polish (Tick r63 L1 + remaining P-items) (#247). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[25], {
+  assert.deepEqual(ui.VERSION_HISTORY[26], {
     version: '261216102805.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-16',
     title: "Release 63 · #242, #244",
     changes: ["Release 63: JoeDesk UX r63-a: Results absorbs History (Curve), Desk · Results nav (#242). JoeDesk UX r63-b: Desk home order and scope lines (#244). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[26], {
+  assert.deepEqual(ui.VERSION_HISTORY[27], {
     version: '261216032215.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-16',
     title: "Release 62 · #238, #239, #240",
     changes: ["Release 62: JoeDesk UX r62-b: Results: Trades tile instead of repeated Result (#238). JoeDesk UX r62-a: Desk polish: info popover, tap targets, empty space (#239). JoeDesk UX r62-c: Settings: section list follows scroll (#240). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[27], {
+  assert.deepEqual(ui.VERSION_HISTORY[28], {
     version: '261215163345.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-15',
     title: "Release 61 · #234, #233, #232, #231",
     changes: ["Release 61: JoeDesk UX a: header freshness pill and Desk caveats (#234). JoeDesk UX b: Settings and System split (#233). JoeDesk UX c: Results tiles and phone collapsed cards (#232). JoeDesk UX d: phone first screen: Today and desks first (#231). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[28], {
+  assert.deepEqual(ui.VERSION_HISTORY[29], {
     version: '261215112047.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-15',
     title: "Release 60 · #221, #224, #225, #222, #223, #226, #227, #228, #229",
     changes: ["Release 60: Keep Results feed health intact on exact retries after Vienna midnight (#221). CI: shard browser tests and skip them for server-only changes (#224). CI: revert browser sharding, keep server-only skip (#225). Results: end the Day chart at the finished day’s exact close (#222). Settings: keep keyboard focus visible in long change reviews (#223). Account: keep the range change and chart on the headline snapshot (#226). Keep History tooltips and crosshairs inside the visible window (#227). Desk and Settings: stop showing board receipt ages as broker checks (#228). Withhold account balances observed after snapshot generation (#229). The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[29], {
+  assert.deepEqual(ui.VERSION_HISTORY[30], {
     version: '261214071025.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-14',
     title: "Focused Settings sections, early upload rejection, accurate History dates",
     changes: ["Release 59: Settings (#216) moves keyboard focus to the destination heading when a section link or Desk's \"set in Settings\" link opens a section, so the next Tab continues there. Inbox writes (#217) reject an over-limit declared Content-Length with 413 before waiting for the body, while chunked writes remain bounded as bytes arrive. History (#218) dates snapped observed values at their observation instant so the tooltip timestamp, crosshair and values agree; all-estimated gaps keep their interpolated pointer time. The contract set is unchanged."],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[30], {
+  assert.deepEqual(ui.VERSION_HISTORY[31], {
     version: '261213220421.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-13',
     title: 'Clear fallback times, protected Fleet evidence, visible saved drafts',
     changes: ['Release 58: Account and History (#211) label repeated Vienna fallback-hour timestamps with CEST or CET across tooltips, axes, accessibility, comparisons and event text, while fallback-day axis labels stay clear. Fleet audit (#212) rejects an invalid complete stored action log before serving or bounded-ring truncation, so propagation cannot silently erase its evidence. Settings (#213) says whether the current draft is saved in this browser and asks before a reload, close or navigation loses changes that are neither saved nor sent. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[31], {
+  assert.deepEqual(ui.VERSION_HISTORY[32], {
     version: '261213152118.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-13',
     title: 'Durable drafts, distinct fallback times, resilient Fleet recovery',
     changes: ['Release 57: Settings (#206) keeps a fleet-settings draft when a newer version is saved, names that version, marks same-setting conflicts and requires review again; saved release-56 drafts are migrated when possible or retained with an explanation. Results (#207) labels repeated Vienna fallback-hour times with CEST or CET so the two real instants stay distinct. Fleet Config (#208) keeps an already-committed normalized config available and enforced while a stranded audit write remains pending for retry and can later finalize. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[32], {
+  assert.deepEqual(ui.VERSION_HISTORY[33], {
     version: '261213080134.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-13',
     title: 'Honest trailing gaps, current config, named settings',
     changes: ['Release 56: Account (#201) tooltips no longer show the last recorded euro value inside a visible trailing no-data interval after recording stops; Fleet Config (#202) reports a valid unrejected static revision as current with its real age instead of calling it fresh; Settings (#203) uses the page\'s setting names in the change log and send messages. The contract set changes to revision 12: Fleet Config healthz adds the state current, and external smoke checks must accept current.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[33], {
+  assert.deepEqual(ui.VERSION_HISTORY[34], {
     version: '261212190328.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-12',
     title: 'Actionable Settings, honest gaps, executor closes',
     changes: ['Release 55: Settings (#196) keeps reasons for refused fleet-setting changes at their fields until fixed; Account (#197) tooltips no longer borrow a recorded close from inside a visible history gap; Results (#198) keeps the executor\'s own daily close for every finished day and uses the board\'s last exact observation only where none was supplied. This corrects release 54\'s note: release 54 (#192) also replaced supplied producer daily closes that differed from the board\'s last exact observation although its note mentioned only omitted ones. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[34], {
+  assert.deepEqual(ui.VERSION_HISTORY[35], {
     version: '261212040337.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-12',
     title: 'Scannable releases, proven Today bases, exact closes',
     changes: ['Release 54: Settings keeps the six newest About releases visible and puts older history in a collapsible disclosure; Today percentage now requires a valid shared receipt instant for its starting cells; an exact per-desk close ledger lets Results use observed daily closes when producer summaries omit them without carrying money across unobserved days. Follow-up #194 removes closed older-release rows from layout and makes manual refresh wait for its pending render, preserving the Settings-overlap and period-hint browser gates. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[35], {
+  assert.deepEqual(ui.VERSION_HISTORY[36], {
     version: '261211103635.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-11',
     title: 'Stronger Settings tests, correct bases and strict inbox bytes',
     changes: ['Release 53: the real board Settings modules now run under plain Node in the test suite (test-only; board behavior is unchanged); History treats a row whose only number is Open result as the start of its bookkeeping basis, so Results cuts at the actual boundary; malformed UTF-8 bytes on the data and Results inboxes are durably rejected without replacing the exact last-good snapshots. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[36], {
+  assert.deepEqual(ui.VERSION_HISTORY[37], {
     version: '261210192410.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-10',
     title: 'Named phone results, exact starts, resilient feeds',
     changes: ['Release 52: phone position rows name their Open result figure; Settings account starts keep every safely representable cent exact in the Since start comparison and basis; aborted authenticated inbox uploads leave last-good feed health and rejection storage unchanged, while complete invalid payloads remain durable rejections. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[37], {
+  assert.deepEqual(ui.VERSION_HISTORY[38], {
     version: '261209215452.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-09',
     title: 'Aligned signed-out grids and clearer holdings',
     changes: ['Release 51: signed-out section labels no longer shift board grids; Positions and Kept holdings separate shared price health from row-level Today\'s-result precision, keep healthy closed summaries quiet, and show short quantities without a duplicate minus; Desk changes omit producer valuation sentences and render v2 reason codes in the board\'s words; the whole-account base-currency chip keeps its spaces. The contract set is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[38], {
+  assert.deepEqual(ui.VERSION_HISTORY[39], {
     version: '261209142652.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-09',
     title: 'Clearer phone market, stricter Results and inbox',
     changes: ['Release 50: on phones the collapsed New York market state gets its own quiet line; Results rejects duplicate daily summaries for the same date and keeps the last good payload through restart; inbox posting fails closed when its token secret cannot be read. Contract revision 11 only rejects more, so its contract-set digest changes to 43bb2a6290c57382ad7c73f45325e2e85b87474da0258947e01b8ca227b32f2f; JOED-149 participants re-vendoring revision 11 target that digest.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[39], {
+  assert.deepEqual(ui.VERSION_HISTORY[40], {
     version: '261209003050.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-09',
     title: 'Safer History, exact large values, clearer dates',
     changes: ['Release 49: History rejects a persisted envelope when its generatedAt and receivedAt receipt clocks disagree; exact account values beyond signed 64-bit are preserved; on tablet and phone, a position update from another day names that day in the holding line.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[40], {
+  assert.deepEqual(ui.VERSION_HISTORY[41], {
     version: '261208140953.0.0', versionScheme: 'inspr-calver-3', date: '2026-12-08',
     title: 'Positions updates name their day',
     changes: ['Release 48: the Positions Updated column names its day when an update is not from today, and Fleet audit keys stay unique as invariant hardening.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[41], {
+  assert.deepEqual(ui.VERSION_HISTORY[42], {
     version: '261119221928.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-19',
     title: 'Inconclusive CI speed checks on an overloaded machine',
     changes: ['Release 47 changes only a CI check: a speed check measured while the build machine is still overloaded is reported as inconclusive instead of failing; board behaviour is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[42], {
+  assert.deepEqual(ui.VERSION_HISTORY[43], {
     version: '261111154448.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-11',
     title: 'Faster signed-out CI checks and nightly Results coverage',
     changes: ['Release 46 changes only CI checks: faster signed-out checks and Results coverage split into a nightly run; board behaviour is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[43], {
+  assert.deepEqual(ui.VERSION_HISTORY[44], {
     version: '261109023132.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-09',
     title: 'Steadier CI timing checks',
     changes: ['Release 45 changes only CI checks; board behaviour is unchanged.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[44], {
+  assert.deepEqual(ui.VERSION_HISTORY[45], {
     version: '261104111323.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-04',
     title: 'Honest account chart gaps',
     changes: [
@@ -440,23 +446,23 @@ test('release 88: sequence 88 follows deployed 87 and preserves About history', 
       'History thinned before this release keeps its old gaps until it ages out within 14 days.',
     ],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[45], {
+  assert.deepEqual(ui.VERSION_HISTORY[46], {
     version: '261101023838.0.0', versionScheme: 'inspr-calver-3', date: '2026-11-01',
     title: 'Clear signed-out figures after returning',
     changes: ['When your sign-in expires, keep clearly frozen figures, including after returning with Back or Forward, and reload to sign in again.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[46], {
+  assert.deepEqual(ui.VERSION_HISTORY[47], {
     version: '261031052151.0.0', versionScheme: 'inspr-calver-3', date: '2026-10-31',
     title: 'Clear signed-out notice',
     changes: ['When your sign-in expires, keep clearly frozen figures and reload to sign in again.'],
   });
   assert.equal(ui.VERSION_HISTORY[1].version, lastDeployed.version);
-  assert.deepEqual(ui.VERSION_HISTORY[47], {
+  assert.deepEqual(ui.VERSION_HISTORY[48], {
     version: '261030154842.0.0', versionScheme: 'inspr-calver-3', date: '2026-10-30',
     title: 'Faster Results switching',
     changes: ['Switch Results views faster while keeping rows readable.'],
   });
-  assert.deepEqual(ui.VERSION_HISTORY[48], {
+  assert.deepEqual(ui.VERSION_HISTORY[49], {
     version: '261030085000.0.0', versionScheme: 'inspr-calver-3', date: '2026-10-30',
     title: 'Exact Results dates and clearer missing values',
     changes: [
@@ -465,27 +471,27 @@ test('release 88: sequence 88 follows deployed 87 and preserves About history', 
       'Get steadier release speed checks by running browser checks one job at a time and recording machine load.',
     ],
   });
-  assert.equal(ui.VERSION_HISTORY[49].version, '261029192345.0.0');
-  assert.equal(ui.VERSION_HISTORY[50].version, '261029075623.0.0');
-  assert.equal(ui.VERSION_HISTORY[51].version, '261028202622.0.0');
-  assert.equal(ui.VERSION_HISTORY[52].version, '261028081016.0.0');
-  assert.equal(ui.VERSION_HISTORY[53].version, '261027124551.0.0');
-  assert.equal(ui.VERSION_HISTORY[54].version, '261026232616.0.0');
-  assert.equal(ui.VERSION_HISTORY[55].version, '261026070713.0.0');
-  assert.equal(ui.VERSION_HISTORY[56].version, '261025221940.0.0');
-  assert.equal(ui.VERSION_HISTORY[57].version, '261025144826.0.0');
-  assert.equal(ui.VERSION_HISTORY[58].version, '261023155418.0.0');
-  assert.equal(ui.VERSION_HISTORY[59].version, '261023100632.0.0');
-  assert.equal(ui.VERSION_HISTORY[60].version, '261021113113.0.0');
-  assert.equal(ui.VERSION_HISTORY[61].version, '261021083537.0.0');
-  assert.equal(ui.VERSION_HISTORY[62].version, '261021015923.0.0');
-  assert.equal(ui.VERSION_HISTORY[63].version, prep.anchor.last_legacy_version);
+  assert.equal(ui.VERSION_HISTORY[50].version, '261029192345.0.0');
+  assert.equal(ui.VERSION_HISTORY[51].version, '261029075623.0.0');
+  assert.equal(ui.VERSION_HISTORY[52].version, '261028202622.0.0');
+  assert.equal(ui.VERSION_HISTORY[53].version, '261028081016.0.0');
+  assert.equal(ui.VERSION_HISTORY[54].version, '261027124551.0.0');
+  assert.equal(ui.VERSION_HISTORY[55].version, '261026232616.0.0');
+  assert.equal(ui.VERSION_HISTORY[56].version, '261026070713.0.0');
+  assert.equal(ui.VERSION_HISTORY[57].version, '261025221940.0.0');
+  assert.equal(ui.VERSION_HISTORY[58].version, '261025144826.0.0');
+  assert.equal(ui.VERSION_HISTORY[59].version, '261023155418.0.0');
+  assert.equal(ui.VERSION_HISTORY[60].version, '261023100632.0.0');
+  assert.equal(ui.VERSION_HISTORY[61].version, '261021113113.0.0');
+  assert.equal(ui.VERSION_HISTORY[62].version, '261021083537.0.0');
+  assert.equal(ui.VERSION_HISTORY[63].version, '261021015923.0.0');
+  assert.equal(ui.VERSION_HISTORY[64].version, prep.anchor.last_legacy_version);
   for (const version of ['261019102825.0.0', prep.anchor.first_calendar_version]) {
     assert.equal(ui.VERSION_HISTORY.some(r => r.version === version), false,
       'About must not imply either superseded candidate was deployed');
   }
 });
-test('release 88 check-release: accepts the reservation and rejects equal or earlier reservations after integrity verification', t => {
+test('release 89 check-release: accepts the reservation and rejects equal or earlier reservations after integrity verification', t => {
   const root = temporary(t), closure = read('release/closure.json');
   for (const name of [...closure.files.map(f => f.path), 'release/closure.json', 'scripts/check-release.mjs']) {
     const target = join(root, name); fs.mkdirSync(join(target, '..'), { recursive: true });
@@ -495,7 +501,7 @@ test('release 88 check-release: accepts the reservation and rejects equal or ear
   const accepted = run();
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(JSON.parse(accepted.stdout).candidate, next.version);
-  for (const [version, reserved_at] of [['261224111726.0.0', '2026-12-24T11:17:26Z'], ['261224111725.0.0', '2026-12-24T11:17:25Z']]) {
+  for (const [version, reserved_at] of [['261225011941.0.0', '2026-12-25T01:19:41Z'], ['261225011940.0.0', '2026-12-25T01:19:40Z']]) {
     const invalid = structuredClone(prep);
     Object.assign(invalid.reservation, { version, reserved_at });
     fs.writeFileSync(join(root, 'release/preparation.json'), JSON.stringify(invalid, null, 2) + '\n');
