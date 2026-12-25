@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261224111726.0.0` (`inspr-calver-3`, stable sequence 87), reserved once at `2026-12-24T11:17:26Z`. Protect retained history, harden offline writes and batch static checks (#390). Reduce browser CI round trips and harden CDP sessions and worker reports (#391). Overlap long UI and history checks and harden test teardown (#392). Speed up release-set verification and harden smoke checks, browser locks and board sweeps (#393). Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (#395). No release-87 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261225011941.0.0` (`inspr-calver-3`, stable sequence 88), reserved once at `2026-12-25T01:19:41Z`. Batch History and Phase B browser checks and harden Desk audits (#396). Speed up History and Settings suites and harden fleet and position checks (#400). Fix P3’s one-second fixture flake and batch Desk browser checks (#401). Speed up P5, History and Settings browser checks and harden teardown (#402). Recover collected CDP promises and harden browser CI (#403). Speed up board and account tests and harden UI and feed edge cases (#404). Speed up server contract and Open result tests and fix stale fixture sockets (#405). Speed up account history tests and harden retention, continuity and endpoint contracts (#406). Speed up board settings and feed tests and harden position claims and v1 validation (#407). Speed up history backfill and static checks and harden offline inputs (#410). Speed up browser budget tests and harden probe validation and quiet waits (#409). Speed up account and signed-out tests and cover retention and layout boundaries (#411). Speed up signed-out CI tests and harden browser sharding, scans and cleanup (#408). Speed up CI fixtures and harden release, preview and browser lock checks (#412). Speed up JoeDesk model and history tests and harden boundary cases (#414). Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (#415). Speed up History and Settings browser checks and harden preview capture (#416). Speed up Results tests and harden fixture and gate validation (#417). Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (#413). Harden server history recovery and cut contract test runtime (#419). Harden board settings, fleet validation and gateway health while speeding up CI tests (#418). Speed up browser runner checks and harden CDP, worker reports and cleanup (#422). Speed up Desk and account tests and harden browser checks (r129-b) (#423). Harden JoeDesk contract validation and client feed recovery (#420). Fix shared tooltip teardown in CI and speed up feed and navigation checks (#428). Speed up board sweeps and harden browser preview capture (#429). No release-88 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261224070413.0.0` / sequence 86,
-published on `main` at `9310fa65f89de70c253bbf351c30034337492a13` by PR #389 and
-live on csb0 since 2026-12-24 10:29 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 86, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261224111726.0.0` / sequence 87,
+published on `main` at `f96378b7c18f8296c0b5649f9d0b2054999199b3` by PR #399 and
+live on csb0 since 2026-12-24 22:32 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 87, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 86 (`261224070413.0.0`) was published on `main` at `9310fa65f89de70c253bbf351c30034337492a13` by PR #389 and
+live on csb0 since 2026-12-24 10:29 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 85 (`261224002700.0.0`) was published on `main` at `f1c868ef7693c9e0fd84bcbdf26b8a2ac4720cc6` by PR #386 and
 live on csb0 since 2026-12-24 04:24 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 84 (`261223205457.0.0`) was published on `main` at `baf669f3c8b53b057792848eec0a6aad47854ccf` by PR #384 and
@@ -160,14 +162,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-87 candidate has not been published. The candidate
+cutover**. The sequence-88 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -217,7 +219,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261224111726.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261225011941.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4626,5 +4628,44 @@ Sequence 86 (`261224070413.0.0`) was published on `main` at `9310fa65f89de70c253
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 87: Protect retained history, harden offline writes and batch static checks (#390). Reduce browser CI round trips and harden CDP sessions and worker reports (#391). Overlap long UI and history checks and harden test teardown (#392). Speed up release-set verification and harden smoke checks, browser locks and board sweeps (#393). Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (#395). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 88 candidate
+
+Reserved `261225011941.0.0` at `2026-12-25T01:19:41Z` using `inspr-calver-3`, stable sequence 88.
+The release ticket is `null`. The base is `478ff54e24eae53c7b77f9e517fe296f8f615a3a`.
+
+- #396 Batch History and Phase B browser checks and harden Desk audits (`6c836edb124cd001b34f034790ce325ed0e8cfed`)
+- #400 Speed up History and Settings suites and harden fleet and position checks (`05f53d693a0ba9274d8ec384bb8a4f723eb30a4c`)
+- #401 Fix P3’s one-second fixture flake and batch Desk browser checks (`447640057f68288de88965b680e5204ee109e050`)
+- #402 Speed up P5, History and Settings browser checks and harden teardown (`7f3e9ad8fe55a1fe9ff13340f40b9dbc4459f579`)
+- #403 Recover collected CDP promises and harden browser CI (`422bd685bb7ecbe9a4774120676b696030edf37f`)
+- #404 Speed up board and account tests and harden UI and feed edge cases (`361c2bc1f3751438f523f52a866549caa4d4e7f2`)
+- #405 Speed up server contract and Open result tests and fix stale fixture sockets (`0087b2216c29528855b612514d2bf52160edb866`)
+- #406 Speed up account history tests and harden retention, continuity and endpoint contracts (`a88d3201ff8ef2486e95b5cc1f2f98f69529893c`)
+- #407 Speed up board settings and feed tests and harden position claims and v1 validation (`433db25a44c908cd2e501d2eb46813da7d82aad5`)
+- #410 Speed up history backfill and static checks and harden offline inputs (`b831a3cef012eb414d5bc95ba17b263ef1c3b317`)
+- #409 Speed up browser budget tests and harden probe validation and quiet waits (`9f07cad712df8fcbe630af70d8af13aa718c0c35`)
+- #411 Speed up account and signed-out tests and cover retention and layout boundaries (`e143fe4153e5123e40e40a39acabbcbc8bfd265a`)
+- #408 Speed up signed-out CI tests and harden browser sharding, scans and cleanup (`381990e882e57a046509d865439e41550656b179`)
+- #412 Speed up CI fixtures and harden release, preview and browser lock checks (`0e30d49f4f1e6e6e8436d7b24a6ce94e9bd17257`)
+- #414 Speed up JoeDesk model and history tests and harden boundary cases (`96c3a65a1dc07ff88c34bf7b1f72bad702b121f1`)
+- #415 Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (`78bf3c7d4c1b693ed9a3fbe12a744c33e2a7da90`)
+- #416 Speed up History and Settings browser checks and harden preview capture (`f426389b27f0b92720c1606f4e279b275e1830a8`)
+- #417 Speed up Results tests and harden fixture and gate validation (`fcbf77b8ce5571632b5b61f7b56f212ad92c4264`)
+- #413 Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (`b2090555674040d724d1fab4804aa1a55e6f4627`)
+- #419 Harden server history recovery and cut contract test runtime (`cb5140214681d188f96e0f7e4f930c00f8695e7d`)
+- #418 Harden board settings, fleet validation and gateway health while speeding up CI tests (`b26da1e30325e0bf51e98c5e8cb89626b8bde9cf`)
+- #422 Speed up browser runner checks and harden CDP, worker reports and cleanup (`aee90443bb31fd8684926664656d1c6d8fc4987e`)
+- #423 Speed up Desk and account tests and harden browser checks (r129-b) (`7827b269873cd13e29d518ed21ccb7f0d3f634a0`)
+- #420 Harden JoeDesk contract validation and client feed recovery (`f637bc76a798fabdcf00d25e4a4653b2ee30441f`)
+- #428 Fix shared tooltip teardown in CI and speed up feed and navigation checks (`06a2973672d1d2824f554c957c6481dc0db33efa`)
+- #429 Speed up board sweeps and harden browser preview capture (`31f0d976f2b915db6d75c6eb181b62307e817b14`)
+
+Sequence 87 (`261224111726.0.0`) was published on `main` at `f96378b7c18f8296c0b5649f9d0b2054999199b3` by PR #399 and live on csb0 since 2026-12-24 22:32 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 88: Batch History and Phase B browser checks and harden Desk audits (#396). Speed up History and Settings suites and harden fleet and position checks (#400). Fix P3’s one-second fixture flake and batch Desk browser checks (#401). Speed up P5, History and Settings browser checks and harden teardown (#402). Recover collected CDP promises and harden browser CI (#403). Speed up board and account tests and harden UI and feed edge cases (#404). Speed up server contract and Open result tests and fix stale fixture sockets (#405). Speed up account history tests and harden retention, continuity and endpoint contracts (#406). Speed up board settings and feed tests and harden position claims and v1 validation (#407). Speed up history backfill and static checks and harden offline inputs (#410). Speed up browser budget tests and harden probe validation and quiet waits (#409). Speed up account and signed-out tests and cover retention and layout boundaries (#411). Speed up signed-out CI tests and harden browser sharding, scans and cleanup (#408). Speed up CI fixtures and harden release, preview and browser lock checks (#412). Speed up JoeDesk model and history tests and harden boundary cases (#414). Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (#415). Speed up History and Settings browser checks and harden preview capture (#416). Speed up Results tests and harden fixture and gate validation (#417). Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (#413). Harden server history recovery and cut contract test runtime (#419). Harden board settings, fleet validation and gateway health while speeding up CI tests (#418). Speed up browser runner checks and harden CDP, worker reports and cleanup (#422). Speed up Desk and account tests and harden browser checks (r129-b) (#423). Harden JoeDesk contract validation and client feed recovery (#420). Fix shared tooltip teardown in CI and speed up feed and navigation checks (#428). Speed up board sweeps and harden browser preview capture (#429). The contract set is unchanged.
 
 Publication and deployment require separate approval.
