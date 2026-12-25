@@ -9,6 +9,7 @@ import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createImageEvidence, createReleaseSet, readOCI } from '../scripts/release-set.mjs';
 import { main as updatePins } from '../scripts/set-deployment-pins.mjs';
 import { JOBS, SBOM_FORMAT, PROVENANCE_FORMAT, readEvidenceJSON, sha256, validateReleaseSet, verifyReleaseSet } from '../scripts/verify-release-set.mjs';
+import './ci-release-verification.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const git = (args, cwd = root, input) => execFileSync('git', ['--no-replace-objects', ...args], {
@@ -148,10 +149,22 @@ test('release-set represents an unchecked comparison without claiming identity',
   m.reproducible.identical = true; assert.throws(() => validateReleaseSet(m), /reproducible/);
 });
 
+test('required jobs must be a plain list of data values without hidden keys or serialization hooks', () => {
+  const getter = [...JOBS];
+  Object.defineProperty(getter, 0, { get: () => assert.fail('unexpected job getter') });
+  for (const jobs of [getter, Object.assign([...JOBS], { extra: true }), { toJSON: () => JOBS },
+    Object.defineProperty([...JOBS], 'extra', { value: true })]) {
+    const m = good();
+    m.validation_run.jobs = jobs;
+    assert.throws(() => validateReleaseSet(m), /validation_run.jobs/);
+  }
+});
+
 test('partial or ambiguous image evidence fails before Git, including a supplied base image', () => {
   const missing = structuredClone(evidence);
   delete missing.sbom;
   for (const invalid of [missing, { ...evidence, extra: true }, { ...evidence, image: null },
+    { ...evidence, sbom: {} }, { ...evidence, provenance: null }, { ...evidence, reproducible: { checked: true } },
     { ...evidence, image: { ...evidence.image, base_image: goodFixture.image.base_image } }]) {
     assert.throws(() => createReleaseSet(invalid, context, 'missing-checkout'), /image evidence.*exact keys/);
   }
@@ -180,33 +193,42 @@ test('corrupt evidence and deployment pin files fail without staging or changing
   assert.deepEqual(readdirSync(dir), ['contracts #1.json']);
 });
 
-// Give each mutation its own repository. Feed exact bytes to Git directly,
-// without per-blob temporary files, an index or source-branch hooks.
-function committedFixture(t, mutate = () => {}) {
-  const dir = temporary(t);
+// Import independent root commits in one pack. No case inherits another
+// case's edits, and verification always reads a specific immutable commit.
+function committedFixtures(dir, mutations) {
   git(['init', '-q'], dir);
-  const files = new Map(Array.from(fixtureBlobs, ([name, bytes]) => [name, Buffer.from(bytes)]));
-  mutate(files);
-  const input = [Buffer.from('commit refs/heads/fixture\ncommitter CI <ci@example.test> 1700000000 +0000\ndata 7\nfixture\n')];
-  for (const [name, bytes] of files) {
-    input.push(Buffer.from(`M 100644 inline ${JSON.stringify(name)}\ndata ${bytes.length}\n`), bytes, Buffer.from('\n'));
+  const input = [], refs = [];
+  for (const [index, mutate] of mutations.entries()) {
+    const files = new Map(fixtureBlobs);
+    mutate(files);
+    const ref = `refs/heads/fixture-${index}`;
+    refs.push(ref, ref + '^{tree}');
+    input.push(Buffer.from(`commit ${ref}\ncommitter CI <ci@example.test> 1700000000 +0000\ndata 7\nfixture\n`));
+    for (const [name, bytes] of files) {
+      input.push(Buffer.from(`M 100644 inline ${JSON.stringify(name)}\ndata ${bytes.length}\n`), bytes, Buffer.from('\n'));
+    }
+    input.push(Buffer.from('\n'));
   }
-  // Keep the pack intact instead of spawning unpack-objects on every case.
   git(['-c', 'fastimport.unpackLimit=0', 'fast-import', '--quiet'], dir, Buffer.concat(input));
-  const [fixtureCommit, treeSHA] = git(['rev-parse', 'refs/heads/fixture', 'refs/heads/fixture^{tree}'], dir).toString().trim().split('\n');
-  const m = good(); m.source.commit = fixtureCommit; m.source.tree = treeSHA;
-  return { dir, manifest: m };
+  const ids = git(['rev-parse', ...refs], dir).toString().trim().split('\n');
+  assert.equal(ids.length, refs.length);
+  return mutations.map((_, i) => {
+    const manifest = good();
+    manifest.source.commit = ids[i * 2];
+    manifest.source.tree = ids[i * 2 + 1];
+    return manifest;
+  });
 }
 
 test('release-set reads the recorded commit even in a dirty unrelated checkout', t => {
-  const { dir, manifest } = committedFixture(t);
+  const dir = temporary(t), [manifest] = committedFixtures(dir, [() => {}]);
   writeFileSync(join(dir, 'release.json'), '{"version":"tampered checkout"}');
   assert.equal(verifyReleaseSet(manifest, { root: dir }), manifest);
   const { commit } = manifest.source;
   assert.deepEqual(createReleaseSet({ ...evidence, source_commit: commit }, { ...context, commit }, dir), manifest);
 });
 
-for (const [name, mutate, reason] of [
+const inconsistent = [
   ['contracts/ payload', files => files.set('contracts/index.mjs', Buffer.from('tampered')), /contract_set_sha256/],
   ['extra contract', files => files.set('contracts/extra.json', Buffer.from('{}')), /contract_set_sha256/],
   ['missing contract', files => files.delete('contracts/index.mjs'), /contract_set_sha256/],
@@ -220,16 +242,21 @@ for (const [name, mutate, reason] of [
     files.get('scripts/check-release.mjs'), Buffer.from(`\nexport const CLOSURE_SHA256 = '${'f'.repeat(64)}';\n`),
   ])), /committed closure/],
   ['truncated preparation', files => files.set('release/preparation.json', Buffer.from('{"reservation":')), /preparation\.json: invalid JSON/],
-]) test(`release-set rejects inconsistent committed ${name}`, t => {
-  const { dir, manifest } = committedFixture(t, mutate);
-  assert.throws(() => verifyReleaseSet(manifest, { root: dir }), reason);
-  const { commit } = manifest.source;
-  assert.throws(() => createReleaseSet({ ...evidence, source_commit: commit }, { ...context, commit }, dir), reason);
-});
-
-test('release-set contracts_json_sha256 covers exact bytes beyond the contract-set pin', t => {
-  const { dir, manifest } = committedFixture(t, files => files.set('release/contracts.json', Buffer.concat([files.get('release/contracts.json'), Buffer.from('\n')])));
-  assert.throws(() => verifyReleaseSet(manifest, { root: dir }), /contracts_json_sha256/);
+];
+test('release-set verifies independent mutations of committed metadata', async t => {
+  const dir = temporary(t);
+  const manifests = committedFixtures(dir, [...inconsistent.map(([, mutate]) => mutate),
+    files => files.set('release/contracts.json', Buffer.concat([files.get('release/contracts.json'), Buffer.from('\n')]))]);
+  for (const [i, [name, , reason]] of inconsistent.entries()) {
+    await t.test(`release-set rejects inconsistent committed ${name}`, () => {
+      const manifest = manifests[i], { commit } = manifest.source;
+      assert.throws(() => verifyReleaseSet(manifest, { root: dir }), reason);
+      assert.throws(() => createReleaseSet({ ...evidence, source_commit: commit }, { ...context, commit }, dir), reason);
+    });
+  }
+  await t.test('release-set contracts_json_sha256 covers exact bytes beyond the contract-set pin', () => {
+    assert.throws(() => verifyReleaseSet(manifests.at(-1), { root: dir }), /contracts_json_sha256/);
+  });
 });
 
 const INDEX = 'application/vnd.oci.image.index.v1+json', MANIFEST = 'application/vnd.oci.image.manifest.v1+json';
@@ -252,11 +279,12 @@ function ociFixture(dir, options = {}) {
   if (options.duplicate) layers.push(statement(SBOM_FORMAT));
   const target = options.target ?? image.digest;
   const att = write({ schemaVersion: 2, mediaType: MANIFEST, config: write({}, 'application/vnd.oci.empty.v1+json'), layers,
-    ...(options.artifact ? { artifactType: 'application/vnd.docker.attestation.manifest.v1+json', subject: { ...image, digest: target } } : {}),
+    ...(options.artifact ? { artifactType: 'application/vnd.docker.attestation.manifest.v1+json',
+      subject: { ...image, digest: target, ...options.subjectOverride } } : {}),
   }, MANIFEST, { platform: { os: 'unknown', architecture: 'unknown' }, annotations: {
     'vnd.docker.reference.type': 'attestation-manifest', 'vnd.docker.reference.digest': target,
   } });
-  const index = { schemaVersion: 2, mediaType: INDEX, manifests: [image, att] }, descriptor = write(index, INDEX);
+  const index = { schemaVersion: 2, mediaType: options.indexType ?? INDEX, manifests: [image, att] }, descriptor = write(index, INDEX);
   writeFileSync(join(dir, 'oci-layout'), '{"imageLayoutVersion":"1.0.0"}');
   writeFileSync(join(dir, 'index.json'), JSON.stringify(options.direct ? index : { schemaVersion: 2, mediaType: INDEX, manifests: [descriptor] }));
   return { image, config, index: descriptor, layers, layer };
@@ -283,6 +311,9 @@ test('OCI supports direct index and OCI artifact attestation storage', t => {
 });
 
 for (const [options, reason] of [
+  [{ indexType: MANIFEST }, /image index required/],
+  [{ artifact: true, emptySubject: true, subjectOverride: { size: 0 } }, /invalid attestation subject descriptor/],
+  [{ artifact: true, subjectOverride: { mediaType: INDEX } }, /invalid attestation subject descriptor/],
   [{ platform: 'arm64' }, /exactly one linux\/amd64/], [{ noSBOM: true }, /SBOM and one supported provenance/],
   [{ emptySubject: true }, /subject\/predicate/],
   [{ target: digest('f') }, /targets another image/], [{ subject: 'f'.repeat(64) }, /subject\/predicate/],
@@ -317,6 +348,7 @@ test('OCI checks the last partial chunk of both builds and refuses symlinked lay
 test('reproducibility compares platform image bytes; attestation timestamps may differ and mismatches are recorded', t => {
   const dir = temporary(t), first = join(dir, 'first'), repeat = join(dir, 'repeat'), different = join(dir, 'different');
   ociFixture(first); ociFixture(repeat, { invocation: 'repeat' }); ociFixture(different, { created: '2026-10-18T12:00:00Z' });
+  assert.throws(() => createImageEvidence(first, first + '/.', commit), /two distinct export directories/);
   assert.notEqual(readOCI(first).image.index_digest, readOCI(repeat).image.index_digest);
   assert.deepEqual(createImageEvidence(first, repeat, commit).reproducible, { checked: true, identical: true });
   const e = createImageEvidence(first, different, commit);

@@ -19,7 +19,8 @@ import { healthProjection } from '../server/health.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import { createJoeServer } from '../server.mjs';
 import { smokeRelease, PROTECTED_READS, APP_ORIGIN_HEADER } from '../scripts/smoke-release.mjs';
-import { validateContract } from '../contracts/index.mjs';
+import { checkRelease } from '../scripts/check-release.mjs';
+import { validateContract, CONTRACTS } from '../contracts/index.mjs';
 
 const read = file => JSON.parse(fs.readFileSync(new URL('../' + file, import.meta.url)));
 const samples = read('fixtures/valid.json'), active = read('release.json'), prep = read('release/preparation.json');
@@ -653,10 +654,13 @@ test('JOED-165 refuses invalid new stores, envelopes, embedded markers and journ
       { ...marker, preservedAs: '../escape' }, { ...marker, preservedAs: 'other.json.damaged-id' },
       ' '.repeat(4096) + JSON.stringify(marker)]) invalid.push([journal, value]);
   }
+  // Each negative case changes one payload and its manifest entry. Restore
+  // both from the same pristine backup before applying the next mutation.
+  const backup = join(root, 'verify'), manifestFile = join(backup, 'backup-manifest.json');
+  backupStore({ source, destination: backup, boardSchema: 'v2' });
+  const pristine = fs.readFileSync(manifestFile);
   for (const [i, [name, value]] of invalid.entries()) {
     const original = fs.readFileSync(join(source, name)), bytes = Buffer.from(typeof value === 'string' ? value : JSON.stringify(value));
-    const backup = join(root, `verify-${i}`);
-    backupStore({ source, destination: backup, boardSchema: 'v2' });
     fs.writeFileSync(join(source, name), bytes);
     const destination = join(root, `refused-${i}`);
     const error = { message: name.startsWith('account-') && value?.value && Object.keys(value.value).length === 0 ? 'contract_invalid' : 'backup_schema_mismatch' };
@@ -664,15 +668,18 @@ test('JOED-165 refuses invalid new stores, envelopes, embedded markers and journ
     assert.equal(fs.existsSync(destination), false);
     // Reseal this isolated backup so schema checks, not hashes, reject it.
     fs.writeFileSync(join(backup, name), bytes);
-    const manifest = JSON.parse(fs.readFileSync(join(backup, 'backup-manifest.json')));
+    const manifest = JSON.parse(pristine);
     Object.assign(manifest.files.find(f => f.name === name), { size: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') });
-    fs.writeFileSync(join(backup, 'backup-manifest.json'), JSON.stringify(manifest));
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest));
     assert.throws(() => verifyBackup(backup), error, name);
     assert.throws(() => restoreStore({ backup, destination, boardSchema: 'v2' }), error, name);
     assert.equal(fs.existsSync(destination), false);
     fs.writeFileSync(join(source, name), original);
+    fs.writeFileSync(join(backup, name), original);
+    fs.writeFileSync(manifestFile, pristine);
   }
+  verifyBackup(backup);
 });
 test('JOED-165 damaged-copy allowlist is exact and bounded; backup closure, digests and total size stay enforced', t => {
   const root = temporary(t), { source } = release39Store(root);
@@ -711,12 +718,12 @@ test('JOED-165 damaged-copy allowlist is exact and bounded; backup closure, dige
   // Individually bounded evidence still cannot exceed the aggregate cap,
   // including in a manifest whose hashes have been recomputed.
   const oversized = structuredClone(manifest);
+  const bytes = Buffer.alloc(12 * 1024 * 1024), sha256 = createHash('sha256').update(bytes).digest('hex');
   for (let i = 1; i <= 3; i++) {
-    const name = `account-history-state.json.damaged-${NOW}-${i}`, bytes = Buffer.alloc(12 * 1024 * 1024);
+    const name = `account-history-state.json.damaged-${NOW}-${i}`;
     fs.writeFileSync(join(source, name), bytes);
     fs.writeFileSync(join(backup, name), bytes);
-    Object.assign(oversized.files.find(f => f.name === name), { size: bytes.length,
-      sha256: createHash('sha256').update(bytes).digest('hex') });
+    Object.assign(oversized.files.find(f => f.name === name), { size: bytes.length, sha256 });
   }
   fs.renameSync(join(source, extra.name), join(root, 'sixty-fifth'));
   assert.throws(() => backupStore({ source, destination: join(root, 'too-large'), boardSchema: 'v2' }), /size_limit/);
@@ -876,6 +883,9 @@ test('P6 SSO smoke rejects missing edge proof, leaked UI/assets, broad health ex
     { match: u => u.pathname === '/joe/healthz-extra', answer: () => Response.json(health), error: /protected_ui_exposed/ },
     { match: (_u, init) => !!init.headers['x-auth-request-user'], answer: () => Response.json({ private: 'synthetic' }), error: /spoofed_identity_exposed/ },
     { match: () => true, answer: () => new Response('', { status: 302 }), error: /sso_not_proven/ },
+    ...['#login', '/joe/data.json', 'https://[', 'data:,login', 'https://user:pass@login.example.invalid/'].map(location => ({
+      match: () => true, answer: () => new Response('', { status: 302, headers: { location } }), error: /sso_not_proven/,
+    })),
   ];
   for (const c of cases) await assert.rejects(smokeRelease(base, active, { allowUnreported: true, fetcher: async (url, init) => {
     assert.equal(init.credentials, 'omit'); assert.equal(init.redirect, 'manual');
@@ -916,6 +926,24 @@ test('P6 smoke: SSO redirects are auth_required; wrong release, stale feeds, exp
   await assert.rejects(smokeRelease(url, active, { allowUnreported: true, fetcher: async () => app(health) }), /protected_read_exposed/);
   await assert.rejects(smokeRelease(url, active, { fetcher: async () => new Response(' '.repeat(16385), { headers: { [APP_ORIGIN_HEADER]: 'app' } }) }), /health_size_limit/);
   for (const base of ['https://board.example.invalid/', 'https://user:pass@board.example.invalid/joe/', 'https://board.example.invalid/joe/?token=redacted']) await assert.rejects(smokeRelease(base, active), /base_invalid/);
+});
+test('smoke cancels oversized health before reading and still bounds decoded or underreported bytes', async () => {
+  const size = CONTRACTS.limits.healthz;
+  for (const [headers, expectedReads] of [
+    [{ 'content-length': String(size + 1) }, 0],
+    [{ 'content-length': '1' }, 1],
+    [{ 'content-length': String(size + 1), 'content-encoding': 'gzip' }, 1],
+  ]) {
+    let reads = 0, cancelled = false;
+    const body = new ReadableStream({
+      pull(controller) { reads++; controller.enqueue(new Uint8Array(size + 1)); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    const fetcher = () => new Response(body, { headers: { [APP_ORIGIN_HEADER]: 'app', ...headers } });
+    await assert.rejects(smokeRelease('https://board.example.invalid/joe/', active, { fetcher }), { message: 'health_size_limit' });
+    assert.equal(reads, expectedReads);
+    assert.equal(cancelled, true);
+  }
 });
 test('JOED-59 health: unchanged valid Fleet Config stays current with its original age across restart', t => {
   const root = temporary(t), model = createReadModel({ dataDir: root, clock: () => NOW });
@@ -1033,7 +1061,7 @@ test('JOED-59 smoke: later polls still enforce release, schema, origin and authe
     assert.equal(polls, 2); assert.equal(fixture.probes(), 0);
   }
 });
-test('JOED-59 smoke CLI: positional invocation defaults to 150 seconds; wait flag is bounded and fail-closed', t => {
+test('JOED-59 smoke CLI: positional invocation defaults to 150 seconds; wait flag is bounded and fail-closed', async t => {
   const preload = join(temporary(t), 'smoke-clock.mjs');
   const fixture = structuredClone(samples.healthz);
   Object.assign(fixture, { version: active.version, versionScheme: active.version_scheme, snapshotAgeSeconds: 1 });
@@ -1055,16 +1083,22 @@ globalThis.fetch = async url => {
     : { confirmed: false, checkAgeSeconds: 70, reason: 'gateway_unconfirmed' };
   return Response.json(health, { headers: { 'x-joedesk-origin': 'app' } });
 };\n`);
-  const run = (...flags) => spawnSync(process.execPath, ['--import', preload, 'scripts/smoke-release.mjs', 'https://board.example.invalid/joe/', active.version_scheme, active.version, ...flags], { encoding: 'utf8', timeout: 10000 });
-  const defaultCLI = run();
-  assert.equal(defaultCLI.status, 0, defaultCLI.stderr); assert.equal(JSON.parse(defaultCLI.stdout).ok, true);
-  for (const value of ['0', '20']) {
-    const failed = run('--max-wait-seconds', value);
-    assert.equal(failed.status, 1); assert.equal(failed.stderr.trim(), 'feeds_not_ready');
+  const execute = promisify(execFile);
+  const run = flags => execute(process.execPath, ['--import', preload, 'scripts/smoke-release.mjs',
+    'https://board.example.invalid/joe/', active.version_scheme, active.version, ...flags], { encoding: 'utf8', timeout: 10000 });
+  const [defaultCLI, ...short] = await Promise.allSettled([run([]), run(['--max-wait-seconds', '0']), run(['--max-wait-seconds', '20'])]);
+  assert.equal(defaultCLI.status, 'fulfilled', defaultCLI.reason?.stderr);
+  assert.equal(JSON.parse(defaultCLI.value.stdout).ok, true);
+  for (const { reason } of short) {
+    assert.equal(reason?.code, 1); assert.equal(reason.stderr.trim(), 'feeds_not_ready');
   }
-  for (const flags of [['--max-wait-seconds', '-1'], ['--max-wait-seconds', '601'], ['--max-wait-seconds', '1.5'], ['--max-wait-seconds'], ['--unexpected', '0'], ['extra']]) {
-    const failed = run(...flags);
-    assert.equal(failed.status, 1); assert.equal(failed.stderr.trim(), 'release_smoke_failed');
+  const invalid = [['--max-wait-seconds', '-1'], ['--max-wait-seconds', '601'], ['--max-wait-seconds', '1.5'],
+    ['--max-wait-seconds'], ['--unexpected', '0'], ['extra']];
+  for (let i = 0; i < invalid.length; i += 3) {
+    for (const { reason } of await Promise.allSettled(invalid.slice(i, i + 3).map(run))) {
+      assert.equal(reason?.code, 1); assert.equal(reason.stderr.trim(), 'release_smoke_failed');
+      assert.equal(reason.stdout, '');
+    }
   }
 });
 test('P6 normal build verifies pinned offline bundle/closure; corruption, extra, missing and untracked fail', t => {
@@ -1077,6 +1111,9 @@ test('P6 normal build verifies pinned offline bundle/closure; corruption, extra,
   }
   const run = () => spawnSync(process.execPath, [join(root, 'scripts/check-release.mjs')], { encoding: 'utf8' });
   assert.equal(run().status, 0);
+  const missingFlag = spawnSync(process.execPath, [join(root, 'scripts/check-release.mjs'), '--release-set', 'record.json'], { encoding: 'utf8' });
+  assert.equal(missingFlag.status, 1);
+  assert.equal(missingFlag.stderr, 'release-check: adoption_usage\n');
   const closurePath = join(root, 'release/closure.json'), closureBytes = fs.readFileSync(closurePath);
   const checkerPath = join(root, 'scripts/check-release.mjs'), checkerSource = fs.readFileSync(checkerPath, 'utf8');
   for (const candidate_version of [oldRelease.version, undefined]) {
@@ -1092,18 +1129,44 @@ test('P6 normal build verifies pinned offline bundle/closure; corruption, extra,
   }
   fs.writeFileSync(closurePath, closureBytes);
   fs.writeFileSync(checkerPath, checkerSource);
-  const target = join(root, 'public/joe/app.js'), original = fs.readFileSync(target);
-  fs.appendFileSync(target, '\n'); assert.equal(run().status, 1); fs.writeFileSync(target, original);
-  const extra = join(root, 'public/joe/extra.js'); fs.writeFileSync(extra, ''); assert.equal(run().status, 1); fs.renameSync(extra, join(root, 'extra.js'));
-  fs.renameSync(target, join(root, 'app.js')); assert.equal(run().status, 1); fs.renameSync(join(root, 'app.js'), target);
-  const vendor = join(root, 'public/joe/vendor/calver/version.js'), vendorBytes = fs.readFileSync(vendor);
-  fs.appendFileSync(vendor, '\n'); assert.equal(run().status, 1); fs.writeFileSync(vendor, vendorBytes);
-  const extraBundle = join(root, 'public/joe/vendor/calver/extra.js'); fs.writeFileSync(extraBundle, ''); assert.equal(run().status, 1); fs.renameSync(extraBundle, join(root, 'extra-bundle.js'));
-  const bundleManifest = join(root, 'public/joe/vendor/calver/manifest.json'), manifestBytes = fs.readFileSync(bundleManifest);
-  fs.appendFileSync(bundleManifest, '\n'); assert.equal(run().status, 1); fs.writeFileSync(bundleManifest, manifestBytes);
+  // The remaining cases keep the same checker pin. Exercise its public
+  // API on each mutation without starting another Node process per file.
+  const check = () => checkRelease({ root });
+  assert.equal(check().ok, true);
+  for (const name of ['public/joe/app.js', 'public/joe/vendor/calver/version.js', 'public/joe/vendor/calver/manifest.json']) {
+    const file = join(root, name), original = fs.readFileSync(file);
+    const changed = Buffer.from(original);
+    changed[0] ^= 1;
+    fs.writeFileSync(file, changed);
+    assert.throws(check, { message: 'closure_payload_mismatch' }, name);
+    fs.writeFileSync(file, original);
+  }
+  for (const name of ['public/joe/extra.js', 'public/joe/vendor/calver/extra.js']) {
+    const file = join(root, name);
+    fs.writeFileSync(file, '');
+    assert.throws(check, { message: 'closure_extra_or_missing' });
+    fs.unlinkSync(file);
+  }
+  const target = join(root, 'public/joe/app.js');
+  fs.renameSync(target, join(root, 'app.js'));
+  assert.throws(check, { message: 'closure_extra_or_missing' });
+  fs.renameSync(join(root, 'app.js'), target);
+  for (const name of ['public', 'public/joe', 'contracts', 'release', 'server', 'release/closure.json']) {
+    const path = join(root, name), saved = join(root, 'original');
+    fs.renameSync(path, saved);
+    fs.symlinkSync(saved, path);
+    assert.throws(check, /closure_(?:real_directory|regular_files)_required/, name);
+    fs.unlinkSync(path);
+    fs.renameSync(saved, path);
+  }
+  fs.symlinkSync('missing', join(root, '.git'));
+  assert.throws(check, { message: 'closure_git_marker_invalid' });
+  fs.unlinkSync(join(root, '.git'));
+  assert.equal(check().ok, true);
   execFileSync('git', ['init', '-q', root], { stdio: 'pipe' });
-  assert.equal(run().status, 1, 'working-tree builds reject untracked payloads even with matching hashes');
-  fs.appendFileSync(join(root, 'release/closure.json'), '\n'); assert.equal(run().status, 1);
+  assert.throws(check, { message: 'closure_tracking_check_failed' });
+  fs.appendFileSync(closurePath, '\n');
+  assert.throws(check, { message: 'closure_manifest_pin_mismatch' });
 });
 
 test('release reservations stop before unsafe sequences and enforce exact UTC and channel strings', () => {
@@ -1211,16 +1274,21 @@ test('v2 backup and restore preserve full v3 history beyond one page and the old
     accounting: { periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) } };
   const points = Array.from({ length: 10001 }, (_, i) => ({ t: at(i), desks: { j: desk, joe: desk }, totals: {} }));
   const history = { schema: samples.history.schema, seq: 5, generatedAt: NOW, receivedAt: NOW, points };
-  const save = () => {
-    measureHistory(history);
-    fs.writeFileSync(join(source, 'history-state.json'), JSON.stringify(historyEnvelope(history)));
-  };
-  // Both halves validate separately. The duplicate straddles the page split.
-  points[5000].t = points[4999].t;
-  save();
+  // Every row has the same encoded width. Locate the actual byte boundary
+  // and change just one fixed-width timestamp in the serialized fixture.
+  measureHistory(history);
+  const file = join(source, 'history-state.json'), bytes = Buffer.from(JSON.stringify(historyEnvelope(history)));
+  const rowBytes = Buffer.byteLength(JSON.stringify(points[0])) + 1;
+  const split = Math.floor((CONTRACTS.limits.history - measureHistory({ ...history, points: [] })) / rowBytes);
+  assert.ok(measureHistory({ ...history, points: points.slice(0, split) }) <= CONTRACTS.limits.history);
+  assert.ok(measureHistory({ ...history, points: points.slice(0, split + 1) }) > CONTRACTS.limits.history);
+  const offset = bytes.indexOf(at(split));
+  assert.ok(offset > 0);
+  bytes.write(at(split - 1), offset);
+  fs.writeFileSync(file, bytes);
   assert.throws(() => backupStore({ source, destination: backup, boardSchema: 'v2' }), /backup_schema_mismatch/);
-  points[5000].t = at(5000);
-  save();
+  bytes.write(at(split), offset);
+  fs.writeFileSync(file, bytes);
   assert.ok(history.sizeBytes > 16 * 1024 * 1024);
   const manifest = backupStore({ source, destination: backup, boardSchema: 'v2' });
   assert.equal(manifest.files.find(f => f.name === 'history-state.json').size, history.sizeBytes);

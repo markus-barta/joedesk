@@ -8,6 +8,10 @@ if [ "${1:-}" = --shared ]; then
   lock_mode=--shared
   shift
 fi
+if [[ -z "${1:-}" || "$1" = --shared || ( "$1" = -c && -z "${2:-}" ) ]]; then
+  echo '::error::Browser host lock requires a step script or -c command.' >&2
+  exit 2
+fi
 export JOED_BROWSER_LOCK_REASON=''
 export JOED_BROWSER_LOCK_WAIT_STARTED_AT=unavailable JOED_BROWSER_LOCK_ACQUIRED_AT=unavailable JOED_BROWSER_LOCK_WAIT_SECONDS=0
 
@@ -22,11 +26,23 @@ lock_timestamp() {
   fi
 }
 
+# Step summaries are supplemental. Never block on a pipe or let a missing
+# runner directory replace a timeout, signal or browser step exit status.
+summary_path=${GITHUB_STEP_SUMMARY:-}
+write_summary() {
+  if [[ -z "$summary_path" ]]; then return; fi
+  if [[ -L "$summary_path" || ( -e "$summary_path" && ! -f "$summary_path" ) ]] ||
+     ! { printf '%s\n\n' "$1" >> "$summary_path"; } 2>/dev/null; then
+    printf '%s\n' '::warning::Cannot write browser lock step summary. See the job log.' >&2
+    summary_path=''
+  fi
+}
+
 lock_unavailable() {
   export JOED_BROWSER_LOCK_STATE=unavailable JOED_BROWSER_LOCK_REASON="$1"
   local warning="Browser host lock unavailable ($JOED_BROWSER_LOCK_REASON); running UNLOCKED, timing budgets may contend"
   printf '::warning::%s\n' "$warning" >&2
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$warning" >> "$GITHUB_STEP_SUMMARY"; fi
+  write_summary "$warning"
 }
 
 check_lock_file() {
@@ -41,8 +57,7 @@ acquisition_failed() {
   local failure="Browser host lock acquisition failed after $SECONDS seconds (exit $1; wait limit 3600 seconds); no browser phases started."
   if [ -n "${2:-}" ]; then failure="$failure $2"; fi
   printf '::error::%s\n' "$failure" >&2
-  # A runner can remove the summary during cancellation. Keep the exit status.
-  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$failure" >> "$GITHUB_STEP_SUMMARY" || :; fi
+  write_summary "$failure"
   exit "$1"
 }
 
@@ -79,7 +94,7 @@ case "$runner_kind" in
       SECONDS=0
       waiting="Browser host lock (${lock_mode#--}): waiting since $JOED_BROWSER_LOCK_WAIT_STARTED_AT (limit 3600 seconds)."
       printf '%s\n' "$waiting"
-      if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$waiting" >> "$GITHUB_STEP_SUMMARY"; fi
+      write_summary "$waiting"
       status=0
       # Bash defers signal traps during a foreground command. The wait builtin
       # is interruptible even when the runner signals just the wrapper.
@@ -113,5 +128,5 @@ esac
 evidence="Browser host lock ($JOED_BROWSER_LOCK_STATE): wait started $JOED_BROWSER_LOCK_WAIT_STARTED_AT; acquired $JOED_BROWSER_LOCK_ACQUIRED_AT; waited $JOED_BROWSER_LOCK_WAIT_SECONDS seconds."
 if [ -n "$JOED_BROWSER_LOCK_REASON" ]; then evidence="$evidence Reason: $JOED_BROWSER_LOCK_REASON."; fi
 printf '%s\n' "$evidence"
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n\n' "$evidence" >> "$GITHUB_STEP_SUMMARY"; fi
+write_summary "$evidence"
 exec bash --noprofile --norc -e -o pipefail "$@"

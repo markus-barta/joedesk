@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -19,6 +19,29 @@ const directory = new URL('../.github/workflows/', import.meta.url);
 const files = readdirSync(directory).filter(name => /\.ya?ml$/i.test(name)).sort();
 assert.ok(files.length, 'At least one workflow must be checked');
 
+const execute = promisify(execFile);
+
+// The workflow shells read shared fixtures but write only their own runner
+// files. Drain the whole group before an assertion can trigger cleanup.
+async function checkCases(cases, check) {
+  for (let i = 0; i < cases.length; i += 4) {
+    const group = await Promise.allSettled(cases.slice(i, i + 4).map(check));
+    const failed = group.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+}
+
+async function workflowShell(script, env, cwd) {
+  try {
+    const result = await execute('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
+      { cwd, env, encoding: 'utf8', timeout: 10000 });
+    return { status: 0, ...result };
+  } catch (error) {
+    if (!Number.isInteger(error.code) || error.killed) throw error;
+    return { status: error.code, stdout: error.stdout, stderr: error.stderr };
+  }
+}
+
 test('release evidence binds one run to the committed tree even with local Git overrides', async t => {
   const cwd = scratch('joed-release-evidence-');
   t.after(() => discard(cwd, 'release evidence checkout'));
@@ -26,7 +49,9 @@ test('release evidence binds one run to the committed tree even with local Git o
   const closure = JSON.parse(readFileSync(new URL('release/closure.json', root)));
   const script = 'scripts/release-evidence.mjs';
   for (const file of [...closure.files.map(f => f.path), 'release/closure.json', 'scripts/check-release.mjs', script]) {
-    cpSync(new URL(file, root), join(cwd, file));
+    const target = join(cwd, file);
+    mkdirSync(dirname(target), { recursive: true });
+    copyFileSync(new URL(file, root), target);
   }
   const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', ...args],
     { cwd, encoding: 'utf8' }).trim();
@@ -35,16 +60,14 @@ test('release evidence binds one run to the committed tree even with local Git o
   git('add', '.');
   git('commit', '-qm', 'candidate');
   const [commit, tree] = git('rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
-  const result = run('ci-123');
-  assert.equal(result.status, 0, result.stderr);
-  const evidence = JSON.parse(result.stdout);
+  const [result, ...invalidRuns] = await Promise.allSettled([['ci-123'], [], ['bad run'], ['ci-123', 'extra']].map(args =>
+    execute(process.execPath, [script, ...args], { cwd, encoding: 'utf8', timeout: 10000 })));
+  assert.equal(result.status, 'fulfilled', result.reason?.stderr);
+  const evidence = JSON.parse(result.value.stdout);
   assert.equal(evidence.validation_run, 'ci-123');
   assert.equal(evidence.source_commit, commit);
   assert.equal(evidence.source_tree, tree);
   assert.equal(evidence.preparation_sha256, createHash('sha256').update(readFileSync(join(cwd, 'release/preparation.json'))).digest('hex'));
-  const execute = promisify(execFile);
-  const invalidRuns = await Promise.allSettled([[], ['bad run'], ['ci-123', 'extra']].map(args =>
-    execute(process.execPath, [script, ...args], { cwd, encoding: 'utf8', timeout: 10000 })));
   for (const { status, reason: invalid } of invalidRuns) {
     assert.equal(status, 'rejected');
     assert.equal(invalid.code, 1);
@@ -199,7 +222,7 @@ test('CI actions are pinned and no job can override read-only workflow permissio
   }
 });
 
-test('browser plan skips only verified server-only merge diffs, including both sides of renames', t => {
+test('browser plan skips only verified server-only merge diffs, including both sides of renames', async t => {
   const checkout = browser.steps.find(step => step.id === 'checkout');
   assert.equal(checkout.if, "github.event_name == 'pull_request'");
   assert.equal(checkout.with['fetch-depth'], 2);
@@ -237,27 +260,24 @@ test('browser plan skips only verified server-only merge diffs, including both s
   }).trim().split('\n');
   assert.equal(ids.length, cases.length * 2);
   const merges = cases.map((_, i) => ({ head: ids[i * 2], merge: ids[i * 2 + 1] }));
-  const output = join(dir, 'outputs');
-  function skipped({ head, merge }, overrides = {}) {
-    writeFileSync(output, '');
-    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.run], {
-      cwd: dir, encoding: 'utf8', env: { ...process.env, RUNNER_TEMP: dir, GITHUB_OUTPUT: output, CHECKOUT: 'success',
-        GITHUB_EVENT_NAME: 'pull_request', BASE: base, HEAD_SHA: head, GITHUB_SHA: merge, ...overrides },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    const value = readFileSync(output, 'utf8');
-    assert.ok(value === '' || value === 'skip=true\n', 'unexpected browser plan output');
-    return value === 'skip=true\n';
-  }
   const [serverOnly, empty, allAllowed, ...others] = merges;
-  assert.equal(skipped(serverOnly), true);
-  assert.equal(skipped(empty), false);
-  assert.equal(skipped(allAllowed), true);
-  for (const overrides of [{ CHECKOUT: 'failure' }, { BASE: '' }, { HEAD_SHA: base }, { GITHUB_SHA: '0'.repeat(40) },
-    { GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }]) {
-    assert.equal(skipped(serverOnly, overrides), false);
-  }
-  for (const [i, path] of mixed.entries()) assert.equal(skipped(others[i]), false, path);
+  const overrides = [{ CHECKOUT: 'failure' }, { BASE: '' }, { HEAD_SHA: base }, { GITHUB_SHA: '0'.repeat(40) },
+    { GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' }];
+  const plans = [
+    [serverOnly, true, 'server only'], [empty, false, 'empty'], [allAllowed, true, 'all allowed'],
+    ...overrides.map(env => [serverOnly, false, JSON.stringify(env), env]),
+    ...others.map((merge, i) => [merge, false, mixed[i]]),
+  ];
+  let n = 0;
+  await checkCases(plans, async ([{ head, merge }, skip, label, env]) => {
+    const temp = join(dir, `case-${++n}`), output = join(temp, 'outputs');
+    mkdirSync(temp);
+    writeFileSync(output, '');
+    const result = await workflowShell(step.run, { ...process.env, RUNNER_TEMP: temp, GITHUB_OUTPUT: output, CHECKOUT: 'success',
+      GITHUB_EVENT_NAME: 'pull_request', BASE: base, HEAD_SHA: head, GITHUB_SHA: merge, ...env }, dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, 'utf8'), skip ? 'skip=true\n' : '', label);
+  });
 });
 
 test('release-set requires all three successful jobs and verifies the downloaded evidence at the workflow SHA', () => {
@@ -311,7 +331,7 @@ test('browser is one required job and a server-only skip gates the suite without
   assert.equal(browser.steps.some(step => step.with?.name === 'joedesk-render-budgets'), false);
 });
 
-function simulateBrowserStep(t, step, { event = 'push', fail = '' } = {}) {
+async function simulateBrowserStep(t, step, { event = 'push', fail = '' } = {}) {
   const dir = scratch('joed-workflow-phases-');
   t.after(() => discard(dir, 'workflow browser phases test'));
   const output = join(dir, 'commands');
@@ -324,10 +344,9 @@ esac
 case "$1" in scripts/preview-capture.mjs) exit 2 ;; esac
 `;
   for (const command of ['node', 'npm']) writeFileSync(join(dir, command), fake, { mode: 0o700 });
-  const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', step.run], {
-    encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
-      JOED_QA_ROOT: join(dir, 'qa'), GITHUB_EVENT_NAME: event, JOED_PHASE_COMMANDS: output, GITHUB_OUTPUT: join(dir, 'outputs'),
-      JOED_FAIL_PHASE: fail },
+  const result = await workflowShell(step.run, {
+    ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, JOED_QA_ROOT: join(dir, 'qa'),
+    GITHUB_EVENT_NAME: event, JOED_PHASE_COMMANDS: output, GITHUB_OUTPUT: join(dir, 'outputs'), JOED_FAIL_PHASE: fail,
   });
   return { result, dir, outputs: existsSync(join(dir, 'outputs')) ? readFileSync(join(dir, 'outputs'), 'utf8') : '',
     commands: readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('|')) };
@@ -346,14 +365,14 @@ test('JOED-180 budget: CI retains every run and sizes all seven locked phases fo
   assert.equal(browser['timeout-minutes'], 60 + 70 + 5 + 15);
 });
 
-test('combined browser step preserves all phase arguments, Results zone plans and QA directories for each event', t => {
+test('combined browser step preserves all phase arguments, Results zone plans and QA directories for each event', async t => {
   const step = browser.steps.find(step => step.shell?.includes('with-browser-lock.sh'));
   assert.equal(step.env.JOED_QA_ROOT, '${{ runner.temp }}/joedesk-qa');
   const artifact = browser.steps.find(step => step.with?.name === 'joedesk-p4-screenshots');
   assert.equal(artifact.if, `always() && ${runBrowser}`);
   assert.equal(artifact.with.path, '${{ runner.temp }}/joedesk-qa/p4');
-  for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
-    const { result, dir, commands } = simulateBrowserStep(t, step, { event });
+  await checkCases(['push', 'pull_request', 'workflow_dispatch'], async event => {
+    const { result, dir, commands } = await simulateBrowserStep(t, step, { event });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(commands.length, 7, 'all browser phases execute inside the one shell');
     assert.equal(commands[0][0], `scripts/browser-p3.mjs ${event === 'pull_request' ? '--subset' : '--full'}`);
@@ -368,30 +387,30 @@ test('combined browser step preserves all phase arguments, Results zone plans an
     assert.match(commands[4][0], /^scripts\/preview-capture.mjs --base-url http:\/\/127.0.0.1:1\/joe\/ --out /);
     assert.deepEqual(commands[5], [`scripts/preview-capture-ci.mjs ${dir}/joedesk-preview-capture/proxy ${dir}/joedesk-preview-capture/actor`, '', 'UTC']);
     assert.deepEqual(commands[6], ['scripts/browser-p6.mjs', join(dir, 'qa/p6a'), 'UTC']);
-  }
+  });
 });
 
-test('JOED-179 signed-out: empty and unknown events default to --full', t => {
-  for (const event of ['', 'unknown_event']) {
-    const { result, commands } = simulateBrowserStep(t, browser.steps.find(step => step.shell?.includes('with-browser-lock.sh')), { event });
+test('JOED-179 signed-out: empty and unknown events default to --full', async t => {
+  await checkCases(['', 'unknown_event'], async event => {
+    const { result, commands } = await simulateBrowserStep(t, browser.steps.find(step => step.shell?.includes('with-browser-lock.sh')), { event });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(commands[0][0], 'scripts/browser-p3.mjs --full');
     assert.equal(commands[1][0], 'scripts/browser/signed-out-pages.mjs --full --parallel 4');
     assert.deepEqual(parseResultsGateArgs(commands[2][0].split(' ').slice(3)),
       [{ timeZone: 'Europe/Vienna', mode: 'full' }, { timeZone: 'UTC', mode: 'subset' }, { timeZone: 'America/New_York', mode: 'subset' }],
       `${event || 'empty'} event: JOED-192 Results plan`);
-  }
+  });
 });
 
-test('combined step retains failures, runs Results/Settings after earlier failures and gates previews/carry-overs', t => {
+test('combined step retains failures, runs Results/Settings after earlier failures and gates previews/carry-overs', async t => {
   const step = browser.steps.find(step => step.id === 'browser_phases');
-  for (const [fail, count] of [['browser-p3.mjs', 4], ['browser/signed-out-pages.mjs', 4], ['run test:results', 4], ['browser-p5.mjs', 4],
-    ['preview-capture.mjs', 5], ['preview-capture-ci.mjs', 6], ['browser-p6.mjs', 7]]) {
-    const { result, commands, outputs } = simulateBrowserStep(t, step, { fail });
+  await checkCases([['browser-p3.mjs', 4], ['browser/signed-out-pages.mjs', 4], ['run test:results', 4], ['browser-p5.mjs', 4],
+    ['preview-capture.mjs', 5], ['preview-capture-ci.mjs', 6], ['browser-p6.mjs', 7]], async ([fail, count]) => {
+    const { result, commands, outputs } = await simulateBrowserStep(t, step, { fail });
     assert.notEqual(result.status, 0, fail);
     assert.equal(commands.length, count, `${fail}: subsequent phases follow the previous failure policy`);
     assert.equal(outputs, fail === 'browser-p6.mjs' ? 'preview_ready=true\n' : '', 'completed previews survive carry-over failure');
-  }
+  });
 });
 
 test('CI preserves push/PR triggers, offers manual dispatch and keeps host package installation hosted-only', t => {
@@ -547,7 +566,7 @@ test('JOED-192 nightly: the full 3-timezone Results suite runs once a night on a
   assert.ok(job.steps.every(step => !/\bsudo\b|\bapt(?:-get)?\b/.test(step.run ?? '')), 'no host package installation');
 });
 
-test('JOED-192 hold contract (AGM-303): held unless SYNCED is fresh and HOLD-ALL absent; HOLD-ALL skips, unconfirmed fails', t => {
+test('JOED-192 hold contract (AGM-303): held unless SYNCED is fresh and HOLD-ALL absent; HOLD-ALL skips, unconfirmed fails', async t => {
   const hold = nightly.jobs.results.steps[0];
   const root = scratch('joed192-hold-');
   t.after(() => discard(root, 'JOED-192 hold contract test'));
@@ -578,7 +597,7 @@ echo "unexpected stat $*" >&2; exit 2
   const NOW = Date.parse('2026-10-19T16:00:00Z') / 1000;
   const iso = (offset, zone = 'Z') => new Date((NOW + offset) * 1000).toISOString().replace(/\.\d+Z$/, zone);
   let n = 0;
-  const run = ({ holdAll, synced, mtime = 0, holdOnDate = false }) => {
+  const run = async ({ holdAll, synced, mtime = 0, holdOnDate = false }) => {
     const dir = join(root, `case-${++n}`), files = join(root, `out-${n}`);
     mkdirSync(dir); mkdirSync(files);
     if (holdAll !== undefined) writeFileSync(join(dir, 'HOLD-ALL'), holdAll);
@@ -587,19 +606,16 @@ echo "unexpected stat $*" >&2; exit 2
       utimesSync(join(dir, 'SYNCED'), NOW + mtime, NOW + mtime);
     }
     writeFileSync(join(files, 'output'), ''); writeFileSync(join(files, 'summary'), '');
-    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', hold.run], { encoding: 'utf8',
-      env: { PATH: `${bin}:${process.env.PATH}`, FAKE_NOW: String(NOW), HOLD_DIR: dir,
-        ...(gnuDate ? { DATE_PATH: process.env.PATH } : {}),
-        ...(holdOnDate ? { FAKE_HOLD_ON_DATE: join(dir, 'HOLD-ALL') } : {}),
-        GITHUB_OUTPUT: join(files, 'output'), GITHUB_STEP_SUMMARY: join(files, 'summary') } });
+    const result = await workflowShell(hold.run, {
+      PATH: `${bin}:${process.env.PATH}`, FAKE_NOW: String(NOW), HOLD_DIR: dir,
+      ...(gnuDate ? { DATE_PATH: process.env.PATH } : {}),
+      ...(holdOnDate ? { FAKE_HOLD_ON_DATE: join(dir, 'HOLD-ALL') } : {}),
+      GITHUB_OUTPUT: join(files, 'output'), GITHUB_STEP_SUMMARY: join(files, 'summary'),
+    });
     return { status: result.status, output: readFileSync(join(files, 'output'), 'utf8'), log: result.stdout + result.stderr };
   };
-  const runs = (args, status, output, name) => {
-    const r = run(args);
-    assert.equal(r.status, status, `${name}: exit`); assert.equal(r.output, output, `${name}: step output`);
-    if (status === 1) assert.match(r.log, /::error::agm2 hold state not confirmed/, name);
-    return r;
-  };
+  const cases = [];
+  const add = (args, status, output, name) => cases.push({ args, status, output, name });
   // Not held: fresh SYNCED (content and mtime, Z or +00:00, newline or not), no HOLD-ALL.
   for (const [name, args] of Object.entries({
     'fresh Z': { synced: `${iso(-3)}\n`, mtime: -3 },
@@ -607,16 +623,15 @@ echo "unexpected stat $*" >&2; exit 2
     'fresh with fraction, no newline': { synced: new Date((NOW - 3) * 1000).toISOString(), mtime: -3 },
     'age 29 s (inside)': { synced: `${iso(-29)}\n`, mtime: -29 },
     'skew -5 s (inside)': { synced: `${iso(5)}\n`, mtime: 5 },
-  })) runs(args, 0, 'skip=false\n', name);
+  })) add(args, 0, 'skip=false\n', name);
   // HOLD-ALL present is always held, with or without a reason, fresh or not.
   for (const holdAll of ['', 'quiet window HNET-433\n', '::error::forged\nsecond line\n']) {
     for (const synced of [`${iso(-3)}\n`, undefined]) {
-      const r = runs({ holdAll, synced, mtime: -3 }, 0, 'skip=true\n', `HOLD-ALL ${JSON.stringify(holdAll)}`);
-      assert.doesNotMatch(r.log, /^::error::/m, 'a reason cannot start a workflow command');
+      add({ holdAll, synced, mtime: -3 }, 0, 'skip=true\n', `HOLD-ALL ${JSON.stringify(holdAll)}`);
     }
   }
   // HOLD-ALL set while SYNCED is read: the second check still skips.
-  runs({ synced: `${iso(-3)}\n`, mtime: -3, holdOnDate: true }, 0, 'skip=true\n', 'HOLD-ALL appears mid-step');
+  add({ synced: `${iso(-3)}\n`, mtime: -3, holdOnDate: true }, 0, 'skip=true\n', 'HOLD-ALL appears mid-step');
   // Unconfirmed hold state fails red and never reports skip=false.
   for (const [name, args] of Object.entries({
     'SYNCED missing': {},
@@ -635,5 +650,11 @@ echo "unexpected stat $*" >&2; exit 2
     'oversized': { synced: `${iso(-3)}${' '.repeat(80)}\n`, mtime: -3 },
     'embedded NUL': { synced: `${iso(-3).slice(0, 10)}\0${iso(-3).slice(10)}\n`, mtime: -3 },
     'trailing NUL': { synced: `${iso(-3)}\0\n`, mtime: -3 },
-  })) runs(args, 1, '', name);
+  })) add(args, 1, '', name);
+  await checkCases(cases, async ({ args, status, output, name }) => {
+    const r = await run(args);
+    assert.equal(r.status, status, `${name}: exit`); assert.equal(r.output, output, `${name}: step output`);
+    if (status === 1) assert.match(r.log, /::error::agm2 hold state not confirmed/, name);
+    else assert.doesNotMatch(r.log, /^::error::/m, 'a reason cannot start a workflow command');
+  });
 });

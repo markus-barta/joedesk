@@ -59,7 +59,7 @@ export function readOCI(root) {
   // Validate every wrapper before following its sole descriptor.
   for (let depth = 0; ; depth++) {
     index = ociJSON(indexBytes, 'image index');
-    requireThat(index.schemaVersion === 2 && Array.isArray(index.manifests) &&
+    requireThat(index.schemaVersion === 2 && (index.mediaType === undefined || index.mediaType === INDEX) && Array.isArray(index.manifests) &&
       index.manifests.every(d => typeof d?.mediaType === 'string'), 'OCI: image index required');
     if (index.manifests.length !== 1 || index.manifests[0].mediaType !== INDEX) break;
     requireThat(depth < 4, 'OCI: excessive index nesting');
@@ -93,6 +93,10 @@ export function readOCI(root) {
     requireThat(att.schemaVersion === 2 && att.mediaType === MANIFEST && Array.isArray(att.layers), 'OCI: invalid attestation manifest');
     const targets = [att.subject?.digest, descriptor.annotations?.['vnd.docker.reference.digest']].filter(v => v !== undefined);
     requireThat(targets.length > 0 && targets.every(v => v === imageDescriptor.digest), 'OCI: attestation targets another image');
+    if (att.subject !== undefined) {
+      requireThat(att.subject?.digest === imageDescriptor.digest && att.subject.size === imageDescriptor.size &&
+        att.subject.mediaType === MANIFEST, 'OCI: invalid attestation subject descriptor');
+    }
     blob(att.config);
     for (const layer of att.layers) {
       const bytes = blob(layer);
@@ -122,6 +126,8 @@ export function readOCI(root) {
 }
 
 export function createImageEvidence(first, second, commit) {
+  const left = lstatSync(first, { bigint: true }), right = lstatSync(second, { bigint: true });
+  requireThat(left.dev !== right.dev || left.ino !== right.ino, 'OCI: two distinct export directories required');
   const a = readOCI(first), b = readOCI(second);
   return { source_commit: commit, ...a, reproducible: { checked: true, identical: a.image.digest === b.image.digest } };
 }
@@ -133,6 +139,9 @@ export function createReleaseSet(evidence, context, root = process.cwd()) {
   // the base image comes solely from the committed runtime reservation.
   keys(evidence, ['source_commit', 'image', 'sbom', 'provenance', 'reproducible'], 'image evidence');
   keys(evidence.image, ['digest', 'index_digest', 'config_digest', 'platform'], 'image evidence.image');
+  keys(evidence.sbom, ['format', 'digest'], 'image evidence.sbom');
+  keys(evidence.provenance, ['format', 'digest'], 'image evidence.provenance');
+  keys(evidence.reproducible, ['checked', 'identical'], 'image evidence.reproducible');
   // Read declarations once. readCommitMetadata verifies the reservation,
   // hashes the actual contract set and compares the closure with its pin.
   const expected = readCommitMetadata(root, commit);
