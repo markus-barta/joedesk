@@ -6,7 +6,7 @@ import { ACTOR, NOW, advance, at, scenario, startBoard } from '../scripts/browse
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { THEMES, VIEWPORTS, configure, functionalWaits, load, screenshot, waitFor } from '../scripts/browser/shots.mjs';
+import { THEMES, VIEWPORTS, configure, functionalWaits, load, screenshot, settle, waitFor } from '../scripts/browser/shots.mjs';
 import { emptyAccountCloses, emptyAccountHistory } from '../server/account-history.mjs';
 import { HOUR, close, point } from './fixtures/account-fixtures.mjs';
 
@@ -30,7 +30,9 @@ const boards = [];
 let browser, fixture;
 after(() => closeBoardRun(browser, boards));
 async function openAccount(t, accountHistory, amount, timeZone) {
-  fixture ??= scenario();
+  // Only the account series drives these checks. A single household point
+  // supplies the real inbox snapshot without seeding a second week of data.
+  fixture ??= scenario(NOW, { historyFrom: at(NOW, -30), outage: [] });
   const snapshot = structuredClone(fixture.snapshot);
   snapshot.brokerAccount.equity.amount = amount;
   const board = await startBoard({ history: fixture.history, accountHistory });
@@ -67,7 +69,7 @@ async function layout(page, view) {
 
 test('Account daily changes follow the visible window and keep the hero height stable in both themes', async t => {
   const { page, board, snapshot } = await openAccount(t, recorded(), '30900', 'America/New_York');
-  const click = (range, readout = dailyText) => readAfterPaint(page, `document.querySelector('[data-acct-range="${range}"]').click()`, readout);
+  const click = range => readAfterPaint(page, `document.querySelector('[data-acct-range="${range}"]').click()`, dailyText);
   const key = (name, shift = false) => readAfterPaint(page,
     `document.getElementById('acctChart').dispatchEvent(new KeyboardEvent('keydown', {key:"${name}", shiftKey:${shift}, bubbles:true}))`, dailyText);
   const best = 'Best day · 9 Oct 2026 +€ 1.500,00 +5,00 %', worst = 'Worst day · 11 Oct 2026 −€ 1.260,00 −4,00 %';
@@ -76,16 +78,32 @@ test('Account daily changes follow the visible window and keep the hero height s
     assert.ok(await readAfterPaint(page, `document.getElementById('acctDaysToggle').click()`, 'document.getElementById("acctDays").open'));
   };
   const checkHeight = async (view, theme) => {
-    const height = 'document.getElementById("acctHero").getBoundingClientRect().height';
-    const initial = await page.evaluate(height);
-    for (const range of ['1D', '5D', '6M', 'YTD', '1Y', 'All', '1M']) {
-      assert.equal(await click(range, height), initial, `${view.width} ${theme} ${range}`);
-    }
+    // Each reduced-motion click queues one draw. Read layout in that frame
+    // after the draw, before sending the next click.
+    const [initial, heights] = await page.evaluate(`(async () => {
+      const height = () => document.getElementById('acctHero').getBoundingClientRect().height;
+      const initial = height(), heights = [];
+      for (const range of ['1D', '5D', '6M', 'YTD', '1Y', 'All', '1M']) {
+        const button = document.querySelector('[data-acct-range="' + range + '"]');
+        button.click();
+        await new Promise(requestAnimationFrame);
+        if (button.getAttribute('aria-pressed') !== 'true') throw new Error('Account range did not render: ' + range);
+        heights.push([range, height()]);
+      }
+      return [initial, heights];
+    })()`);
+    for (const [range, height] of heights) assert.equal(height, initial, `${view.width} ${theme} ${range}`);
   };
   for (const view of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
     await configure(page, view, theme);
-    await load(page, board.url, 'desk', { direct: true });
-    await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
+    if (theme === THEMES[0]) {
+      await load(page, board.url, 'desk', { direct: true });
+      await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
+    } else {
+      // The preceding walk ended on 1M with details open. Exercise a live
+      // theme change from the same compact starting state on the phone.
+      await settle(page, view.mobile ? "document.getElementById('acctDaysToggle').click()" : '');
+    }
     await waitFor(page, `document.querySelector('#acctDailyTitle')?.textContent === 'Daily changes'`);
     assert.equal(await page.evaluate('getComputedStyle(document.documentElement).colorScheme'), theme);
     if (view.mobile) {

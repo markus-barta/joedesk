@@ -214,7 +214,7 @@ const apply = ['--apply'], fill = ['--apply', '--fill-null-gaps'];
 // Each case has a private data directory and serializes its own CLI calls.
 describe('history retention and offline backfill', { concurrency: 3 }, () => {
   test('a full store retains new continuity proof even when the bridging sample is thinned', async () => {
-    const { run, contents, file, value } = importer();
+    const { run, contents, file } = importer();
     const point = m => observation(at(m * minute));
     const points = Array.from({ length: HISTORY_POINTS }, (_, i) => point(i ? i + 39 : 0));
     const receipt = points.at(-1).t;
@@ -226,13 +226,13 @@ describe('history retention and offline backfill', { concurrency: 3 }, () => {
     assert.equal(result.summary.history.added, 0);
     assert.equal(result.summary.history.gapsBridged, 1);
     assert.equal(result.summary.history.gapsRemaining, 0);
-    const saved = value(historyName);
+    const before = contents(), saved = JSON.parse(before[historyName]).value;
     assert.equal(saved.seq, 6);
     assert.equal(saved.receivedAt, receipt);
     assert.deepEqual(saved.points, points);
-    assert.deepEqual(read(file('history-continuity.json')), { ...emptyContinuity(saved.seq),
+    assert.deepEqual(JSON.parse(before['history-continuity.json']), { ...emptyContinuity(saved.seq),
       intervals: [[points[0].t, points[1].t]] });
-    const before = contents(), replay = await run([point(20)], apply);
+    const replay = await run([point(20)], apply);
     assert.equal(replay.summary.history.gapsBridged, 0);
     assert.deepEqual(replay.files, []);
     assert.deepEqual(contents(), before);
@@ -504,8 +504,9 @@ describe('history retention and offline backfill', { concurrency: 3 }, () => {
     assert.deepEqual((await run([repair], fill)).files, []);
     await run([row(at(minute))], apply);
     assert.deepEqual(read(file('history-continuity.json')), { ...emptyContinuity(value(historyName).seq), intervals: [[two.t, clock()]] });
-    assert.equal(value(name).points.length, 4);
-    assert.equal(value(name).points[0].account.cash, null);
+    const recorded = value(name).points;
+    assert.equal(recorded.length, 4);
+    assert.equal(recorded[0].account.cash, null);
     assert.equal(value(historyName).points[0].desks.j.money.dayPnl, undefined);
   });
 

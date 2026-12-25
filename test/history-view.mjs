@@ -4,11 +4,14 @@
 // gap-preserving compaction with what the page reads from it.
 // Model and chart inspection, no browser.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import dstWeeks from '../fixtures/results/dst-weeks.json' with { type: 'json' };
 import { immutableJson } from '../server/account-store.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { scenario } from '../scripts/browser/board.mjs';
+import { drag, historyControlChecks, scrollHistoryPage } from '../scripts/browser/history-controls.mjs';
+import { navigate, screenshot, setPointer, waitFor } from '../scripts/browser/shots.mjs';
 
 const hm = await import('../public/joe/history-model.js');
 const { wheelIntent, createWheelLatch, wheelPixels, wheelZoomFactor, overviewTargets } = await import('../public/joe/chart.js');
@@ -23,9 +26,8 @@ const { historyChangeText } = await import('../scripts/browser/history-compare.m
 
 const MIN = 60e3, HOUR = 3600e3, DAY = 864e5, GAP = 20 * MIN;
 const K0 = Date.parse('2026-10-07T00:00:00.000Z'), K1 = K0 + 7.75 * DAY, RANGE = [K0, K1];
-const fallbackTrades = JSON.parse(readFileSync(new URL('../fixtures/results/dst-weeks.json', import.meta.url))).trades;
 const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
-  Date.parse(fallbackTrades.find(trade => trade.id === id).closedAt));
+  Date.parse(dstWeeks.trades.find(trade => trade.id === id).closedAt));
 const span = ([a, b]) => b - a;
 const inside = ([a, b], [k0, k1] = RANGE) => a >= k0 && b <= k1 && a <= b;
 
@@ -211,6 +213,74 @@ test('JOED-145 overview: the window stays a 44 px drag target and the edge handl
   const wide = overviewTargets({ width: 190, left: 0, right: 190, hit: 44 });
   assert.deepEqual([wide.from.x, wide.to.x], [0, 146], 'a full window keeps its handles at the strip ends');
   assert.deepEqual(overviewTargets({ width: 30, left: 10, right: 12, hit: 16 }).win.hit, { x: 0, w: 30 }, 'a strip narrower than a finger is all target');
+});
+
+test('History releases an interrupted drag at its last successful move and reports a failed release too', async () => {
+  const move = Error('move'), release = Error('release'), inputs = [];
+  const page = { s(method, event) {
+    assert.equal(method, 'Input.dispatchMouseEvent');
+    inputs.push([event.type, event.x]);
+    if (event.type === 'mouseMoved' && event.x === 30) throw move;
+    if (event.type === 'mouseReleased') throw release;
+  } };
+  await assert.rejects(drag(page, { x: 10, y: 1 }, { x: 40, y: 1 }, { steps: 3 }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [move, release]);
+    return true;
+  });
+  assert.deepEqual(inputs, [['mouseMoved', 10], ['mousePressed', 10], ['mouseMoved', 20], ['mouseMoved', 30], ['mouseReleased', 20]]);
+});
+
+test('History restores an existing page clock on refresh failure and clears swipe state even if removal fails', async () => {
+  const refresh = Error('refresh'), move = Error('move'), remove = Error('remove');
+  const context = {
+    performance: { now: () => 42 }, window: { __joedesk: { refresh() { throw refresh; } } },
+    document: { addEventListener() {}, removeEventListener() { throw remove; } },
+  };
+  const saved = Object.getOwnPropertyDescriptor(context.performance, 'now');
+  const page = { evaluate: source => runInNewContext(source, context),
+    s(_, event) { if (event.type === 'touchMove') throw move; } };
+  await assert.rejects(historyControlChecks({ page, viewport: { mobile: false } }), error => error === refresh);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(context.performance, 'now'), saved);
+  assert.equal(Object.hasOwn(context.window, '__restoreHistoryClock'), false);
+  await assert.rejects(scrollHistoryPage(page, { x: 0, y: 100 }, { x: 0, y: 0 }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [move, remove]);
+    return true;
+  });
+  assert.equal(Object.hasOwn(context.window, '__historySwipe'), false);
+});
+
+test('History page setup surfaces bad navigation and wait failures and resets an unacknowledged touch override', async () => {
+  await assert.rejects(navigate({ s: () => ({ isDownload: true }) }, 'about:blank'), /download/);
+  const syntax = Error('evaluate: SyntaxError: invalid selector'), lost = Error('lost context');
+  await assert.rejects(waitFor({ evaluate() { throw syntax; } }, 'bad', 0), error => error === syntax);
+  await assert.rejects(waitFor({ evaluate() { throw lost; } }, 'loading', 0), error => error.cause === lost);
+  const changes = [];
+  const page = { s(method, params) {
+    if (method === 'Emulation.setTouchEmulationEnabled') {
+      changes.push(params.enabled);
+      if (params.enabled) throw lost;
+    }
+  } };
+  await assert.rejects(setPointer(page, true), error => error === lost);
+  await setPointer(page, false);
+  await setPointer(page, false);
+  assert.deepEqual(changes, [true, false]);
+});
+
+test('History captures reject noncanonical screenshot bytes and restore the viewport', async () => {
+  const viewport = { width: 390, height: 844, mobile: true };
+  for (const data of ['-___', 'AB==', 'AAH=']) {
+    const heights = [];
+    const page = { evaluate: source => source.includes('scrollHeight') ? 1200 : undefined,
+      s(method, params) {
+        if (method === 'Page.captureScreenshot') return { data };
+        heights.push(params.height);
+      } };
+    await assert.rejects(screenshot(page, viewport), /Invalid screenshot encoding/);
+    assert.deepEqual(heights, [1200, 844]);
+  }
 });
 
 test('JOED-145 input: a wheel zooms with ⌘ or Ctrl (pinch), pans sideways, and a plain vertical wheel is the page’s', () => {
@@ -503,6 +573,22 @@ test('JOED-161 browser oracle: Change names both ends or the truthful partial st
   assert.equal(historyChangeText({ ok: false, reason: 'incompatible-basis' }), null, 'no figures when no shared comparable interval exists');
 });
 
+test('History comparison rejects contradictory failures and missing or inherited desk evidence', () => {
+  const desk = { id: 'j', startUnits: 1n, endUnits: 2n }, other = { ...desk, id: 'joe' };
+  const result = { ok: true, startAt: new Date(K0).toISOString(), endAt: new Date(K0 + MIN).toISOString(), desks: [desk, other] };
+  for (const reason of ['insufficient-selection', 'insufficient-points', 'gap', 'incomplete-coverage']) {
+    assert.equal(historyChangeText({ ok: false, reason }), null);
+  }
+  assert.throws(() => historyChangeText({ ok: false, reason: 'unknown' }), /unavailable/);
+  assert.throws(() => historyChangeText({ ...result, ok: false }), /unavailable/);
+  assert.throws(() => historyChangeText({ ...result, reason: 'gap' }), /interval/);
+  const sparse = [desk, ,];
+  Object.setPrototypeOf(sparse, [desk, other]);
+  for (const desks of [sparse, [desk, Object.create(other)], [desk, Object.assign([], other)]]) {
+    assert.throws(() => historyChangeText({ ...result, desks }), /index 1/);
+  }
+});
+
 test('JOED-145 bands: hatched only where every chosen desk lacks numbers for more than five minutes', () => {
   const g = (from, to) => [{ x: from, y: 1 }, { x: (from + to) / 2, y: 1 }, { x: to, y: 1 }];
   const j = [g(K0, K0 + HOUR), g(K0 + 3 * HOUR, K0 + 5 * HOUR)];
@@ -709,9 +795,11 @@ test('JOED-145 absolute-grid compaction is byte-idempotent, including the 2,880-
     ({ ...flat, t: new Date(K0 + i * 30e3).toISOString() })));
   for (const days of [1, 3, 14]) {
     const points = Object.freeze(stream.slice(0, days * 2880));
-    const before = JSON.stringify(points), first = compactPoints(points);
-    assert.equal(JSON.stringify(compactPoints(first)), JSON.stringify(first), `${days} days: no sidecar needed for row idempotence`);
+    const before = JSON.stringify(points);
+    // Both checks start from the same first pass. compactPoints returns
+    // just the rows of compactHistory, without the continuity proof.
     const full = compactHistory(points), continuity = { ...emptyContinuity(1), intervals: full.intervals };
+    assert.equal(JSON.stringify(compactPoints(full.points)), JSON.stringify(full.points), `${days} days: no sidecar needed for row idempotence`);
     assert.equal(JSON.stringify(compactHistory(full.points, { continuity })), JSON.stringify(full), `${days} days: claims stable too`);
     assert.equal(JSON.stringify(points), before, 'pure function: inputs unchanged');
     // Bucket representatives stay on the same UTC grid if retention moves the

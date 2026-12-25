@@ -10,7 +10,7 @@
 // the address, Controls with the vertical axis, the first-visit hint, label
 // spacing and the phone's one row) is historyDesignChecks.
 // Reduced motion disables glides. Input can still schedule a later draw.
-import { waitFor, load } from './shots.mjs';
+import { waitFor, load, withCleanup } from './shots.mjs';
 import { clickAndPaint, readAfterPaint } from './gate.mjs';
 
 const MOD = { Alt: 1, Ctrl: 2, Meta: 4, Shift: 8 };
@@ -45,13 +45,18 @@ const STATE = `(() => {
 const MIN = 60e3, HOUR = 3600e3, DAY = 864e5;
 const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 
-async function drag(page, from, to, { steps = 6, modifiers = 0 } = {}) {
+export async function drag(page, from, to, { steps = 6, modifiers = 0 } = {}) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y, modifiers });
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1, modifiers });
-  for (let i = 1; i <= steps; i++) {
-    await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps, button: 'left', buttons: 1, modifiers });
-  }
-  await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1, modifiers });
+  let at = from;
+  await withCleanup(async () => {
+    for (let i = 1; i <= steps; i++) {
+      const next = { x: from.x + (to.x - from.x) * i / steps, y: from.y + (to.y - from.y) * i / steps };
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', ...next, button: 'left', buttons: 1, modifiers });
+      at = next;
+    }
+  }, () => page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1, modifiers }),
+  'History drag and mouse release failed');
 }
 async function wheel(page, at, { deltaX = 0, deltaY = 0, modifiers = 0 } = {}) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX, deltaY, modifiers });
@@ -73,26 +78,26 @@ async function swipe(page, from, to, steps = 8) {
 // A compositor fling can outlast touchEnd by many frames. Arm before the
 // first contact so a short scroll that ends before touchEnd also counts.
 export async function scrollHistoryPage(page, from, to) {
-  await page.evaluate(`(() => {
-    const swipe = {};
-    swipe.done = new Promise(resolve => { swipe.end = resolve; });
-    document.addEventListener('scrollend', swipe.end, { once: true });
-    window.__historySwipe = swipe;
-  })()`);
-  try {
+  return withCleanup(async () => {
+    await page.evaluate(`(() => {
+      const swipe = {};
+      swipe.done = new Promise(resolve => { swipe.end = resolve; });
+      window.__historySwipe = swipe;
+      document.addEventListener('scrollend', swipe.end, { once: true });
+    })()`);
     await swipe(page, from, to);
-    return await readAfterPaint(page, `
+    return readAfterPaint(page, `
       let timer;
       try {
         await Promise.race([window.__historySwipe.done, new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('History swipe timed out waiting for scrollend at scrollY=' + scrollY)), 15000);
         })]);
       } finally { clearTimeout(timer); }`, STATE);
-  } finally {
-    await page.evaluate(`
-      document.removeEventListener('scrollend', window.__historySwipe.end);
-      delete window.__historySwipe`);
-  }
+  }, () => page.evaluate(`
+    if (window.__historySwipe) {
+      try { document.removeEventListener('scrollend', window.__historySwipe.end); }
+      finally { delete window.__historySwipe; }
+    }`), 'History scroll and listener cleanup failed');
 }
 
 // Serialized into the page. These buttons render synchronously with reduced
@@ -125,16 +130,21 @@ export async function readHistorySwitches(selectors) {
 export async function historyControlChecks(options) {
   const { page, viewport } = options;
   if (viewport.mobile) return exerciseControls(options);
-  await page.evaluate(`(() => {
-    const now = performance.now();
-    Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
-  })()`);
-  try {
+  return withCleanup(async () => {
+    await page.evaluate(`(() => {
+      const now = performance.now();
+      const saved = Object.getOwnPropertyDescriptor(performance, 'now');
+      window.__restoreHistoryClock = () => {
+        if (saved) Object.defineProperty(performance, 'now', saved);
+        else delete performance.now;
+      };
+      Object.defineProperty(performance, 'now', { configurable: true, value: () => now });
+    })()`);
     await page.evaluate("window.__joedesk.refresh('state')");
-    await exerciseControls(options);
-  } finally {
-    await page.evaluate('delete performance.now');
-  }
+    return exerciseControls(options);
+  }, () => page.evaluate(`
+    try { window.__restoreHistoryClock?.(); }
+    finally { delete window.__restoreHistoryClock; }`), 'History controls and clock restoration failed');
 }
 
 // The input handler queues a chart draw. Read after that frame and its
@@ -217,12 +227,35 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
   check('JOED-145', `${tag}: all three desks are chosen again`, await page.evaluate(`document.querySelector('.hist-tools [data-hdesk="all"]').getAttribute('aria-pressed')`) === 'true');
 
   if (!viewport.mobile) {
+    // The chart: ⌘-wheel and Ctrl-wheel zoom around the pointer; a plain
+    // vertical wheel scrolls the page; a sideways wheel and a drag pan.
+    let s = await preset('1w'), t;
+    for (const [name, modifiers] of [['⌘', MOD.Meta], ['Ctrl', MOD.Ctrl]]) {
+      const at = plot(s, 0.3), anchor = s.x0 + 0.3 * (s.x1 - s.x0);
+      await wheel(page, at, { deltaY: -100, modifiers });
+      t = await afterInput(v => v.x1 - v.x0 < (s.x1 - s.x0) * 0.8 && v.follow === 'false');
+      const kept30 = t.x0 + 0.3 * (t.x1 - t.x0);
+      check('JOED-145', `${tag}: ${name}-wheel zooms in around the pointer`, t.x1 - t.x0 < (s.x1 - s.x0) * 0.8 && near(kept30, anchor, (s.x1 - s.x0) / (s.chart.width - 78) * 2) &&
+        t.follow === 'false' && /zoomed/.test(t.label), { s, t, anchor });
+      s = await preset('1w');
+    }
+    await page.evaluate('window.scrollTo(0, 0)');
+    s = await state(v => v.scrollY === 0);
+    await wheel(page, plot(s, 0.5), { deltaY: 240 });
+    t = await afterInput(v => v.scrollY > s.scrollY);
+    check('JOED-145', `${tag}: a plain vertical wheel over the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
+
+    // Give the wheel its 200 ms quiet interval plus the usual 60 ms
+    // margin while testing the strip, which only uses mouse buttons.
+    const wheelReady = performance.now() + 260;
+    await settle(page, 'window.scrollTo(0, 0)');
+    s = await state(v => v.scrollY === 0);
+
     // The strip: drag the window, drag each edge, click beside it to centre.
-    let s = await preset('1w');
     const perPx = kept / s.track.width;
     // The week sits about 80 px from the strip's start at 1024 px, so 60 px stays inside.
     await drag(page, { x: s.win.left + s.win.width / 2, y: s.track.top + s.track.height / 2 }, { x: s.win.left + s.win.width / 2 - 60, y: s.track.top + s.track.height / 2 });
-    let t = await afterInput(v => near(s.x0 - v.x0, 60 * perPx, 3 * perPx) && v.follow === 'false');
+    t = await afterInput(v => near(s.x0 - v.x0, 60 * perPx, 3 * perPx) && v.follow === 'false');
     check('JOED-145', `${tag}: dragging the strip's window 60 px left pans by 60 px of strip time, same width, Follow off`, near(s.x0 - t.x0, 60 * perPx, 3 * perPx) &&
       near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false' && /zoomed/.test(t.label), { s, t, perPx });
     s = t;
@@ -252,31 +285,11 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     t = await state(v => v.follow === 'true' && near(v.x1, v.k1, 1000));
     check('JOED-145', `${tag}: Follow returns the window to the newest time, same width, pressed`, t.follow === 'true' && near(t.x1, t.k1, 1000) && near(t.x1 - t.x0, width, 1000), { s, t });
 
-    // The chart: ⌘-wheel and Ctrl-wheel zoom around the pointer; a plain
-    // vertical wheel scrolls the page; a sideways wheel and a drag pan.
-    s = await preset('1w');
-    for (const [name, modifiers] of [['⌘', MOD.Meta], ['Ctrl', MOD.Ctrl]]) {
-      const at = plot(s, 0.3), anchor = s.x0 + 0.3 * (s.x1 - s.x0);
-      await wheel(page, at, { deltaY: -100, modifiers });
-      t = await afterInput(v => v.x1 - v.x0 < (s.x1 - s.x0) * 0.8 && v.follow === 'false');
-      const kept30 = t.x0 + 0.3 * (t.x1 - t.x0);
-      check('JOED-145', `${tag}: ${name}-wheel zooms in around the pointer`, t.x1 - t.x0 < (s.x1 - s.x0) * 0.8 && near(kept30, anchor, (s.x1 - s.x0) / (s.chart.width - 78) * 2) &&
-        t.follow === 'false' && /zoomed/.test(t.label), { s, t, anchor });
-      s = await preset('1w');
-    }
-    await page.evaluate('window.scrollTo(0, 0)');
-    s = await state(v => v.scrollY === 0);
-    await wheel(page, plot(s, 0.5), { deltaY: 240 });
-    t = await afterInput(v => v.scrollY > s.scrollY);
-    check('JOED-145', `${tag}: a plain vertical wheel over the chart scrolls the page and leaves the window alone`, t.scrollY > s.scrollY && t.x0 === s.x0 && t.x1 === s.x1, { before: s.scrollY, after: t.scrollY });
-    // The wheel must rest for 200 ms after the vertical scroll. Keep the
-    // full margin while resetting the scroll and selecting Day.
-    await Promise.all([
-      new Promise(resolve => setTimeout(resolve, 260)),
-      settle(page, 'window.scrollTo(0, 0)').then(() => page.evaluate(rangeClick('1d'))),
-    ]);
+    await page.evaluate(rangeClick('1d'));
     s = await afterInput(v => v.scrollY === 0 && v.pressed.join() === '1d');
     const chartPerPx = (s.x1 - s.x0) / (s.chart.width - 78);
+    const remaining = wheelReady - performance.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(remaining)));
     await wheel(page, plot(s, 0.5), { deltaX: -200 });
     t = await afterInput(v => near(s.x0 - v.x0, 200 * chartPerPx, 3 * chartPerPx));
     check('JOED-145', `${tag}: a sideways wheel (two-finger swipe) pans earlier by its distance, same width`, near(s.x0 - t.x0, 200 * chartPerPx, 3 * chartPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t });
@@ -397,17 +410,21 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
   check('JOED-145', `${tag}: on Day the strip's narrow window is the target at its centre, and dragging it 40 px pans by 40 px of strip time`, s.win.width < 44 &&
     hit.id === 'histWin' && hit.edge === null && near(s.x0 - t.x0, 40 * stripPerPx, 4 * stripPerPx) && near(t.x1 - t.x0, s.x1 - s.x0, 1000) && t.follow === 'false', { s, t, hit, centre });
   await page.evaluate(rangeClick('1w'));
-  try {
-    for (const width of [320, 360, 390]) {
+  const widths = [320, 360, 390];
+  let restored = false;
+  await withCleanup(async () => {
+    for (const width of widths) {
       await configure(page, { ...viewport, name: String(width), width }, theme);
       const fit = await readAfterPaint(page, '', `(${readPhoneTargets})()`);
       check('JOED-145', `${tag} at ${width} px: no horizontal page scroll; Change | Money, presets, Follow, Controls and the strip fit with 44 px targets`, fit.scroll <= fit.client && fit.strip &&
         fit.targets.every(x => x.inside && x.w >= 43.5 && x.h >= 43.5) && fit.win.w >= 43.5 && fit.win.h >= 43.5, fit);
     }
-  } finally {
+    restored = widths.at(-1) === viewport.width;
+  }, async () => {
+    if (restored) return;
     await configure(page, viewport, theme);
     await settle(page);
-  }
+  }, 'History phone checks and viewport restoration failed');
 }
 
 // Serialized into the phone page. Follow has two copies, so measure the

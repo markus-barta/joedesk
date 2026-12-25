@@ -4,11 +4,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { ACTOR, NOW, at, measureHistory, startBoard } from '../scripts/browser/board.mjs';
-import { closeBoardRun } from '../scripts/browser/board-run.mjs';
+import { closeBoardRun, fixedBoardWidths } from '../scripts/browser/board-run.mjs';
 import { openIsolatedPage } from '../scripts/browser/settings-checks.mjs';
 import { launch } from '../scripts/browser/cdp.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { configure, load, screenshot, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { load, screenshot, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 const money = amount => ({ equity: { amount: String(amount), currency: 'EUR' } });
 function point(minutes, j, joe) {
@@ -57,9 +57,11 @@ async function checkTheme(board, browser, theme) {
     })()`);
     assert.deepEqual(layout, { fits: true, width: viewport.width, height: viewport.height, columns: viewport.mobile ? 2 : 4, inside: true });
   }
+  const show = fixedBoardWidths(page, theme, () =>
+    load(page, board.url, 'results?view=curve&range=fit&desk=all&mode=change', { direct: true }));
   for (const viewport of VIEWPORTS) {
-    await configure(page, viewport, theme);
-    await load(page, board.url, 'results?view=curve&range=fit&desk=all&mode=change', { direct: true });
+    // At the end of the last width all desks and Fit are already selected.
+    if (await show(viewport)) await click('[data-measure=change]');
     const initial = await page.evaluate(`({ theme: getComputedStyle(document.documentElement).colorScheme, worker: window.__joedesk.worker(),
       total: ${text('histDailyMoves')}, drawdown: ${text('histDrawdown')}, compare: ${text('histCompare')} })`);
     assert.equal(initial.theme, theme);

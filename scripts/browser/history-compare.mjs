@@ -5,13 +5,24 @@ import { age, dayDDM, viennaTimeHM, eur } from '../../public/joe/format.js';
 import { validInstant } from '../../contracts/schema-validator.mjs';
 
 const LABEL = new Map([['j', 'J'], ['joe', 'Joe'], ['joel', 'Joel']]);
+const breaks = ['incompatible-basis', 'gap', 'incomplete-coverage'];
+const unavailable = [...breaks, 'insufficient-selection', 'insufficient-points'];
 const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`;
+const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 export function historyChangeText(result) {
-  if (result?.ok === false) return null;
-  const { ok, after, startAt, endAt, desks } = result ?? {};
-  if (ok !== true || !validInstant(startAt) || !validInstant(endAt) || startAt >= endAt ||
-      (after != null && !['incompatible-basis', 'gap', 'incomplete-coverage'].includes(after))) {
+  if (!record(result) || !Object.hasOwn(result, 'ok')) throw new Error('Invalid History comparison interval or break reason');
+  const { ok, after, startAt, endAt, desks, reason } = result;
+  if (ok === false) {
+    if ((reason !== undefined && !unavailable.includes(reason)) ||
+        [startAt, endAt, after, desks].some(value => value !== undefined)) {
+      throw new Error('Invalid unavailable History comparison');
+    }
+    return null;
+  }
+  if (ok !== true || reason !== undefined || !['startAt', 'endAt', 'desks'].every(key => Object.hasOwn(result, key)) ||
+      !validInstant(startAt) || !validInstant(endAt) || startAt >= endAt ||
+      (after != null && !breaks.includes(after))) {
     throw new Error('Invalid History comparison interval or break reason');
   }
   if (!Array.isArray(desks) || desks.length < 2 || desks.length > LABEL.size) {
@@ -21,8 +32,10 @@ export function historyChangeText(result) {
   // Iterating by index also catches holes in a partially populated fixture.
   const changes = new Map();
   for (let i = 0; i < desks.length; i++) {
-    const { id, startUnits, endUnits } = desks[i] ?? {};
-    if (!LABEL.has(id) || typeof startUnits !== 'bigint' || typeof endUnits !== 'bigint') {
+    const desk = Object.hasOwn(desks, i) ? desks[i] : null;
+    const { id, startUnits, endUnits } = desk ?? {};
+    if (!record(desk) || !['id', 'startUnits', 'endUnits'].every(key => Object.hasOwn(desk, key)) ||
+        !LABEL.has(id) || typeof startUnits !== 'bigint' || typeof endUnits !== 'bigint') {
       throw new Error(`Invalid desk or inexact History comparison at index ${i} (${typeof id === 'string' ? id : 'invalid id'})`);
     }
     if (changes.has(id)) throw new Error('History comparison requires distinct desks');

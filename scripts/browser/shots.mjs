@@ -19,6 +19,21 @@ export async function runBoth(first, second) {
   return results.map(r => r.value);
 }
 
+// Cleanup must finish before the next operation uses the page. Preserve
+// the original rejection even if it is falsy or restoration fails too.
+export async function withCleanup(run, cleanup, message) {
+  const failures = [];
+  try { return await run(); }
+  catch (error) { failures.push(error); throw error; }
+  finally {
+    try { await cleanup(); }
+    catch (error) {
+      if (failures.length) throw new AggregateError([...failures, error], message);
+      throw error;
+    }
+  }
+}
+
 // Word comparisons accept the product's phone NBSP before a middle dot.
 // Preserve unit/date whitespace. P6 checks the raw DOM's separator characters.
 export function copyText(value) {
@@ -68,8 +83,9 @@ export async function checkPointer(page, viewport, theme) {
 const touching = new WeakSet();
 export async function setPointer(page, mobile) {
   if (mobile) {
-    await page.s('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    // A lost acknowledgement can still leave touch enabled.
     touching.add(page);
+    await page.s('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     return;
   }
   if (!touching.has(page)) return;
@@ -100,15 +116,19 @@ export async function waitFor(page, expression, timeout = 15000) {
   // during navigation must not consume (or extend) the timeout.
   const start = performance.now(), until = start + timeout;
   const fast = functional.has(page);
-  let delay = fast ? 10 : 100;
+  let delay = fast ? 10 : 100, lastError;
   for (;;) {
-    try { if (await page.evaluate(`Boolean(${expression})`)) return; }
+    try {
+      if (await page.evaluate(`Boolean(${expression})`)) return;
+      lastError = undefined;
+    }
     catch (error) {
       // Navigation can replace a document, but a closed CDP session cannot
       // recover by polling the same page for another 15 or 30 seconds.
-      if (protocolFailures.has(error?.message)) throw error;
+      if (protocolFailures.has(error?.message) || /^evaluate: SyntaxError:/.test(error?.message)) throw error;
+      lastError = error;
     }
-    if (performance.now() >= until) throw new Error(`timed out waiting for ${expression}`);
+    if (performance.now() >= until) throw new Error(`timed out waiting for ${expression}`, { cause: lastError });
     await new Promise(r => setTimeout(r, delay));
     // Functional reloads usually settle in a few hundred ms. Check roughly
     // once per frame in that window instead of sleeping up to 100 ms past
@@ -134,6 +154,7 @@ export async function settle(page, action = '', viewport) {
 export async function navigate(page, url) {
   const result = await page.s('Page.navigate', { url });
   if (result?.errorText) throw new Error(`Page.navigate failed: ${result.errorText}`);
+  if (result?.isDownload) throw new Error('Page.navigate returned a download instead of a document');
 }
 
 const ready = `document.documentElement.dataset.ready === '1' && document.readyState === 'complete'`;
@@ -220,12 +241,14 @@ export function screenshotBytes(data) {
   if (typeof data !== 'string' || !data.length) throw new Error('Empty screenshot');
   const bytes = Buffer.from(data, 'base64');
   if (!bytes.length) throw new Error('Empty screenshot');
-  // Buffer.from silently skips invalid characters and stops at early padding.
-  if (data.length % 4 || bytes.length !== Buffer.byteLength(data, 'base64')) throw new Error('Invalid screenshot encoding');
+  // Buffer.from accepts base64url, discarded bits and misplaced padding.
+  // Chrome sends canonical base64. Reject partial data before writing it.
+  if (bytes.toString('base64') !== data) throw new Error('Invalid screenshot encoding');
   return bytes;
 }
 
 export async function screenshot(page, viewport, file, { selector = null } = {}) {
+  checkViewport(viewport);
   // Chrome can spend less time compressing each lossless functional PNG.
   // Keep the normal encoding for preview assets and reference captures.
   const png = functional.has(page) ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
@@ -243,29 +266,21 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
     })()`);
     if (!clip || ![clip.x, clip.y, clip.width, clip.height].every(Number.isFinite) ||
         clip.width <= 0 || clip.height <= 0 || clip.scale !== 1) throw new Error('Screenshot section is missing or empty');
-    bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true })).data);
+    bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, clip, captureBeyondViewport: true }))?.data);
   } else {
     const scrollHeight = await page.evaluate('Math.ceil(document.documentElement.scrollHeight)');
     if (!Number.isSafeInteger(scrollHeight) || scrollHeight <= 0) throw new Error('Invalid screenshot document height');
     const height = Math.max(viewport.height, scrollHeight);
-    const failures = [];
-    try {
+    await withCleanup(async () => {
       await resizeForShot(page, viewport, height);
-      bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false })).data);
-    } catch (error) {
-      failures.push(error);
-      throw error;
-    } finally {
+      bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false }))?.data);
+    }, async () => {
       // Short functional shots already used the original metrics. Restore
       // on every failure, and keep preview and reference waits unchanged.
       if (!bytes || height !== viewport.height || !functional.has(page)) {
-        try { await resizeForShot(page, viewport, viewport.height); }
-        catch (error) {
-          if (failures.length) throw new AggregateError([...failures, error], 'Screenshot and viewport restoration failed');
-          throw error;
-        }
+        await resizeForShot(page, viewport, viewport.height);
       }
-    }
+    }, 'Screenshot and viewport restoration failed');
   }
   // Private capture callers own their exclusive 0600 writer. Existing P-suite
   // callers keep their file-writing behavior and use the same capture code.

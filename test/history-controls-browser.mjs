@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { ACTOR, NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { openIsolatedPage } from '../scripts/browser/settings-checks.mjs';
 import { launch } from '../scripts/browser/cdp.mjs';
@@ -12,8 +12,9 @@ import { THEMES, VIEWPORTS, configure, load, settle, waitFor } from '../scripts/
 const audit = readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8');
 
 test('JOED-145 desktop History controls', { concurrency: 2 }, async t => {
-  const { snapshot, history } = scenario(NOW);
-  const board = await startBoard({ history, accountHistory: accountScenario(NOW) });
+  // Keep the full week and outage at the slowest normal desk cadence.
+  const { snapshot, history } = scenario(NOW, { stepMinutes: 15 });
+  const board = await startBoard({ history });
   let browser;
   t.after(() => closeBoardRun(browser, [board]));
   board.setNow(NOW);
