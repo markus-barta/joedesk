@@ -1,21 +1,36 @@
 // Loopback Chrome, run separately with node --test.
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { NOW, at, ingress, valid } from '../scripts/browser/board.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { startResultsTest, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, screenshot, settle } from '../scripts/browser/shots.mjs';
+import { discard, scratch } from '../scripts/browser/scratch.mjs';
+import { configure, screenshot, waitFor } from '../scripts/browser/shots.mjs';
 
 test('Results fees follow the report and filters, page without changing totals, and fit both phone and desktop', async t => {
   const phone = { width: 360, height: 844, mobile: true }, desktop = { width: 1440, height: 900, mobile: false };
-  const { board, page, record, click, toggle, refresh } = await startResultsTest(t, phone);
+  // Chrome can leave downloads beside its profile. Limit TMPDIR to the spawn.
+  const dir = scratch('joed-'), previous = process.env.TMPDIR;
+  let setup;
+  try {
+    process.env.TMPDIR = dir;
+    setup = startResultsTest(t, phone);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  const { board, page, record, click, toggle } = await setup.finally(() => t.after(() => {
+    // Run after startResultsTest's teardown, preserving any still-active profile.
+    if (!readdirSync(dir).some(name => name.startsWith('joed-p3-browser-'))) return discard(dir, 'Results browser temporary files');
+  }));
   const report = "document.querySelector('#feeReport')";
   const row = selector => page.evaluate(`[...${report}.querySelector('${selector}').cells].map(cell => cell.textContent.replace(/\\s+/g, ' ').trim())`);
   async function checkLayout(view) {
     const theme = view.mobile ? 'light' : 'dark';
     await configure(page, view, theme);
-    await settle(page);
-    const layout = await page.evaluate(`({
+    const layout = await readAfterPaint(page, '', `({
       theme: getComputedStyle(document.documentElement).colorScheme, width: innerWidth, height: innerHeight,
       fits: document.documentElement.scrollWidth <= document.documentElement.clientWidth,
       problems: [...document.querySelectorAll('#symbolFees, #symbolFees :is(summary, th, td, p, button, #feeRange)')]
@@ -34,7 +49,8 @@ test('Results fees follow the report and filters, page without changing totals, 
   await toggle('#symbolFees');
   assert.match(await page.evaluate(`${report}.innerText`), /Closed trades unavailable/);
   await board.pushResults(record);
-  await refresh(`${report}.querySelectorAll('tbody tr').length === 8`);
+  await page.evaluate('window.__joedesk.refresh("results")');
+  await waitFor(page, `${report}.querySelectorAll('tbody tr').length === 8`);
   assert.deepEqual(await row('tbody tr'), ['UBER 3 trades', '+€ 6,85', '−€ 1,79', '+€ 5,06']);
   const total = ['Total 17 trades', '+€ 18,34', '−€ 9,48', '+€ 8,86'];
   assert.deepEqual(await row('tfoot tr'), total);
@@ -65,7 +81,8 @@ test('Results fees follow the report and filters, page without changing totals, 
   assert.deepEqual(await row('tfoot tr'), ['Total 2 trades', '+€ 2,48', '−€ 1,19', '+€ 1,29']);
 
   board.setNow(at(NOW, 75));
-  await refresh(`${report}.innerText.includes('stale') && !${report}.querySelector('table')`);
+  await page.evaluate('window.__joedesk.refresh("state")');
+  await waitFor(page, `${report}.innerText.includes('stale') && !${report}.querySelector('table')`);
   // Only Results recovers. Stress the cells with full-length symbols and
   // large offsetting values so even a small period result needs wide rows.
   const next = { ...ingress(valid.results), seq: record.seq + 1, generatedAt: board.clock() };
@@ -75,7 +92,8 @@ test('Results fees follow the report and filters, page without changing totals, 
     grossEur: { amount, currency: 'EUR' }, feesEur: { amount: '0', currency: 'EUR' }, netEur: { amount, currency: 'EUR' },
   }));
   await board.pushResults(withTradeSummaries(next));
-  await refresh(`${report}.querySelector('#feeGap')`);
+  await page.evaluate('window.__joedesk.refresh("results")');
+  await waitFor(page, `${report}.querySelector('#feeGap')`);
   assert.deepEqual(await row('tbody tr'), ['LONG.SYMBOL-0000 1 trade', '+€ 123.456.789.012.345.678.901,25', '€ 0,00', '+€ 123.456.789.012.345.678.901,25']);
   for (const view of [desktop, phone]) await checkLayout(view);
   await click('#prevPer');
@@ -86,11 +104,14 @@ test('Results fees follow the report and filters, page without changing totals, 
   // A fresh receipt just after Vienna midnight can still describe yesterday.
   board.setNow('2026-10-14T22:00:01.000Z');
   await board.pushResults({ ...next, seq: next.seq + 1, generatedAt: '2026-10-14T21:59:59.000Z' });
-  await refresh(`${report}.innerText.includes('Yesterday') && !document.querySelector('#nextPer').disabled`);
+  await page.evaluate('window.__joedesk.refresh("state")');
+  await page.evaluate('window.__joedesk.refresh("results")');
+  await waitFor(page, `${report}.innerText.includes('Yesterday') && !document.querySelector('#nextPer').disabled`);
   await click('#nextPer');
   assert.match(await page.evaluate(`${report}.innerText`), /Waiting for today/);
   await board.pushResults({ ...next, seq: next.seq + 2, generatedAt: board.clock(), trackingStart: '2026-10-16', trades: [], days: [] });
-  await refresh(`${report}.innerText.includes('Trade tracking starts') && !${report}.querySelector('table')`);
+  await page.evaluate('window.__joedesk.refresh("results")');
+  await waitFor(page, `${report}.innerText.includes('Trade tracking starts') && !${report}.querySelector('table')`);
   await toggle('#symbolFees');
   assert.equal(await page.evaluate(`${report}.querySelectorAll('tr').length`), 0);
   assert.deepEqual(page.errors, []);

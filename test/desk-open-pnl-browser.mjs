@@ -8,7 +8,7 @@ import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mj
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { configure, functionalWaits, load, settle, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, screenshotBytes, settle, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 const eur = amount => ({ amount, currency: 'EUR' });
 const position = (desk, symbol, value, pnl) => ({
@@ -20,7 +20,8 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
   const browser = await launchDeskBrowser();
   let board;
   t.after(() => closeBoardRun(browser, board ? [board] : []));
-  const { snapshot, history } = scenario();
+  // Only live positions drive this panel. Seed one observation before the first push.
+  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -30), outage: [] });
   const kept = snapshot.positions.rows.filter(row => row.scope === 'keep');
   board = await startBoard({ history });
   board.setNow(NOW);
@@ -46,7 +47,9 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
   async function check(name, count, breadth, movers) {
     for (const view of views) for (const theme of THEMES) {
       await configure(page, view, theme);
-      await settle(page);
+      // A resize can move the scroll target. A theme-only change needs
+      // just the paint wait below, after centering the same row.
+      if (theme === THEMES[0]) await settle(page);
       const layout = await readAfterPaint(page, `document.querySelector('#positions .position-summary, #positions .empty-line')
         .scrollIntoView({ block: 'center', behavior: 'instant' })`, `(() => {
         const panel = document.querySelector('#positionsDetail #positions');
@@ -88,8 +91,7 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
       }
       if (process.env.JOED_QA_DIR) {
         const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
-        assert.ok(data, 'nonempty PNG');
-        writeFileSync(join(process.env.JOED_QA_DIR, `open-pnl-${name}-${view.width}-${theme}.png`), Buffer.from(data, 'base64'));
+        writeFileSync(join(process.env.JOED_QA_DIR, `open-pnl-${name}-${view.width}-${theme}.png`), screenshotBytes(data));
       }
     }
   }

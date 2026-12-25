@@ -1,13 +1,13 @@
 // Real board, fixture data and the rendered SVG and calendar slots in Chrome.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, ingress, measureHistory, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, measureHistory, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { launchDeskBrowser, setDeskDisclosures } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults } from '../scripts/browser/results.mjs';
-import { configure, functionalWaits, load, waitFor } from '../scripts/browser/shots.mjs';
+import { checkPointer, configure, functionalWaits, load, setPointer, setViewport, waitFor } from '../scripts/browser/shots.mjs';
 
 test('Desk sparklines leave real time for outages and weekends at 360px and on desktop', async t => {
   const open = '2026-10-14T13:30:00.000Z';
@@ -21,15 +21,27 @@ test('Desk sparklines leave real time for outages and weekends at 360px and on d
   board = await startBoard({ history });
   board.setNow(NOW);
   await board.push(snapshot);
-  await board.pushResults(ingress(designResults()));
+  // The session bars use daily closes. Only the live chart needs intraday points.
+  const record = designResults(NOW, { history: scenario(NOW, { stepMinutes: 1440 }).history });
+  delete record.receivedAt;
+  await board.pushResults(record);
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
   for (const width of [360, 1440]) {
-    await configure(page, { width, height: 900, mobile: width === 360 }, width === 360 ? 'light' : 'dark');
-    // Let Chrome draw the live halo, so the stale check can see it disappear.
-    if (width === 1440) await page.s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
-    await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
-    await setDeskDisclosures(page, true);
+    const viewport = { width, height: 900, mobile: width === 360 };
+    if (width === 360) {
+      await configure(page, viewport, 'light');
+      await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
+      await setDeskDisclosures(page, true);
+    } else {
+      // Enable motion before resizing the expanded board. The chart caches
+      // the live halo by size, so a later media change needn't redraw it.
+      await page.s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' },
+        { name: 'prefers-reduced-motion', value: 'no-preference' }] });
+      await setViewport(page, viewport);
+      await setPointer(page, false);
+      await checkPointer(page, viewport, 'dark');
+    }
     await waitFor(page, `document.querySelector('#heroChart svg') && document.querySelectorAll('.desk-sessions .bars a.b').length === 30`);
     const view = await readAfterPaint(page, '', `(() => {
       const svg = document.querySelector('#heroChart svg');

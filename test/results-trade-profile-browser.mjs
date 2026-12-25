@@ -1,19 +1,21 @@
 // Run separately with node --test test/results-trade-profile-browser.mjs.
 import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { NOW, at, ingress, valid } from '../scripts/browser/board.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { startResultsTest, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, screenshot, settle, THEMES, waitFor } from '../scripts/browser/shots.mjs';
+import { discard, scratch } from '../scripts/browser/scratch.mjs';
+import { configure, screenshot, THEMES, waitFor, withCleanup } from '../scripts/browser/shots.mjs';
 
 const phone = { width: 360, height: 844, mobile: true }, desktop = { width: 1440, height: 900, mobile: false };
 const panel = "document.querySelector('#tradeProfile')";
 async function checkLayout(page, name) {
   for (const viewport of [phone, desktop]) for (const theme of THEMES) {
     await configure(page, viewport, theme);
-    await settle(page);
     const tag = `${name}-${viewport.width}-${theme}`;
-    const layout = await page.evaluate(`(() => {
+    const layout = await readAfterPaint(page, '', `(() => {
       const bad = [...document.querySelectorAll('#tradeProfile, #tradeProfile :is(summary, .card, p, dt, dd, small)')].filter(el => {
         const box = el.getBoundingClientRect(), style = getComputedStyle(el);
         const range = document.createRange();
@@ -33,13 +35,27 @@ async function checkLayout(page, name) {
 }
 
 test('Trade profile follows the active Results view, explains gaps and fits 360 and 1440 px in both themes', async t => {
-  const { board, browser, page, record, click, toggle, refresh } = await startResultsTest(t, phone);
+  // Chrome can leave downloads beside its profile. Limit TMPDIR to the spawn.
+  const dir = scratch('joed-'), previous = process.env.TMPDIR;
+  let setup;
+  try {
+    process.env.TMPDIR = dir;
+    setup = startResultsTest(t, phone);
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+  }
+  const { board, browser, page, record, click, toggle } = await setup.finally(() => t.after(() => {
+    // Run after startResultsTest's teardown, preserving any still-active profile.
+    if (!readdirSync(dir).some(name => name.startsWith('joed-p3-browser-'))) return discard(dir, 'Results browser temporary files');
+  }));
   const copy = () => page.evaluate(`${panel}.innerText.replace(/\\s+/g, ' ')`);
   const values = () => page.evaluate(`[...${panel}.querySelectorAll('dd')].map(el => el.textContent.replace(/\\s+/g, ' ').trim())`);
 
   assert.equal(await page.evaluate("document.querySelector('#tradeProfile dd')"), null);
   await board.pushResults(record);
-  await refresh(panel);
+  await page.evaluate('window.__joedesk.refresh("results")');
+  await waitFor(page, panel);
   await toggle('#tradeProfile');
   assert.match(await copy(), /Trade profile All desks · This week .*17 closed paper trades · small sample/);
   assert.deepEqual(await page.evaluate(`[...${panel}.querySelectorAll('dt')].map(el => el.textContent)`),
@@ -48,7 +64,7 @@ test('Trade profile follows the active Results view, explains gaps and fits 360 
   await click('#tradeProfile [data-term="pf"]');
   assert.match(await page.evaluate("document.querySelector('#tip').innerText"), /All gains divided by all losses/);
   await page.s('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await settle(page);
+  await waitFor(page, "!document.querySelector('#tip').classList.contains('on')");
   await checkLayout(page, 'profile');
 
   await click('#periodSeg [data-period="all"]');
@@ -68,7 +84,8 @@ test('Trade profile follows the active Results view, explains gaps and fits 360 
   assert.deepEqual(await values(), ['<0,01×', '2 h 5 min', '+€ 0,01 NIO (Joe)', '−€ 1,04 UBER (Joe)', '1', '3']);
 
   board.setNow(at(NOW, 75));
-  await refresh(`${panel}.innerText.includes('stale')`);
+  await page.evaluate('window.__joedesk.refresh("state")');
+  await waitFor(page, `${panel}.innerText.includes('stale')`);
   assert.deepEqual(await values(), []);
   const next = { ...ingress(valid.results), seq: record.seq + 1, generatedAt: board.clock() };
   Object.assign(next.days[0], { coverage: 'partial', partialReasons: ['history_gap'] });
@@ -77,7 +94,8 @@ test('Trade profile follows the active Results view, explains gaps and fits 360 
     grossEur: { amount, currency: 'EUR' }, feesEur: { amount: '0', currency: 'EUR' }, netEur: { amount, currency: 'EUR' },
   }));
   await board.pushResults(withTradeSummaries(next));
-  await refresh(`${panel}.querySelector('.warn')`);
+  await page.evaluate('window.__joedesk.refresh("results")');
+  await waitFor(page, `${panel}.querySelector('.warn')`);
   assert.match(await copy(), /Some trades may be missing.*No closed trades recorded/);
   await click('#deskSeg [data-desk="j"]');
   assert.match(await copy(), /Only recorded trades are shown/);
@@ -99,18 +117,18 @@ test('Trade profile follows the active Results view, explains gaps and fits 360 
     }
   };
   browser.on(unauthorized);
-  try {
+  await withCleanup(async () => {
     await page.setFetch([{ urlPattern: '*state.json*' }], { strict: true });
     await page.evaluate("window.__joedesk.refresh('state')");
     await waitFor(page, "!document.querySelector('#signedOutBanner').hidden");
     assert.equal(await copy(), before);
-  } finally {
+  }, async () => {
     try { await page.setFetch(null, { strict: true }); }
     finally {
       browser.off(unauthorized);
       await Promise.all(replies);
     }
-  }
+  }, 'Sign-out check and request interception cleanup failed');
   assert.ok(replies.length > 0, 'the state refresh received a 401');
   assert.deepEqual(page.errors, []);
 });

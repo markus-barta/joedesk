@@ -8,6 +8,7 @@ import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 const M = await import('../public/joe/results-model.js');
 const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
 const mon = '2026-10-12', tue = '2026-10-13', today = '2026-10-14', week = M.periodOf('week', today, today);
+const base = ingress(valid.results);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, when, net, desk = 'j', fees = '0') {
   const closedAt = when.includes('T') ? when : `${when}T12:00:00.000Z`;
@@ -15,8 +16,8 @@ function close(n, when, net, desk = 'j', fees = '0') {
     netEur: eur(net), feesEur: eur(fees), grossEur: eur(unitsDecimal(units(net) + units(fees))) };
 }
 function index(trades, other = {}, now = NOW) {
-  const days = [mon, tue, today].map(date => ({ date, desks: structuredClone(valid.results.days[0].desks) }));
-  const record = withTradeSummaries({ ...ingress(valid.results), generatedAt: now, trades, days, ...other });
+  const days = other.days ?? [mon, tue, today].map(date => ({ date, desks: structuredClone(base.days[0].desks) }));
+  const record = withTradeSummaries({ ...base, generatedAt: now, trades, days, ...other });
   return M.indexResults(preflightSnapshot('results', record, null, now).value);
 }
 const profile = (ix, desks = M.DESK_IDS, per = week) => M.tradeProfile(ix, per, desks, today);
