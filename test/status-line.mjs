@@ -7,22 +7,28 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
 import valid from '../fixtures/valid.json' with { type: 'json' };
 const { statusSentence, statusPresentation, boardHealthPresentation, REASON_COPY } = await import('../public/joe/health.js');
-const { headerHealth, healthPop } = await import('../public/joe/desk.js');
+const { headerHealth, healthPop, deskCard } = await builders('desk.js', ['deskCard']);
 const { fitStatusLine, initTips } = await import('../public/joe/ui.js');
 const { joinUnits } = await import('../public/joe/format.js');
-const { deskCard } = await builders('desk.js', ['deskCard']);
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
 const { panelStates } = await import('../contracts/panel-state.mjs');
 const at = (iso, seconds) => new Date(Date.parse(iso) + seconds * 1000).toISOString();
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
-const tipRules = [...css.matchAll(/\.tip(\.[\w-]+)?\s*\{([^}]+)\}/g)];
+const tipRules = [...css.matchAll(/\.tip(\.[\w-]+)?\s*\{([^}]+)\}/g)]
+  .map(([, suffix, body]) => [suffix?.slice(1), body.match(/pointer-events:\s*(\w+)\s*;/)?.[1]])
+  .filter(([, value]) => value);
 const { receivedAt, ...payload } = valid.data;
 const accepted = acceptSnapshot('data', payload, null, receivedAt);
 assert.equal(accepted.status, 200);
+const selections = new Map();
 function context(seconds = 9) {
-  const feeds = { data: structuredClone(accepted) };
-  const now = at(valid.data.receivedAt, seconds);
-  return { feeds, states: panelStates(feeds, now), now };
+  if (!selections.has(seconds)) {
+    const feeds = { data: accepted }, now = at(receivedAt, seconds);
+    selections.set(seconds, { feeds, states: panelStates(feeds, now), now });
+  }
+  // Keep the references between the selected cells and their feed within
+  // each case, without sharing executor or gateway edits across cases.
+  return structuredClone(selections.get(seconds));
 }
 const cases = [
   ['yellow', 'signed-out', 'Signed out — reload to sign in'],
@@ -148,8 +154,8 @@ test('red controls use a short label; the complete sentence stays in the alert, 
     assert.ok(view.label.includes(view.sentence));
     assert.ok(view.alert.startsWith(view.sentence));
     assert.ok(healthPop(ctx, health).includes(view.sentence));
-    assert.match(view.html, new RegExp(`class="status-full">${view.sentence}<`));
-    assert.match(view.html, new RegExp(`class="status-compact">${view.control}<`));
+    assert.ok(view.html.includes(`class="status-full">${view.sentence}<`), reason);
+    assert.ok(view.html.includes(`class="status-compact">${view.control}<`), reason);
   }
 });
 
@@ -206,8 +212,9 @@ test('term tips capture native focus, survive an unrelated Details close, and su
     setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
     focus() { if (doc.activeElement !== this) { doc.activeElement = this; emit('focus', this); } },
   });
-  const tips = initTips(), inside = anchor('broker'), outside = anchor('today');
+  const tips = initTips();
   t.after(tips.cancel);
+  const inside = anchor('broker'), outside = anchor('today');
   assert.equal(captures.get('focus'), true, 'delegated native focus must be captured because it does not bubble');
   const pop = { contains: el => el === inside };
   inside.focus();
@@ -351,6 +358,11 @@ function termTipFixture(t, options) {
   const doc = { body, activeElement: null, querySelector: () => tip, getElementById: () => null,
     addEventListener(type, fn) { listeners.set(type, [...listeners.get(type) ?? [], fn]); } };
   const descriptors = new Map();
+  t.after(() => {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+    }
+  });
   for (const [key, value] of Object.entries({ document: doc, innerWidth: 1000, innerHeight: 800,
     requestAnimationFrame: fn => frames.push(fn),
     addEventListener: (type, fn) => doc.addEventListener(type, fn) })) {
@@ -368,11 +380,7 @@ function termTipFixture(t, options) {
   // box; Node has no layout engine. Pointer coordinates are supplied by tests.
   const hit = underneath => {
     let events = 'auto';
-    for (const [, suffix, declarations] of tipRules) {
-      if (suffix && !classes.has(suffix.slice(1))) continue;
-      const value = declarations.match(/pointer-events:\s*(\w+)\s*;/)?.[1];
-      if (value) events = value;
-    }
+    for (const [suffix, value] of tipRules) if (!suffix || classes.has(suffix)) events = value;
     return classes.has('on') && events !== 'none' ? tip : underneath;
   };
   const anchor = term => ({ dataset: { term }, attrs: {},
@@ -389,11 +397,6 @@ function termTipFixture(t, options) {
     } });
   const tips = initTips(options);
   t.after(tips.cancel);
-  t.after(() => {
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
-    }
-  });
   return { emit, anchor, tip, classes, doc, tips, hit, frame: () => frames.splice(0).forEach(fn => fn()) };
 }
 

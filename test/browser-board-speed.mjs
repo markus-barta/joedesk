@@ -5,12 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { NOW, accountScenario, at, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { returnToDesk } from '../scripts/browser/board-run.mjs';
+import { NOW, accountScenario, at, ingress, scenario, startBoard, valid } from '../scripts/browser/board.mjs';
+import { returnToDesk, withDocumentScript } from '../scripts/browser/board-run.mjs';
 import { readAccountRanges } from '../scripts/browser/account-hero.mjs';
 import { functionalWaits, go, load } from '../scripts/browser/shots.mjs';
 
-test('board startup removes its private store after either a fixture or a listen failure', async t => {
+function boardRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'board-start-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const [key, value] of Object.entries({ TMPDIR: root, CI: 'true' })) {
@@ -21,6 +21,11 @@ test('board startup removes its private store after either a fixture or a listen
     });
     process.env[key] = value;
   }
+  return root;
+}
+
+test('board startup removes its private store after either a fixture or a listen failure', async t => {
+  const root = boardRoot(t);
   const failed = Error('cannot listen');
   const listener = t.mock.method(Server.prototype, 'listen', function () {
     assert.equal(readdirSync(root).length, 1);
@@ -49,10 +54,16 @@ test('board startup removes its private store after either a fixture or a listen
     board.setNow(NOW);
     assert.throws(() => board.setNow('bad clock'), /board clock/);
     assert.equal(board.clock(), NOW);
+    board.setNow(valid.data.receivedAt);
+    const fetch = t.mock.method(globalThis, 'fetch', () => Response.json(null));
+    await assert.rejects(board.push(ingress(valid.data)), /inbox: invalid response/);
+    fetch.mock.restore();
+    assert.equal((await board.push(ingress(valid.data))).status, 200);
   } finally {
     await Promise.all([board.close(), board.close()]);
   }
   assert.deepEqual(readdirSync(root), []);
+  await assert.rejects(board.push({}), /Board is closing/);
 
   const broken = await startBoard();
   const close = Server.prototype.close;
@@ -61,6 +72,32 @@ test('board startup removes its private store after either a fixture or a listen
   });
   await assert.rejects(broken.close(), /close failed/);
   assert.deepEqual(readdirSync(root), []);
+});
+
+test('a failed connection drain waits for shutdown and preserves both failures', async t => {
+  const root = boardRoot(t);
+  const board = await startBoard();
+  const drain = Error('drain'), shutdown = Error('shutdown');
+  const close = Server.prototype.close, stopped = Promise.withResolvers();
+  t.mock.method(Server.prototype, 'close', function (done) {
+    return close.call(this, () => stopped.resolve(done));
+  });
+  t.mock.method(Server.prototype, 'closeAllConnections', () => { throw drain; });
+  const closing = assert.rejects(board.close(), { errors: [drain, shutdown] });
+  const done = await stopped.promise;
+  assert.equal(readdirSync(root).length, 1);
+  done(shutdown);
+  await closing;
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('a document script must have a removal identifier before running the fixture', async () => {
+  for (const identifier of [undefined, '', '  ', 1]) {
+    const calls = [];
+    const page = { s(method) { calls.push(method); return { identifier }; } };
+    await assert.rejects(withDocumentScript(page, 'script', assert.fail), /Missing document script identifier/);
+    assert.deepEqual(calls, ['Page.addScriptToEvaluateOnNewDocument']);
+  }
 });
 
 test('P3/P5 skip the blank only across origins and start a single font and paint wait on the new board', async t => {
@@ -183,13 +220,17 @@ test('a stalled board reports the screen, document state and render reasons at t
 
 test('the fixed board week is isolated per case, including the snapshot’s shared last point', () => {
   const first = scenario();
-  const original = structuredClone(first);
+  const original = JSON.stringify(first);
+  const method = first.snapshot.desks[0].accounting.method;
   first.snapshot.desks[0].money.equity.amount = '0';
   first.history.points[0].desks.j.historyBasis = 'j.paper.v1';
+  first.history.points[1].desks.joe.money.openPnl.amount = 'changed';
+  first.history.points[2].desks.joel.money.dayPnl.currency = 'USD';
+  first.history.points[3].totals.totalPnl.amount = 'changed';
   first.history.points.pop();
 
   const next = scenario(NOW);
-  assert.deepEqual(next, original);
+  assert.ok(JSON.stringify(next) === original, 'every field of the next week is independent');
   assert.equal(next.snapshot.desks[0].money, next.history.points.at(-1).desks.j.money);
   assert.equal(next.snapshot.totals, next.history.points.at(-1).totals);
 
@@ -198,11 +239,11 @@ test('the fixed board week is isolated per case, including the snapshot’s shar
   const later = scenario(at(NOW, 60));
   assert.equal(later.snapshot.generatedAt, at(NOW, 60));
   assert.equal(later.snapshot.safety.gateway.checkedAt, at(NOW, 51));
-  assert.equal(later.history.generatedAt, original.history.generatedAt);
+  assert.equal(later.history.generatedAt, next.history.generatedAt);
   assert.equal(later.snapshot.desks[0].accounting, later.history.points[0].desks.j.accounting);
   later.snapshot.desks[0].accounting.method = 'changed';
-  assert.equal(next.snapshot.desks[0].accounting.method, original.snapshot.desks[0].accounting.method);
-  assert.deepEqual(scenario(), original);
+  assert.equal(next.snapshot.desks[0].accounting.method, method);
+  assert.ok(JSON.stringify(scenario()) === original, 'neither week shares the cached accounting record');
 });
 
 test('board history keeps the grid across outages and rejects unusable steps, dates and empty windows', () => {

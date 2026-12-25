@@ -5,24 +5,23 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
-import { cashSessionSnapshot, designSnapshot, switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
-import { preflightSnapshot, valid } from '../scripts/browser/board.mjs';
+import { cashSessionSnapshot, switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
+import { at, NOW, preflightSnapshot, scenario, valid } from '../scripts/browser/board.mjs';
 import { collapsedMoneySummariesOk } from '../scripts/browser/desk-disclosures.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
-const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure, heroLeft, renderDesk, marketBlock, marketTitle } = await import('../public/joe/desk.js');
+const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure,
+  heroLeft, renderDesk, marketBlock, marketTitle, drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
 const { boardStates } = await import('../public/joe/board-state.js');
 // JOED-156: the whole-account block has its own slot in the page.
 const A = await import('../public/joe/account.js');
 const cell = (state, reason = null, value = null, retained = false) => ({ state, reason, value, retained });
-function context() {
-  const feeds = { data: { value: structuredClone(valid.data) } }, now = valid.data.receivedAt;
-  return { feeds, now, states: panelStates(feeds, now) };
-}
+const feeds = { data: { value: valid.data } }, now = valid.data.receivedAt;
+const fresh = { feeds, now, states: panelStates(feeds, now) };
+const context = () => structuredClone(fresh);
 
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 const markup = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-const { initTips, patch } = await builders('ui.js', []);
-const { drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
+const { initTips, patch } = await import('../public/joe/ui.js');
 const { toColumns } = await import('../public/joe/history-model.js');
 
 function installGlobals(t, values) {
@@ -50,9 +49,10 @@ test('Desk uses one reading order, preserves the existing chart and shows positi
   const sections = doc.querySelector('#scr-desk').children.filter(n => n.tagName && n.id !== 'deskTitle');
   assert.deepEqual(sections, ['#deskHero', '#desks', '.hero-r', '.positions-section', '#acctHero', '.kept-section'].map(s => doc.querySelector(s)));
   assert.equal(doc.querySelectorAll('.desk-row').length, 3);
-  assert.deepEqual(doc.querySelectorAll('#scr-desk .scope-info').map(el => el.dataset.term),
+  const infoButtons = doc.querySelectorAll('#scr-desk .scope-info');
+  assert.deepEqual(infoButtons.map(el => el.dataset.term),
     ['deskscope', 'session', 'positionscope', 'paperacct', 'keptscope']);
-  for (const info of doc.querySelectorAll('#scr-desk .scope-info')) {
+  for (const info of infoButtons) {
     assert.equal(info.closest('.disclosure-body'), null);
     assert.equal(info.closest('.desk-disclosure'), null);
   }
@@ -60,9 +60,10 @@ test('Desk uses one reading order, preserves the existing chart and shows positi
   assert.equal(doc.querySelector('#acctIncludes').textContent, '· incl. SXR8, TSLA');
   assert.equal(doc.querySelector('#acctIncludes').closest('button'), null);
   assert.equal(doc.querySelectorAll('#wholeDetail #acctRanges [data-acct-range]').length, 7);
-  assert.equal(doc.querySelectorAll('[data-desk-disclosure]').length, 8);
+  const controls = doc.querySelectorAll('[data-desk-disclosure]');
+  assert.equal(controls.length, 8);
   assert.match(doc.querySelector('#keptTitle').textContent, /Read-only/);
-  for (const control of doc.querySelectorAll('[data-desk-disclosure]')) {
+  for (const control of controls) {
     const open = control.dataset.deskDisclosure === 'positions';
     assert.equal(control.getAttribute('aria-expanded'), String(open));
     assert.equal(doc.getElementById(control.getAttribute('aria-controls')).hidden, !open);
@@ -115,9 +116,9 @@ test('JOED-163: switch-set collapsed summaries keep attributed faults and one co
     const feeds = { data: { value: data } }, now = data.generatedAt, ctx = { feeds, now, states: boardStates(feeds, now) };
     const controls = ['account', 'j', 'joe', 'joel'].map(key => {
       const doc = htmlDocument(key === 'account' ? heroLeft(ctx) : compactDesk(ctx, key));
-      const summary = doc.querySelector('.disclosure-warning .summary-text');
+      const warning = doc.querySelector('.disclosure-warning'), summary = warning.querySelector('.summary-text');
       return { key, hidden: true, visible: false, expanded: 'false', warning: summary.textContent, detail: summary.getAttribute('title'),
-        accessible: doc.querySelector('.disclosure-warning .vh').textContent, icon: doc.querySelector('.disclosure-warning use').getAttribute('href') };
+        accessible: warning.querySelector('.vh').textContent, icon: warning.querySelector('use').getAttribute('href') };
     });
     const snapshot = copyText({ controls, horizontal: { scroll: 390, inner: 390 } }), neutral = reason === 'not_exact_yet';
     assert.equal(collapsedMoneySummariesOk(snapshot, neutral), true, JSON.stringify(snapshot.controls));
@@ -201,7 +202,10 @@ test('the account summary and Cash detail state their figures with their reasons
 });
 
 test('cash session fixture passes real ingress while preserving desk content and withholding current money', () => {
-  const base = designSnapshot().snapshot;
+  // The session withholds all history-derived money. One real observation
+  // still exercises the same three desks, account and four position rows.
+  const { snapshot: base } = scenario(NOW, { historyFrom: at(NOW, -60) });
+  base.brokerAccount.accountHint = 'DU…0597';
   base.brokerAccount.cash = { amount: '12345.67890123', currency: 'EUR' };
   const before = structuredClone(base);
   const session = cashSessionSnapshot(base);
@@ -332,8 +336,9 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
     querySelectorAll: () => [control], getElementById: () => detail,
   };
   installGlobals(t, { document: doc, addEventListener() {} });
-  const tips = initTips(), listeners = [];
+  const tips = initTips();
   t.after(tips.cancel);
+  const listeners = [];
   let renders = 0;
   runInNewContext(click, { signal: new AbortController().signal, document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
     render: () => { renders++; syncDeskDisclosures(); } });

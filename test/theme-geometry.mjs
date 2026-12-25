@@ -31,22 +31,20 @@ function parseCSS(source) {
     const declarations = [];
     let closed = !nested;
     while (offset < source.length) {
-      let token = '', quote = '', depth = 0;
+      const start = offset, delimiters = [];
+      let quote = '';
       for (; offset < source.length; offset++) {
         const c = source[offset];
         if (quote) {
-          token += c;
-          if (c === '\\') token += source[++offset] ?? '';
+          if (c === '\\') offset++;
           else if (c === quote) quote = '';
-        } else if (c === '"' || c === "'") { quote = c; token += c; }
-        else if (c === '(' || c === '[') { depth++; token += c; }
-        else if (c === ')' || c === ']') { depth--; token += c; }
-        else if (!depth && '{};'.includes(c)) break;
-        else token += c;
-        assert.ok(depth >= 0, 'balanced CSS delimiters');
+        } else if (c === '"' || c === "'") quote = c;
+        else if (c === '(' || c === '[') delimiters.push(c === '(' ? ')' : ']');
+        else if (c === ')' || c === ']') assert.equal(delimiters.pop(), c, 'balanced CSS delimiters');
+        else if (!delimiters.length && (c === '{' || c === '}' || c === ';')) break;
       }
-      assert.ok(!quote && !depth, 'complete CSS token');
-      token = token.trim();
+      assert.ok(!quote && !delimiters.length, 'complete CSS token');
+      const token = source.slice(start, offset).trim();
       const delimiter = source[offset++];
       if (delimiter === '{') { assert.ok(token); block([...ancestors, token], true); }
       else {
@@ -92,13 +90,18 @@ function indexCSS(source) {
     if (d.property.startsWith('--')) add(values, d.property, d.value);
     for (const name of new Set(references(d.value))) add(uses, name, d);
   }
-  return { rules, values, uses };
+  const themed = rules.filter(r => r.ancestors.some(themeState));
+  const icons = rules.filter(r => /\b(sun|moon)\b/.test(r.selector));
+  return { rules, values, uses, themed, icons };
 }
 const app = indexCSS(css);
 
 function assertThemeGeometry(extra = '', { base = app, markup = html } = {}) {
-  const added = indexCSS(extra), rules = base.rules.concat(added.rules);
-  const entries = (key, name) => (base[key].get(name) ?? []).concat(added[key].get(name) ?? []);
+  const added = indexCSS(extra);
+  const entries = (key, name) => {
+    const original = base[key].get(name), more = added[key].get(name);
+    return original && more ? original.concat(more) : original ?? more ?? [];
+  };
   function colour(value, seen = []) {
     if (/^#[\da-f]{3}(?:[\da-f]|[\da-f]{3}|[\da-f]{5})?$/i.test(value) || /^(?:transparent|currentColor)$/i.test(value)) return true;
     if (rgb.test(value) || hsl.test(value)) return true;
@@ -117,7 +120,7 @@ function assertThemeGeometry(extra = '', { base = app, markup = html } = {}) {
     });
     return colours > 0 && /^(?:(?:inset|[+-]?(?:\d*\.)?\d+(?:px)?)[\s,]*)+$/.test(rest.trim());
   }
-  const themed = rules.filter(r => r.ancestors.some(themeState));
+  const themed = base.themed.concat(added.themed);
   assert.ok(themed.length, 'theme rules must be found');
   const changed = new Map();
   for (const rule of themed) for (const { property, value } of rule.declarations) {
@@ -151,12 +154,12 @@ function assertThemeGeometry(extra = '', { base = app, markup = html } = {}) {
   assert.ok(button);
   assert.match(button[0], /class="icon-btn theme-btn"/);
   assert.match(button[1], /^<svg class="i sun" aria-hidden="true"><use href="#i-sun"\/><\/svg><svg class="i moon" aria-hidden="true"><use href="#i-moon"\/><\/svg>$/);
-  const baseIcon = rules.find(r => r.selector === '.i');
+  const baseIcon = base.rules.find(r => r.selector === '.i');
   for (const property of ['width', 'height']) assert.equal(baseIcon.declarations.find(d => d.property === property)?.value, '16px');
-  const buttonBox = rules.find(r => r.selector === '.icon-btn');
+  const buttonBox = base.rules.find(r => r.selector === '.icon-btn');
   assert.ok(buttonBox.declarations.some(d => d.property === 'display' && d.value === 'grid'));
   assert.ok(buttonBox.declarations.some(d => d.property === 'place-items' && d.value === 'center'));
-  for (const r of rules.filter(r => /\b(sun|moon)\b/.test(r.selector))) {
+  for (const r of base.icons.concat(added.icons)) {
     assert.ok(r.declarations.every(d => d.property === 'display'), 'swapped icons cannot have separate geometry');
     if (!r.ancestors.some(themeState)) {
       assert.equal(r.selector, '.theme-btn .moon', 'only the default moon hiding rule may distinguish the icons');
@@ -171,6 +174,7 @@ test('theme geometry: app.css changes colours/shadows and the named palette/icon
 });
 
 test('theme geometry: rejects layout in explicit, system, future and nested theme rules', () => {
+  assert.throws(() => indexCSS('.test { color: var(--ink]; }'), /balanced CSS delimiters/);
   for (const selector of [':root[data-theme="dark"]', ':root[data-theme="sepia"]', '[data-color-scheme="night"]', '.dark', '.theme-light', '.theme-sepia']) {
     for (const declaration of ['padding: 1px', '--gutter: 10px', '--font: Arial', '--gutter: var(--ink)', '--shadow-fake: 20px', '--line: rgba(1)']) {
       assert.throws(() => assertThemeGeometry(`${selector} { ${declaration}; }`), /theme|colour/);

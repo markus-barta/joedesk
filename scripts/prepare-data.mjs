@@ -2,10 +2,22 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
+// Loading the migration modules and checking a snapshot can take time.
+// Recheck both directory identities before handing paths to the writer.
+function guardDirectory(dir, reason) {
+  const directory = lstatSync(dir, { bigint: true });
+  if (!directory.isDirectory() || realpathSync.native(dir) !== resolve(dir)) throw new Error(reason);
+  return () => {
+    const current = lstatSync(dir, { bigint: true });
+    if (current.dev !== directory.dev || current.ino !== directory.ino || realpathSync.native(dir) !== resolve(dir))
+      throw new Error('directory_changed');
+  };
+}
+
 // Opening a named pipe for reading can block before the store reader's fstat.
 // The live preflight only needs its two inputs unless this is a full backup.
 function checkSource(dir, fleetOnly = false) {
-  if (!lstatSync(dir).isDirectory() || realpathSync.native(dir) !== resolve(dir)) throw new Error('directory_required');
+  const recheck = guardDirectory(dir, 'directory_required');
   if (fleetOnly) {
     const regular = name => {
       const stat = lstatSync(join(dir, name), { throwIfNoEntry: false });
@@ -15,12 +27,13 @@ function checkSource(dir, fleetOnly = false) {
     if (!regular('backup-manifest.json')) {
       regular('fleet-config.json');
       regular('fleet-config-actions.json');
-      return;
+      return recheck;
     }
   }
   if (readdirSync(dir, { withFileTypes: true }).some(entry => !entry.isFile())) {
     throw new Error('backup_file_invalid');
   }
+  return recheck;
 }
 
 async function readSnapshot(file, receivedAt) {
@@ -58,8 +71,9 @@ try {
   // Reject bad invocations and unsafe sources before loading the read model
   // and its schemas. Keep the offline preflight ahead of every writer.
   if (command === 'check-fleet' && args.length === 2) {
-    checkSource(offline, true);
+    const recheck = checkSource(offline, true);
     const { checkFleet } = await import('../release/data-migration.mjs');
+    recheck();
     const result = checkFleet(offline);
     if (result.errors.length) {
       console.log(`fleet invalid: ${errorList(result.errors)}`);
@@ -73,9 +87,14 @@ try {
     if (!Object.hasOwn(arity, command) || arity[command] !== args.length) throw new Error('usage');
     if (['backup', 'restore'].includes(command) && !['v1', 'v2'].includes(schemaOrSnapshot))
       throw new Error(command === 'backup' ? 'backup_schema_required' : 'rollback_data_incompatible');
-    checkSource(source);
+    const recheck = checkSource(source);
+    // The writer creates a new directory exclusively. Do not silently
+    // redirect private output through an alias of its existing parent.
+    const checkDestination = destination && guardDirectory(dirname(destination), 'destination_directory_invalid');
     const snapshot = command === 'migrate-v2' ? await readSnapshot(schemaOrSnapshot, receivedAt) : null;
     const { backupStore, restoreStore, migrateToV2, verifyBackup } = await import('../release/data-migration.mjs');
+    recheck();
+    checkDestination?.();
     let result;
     if (command === 'backup') {
       result = backupStore({ source, destination, boardSchema: schemaOrSnapshot });

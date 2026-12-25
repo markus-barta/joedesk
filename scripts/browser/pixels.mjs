@@ -47,7 +47,9 @@ export function pngColours(buffer) {
   if (!ended || !width || !height || !idat.length) throw new Error('incomplete PNG');
   if (depth !== 8 || ![2, 6].includes(type)) throw new Error(`unsupported PNG (bit depth ${depth}, colour type ${type})`);
   const bpp = type === 6 ? 4 : 3, stride = width * bpp, size = height * (stride + 1);
-  if (width > 0x7fffffff || height > 0x7fffffff || !Number.isSafeInteger(size)) throw new Error('invalid PNG dimensions');
+  // This probe reads a cropped control. Bound inflation even when a
+  // corrupt header claims a huge but arithmetically valid scanline count.
+  if (!Number.isSafeInteger(size) || size > 128 * 1024 * 1024) throw new Error('invalid PNG dimensions');
   const compressed = idat.length === 1 ? idat[0] : Buffer.concat(idat);
   const { buffer: raw, engine } = inflateSync(compressed, { maxOutputLength: size, info: true });
   if (engine.bytesWritten !== compressed.length) throw new Error('trailing PNG image data');
@@ -73,10 +75,15 @@ export function pngColours(buffer) {
       run += width;
       continue;
     }
+    // A flat Sub row stores just the first pixel and zero deltas. Restore
+    // all channels for the next filter but count the row in one step.
+    let flat = false;
     // Sub and Up each have one neighbour. The missing left pixel or
     // previous row is zero and needs no reconstruction.
     if (filter === 1) {
-      for (let i = start + bpp; i < end; i++) raw[i] += raw[i - bpp];
+      flat = raw.compare(zeros ??= Buffer.alloc(stride), 0, stride - bpp, start + bpp, end) === 0;
+      if (flat) raw.fill(raw.subarray(start, start + bpp), start + bpp, end);
+      else for (let i = start + bpp; i < end; i++) raw[i] += raw[i - bpp];
     } else if (filter === 2) {
       if (pos) for (let i = start; i < end; i++) raw[i] += raw[previous + i - start];
     } else if (filter) for (let i = start; i < end; i++) {
@@ -85,14 +92,15 @@ export function pngColours(buffer) {
       raw[i] += filter === 3 ? (a + b) >> 1 : paeth(a, b, pos && left ? raw[above - bpp] : 0);
     }
     previous = start;
-    for (let i = start; i < end; i += bpp) {
+    const step = flat ? stride : bpp;
+    for (let i = start; i < end; i += step) {
       const rgb = raw[i] << 16 | raw[i + 1] << 8 | raw[i + 2];
       if (last !== rgb) {
         if (run) counts.set(last, (counts.get(last) ?? 0) + run);
         last = rgb;
         run = 0;
       }
-      run++;
+      run += flat ? width : 1;
     }
   }
   counts.set(last, (counts.get(last) ?? 0) + run);

@@ -6,7 +6,7 @@ import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { isDeepStrictEqual, types } from 'node:util';
 import { CONTRACTS, SCHEMAS, SCHEMA_FILES, validateContract } from '../contracts/index.mjs';
 import { resolveRef } from '../contracts/schema-validator.mjs';
 
@@ -54,47 +54,41 @@ export function resultsStringPolicies() { return new Map(policies); }
 const invalidContract = () => new ResultsFixtureError('invalid results contract at $', 2);
 function walk(value, string, path = '$', shape = '$', ancestors = new Set()) {
   if (typeof value === 'string') return string(value, path, shape);
-  if (!value || typeof value !== 'object') return value;
+  if (value === null || typeof value === 'boolean' || Number.isFinite(value)) return value;
+  if (typeof value !== 'object' || types.isProxy(value)) throw invalidContract();
   // Programmatic callers can supply fields that JSON would silently drop.
-  // Reject hidden identifiers, accessors and holes, including in bad input
-  // that failed the schema check before the validator inspected its shape.
-  // Invalid roots can reach this diagnostic walk even when JSON.stringify
-  // overflowed in the validator. No Results path approaches this depth.
+  // Reject hidden identifiers, accessors and holes. No Results path
+  // approaches this depth, even in a full record.
   if (ancestors.size >= 64 || ancestors.has(value)) throw invalidContract();
   ancestors.add(value);
-  const array = Array.isArray(value), keys = Reflect.ownKeys(value);
+  const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
+  if (prototype !== (array ? Array.prototype : Object.prototype) && prototype !== null) throw invalidContract();
+  const keys = Reflect.ownKeys(value);
   if (array && (keys.pop() !== 'length' || keys.length !== value.length)) throw invalidContract();
   const output = array ? [] : {};
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i], field = Object.getOwnPropertyDescriptor(value, key);
-    if (typeof key !== 'string' || !field?.enumerable || !Object.hasOwn(field, 'value') ||
+    if (typeof key !== 'string' || key === '__proto__' || !field?.enumerable || !Object.hasOwn(field, 'value') ||
         (array && key !== String(i))) throw invalidContract();
     const next = array ? `${path}[${i}]` : `${path}.${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     const child = walk(field.value, string, next, array ? `${shape}[]` : `${shape}.${key}`, ancestors);
-    if (key === '__proto__') throw invalidContract();
     output[key] = child;
   }
   ancestors.delete(value);
   return output;
 }
 
-function validate(value) {
+function validate(value, unknown) {
   // The producer emits ingress; captured board responses carry a server receipt.
   const stage = Object.hasOwn(value ?? {}, 'receivedAt') ? 'served' : 'ingress';
   let result;
   try { result = validateContract('results', value, { stage }); }
   catch { throw invalidContract(); }
-  // The transform classifies every string in a valid input. Only walk a
-  // rejected input here to provide the more specific path diagnostic.
   if (result.ok) return;
   if (result.errors.some(e => e.rule === 'json' || e.rule === 'maxBytes')) throw invalidContract();
-  // Unknown strings take precedence over the contract rejection so the operator
-  // gets the precise unclassified path. Unknown numeric fields remain invalid.
-  walk(value, (v, path, shape) => {
-    if (!paths.has(shape) || policies.get(shape) === 'unknown')
-      throw new ResultsFixtureError(`unclassified string at ${path}`);
-    return v;
-  });
+  // Keep the precise diagnostic for an unknown field, while a string
+  // in a known numeric field is an ordinary contract error.
+  if (unknown) throw new ResultsFixtureError(`unclassified string at ${unknown}`);
   throw invalidContract();
 }
 
@@ -107,12 +101,17 @@ export function nonIdentifyingProjection(value) {
 }
 
 function transform(value, checkOnly) {
-  validate(value);
   const tokens = new Map();
-  let replacements = 0, firstIdentifier;
+  let replacements = 0, firstIdentifier, unclassified, unknown;
+  // Inspect descriptors before the validator serializes the original.
+  // A getter or toJSON method must never run during either operation.
   const output = walk(value, (v, path, shape) => {
     const policy = policies.get(shape);
-    if (!policy || policy === 'unknown') throw new ResultsFixtureError(`unclassified string at ${path}`);
+    if (!policy || policy === 'unknown') {
+      unclassified ??= path;
+      if (!paths.has(shape) || policy === 'unknown') unknown ??= path;
+      return v;
+    }
     if (policy === 'keep') return v;
     if (!tokens.has(policy)) tokens.set(policy, new Map());
     const group = tokens.get(policy);
@@ -121,7 +120,9 @@ function transform(value, checkOnly) {
     if (v !== token) { replacements++; firstIdentifier ??= path; }
     return token;
   });
-  validate(output);
+  validate(value, unknown);
+  if (unclassified) throw new ResultsFixtureError(`unclassified string at ${unclassified}`);
+  if (replacements) validate(output);
   // Canonical inputs (in particular every passing --check) can compare all
   // fields directly, without allocating two additional redacted copies.
   const preserved = replacements === 0 ? isDeepStrictEqual(value, output) :
@@ -181,10 +182,14 @@ export function readResults(file) {
   try {
     if (file instanceof URL) file = fileURLToPath(file);
     if (realpathSync.native(dirname(file)) !== resolve(dirname(file))) throw new ResultsFixtureError('input read failed at $');
+    const before = lstatSync(file, { bigint: true });
+    if (!before.isFile()) throw new ResultsFixtureError('input read failed at $');
+    const unchanged = stat => stat.dev === before.dev && stat.ino === before.ino &&
+      stat.size === before.size && stat.ctimeNs === before.ctimeNs && stat.mtimeNs === before.mtimeNs;
     const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = fstatSync(fd, { bigint: true });
-      if (!stat.isFile()) throw new ResultsFixtureError('input read failed at $');
+      if (!unchanged(stat)) throw new ResultsFixtureError('input read failed at $');
       // Allow indentation of the CLI's own output while bounding raw input.
       if (stat.size > 4 * CONTRACTS.limits.results) throw invalidContract();
       bytes = Buffer.allocUnsafe(Number(stat.size));
@@ -193,8 +198,10 @@ export function readResults(file) {
         if (!n) throw new ResultsFixtureError('input read failed at $');
         offset += n;
       }
-      const end = fstatSync(fd, { bigint: true });
-      if (end.size !== stat.size || end.ctimeNs !== stat.ctimeNs) throw new ResultsFixtureError('input read failed at $');
+      // The descriptor may still be readable after the input path was
+      // replaced. Never certify a different file under the same name.
+      if (!unchanged(fstatSync(fd, { bigint: true })) || !unchanged(lstatSync(file, { bigint: true })))
+        throw new ResultsFixtureError('input read failed at $');
     } finally { closeSync(fd); }
   } catch (error) {
     if (error instanceof ResultsFixtureError) throw error;
@@ -234,10 +241,17 @@ export function main(args) {
         owned = fstatSync(fd, { bigint: true });
         fchmodSync(fd, 0o600);
         writeFileSync(fd, body);
+        owned = fstatSync(fd, { bigint: true });
         fsyncSync(fd);
+      } catch (error) {
+        // A transient failure of the first stat still leaves an open
+        // descriptor from which cleanup can establish ownership.
+        try { owned ??= fstatSync(fd, { bigint: true }); } catch { /* Leave an unproven entry alone. */ }
+        throw error;
       } finally { closeSync(fd); }
       const ready = lstatSync(tmp, { bigint: true });
-      if (!ours(ready) || ready.nlink !== 1n || ready.size !== BigInt(Buffer.byteLength(body))) throw new Error();
+      if (!ours(ready) || ready.ctimeNs !== owned.ctimeNs || ready.mtimeNs !== owned.mtimeNs || ready.nlink !== 1n ||
+          (ready.mode & 0o777n) !== 0o600n || ready.size !== BigInt(Buffer.byteLength(body))) throw new Error();
       linkSync(tmp, args[1]);
     } finally {
       if (ours(lstatSync(tmp, { bigint: true, throwIfNoEntry: false }))) unlinkSync(tmp);

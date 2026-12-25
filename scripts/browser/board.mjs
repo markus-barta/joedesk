@@ -45,11 +45,18 @@ export async function startBoard(options = {}) {
   }
 }
 
-function stopServer(server) {
-  return new Promise((resolve, reject) => {
-    server.close(error => error ? reject(error) : resolve());
-    server.closeAllConnections();
-  });
+async function stopServer(server) {
+  const closed = Promise.withResolvers();
+  server.close(error => error ? closed.reject(error) : closed.resolve());
+  // Even if draining the polls fails, wait for the close callback before
+  // discarding the store. A synchronous exception must not mask its error.
+  try { server.closeAllConnections(); }
+  catch (drain) {
+    try { await closed.promise; }
+    catch (error) { throw new AggregateError([drain, error], 'Board drain and shutdown failed'); }
+    throw drain;
+  }
+  await closed.promise;
 }
 
 async function listen(server) {
@@ -92,11 +99,14 @@ async function openBoard(dataDir, { fleetConfig = null, history = null, fleetCon
   const server = createJoeServer({ dataDir, clock, inboxToken: TOKEN });
   const port = await listen(server);
   const accepted = new Map();
+  let closing;
   const push = async (payload, kind = 'data', expected) => {
+    if (closing) throw new Error('Board is closing');
     const fixed = frozen;
     const checked = preflightSnapshot(kind, payload, accepted.get(kind), clock(), expected);
     const response = await fetch(`http://127.0.0.1:${port}/joe/inbox${kind === 'results' ? '/results' : ''}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify(payload) });
     const body = await response.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error(`browser ${kind} inbox: invalid response`);
     if (response.status !== checked.status || (body.reason ?? null) !== checked.reason) {
       throw new Error(`browser ${kind} inbox disagrees with preflight: ${response.status}; ${JSON.stringify(body)}`);
     }
@@ -110,7 +120,6 @@ async function openBoard(dataDir, { fleetConfig = null, history = null, fleetCon
     }
     return { status: response.status, body };
   };
-  let closing;
   async function close() {
     // Stop accepting new connections before draining any remaining polls.
     try { await stopServer(server); }
@@ -133,23 +142,34 @@ async function openBoard(dataDir, { fleetConfig = null, history = null, fleetCon
   };
 }
 
+// The default week has four EUR cells per bag and one accounting record
+// shared by J's points. Copy that fixed shape without re-parsing several
+// megabytes of repeated keys. The validated template never escapes.
+function copyWeek(history) {
+  const accounting = { ...history.points[0].desks.j.accounting };
+  const bag = m => ({ equity: { ...m.equity }, dayPnl: { ...m.dayPnl },
+    openPnl: { ...m.openPnl }, totalPnl: { ...m.totalPnl } });
+  return { ...history, points: history.points.map(({ t, desks: { j, joe, joel }, totals }) => ({
+    t, desks: {
+      j: { ...j, money: bag(j.money), accounting },
+      joe: { ...joe, money: bag(joe.money) },
+      joel: { ...joel, money: bag(joel.money) },
+    }, totals: bag(totals),
+  })) };
+}
+
 // Points advance on a fixed grid, even when two snapshots have different
-// receipt times. Cache only the validated default week. JSON copies are
-// independent, with J's one accounting record shared again within each week.
+// receipt times. Custom histories always go through full validation.
 const DEFAULT_STEP_MINUTES = 4;
 let week;
 export function scenario(now = NOW, options) {
   if (!validInstant(now)) throw new RangeError('Invalid board scenario time');
   const end = Date.parse(now) - 30000;
   let history;
-  if (options === undefined && week && end >= week.last && end < week.last + DEFAULT_STEP_MINUTES * 60000) {
-    history = JSON.parse(week.json);
-    const accounting = history.points[0].desks.j.accounting;
-    for (const point of history.points) point.desks.j.accounting = accounting;
-  } else {
-    history = buildHistory(end, options);
-    if (options === undefined && now === NOW) week = { last: Date.parse(history.generatedAt), json: JSON.stringify(history) };
-  }
+  if (options === undefined && now === NOW && !week) week = buildHistory(end);
+  const last = week && Date.parse(week.generatedAt);
+  if (options === undefined && week && end >= last && end < last + DEFAULT_STEP_MINUTES * 60000) history = copyWeek(week);
+  else history = buildHistory(end, options);
   const snapshot = buildSnapshot(now, history.points.at(-1));
   const check = validateContract('data', snapshot, { stage: 'ingress' });
   if (!check.ok) throw new Error(`scenario invalid: ${JSON.stringify(check.errors.slice(0, 5))}`);
