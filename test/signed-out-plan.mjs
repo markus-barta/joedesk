@@ -21,7 +21,7 @@ const account = await import('../public/joe/account.js?joed179');
 const browser = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', import.meta.url), 'utf8');
 // Evaluate the browser's actual inputs/CLI wiring, stopping before any server
 // or browser starts. A new native shape must enter this plan and the invariant.
-const bootstrap = browser.slice(browser.indexOf('const nativeShapes ='), browser.indexOf('const f ='));
+const bootstrap = browser.slice(browser.indexOf('const nativeShapes ='), browser.indexOf('if (options.parallel)'));
 function plan(mode, extra = []) {
   const result = runInNewContext(`${bootstrap}\nplan`, { nativeAuthShapes, widths, reasons, screens,
     parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, parallelWidths, parentPort: null,

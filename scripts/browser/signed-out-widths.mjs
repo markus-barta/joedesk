@@ -14,8 +14,8 @@ export function parallelWidths(plan, cpus = availableParallelism()) {
 }
 
 export function widthPlan(plan, width, part = 'all') {
-  const views = plan.views.filter(view => view.width === width);
-  if (plan.mode !== 'subset' || views.length !== 1) throw new Error(`Invalid signed-out subset width: ${width}`);
+  const views = plan?.mode === 'subset' && Array.isArray(plan.views) ? plan.views.filter(view => view?.width === width) : [];
+  if (!Number.isSafeInteger(width) || width < 1 || views.length !== 1) throw new Error(`Invalid signed-out subset width: ${width}`);
   let [view] = views;
   if (part === 'matrix') view = { ...view, preamble: false, opaque: [], invariant: [] };
   else if (part === 'comparisons') view = { ...view, matrix: [] };
@@ -25,10 +25,26 @@ export function widthPlan(plan, width, part = 'all') {
   return { ...plan, views: [view], matrixCases, opaqueCases, invariantCases, caseCount: matrixCases + opaqueCases + invariantCases };
 }
 
-export function runWidth(width, part, script = new URL('./signed-out-pages.mjs', import.meta.url)) {
+export function sharedBoardURL(port) {
+  if (port === undefined) return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid signed-out board port');
+  return `http://127.0.0.1:${port}/joe/`;
+}
+
+function completeReport(tags) {
+  if (!Array.isArray(tags) || !tags.length) return false;
+  for (const tag of tags) if (typeof tag !== 'string' || !tag.trim()) return false;
+  return true;
+}
+
+export function runWidth(width, part, script = new URL('./signed-out-pages.mjs', import.meta.url), port) {
   return new Promise((resolve, reject) => {
+    if (!Number.isSafeInteger(width) || width < 1 || !['all', 'matrix', 'comparisons'].includes(part)) {
+      throw new Error('Invalid signed-out worker width or part');
+    }
+    sharedBoardURL(port);
     const child = new Worker(script, {
-      argv: ['--subset'], workerData: { width, part },
+      argv: ['--subset'], workerData: { width, part, port },
     });
     let tags, failure, received = false;
     child.on('message', report => {
@@ -40,7 +56,7 @@ export function runWidth(width, part, script = new URL('./signed-out-pages.mjs',
     child.once('error', error => { failure = error; });
     child.once('exit', code => {
       if (failure) reject(failure);
-      else if (code || !Array.isArray(tags) || !tags.length) reject(new Error(`Signed-out ${width}px ${part} worker exited ${code} without a complete report`));
+      else if (code || !completeReport(tags)) reject(new Error(`Signed-out ${width}px ${part} worker exited ${code} without a complete report`));
       else resolve(tags);
     });
   });

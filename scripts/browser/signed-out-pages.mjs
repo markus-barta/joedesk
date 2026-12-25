@@ -5,11 +5,11 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
 import { nativeAuthShapes, reasons, widths, screens, pageFixture, dirtyPreview, retainedDocument, assertSignedOutPage, blame } from '../../test/fixtures/signed-out-cases.mjs';
 import { nativeAuthPaths, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags, assertSignedOutTransportCoverage } from '../signed-out-plan.mjs';
-import { parallelWidths, runSignedOutWidths, runWidth, widthPlan } from './signed-out-widths.mjs';
+import { parallelWidths, runSignedOutWidths, runWidth, sharedBoardURL, widthPlan } from './signed-out-widths.mjs';
 import { runSignedOutShards } from './signed-out-shards.mjs';
 import { history as accountHistory } from '../../test/fixtures/account-fixtures.mjs';
 import { launch, openPage } from './cdp.mjs';
-import { configure, waitFor, functionalWaits } from './shots.mjs';
+import { configure, waitFor, functionalWaits, withCleanup } from './shots.mjs';
 import { startBoard, ACTOR } from './board.mjs';
 
 const nativeShapes = nativeAuthShapes;
@@ -18,24 +18,32 @@ const options = parseSignedOutOptions(process.argv.slice(2));
 const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativeShapes, reasons, screens, endpoints });
 let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
 const fanOut = !parentPort && parallelWidths(plan);
-const f = options.parallel || fanOut ? null : pageFixture();
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
 if (parentPort) plan = widthPlan(plan, workerData.width, workerData.part);
+const f = pageFixture();
 console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
 if (fanOut) {
   const started = performance.now();
-  const total = await runSignedOutWidths(plan, runWidth, availableParallelism());
+  // Only immutable assets and navigations reach the server. Each browser
+  // still intercepts its own feed reads, auth failures and writes.
+  const shared = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
+  const total = await withCleanup(async () => {
+    shared.setNow(f.data.receivedAt);
+    const run = (width, part) => runWidth(width, part, undefined, shared.port);
+    return runSignedOutWidths(plan, run, availableParallelism());
+  }, () => shared.close(), 'Signed-out width checks and board shutdown failed');
   console.log(`${total} signed-out browser cases passed across both widths in ${((performance.now() - started) / 1000).toFixed(1)} s; all native auth shapes exercised on every transport per width`);
   process.exit(0);
 }
+const sharedURL = parentPort && sharedBoardURL(workerData.port);
 // Account history is the largest fixed JSON response. Its status and reason
 // headers still come from the current case on every intercepted read.
 const accountBody = Buffer.from(JSON.stringify(accountHistory())).toString('base64');
-const board = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
+const board = sharedURL ? { url: sharedURL } : await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
 let browser, checked = 0, stage = 'launch';
-const failures = [], visited = new Set(), tags = [];
+const failures = [], visited = new Set(), tags = [], errors = [];
 try {
-  board.setNow(f.data.receivedAt);
+  if (!sharedURL) board.setNow(f.data.receivedAt);
   browser = await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
@@ -193,8 +201,25 @@ try {
     window.__probeTimers = new Map();
     const nativeTimeout = window.setTimeout.bind(window), nativeClear = window.clearTimeout.bind(window);
     let probeId = -1;
-    window.setTimeout = (fn, ms, ...args) => { if (ms >= 30000) { const id = probeId--; window.__probeTimers.set(id, () => { window.__probeTimers.delete(id); return fn(...args); }); return id; } return nativeTimeout(fn, ms, ...args); };
-    window.clearTimeout = id => { window.__probeTimers.delete(id); nativeClear(id); };
+    // Observe the actual confirmation/long-press timeout in its own document.
+    // Test cancellation directly, before a release or reload can clear it.
+    const pending = new Set();
+    let watched, scheduled = 0, fired = 0;
+    window.__watchTimeout = delay => { watched = delay; };
+    window.__timeoutState = () => ({ scheduled, pending: pending.size, fired });
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 30000) {
+        const id = probeId--;
+        window.__probeTimers.set(id, () => { window.__probeTimers.delete(id); return fn(...args); });
+        return id;
+      }
+      if (!watched || ms !== watched) return nativeTimeout(fn, ms, ...args);
+      scheduled++;
+      const id = nativeTimeout(() => { fired++; pending.delete(id); fn.apply(window, args); }, ms);
+      pending.add(id);
+      return id;
+    };
+    window.clearTimeout = id => { pending.delete(id); window.__probeTimers.delete(id); nativeClear(id); };
     window.__boardTime = 0; window.__boardIntervals = new Map();
     Object.defineProperty(performance, 'now', { value: () => window.__boardTime });
     let intervalId = 0;
@@ -277,7 +302,7 @@ try {
     // Standalone regressions need their own baseline and a settled page for
     // the next interaction. Matrix cases already have the frozen snapshot.
     await probeReload(await capture());
-    await settle();
+    await refresh({ paint: true });
   };
   const probeReload = async before => {
     expired = fail503 = false;
@@ -297,7 +322,6 @@ try {
       throw new Error(`${error.message}; last page: ${JSON.stringify(diagnostics)}`, { cause: error });
     }
     assert.equal(await page.evaluate('window.__pageGeneration'), generation + 1, 'validated probe causes exactly one fresh page load');
-    await refresh();
     return generation + 1;
   };
   const go = async screen => {
@@ -345,12 +369,13 @@ try {
     // reads, then verify the new document using the app's own render barrier:
     // __joedesk.refresh() waits for the scheduled render before it resolves.
     const generation = await probeReload(paused);
-    // Sample the mark and start the next reads in the same page task. A
-    // render between CDP commands cannot satisfy the resumed-render check.
+    // The new document is already ready. Use its first explicit refresh to
+    // prove renders resume. Sample and start the reads in the same page task.
     const recovery = await page.evaluate(`(async () => {
       const { marked, renders } = window.__recoveryState();
       await ${reads};
-      return { marked, resumed: window.__joedesk.renders > renders, generation: window.__pageGeneration };
+      const after = window.__recoveryState();
+      return { marked: marked || after.marked, resumed: after.renders > renders, generation: window.__pageGeneration };
     })()`);
     assert.equal(recovery.generation, generation, `${tag}: recovery stayed on exactly one fresh page load`);
     assert.equal(recovery.marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
@@ -436,12 +461,15 @@ try {
     nonAuthOnly = only = null; await refresh({ paint: true });
     for (const pendingCopy of [false, true]) {
       stage = `${width}: version copy at freeze, pending=${pendingCopy}`;
-      await page.evaluate(`window.__clipboardBefore = Object.getOwnPropertyDescriptor(navigator, 'clipboard'); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => ${pendingCopy ? "new Promise((_, reject) => { window.__lateClipboard = reject; })" : "Promise.resolve()"} } }); document.querySelector('[data-product-version]').click();`);
-      await settle();
+      await settle(`window.__watchTimeout(2000);
+        window.__clipboardBefore = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => ${pendingCopy ? "new Promise((_, reject) => { window.__lateClipboard = reject; })" : "Promise.resolve()"} } });
+        document.querySelector('[data-product-version]').click()`);
+      assert.equal(await page.evaluate(`document.querySelector('[data-product-version]').dataset.copyState`), pendingCopy ? 'copying' : 'copied');
       expired = true; await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
       const copyFrozen = await capture();
-      if (pendingCopy) await page.evaluate(`window.__lateClipboard(new Error('clipboard failed after sign-out'))`);
-      await page.evaluate(`new Promise(done => setTimeout(done, 2100))`); await settle();
+      await settle(pendingCopy ? "window.__lateClipboard(new Error('clipboard failed after sign-out'))" : '');
+      assert.deepEqual(await page.evaluate('window.__timeoutState()'), { scheduled: pendingCopy ? 0 : 1, pending: 0, fired: 0 }, stage);
       assert.deepEqual(await capture(), copyFrozen, 'version confirmation timers and clipboard promises cannot mutate the freeze');
       assert.equal(await page.evaluate(`document.querySelector('[data-product-version]').hasAttribute('data-copy-state')`), false);
       await page.evaluate(`if (window.__clipboardBefore) Object.defineProperty(navigator, 'clipboard', window.__clipboardBefore); else delete navigator.clipboard; delete window.__clipboardBefore;`);
@@ -464,11 +492,11 @@ try {
     // the matrix; snapshots after expiry retain every data/form property.
     if (width === 390) {
       stage = 'phone: pre-expiry account long press'; await go('desk');
-      const touch = await page.evaluate(`(() => { const chart = document.getElementById('acctChart'); chart.scrollIntoView({ block: 'center' }); const r = chart.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      const touch = await page.evaluate(`(() => { window.__watchTimeout(350); const chart = document.getElementById('acctChart'); chart.scrollIntoView({ block: 'center' }); const r = chart.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...touch, id: 7 }] });
       expired = true; await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
       const pending = await capture();
-      await page.evaluate('new Promise(done => setTimeout(done, 450))');
+      assert.deepEqual(await page.evaluate('window.__timeoutState()'), { scheduled: 1, pending: 0, fired: 0 }, stage);
       await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       assert.deepEqual(await capture(), pending, 'pre-expiry touch timer and release cannot mutate the frozen chart');
       await recover();
@@ -581,15 +609,19 @@ try {
   assert.deepEqual(tags, signedOutCaseTags(plan), `${plan.mode}: executed exactly the planned signed-out cases in order`);
   // A shard sees only its own auth shapes; the parallel runner checks the union.
   if (!options.shard) assertSignedOutTransportCoverage(visited, nativeShapes, endpoints);
-  console.log(`${checked} signed-out browser cases passed; ${options.shard ? `shard ${options.shard.index}/${options.shard.count}, transport coverage merged across shards` : 'all native auth shapes exercised on every transport'}`);
-  if (options.shard) writeFileSync(options.report, JSON.stringify({ schema: 'joedesk.signed-out-shard.v1',
-    shard: `${options.shard.index}/${options.shard.count}`, caseCount: checked, tags, visited: [...visited].sort() }), { mode: 0o600, flag: 'wx' });
 } catch (error) {
-  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}: ${error.message}`);
+  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}: ${error?.message ?? error}`);
   if (failures.length) console.error('Signed-out interception errors:', failures);
-  throw error;
+  errors.push(error);
 } finally {
-  try { if (browser) await browser.close(); } finally { await board.close(); }
-  console.log('Owned browser and synthetic fixture server closed');
+  for (const resource of [browser, sharedURL ? null : board]) {
+    try { await resource?.close(); } catch (error) { errors.push(error); }
+  }
 }
+if (errors.length === 1) throw errors[0];
+if (errors.length) throw new AggregateError(errors, `Signed-out browser failures at ${stage}`);
+console.log(sharedURL ? 'Owned browser closed' : 'Owned browser and synthetic fixture server closed');
+if (options.shard) writeFileSync(options.report, JSON.stringify({ schema: 'joedesk.signed-out-shard.v1',
+  shard: `${options.shard.index}/${options.shard.count}`, caseCount: checked, tags, visited: [...visited].sort() }), { mode: 0o600, flag: 'wx' });
+console.log(`${checked} signed-out browser cases passed; ${options.shard ? `shard ${options.shard.index}/${options.shard.count}, transport coverage merged across shards` : 'all native auth shapes exercised on every transport'}`);
 if (parentPort) parentPort.postMessage(tags);

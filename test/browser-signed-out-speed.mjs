@@ -34,7 +34,7 @@ async function runCase(fault) {
         refreshes++;
         if (generation === 1) return;
         if (fault === 'still marked') document.marked = true;
-        if (fault === 'late reload' && refreshes === 5) window.__pageGeneration++;
+        if (fault === 'late reload' && refreshes === 4) window.__pageGeneration++;
         if (fault !== 'no render') window.__joedesk.renders++;
       } },
       __probeTimers: new Map([[1, () => load(source, generation + (fault === 'double reload' ? 2 : 1))]]),
@@ -100,9 +100,9 @@ test('one case retains every frozen comparison and probe, without duplicate snap
   assert.deepEqual(expiry, ['state']);
   assert.deepEqual(tags, ['case']);
   assert.deepEqual(checks, ['case', 'case/interactions', 'case/503 and paused timers']);
-  assert.equal(refreshes, 5);
-  assert.deepEqual(reads, Array(5).fill(['/joe/board-settings.js', '/joe/account.js']).flat());
-  assert.deepEqual(paintedReads, [false, true, true, false, false], 'two paint waits share the refresh call');
+  assert.equal(refreshes, 4, 'one refresh after reload both reads the feeds and proves rendering resumes');
+  assert.deepEqual(reads, Array(4).fill(['/joe/board-settings.js', '/joe/account.js']).flat());
+  assert.deepEqual(paintedReads, [false, true, true, false], 'two paint waits share the refresh call');
   assert.deepEqual(settlements, [1, 1, 1, 1, 1, 1], 'two frames each for screen, paused timers and successful reads on the frozen page');
   assert.deepEqual(bodies, ['document 1', null, null, null, null]);
   assert.equal((await capture()).dom, 'document 2');
@@ -120,6 +120,51 @@ test('a late DOM change, extra reload, stale mark or stalled render still fails 
     assert.match(error.message, /last page: .*"generation":2.*"renders":0.*"routingErrors":0.*"pageErrors":\[\]/);
     return true;
   });
+});
+
+test('clipboard and touch probes distinguish cancellation from a missed, pending or fired timeout', () => {
+  const timers = script.slice(script.indexOf('    window.__probeTimers ='), script.indexOf('    window.__boardTime ='));
+  for (const delay of [350, 2000]) {
+    let serial = 0, calls = 0;
+    const callbacks = new Map();
+    const window = {
+      setTimeout(fn) { callbacks.set(++serial, fn); return serial; },
+      clearTimeout(id) { callbacks.delete(id); },
+    };
+    runInNewContext(timers, { window });
+    const state = () => structuredClone(window.__timeoutState());
+    window.__watchTimeout(delay);
+    const probe = window.setTimeout(() => {}, 30000);
+    const other = window.setTimeout(() => {}, 1);
+    assert.deepEqual(state(), { scheduled: 0, pending: 0, fired: 0 });
+    const first = window.setTimeout(() => {}, delay);
+    assert.deepEqual(state(), { scheduled: 1, pending: 1, fired: 0 });
+    window.clearTimeout(first);
+    assert.deepEqual(state(), { scheduled: 1, pending: 0, fired: 0 });
+    assert.ok(!callbacks.has(first) && callbacks.has(other) && window.__probeTimers.has(probe));
+    const late = window.setTimeout(function (value) { assert.equal(this, window); calls += value; }, delay, 1);
+    callbacks.get(late)();
+    window.clearTimeout(late);
+    assert.equal(calls, 1);
+    assert.deepEqual(state(), { scheduled: 2, pending: 0, fired: 1 });
+  }
+});
+
+test('a failed browser check keeps both teardown failures and publishes no success report', async () => {
+  const teardown = script.slice(script.lastIndexOf('} catch (error) {\n  console.error(`Failed at'));
+  const original = new Error('check'), chrome = new Error('browser'), server = new Error('board');
+  const calls = [];
+  await assert.rejects(runInNewContext(`(async () => { try { throw original; ${teardown} })()`, {
+    original, stage: 'test', failures: [], errors: [], parentPort: null, sharedURL: null, console: { error() {}, log() {} },
+    browser: { async close() { calls.push('browser'); throw chrome; } },
+    board: { close() { calls.push('board'); throw server; } },
+    options: { shard: { index: 1, count: 2 } }, writeFileSync() { calls.push('report'); },
+  }), error => {
+    assert.equal(error.name, 'AggregateError');
+    assert.deepEqual([...error.errors], [original, chrome, server]);
+    return true;
+  });
+  assert.deepEqual(calls, ['browser', 'board']);
 });
 
 test('only the successful account body is encoded once, including across reason changes and 503s', async () => {
