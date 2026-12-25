@@ -14,7 +14,7 @@ test('budget loads reject navigation errors and start the observer only on the c
   const context = {
     location: { href: 'about:blank' },
     document: { readyState: 'complete', documentElement: { dataset: { ready: '1' } }, fonts: {} },
-    requestAnimationFrame(fn) { fn(); }, setTimeout(fn) { fn(); },
+    requestAnimationFrame(fn) { fn(); }, setTimeout(fn) { fn(); }, clearTimeout() {},
   };
   let failure = 'net::ERR_CONNECTION_REFUSED', polls = 0, observers = 0;
   const page = {
@@ -50,18 +50,23 @@ test('budget loads reject navigation errors and start the observer only on the c
 });
 
 test('budget loads reuse only a ready blank, wait for the board and fonts, then settle once', async () => {
-  for (const state of ['loading', 'ready', 'timeout']) {
+  for (const state of ['loading', 'ready', 'timeout', 'font timeout', 'observe error']) {
     const blank = state !== 'ready';
     const events = [], location = { href: blank ? 'about:blank' : 'http://old/' };
     const root = { dataset: { ready: state === 'ready' ? '1' : '0' } };
+    let expire, cleared = 0;
     const context = {
-      location, document: { readyState: 'complete', documentElement: root, fonts: { get ready() { events.push('fonts'); } } },
+      location, document: { readyState: 'complete', documentElement: root, fonts: { get ready() {
+        events.push('fonts');
+        if (state === 'font timeout') { queueMicrotask(expire); return new Promise(() => {}); }
+      } } },
       MutationObserver: class {
         constructor(callback) { this.callback = callback; }
         observe(node, options) {
           assert.equal(node, root);
           assert.deepEqual([...options.attributeFilter], ['data-ready']);
-          if (state === 'loading') queueMicrotask(() => { events.push('ready'); root.dataset.ready = '1'; this.callback(); });
+          if (state === 'observe error') throw new Error('observe failed');
+          if (state !== 'timeout') queueMicrotask(() => { events.push('ready'); root.dataset.ready = '1'; this.callback(); });
         }
         disconnect() { events.push('disconnect'); }
       },
@@ -69,10 +74,12 @@ test('budget loads reuse only a ready blank, wait for the board and fonts, then 
         if (ms === 30) { events.push(ms); fn(); }
         else {
           assert.ok(ms > 0 && ms <= 15000);
+          expire = fn;
           if (state === 'timeout') fn();
+          return 42;
         }
       },
-      clearTimeout() {}, requestAnimationFrame(fn) { events.push('frame'); fn(); },
+      clearTimeout(id) { assert.equal(id, 42); cleared++; }, requestAnimationFrame(fn) { events.push('frame'); fn(); },
       rows() { events.push('rows'); return 254; },
     };
     const page = {
@@ -83,12 +90,20 @@ test('budget loads reuse only a ready blank, wait for the board and fonts, then 
       async evaluate(source) { return runInNewContext(source, context); },
     };
     const loaded = loadBudget(page, 'http://board/', 'desk', 'rows() === 254');
-    if (state === 'timeout') {
-      await assert.rejects(loaded, /timed out/);
+    if (state === 'timeout' || state === 'observe error') {
+      await assert.rejects(loaded, state === 'timeout' ? /timed out waiting for the board/ : /observe failed/);
+      assert.equal(cleared, 1);
       assert.deepEqual(events, ['http://board/#desk', 'disconnect']);
       continue;
     }
+    if (state === 'font timeout') {
+      await assert.rejects(loaded, /timed out waiting for board fonts/);
+      assert.equal(cleared, 1);
+      assert.deepEqual(events, ['http://board/#desk', 'ready', 'disconnect', 'fonts']);
+      continue;
+    }
     await loaded;
+    assert.equal(cleared, 1);
     assert.deepEqual(events, [...(blank ? [] : ['about:blank']), 'http://board/#desk',
       ...(blank ? ['ready', 'disconnect'] : []), 'fonts', 'rows', 'frame', 'frame', 30]);
   }
@@ -101,7 +116,7 @@ async function exercise(runner, page, overrides) {
   const execute = runInNewContext(`(${runner})`, {
     ...guards, CI_GUARD, TIMING_GUARDS, decideTaskGuard, assessBudgetCheck, budgetAttemptLine, waitForQuietHost,
     observeBudgetTasks, attributeBudgetTasks, VIEWPORTS, NOW, at, TextEncoder, console: { log() {} },
-    max: list => Math.max(...list), captureReferenceProbe: async () => ({ probeMs: null }),
+    max: guards.worstTiming, captureReferenceProbe: async () => ({ probeMs: null }),
     configure: async (_, viewport, theme) => views.push([viewport.name, theme]),
     waitFor: async (_, expression) => assert.ok(await page.evaluate(expression), expression),
     ...overrides,
@@ -206,6 +221,53 @@ test('Results and Board retain the worst task and exact breach count on large tr
   assert.match(summary, /task worst 175\.0 ms \(applied limit 125\.0 ms\)/);
 });
 
+test('Board keeps both load and teardown errors and refuses damaged cold arrival times before retrying', async () => {
+  const loadError = new Error('load failed'), cleanupError = new Error('remove failed');
+  for (const failure of ['both', 'remove', undefined, null, NaN, -1, Infinity]) {
+    const calls = [];
+    const page = {
+      s(method, params) {
+        calls.push(method);
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'cold' };
+        assert.equal(params.identifier, 'cold');
+        if (typeof failure === 'string') throw cleanupError;
+      },
+      evaluate: () => ({ timings: [{ reason: 'history-worker', at: failure, ms: 1 }] }),
+    };
+    const run = exercise(runBudget, page, {
+      largeScenario: () => ({ history: { receivedAt: NOW } }), newBoard: () => ({ setNow() {} }),
+      load() { if (failure === 'both') throw loadError; }, waitForQuiet: assert.fail, settle() {},
+    });
+    await assert.rejects(run, error => {
+      if (failure === 'both') assert.deepEqual([...error.errors], [loadError, cleanupError]);
+      else if (failure === 'remove') assert.equal(error, cleanupError);
+      else assert.match(error.message, /History worker arrival time/);
+      return true;
+    });
+    assert.deepEqual(calls, ['Page.addScriptToEvaluateOnNewDocument', 'Page.removeScriptToEvaluateOnNewDocument']);
+  }
+});
+
+test('a negative cold render fails even alongside a genuine timing breach, without requesting a retry', async () => {
+  const page = {
+    s: () => ({ identifier: 'cold' }),
+    evaluate: () => ({ worker: true, lines: 3, tasks: { tasks: [], frames: [] },
+      timings: [{ reason: 'history-worker', at: 0, ms: 1 }, { reason: 'history', ms: -1 }, { reason: 'history-range', ms: 126 }] }),
+  };
+  const done = new Error('cold check observed');
+  await assert.rejects(exercise(runBudget, page, {
+    largeScenario: () => ({ history: { receivedAt: NOW, points: [] } }), newBoard: () => ({ setNow() {} }),
+    load() {}, settle() {}, waitForQuiet: assert.fail,
+    check(_, name, ok, detail) {
+      if (ok) return;
+      assert.deepEqual([...detail.failed], ['finite', 'renderBudget']);
+      assert.equal(detail.inconclusive, false);
+      assert.equal(detail.attempts, 1);
+      throw done;
+    },
+  }), done);
+});
+
 test('Board builds nine inputs once and observes five Desk and three History updates per fresh live board', async () => {
   const built = [], boards = [], refreshes = [], marks = [], timings = [], historyFeeds = [];
   let screen, mark, context, settles = 0, pending = 0, verified = 0;
@@ -228,7 +290,7 @@ test('Board builds nine inputs once and observes five Desk and three History upd
       pending++;
       await new Promise(resolve => setImmediate(resolve));
       pending--;
-      timings.push({ reason: 'history-worker', ms: 1 }, { reason: screen, ms: 1 });
+      timings.push({ reason: 'history-worker', at: performance.now(), ms: 1 }, { reason: screen, ms: 1 });
     },
     async refreshAccount() { timings.push({ reason: 'account-worker', ms: 1 }); },
   };
@@ -270,10 +332,11 @@ test('Board builds nine inputs once and observes five Desk and three History upd
       if (screen === 'history') await hooks.refresh();
       else {
         assert.match(ready, /#positions .*length === 254/);
-        const startup = (rows, ...reasons) => runInNewContext(ready, {
-          document: { querySelectorAll: () => Array(rows) },
-          window: { __joedesk: { timings: reasons.map(reason => ({ reason })) } },
-        });
+        const startup = runInContext(`(rows, ...reasons) => {
+          const document = { querySelectorAll: () => Array(rows) };
+          const window = { __joedesk: { timings: reasons.map(reason => ({ reason })) } };
+          return ${ready};
+        }`, context);
         assert.equal(startup(254, 'history-worker'), false);
         assert.equal(startup(254, 'account-worker'), false);
         assert.equal(startup(253, 'history-worker', 'account-worker'), false);

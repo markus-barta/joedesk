@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, NOW, at, ACTOR, valid, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, configure, load, go, settle, waitFor, functionalWaits } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, configure, load, runBoth, settle, waitFor, functionalWaits, screenshotBytes } from './browser/shots.mjs';
 import { setDeskDisclosures } from './browser/desk-disclosures.mjs';
 import { createGate, clickAndPaint as click, shifted, proportional, WIDE_FONT } from './browser/gate.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
@@ -32,12 +32,13 @@ import { TERMS } from '../public/joe/terms.js';
 // Fail on missing explicit zoneSensitive metadata before any browser or
 // server starts. A subset keeps every check in each selected view.
 const args = process.argv.slice(2);
-if (args.some(arg => arg !== '--zone-subset')) throw new Error('Usage: browser-p4.mjs [--zone-subset]');
+if (args.length > 1 || args.some(arg => arg !== '--zone-subset')) throw new Error('Usage: browser-p4.mjs [--zone-subset]');
 const zoneSubset = args.includes('--zone-subset');
 const realFixtures = realResultsFixtures();
 const allViews = createP4Views(realFixtures.map(f => f.name));
 const selectedViews = selectP4Views({ zoneSubset, deferBudget: process.env.JOED_DEFER_BUDGET === '1',
   only: (process.env.JOED_P4_ONLY ?? '').split(',').filter(Boolean) }, allViews);
+const allViewNames = new Set(allViews.map(v => v.name));
 const selectedViewNames = new Set(selectedViews.map(v => v.name));
 const selectedNames = new Set(selectedViews.map(v => v.group));
 const selectedScenarios = P4_SCENARIOS.filter(s => selectedNames.has(s.name));
@@ -45,7 +46,7 @@ const viewSummary = summarizeP4Views(selectedViews, allViews);
 const viewRecorder = createP4ViewRecorder(selectedViews.map(v => v.group === 'host-timezone' && !process.env.TZ ? { ...v, checks: 2 } : v));
 const view = (group, family, viewport, theme) => {
   const name = p4ViewKey(group, family, viewport?.name, theme);
-  if (!allViews.some(v => v.name === name)) throw new Error(`Undeclared P4 view: ${name}`);
+  if (!allViewNames.has(name)) throw new Error(`Undeclared P4 view: ${name}`);
   if (!selectedViewNames.has(name)) return false;
   viewRecorder.enter(name);
   return true;
@@ -350,8 +351,11 @@ const SAY = ['#rheroL .say'];
 // The calendar's 42 day slots, 6 week cells and the weekday row, hidden ones
 // included: a month's days change, its grid never does.
 const SLOTS = `[...document.querySelectorAll('#cal > *')].map((el, i) => { const r = el.getBoundingClientRect(); return { key: \`slot#\${i}\`, top: r.top + scrollY, left: r.left, height: r.height, width: r.width }; })`;
-const rects = (page, list, slots = list === SHIFT) => page.evaluate(
-  `__audit.rects(${JSON.stringify(list)})${slots ? `.concat(${SLOTS})` : ''}`);
+const rectSource = (list, slots = list === SHIFT) =>
+  `__audit.rects(${JSON.stringify(list)})${slots ? `.concat(${SLOTS})` : ''}`;
+const rects = (page, list, slots) => page.evaluate(rectSource(list, slots));
+// Keep the calendar slots and the separately scored sentence on the same render.
+const designRects = `[${rectSource(SHIFT)}, ${rectSource(SAY)}]`;
 // Measure actual glyph bounds, not just scrollWidth: inline-flex numerals can
 // spill into a neighbour while their parent reports no scroll overflow.
 function metricGeometry() {
@@ -368,25 +372,23 @@ function metricGeometry() {
       values: { left, right, top: values.top, bottom: values.bottom }, glyphs: pairs };
   });
 }
-async function checkMetricGeometry(page, tag) {
-  const geometry = await page.evaluate(`(${metricGeometry.toString()})()`);
+const metrics = `(${metricGeometry})()`;
+const designRead = `({ result: ${RES}, geometry: ${metrics}, bars: __audit.bars('#breakdown .track .b'), rects: ${designRects} })`;
+function checkMetricGeometry(geometry, tag) {
   check('AC-36', `${tag}: both metric values fit inside their card and reserved rows without clipping or horizontal scroll`, geometry.length === 8 && geometry.every(g => g.ok), geometry.filter(g => !g.ok));
 }
 
 // Period, desk, stepper and calendar buttons render in their click handler.
 // Phone sheets finish fitting in a microtask. Native details and dialog
 // events have their own timing, so keep the full wait for those controls.
-const clickAndSettle = async (page, selector) => {
-  await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  await settle(page);
-};
+const clickAndSettle = (page, selector) => settle(page, `document.querySelector(${JSON.stringify(selector)}).click()`);
 
 // Use the same fast lossless PNG encoding as functional full-page shots.
 // Without a crop, keep the phone sheet at the bottom of the visible window.
 const viewShot = async (page, name, what, clip) => {
   const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true,
     ...(clip ? { clip, captureBeyondViewport: true } : {}) });
-  writeFileSync(join(QA_DIR, `${name}.png`), Buffer.from(data, 'base64'));
+  writeFileSync(join(QA_DIR, `${name}.png`), screenshotBytes(data));
   shots.push({ file: `${name}.png`, what });
 };
 const key = async (page, name) => {
@@ -685,16 +687,9 @@ async function assertNarrowSentence(page, viewport, theme, tag, want) {
   return said;
 }
 
-const browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
-const engine = await browser.send('Browser.getVersion');
-const reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, Node ${process.version}`;
-const probeSource = { runId: process.env.GITHUB_RUN_ID ?? `local-${Date.now()}`, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
-  host: hostname(), chrome: engine.product };
-const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-functionalWaits(page);
+let page, workers, reference, probeSource;
 const hostTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const expectedTimeZone = new Intl.DateTimeFormat('en', { timeZone: process.env.TZ ?? hostTimeZone }).resolvedOptions().timeZone;
-await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
 const boards = [];
 async function newBoard(options) { const b = await startBoard(options); boards.push(b); return b; }
 let budgetTrace = null;
@@ -702,7 +697,7 @@ const phoneMeasurements = [], phoneTapInfo = [];
 
 // The record (or a status) for every results.json read of the page and its worker.
 let answer = null;
-browser.on(m => {
+function routeResults(m) {
   if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
   const id = { requestId: m.params.requestId };
   if (!answer || !m.params.request.url.includes('results.json')) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
@@ -710,7 +705,7 @@ browser.on(m => {
   if (a.fail) { browser.send('Fetch.failRequest', { ...id, errorReason: a.fail }, m.sessionId).catch(() => {}); return; }
   browser.send('Fetch.fulfillRequest', { ...id, responseCode: a.status ?? 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, ...(a.clock ? [{ name: 'X-Joe-Server-Now', value: a.clock() }] : [])],
     body: Buffer.from(JSON.stringify(a.body)).toString('base64') }, m.sessionId).catch(() => {});
-});
+}
 const serve = async next => { answer = next; await page.setFetch(next ? [{ urlPattern: '*results.json*' }] : null); };
 // A served record: the contract's served form, received shortly before now.
 const served = (payload, board, receivedAgo = 18) => () => ({ body: { ...payload, receivedAt: at(board.clock(), -receivedAgo) }, clock: board.clock });
@@ -759,8 +754,33 @@ const reset = () => selectResults('week', 'all');
 
 const parallelism = availableParallelism();
 const batches = p4WorkerBatches({ cpus: parallelism, zoneSubset, focused: Boolean(process.env.JOED_P4_ONLY) }, selectedNames);
-const workers = startGroupWorkers(import.meta.url, batches, { timing, results, shots, cpus: parallelism });
+// Stop Chrome before draining independent board stores. A failed close must
+// never skip another store or the worker join. A repeated join can reject
+// with the same error already raised before budget measurement.
+async function closeP4(browser, boards, workers, failures) {
+  try { await browser.close(); } catch (error) { failures.add(error); }
+  const closed = await Promise.allSettled(boards.map(async board => board.close()));
+  for (const result of closed) if (result.status === 'rejected') failures.add(result.reason);
+  try { await workers?.join(); } catch (error) { failures.add(error); }
+  if (failures.size === 1) throw failures.values().next().value;
+  if (failures.size) throw new AggregateError(failures, 'P4 browser run or cleanup failed');
+}
+
+const failures = new Set();
+const browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1', commandTimeout: 30000 });
 try {
+  const [engine, opened] = await runBoth(
+    () => browser.send('Browser.getVersion'),
+    () => openPage(browser, { headers: { 'x-auth-request-user': ACTOR } }));
+  page = opened;
+  functionalWaits(page);
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: AUDIT });
+  browser.on(routeResults);
+  const processors = cpus();
+  reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${processors[0]?.model ?? 'unknown CPU'}, ${processors.length} cores, Node ${process.version}`;
+  probeSource = { runId: process.env.GITHUB_RUN_ID ?? `local-${Date.now()}`, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1),
+    host: hostname(), chrome: engine.product };
+  workers = startGroupWorkers(import.meta.url, batches, { timing, results, shots, cpus: parallelism });
   timing.enter('host-timezone');
   requireView('host-timezone', 'hosts');
   check('host-timezone', 'the server uses the requested host zone', hostTimeZone === expectedTimeZone, { hostTimeZone, expectedTimeZone });
@@ -786,7 +806,7 @@ try {
       assert.deepEqual(await visibleTiles(), [...headlines, 'pf', 'typical', 'besttrade', 'bestday'], `${tag}: More stats shows all eight`);
       await auditScreen(page, viewport, theme, 'results');
       if (viewport.mobile) await assertNarrowResults(page, viewport, theme);
-      await checkMetricGeometry(page, tag);
+      checkMetricGeometry(await page.evaluate(metrics), tag);
       await assertDesignLayout(page, viewport, tag);
       const help = await page.evaluate(`[...document.querySelectorAll('#tiles .metric-info')].map(b => ({ key: b.dataset.term, name: b.getAttribute('aria-label'), text: b.textContent, icon: b.querySelector('use')?.getAttribute('href'), title: b.closest('.tile').querySelector('h3').textContent }))`);
       check('AC-39', `${tag}: all eight metric help controls are labeled info icons`, help.length === 8 && help.every(b => b.name === 'Learn about ' + b.title && !b.text.trim() && b.icon === '#i-info'), help);
@@ -815,19 +835,18 @@ try {
       assert.deepEqual(await visibleTiles(), headlines, `${tag}: More stats collapses again`);
       await shot(page, viewport, `${viewport.name}-${theme}-results`, 'Results, design record: this week, all desks');
       await clickAndSettle(page, '#tiles summary');
-      const base = await rects(page, SHIFT), baseSay = await rects(page, SAY);
+      const [base, baseSay] = await page.evaluate(designRects);
       let moved = [];
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
         await selectResults(period, desk);
-        const r = await page.evaluate(RES);
-        await checkMetricGeometry(page, `${tag} ${period} ${desk}`);
+        const { result: r, geometry, bars, rects: [layout, say] } = await page.evaluate(designRead);
+        checkMetricGeometry(geometry, `${tag} ${period} ${desk}`);
         const e = expected(ix, inputs, period, inputs.today, desk);
         compare(`${tag} ${period} ${desk}`, r, e, desk === 'all');
         // AC-13: J, Joe, Joel and Total, the chosen one tinted.
         const tinted = r.rows.filter(x => x.sel);
         check('AC-13', `${tag} ${period} ${desk}: By desk lists J, Joe, Joel and All desks; the chosen row is tinted`, r.rows.map(x => x.row).join() === 'j,joe,joel,all' && tinted.length === 1 && tinted[0].row === desk && tinted[0].bg !== 'rgba(0, 0, 0, 0)', r.rows.map(x => [x.row, x.sel, x.bg]));
         // AC-42: By desk bars proportional on one shared scale.
-        const bars = await page.evaluate(`__audit.bars('#breakdown .track .b')`);
         check('AC-42', `${tag} ${period} ${desk}: By desk bars are proportional on one shared scale`, !proportional(bars, 'by desk'), proportional(bars, 'by desk'));
         // AC-17 / AC-46: to scale, zero-based, at least ±0,5 % of the period start.
         const c = r.curve;
@@ -841,7 +860,7 @@ try {
             { c, start: e.per.start });
         }
         check('AC-46', `${tag} ${period} ${desk}: the legend reads "Result so far" and the benchmark "No index chosen"`, r.legend[0].startsWith('Result so far · ') && r.legend.includes('Zero') && r.legend.includes('No index chosen'), r.legend);
-        moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height']), shifted(baseSay, await rects(page, SAY), ['top', 'left']));
+        moved = moved.concat(shifted(base, layout, ['top', 'left', 'height']), shifted(baseSay, say, ['top', 'left']));
       }
       check('AC-11', `${tag}: 20 period × desk switches move nothing (±0.5 px)`, !moved.length, moved.slice(0, 6));
       await reset();
@@ -940,11 +959,12 @@ try {
       await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(WIDE_FONT)})`);
       await settle(page);
       await auditScreen(page, viewport, theme, 'results (wide font)');
-      const base = await rects(page, SHIFT), baseSay = await rects(page, SAY);
+      const [base, baseSay] = await page.evaluate(designRects);
       let moved = [];
       for (const period of PERIODS) for (const desk of DESK_CHOICES) {
         await selectResults(period, desk);
-        moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height']), shifted(baseSay, await rects(page, SAY), ['top', 'left']));
+        const [layout, say] = await page.evaluate(designRects);
+        moved = moved.concat(shifted(base, layout, ['top', 'left', 'height']), shifted(baseSay, say, ['top', 'left']));
         if (period === 'month' && desk === 'all') { for (let i = 0; i < 2; i++) await click(page, '#prevPer'); for (let i = 0; i < 2; i++) await click(page, '#nextPer'); moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height'])); }
       }
       for (let i = 0; i < 2; i++) { await click(page, '#prevMonth'); moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height'])); }
@@ -1358,7 +1378,7 @@ try {
         check('r1-exact', `${tag}: J's € 100.000,12345678 trade reads +€ 100.000,12 everywhere, rounded once`, N(j.split[0]) === N('+€ 100.000,12') && N(tileOf(j, 'besttrade').val) === N('+€ 100.000,12/—') &&
           N(tileOf(j, 'bestday').val) === N('+€ 100.000,12') && N(tileOf(j, 'avgtrade').val) === N('+€ 100.000,12'), { split: j.split, tiles: j.tiles.map(x => [x.k, x.val]) });
         const all = await open('week', 'all');
-        await checkMetricGeometry(page, tag);
+        checkMetricGeometry(await page.evaluate(metrics), tag);
         compare(`${tag} week all`, all, expected(ix, inputs, 'week', inputs.today, 'all'));
         check('r1-exact', `${tag}: the week's closed trades are their exact sum (100.000,12345678 − 99.999,98765432 + 2), rounded once`, N(all.split[0]) === N('+€ 2,14') && N(tileOf(all, 'besttrade').val) === N('+€ 100.000,12/−€ 99.999,99'), { split: all.split });
         const cal = Object.fromEntries(all.cal.cells.map(c => [c.day, c]));
@@ -2937,12 +2957,11 @@ try {
   if (process.env.TZ) check('host-timezone', 'dedicated workers use the requested host zone',
     page.workerTimeZones.length > 0 && page.workerTimeZones.every(zone => zone === expectedTimeZone),
     { workerTimeZones: page.workerTimeZones, expectedTimeZone });
+} catch (error) {
+  failures.add(error);
 } finally {
   timing.enter('cleanup');
-  try {
-    await browser.close();
-    for (const b of boards) await b.close();
-  } finally { await workers.join(); }
+  await closeP4(browser, boards, workers, failures);
 }
 const timePerGroup = workers.finish(viewRecorder.counts(), counts => {
   // All browsers check their own server, page and workers. Every other

@@ -6,8 +6,11 @@ import { Worker } from 'node:worker_threads';
 import { signedOutCaseTags } from '../signed-out-plan.mjs';
 
 export function parallelWidths(plan, cpus = availableParallelism()) {
-  return plan.mode === 'subset' && plan.views.length === 2 && plan.views[0].width !== plan.views[1].width &&
-    Number.isInteger(cpus) && cpus >= 4;
+  if (plan?.mode !== 'subset' || !Array.isArray(plan.views) || plan.views.length !== 2 ||
+      !Number.isSafeInteger(cpus) || cpus < 4) return false;
+  const [first, second] = plan.views;
+  return Number.isSafeInteger(first?.width) && first.width > 0 &&
+    Number.isSafeInteger(second?.width) && second.width > 0 && first.width !== second.width;
 }
 
 export function widthPlan(plan, width, part = 'all') {
@@ -37,7 +40,7 @@ export function runWidth(width, part, script = new URL('./signed-out-pages.mjs',
     child.once('error', error => { failure = error; });
     child.once('exit', code => {
       if (failure) reject(failure);
-      else if (code || !Array.isArray(tags)) reject(new Error(`Signed-out ${width}px ${part} worker exited ${code} without a complete report`));
+      else if (code || !Array.isArray(tags) || !tags.length) reject(new Error(`Signed-out ${width}px ${part} worker exited ${code} without a complete report`));
       else resolve(tags);
     });
   });
@@ -50,27 +53,34 @@ export async function runSignedOutWidths(plan, run = runWidth, cpus = 4) {
   if (!parallelWidths(plan, cpus)) throw new Error('Parallel signed-out widths require two distinct subset widths and at least four CPUs');
   const expected = signedOutCaseTags(plan);
   assert.equal(expected.length, plan.caseCount);
-  async function check(width, part) {
+  assert.equal(new Set(expected).size, expected.length, 'signed-out cases must be unique');
+  // Validate the entire split before starting a worker. Each report then
+  // proves its exact slice of the original order without a second merge.
+  let position = 0;
+  const parts = cpus < 6 ? ['all'] : ['matrix', 'comparisons'];
+  const jobs = plan.views.flatMap(({ width }) => parts.map(part => {
     const planned = signedOutCaseTags(widthPlan(plan, width, part));
-    const tags = await run(width, part);
-    assert.deepEqual(tags, planned, `${width}px ${part}: incomplete or reordered signed-out cases`);
-    return tags;
-  }
-
+    assert.ok(planned.length && planned.every((tag, i) => tag === expected[position + i]),
+      `${width}px ${part}: empty or reordered signed-out plan`);
+    position += planned.length;
+    return { width, part, planned };
+  }));
+  assert.equal(position, plan.caseCount, 'widths must cover the original signed-out plan exactly');
   let comparisons = Promise.resolve();
-  const tasks = plan.views.flatMap(({ width }) => {
-    if (cpus < 6) return [check(width, 'all')];
+  const tasks = jobs.map(({ width, part, planned }) => {
+    const check = async () => {
+      const tags = await run(width, part);
+      assert.deepEqual(tags, planned, `${width}px ${part}: incomplete or reordered signed-out cases`);
+    };
+    if (part !== 'comparisons') return check();
     // Queue the next width after teardown, even if the previous one failed.
     // Keep both promises in plan order so neither failure can be swallowed.
-    const compare = () => check(width, 'comparisons');
-    comparisons = comparisons.then(compare, compare);
-    return [check(width, 'matrix'), comparisons];
+    comparisons = comparisons.then(check, check);
+    return comparisons;
   });
   const results = await Promise.allSettled(tasks);
-  const failure = results.find(result => result.status === 'rejected');
-  if (failure) throw failure.reason;
-  const tags = results.flatMap(result => result.value);
-  assert.equal(tags.length, plan.caseCount);
-  assert.deepEqual(tags, expected, 'widths must cover the original signed-out plan exactly');
-  return tags.length;
+  const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Signed-out width workers failed');
+  return position;
 }

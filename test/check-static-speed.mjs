@@ -12,20 +12,22 @@ const checks = ['package', 'joe-ui', 'fleet-config', 'position-contract'];
 const sample = 'docs/examples/joe-data.sample.json';
 const fleet = 'public/joe/fleet-config.schema.json', actions = 'public/joe/fleet-config-actions.schema.json';
 
-function fixture(t) {
+function fixture(t, { validatorsOnly = false } = {}) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'paper checks #% '));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const file = name => join(dir, name);
-  for (const name of ['package.json', 'release.json', 'release/preparation.json', 'Dockerfile', 'default.nix',
-    'fleet-config.mjs', 'validate.mjs', 'server.mjs', 'time.mjs', 'market-calendar.json', 'contracts', 'public/joe',
-    'docs/examples', 'docs/joe-fleet-config-secrets.md', 'docs/fleet-config-human.md', 'docs/fleet-config-scatter-map.md',
+  const assets = validatorsOnly ? [fleet, actions, 'public/joe/fleet-config.example.json', sample] :
+    ['release.json', 'release/preparation.json', 'Dockerfile', 'default.nix', 'server.mjs', 'time.mjs',
+      'market-calendar.json', 'contracts', 'public/joe', 'docs/examples'];
+  for (const name of [...assets, 'package.json', 'fleet-config.mjs', 'validate.mjs',
+    'docs/joe-fleet-config-secrets.md', 'docs/fleet-config-human.md', 'docs/fleet-config-scatter-map.md',
     ...['static', ...checks].map(name => 'scripts/check-' + name + '.mjs')]) {
     fs.cpSync(join(root, name), file(name), { recursive: true });
   }
   async function run(check, { fail, preload } = {}) {
     const options = preload ? ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64')] : [];
     const child = spawn(process.execPath, [...options, file('scripts/check-' + check + '.mjs')], {
-      timeout: 10000, stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+      timeout: 10000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     });
     const output = ['', '', '', ''];
     for (const fd of [1, 2, 3]) child.stdio[fd].setEncoding('utf8').on('data', chunk => { output[fd] += chunk; });
@@ -49,7 +51,7 @@ function fixture(t) {
 }
 
 // Overlap isolated CLIs. Mutations of the same fixture stay sequential.
-describe('Static checks', { concurrency: 3 }, () => {
+describe('Static checks', { concurrency: 4 }, () => {
   test('one ordered static run overlaps independent reads, checks each required asset once and shares package metadata', async t => {
     const { run } = fixture(t);
     let output = '';
@@ -110,6 +112,19 @@ describe('Static checks', { concurrency: 3 }, () => {
     assert.equal(result.stdout, '');
   });
 
+  test('an empty read after successful preflight cannot silently remove a required module', async t => {
+    const { run } = fixture(t);
+    const result = await run('static', { fail: /^check-joe-ui: nonempty regular file required: public\/joe\/chart.js\n$/, preload: `
+      import io from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      const read = io.readFile;
+      io.readFile = (file, ...args) => typeof file === 'string' && file.endsWith('/public/joe/chart.js')
+        ? Promise.resolve(Buffer.alloc(0)) : read(file, ...args);
+      syncBuiltinESMExports();
+    ` });
+    assert.equal(JSON.parse(result.stdout).name, 'joedesk');
+  });
+
   test('the UI executes the host gate from the checked source snapshot', async t => {
     const { run } = fixture(t);
     const result = await run('static', { fail: /^check-joe-ui: host gate: the production host is canonical\n$/, preload: `
@@ -142,7 +157,7 @@ describe('Static checks', { concurrency: 3 }, () => {
     await run('package', { fail: /^check-package: sample data under public\/: joe\/vendor\/sample.json/ });
   });
 
-  test('package requires a real fallback id, matching sequence, valid version module and verified final Docker stage', async t => {
+  test('package requires a real fallback id, matching sequence and valid version module', async t => {
     const { file, source, change, run } = fixture(t);
     const version = 'public/joe/joe-version.js', index = 'public/joe/index.html';
     change('release.json', value => { value.release_sequence++; });
@@ -153,16 +168,27 @@ describe('Static checks', { concurrency: 3 }, () => {
     fs.writeFileSync(file(version), source(version));
     fs.writeFileSync(file(index), source(index).replace('id="appVersion"', 'data-id="appVersion"'));
     await run('package', { fail: /missing static #appVersion fallback/ });
-    fs.writeFileSync(file(index), source(index));
+    fs.writeFileSync(file(index), source(index).replace(/<span id="appVersion".*?<\/span>/, '<!--$&-->'));
+    await run('package', { fail: /missing static #appVersion fallback/ });
+    fs.writeFileSync(file(index), source(index).replace('id="appVersion"', 'id="APPVERSION"'));
+    await run('package', { fail: /missing static #appVersion fallback/ });
+    fs.writeFileSync(file(index), source(index) + "<script type='importmap'>{}</script>");
+    await run('package', { fail: /exactly one import map/ });
+  });
+
+  test('the final Docker stage must run the release checker and propagate failure', async t => {
+    const { file, source, run } = fixture(t);
     const docker = source('Dockerfile');
-    for (const bad of [docker + '\nFROM scratch\n', docker.replace('RUN node', '# RUN node'), docker.replace('FROM node', '# FROM node')]) {
+    for (const bad of [docker + '\nFROM scratch\n', docker.replace('RUN node', '# RUN node'), docker.replace('FROM node', '# FROM node'),
+      docker.replace('check-release.mjs &&', 'check-release.mjs || true &&'),
+      docker.replace('mkdir -p', 'true || mkdir -p')]) {
       fs.writeFileSync(file('Dockerfile'), bad);
       await run('package', { fail: /^check-package: Docker must verify/ });
     }
   });
 
-  test('standalone fleet verification rejects open schemas, malformed slots and unredacted or unbounded audit changes', async t => {
-    const { file, source, change, run } = fixture(t);
+  test('standalone fleet verification rejects open schemas and malformed slots', async t => {
+    const { change, run } = fixture(t, { validatorsOnly: true });
     for (const [mutate, fail] of [
       [s => { s.additionalProperties = true; }, /paper-only/],
       [s => { s.properties.mode.const = 'other'; }, /paper-only/],
@@ -175,7 +201,10 @@ describe('Static checks', { concurrency: 3 }, () => {
       change(fleet, mutate);
       await run('fleet-config', { fail });
     }
-    fs.writeFileSync(file(fleet), source(fleet));
+  });
+
+  test('standalone fleet verification rejects unredacted or unbounded audit changes', async t => {
+    const { change, run } = fixture(t, { validatorsOnly: true });
     for (const [mutate, fail] of [
       [a => { delete a.required; }, /must require redacted/],
       [a => { a.properties.changedKeys.uniqueItems = false; }, /bounded, unique and redacted/],
@@ -190,7 +219,7 @@ describe('Static checks', { concurrency: 3 }, () => {
   });
 
   test('standalone fixture reads reject malformed UTF-8, broken JSON, symlinks and non-regular inputs', async t => {
-    const { file, source, run } = fixture(t);
+    const { file, source, run } = fixture(t, { validatorsOnly: true });
     for (const [check, name] of [['fleet-config', fleet], ['position-contract', sample]]) {
       const target = file(name), original = source(name);
       fs.writeFileSync(target, Buffer.concat([Buffer.from(original), Buffer.from([255])]));
@@ -208,7 +237,7 @@ describe('Static checks', { concurrency: 3 }, () => {
   });
 
   test('position gate catches validators that accept a bad second row, skip a hole or relax calendar checks', async t => {
-    const { file, run } = fixture(t);
+    const { file, run } = fixture(t, { validatorsOnly: true });
     const output = JSON.parse((await run('position-contract')).stdout);
     assert.ok(output.checks >= 115);
     assert.equal(output.accepted.multiplePositions, true);
@@ -239,7 +268,7 @@ describe('Static checks', { concurrency: 3 }, () => {
   });
 
   test('standalone checks refuse linked validator modules before importing code', async t => {
-    const { file, run } = fixture(t);
+    const { file, run } = fixture(t, { validatorsOnly: true });
     for (const [check, name] of [['position-contract', 'validate.mjs'], ['fleet-config', 'fleet-config.mjs']]) {
       const target = file(name);
       fs.renameSync(target, target + '.mjs');

@@ -17,20 +17,23 @@ export async function loadBudget(page, url, screen, ready, timeout) {
   // ready flag instead of polling over CDP until the entire record arrives.
   await page.evaluate(`(async () => {
     const root = document.documentElement;
-    if (root.dataset.ready !== '1') await new Promise((resolve, reject) => {
-      const observer = new MutationObserver(() => {
-        if (root.dataset.ready !== '1') return;
-        observer.disconnect();
-        clearTimeout(timer);
-        resolve();
-      });
-      observer.observe(root, { attributes: true, attributeFilter: ['data-ready'] });
-      const timer = setTimeout(() => {
-        observer.disconnect();
-        reject(new Error('timed out waiting for the board to be ready'));
-      }, ${Math.max(0, until - performance.now())});
+    let timer, stage = 'the board to be ready';
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('timed out waiting for ' + stage)), ${Math.max(0, until - performance.now())});
     });
-    await document.fonts.ready;
+    try {
+      if (root.dataset.ready !== '1') {
+        let observer;
+        try {
+          await Promise.race([new Promise(resolve => {
+            observer = new MutationObserver(() => { if (root.dataset.ready === '1') resolve(); });
+            observer.observe(root, { attributes: true, attributeFilter: ['data-ready'] });
+          }), deadline]);
+        } finally { observer?.disconnect(); }
+      }
+      stage = 'board fonts';
+      await Promise.race([document.fonts.ready, deadline]);
+    } finally { clearTimeout(timer); }
   })()`);
   // Desk rows and Results tiles must be present before the setup settle.
   if (ready) await waitFor(page, ready, timeout);
@@ -77,24 +80,52 @@ export function observeBudgetTasks() {
 // Use interval overlap, never observer delivery time: a task crossing a window
 // boundary still counts. Unmeasured setup remains in the evidence separately.
 export function attributeBudgetTasks(trace, timings, windows) {
+  for (const { start, end } of windows) {
+    if (!Number.isFinite(start) || start < 0 || !(Number.isFinite(end) || end === Infinity) || end < start) {
+      throw new Error('Invalid budget measurement window');
+    }
+  }
   if (!trace.tasks.length) return [];
-  // Classify each timing once, regardless of how many tasks overlap it.
-  const receipts = timings.map(t => /-(worker|accept)$/.test(t.reason));
-  const overlaps = (a, b) => a.startTime < b.end && a.startTime + a.duration > b.start;
-  return trace.tasks.map(task => {
+  let ordered = true, previousEnd = 0;
+  const details = trace.tasks.map(task => {
     // An unusable interval must never disappear into unmeasured setup.
     const { startTime, duration } = task;
     if (!Number.isFinite(startTime) || startTime < 0 || !Number.isFinite(duration) || duration <= 0) {
       throw new Error('Invalid budget task interval');
     }
-    const span = { start: startTime, end: startTime + duration };
-    if (!Number.isFinite(span.end) || span.end <= span.start) throw new Error('Invalid budget task interval');
-    return { ...task,
-      phases: windows.filter(w => span.start < w.end && span.end > w.start).map(w => w.name),
-      events: timings.filter((t, i) => receipts[i]
-        ? t.at >= span.start && t.at <= span.end
-        : t.at < span.end && t.at + t.ms > span.start),
-      frames: trace.frames.filter(f => overlaps(f, span)),
-    };
+    const end = startTime + duration;
+    if (!Number.isFinite(end) || end <= startTime) throw new Error('Invalid budget task interval');
+    if (startTime < previousEnd) ordered = false;
+    previousEnd = end;
+    return { ...task, phases: windows.filter(w => startTime < w.end && end > w.start).map(w => w.name),
+      events: [], frames: [] };
   });
+  // Main-thread tasks normally arrive in disjoint time order. Find the first
+  // possible overlap, then visit only matching tasks. Keep the original order
+  // of both lists even for shuffled traces or overlapping task intervals.
+  function attach(field, entry, start, end, receipt = false) {
+    let lo = 0, hi = ordered ? details.length : 0;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2), task = details[mid];
+      const until = task.startTime + task.duration;
+      if (receipt ? until < start : until <= start) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < details.length; i++) {
+      const task = details[i], until = task.startTime + task.duration;
+      if (ordered && (receipt ? task.startTime > end : task.startTime >= end)) break;
+      if (receipt ? start >= task.startTime && start <= until : start < until && end > task.startTime) {
+        task[field].push(entry);
+      }
+    }
+  }
+  for (const timing of timings) {
+    const receipt = /-(worker|accept)$/.test(timing.reason), start = timing.at;
+    attach('events', timing, start, receipt ? start : start + timing.ms, receipt);
+  }
+  for (const frame of trace.frames) {
+    const start = frame.startTime;
+    attach('frames', frame, start, start + frame.duration);
+  }
+  return details;
 }

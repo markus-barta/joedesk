@@ -8,7 +8,7 @@ import { CI_GUARD, decideTaskGuard, TIMING_GUARDS } from '../scripts/browser/bud
 import { assessBudgetCheck, budgetAttemptLine } from '../scripts/browser/machine-load.mjs';
 import * as guards from '../scripts/browser/ratio-guard.mjs';
 import { P4_SCENARIOS, P4_VIEWS, P4_DATE_PATHS, P4_ZONE_VARIANTS, P4_VIEW_DEPENDENCIES, createP4Views, createP4ViewRecorder, p4ViewKey, validateP4Scenarios, validateP4Views, selectP4Scenarios, selectP4Views, summarizeP4Views, parseResultsGateArgs } from '../scripts/results-gate-plan.mjs';
-import { runResultsGate } from '../scripts/run-results-gate.mjs';
+import { planZoneRuns, runResultsGate } from '../scripts/run-results-gate.mjs';
 import { realResultsFixtureNames } from '../scripts/results-fixtures.mjs';
 import { VIEWPORTS, THEMES } from '../scripts/browser/shots.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
@@ -25,10 +25,10 @@ test('P4 inventory covers executable groups and explicitly classifies every view
   assert.deepEqual(names(P4_SCENARIOS), executed, 'new executable groups must declare metadata');
   assert.doesNotThrow(() => validateP4Scenarios(P4_SCENARIOS));
   assert.doesNotThrow(() => validateP4Views(P4_VIEWS));
-  for (const view of P4_VIEWS) {
+  for (const [i, view] of P4_VIEWS.entries()) {
     const { zoneSensitive, ...missing } = view;
     for (const invalid of [missing, { ...missing, zoneSensitive: undefined }, { ...missing, zoneSensitive: 'true' }]) {
-      assert.throws(() => validateP4Views(P4_VIEWS.map(v => v === view ? invalid : v)), /explicitly declare zoneSensitive/);
+      assert.throws(() => validateP4Views(P4_VIEWS.with(i, invalid)), /explicitly declare zoneSensitive/);
     }
     if (view.coverage === 'host') {
       assert.throws(() => validateP4Views(P4_VIEWS.map(v => v === view ? { ...v, zoneSensitive: false } : v)), /must be zoneSensitive/);
@@ -36,6 +36,12 @@ test('P4 inventory covers executable groups and explicitly classifies every view
   }
   assert.throws(() => validateP4Views([...P4_VIEWS, P4_VIEWS[0]]), /unique declared name/);
   assert.throws(() => validateP4Views(P4_VIEWS.filter(v => v.group !== 'host-timezone')), /host-timezone/);
+  for (const group of ['budget', 'cards', 'phone-calendar'])
+    assert.throws(() => validateP4Views(P4_VIEWS.filter(v => v.group !== group)), new RegExp('Missing P4 views for ' + group));
+  for (const reason of [true, '  ', 1])
+    assert.throws(() => validateP4Views([{ ...P4_VIEWS[0], reason }, ...P4_VIEWS.slice(1)]), /Missing coverage/);
+  assert.throws(() => selectP4Views({ only: { length: 0 } }), /focus/);
+  assert.throws(() => planZoneRuns([], fullViews), /at least one zone/);
   assert.throws(() => validateP4Views(P4_VIEWS.map(v => v.group === 'budget' ? { ...v, zoneSensitive: true } : v)), /budget/);
   // Literal guards cannot introduce an undeclared view family. Dynamic names
   // are the fixture names, the five gallery cases, and normal/wide-font cards.
@@ -297,13 +303,14 @@ test('Results gate CLI preserves positional/default full runs and parses explici
   for (const args of [['--full'], ['--subset'], ['--full', '--subset', 'UTC'], ['--subset', 'UTC', '--full'],
     ['UTC', '--subset', 'America/New_York'], ['--unknown', 'UTC'], ['-x'], ['Mars/Olympus_Mons'],
     ['--full', 'Europe/Vienna', '--subset', 'Mars/Olympus_Mons'], ['--full', 'UTC', '--subset', 'UTC'],
-    ['--full', 'Europe/Vienna', '--subset', 'europe/vienna']]) {
+    ['--full', 'Europe/Vienna', '--subset', 'europe/vienna'], ['UTC', 'Etc/UTC'],
+    ['--full', 'America/New_York', '--subset', 'US/Eastern'], ['+05:30'], [''], [' '], [undefined]]) {
     assert.throws(() => parseResultsGateArgs(args), undefined, args.join(' '));
   }
 });
 
 test('Results gate launches the planned modes sequentially with isolated zone artifacts and an accurate index', t => {
-  const dir = scratch('joed-results-gate-');
+  const dir = scratch('joed-results-gate-', undefined, { removeOnDiscard: true });
   t.after(() => discard(dir, 'Results gate planning test'));
   for (const args of [prArgs, ['UTC', 'Europe/Vienna', 'America/New_York']]) {
     const qaRoot = join(dir, args === prArgs ? 'pr' : 'push'), launched = [];
@@ -339,11 +346,15 @@ test('Results gate launches the planned modes sequentially with isolated zone ar
 });
 
 test('Results gate validates all zones before launch and stops with the failing child status', t => {
-  const dir = scratch('joed-results-gate-fail-');
+  const dir = scratch('joed-results-gate-fail-', undefined, { removeOnDiscard: true });
   t.after(() => discard(dir, 'Results gate failure test'));
   const invalidRoot = join(dir, 'invalid');
   assert.throws(() => runResultsGate(['UTC', 'Invalid/Zone'], { qaRoot: invalidRoot, env: {},
     spawn: () => assert.fail('invalid plan must not launch') }));
+  for (const JOED_P4_ONLY of [',', 'cards,', ',budget', 'design,,fixtures']) {
+    assert.throws(() => runResultsGate(['UTC'], { qaRoot: invalidRoot, env: { JOED_P4_ONLY },
+      spawn: () => assert.fail('invalid focus must not launch') }), /Unknown P4 scenario/);
+  }
   assert.equal(existsSync(invalidRoot), false);
   for (const childStatus of [2, 255, null, 256, -1, '0', undefined]) {
     const qaRoot = join(dir, String(childStatus));
@@ -369,15 +380,17 @@ test('Results plan counts each view once regardless of the number of groups', ()
 });
 
 test('Results index fails a child with a spawn error or signal even with a zero status', t => {
-  const qaRoot = scratch('joed-results-interrupted-');
+  const qaRoot = scratch('joed-results-interrupted-', undefined, { removeOnDiscard: true });
   t.after(() => discard(qaRoot, 'interrupted Results test'));
-  t.mock.method(console, 'error', () => {});
-  for (const failure of [{ error: new Error('spawn failed') }, { signal: 'SIGTERM' }]) {
+  const errors = [];
+  t.mock.method(console, 'error', line => errors.push(line));
+  for (const failure of [{ error: new Error('spawn failed') }, { signal: 'SIGTERM' }, { error: { code: 'ETIMEDOUT' } }]) {
     let calls = 0;
     assert.equal(runResultsGate(prArgs, { qaRoot, env: {}, spawn() { calls++; return { status: 0, ...failure }; } }), 1);
     assert.equal(calls, 1);
     assert.match(readFileSync(join(qaRoot, 'index.md'), 'utf8'), /Europe\/Vienna .*\| failed \|/);
   }
+  assert.equal(errors.at(-1), 'Results gate: Europe/Vienna timed out');
 });
 
 test('Results budget rejects page-side acceptance before worker arrival without counting startup renders', async () => {

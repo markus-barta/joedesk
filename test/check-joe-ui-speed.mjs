@@ -18,7 +18,7 @@ function fixture(t) {
   return {
     read: name => readFileSync(join(board, name), 'utf8'),
     put: (name, text) => writeFileSync(join(board, name), text),
-    run: () => exec(process.execPath, [script], { timeout: 10000 }).catch(error => {
+    run: () => exec(process.execPath, [script], { timeout: 10000, killSignal: 'SIGKILL' }).catch(error => {
       if (!Number.isInteger(error.code)) throw error;
       return error;
     }),
@@ -26,7 +26,7 @@ function fixture(t) {
 }
 
 // Overlap isolated CLIs. Mutations of the same fixture stay sequential.
-describe('Board UI checks', { concurrency: 3 }, () => {
+describe('Board UI checks', { concurrency: 5 }, () => {
   test('layout markers match literally within each source and never across files', async t => {
     const { put, run } = fixture(t);
     const baseline = await run();
@@ -38,6 +38,12 @@ describe('Board UI checks', { concurrency: 3 }, () => {
     const clean = await run();
     assert.equal(clean.code ?? 0, 0, clean.stderr);
     assert.deepEqual(JSON.parse(clean.stdout), { ok: true, files: files + 2, terms });
+  });
+
+  test('each literal layout marker is rejected in its own file', async t => {
+    const { put, run } = fixture(t);
+    put('probe.html', 'Stack GRIDSTACK');
+    put('joe-version.js', '// phone-order ▲');
     for (const [file, marker] of [
       ['probe.css', 'GridStack'], ['probe.html', 'gridstack'],
       ['probe.js', 'layout-v1'], ['probe.js', 'phone-order'],
@@ -51,7 +57,7 @@ describe('Board UI checks', { concurrency: 3 }, () => {
   });
 
   test('copy scan keeps comment stripping, quote boundaries and the terms-only exception', async t => {
-    const { put, run } = fixture(t);
+    const { read, put, run } = fixture(t);
     put('probe.js', `// "TODO"
 const FIXME = 'TODO_more';
 const a = "TO/* removed */DO";
@@ -61,6 +67,46 @@ const c = \`OPS-266\`;`);
     assert.equal(result.code, 1);
     assert.deepEqual(result.stderr.trimEnd().split('\n'), ['"TODO', "'JOED-123", '`OPS-266'].map(
       body => `check-joe-ui: probe.js: implementer string in copy (${body})`));
+    put('probe.js', '');
+    put('terms.js', read('terms.js') + "\nconst probes = ['OPS-2660', 'OPS-266 TODO', 'OPS-266'];");
+    const terms = await run();
+    assert.equal(terms.code, 1);
+    assert.deepEqual(terms.stderr.trimEnd().split('\n'), ['OPS-2660', 'OPS-266 TODO'].map(
+      body => `check-joe-ui: terms.js: implementer string in copy ('${body})`));
+  });
+
+  test('empty sources and malformed dictionary and host exports give stable, value-free failures', async t => {
+    const { read, put, run } = fixture(t);
+    for (const [name, content, message] of [
+      ['index.html', ' \n', 'index.html: nonempty source required'],
+      ['terms.js', 'export const TERMS = null;', 'terms.js: invalid term dictionary'],
+      ['host.js', "throw new Error('private');", 'host.js: invalid UI module'],
+      ['host.js', "export const isCanonicalJoeHost = () => { throw Error('private'); };", 'host.js: invalid host gate'],
+      ['host.js', "export const isCanonicalJoeHost = name => name === 'example.com' ? 0 : 1;", 'host gate: the production host is canonical'],
+    ]) {
+      const original = read(name);
+      put(name, content);
+      const result = await run();
+      assert.equal(result.code, 1);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, 'check-joe-ui: ' + message + '\n');
+      put(name, original);
+    }
+  });
+
+  test('standalone source errors follow filename order and terms need explanation text', async t => {
+    const { read, put, run } = fixture(t);
+    put('z.js', Buffer.from([255]));
+    put('A.js', Buffer.from([255]));
+    const invalid = await run();
+    assert.equal(invalid.code, 1);
+    assert.equal(invalid.stderr, 'check-joe-ui: A.js: invalid UTF-8\n');
+    put('z.js', '');
+    put('A.js', "term('probe')");
+    put('terms.js', read('terms.js').replace('Object.freeze({', "Object.freeze({probe: ['label', '  '],"));
+    const result = await run();
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, 'check-joe-ui: term "probe" has no explanation\n');
   });
 
   test('the facade must export both read APIs and inert rows must include their opening tag', async t => {
@@ -89,7 +135,7 @@ const c = \`OPS-266\`;`);
     assert.equal(result.stdout, '');
     const errors = result.stderr.trimEnd().split('\n');
     assert.equal(errors.pop(), 'check-joe-ui: no layout manager or layout storage');
-    assert.deepEqual(errors.sort(), [
+    assert.deepEqual(errors, [
       'check-joe-ui: probe.css: text glyph used as an icon (→)',
       'check-joe-ui: probe.html: text glyph used as an icon (★)',
     ]);

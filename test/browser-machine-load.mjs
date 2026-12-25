@@ -19,6 +19,14 @@ test('JOED-197: load owners are the top five by CPU, with only executable names 
   assert.doesNotMatch(owners.join(', '), /[/%=]|private|secret|usr|\d+\.\d+/);
 });
 
+test('load-owner ties at the cutoff use command name regardless of process order', () => {
+  const lines = ['zulu 0.3', 'node 0.1', '/usr/bin/node 0.2', 'beta 0.3', 'alpha 0.3', 'delta 0.3', 'chrome 9.0'];
+  for (const order of [lines, lines.toReversed()]) {
+    const ps = () => ({ status: 0, stdout: order.join('\n') });
+    assert.deepEqual(captureLoadOwners({ platform: 'linux', ps }), ['chrome', 'alpha', 'beta', 'delta', 'node']);
+  }
+});
+
 test('JOED-197: load-owner collection is best effort and unavailable outside Linux', () => {
   for (const result of [{ status: 1, stdout: 'node 90.0' }, { status: 0, error: new Error('timeout') },
     { status: null }, { status: 0, stdout: '' }, { status: 0, stdout: 'bad Infinity' }]) {
@@ -156,8 +164,9 @@ test('budget host evidence counts browser executable names without requesting pr
 });
 
 test('budget host evidence distinguishes no browsers from unavailable process inspection', () => {
+  const sampleWith = result => captureMachineLoad({ ps: () => result, platform: 'darwin', cpuList: () => Array(2), load: () => [1, 2, 3] });
   for (const result of [{ status: 1, stdout: '' }, { status: 0, error: new Error('timeout'), stdout: 'chrome' }, { status: null }]) {
-    const sample = captureMachineLoad({ ps: () => result });
+    const sample = sampleWith(result);
     assert.equal(sample.browserProcesses, null);
     const table = machineLoadTable([{ viewport: '1024', phase: 'cold', machineLoad: sample }]);
     assert.match(table, /\| unavailable \|\n$/);
@@ -285,6 +294,26 @@ test('unavailable process and CPU evidence cannot abort a budget attempt or inve
   assert.equal(sample.cpuCount, null);
   assert.equal(sample.loadavg, null);
   assert.match(budgetAttemptLine('Results', { machineLoad: sample }), /load1=unavailable/);
+});
+
+test('missing clocks and empty or malformed load lists are unavailable, polling reads only load1', async () => {
+  for (const load of [() => [], () => '0', () => ({ length: 1, 0: 0 }), () => null]) {
+    const sample = fakeCPUSample(new Map(), { clock: () => new Date(NaN), load });
+    assert.equal(sample.sampledAt, null);
+    assert.equal(sample.loadavg, null);
+    assert.match(machineLoadTable([{ machineLoad: sample }]), /unavailable \| unavailable \| 8 \|/);
+  }
+  const load = () => [1, 2, 3, 4];
+  assert.deepEqual(fakeCPUSample(new Map(), { load }).loadavg, [1, 2, 3]);
+  const values = [1, 2, 3];
+  Object.defineProperty(values, 1, { get() { throw new Error('unneeded interval'); } });
+  const state = { remainingSeconds: 30, failed: false };
+  const wait = await waitForQuietHost({ load: () => values, parallelism: () => 2, now: () => 1,
+    sleep: assert.fail, budget: change => change(state, 'existing') });
+  assert.equal(wait.quiet, true);
+  assert.equal(wait.startLoad1, 1);
+  assert.equal(wait.budgetAfterSeconds, 30);
+  assert.match(quietWaitCells({ waitedSeconds: null, budgetBeforeSeconds: '30', budgetAfterSeconds: -1 }), /^ unavailable \| unavailable \| unavailable \| unavailable \| unavailable \| unavailable \|/);
 });
 
 test('invalid CPU counts cannot classify a busy sample as quiet or excuse a breach', async () => {

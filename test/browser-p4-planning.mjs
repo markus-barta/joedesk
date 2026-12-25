@@ -1,12 +1,47 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
-import { NOW, scenario } from '../scripts/browser/board.mjs';
+import { before, describe, test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { NOW } from '../scripts/browser/board.mjs';
 import { createResultsFixtures, designResults, largeResults, openResultsBoard } from '../scripts/browser/results.mjs';
 import { discard, scratch } from '../scripts/browser/scratch.mjs';
 import { createP4Views, parseResultsGateArgs, selectP4Views, summarizeP4Views } from '../scripts/results-gate-plan.mjs';
 import { planZoneRuns, runResultsGate } from '../scripts/run-results-gate.mjs';
+
+const runner = readFileSync(new URL('../scripts/browser-p4.mjs', import.meta.url), 'utf8');
+
+test('P4 rejects duplicate or malformed mode arguments before fixture discovery', () => {
+  const source = runner.slice(runner.indexOf('const args = process.argv'), runner.indexOf('const realFixtures ='));
+  const subset = (...args) => runInNewContext(`${source}\nzoneSubset`, { process: { argv: ['node', 'browser-p4', ...args] } });
+  assert.equal(subset(), false);
+  assert.equal(subset('--zone-subset'), true);
+  for (const args of [['--zone-subset', '--zone-subset'], ['--unknown'], ['']]) assert.throws(() => subset(...args), /Usage/);
+});
+
+test('P4 tears down failed startup and drains every board before joining, even when closes fail', async () => {
+  const source = runner.slice(runner.indexOf('async function closeP4('), runner.indexOf('const failures = new Set()'));
+  const close = runInNewContext(`${source}\ncloseP4`, { AggregateError });
+  const events = [], last = Promise.withResolvers();
+  const startup = new Error('page failed'), chrome = new Error('browser failed'), store = new Error('board failed');
+  await assert.rejects(close({ close() { events.push('startup'); } }, [], undefined, new Set([startup])), error => error === startup);
+  const browser = { close() { events.push('chrome'); throw chrome; } };
+  const boards = [
+    { close() { events.push('first'); throw store; } },
+    { async close() { events.push('last'); await last.promise; events.push('drained'); } },
+  ];
+  const workers = { join() { events.push('join'); throw startup; } };
+  const closing = close(browser, boards, workers, new Set([startup]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['startup', 'chrome', 'first', 'last']);
+  last.resolve();
+  await assert.rejects(closing, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [startup, chrome, store]);
+    return true;
+  });
+  assert.deepEqual(events.slice(-2), ['drained', 'join']);
+});
 
 test('one validation covers all zone modes, with fresh validation on every new plan', () => {
   const zones = parseResultsGateArgs(['--full', 'Europe/Vienna', '--subset', 'UTC', 'America/New_York']);
@@ -31,7 +66,7 @@ test('one validation covers all zone modes, with fresh validation on every new p
 });
 
 test('a thrown spawn error marks the failing zone and leaves later zones unstarted', async t => {
-  const qaRoot = scratch('joed-p4-launch-');
+  const qaRoot = scratch('joed-p4-launch-', undefined, { removeOnDiscard: true });
   t.after(() => discard(qaRoot, 'Results gate launch test'));
   const errors = [], launched = [];
   t.mock.method(console, 'error', line => errors.push(line));
@@ -72,7 +107,7 @@ test('focused modes count the full inventory once per plan and keep their listin
 });
 
 test('a focused gate forwards the same flags it planned and leaves the caller environment intact', t => {
-  const qaRoot = scratch('joed-p4-focus-');
+  const qaRoot = scratch('joed-p4-focus-', undefined, { removeOnDiscard: true });
   t.after(() => discard(qaRoot, 'focused Results test'));
   const env = Object.freeze({ TZ: 'Asia/Tokyo', JOED_QA_DIR: qaRoot, JOED_P4_ONLY: 'vienna,budget', JOED_DEFER_BUDGET: '1' });
   const launched = [];
@@ -88,19 +123,6 @@ test('a focused gate forwards the same flags it planned and leaves the caller en
   assert.match(index, /Europe\/Vienna \| full \| 3 \| 24 \|/);
   assert.match(index, /UTC \| subset \| 2 \| 14 \|/);
   assert.ok(!index.includes('`budget/render`'));
-});
-
-test('default boards and records are independent even when an edited board comes first', () => {
-  const fixtures = createResultsFixtures();
-  const first = fixtures.board();
-  first.snapshot.desks[0].money.equity.amount = '1';
-  first.history.points[0].desks.j.money.equity.amount = '2';
-  const next = fixtures.board();
-  assert.equal(next.snapshot.desks[0].money, next.history.points.at(-1).desks.j.money);
-  assert.notEqual(next.snapshot.desks[0].money.equity.amount, '1');
-  assert.notEqual(next.history.points[0].desks.j.money.equity.amount, '2');
-  fixtures.record().trades[0].fx.rate = '0';
-  assert.deepEqual(fixtures.record(), designResults(NOW, { history: next.history }));
 });
 
 test('Results overlaps pointer reset and origin lookup but waits for both before navigating', async () => {
@@ -160,24 +182,45 @@ test('invalid history and out-of-range trade counts fail before constructing the
   }
 });
 
-test('budget trades reuse session starts while retaining independent amounts, prices and FX', t => {
-  const { history } = scenario();
-  const base = designResults(NOW, { history });
-  const clone = t.mock.method(globalThis, 'structuredClone');
-  const count = 4 * base.trades.length;
-  const record = largeResults(NOW, count, history);
-  assert.ok(clone.mock.callCount() < base.trades.length);
-  assert.equal(record.trades.length, count);
-  for (const [i, trade] of record.trades.entries()) {
-    const original = base.trades[i % base.trades.length];
-    const day = record.days[Math.floor(i * record.days.length / count)];
-    assert.equal(trade.closedAt.slice(0, 10), day.date);
-    assert.equal(Date.parse(trade.closedAt) - Date.parse(trade.openedAt), 600000);
-    assert.deepEqual(trade, { ...original, id: `rt-big-${i}`, openedAt: trade.openedAt,
-      closedAt: trade.closedAt, fx: { ...original.fx, observedAt: trade.closedAt } });
-    if (i < base.trades.length) continue;
-    for (const [key, value] of Object.entries(trade)) {
-      if (value && typeof value === 'object') assert.notEqual(value, record.trades[i - base.trades.length][key]);
+// Both checks consume the same unedited week and independent reference record.
+// Keep the full history and all four repetitions of every trade template.
+describe('Results fixtures', () => {
+  let fixtures, next, base;
+  before(() => {
+    fixtures = createResultsFixtures();
+    const first = fixtures.board();
+    first.snapshot.desks[0].money.equity.amount = '1';
+    first.history.points[0].desks.j.money.equity.amount = '2';
+    next = fixtures.board();
+    base = designResults(NOW, { history: next.history });
+  });
+
+  test('default boards and records are independent even when an edited board comes first', () => {
+    assert.equal(next.snapshot.desks[0].money, next.history.points.at(-1).desks.j.money);
+    assert.notEqual(next.snapshot.desks[0].money.equity.amount, '1');
+    assert.notEqual(next.history.points[0].desks.j.money.equity.amount, '2');
+    fixtures.record().trades[0].fx.rate = '0';
+    assert.deepEqual(fixtures.record(), base);
+  });
+
+  test('budget trades reuse session starts while retaining independent amounts, prices and FX', t => {
+    const { history } = next;
+    const clone = t.mock.method(globalThis, 'structuredClone');
+    const count = 4 * base.trades.length;
+    const record = largeResults(NOW, count, history);
+    assert.ok(clone.mock.callCount() < base.trades.length);
+    assert.equal(record.trades.length, count);
+    for (const [i, trade] of record.trades.entries()) {
+      const original = base.trades[i % base.trades.length];
+      const day = record.days[Math.floor(i * record.days.length / count)];
+      assert.equal(trade.closedAt.slice(0, 10), day.date);
+      assert.equal(Date.parse(trade.closedAt) - Date.parse(trade.openedAt), 600000);
+      assert.deepEqual(trade, { ...original, id: `rt-big-${i}`, openedAt: trade.openedAt,
+        closedAt: trade.closedAt, fx: { ...original.fx, observedAt: trade.closedAt } });
+      if (i < base.trades.length) continue;
+      for (const [key, value] of Object.entries(trade)) {
+        if (value && typeof value === 'object') assert.notEqual(value, record.trades[i - base.trades.length][key]);
+      }
     }
-  }
+  });
 });

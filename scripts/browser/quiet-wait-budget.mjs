@@ -3,10 +3,23 @@
 import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { setTimeout } from 'node:timers/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 export const QUIET_WAIT_SECONDS = 300;
 const fresh = () => ({ remainingSeconds: QUIET_WAIT_SECONDS, failed: false });
+
+function snapshot(state) {
+  const { remainingSeconds, failed } = state ?? {};
+  if (!Number.isFinite(remainingSeconds) || remainingSeconds < 0 ||
+      remainingSeconds > QUIET_WAIT_SECONDS || typeof failed !== 'boolean') {
+    throw new SyntaxError('invalid quiet-wait budget');
+  }
+  return { remainingSeconds, failed };
+}
+
+// Other processes still synchronize on mkdir. In the same process, wake
+// contenders when the owner releases the lock, without a backoff delay.
+const localWaiters = new Map();
 
 // Constructing a store performs no I/O; reference measurements never call it.
 export function createQuietWaitBudget(root = null, io = filesystem) {
@@ -18,7 +31,9 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
       const transaction = pending.then(async () => {
         const state = { ...local };
         const result = await change(state, 'per-process');
-        local = state;
+        // A callback may keep or return its copy. Commit an independent
+        // snapshot only after the new balance has been checked.
+        local = snapshot(state);
         return result;
       });
       pending = transaction.then(() => {}, () => {});
@@ -58,18 +73,26 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
         }
         const remaining = deadline - performance.now();
         if (remaining <= 0) throw error;
-        await setTimeout(Math.min(delay, remaining));
+        const waiters = localWaiters.get(lock);
+        if (waiters) {
+          await new Promise((resolve, reject) => {
+            const resume = () => { clearTimeout(timer); resolve(); };
+            const timer = setTimeout(() => { waiters.delete(resume); reject(error); }, Math.ceil(remaining));
+            waiters.add(resume);
+          });
+          if (performance.now() >= deadline) throw error;
+          continue;
+        }
+        await sleep(Math.min(delay, remaining));
         delay = Math.min(10, delay * 2);
       }
     }
+    const waiters = new Set();
+    localWaiters.set(lock, waiters);
     try {
       let state, source = 'existing';
       try {
-        state = JSON.parse(await io.readFile(file, 'utf8'));
-        if (!state || !Number.isFinite(state.remainingSeconds) || state.remainingSeconds < 0
-          || state.remainingSeconds > QUIET_WAIT_SECONDS || typeof state.failed !== 'boolean') {
-          throw new SyntaxError('invalid quiet-wait budget');
-        }
+        state = snapshot(JSON.parse(await io.readFile(file, 'utf8')));
       } catch (error) {
         if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error;
         state = fresh();
@@ -79,14 +102,14 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
       // Missing and corrupt budgets must still be written on first use.
       // Compare parsed state so whitespace in an existing file cannot
       // turn a read-only skip into a disk write.
-      const before = source === 'existing' ? JSON.stringify(state) : null;
+      const { remainingSeconds, failed } = state;
       const result = await change(state, source);
-      const updated = JSON.stringify(state);
-      if (updated === before) return result;
+      const next = snapshot(state);
+      if (source === 'existing' && next.remainingSeconds === remainingSeconds && next.failed === failed) return result;
       const temporary = `${file}.${randomUUID()}.tmp`;
       let written = false;
       try {
-        await io.writeFile(temporary, updated, { flag: 'wx', mode: 0o600 });
+        await io.writeFile(temporary, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
         written = true;
         await io.rename(temporary, file);
       } catch (error) {
@@ -98,7 +121,13 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
         throw error;
       }
       return result;
-    } finally { await io.rmdir(lock); }
+    } finally {
+      try { await io.rmdir(lock); }
+      finally {
+        if (localWaiters.get(lock) === waiters) localWaiters.delete(lock);
+        for (const resume of waiters) resume();
+      }
+    }
   };
 }
 

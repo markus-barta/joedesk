@@ -12,12 +12,16 @@ test('only successful static imports get private browser caching across signed-o
   const start = source.indexOf('  const assets ='), end = source.indexOf('  await page.setFetch(', start);
   assert.ok(start >= 0 && end > start, 'exercise the actual signed-out asset routing callback');
   const board = { url: 'http://fixture/joe/' }, failures = [], calls = [];
-  let handler, bodyReads = 0;
+  let handler, bodyReads = 0, failRead = false;
   const browser = {
     on(fn) { handler = fn; },
     send(method, params) {
       calls.push({ method, ...structuredClone(params) });
-      if (method === 'Fetch.getResponseBody') { bodyReads++; return { body: 'module', base64Encoded: false }; }
+      if (method === 'Fetch.getResponseBody') {
+        bodyReads++;
+        if (failRead) throw new Error('interrupted body');
+        return { body: 'module', base64Encoded: false };
+      }
     },
   };
   runInNewContext(source.slice(start, end), {
@@ -57,6 +61,16 @@ test('only successful static imports get private browser caching across signed-o
   assert.equal((await request('https://outside.invalid/joe/app.css')).method, 'Fetch.failRequest');
   assert.equal((await request('app.css', {}, 'POST')).method, 'Fetch.failRequest');
   assert.equal(failures.length, 2);
+  failRead = true;
+  assert.deepEqual(await request('new.js', { responseStatusCode: 200, responseHeaders: headers }),
+    { method: 'Fetch.failRequest', requestId: 'request', errorReason: 'Failed' });
+  assert.equal(failures.at(-1), 'interception: interrupted body');
+  assert.equal((await request('new.js')).interceptResponse, true, 'failed reads release the request without caching it');
+  await handler({ method: 'Fetch.requestPaused', sessionId: 'page', params: {
+    requestId: 'bad', request: { url: 'invalid URL', method: 'GET' },
+  } });
+  assert.deepEqual(calls, [{ method: 'Fetch.failRequest', requestId: 'bad', errorReason: 'Failed' }]);
+  assert.match(failures.at(-1), /interception: Invalid URL/);
 });
 
 test('term lookup measures only matching candidates up to the live visible ordinal', async () => {

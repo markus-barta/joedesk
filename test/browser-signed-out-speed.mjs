@@ -10,11 +10,12 @@ const waits = script.slice(script.indexOf('  const settle ='), script.indexOf(' 
 const driver = script.slice(script.indexOf('  // A case reads the whole body'), script.indexOf('  const prepareWidth ='));
 
 async function runCase(fault) {
-  const bodies = [], settlements = [], checks = [], tags = [], reads = [], paintedReads = [];
+  const bodies = [], settlements = [], checks = [], tags = [], reads = [], paintedReads = [], expiry = [];
   let tab, refreshes = 0;
   function load(source, generation) {
     const document = {
       dom: `document ${generation}`, marked: false,
+      getElementById(id) { return id === 'app' ? { hasAttribute: () => document.marked } : null; },
       querySelectorAll() {
         if (fault === 'late mutation') document.dom += ' changed';
         return [];
@@ -22,8 +23,14 @@ async function runCase(fault) {
     };
     const window = {
       __pageGeneration: generation, __boardTime: 0, __boardIntervals: new Map(),
-      __joedesk: { renders: 0, refresh(kind) {
-        if (kind) { document.marked = true; return; }
+      __joedesk: { renders: 0, async refresh(kind) {
+        if (kind) {
+          await Promise.resolve();
+          expiry.push(kind);
+          document.marked = true;
+          return;
+        }
+        assert.deepEqual(expiry, ['state'], 'await the first expired read before the rest of the feeds');
         refreshes++;
         if (generation === 1) return;
         if (fault === 'still marked') document.marked = true;
@@ -52,6 +59,10 @@ async function runCase(fault) {
     },
     async evaluate(expression, options) {
       if (expression.includes('__probeTimers')) assert.equal(options.awaitPromise, false);
+      if (expression.includes('refresh("state")')) {
+        assert.match(expression, /await window\.__joedesk\.refresh\("state"\); await Promise\.all.*return window\.__captureRetained\(\)/,
+          'expire, refresh siblings and take the frozen snapshot in a single trip');
+      }
       if (expression.includes('window.__recoveryState()')) assert.match(expression, /await Promise\.all/, 'measure and start refresh in one page task');
       if (expression.includes('Promise.all')) paintedReads.push(expression.includes('requestAnimationFrame'));
       const result = structuredClone(await runInNewContext(expression.replaceAll('import(', 'readModule('), tab));
@@ -62,7 +73,10 @@ async function runCase(fault) {
   const context = {
     assert, page, tags, only: 'state.json',
     retainedDocument: document => ({ dom: document.dom, marked: document.marked }),
-    waitFor() {}, interact() {}, frozenVisuals() {},
+    waitFor(_, expression) {
+      if (fault === 'reload timeout' && expression.includes('__pageGeneration')) throw new Error('reload stalled');
+    },
+    interact() {}, frozenVisuals() {},
     assertSignedOutPage(after, before, tag) {
       assert.deepEqual(after, { ...before, marked: true });
       checks.push(tag);
@@ -72,16 +86,18 @@ async function runCase(fault) {
     let checked = 0, expired = false, fail503 = false, stage = '';
     const failures = [];
     page.errors = [];
+    page.routing = { errors: 0 };
     ${waits}
     ${driver}
     await check('settings', 'case');
     return capture;
   })()`, context);
-  return { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture };
+  return { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry };
 }
 
 test('one case retains every frozen comparison and probe, without duplicate snapshots or post-render waits', async () => {
-  const { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture } = await runCase();
+  const { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry } = await runCase();
+  assert.deepEqual(expiry, ['state']);
   assert.deepEqual(tags, ['case']);
   assert.deepEqual(checks, ['case', 'case/interactions', 'case/503 and paused timers']);
   assert.equal(refreshes, 5);
@@ -99,6 +115,11 @@ test('a late DOM change, extra reload, stale mark or stalled render still fails 
   await assert.rejects(runCase('late reload'), /exactly one fresh page load/);
   await assert.rejects(runCase('still marked'), /authenticated responses recover/);
   await assert.rejects(runCase('no render'), /recovery resumes renders/);
+  await assert.rejects(runCase('reload timeout'), error => {
+    assert.equal(error.cause.message, 'reload stalled');
+    assert.match(error.message, /last page: .*"generation":2.*"renders":0.*"routingErrors":0.*"pageErrors":\[\]/);
+    return true;
+  });
 });
 
 test('only the successful account body is encoded once, including across reason changes and 503s', async () => {
@@ -140,6 +161,23 @@ test('the signed-out POST wait handles an immediate interception and disarms on 
   assert.equal(await click(), reply);
   assert.equal(pending(), null);
   assert.equal(timers.size, 0);
+  for (const intercepted of [false, true]) {
+    const acknowledgement = Promise.withResolvers();
+    page.evaluate = () => {
+      if (intercepted) pending().resolve(reply);
+      return acknowledgement.promise;
+    };
+    const stalled = click();
+    assert.equal(timers.size, 1, 'deadline starts before the click acknowledges');
+    const first = pending();
+    await assert.rejects(click(), /Another POST is pending/);
+    assert.equal(pending(), first);
+    for (const timeout of timers) timeout();
+    await assert.rejects(stalled, /POST .*propagate did not reach interception/);
+    assert.equal(pending(), null);
+    assert.equal(timers.size, 0);
+    acknowledgement.reject(new Error('late click failure'));
+  }
   page.evaluate = () => {};
   const waiting = click();
   await new Promise(resolve => setImmediate(resolve));

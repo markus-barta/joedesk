@@ -30,6 +30,7 @@ export function decideTaskGuard(firstConditions, secondConditions, limits) {
 
 export async function runBudget({ page, newBoard, check, limits, sampleLoad = captureMachineLoad, waitForQuiet = waitForQuietHost, probe = runReferenceProbe, calibration = PROBE_CALIBRATION, runSource, traces = [] }) {
   validateCalibration(calibration);
+  const validDuration = ms => Number.isFinite(ms) && ms >= 0;
   const within = (ms, limit) => (limits.atMost ? ms <= limit : ms < limit);
   const displayMs = limit => Number.isInteger(limit) ? limit : limit.toFixed(1);
   const bound = limit => `${limits.atMost ? 'at most' : 'under'} ${displayMs(limit)} ms`;
@@ -41,25 +42,31 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
   const observerSource = `(${observeBudgetTasks.toString()})()`;
   const loadObserved = async (url, screen, ready) => {
     const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
+    const errors = [];
     try { await load(page, url, screen, ready); }
-    finally { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    catch (error) { errors.push(error); }
+    try { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    catch (error) { errors.push(error); }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'Board load and observer cleanup failed');
   };
-  const verify = (name, conditions, row, attemptRows) => {
+  const verify = (name, conditions, rows, worstTasks) => {
+    const row = rows.at(-1);
     const { name: label, conditions: checkedConditions, failed, ok, ...judgment } = assessBudgetCheck(name, conditions, row, TIMING_GUARDS);
     // The gates aggregate !ok for their exit code; inconclusive timing counts
     // as not failed while the breached conditions remain in the evidence.
     check('budget', label, ok, { failed, conditions: checkedConditions,
       // Put both concise measurements before the potentially large task
       // attribution so the failure log's detail limit cannot hide either one.
-      measurements: (attemptRows ?? [row]).map(r => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
+      measurements: rows.map((r, i) => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
         patchMs: r.deskWorst ?? null, historyMs: r.historyWorst ?? r.renderWorst,
-        taskMs: r.longTasks.length ? max(r.longTasks) : null, load1: r.machineLoad?.loadavg?.[0] ?? null, probeMs: r.probeMs,
+        taskMs: worstTasks[i], load1: r.machineLoad?.loadavg?.[0] ?? null, probeMs: r.probeMs,
         ...(r.quietWait ? { quietWait: { waitedSeconds: r.quietWait.waitedSeconds, quiet: r.quietWait.quiet,
           threshold: r.quietWait.threshold, endLoad1: r.quietWait.endLoad1, skipped: r.quietWait.skipped, skipReason: r.quietWait.skipReason } } : {}),
         ...(r === row ? judgment : {}) })),
       calibration: row.calibration,
       offendingTasks: row.offendingTasks, ...row,
-      ...(attemptRows ? { attemptRows } : {}), ...judgment });
+      ...(row.remeasured ? { attemptRows: rows } : {}), ...judgment });
   };
   const runViewport = async (viewport, measure) => {
     await configure(page, viewport, 'light');
@@ -91,10 +98,11 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     if (second) decision = decideTaskGuard(firstConditions, conditions(second), limits);
     for (const row of rows) Object.assign(row, { attempts: decision.attempts, remeasured: decision.remeasured });
     const result = decision.remeasured ? second : first;
+    const worstTasks = rows.map(r => r.longTasks.length ? max(r.longTasks) : null);
     for (const { name, conditions } of result.checks) {
       const label = decision.remeasured && Object.keys(conditions).some(key => TIMING_GUARDS.includes(key))
         ? name.replace(`(${limits.name})`, `(${limits.name}; re-measured once after a breach)`) : name;
-      verify(label, conditions, rows.at(-1), decision.remeasured ? rows : null);
+      verify(label, conditions, rows, worstTasks);
     }
   };
   const full = largeScenario(NOW);
@@ -109,7 +117,8 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     const work = trace.timings.filter(x => x.reason === 'history-worker');
     const renders = trace.timings.filter(x => ['history', 'history-range'].includes(x.reason)).map(x => x.ms);
     // Page start-up is not a poll; the tasks that count begin with History's arrival.
-    const arrived = work[0]?.at ?? Infinity;
+    const arrived = work[0]?.at;
+    if (!Number.isFinite(arrived) || arrived < 0) throw new Error('Missing or invalid History worker arrival time');
     const details = attributeBudgetTasks(trace.tasks, trace.timings, [{ name: 'cold history', start: arrived, end: Infinity }]);
     const tasks = taskEvidence(details, t => t.phases.length);
     const row = { viewport: viewport.name, phase: `cold ${full.history.points.length} points`, workerRead: max(work.map(x => x.ms)), renders: renders.length, renderWorst: max(renders),
@@ -120,7 +129,7 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       { name: `${viewport.name}: the ${full.history.points.length}-point (8 MiB) history is read and validated in the worker and drawn`,
         conditions: { worker: trace.worker, historyRead: work.length >= 1, noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
       { name: `${viewport.name}: drawing the full 8 MiB history takes ${bound(timing.historyMs)} with no task on the page reaching ${displayMs(timing.taskMs)} ms (${limits.name})`,
-        conditions: { measured: renders.length > 0, finite: renders.every(Number.isFinite), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
+        conditions: { measured: renders.length > 0, finite: renders.every(validDuration), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
     ] };
   };
   for (const viewport of VIEWPORTS) await runViewport(viewport, measureCold);
@@ -225,7 +234,7 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     row.sizeBytes = kept.sizeBytes;
     return { row, checks: [
       { name: `${viewport.name}: ${pushes} live pushes of 256 positions were each rendered and measured`,
-        conditions: { deskPushes: deskRenders.length >= pushes, historyPushes: histRenders.length >= 3, finite: [...deskRenders, ...histRenders].every(Number.isFinite) } },
+        conditions: { deskPushes: deskRenders.length >= pushes, historyPushes: histRenders.length >= 3, finite: deskRenders.every(validDuration) && histRenders.every(validDuration) } },
       { name: `${viewport.name}: a normal patch (Desk data update) takes ${bound(timing.patchMs)} (${limits.name})`,
         conditions: { measured: deskRenders.length > 0, patchBudget: within(row.deskWorst, timing.patchMs) } },
       { name: `${viewport.name}: a History update with the near-maximum series renders in ${bound(timing.historyMs)} (${limits.name})`,

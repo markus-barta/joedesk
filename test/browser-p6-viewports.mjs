@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { refreshP6Status, runP6Viewports, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
@@ -13,6 +15,38 @@ const report = views => ({
   checks: names(views),
   shots: screenshots(names(views)),
   errors: [],
+});
+
+test('P6 accepts exactly one worker message and waits for exit even after a protocol failure', async () => {
+  const script = readFileSync(new URL('../scripts/browser-p6.mjs', import.meta.url), 'utf8');
+  const source = script.slice(script.indexOf('function dispatchBatch('), script.indexOf('if (parentPort)'));
+  let child;
+  const dispatch = runInNewContext(`${source.replace('import.meta.url', 'url')} dispatchBatch`, {
+    URL, url: import.meta.url,
+    Worker: class extends EventEmitter {
+      constructor(url, { workerData }) {
+        super();
+        assert.equal(workerData.offset, 3);
+        child = this;
+      }
+    },
+  });
+  const result = { checks: ['390-dark'], shots: screenshots(['390-dark']), errors: [] };
+  for (const event of ['success', 'duplicate', 'messageerror', 'error', 'missing', 'exit failure']) {
+    let finished = false;
+    const pending = dispatch([], 3).finally(() => { finished = true; });
+    const failure = new Error(event);
+    if (event !== 'missing') child.emit('message', result);
+    if (event === 'duplicate') child.emit('message', result);
+    if (event === 'messageerror' || event === 'error') child.emit(event, failure);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(finished, false);
+    child.emit('exit', event === 'exit failure' ? 1 : 0);
+    if (event === 'success') assert.equal(await pending, result);
+    else if (event === 'duplicate') await assert.rejects(pending, /batch at 3 sent duplicate reports/);
+    else if (event === 'missing' || event === 'exit failure') await assert.rejects(pending, /batch at 3 exited .* without a complete report/);
+    else await assert.rejects(pending, error => error === failure);
+  }
 });
 
 test('P6 reserves two CPUs per browser and splits only the phone themes at six CPUs', async () => {

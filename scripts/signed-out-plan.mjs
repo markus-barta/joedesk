@@ -14,6 +14,7 @@ const MAX_SHARDS = 16;
 // is one such process. The subset stays in one process because its cross-shape
 // DOM invariant compares captures across shapes.
 export function parseSignedOutOptions(args) {
+  if (!Array.isArray(args)) throw new Error(USAGE);
   const options = { mode: null, parallel: null, shard: null, report: null };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -22,7 +23,7 @@ export function parseSignedOutOptions(args) {
       options.mode = arg.slice(2);
     } else if (arg === '--parallel' || arg === '--shard' || arg === '--report') {
       const key = arg.slice(2), value = args[++i];
-      if (value === undefined || value.startsWith('--') || options[key] !== null) throw new Error(USAGE);
+      if (typeof value !== 'string' || !value.trim() || value.includes('\0') || value.startsWith('--') || options[key] !== null) throw new Error(USAGE);
       options[key] = value;
     } else throw new Error(USAGE);
   }
@@ -52,9 +53,16 @@ export function planSignedOutMatrix({ mode = 'full', widths, shapes, reasons, sc
   if (!['full', 'subset'].includes(mode)) throw new Error(`Unknown signed-out matrix mode: ${mode}`);
   for (const [name, list] of Object.entries({ widths, shapes, reasons, screens, endpoints })) {
     if (!Array.isArray(list) || !list.length) throw new Error(`Signed-out matrix requires nonempty ${name}`);
-    const values = new Set(list);
-    if (values.size !== list.length || values.has(undefined) || values.has(null)) {
-      throw new Error(`Signed-out matrix requires distinct, defined ${name}`);
+    const values = new Set();
+    for (const value of list) {
+      // Tags are slash-delimited. Endpoints include nested paths, and the
+      // literal "null" reason is already the warm (no failure) case.
+      const valid = name === 'widths' ? Number.isSafeInteger(value) && value > 0
+        : typeof value === 'string' && value && value === value.trim() && !/[\r\n\0]/.test(value) &&
+          (name === 'endpoints' || !value.includes('/')) && !(name === 'reasons' && value === 'null') &&
+          !(name === 'shapes' && value === 'opaque-only');
+      if (!valid || values.has(value)) throw new Error(`Signed-out matrix requires distinct, valid ${name}`);
+      values.add(value);
     }
   }
   const fullShapes = [];
@@ -150,6 +158,16 @@ export function assertSignedOutTransportCoverage(visited, shapes, endpoints) {
 // every case of the full plan ran exactly once, and every native auth shape
 // reached every protected transport somewhere.
 export function mergeSignedOutShards(plan, reports, { shapes, endpoints }) {
+  if (!Array.isArray(reports) || reports.length < 2) throw new Error('Signed-out merge requires at least two shard reports');
+  // A caller dropping a shape or endpoint must not narrow the coverage check.
+  const transports = new Set(plan.views[0].opaque.map(row => row.endpoint));
+  for (const [name, supplied, expected] of [['shapes', shapes, new Set(plan.shapes)], ['endpoints', endpoints, transports]]) {
+    const actual = new Set(Array.isArray(supplied) ? supplied : []);
+    if (supplied?.length !== expected.size || [...expected].some(value => !actual.has(value))) {
+      throw new Error(`Signed-out transport ${name} differ from plan`);
+    }
+  }
+  const allowed = new Set(shapes.flatMap(shape => endpoints.map(endpoint => `${shape}/${endpoint}`)));
   const expected = signedOutCaseTags(plan);
   if (new Set(expected).size !== expected.length) throw new Error('Signed-out plan tags must be unique');
   // Compare directly against both the local shard and the unsharded order.
@@ -169,7 +187,12 @@ export function mergeSignedOutShards(plan, reports, { shapes, endpoints }) {
     }
     position += planned.length;
     if (!Array.isArray(report.visited)) throw new Error(`shard ${label}: missing transport visits`);
-    for (const visit of report.visited) visited.add(visit);
+    const local = new Set();
+    for (const visit of report.visited) {
+      if (!allowed.has(visit) || local.has(visit)) throw new Error(`shard ${label}: invalid or duplicate transport visit`);
+      local.add(visit);
+      visited.add(visit);
+    }
   }
   if (position !== expected.length || position !== plan.caseCount) throw new Error('every planned case must run exactly once across shards');
   assertSignedOutTransportCoverage(visited, shapes, endpoints);

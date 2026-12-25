@@ -3049,3 +3049,42 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 87: Protect retained history, harden offline writes and batch static checks (#390). Reduce browser CI round trips and harden CDP sessions and worker reports (#391). Overlap long UI and history checks and harden test teardown (#392). Speed up release-set verification and harden smoke checks, browser locks and board sweeps (#393). Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (#395). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 88 candidate
+
+Reserved `261225011941.0.0` at `2026-12-25T01:19:41Z` using `inspr-calver-3`, stable sequence 88.
+The release ticket is `null`. The base is `478ff54e24eae53c7b77f9e517fe296f8f615a3a`.
+
+- #396 Batch History and Phase B browser checks and harden Desk audits (`6c836edb124cd001b34f034790ce325ed0e8cfed`)
+- #400 Speed up History and Settings suites and harden fleet and position checks (`05f53d693a0ba9274d8ec384bb8a4f723eb30a4c`)
+- #401 Fix P3’s one-second fixture flake and batch Desk browser checks (`447640057f68288de88965b680e5204ee109e050`)
+- #402 Speed up P5, History and Settings browser checks and harden teardown (`7f3e9ad8fe55a1fe9ff13340f40b9dbc4459f579`)
+- #403 Recover collected CDP promises and harden browser CI (`422bd685bb7ecbe9a4774120676b696030edf37f`)
+- #404 Speed up board and account tests and harden UI and feed edge cases (`361c2bc1f3751438f523f52a866549caa4d4e7f2`)
+- #405 Speed up server contract and Open result tests and fix stale fixture sockets (`0087b2216c29528855b612514d2bf52160edb866`)
+- #406 Speed up account history tests and harden retention, continuity and endpoint contracts (`a88d3201ff8ef2486e95b5cc1f2f98f69529893c`)
+- #407 Speed up board settings and feed tests and harden position claims and v1 validation (`433db25a44c908cd2e501d2eb46813da7d82aad5`)
+- #410 Speed up history backfill and static checks and harden offline inputs (`b831a3cef012eb414d5bc95ba17b263ef1c3b317`)
+- #409 Speed up browser budget tests and harden probe validation and quiet waits (`9f07cad712df8fcbe630af70d8af13aa718c0c35`)
+- #411 Speed up account and signed-out tests and cover retention and layout boundaries (`e143fe4153e5123e40e40a39acabbcbc8bfd265a`)
+- #408 Speed up signed-out CI tests and harden browser sharding, scans and cleanup (`381990e882e57a046509d865439e41550656b179`)
+- #412 Speed up CI fixtures and harden release, preview and browser lock checks (`0e30d49f4f1e6e6e8436d7b24a6ce94e9bd17257`)
+- #414 Speed up JoeDesk model and history tests and harden boundary cases (`96c3a65a1dc07ff88c34bf7b1f72bad702b121f1`)
+- #415 Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (`78bf3c7d4c1b693ed9a3fbe12a744c33e2a7da90`)
+- #416 Speed up History and Settings browser checks and harden preview capture (`f426389b27f0b92720c1606f4e279b275e1830a8`)
+- #417 Speed up Results tests and harden fixture and gate validation (`fcbf77b8ce5571632b5b61f7b56f212ad92c4264`)
+- #413 Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (`b2090555674040d724d1fab4804aa1a55e6f4627`)
+- #419 Harden server history recovery and cut contract test runtime (`cb5140214681d188f96e0f7e4f930c00f8695e7d`)
+- #418 Harden board settings, fleet validation and gateway health while speeding up CI tests (`b26da1e30325e0bf51e98c5e8cb89626b8bde9cf`)
+- #422 Speed up browser runner checks and harden CDP, worker reports and cleanup (`aee90443bb31fd8684926664656d1c6d8fc4987e`)
+- #423 Speed up Desk and account tests and harden browser checks (r129-b) (`7827b269873cd13e29d518ed21ccb7f0d3f634a0`)
+- #420 Harden JoeDesk contract validation and client feed recovery (`f637bc76a798fabdcf00d25e4a4653b2ee30441f`)
+- #428 Fix shared tooltip teardown in CI and speed up feed and navigation checks (`06a2973672d1d2824f554c957c6481dc0db33efa`)
+- #429 Speed up board sweeps and harden browser preview capture (`31f0d976f2b915db6d75c6eb181b62307e817b14`)
+
+Sequence 87 (`261224111726.0.0`) was published on `main` at `f96378b7c18f8296c0b5649f9d0b2054999199b3` by PR #399 and live on csb0 since 2026-12-24 22:32 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 88: Batch History and Phase B browser checks and harden Desk audits (#396). Speed up History and Settings suites and harden fleet and position checks (#400). Fix P3’s one-second fixture flake and batch Desk browser checks (#401). Speed up P5, History and Settings browser checks and harden teardown (#402). Recover collected CDP promises and harden browser CI (#403). Speed up board and account tests and harden UI and feed edge cases (#404). Speed up server contract and Open result tests and fix stale fixture sockets (#405). Speed up account history tests and harden retention, continuity and endpoint contracts (#406). Speed up board settings and feed tests and harden position claims and v1 validation (#407). Speed up history backfill and static checks and harden offline inputs (#410). Speed up browser budget tests and harden probe validation and quiet waits (#409). Speed up account and signed-out tests and cover retention and layout boundaries (#411). Speed up signed-out CI tests and harden browser sharding, scans and cleanup (#408). Speed up CI fixtures and harden release, preview and browser lock checks (#412). Speed up JoeDesk model and history tests and harden boundary cases (#414). Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (#415). Speed up History and Settings browser checks and harden preview capture (#416). Speed up Results tests and harden fixture and gate validation (#417). Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (#413). Harden server history recovery and cut contract test runtime (#419). Harden board settings, fleet validation and gateway health while speeding up CI tests (#418). Speed up browser runner checks and harden CDP, worker reports and cleanup (#422). Speed up Desk and account tests and harden browser checks (r129-b) (#423). Harden JoeDesk contract validation and client feed recovery (#420). Fix shared tooltip teardown in CI and speed up feed and navigation checks (#428). Speed up board sweeps and harden browser preview capture (#429). The contract set is unchanged.
+
+Publication and deployment require separate approval.

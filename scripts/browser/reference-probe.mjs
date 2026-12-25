@@ -59,7 +59,8 @@ export function readProbeSample(value, { allowMediansOnly = false } = {}) {
   const mediansOnly = allowMediansOnly && value && !['minMs', 'maxMs', 'reps'].some(key => Object.hasOwn(value, key));
   const sample = { layoutMedianMs, jsMedianMs, medianMs };
   if (!mediansOnly) Object.assign(sample, { minMs, maxMs, reps });
-  if (Array.isArray(value) || !Object.values(sample).every(Number.isFinite)) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !Object.keys(sample).every(key => Object.hasOwn(value, key) && Number.isFinite(sample[key]))) {
     throw new Error('Invalid reference probe: fields must be finite numbers');
   }
   if (layoutMedianMs <= 0 || layoutMedianMs > medianMs || jsMedianMs <= 0 || jsMedianMs > medianMs ||
@@ -81,7 +82,11 @@ export async function captureReferenceProbe(page, probe, waitFor, clock = () => 
     const sample = readProbeSample(await probe(page));
     return { probe: sample, probeMs: sample.medianMs, probeCapturedAt };
   } catch (error) {
-    const probeReason = String(error?.message ?? error).replace(/[|\r\n]/g, ' ').slice(0, 60);
+    // CDP and injected probes can reject with arbitrary values, including
+    // ones with no string conversion or a throwing message getter.
+    let probeReason = 'probe failed';
+    try { probeReason = String(error?.message ?? error).replace(/[|\r\n]/g, ' ').trim().slice(0, 60) || probeReason; }
+    catch {}
     return { probe: null, probeMs: null, probeReason };
   }
 }

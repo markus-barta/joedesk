@@ -200,22 +200,29 @@ export const P4_VIEWS = createP4Views();
 
 export function validateP4Views(views) {
   validateP4Scenarios(P4_SCENARIOS);
+  // Check classification before constructing the inventory and resolving
+  // dependencies. Missing flags must never silently shrink a subset.
+  for (const view of views) {
+    if (view && (!Object.hasOwn(view, 'zoneSensitive') || typeof view.zoneSensitive !== 'boolean')) {
+      throw new Error(`P4 view ${view.name} must explicitly declare zoneSensitive: true or false`);
+    }
+  }
   const byName = new Map();
   const paths = new Map(P4_DATE_PATHS.map(path => [path.name, path.representative]));
   const groups = new Set(P4_SCENARIOS.map(s => s.name));
+  const missing = new Set(groups);
   let total = 0;
   for (const view of views) {
     if (!view || !view.name || !view.family || byName.has(view.name) || !groups.has(view.group) ||
       view.name !== p4ViewKey(view.group, view.family, view.width, view.theme)) throw new Error('Every P4 view needs a unique declared name and group');
-    if (!Object.hasOwn(view, 'zoneSensitive') || typeof view.zoneSensitive !== 'boolean') {
-      throw new Error(`P4 view ${view.name} must explicitly declare zoneSensitive: true or false`);
-    }
+    missing.delete(view.group);
     const { checks } = view;
     if (!Number.isSafeInteger(checks) || checks < 0 || !Number.isSafeInteger(total + checks)) {
       throw new Error(`Invalid check count for ${view.name}`);
     }
     total += checks;
-    if (!['host', 'date', 'layout', 'budget'].includes(view.coverage) || !view.reason) throw new Error(`Missing coverage/reason for ${view.name}`);
+    if (!['host', 'date', 'layout', 'budget'].includes(view.coverage) ||
+        typeof view.reason !== 'string' || !view.reason.trim()) throw new Error(`Missing coverage/reason for ${view.name}`);
     if (view.coverage === 'host' && !view.zoneSensitive) throw new Error(`Host view must be zoneSensitive: ${view.name}`);
     if (view.group === 'budget' && view.zoneSensitive) throw new Error('P4 budget runs only in the full gate');
     if (!Array.isArray(view.datePaths)) throw new Error(`Missing P4 date paths for ${view.name}`);
@@ -227,7 +234,8 @@ export function validateP4Views(views) {
     }
     byName.set(view.name, view);
   }
-  if (!views.some(v => v.group === 'host-timezone' && v.zoneSensitive)) throw new Error('P4 host-timezone must always run');
+  if (!byName.get('host-timezone/hosts')?.zoneSensitive) throw new Error('P4 host-timezone must always run');
+  if (missing.size) throw new Error(`Missing P4 views for ${[...missing].join(', ')}`);
   for (const [name, representative] of paths) {
     throw new Error(`P4 date path ${name} needs its declared representative: ${representative}`);
   }
@@ -245,6 +253,7 @@ export const inZoneSubset = view => view.group === 'host-timezone' || view.zoneS
 
 export function selectP4Views({ zoneSubset = false, only = [], deferBudget = false } = {}, views = P4_VIEWS) {
   validateP4Views(views);
+  if (!Array.isArray(only)) throw new Error('P4 focus must be a list of scenarios');
   for (const name of only) {
     if (!P4_SCENARIOS.some(s => s.name === name)) throw new Error(`Unknown P4 scenario: ${name}`);
   }
@@ -352,9 +361,11 @@ export function createP4ViewRecorder(views) {
 // apply to the following zone(s), up to the next flag; validate the entire
 // plan before creating artifacts or starting the first child.
 export function parseResultsGateArgs(args) {
+  if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string' || !arg.trim()))
+    throw new Error('Expected nonempty Results gate arguments');
   if (!args.length) args = ['UTC', 'America/New_York'];
   const explicit = args.some(arg => arg.startsWith('--'));
-  const plan = [], directories = new Set();
+  const plan = [], directories = new Set(), zones = new Set();
   let mode = explicit ? null : 'full', needsZone = false;
   for (const arg of args) {
     if (arg === '--full' || arg === '--subset') {
@@ -365,9 +376,13 @@ export function parseResultsGateArgs(args) {
     }
     if (arg.startsWith('-')) throw new Error(`Unknown Results gate option: ${arg}`);
     if (!mode) throw new Error('Use positional zones alone, or introduce every group with --full/--subset');
-    new Intl.DateTimeFormat('en', { timeZone: arg });
+    // Intl also accepts numeric offsets that cannot select a named TZ in
+    // the browser child. Reject aliases of a zone already in this plan.
+    const zone = new Intl.DateTimeFormat('en', { timeZone: arg }).resolvedOptions().timeZone;
+    if (/^[+-]/.test(zone)) throw new Error('Expected a named Results gate time zone');
     const directory = arg.replaceAll('/', '-').toLowerCase();
-    if (directories.has(directory)) throw new Error(`Duplicate Results gate zone: ${arg}`);
+    if (zones.has(zone) || directories.has(directory)) throw new Error(`Duplicate Results gate zone: ${arg}`);
+    zones.add(zone);
     directories.add(directory);
     plan.push({ timeZone: arg, mode });
     needsZone = false;
