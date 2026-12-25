@@ -1,20 +1,14 @@
-import { checkPointer, configure as configurePage, go, resizeAndSettle, setViewport } from './shots.mjs';
+import { checkPointer, configure as configurePage, go, resizeAndSettle, setViewport, withCleanup } from './shots.mjs';
 import { setDeskDisclosures } from './desk-disclosures.mjs';
 
 // A disconnected page can fail both the load and script removal. Keep
 // the original failure visible, and never leave a script on later loads.
 export async function withDocumentScript(page, source, run) {
-  const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source });
-  const failures = [];
-  try { return await run(); }
-  catch (error) { failures.push(error); throw error; }
-  finally {
-    try { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
-    catch (error) {
-      if (failures.length) throw new AggregateError([...failures, error], 'Fixture and document script cleanup failed');
-      throw error;
-    }
-  }
+  const result = await page.s('Page.addScriptToEvaluateOnNewDocument', { source });
+  const identifier = result?.identifier;
+  if (typeof identifier !== 'string' || !identifier.trim()) throw new Error('Missing document script identifier');
+  return withCleanup(run, () => page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }),
+    'Fixture and document script cleanup failed');
 }
 
 // Feed time is serverNow plus elapsed page time since the state response.

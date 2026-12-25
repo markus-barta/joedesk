@@ -27,7 +27,8 @@ const counts = () => ({ added: 0, skipped: 0, gapFilled: 0 });
 const changed = count => count.added || count.gapFilled;
 const stat = file => lstatSync(file, { throwIfNoEntry: false, bigint: true });
 const sameFile = (a, b) => a?.dev === b?.dev && a?.ino === b?.ino;
-const unchanged = (a, b) => sameFile(a, b) && a?.ctimeNs === b?.ctimeNs && a?.size === b?.size;
+const unchanged = (a, b) => sameFile(a, b) && a?.ctimeNs === b?.ctimeNs && a?.mtimeNs === b?.mtimeNs &&
+  a?.size === b?.size && a?.mode === b?.mode && a?.nlink === b?.nlink;
 
 // server.mjs owns this private Results projection. Keep the same v1 store
 // shape and limits, including exact decimal strings and composite bases.
@@ -69,14 +70,18 @@ function* jsonLines(file) {
       const lines = decoder.decode(chunk.subarray(0, n), { stream: n > 0 }).split('\n');
       lines[0] = tail + lines[0];
       tail = n ? lines.pop() : '';
-      assert(tail.length <= CONTRACTS.limits.history, 'input_line_too_large');
+      // Most observations are tiny. Even three bytes per UTF-16 code
+      // unit fit comfortably, so measure UTF-8 only near the line limit.
+      const limit = CONTRACTS.limits.history;
+      assert(tail.length <= limit, 'input_line_too_large');
       for (const line of lines) {
-        assert(Buffer.byteLength(line) <= CONTRACTS.limits.history, 'input_line_too_large');
+        if (line.length * 3 > limit) assert(Buffer.byteLength(line) <= limit, 'input_line_too_large');
         if (!/^[ \t\r]*$/.test(line)) yield JSON.parse(line);
       }
       if (!n) break;
     }
-    assert(BigInt(offset) === info.size && info.ctimeNs === fstatSync(fd, { bigint: true }).ctimeNs, 'input_changed');
+    assert(BigInt(offset) === info.size && unchanged(info, fstatSync(fd, { bigint: true })) &&
+      unchanged(info, stat(file)), 'input_changed');
   } finally { closeSync(fd); }
 }
 
@@ -298,14 +303,16 @@ function syncDirectory(dir) {
 
 // Finish every write and file sync before publishing even the sidecar.
 // Renames are still per-file and require the writer to remain stopped.
-function publish(dir, directory, originals, writes) {
+function publish(dir, directory, originals, writes, checkInput) {
   function recheck() {
+    checkInput();
     assert(sameFile(directory, stat(dir)), 'store_changed');
     for (const [file, info] of originals) assert(unchanged(info, stat(file)), 'store_changed');
   }
   recheck();
   const stage = mkdtempSync(join(dir, '.backfill-'));
   const stagingDirectory = stat(stage);
+  assert(stagingDirectory?.isDirectory(), 'store_changed');
   const staged = new Map();
   try {
     // This private directory is already the staging area. Write each
@@ -313,15 +320,18 @@ function publish(dir, directory, originals, writes) {
     for (const { name, body, bytes } of writes) {
       const tmp = join(stage, name);
       const fd = openSync(tmp, 'wx', 0o600);
+      let written;
       try {
         fchmodSync(fd, 0o600);
         writeFileSync(fd, body);
+        written = fstatSync(fd, { bigint: true });
         fsyncSync(fd);
       } finally {
         try { staged.set(tmp, fstatSync(fd, { bigint: true })); }
         finally { closeSync(fd); }
       }
-      assert(staged.get(tmp).size === BigInt(bytes), 'store_changed');
+      const info = staged.get(tmp);
+      assert(unchanged(written, info) && info.size === BigInt(bytes) && (info.mode & 0o777n) === 0o600n, 'store_changed');
     }
     syncDirectory(stage);
     recheck();
@@ -356,12 +366,25 @@ function run() {
   assert(directory?.isDirectory() && realpathSync.native(flags['data-dir']) === dir, 'data_directory_required');
   const parent = dirname(flags.input);
   assert(realpathSync.native(parent) === resolve(parent), 'invalid_input');
+  const input = stat(flags.input);
+  assert(input?.isFile(), 'invalid_input');
+  const checkInput = () => assert(unchanged(input, stat(flags.input)) &&
+    realpathSync.native(parent) === resolve(parent), 'input_changed');
   const now = new Date().toISOString();
   const report = { mode: flags.apply ? 'apply' : 'dry-run', history: counts(), accountHistory: counts(),
     deskCloses: counts(), accountCloses: counts(), files: [] };
   const writes = [], originals = new Map();
+  // An interrupted save may concern a journal or the alternate account
+  // filename, even if this particular import does not plan to replace it.
+  function checkPending(file) {
+    const tmp = `${file}.next`;
+    assert(!stat(tmp), 'pending_store_write');
+    originals.set(tmp, undefined);
+  }
   function load(name, cap) {
     const file = join(dir, name), info = stat(file);
+    if (!originals.has(file)) checkPending(file);
+    else assert(unchanged(originals.get(file), info), 'store_changed');
     originals.set(file, info);
     if (!info) return;
     assert(info.isFile() && info.size <= cap, 'invalid_store');
@@ -393,9 +416,6 @@ function run() {
     const file = join(dir, name);
     const body = JSON.stringify(value), bytes = Buffer.byteLength(body);
     assert(bytes <= cap, 'storage_size_limit');
-    const tmp = `${file}.next`;
-    assert(!stat(tmp), 'pending_store_write');
-    originals.set(tmp, undefined);
     report.files.push(name);
     writes.push({ name, file, body, bytes });
   }
@@ -403,6 +423,8 @@ function run() {
   // even when nothing we loaded changed. Include both names in the recheck.
   function present(name) {
     const file = join(dir, name), journal = `${file}.discontinuity.json`;
+    checkPending(file);
+    checkPending(journal);
     originals.set(file, stat(file));
     originals.set(journal, stat(journal));
     return originals.get(file) || originals.get(journal);
@@ -487,7 +509,8 @@ function run() {
     accountHistory: summarize(short.value.points, account, submitted.account, report.accountHistory),
   };
 
-  if (flags.apply && writes.length) publish(dir, directory, originals, writes);
+  if (flags.apply && writes.length) publish(dir, directory, originals, writes, checkInput);
+  else checkInput();
   console.log(JSON.stringify(report));
 }
 
@@ -496,7 +519,8 @@ catch (error) {
   // Avoid echoing raw input or account values in diagnostics.
   const reason = error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA' || error.message === 'invalid_utf8' ? 'invalid_utf8'
     : error instanceof SyntaxError ? 'invalid_json'
-    : error.code ?? (error.message === usage || /^[a-z_]+$/.test(error.message) ? error.message : 'contract_invalid');
+    : /^[A-Z][A-Z0-9_]*$/.test(error.code) ? error.code
+    : error.message === usage || /^[a-z_]+$/.test(error.message) ? error.message : 'contract_invalid';
   console.error('backfill-history:', reason);
   process.exitCode = 1;
 }

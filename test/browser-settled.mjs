@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { focusTermTips } from '../scripts/browser/term-focus.mjs';
 import { afterStableLayout } from '../scripts/browser/settled-layout.mjs';
-import { functionalWaits, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { functionalWaits, settle, waitFor, waitForBoard } from '../scripts/browser/shots.mjs';
 
 test('functional waits keep both frames and yield a task, with the original budget delay restored', async () => {
   const events = [];
@@ -32,6 +32,14 @@ test('a forward wall clock step during navigation does not expire the monotonic 
   functionalWaits(page);
   await waitFor(page, 'ready');
   await assert.rejects(waitFor({ evaluate: () => false }, 'never', 0), /timed out waiting for never/);
+});
+
+test('a malformed board expression is reported without a retry or diagnostic evaluation', async () => {
+  const error = Error('evaluate: SyntaxError: invalid expression');
+  let calls = 0;
+  const page = { evaluate() { calls++; throw error; } };
+  await assert.rejects(waitForBoard(page, 'http://fixture/joe/', 'desk'), cause => cause === error);
+  assert.equal(calls, 1);
 });
 
 // Run the exact serialized page helper with scripted frames; no browser or
@@ -102,6 +110,28 @@ test('term focus reports an unsettled tip at the existing deadline instead of pa
   }
 });
 
+test('a late tip cannot pass and a failed blur retains the original read error', async () => {
+  let time = 0;
+  const node = { dataset: { term: 'a' }, isConnected: true, focus() { document.activeElement = node; },
+    getAttribute: name => name === 'aria-expanded' ? 'true' : 'tip', blur() { document.activeElement = null; } };
+  const document = { hasFocus: () => true, querySelectorAll: () => [node],
+    getElementById: () => time ? { id: 'tip', classList: { contains: () => true }, querySelector: () => ({ textContent: 'A' }) } : null };
+  const run = () => runInNewContext(`(${focusTermTips})('', { a: 'A' })`, {
+    document, __audit: { visible: () => true }, Date: { now: () => time },
+    requestAnimationFrame(fn) { time += 2001; fn(); },
+  });
+  const [late] = await run();
+  assert.deepEqual([...late.failed], ['deadline']);
+  assert.equal(document.activeElement, null);
+  const blur = Error('blur');
+  document.getElementById = () => { throw null; };
+  node.blur = () => { throw blur; };
+  await assert.rejects(run(), error => {
+    assert.deepEqual([...error.errors], [null, blur]);
+    return true;
+  });
+});
+
 function layoutPage(samples, fonts = Promise.resolve(), wallTime = frame => frame * 500) {
   let frame = 0, encodes = 0;
   const context = { document: { fonts: {
@@ -143,7 +173,7 @@ test('layout waits for fonts and matching frame boxes, clientWidth and scrollWid
 });
 
 test('layout compares box count, order, identity and fractional geometry without rounding', async () => {
-  const a = { key: 'one', left: 0, top: 0, height: 15, width: 120 };
+  const a = { key: 'one', top: 0, left: 0, height: 15, width: 120 };
   const b = { ...a, key: 'two' };
   for (const boxes of [[a], [b, a], [a, { ...b, key: 'three' }], [a, { ...b, width: 120.001 }], [a, { ...b, right: 120 }]]) {
     const sample = boxes => ({ boxes, clientWidth: 120, scrollWidth: 120 });
@@ -162,6 +192,18 @@ test('a late font load invalidates matching geometry, including one completed be
   const changed = layoutPage([first, loaded, loaded]);
   assert.equal((await changed.run()).measuredAt, 1500);
   assert.equal(changed.encodes, 0);
+});
+
+test('a font swap during measurement invalidates the entire frame even when its boxes match', async () => {
+  let frame = 0, fonts = Promise.resolve();
+  const box = { key: 'header#0', top: 0, left: 0, height: 40, width: 390 };
+  await runInNewContext(`(${afterStableLayout})(['header'])`, {
+    document: { fonts: { get ready() { return fonts; }, status: 'loaded' }, documentElement: { clientWidth: 390, scrollWidth: 390 } },
+    Performance: { prototype: { now: () => frame * 500 } }, performance: {},
+    requestAnimationFrame(fn) { frame++; fn(); },
+    __audit: { rects() { if (frame === 1) fonts = Promise.resolve(); return [{ ...box }]; } },
+  });
+  assert.equal(frame, 3);
 });
 
 test('invalid geometry or a matching frame after the deadline cannot qualify as stable', async () => {

@@ -109,6 +109,7 @@ export function functionalWaits(page, enabled = true) {
 
 const protocolFailures = new Set(['Browser disconnected', 'Invalid browser pipe message', 'Runtime.evaluate: browser session detached',
   'Browser event handler failed', 'Browser command timed out']);
+const terminalFailure = error => protocolFailures.has(error?.message) || /^evaluate: SyntaxError:/.test(error?.message);
 
 export async function waitFor(page, expression, timeout = 15000) {
   if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError('Invalid browser wait timeout');
@@ -125,7 +126,7 @@ export async function waitFor(page, expression, timeout = 15000) {
     catch (error) {
       // Navigation can replace a document, but a closed CDP session cannot
       // recover by polling the same page for another 15 or 30 seconds.
-      if (protocolFailures.has(error?.message) || /^evaluate: SyntaxError:/.test(error?.message)) throw error;
+      if (terminalFailure(error)) throw error;
       lastError = error;
     }
     if (performance.now() >= until) throw new Error(`timed out waiting for ${expression}`, { cause: lastError });
@@ -171,7 +172,7 @@ export async function waitForBoard(page, url, screen) {
   const visible = pane ? ` && document.getElementById('${pane}')?.hidden === false` : '';
   try { await waitFor(page, `${target} && ${ready} && ${active}${visible}`); }
   catch (error) {
-    if (protocolFailures.has(error?.message)) throw error;
+    if (terminalFailure(error)) throw error;
     let state;
     try {
       state = await page.evaluate(`({ target: ${target}, document: document.readyState,
@@ -248,10 +249,14 @@ export function screenshotBytes(data) {
 }
 
 export async function screenshot(page, viewport, file, { selector = null } = {}) {
+  // The caller may reuse its viewport object for the next width while
+  // Chrome is painting. Restore the exact metrics we started with.
+  viewport = { ...viewport };
   checkViewport(viewport);
   // Chrome can spend less time compressing each lossless functional PNG.
   // Keep the normal encoding for preview assets and reference captures.
-  const png = functional.has(page) ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
+  const fast = functional.has(page);
+  const png = fast ? { format: 'png', optimizeForSpeed: true } : { format: 'png' };
   let bytes;
   if (selector !== null) {
     if (typeof selector !== 'string' || !selector.trim()) throw new TypeError('Invalid screenshot selector');
@@ -271,15 +276,19 @@ export async function screenshot(page, viewport, file, { selector = null } = {})
     const scrollHeight = await page.evaluate('Math.ceil(document.documentElement.scrollHeight)');
     if (!Number.isSafeInteger(scrollHeight) || scrollHeight <= 0) throw new Error('Invalid screenshot document height');
     const height = Math.max(viewport.height, scrollHeight);
+    const restore = () => resizeForShot(page, viewport, viewport.height);
+    let restoring;
     await withCleanup(async () => {
       await resizeForShot(page, viewport, height);
-      bytes = screenshotBytes((await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false }))?.data);
+      const capture = await page.s('Page.captureScreenshot', { ...png, captureBeyondViewport: false });
+      // The pixels are fixed now. Let Chrome restore the layout while
+      // the host decodes and checks the (potentially large) PNG.
+      if (height !== viewport.height || !fast) restoring = restore();
+      bytes = screenshotBytes(capture?.data);
     }, async () => {
       // Short functional shots already used the original metrics. Restore
       // on every failure, and keep preview and reference waits unchanged.
-      if (!bytes || height !== viewport.height || !functional.has(page)) {
-        await resizeForShot(page, viewport, viewport.height);
-      }
+      if (restoring || !bytes) await (restoring ?? restore());
     }, 'Screenshot and viewport restoration failed');
   }
   // Private capture callers own their exclusive 0600 writer. Existing P-suite

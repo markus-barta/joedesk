@@ -36,7 +36,11 @@ const themes = [
   ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/, '#c0a2e8'],
 ].map(([theme, pattern, plum]) => {
   const tokens = Object.fromEntries([...css.match(pattern)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2]]));
-  const color = name => rgba(tokens[name]);
+  const colors = new Map();
+  const color = name => {
+    if (!colors.has(name)) colors.set(name, rgba(tokens[name]));
+    return colors.get(name);
+  };
   const canvas = color('--canvas').slice(0, 3);
   const backdrops = { canvas, surface: color('--surface').slice(0, 3), card: composite(color('--card'), canvas),
     sunken: composite(color('--sunken'), canvas) };
@@ -48,14 +52,17 @@ const boundaries = ['inp', 'affix', 'stepper'].map(selector => {
 });
 
 for (const { theme, color, backdrops } of themes) test(`JOED-133 Settings boundaries: ${theme} composites meet 3:1`, t => {
+  const fields = Object.entries(backdrops).map(([name, backdrop]) => [name, backdrop, composite(color('--field-bg'), backdrop)]);
   for (const [selector, boundary] of boundaries) {
     assert.ok(boundary, `${selector} has a token-based boundary`);
-    for (const [name, backdrop] of Object.entries(backdrops)) {
-      const field = composite(color('--field-bg'), backdrop), edge = composite(color(boundary), field);
+    const ratios = [];
+    for (const [name, backdrop, field] of fields) {
+      const edge = composite(color(boundary), field);
       const inside = contrast(edge, field), outside = contrast(edge, backdrop);
-      t.diagnostic(`${selector}/${name}: boundary/field ${inside.toFixed(2)}, boundary/background ${outside.toFixed(2)}`);
+      ratios.push(`${name} ${inside.toFixed(2)}/${outside.toFixed(2)}`);
       assert.ok(inside >= 3 && outside >= 3, `${selector}/${name}: ${inside.toFixed(2)} / ${outside.toFixed(2)} must be >= 3`);
     }
+    t.diagnostic(`${selector} contrast against field/background by surface — ${ratios.join(', ')}`);
   }
 });
 
@@ -71,10 +78,14 @@ const hue = ([r, g, b]) => {
 const hueGap = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
 for (const { theme, plum, tokens, color, backdrops } of themes) test(`JOED-153 desk colours: ${theme} J is plum, keeps 3:1 and is never a gain or loss hue`, t => {
   assert.equal(tokens['--desk-j'], plum);
-  for (const id of ['j', 'joe', 'joel']) for (const [name, backdrop] of Object.entries(backdrops)) {
-    const ratio = contrast(color(`--desk-${id}`).slice(0, 3), backdrop);
-    t.diagnostic(`${id}/${name}: ${ratio.toFixed(2)}`);
-    assert.ok(ratio >= 3, `${id} on ${name}: ${ratio.toFixed(2)} must be >= 3`);
+  for (const id of ['j', 'joe', 'joel']) {
+    const desk = color(`--desk-${id}`).slice(0, 3), ratios = [];
+    for (const [name, backdrop] of Object.entries(backdrops)) {
+      const ratio = contrast(desk, backdrop);
+      ratios.push(`${name} ${ratio.toFixed(2)}`);
+      assert.ok(ratio >= 3, `${id} on ${name}: ${ratio.toFixed(2)} must be >= 3`);
+    }
+    t.diagnostic(`${id} contrast — ${ratios.join(', ')}`);
   }
   const j = hue(color('--desk-j').slice(0, 3));
   assert.ok(j >= 260 && j <= 300, `J's hue ${j.toFixed(0)} is plum`);
@@ -88,9 +99,10 @@ test('JOED-133 Settings boundaries: forced colors retain a real system-color bor
   assert.match(forced, /\.affix \.inp\s*\{[^}]*border: 0;/, 'affixed fields keep a single outside boundary');
 });
 
+const end = exact.generatedAt, start = new Date(Date.parse(end) - 60000).toISOString();
 function capturedData(amount, first = amount, last = amount) {
-  const data = structuredClone(exact), desk = data.desks.find(d => d.id === 'j'), end = data.generatedAt;
-  const start = new Date(Date.parse(end) - 60000).toISOString();
+  const desk = structuredClone(exact.desks.find(d => d.id === 'j'));
+  const data = { ...exact, desks: exact.desks.map(d => d.id === 'j' ? desk : d) };
   const money = amount => ({ amount, currency: 'USD' });
   desk.backfill = { status: 'BEST_AVAILABLE', fullTotalAvailable: false,
     capturedSubtotal: { realizedPnl: amount === null ? null : money(amount), method: 'captured-fifo-matched-roundtrips',

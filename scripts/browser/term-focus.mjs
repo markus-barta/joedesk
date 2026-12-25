@@ -34,7 +34,7 @@ export async function focusTermTips(scope, heads) {
     const until = now() + 2000;
     // Nothing has run between the initial scan and the very first focus.
     // After any focus, blur or frame, look up the live ordinal again.
-    let focused, t = i === 0 ? first : findTerm(group, index);
+    let focused, failure, t = i === 0 ? first : findTerm(group, index);
     try {
       for (;;) {
         if (t) {
@@ -47,8 +47,10 @@ export async function focusTermTips(scope, heads) {
         const conditions = { pageFocused: document.hasFocus(), connected: Boolean(t?.isConnected), focused: Boolean(t && document.activeElement === t),
           sameTerm: t?.dataset.term === term, tipOpen: Boolean(tip?.classList.contains('on')), ownHead: Boolean(head && head === expectedHead),
           ownTip: Boolean(tip?.id && describedBy.split(/\s+/).includes(tip.id)), expanded: expanded === 'true' };
-        const failed = Object.keys(conditions).filter(k => !conditions[k]);
-        if (!failed.length || now() >= until) {
+        const time = now(), failed = [];
+        for (const key in conditions) if (!conditions[key]) failed.push(key);
+        if (time >= until || !failed.length) {
+          if (!failed.length && time > until) failed.push('deadline');
           out.push({ term, index, head: head ?? null, expectedHead, describedBy, expanded: expanded ?? null, conditions, failed });
           break;
         }
@@ -56,7 +58,16 @@ export async function focusTermTips(scope, heads) {
         await new Promise(requestAnimationFrame);
         t = findTerm(group, index);
       }
-    } finally { focused?.blur(); }
+    } catch (error) {
+      failure = [error];
+      throw error;
+    } finally {
+      try { focused?.blur(); }
+      catch (error) {
+        if (failure) throw new AggregateError([...failure, error], 'Term focus and blur failed');
+        throw error;
+      }
+    }
   }
   return out;
 }
