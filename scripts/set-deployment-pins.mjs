@@ -113,7 +113,7 @@ export function main(args, file = new URL('../release/contracts.json', import.me
   let staged;
   try { staged = openSync(tmp, 'wx+', 0o600); }
   catch (error) {
-    if (error.code === 'EEXIST') throw new Error('pin_manifest: staging file already exists, check for an interrupted or concurrent update');
+    if (error.code === 'EEXIST') throw Object.assign(new Error('pin_manifest: staging file already exists, check for an interrupted or concurrent update'), { code: 'EEXIST' });
     throw error;
   }
   let owned, verified;
