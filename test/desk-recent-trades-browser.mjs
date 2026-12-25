@@ -3,20 +3,21 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults } from '../scripts/browser/results.mjs';
-import { configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 test('recent paper trades fit a phone and desktop, refresh in place and open the correct Results day', async t => {
   const browser = await launchDeskBrowser();
   let board;
   t.after(() => closeBoardRun(browser, board ? [board] : []));
   const { snapshot, history } = scenario();
-  board = await startBoard({ history });
+  // Use the week for the trade generator. The snapshot seeds the live board.
+  board = await startBoard();
   board.setNow(NOW);
   await board.push(snapshot);
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
@@ -30,7 +31,8 @@ test('recent paper trades fit a phone and desktop, refresh in place and open the
   await waitFor(page, `document.querySelector('${root}').innerText.includes('unavailable')`);
   assert.equal(await page.evaluate(`document.querySelectorAll('${root} a').length`), 0);
 
-  const record = ingress(designResults(NOW, { history }));
+  const record = designResults(NOW, { history });
+  delete record.receivedAt;
   const expected = record.trades.filter(t => t.desk === 'joe').map(t => t.closedAt).sort().reverse().slice(0, 3);
   await board.pushResults(record);
   await page.evaluate('window.__joedesk.refresh("results")');
@@ -56,8 +58,7 @@ test('recent paper trades fit a phone and desktop, refresh in place and open the
     if (process.env.JOED_QA_DIR) {
       await settle(page, `document.querySelector('#desk-joe').scrollIntoView({ block: 'center', behavior: 'instant' })`);
       const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
-      assert.ok(data, 'nonempty PNG');
-      writeFileSync(join(process.env.JOED_QA_DIR, `recent-${view.width}.png`), Buffer.from(data, 'base64'));
+      writeFileSync(join(process.env.JOED_QA_DIR, `recent-${view.width}.png`), screenshotBytes(data));
     }
   }
 

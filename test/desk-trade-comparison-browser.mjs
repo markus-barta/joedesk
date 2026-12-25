@@ -3,20 +3,21 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, ingress, scenario, startBoard, valid } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, scenario, startBoard, valid } from '../scripts/browser/board.mjs';
 import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 test('expanded desk comparisons fit phone and desktop and follow Results freshness independently', async t => {
   const browser = await launchDeskBrowser();
   let board;
   t.after(() => closeBoardRun(browser, board ? [board] : []));
   const { snapshot, history } = scenario();
-  board = await startBoard({ history });
+  // Use the week for the trade generator. The snapshot seeds the live board.
+  board = await startBoard();
   board.setNow(NOW);
   await board.push(snapshot);
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'Asia/Tokyo' });
@@ -48,7 +49,8 @@ test('expanded desk comparisons fit phone and desktop and follow Results freshne
     assert.deepEqual(problems, []);
     assert.ok(fits);
   }
-  const record = ingress(designResults(NOW, { history }));
+  const record = designResults(NOW, { history });
+  delete record.receivedAt;
   await board.pushResults(record);
   await page.evaluate('window.__joedesk.refresh("results")');
   await waitFor(page, `${count} === 3`);
@@ -60,8 +62,7 @@ test('expanded desk comparisons fit phone and desktop and follow Results freshne
     if (process.env.JOED_QA_DIR) {
       await settle(page, `document.querySelector('#desk-j .trade-comparison').scrollIntoView({ block: 'center', behavior: 'instant' })`);
       const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
-      assert.ok(data, 'nonempty PNG');
-      writeFileSync(join(process.env.JOED_QA_DIR, `comparison-${view.width}.png`), Buffer.from(data, 'base64'));
+      writeFileSync(join(process.env.JOED_QA_DIR, `comparison-${view.width}.png`), screenshotBytes(data));
     }
   }
 
@@ -71,7 +72,8 @@ test('expanded desk comparisons fit phone and desktop and follow Results freshne
 
   // Only the trade record recovers. Stress the narrow cells with an exact
   // large amount, an incomplete report and a desk with no closes today.
-  const next = ingress(designResults(at(NOW, 75), { history, seq: record.seq + 1 }));
+  const next = designResults(at(NOW, 75), { history, seq: record.seq + 1 });
+  delete next.receivedAt;
   next.days.push({ date: '2026-10-14', coverage: 'partial', partialReasons: ['history_gap'], desks: {} });
   next.trades = next.trades.filter(trade => trade.closedAt < '2026-10-13T22:00:00.000Z');
   const large = { amount: '123456789012345678901.25', currency: 'EUR' };

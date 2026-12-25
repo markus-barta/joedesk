@@ -3,21 +3,21 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACTOR, NOW, at, ingress, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, functionalWaits, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 test('each expanded desk keeps the whole summary at 360px and on desktop through feed changes', async t => {
-  // Let Chrome start while the board builds and validates the week of history.
   const browser = await launchDeskBrowser();
   let board;
   t.after(() => closeBoardRun(browser, board ? [board] : []));
   const { snapshot, history } = scenario();
-  board = await startBoard({ history });
+  // Use the week for the trade generator. The snapshot seeds the live board.
+  board = await startBoard();
   board.setNow(NOW);
   await board.push(snapshot);
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
@@ -52,7 +52,8 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
   }
   const initial = await checkLayout(phone, 'light', `document.querySelectorAll('.desk-row').forEach(button => button.click())`);
   assert.ok(initial.every(line => line.text.includes('Trade history is unavailable')));
-  const record = ingress(designResults(NOW, { history }));
+  const record = designResults(NOW, { history });
+  delete record.receivedAt;
   record.trades = record.trades.filter(trade => trade.desk !== 'joel');
   await board.pushResults(withTradeSummaries(record));
   await page.evaluate('window.__joedesk.refresh("results")');
@@ -70,9 +71,8 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
     if (process.env.JOED_QA_DIR) {
       await settle(page, `document.querySelector('#desk-j').scrollIntoView({ block: 'center', behavior: 'instant' })`);
       const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
-      assert.ok(data, 'nonempty PNG');
       mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
-      writeFileSync(join(process.env.JOED_QA_DIR, `summary-${viewport.width}.png`), Buffer.from(data, 'base64'));
+      writeFileSync(join(process.env.JOED_QA_DIR, `summary-${viewport.width}.png`), screenshotBytes(data));
     }
   }
 
@@ -85,7 +85,8 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
     assert.ok(lines.every(line => line.text.includes('stale') && !/€|BAC|NIO|KO/.test(line.text)));
   }
   // Only Results recovers. A full-length symbol must wrap without reviving an old position.
-  const recovered = ingress(designResults(at(NOW, 75), { history, seq: record.seq + 1 }));
+  const recovered = designResults(at(NOW, 75), { history, seq: record.seq + 1 });
+  delete recovered.receivedAt;
   for (const trade of recovered.trades) if (trade.desk === 'j') trade.symbol = 'ABCDEFGHIJKLMNOP';
   await board.pushResults(recovered);
   await page.evaluate('window.__joedesk.refresh("results")');

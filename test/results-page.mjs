@@ -32,10 +32,10 @@ const ALL = ['j', 'joe', 'joel'];
 const rollover = '9999-12-31T23:30:00.000Z';
 const fixture = JSON.parse(readFileSync(new URL('fixtures/results/exact-decimals.json', root), 'utf8'));
 function record(date, closedAt, { partial = false, trackingStart = date, net = '7' } = {}) {
-  const trade = structuredClone(fixture.trades[0]);
-  Object.assign(trade, { id: 'rt-page-date', desk: 'j', symbol: 'KO', openedAt: closedAt, closedAt,
-    grossEur: { amount: net, currency: 'EUR' }, netEur: { amount: net, currency: 'EUR' }, feesEur: { amount: '0', currency: 'EUR' } });
-  trade.fx.observedAt = closedAt;
+  const template = fixture.trades[0];
+  const trade = { ...template, id: 'rt-page-date', desk: 'j', symbol: 'KO', openedAt: closedAt, closedAt,
+    fx: { ...template.fx, observedAt: closedAt }, grossEur: { amount: net, currency: 'EUR' },
+    netEur: { amount: net, currency: 'EUR' }, feesEur: { amount: '0', currency: 'EUR' } };
   const day = structuredClone(fixture.days[0]);
   Object.assign(day, { date, ...(partial ? { coverage: 'partial', partialReasons: ['capture_gap'] } : {}) });
   for (const id of ALL) Object.assign(day.desks[id], { trades: id === 'j' ? 1 : 0,
@@ -53,10 +53,6 @@ function capture(t, target = page) {
       querySelector: () => null, querySelectorAll: () => [] });
     return nodes.get(id);
   };
-  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true,
-    value: { querySelector: node, querySelectorAll: () => [], activeElement: null } });
-  Object.assign(target.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
-  target.forgetResults();
   let restored = false;
   const restore = () => {
     if (restored) return;
@@ -68,6 +64,10 @@ function capture(t, target = page) {
     target.forgetResults();
   };
   t.after(restore);
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true,
+    value: { querySelector: node, querySelectorAll: () => [], activeElement: null } });
+  Object.assign(target.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
+  target.forgetResults();
   // The calendar is queried repeatedly between renders. Reparse only when
   // the renderer has changed the markup of the panel under inspection.
   const dom = id => {
@@ -241,11 +241,12 @@ test('JOED-168 page: modern output outside the regrouped stats remains byte-iden
     ytd: 'dececa71d0737e39b04851f61743bc2a2517f25c30f7528520d6cefef8f9ef2d',
     all: 'f9912b86fbaebbdca6cd54e44bbbccb262e8c979e972b14ffc4ce90e94669fc1',
   };
+  const value = record('2026-10-14', '2026-10-14T12:00:00.000Z', { trackingStart: '2026-10-01' });
+  const ctx = context(value, '2026-10-14T17:42:22.000Z');
   for (const period of ['day', 'week', 'month', 'ytd', 'all']) {
     const c = capture(t);
     select('2026-10-14', period);
-    const value = record('2026-10-14', '2026-10-14T12:00:00.000Z', { trackingStart: '2026-10-01' });
-    const url = page.renderResults(context(value, '2026-10-14T17:42:22.000Z'));
+    const url = page.renderResults(ctx);
     const output = { url, html: ['#rheroL', '#breakdown', '#cal', '#daypanel', '#curveLegend', '#perLabel', '#calSum'].map(id => c.node(id).innerHTML),
       disabled: ['#prevPer', '#nextPer', '#prevMonth', '#nextMonth'].map(id => c.node(id).disabled) };
     assert.equal(createHash('sha256').update(JSON.stringify(output)).digest('hex'), expected[period], period);

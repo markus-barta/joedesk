@@ -9,6 +9,12 @@ import { htmlDocument, builders } from './fixtures/preview-dom.mjs';
 import { createHash } from 'node:crypto';
 import { NOW } from '../scripts/browser/board.mjs';
 import { largeResults } from '../scripts/browser/results.mjs';
+import { immutableJson } from '../server/account-store.mjs';
+
+// results-model also runs this suite. Share the 14,000 raw trades, keeping
+// each model's typed columns and every rendered document separate.
+let budget;
+export const budgetResults = () => budget ??= immutableJson(largeResults());
 
 const rootUrl = new URL('../', import.meta.url);
 const moduleUrl = file => new URL(`public/joe/${file}`, rootUrl);
@@ -122,15 +128,29 @@ function scrollState(list) {
 function tailHeight(list, gutter) {
   return (!gutter ? list._scroll.noteWithoutGutter : undefined) ?? list._scroll.tailHeight ?? 0;
 }
+// Scrollbar probes repeatedly read the same few class combinations. Cache
+// only the tokens, reading the live attribute on every geometry query.
+const classes = new Map();
+function tokens(el) {
+  const text = el.getAttribute('class') ?? '';
+  if (!classes.has(text)) classes.set(text, new Set(text.split(/\s+/)));
+  return classes.get(text);
+}
 function horizontalExcess(list, gutter) {
-  return Math.max(0, ...list._rows.map(row => {
-    const spec = row._spec, px = row._px;
-    const scale = (px.classList.contains('small') ? spec.smallFont ?? 11 : naturalFont(row)) / 12.5;
-    const hint = px.classList.contains('small') ? spec.smallAdjustment ?? 0 : 0;
+  let excess = 0;
+  for (const row of list._rows) {
+    const spec = row._spec, small = tokens(row._px).has('small');
+    const scale = (small ? spec.smallFont ?? 11 : naturalFont(row)) / 12.5;
+    const hint = small ? spec.smallAdjustment ?? 0 : 0;
     const width = spec.pxW - (gutter ? list._scroll.gutter : 0);
-    return Math.max(spec.fee.text * scale * (spec.advance ?? 1) + (spec.spacing ?? 0) + hint,
-      ...spec.prices.map(price => (price.icon ? ICON + IGAP : 0) + price.text * scale * (spec.advance ?? 1) + (spec.spacing ?? 0) + hint)) - width;
-  }));
+    let widest = spec.fee.text * scale * (spec.advance ?? 1) + (spec.spacing ?? 0) + hint;
+    for (const price of spec.prices) {
+      const icon = price.icon ? ICON + IGAP : 0;
+      widest = Math.max(widest, icon + price.text * scale * (spec.advance ?? 1) + (spec.spacing ?? 0) + hint);
+    }
+    excess = Math.max(excess, widest - width);
+  }
+  return excess;
 }
 function columnWidth(row) {
   const list = row.closest('.dp-list'), scroll = list?._scroll;
@@ -146,15 +166,15 @@ function contentHeight(list, gutter, horizontal = false) {
   return height;
 }
 function rowHeight(row, scroll, gutter, horizontal) {
-  const px = row._px ?? row.querySelector('.px');
+  const px = tokens(row._px ?? row.querySelector('.px')), below = tokens(row).has('prices-below');
   if (row._spec.heights) {
-    const step = row.classList.contains('prices-below') ? 3 : px.classList.contains('wrap-fee') ? 2 : px.classList.contains('small') ? 1 : 0;
+    const step = below ? 3 : px.has('wrap-fee') ? 2 : px.has('small') ? 1 : 0;
     return row._spec.heights[step] + (gutter ? row._spec.gutterHeight ?? 0 : 0)
       + (horizontal ? row._spec.horizontalHeight ?? 0 : 0);
   }
-  return (px.classList.contains('small') ? scroll.smallHeight : scroll.naturalHeight)
-    + (px.classList.contains('wrap-fee') ? scroll.wrapHeight : 0)
-    + (row.classList.contains('prices-below') ? scroll.belowHeight : 0);
+  return (px.has('small') ? scroll.smallHeight : scroll.naturalHeight)
+    + (px.has('wrap-fee') ? scroll.wrapHeight : 0)
+    + (below ? scroll.belowHeight : 0);
 }
 function armScroll(list) {
   list._rows = [...list.querySelectorAll('.trow')];
@@ -205,8 +225,7 @@ function armReactive(row) {
     return el === fee || width > 0 ? width : 0;
   };
   const laid = () => {
-    const small = px.classList.contains('small');
-    const wrap = px.classList.contains('wrap-fee');
+    const flags = tokens(px), small = flags.has('small'), wrap = flags.has('wrap-fee');
     const widths = prices.map(el => tokenWidth(el, small));
     const feeW = tokenWidth(fee, small);
     const gap = spec.ancestorGap && row.closest('.wide-gap') ? 20 : GRID;
@@ -219,7 +238,7 @@ function armReactive(row) {
     const feeLeft = wrap ? 0 : lnW + gap;
     return { lnRect, placed, feeLeft, feeW };
   };
-  const bind = (el, box, width = () => Math.round(tokenWidth(el, px.classList.contains('small')))) => {
+  const bind = (el, box, width = () => Math.round(tokenWidth(el, tokens(px).has('small')))) => {
     Object.defineProperty(el, 'clientWidth', { configurable: true, get: width });
     Object.defineProperty(el, 'scrollWidth', { configurable: true, get: width });
     el._box = box;
@@ -241,14 +260,12 @@ function armReactive(row) {
   units.forEach((el, i) => {
     el._box = () => {
       let x = 0, y = 0;
-      const boxes = units.map(unit => {
-        const w = unit._w;
+      for (let j = 0; j <= i; j++) {
+        const w = units[j]._w;
         if (x > 0 && x + w > spec.nameW) { x = 0; y += 16; }
-        const rect = { left: x, top: y, right: x + w, bottom: y + 16, width: w, height: 16 };
+        if (j === i) return { left: x, top: y, right: x + w, bottom: y + 16, width: w, height: 16 };
         x += w + 4;
-        return rect;
-      });
-      return boxes[i];
+      }
     };
     el.getBoundingClientRect = () => el._box();
   });
@@ -500,14 +517,13 @@ function prepare(doc, count) {
   sheet.open = false;
   hookPanel(doc.querySelector('#sheetBody'), count);
 }
-function switchesOf(target, model, doc, count, record) {
-  const before = globalThis.document;
+function switchesOf(target, index, doc, count) {
   globalThis.document = doc;
   Object.assign(target.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
   target.forgetResults();
   const ctx = {
     now: NOW,
-    states: { results: { state: 'fresh', value: { index: model.indexResults(record) }, reason: null } },
+    states: { results: { state: 'fresh', value: { index }, reason: null } },
     feeds: { data: { value: { desks: [] } }, history: { value: null } },
   };
   const view = () => target.resultsView(ctx);
@@ -525,15 +541,12 @@ function switchesOf(target, model, doc, count, record) {
     () => target.chooseDesk('joel'),
     () => target.chooseDesk('all'),
   ];
-  const switches = clicks.map(click => {
+  return clicks.map(click => {
     count.reset();
     click();
     target.renderResults(ctx);
     return { reads: count.reads, styleReads: count.styleReads, writes: count.writes, probeWrites: count.probeWrites, rects: count.rects, transitions: count.transitions, scanReads: count.scanReads, interleaved: count.interleaved, sig: fitClasses(doc) };
   });
-  if (before === undefined) delete globalThis.document;
-  else globalThis.document = before;
-  return switches;
 }
 function fitClasses(doc) {
   return [...doc.querySelectorAll('#daypanel .trow')].map(row => {
@@ -613,10 +626,17 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   assert.equal(px.classList.contains('small') || px.classList.contains('wrap-fee') || row.classList.contains('prices-below'), false);
   assert.equal(hidden.root.querySelector('.meta-sep').classList.contains('line-end'), true);
 
-  const record = largeResults();
+  const record = budgetResults();
   assert.equal(record.trades.length, 14000);
   assert.equal(record.days.length, 288);
-  const ix = M.indexResults(record);
+  const ix = M.indexResults(record), oldIndex = legacy.model.indexResults(record);
+  for (const target of [legacy.page, page]) {
+    const state = { ...target.RS };
+    t.after(() => {
+      Object.assign(target.RS, state);
+      target.forgetResults();
+    });
+  }
   const per = M.periodOf('week', '2026-10-14', '2026-10-14', record.trackingStart);
   const inputs = { today: '2026-10-14', cols: null, cuts: [], nowMs: Date.parse(NOW) };
   const result = M.rollup(ix, per, M.DESK_IDS, M.moneyContext(ix, inputs, per, M.DESK_IDS));
@@ -628,8 +648,8 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   const oldDoc = htmlDocument(skeleton()), nextDoc = htmlDocument(skeleton());
   prepare(oldDoc, oldCount);
   prepare(nextDoc, nextCount);
-  const beforeSwitches = switchesOf(legacy.page, legacy.model, oldDoc, oldCount, record);
-  const afterSwitches = switchesOf(page, M, nextDoc, nextCount, record);
+  const beforeSwitches = switchesOf(legacy.page, oldIndex, oldDoc, oldCount);
+  const afterSwitches = switchesOf(page, ix, nextDoc, nextCount);
   const sum = list => list.reduce((total, step) => total + step.reads, 0);
   const beforeReads = sum(beforeSwitches), afterReads = sum(afterSwitches);
   const beforeRects = beforeSwitches.reduce((total, step) => total + step.rects, 0);
@@ -654,8 +674,8 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   const oldNarrowDoc = htmlDocument(skeleton()), nextNarrowDoc = htmlDocument(skeleton());
   prepare(oldNarrowDoc, oldNarrowCount);
   prepare(nextNarrowDoc, nextNarrowCount);
-  const oldNarrow = switchesOf(legacy.page, legacy.model, oldNarrowDoc, oldNarrowCount, record);
-  const nextNarrow = switchesOf(page, M, nextNarrowDoc, nextNarrowCount, record);
+  const oldNarrow = switchesOf(legacy.page, oldIndex, oldNarrowDoc, oldNarrowCount);
+  const nextNarrow = switchesOf(page, ix, nextNarrowDoc, nextNarrowCount);
   // The first overflowing price takes five reads in this fixture (column
   // width, bounds, scroll width, client width and ink). Count that exact
   // overhead whether it was scanned in place or on a reset copy.

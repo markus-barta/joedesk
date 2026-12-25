@@ -8,7 +8,7 @@ import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mj
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { configure, functionalWaits, load, settle, THEMES } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, load, screenshotBytes, settle, THEMES } from '../scripts/browser/shots.mjs';
 
 const eur = amount => ({ amount, currency: 'EUR' });
 const position = (desk, symbol, value, result) => ({
@@ -22,7 +22,8 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
   const browser = await launchDeskBrowser();
   let board;
   t.after(() => closeBoardRun(browser, board ? [board] : []));
-  const { snapshot, history } = scenario();
+  // Only live positions drive this panel. Seed one observation before the first push.
+  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -30), outage: [] });
   const kept = snapshot.positions.rows.filter(row => row.scope === 'keep');
   snapshot.positions.rows = [position('j', 'BAC', '200', '1'), position('joel', 'KO', '330', '-1'),
     position('joe', 'BAC', '200', '0'), position('joe', 'T', '270', '2'), ...kept];
@@ -68,8 +69,7 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
     if (process.env.JOED_QA_DIR) {
       await settle(page, `${strip}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
       const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
-      assert.ok(data, 'nonempty PNG');
-      writeFileSync(join(process.env.JOED_QA_DIR, `exposure-${view.width}-${theme}.png`), Buffer.from(data, 'base64'));
+      writeFileSync(join(process.env.JOED_QA_DIR, `exposure-${view.width}-${theme}.png`), screenshotBytes(data));
     }
   }
   board.setNow(at(NOW, 75));
