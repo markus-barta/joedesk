@@ -12,25 +12,39 @@ import { fileURLToPath } from "node:url";
 // The package check has already listed the board, verified the assets and
 // read app.js and index.html. Standalone needs only this CLI and the board.
 const root = fileURLToPath(new URL("../public/joe", import.meta.url));
-const standalone = import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
+const standalone = import.meta.main ?? (process.argv[1] && process.argv[1] !== '-' && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
 const shared = standalone ? null : (await import('./check-static.mjs')).staticCheck('check-joe-ui');
-if (standalone && realpathSync.native(root) !== root) throw new Error('public/joe: real directory required');
-const listing = shared ? await shared.list('public/joe', { withFileTypes: true }) : await readdir(root, { withFileTypes: true });
-const entries = listing.filter(({ name }) => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
+function fail(message) {
+  console.error('check-joe-ui: ' + message);
+  process.exit(1);
+}
+async function boardEntries() {
+  if (shared) return shared.list('public/joe', { withFileTypes: true });
+  try {
+    if (realpathSync.native(root) !== root) fail('public/joe: real directory required');
+    return await readdir(root, { withFileTypes: true });
+  } catch { fail('public/joe: cannot list board files'); }
+}
+const listing = await boardEntries();
+const entries = listing.filter(({ name }) => /\.(js|css|html)$/.test(name) && name !== "joe-version.js")
+  .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const names = entries.map(entry => entry.name);
 async function readSources() {
   if (shared) return shared.read(names.map(name => 'public/joe/' + name));
   const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  return Promise.all(entries.map(async entry => {
-    if (!entry.isFile()) throw new Error(`${entry.name}: regular file required`);
-    const bytes = await readFile(join(root, entry.name), { flag });
-    if (!isUtf8(bytes)) throw new Error(`${entry.name}: invalid UTF-8`);
-    return bytes.toString('utf8');
-  }));
+  for (const entry of entries) if (!entry.isFile()) fail(`${entry.name}: regular file required`);
+  const reads = await Promise.allSettled(names.map(name => readFile(join(root, name), { flag })));
+  return reads.map(({ status, value }, i) => {
+    if (status === 'rejected') fail(`${names[i]}: cannot read source`);
+    if (!isUtf8(value)) fail(`${names[i]}: invalid UTF-8`);
+    return value.toString('utf8');
+  });
 }
 const texts = await readSources();
 const sources = names.map((name, i) => [name, texts[i]]);
 const files = Object.fromEntries(sources);
+for (const name of ['app.css', 'index.html', 'terms.js', 'host.js'])
+  if (!files[name]?.trim()) fail(`${name}: nonempty source required`);
 const modules = sources.filter(([name]) => name.endsWith(".js"));
 const failures = [];
 const required = (ok, message) => { if (!ok) failures.push(message); };
@@ -112,7 +126,8 @@ for (const [name, text] of modules) {
   const code = joined.replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
   if (!COPY_MARKER.test(code)) continue;
   for (const [, quote, body] of code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)) {
-    required(!COPY_MARKER.test(body) || name === "terms.js" && /OPS-266/.test(body), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
+    const copy = name === "terms.js" ? body.replace(/\bOPS-266\b/g, '') : body;
+    required(!COPY_MARKER.test(copy), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
   }
 }
 // None of these markers can span the newline between files.
@@ -126,19 +141,29 @@ required(/KEEP_FLOOR = Object\.freeze\(\['SXR8', 'TSLA'\]\)/.test(model) && /can
 
 // Both modules are self-contained. Evaluate the checked bytes so a second
 // filesystem read cannot substitute a different dictionary or host gate.
-async function loadModule(name) {
-  try { return await import('data:text/javascript;base64,' + Buffer.from(files[name]).toString('base64')); }
-  catch { throw new Error(`${name}: invalid UI module`); }
+const modulesToLoad = ['terms.js', 'host.js'];
+const loaded = await Promise.allSettled(modulesToLoad.map(name =>
+  import('data:text/javascript;base64,' + Buffer.from(files[name]).toString('base64'))));
+for (const [i, result] of loaded.entries()) {
+  if (result.status === 'rejected') fail(`${modulesToLoad[i]}: invalid UI module`);
 }
-const [{ TERMS }, { isCanonicalJoeHost }] = await Promise.all(["terms.js", "host.js"].map(loadModule));
+const [{ value: { TERMS } }, { value: { isCanonicalJoeHost } }] = loaded;
+if (!TERMS || typeof TERMS !== 'object' || Array.isArray(TERMS)) fail('terms.js: invalid term dictionary');
+if (typeof isCanonicalJoeHost !== 'function') fail('host.js: invalid host gate');
 const used = new Set();
 for (const [, text] of [...modules, ["index.html", files["index.html"]]]) {
   for (const [, key] of text.matchAll(/(?:term|learnBtn|scopeInfo)\('([a-z0-9]+)'/g)) used.add(key);
   for (const [, key] of text.matchAll(/data-term="([a-z0-9]+)"/g)) used.add(key);
 }
-for (const key of used) required(Object.hasOwn(TERMS, key) && TERMS[key], `term "${key}" has no explanation`);
+for (const key of used) {
+  const term = Object.hasOwn(TERMS, key) && TERMS[key];
+  required(Array.isArray(term) && typeof term[1] === 'string' && term[1].trim(), `term "${key}" has no explanation`);
+}
 
-required(isCanonicalJoeHost("cs0.barta.cm") && isCanonicalJoeHost("hsb1.lan") && !isCanonicalJoeHost("example.com"), "host gate: the production host is canonical");
+try {
+  required(isCanonicalJoeHost("cs0.barta.cm") === true && isCanonicalJoeHost("hsb1.lan") === true &&
+    isCanonicalJoeHost("example.com") === false, "host gate: the production host is canonical");
+} catch { fail('host.js: invalid host gate'); }
 
 const desk = files["desk.js"] ?? "";
 const kept = desk.indexOf("function keptHtml");

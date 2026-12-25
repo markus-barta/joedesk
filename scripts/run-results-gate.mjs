@@ -14,6 +14,7 @@ const script = fileURLToPath(new URL('./browser-p4.mjs', import.meta.url));
 // Only the status, host zone and output directory vary between runs of
 // the same mode. Always report the unfocused subset, even for focused runs.
 export function planZoneRuns(zones, allViews, { only = [], deferBudget = false } = {}) {
+  if (!Array.isArray(zones) || !zones.length) throw new Error('Results gate needs at least one zone');
   // Validate the inventory and focus once. Only build listings for modes
   // that will actually run. Budget deferral cannot change the static subset.
   const full = selectP4Views({ only, deferBudget }, allViews);
@@ -26,7 +27,7 @@ export function planZoneRuns(zones, allViews, { only = [], deferBudget = false }
     if (!modes.has(run.mode)) {
       const views = run.mode === 'full' ? full : only.length ? full.filter(inZoneSubset) : baseline;
       modes.set(run.mode, {
-        summary: views === baseline ? subset : summarize(views),
+        summary: views === baseline ? subset : summarize(views.length === allViews.length ? allViews : views),
         listing: views.map(v => `- \`${v.name}\` — ${v.checks} checks; ${v.reason}`).join('\n'),
       });
     }
@@ -43,7 +44,7 @@ export function runResultsGate(args, {
   const zones = parseResultsGateArgs(args);
   const allViews = createP4Views(realResultsFixtureNames());
   const { plan, subset } = planZoneRuns(zones, allViews, {
-    only: (env.JOED_P4_ONLY ?? '').split(',').filter(Boolean),
+    only: env.JOED_P4_ONLY ? env.JOED_P4_ONLY.split(',') : [],
     deferBudget: env.JOED_DEFER_BUDGET === '1',
   });
   mkdirSync(qaRoot, { recursive: true });
@@ -84,7 +85,8 @@ ${subset.groups.map(g => `| ${g.name} | ${g.sensitive} | ${g.independent} |`).jo
     const passed = result?.status === 0 && !result.error && !result.signal;
     run.status = passed ? 'passed' : 'failed';
     index();
-    if (result?.error) console.error(`Results gate: ${run.timeZone} failed to start: ${result.error.message}`);
+    if (result?.error?.code === 'ETIMEDOUT') console.error(`Results gate: ${run.timeZone} timed out`);
+    else if (result?.error) console.error(`Results gate: ${run.timeZone} failed to start: ${result.error.message}`);
     if (result?.signal) console.error(`Results gate: ${run.timeZone} terminated by ${result.signal}`);
     if (!passed) return Number.isInteger(result?.status) && result.status > 0 && result.status <= 255 ? result.status : 1;
   }
