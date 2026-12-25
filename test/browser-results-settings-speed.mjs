@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { NOW, at } from '../scripts/browser/board.mjs';
-import { createResultsView, openResultsBoard } from '../scripts/browser/results.mjs';
-import { serveResults } from '../scripts/browser/results-budget.mjs';
+import { NOW, at, valid } from '../scripts/browser/board.mjs';
+import { createResultsView, largeResults, openResultsBoard, refreshResults, toggleReport, withTradeSummaries } from '../scripts/browser/results.mjs';
+import { runResultsBudget, serveResults } from '../scripts/browser/results-budget.mjs';
 import { controlCentre, createSettingsSweep } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 test('only same-board loads need a blank, and a ready previous board cannot satisfy the wait', async t => {
   const url = 'http://fixture/joe/', events = [];
-  let now = 0;
+  let now = 0, target;
   const polls = [];
   t.mock.method(performance, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (fn, delay) => {
@@ -22,6 +22,7 @@ test('only same-board loads need a blank, and a ready previous board cannot sati
     location: new URL('http://previous/joe/#results'),
     document: {
       readyState: 'complete', documentElement: { dataset: { ready: '1' } }, body: { dataset: { screen: 'results' } },
+      getElementById(id) { assert.equal(id, 'resultsSummary'); return { hidden: false }; },
       fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
     },
   };
@@ -34,6 +35,7 @@ test('only same-board loads need a blank, and a ready previous board cannot sati
       }
       assert.equal(method, 'Page.navigate');
       events.push(params.url);
+      target = params.url;
       if (params.url === 'about:blank') context.location = new URL(params.url);
     },
     async evaluate(source) {
@@ -41,7 +43,7 @@ test('only same-board loads need a blank, and a ready previous board cannot sati
       if (source.includes('dataset.ready') && !result) {
         events.push('pending');
         if (context.location.origin !== new URL(url).origin) {
-          context.location = new URL(url + '#results?period=week&desk=all');
+          context.location = new URL(target.endsWith('#desk') ? target : url + '#results?period=week&desk=all');
         } else context.document.body.dataset.screen = 'desk';
       }
       return result;
@@ -54,6 +56,93 @@ test('only same-board loads need a blank, and a ready previous board cannot sati
   assert.deepEqual(events, ['mouse', 'about:blank', url + '#desk', 'pending', 'pending', 'fonts']);
   assert.equal(polls.length, 3);
   assert.ok(polls.every(delay => delay > 0 && delay <= 16), 'each pending document retries within one frame');
+});
+
+test('Results navigation reports both setup errors and never navigates a partially configured tab', async () => {
+  const pointer = Error('cannot move'), origin = Error('lost document');
+  await assert.rejects(openResultsBoard({
+    s(method) { assert.equal(method, 'Input.dispatchMouseEvent'); throw pointer; },
+    async evaluate() { throw origin; },
+  }, 'http://fixture/joe/', 'results'), { errors: [pointer, origin] });
+});
+
+test('report refresh waits for the clock and record, painting late content without repeating either read', async () => {
+  for (const late of [false, true]) {
+    const events = [], clock = Promise.withResolvers();
+    let ready = !late;
+    const context = {
+      window: { __joedesk: { refresh(kind) { events.push(kind); if (kind === 'state') return clock.promise; } } },
+      ready() { events.push('ready'); const result = ready; ready = true; return result; },
+      requestAnimationFrame(fn) { events.push('frame'); fn(); },
+      setTimeout(fn, delay) { events.push(delay); fn(); },
+    };
+    const page = { evaluate(script) { events.push('evaluate'); return runInNewContext(script, context); } };
+    functionalWaits(page);
+    const done = refreshResults(page, 'ready()');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, ['evaluate', 'state', 'results']);
+    clock.resolve();
+    await done;
+    assert.deepEqual(events, ['evaluate', 'state', 'results', 'ready',
+      ...(late ? ['evaluate', 'ready', 'evaluate'] : []), 'frame', 'frame', 0]);
+  }
+});
+
+test('a report disclosure clears its timer and listener on success, missing events and failed clicks', async () => {
+  for (const mode of ['opened', 'timeout', 'failed', 'missing']) {
+    let listener, timer;
+    const panel = {
+      querySelector() { return { click() {
+        if (mode === 'failed') throw Error('click failed');
+        if (mode === 'timeout') timer();
+        else listener();
+      } }; },
+      addEventListener(type, fn) { assert.equal(type, 'toggle'); listener = fn; },
+      removeEventListener(type, fn) { assert.equal(fn, listener); listener = null; },
+    };
+    const done = runInNewContext(`(${toggleReport})('#fees')`, {
+      document: { querySelector: () => mode === 'missing' ? null : panel },
+      setTimeout(fn, delay) { assert.equal(delay, 15000); timer = fn; return 42; },
+      clearTimeout(id) { assert.equal(id, 42); timer = null; },
+    });
+    if (mode === 'opened') await done;
+    else await assert.rejects(done, mode === 'failed' ? /click failed/ : mode === 'missing' ? /Missing.*#fees/ : /Timed out.*#fees/);
+    assert.ok(!listener && !timer);
+  }
+});
+
+test('budget session totals match independent Vienna-date accounting including empty desks and repeated templates', () => {
+  const desks = Object.fromEntries(valid.data.desks.map(desk => [desk.id, desk]));
+  const record = largeResults(NOW, 380, { points: [{ t: at(NOW, -86400), desks }] });
+  const expected = structuredClone(record.days);
+  withTradeSummaries(record);
+  assert.deepEqual(record.days, expected);
+  assert.ok(expected.some(day => Object.values(day.desks).some(desk => !desk.trades)));
+});
+
+test('Results budget retains load, observer removal and interceptor cleanup failures in order', async () => {
+  const failures = ['load', 'observer', 'interceptor'].map(message => Error(message));
+  const run = runInNewContext(`(${runResultsBudget})`, {
+    validateCalibration() {}, PROBE_CALIBRATION: {}, CI_GUARD: {}, NOW, at,
+    scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }), TextEncoder,
+    VIEWPORTS: [VIEWPORTS[0]], configure() {}, captureReferenceProbe() {}, waitFor() {},
+    attemptGuard: () => ({ limitMs: {} }), load() { throw failures[0]; },
+  });
+  const page = { s(method, params) {
+    if (method === 'Page.addScriptToEvaluateOnNewDocument') return { identifier: 'observer' };
+    assert.equal(method, 'Page.removeScriptToEvaluateOnNewDocument');
+    assert.equal(params.identifier, 'observer');
+    throw failures[1];
+  } };
+  await assert.rejects(run({
+    page, limits: {}, probe: assert.fail, sampleLoad() {}, waitForQuiet: assert.fail,
+    newBoard: () => ({ setNow() {}, push: () => ({ status: 200 }) }),
+    serve: () => async () => { throw failures[2]; },
+  }), error => {
+    assert.equal(error.name, 'AggregateError');
+    assert.deepEqual([...error.errors], failures);
+    return true;
+  });
 });
 
 test('a reused Results view awaits the state render, fonts and header paint in one browser call', async () => {

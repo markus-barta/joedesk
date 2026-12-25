@@ -12,8 +12,8 @@ import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR, TOKEN, NOW, at } from './browser/board.mjs';
 import { closeBoardRun } from './browser/board-run.mjs';
-import { VIEWPORTS, THEMES, configure, go, load as loadPage, settle, waitFor, functionalWaits, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
+import { VIEWPORTS, THEMES, configure, go, load as loadPage, runBoth, settle, waitFor, functionalWaits, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { clickDeskDisclosures, setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, collapsedMoneySummariesOk, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
 import { createGate, createLiveGateView, readAfterPaint, shifted, tabThroughGate, WIDE_FONT } from './browser/gate.mjs';
 import { designFleet, designActions, cashSessionSnapshot, switchSetSnapshot, longFleet } from './browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from './browser/settings-run.mjs';
@@ -41,11 +41,6 @@ const { headerHealth } = await import('../public/joe/desk.js');
 const { REASON_COPY } = await import('../public/joe/health.js');
 const { age } = await import('../public/joe/format.js');
 
-const QA_DIR = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p5');
-mkdirSync(QA_DIR, { recursive: true });
-const AUDIT = readFileSync(new URL('./browser/audit.js', import.meta.url), 'utf8');
-const { results, shots, check, shot, auditScreen } = createGate(QA_DIR);
-const timing = createGroupTiming({ results, shots });
 const ONLY = (process.env.JOED_P5_ONLY ?? '').split(',').map(name => name.trim()).filter(Boolean);
 const pendingGroups = new Set(ONLY);
 const run = name => {
@@ -60,6 +55,18 @@ const run = name => {
 function verifySelection() {
   if (pendingGroups.size) throw new Error(`Unknown JOED_P5_ONLY groups: ${[...pendingGroups].join(', ')}`);
 }
+
+// Reject a typo before launching Chrome or running any valid groups in
+// the same filter. verifySelection also guards against a skipped group.
+const groups = new Set(['design', 'phase-b', 'not-exact', 'cash', 'positions', 'executor', 'review-focus',
+  'edit', 'stale', 'failure', 'long', 'draft', 'missing', 'gate', 'appearance', 'focus', 'sweep']);
+const unknown = ONLY.filter(name => !groups.has(name));
+if (unknown.length) throw new Error(`Unknown JOED_P5_ONLY groups: ${unknown.join(', ')}`);
+const QA_DIR = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p5');
+mkdirSync(QA_DIR, { recursive: true });
+const AUDIT = readFileSync(new URL('./browser/audit.js', import.meta.url), 'utf8');
+const { results, shots, check, shot, auditScreen } = createGate(QA_DIR);
+const timing = createGroupTiming({ results, shots });
 
 // The executor now has room for review-focus. On three browsers that
 // frees the sweep worker to take long values off the main browser.
@@ -94,15 +101,34 @@ let sends = 0;
 let route = null;
 function handleRequest(m) {
   if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
-  const id = { requestId: m.params.requestId }, r = route;
-  if (!r || !m.params.request.url.includes(r.match)) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
-  Promise.resolve(r.answer(m.params.request)).then(a => {
-    if (a.fail) return browser.send('Fetch.failRequest', { ...id, errorReason: a.fail }, m.sessionId);
-    return browser.send('Fetch.fulfillRequest', { ...id, responseCode: a.status ?? 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, ...(a.headers ?? [])],
+  return answerRequest(m, route);
+}
+async function answerRequest(m, r) {
+  const id = { requestId: m.params.requestId };
+  try {
+    if (!r || !m.params.request.url.includes(r.match)) return await browser.send('Fetch.continueRequest', id, m.sessionId);
+    const a = await r.answer(m.params.request);
+    if (a.fail) return await browser.send('Fetch.failRequest', { ...id, errorReason: a.fail }, m.sessionId);
+    await browser.send('Fetch.fulfillRequest', { ...id, responseCode: a.status ?? 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, ...(a.headers ?? [])],
       body: Buffer.from(J(a.body)).toString('base64') }, m.sessionId);
-  }).catch(() => {});
+  } catch (error) {
+    // CDP observes listener rejections. An active request should fail
+    // immediately with its fixture, not time out waiting for a render.
+    if (page.owns(m.sessionId)) throw new Error(`P5 interception failed for ${r?.match ?? 'pass-through'}`, { cause: error });
+  }
 }
 const intercept = async next => { route = next; await page.setFetch(next ? [{ urlPattern: `*${next.match}*` }] : null); };
+
+// Serialized into Chrome. A manual read can join an automatic poll started
+// before the cash fixture changed. Compare the resource timing against
+// the native clock since the app's performance.now is frozen.
+async function refreshCashState() {
+  const start = Performance.prototype.now.call(performance);
+  await window.__joedesk.refresh('state');
+  const url = new URL('./state.json', location.href).href;
+  const read = performance.getEntriesByName(url, 'resource').at(-1);
+  if (read && read.startTime < start) await window.__joedesk.refresh('state');
+}
 
 const fixtures = createSettingsFixtures();
 let designHistory;
@@ -120,7 +146,7 @@ async function designBoard({ fleet = designFleet(), actions = designActions(), r
   return b;
 }
 // Executor cases keep the same board time, generation, week and fleet.
-// Every push, including the reset before each new document, is a complete
+// Every push, including the reset before each new visit, is a complete
 // observation built from the healthy fixture. Only the sequence advances.
 function executorFeed(board, snapshot) {
   let seq = snapshot.seq;
@@ -139,6 +165,35 @@ function executorFeed(board, snapshot) {
 }
 
 const served = async b => (await fetch(`${b.url}fleet-config.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
+
+// Executor ends on System with the same fleet, log and week. The next
+// visit still pushes a healthy state, with a new document for phone copy.
+function executorVisits(board, feed) {
+  let mobile;
+  return async (viewport, theme) => {
+    const reuse = mobile === viewport.mobile;
+    mobile = undefined;
+    if (reuse) {
+      await runBoth(() => feed.reset(), () => configure(page, viewport, theme));
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+      await settle(page, `
+        window.scrollTo(0, 0);
+        await window.__joedesk.refresh('state');
+        await document.fonts.ready;
+      `);
+    } else {
+      await feed.reset();
+      await openSettings(board, viewport, theme);
+      await go(page, 'system');
+    }
+    if (!await ev(`document.body.dataset.screen === 'system' &&
+      document.getElementById('hdrHealth').dataset.reason === 'board_ok' &&
+      document.querySelector('#rtRows .rt-row:nth-child(4) .val')?.innerText.includes('Running')`)) {
+      throw new Error(`${viewport.name} ${theme}: executor did not reset to healthy System`);
+    }
+    mobile = viewport.mobile;
+  };
+}
 
 // ---------- Page helpers ----------
 const ev = expr => page.evaluate(expr).then(copyText);
@@ -342,9 +397,10 @@ async function settingFormChecks(tag, viewport, theme, fleet, connections) {
 // ---------- 1 · Clean: the design settings at every viewport and theme ----------
 const workers = startGroupWorkers(import.meta.url, p5Batches(ONLY), { timing, results, shots });
 const runErrors = [];
+let listening = false;
 try {
   // Launch alongside the workers and cover partial setup with the same teardown.
-  browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
+  browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1', commandTimeout: 60000 });
   const engine = await browser.send('Browser.getVersion');
   reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, Node ${process.version}`;
   page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
@@ -361,6 +417,7 @@ try {
   await page.s('Emulation.setTimezoneOverride', { timezoneId: 'UTC' });
   await page.s('Emulation.setLocaleOverride', { locale: 'en-US' });
   browser.on(handleRequest);
+  listening = true;
   if (run('design')) {
     const fleet = designFleet();
     const b = await designBoard({ fleet });
@@ -565,7 +622,7 @@ try {
           b.setNow(next.generatedAt);
           await b.push(next);
           b.setNow(at(next.generatedAt, 9));
-          await settle(page, 'await window.__joedesk.refresh()');
+          await settle(page, "await window.__joedesk.refresh('state')");
         }
         const neutral = reason === 'not_exact_yet';
         if (viewport.width <= 480) {
@@ -665,7 +722,7 @@ try {
           else if (phase !== 'value') await push(phase === 'recovered' ? 'value' : phase, 120 + ['null', 'not-exact', 'session', 'rev7', 'recovered'].indexOf(phase) * 30);
           // Await the real refresh, then read the cash label and surrounding
           // geometry together after both frames, before a tick can intervene.
-          const { after, ...seen } = await readAfterPaint(page, 'await window.__joedesk.refresh()', `(() => {
+          const { after, ...seen } = await readAfterPaint(page, `await (${refreshCashState})()`, `(() => {
             const e = [...document.querySelectorAll('[data-cash="${cashKey}"]')].find(__audit.visible), parent = document.querySelector(${J(selector)});
             const r = e.getBoundingClientRect(), p = parent.getBoundingClientRect(), range = document.createRange(); range.selectNodeContents(e);
             const glyphs = [...range.getClientRects()].map(g => ({ left: g.left, right: g.right, top: g.top, bottom: g.bottom }));
@@ -704,8 +761,12 @@ try {
             (screen !== 'desk' || baseline.length === deskBoxes.length) && expectedBoxes.length === after.length && !moved.length, { moved, expectedBoxes, after });
           if (screen === 'desk' && viewport.width <= 480) {
             // Opening just the account shows the full Cash reason even when every other section is closed.
-            await setDeskDisclosures(page, false);
-            await click('[data-desk-disclosure="whole"]');
+            // Both disclosure changes are synchronous. Paint the final state
+            // after reopening the account, then measure the visible reason.
+            await settle(page, `
+              (${clickDeskDisclosures})(false);
+              document.querySelector('[data-desk-disclosure="whole"]').click();
+            `);
             const collapsed = await phoneDeskSnapshot(page).then(copyText);
             const account = collapsed.account;
             check('phone-first', `${tag}: scrolling to the open whole account shows every non-green cash reason`,
@@ -756,7 +817,7 @@ try {
       snapshot.positions.rows.unshift({ ...structuredClone(unmapped), updatedAt: NOW });
       const withUnmapped = await b.push(snapshot);
       check('desk-unmapped', `${tag}: real ingress accepts a null desk with its own reason`, withUnmapped.status === 200, withUnmapped);
-      await settle(page, 'await window.__joedesk.refresh()');
+      await settle(page, "await window.__joedesk.refresh('state')");
       await waitFor(page, `document.querySelector('#positions [data-desk=""] .name > span[aria-label]')`);
       const after = await figures();
       check('desk-unmapped', `${tag}: desk cards, Today and account figures exclude the unmapped row`, J(before.values) === J(after.values), { before, after });
@@ -848,10 +909,9 @@ try {
     const executorViewports = [...VIEWPORTS, { ...PHONE, name: '360', width: 360 }];
     const b = await designBoard(), snapshot = fixtures.snapshot();
     const executor = executorFeed(b, snapshot);
+    const showExecutor = executorVisits(b, executor);
     for (const viewport of executorViewports) for (const theme of THEMES) {
-      await executor.reset();
-      await openSettings(b, viewport, theme);
-      await go(page, 'system');
+      await showExecutor(viewport, theme);
       // Measure the font Chrome actually renders on this runner; the CSS
       // family list alone would hide a Linux fallback behind SF Pro.
       const { root } = await page.s('DOM.getDocument');
@@ -919,32 +979,45 @@ try {
       }
       // The production status renderer: every ranked reason, in the same
       // viewport/font. Fixed geometry, complete title/name, and one-line clamp.
-      const header = await ev(`document.getElementById('hdrHealth').innerHTML`);
       const ctx = { feeds: { data: { value: snapshot, receivedAt: NOW, generatedAdvancedAt: NOW } },
         states: { gateway: { state: 'fresh', ageSeconds: 179 } }, now: at(NOW, 9) };
       const reference = headerHealth(ctx, { reason: 'board_ok', tone: 'green', statusTone: 'ok' });
-      for (const h of healthCases) {
-        const view = headerHealth(ctx, { ...h, tone: h.statusTone === 'ok' ? 'green' : h.statusTone === 'bad' ? 'red' : 'yellow' });
-        const measured = await ev(`(${afterStableLayout.toString()})(${J(geometrySelectors)}, layout => {
-          // Settle the live page first, then compare both synthetic labels in
-          // this same frame. An awaited frame between them lets a live tick
-          // replace the test's label with the board's real health state.
-          const button = document.getElementById('hdrHealth');
-          button.innerHTML = ${J(reference.html)};
-          const before = __audit.rects(${J(geometrySelectors)});
-          button.innerHTML = ${J(view.html)};
-          button.title = ${J(view.title)}; button.setAttribute('aria-label', ${J(view.label)});
-          const after = __audit.rects(${J(geometrySelectors)}), label = button.querySelector('b');
-          const row = document.querySelector('.top-in'), rowBox = row.getBoundingClientRect();
-          const first = row.querySelector('.brand').getBoundingClientRect(), last = document.getElementById('themeBtn').getBoundingClientRect();
-          const css = getComputedStyle(row);
-          return { before, after, headerLayout: (${headerLayout.toString()})(),
-            clamps: __audit.clamps().filter(c => c.text === label.innerText.trim().slice(0, 60)),
-            title: button.title, name: button.getAttribute('aria-label'), icon: button.querySelector(':scope > svg use').getAttribute('href'),
-            height: { header: rowBox.height, button: button.getBoundingClientRect().height },
-            inset: { left: first.left - rowBox.left, right: rowBox.right - last.right, paddingLeft: css.paddingLeft, paddingRight: css.paddingRight },
-            horizontal: __audit.horizontal(), clipping: __audit.clipping(), settled: layout };
+      const views = healthCases.map(h => headerHealth(ctx, { ...h,
+        tone: h.statusTone === 'ok' ? 'green' : h.statusTone === 'bad' ? 'red' : 'yellow' }));
+      // One stable live layout per viewport/theme. Compare each pair in
+      // that same frame, then restore the live button before any crop or tick.
+      async function measureHeaders(view) {
+        const measured = await ev(`(${afterStableLayout.toString()})(${J(geometrySelectors)}, () => {
+          const button = document.getElementById('hdrHealth'), views = ${J(view)};
+          const html = button.innerHTML, title = button.getAttribute('title'), name = button.getAttribute('aria-label');
+          const restore = (key, value) => value === null ? button.removeAttribute(key) : button.setAttribute(key, value);
+          const measure = view => {
+            button.innerHTML = ${J(reference.html)};
+            const before = __audit.rects(${J(geometrySelectors)});
+            button.innerHTML = view.html;
+            button.title = view.title; button.setAttribute('aria-label', view.label);
+            const after = __audit.rects(${J(geometrySelectors)}), label = button.querySelector('b');
+            const row = document.querySelector('.top-in'), rowBox = row.getBoundingClientRect();
+            const first = row.querySelector('.brand').getBoundingClientRect(), last = document.getElementById('themeBtn').getBoundingClientRect();
+            const css = getComputedStyle(row), headerLayout = (${headerLayout.toString()})();
+            return { before, after, headerLayout, clamps: __audit.clamps([label]),
+              title: button.title, name: button.getAttribute('aria-label'), icon: button.querySelector(':scope > svg use').getAttribute('href'),
+              height: { header: rowBox.height, button: button.getBoundingClientRect().height },
+              inset: { left: first.left - rowBox.left, right: rowBox.right - last.right, paddingLeft: css.paddingLeft, paddingRight: css.paddingRight },
+              horizontal: headerLayout.horizontal, clipping: __audit.clipping() };
+          };
+          try { return Array.isArray(views) ? views.map(measure) : measure(views); }
+          finally {
+            button.innerHTML = html;
+            restore('title', title);
+            restore('aria-label', name);
+          }
         })`);
+        return measured;
+      }
+      const measurements = await measureHeaders(views);
+      for (const [index, h] of healthCases.entries()) {
+        const measured = measurements[index], view = views[index];
         check('executor-health', `${viewport.name} ${theme} ${h.reason}: one line with complete accessible sentence and no overflow`,
           measured.clamps.length === 1 && measured.clamps.every(c => c.ok) && measured.title === view.sentence && measured.name === view.label &&
           measured.horizontal.scroll <= measured.horizontal.client && !measured.clipping.length, measured);
@@ -956,7 +1029,6 @@ try {
         if (viewport.mobile && headerCrops.has(h.reason)) await captureHeaderCrop(page, view,
           selector => crop(selector, `${viewport.name}-${theme}-header-${headerCrops.get(h.reason)}`));
       }
-      await ev(`document.getElementById('hdrHealth').innerHTML = ${J(header)}`);
       const rendersBefore = await ev('(() => { const before = window.__joedesk.renders; return window.__joedesk.refresh().then(() => before); })()');
       let renderWait = null;
       try { await waitFor(page, `window.__joedesk.renders > ${rendersBefore}`, 5000); } catch (error) { renderWait = error.message; }
@@ -1805,6 +1877,12 @@ try {
   runErrors.push(error);
 } finally {
   timing.enter('cleanup');
+  if (listening) {
+    try { if (route) await intercept(null); }
+    catch (error) { runErrors.push(error); }
+    try { browser.off(handleRequest); }
+    catch (error) { runErrors.push(error); }
+  }
   await closeBoardRun(browser, boards, { workers, runErrors });
 }
 const timePerGroup = workers.finish();

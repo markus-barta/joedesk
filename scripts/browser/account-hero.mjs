@@ -71,7 +71,9 @@ export function accountState(view) {
 export async function readAccountRanges(selectors, read) {
   const readings = [];
   for (const r of ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M']) {
-    document.querySelector(`#acctRanges [data-acct-range="${r}"]`).click();
+    const button = document.querySelector(`#acctRanges [data-acct-range="${r}"]`);
+    if (!button) throw new Error('Missing account range control: ' + r);
+    button.click();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     readings.push({ r, state: read('range'), boxes: __audit.rects(selectors) });
   }
@@ -83,11 +85,23 @@ async function click(page, at) {
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
   await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
 }
-async function drag(page, from, to, steps = 6) {
+export async function dragAccountStrip(page, from, to, steps = 6) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y });
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1 });
-  for (let i = 1; i <= steps; i++) await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (to.x - from.x) * i / steps, y: from.y, button: 'left', buttons: 1 });
-  await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+  let x = from.x;
+  const failures = [];
+  try {
+    for (let i = 1; i <= steps; i++) {
+      const next = from.x + (to.x - from.x) * i / steps;
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: next, y: from.y, button: 'left', buttons: 1 });
+      x = next;
+    }
+  } catch (error) { failures.push(error); }
+  // Release at the last confirmed position even if a movement failed.
+  try { await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: failures.length ? from.y : to.y, button: 'left', clickCount: 1 }); }
+  catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Account strip drag and release failed');
 }
 const wheel = (page, at, { deltaX = 0, deltaY = 0, modifiers = 0 } = {}) => page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX, deltaY, modifiers });
 // Keys with their virtual key codes: Chrome moves focus on Tab only with one.
@@ -98,7 +112,7 @@ async function press(page, key, modifiers = 0) {
   await page.s('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
-export async function accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url }) {
+export async function accountHeroChecks({ page, viewport, theme, check, rects, moves, snapshot, load, url }) {
   const tag = `${viewport.name} ${theme} whole account`;
   const readState = view => `(${accountState})(${JSON.stringify(view)})`;
   const state = (view = 'chart') => page.evaluate(readState(view));
@@ -109,11 +123,11 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   // Desk has already settled after the theme check. Only a late worker
   // response can require another wait before reading the initial view.
   const historyReady = "document.getElementById('acctHero').dataset.history === 'ok'";
-  if (!await page.evaluate(historyReady)) {
+  let s = await page.evaluate(`${historyReady} ? ${readState('initial')} : null`);
+  if (!s) {
     await waitFor(page, historyReady, 5000);
-    await settle(page);
+    s = await paintedState('initial');
   }
-  let s = await state('initial');
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
   check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks at every width, with its value from the feed`,
     s.history === 'ok' && s.hero.top > s.desks.bottom && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
@@ -172,8 +186,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="All"]').focus()`);
   await press(page, 'Tab');
   await press(page, 'ArrowLeft');
-  await settle(page);
-  const reading = await page.evaluate(`(() => { const tip = document.getElementById('acctTip'), live = document.getElementById('acctLive');
+  const reading = await readAfterPaint(page, '', `(() => { const tip = document.getElementById('acctTip'), live = document.getElementById('acctLive');
     return { focused: document.activeElement?.id, on: tip.classList.contains('on'), tip: tip.innerText.replace(/\\s+/g, ' ').trim(), live: live.textContent.replace(/\\s+/g, ' ').trim(),
       name: document.getElementById('acctChart').getAttribute('aria-label'), help: document.getElementById(document.getElementById('acctChart').getAttribute('aria-describedby'))?.textContent ?? '' }; })()`);
   check('JOED-156', `${tag}: Tab reaches the chart; Left reads a recorded value aloud with the tooltip's own words`,
@@ -258,7 +271,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     check('JOED-156', `${tag}: the overview strip shows everything loaded and the window`, panned.stripOn && near(panned.k1 - panned.k0, 3 * DAY, 10 * 60e3) &&
       near(panned.win.left - panned.track.left, (panned.x0 - panned.k0) / (panned.k1 - panned.k0) * panned.track.width, 3), panned);
     const mid = { x: panned.win.left + panned.win.width / 2, y: panned.track.top + panned.track.height / 2 - panned.scrollY };
-    await drag(page, mid, { x: mid.x - 40, y: mid.y });
+    await dragAccountStrip(page, mid, { x: mid.x - 40, y: mid.y });
     const dragged = await paintedState();
     const perPx = (dragged.k1 - dragged.k0) / dragged.track.width;
     check('JOED-156', `${tag}: dragging the strip's window 40 px moves the chart by 40 px of strip time`, near(panned.x0 - dragged.x0, 40 * perPx, 4 * perPx) && near(dragged.x1 - dragged.x0, panned.x1 - panned.x0, 1000), { panned, dragged, perPx });
@@ -268,8 +281,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     check('JOED-156', `${tag}: End on the strip's window returns to the newest value`, near(end.x1, end.k1, 1000), end);
     await page.evaluate('document.activeElement?.blur()');
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
-    await settle(page);
-    const tip = await page.evaluate(`(() => { const t = document.getElementById('acctTip'); return { on: t.classList.contains('on'), ...__audit.opaque(t), text: t.innerText }; })()`);
+    const tip = await readAfterPaint(page, '', `(() => { const t = document.getElementById('acctTip'); return { on: t.classList.contains('on'), ...__audit.opaque(t), text: t.innerText }; })()`);
     check('AC-41', `${tag}: the account chart's tip is opaque and names the time and value`, tip.on && tip.bgAlpha === 1 && tip.opacity === 1 && /Vienna time/.test(tip.text) && /€/.test(tip.text), tip);
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
     await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
@@ -279,7 +291,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
     // The strip's end edge dragged far left on 1M: the closes keep three days.
     s = await range('1M');
-    await drag(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 - s.scrollY }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 - s.scrollY }, 10);
+    await dragAccountStrip(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 - s.scrollY }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 - s.scrollY }, 10);
     const narrow = await paintedState();
     check('JOED-156', `${tag}: dragging the strip's end edge keeps the closes' three days`, narrow.source === 'daily' && near(narrow.x1 - narrow.x0, 3 * DAY, 60e3) && !narrow.pressed.length, narrow);
     // Remembered in this browser: a reload shows no hint.
@@ -289,8 +301,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     // The Settings link, a plain link the router follows, opens the account start.
     const link = await page.evaluate(`(() => { const a = document.querySelector('#acctSub a.set-link'); a.scrollIntoView({ block: 'center' }); const r = a.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, href: a.getAttribute('href') }; })()`);
     await click(page, link);
-    await settle(page);
-    const opened = await page.evaluate(`({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
+    const opened = await readAfterPaint(page, '', `({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
     check('JOED-156', `${tag}: "set in Settings" opens Settings at the account start, with focus on its heading`, opened.focus === 'h-account' && link.href === '#settings/set-account' && opened.on && opened.top >= 0 && opened.top < 300 && /^#settings/.test(opened.hash), { link, opened });
     await returnToDesk(page);
   }
@@ -309,9 +320,13 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     /^EUR is the base currency of the whole Interactive Brokers paper account\. Kept holdings count only in this total\. Each is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
   const withDetails = await rects(controls);
   await press(page, 'Escape');
-  await settle(page);
+  const closedDetails = await readAfterPaint(page, '', `({
+    closed: document.activeElement?.id === 'acctDetailsBtn' && document.activeElement.getAttribute('aria-expanded') === 'false' &&
+      !document.activeElement.hasAttribute('aria-describedby') && !document.querySelector('#tip.on'),
+    boxes: __audit.rects(${JSON.stringify(controls)})
+  })`);
   check('AC-39', `${tag}: Escape closes account details and returns focus to the info button`,
-    await page.evaluate(`document.activeElement?.id === 'acctDetailsBtn' && document.activeElement.getAttribute('aria-expanded') === 'false' && !document.activeElement.hasAttribute('aria-describedby') && !document.querySelector('#tip.on')`));
-  const shift = [...moves(beforeDetails, withDetails), ...moves(beforeDetails, await rects(controls))];
+    closedDetails.closed);
+  const shift = [...moves(beforeDetails, withDetails), ...moves(beforeDetails, closedDetails.boxes)];
   check('no-shift', `${tag}: account details leaves the range pills and chart in place`, !shift.length, shift);
 }

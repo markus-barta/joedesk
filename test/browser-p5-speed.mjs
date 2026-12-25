@@ -45,6 +45,40 @@ test('P5 reports the setup failure together with every independent cleanup failu
   });
 });
 
+test('P5 drains routing and removes its listener even when both the check and Fetch cleanup fail', async () => {
+  const events = [], run = Error('check failed'), disable = Error('disable failed');
+  const handleRequest = () => {};
+  const browser = {
+    send: () => ({}), on(fn) { assert.equal(fn, handleRequest); events.push('on'); },
+    off(fn) { assert.equal(fn, handleRequest); events.push('off'); },
+    close() { events.push('close'); },
+  };
+  await assert.rejects(setupRun({
+    launch: () => browser, openPage: () => ({ s() {} }), functionalWaits, handleRequest,
+    AUDIT: '', route: {}, run() { throw run; },
+    async intercept(next) { assert.equal(next, null); events.push('disable'); throw disable; },
+    workers: { join() { events.push('join'); } }, timing: { enter() {} },
+  }), { errors: [run, disable] });
+  assert.deepEqual(events, ['on', 'disable', 'off', 'close', 'join']);
+});
+
+test('P5 propagates active fixture failures to the CDP listener with their route and cause', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('function handleRequest('), source.indexOf('const intercept ='));
+  const failure = Error('inbox unavailable');
+  let owned = true;
+  const handle = runInNewContext(code + 'handleRequest', {
+    page: { owns: () => owned }, route: { match: 'propagate', async answer() { throw failure; } },
+  });
+  const event = { method: 'Fetch.requestPaused', params: { request: { url: 'http://fixture/joe/fleet-config/propagate' } } };
+  assert.equal(handle({ method: 'Runtime.consoleAPICalled' }), undefined);
+  await assert.rejects(handle(event), { message: /propagate/, cause: failure });
+  const detached = handle(event);
+  owned = false;
+  await detached;
+  assert.equal(handle(event), undefined);
+});
+
 test('P5 configures each sweep and pointer change, then verifies the pointer twice at every width', async () => {
   const widths = [], themes = [], touch = [], reads = [];
   let pointer = MOUSE;
@@ -184,7 +218,12 @@ test('P5 builds the default design once and isolates each board and mutable snap
   const builds = [];
   const fixtures = createSettingsFixtures((now, options) => {
     builds.push([now, options]);
-    return designSnapshot(now, options);
+    const design = designSnapshot(now, options);
+    // Two real points exercise the shared accounting record without
+    // serializing and deserializing a week for this isolation test.
+    const points = design.history.points;
+    design.history.points = [points[0], points.at(-1)];
+    return design;
   });
   assert.equal(builds.length, 0);
   const original = structuredClone(fixtures.snapshot());
@@ -198,6 +237,10 @@ test('P5 builds the default design once and isolates each board and mutable snap
   const second = fixtures.board();
   assert.deepEqual(second.snapshot, original);
   assert.deepEqual(second.history.points[0], firstPoint);
+  const accounting = second.history.points[0].desks.j.accounting;
+  assert.ok(accounting);
+  assert.equal(accounting, second.history.points[1].desks.j.accounting);
+  assert.notEqual(accounting, first.history.points[0].desks.j.accounting);
   assert.deepEqual(fixtures.snapshot(), original);
   assert.deepEqual(builds, [[NOW, undefined]]);
 

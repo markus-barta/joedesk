@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { at, ingress } from '../scripts/browser/board.mjs';
 import { WIDE_FONT } from '../scripts/browser/gate.mjs';
-import { deskRankingInitial, deskRankingSnapshot, phaseBChecks, phaseBViews, readPhaseBRefresh, showPhaseB } from '../scripts/browser/phase-b.mjs';
+import { deskRankingInitial, deskRankingSnapshot, mixedDesksOk, mixedHeaderOk, phaseBChecks, phaseBViews, readPhaseBRefresh, showPhaseB } from '../scripts/browser/phase-b.mjs';
 import { functionalWaits } from '../scripts/browser/shots.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
@@ -15,7 +15,7 @@ test('Phase B refreshes once and measures after both frames even if readiness co
     const events = [];
     let ready = !late;
     const context = {
-      window: { __joedesk: { async refresh() { await Promise.resolve(); events.push('refresh'); } } },
+      window: { __joedesk: { async refresh(kind) { await Promise.resolve(); events.push(kind); } } },
       ready() { events.push('ready'); const seen = ready; ready = true; return seen; },
       requestAnimationFrame(fn) { events.push('frame'); fn(); },
       setTimeout(fn, delay) { events.push(delay); fn(); },
@@ -23,8 +23,20 @@ test('Phase B refreshes once and measures after both frames even if readiness co
     };
     const page = { evaluate(source) { events.push('call'); return runInNewContext(source, context); } };
     assert.equal(await readPhaseBRefresh(page, 'ready()', 'measure()'), 0);
-    assert.deepEqual(events, ['call', 'refresh', 'ready', ...(late ? ['call', 'ready', 'call'] : []), 'frame', 'frame', 0, 'measure']);
+    assert.deepEqual(events, ['call', 'state', 'ready', ...(late ? ['call', 'ready', 'call'] : []), 'frame', 'frame', 0, 'measure']);
   }
+});
+
+test('mixed evidence cannot pass via text coercion or throw on a missing panel', () => {
+  const name = 'Today: not exact · start-of-day value missing';
+  const view = { j: 'desk ledger not reconciled', joe: 'Joe', joel: '+€5,00', joeDay: { name, title: name },
+    joeStatus: null, joeBars: 'Last sessions', headerTone: 'warn', headerReason: 'open_unavailable_rth',
+    details: 'Desk values are not exact. Exact for Joel; not exact for J · desk ledger not reconciled; not exact for Joe · start-of-day value missing' };
+  assert.ok(mixedHeaderOk(view) && mixedDesksOk(view));
+  assert.equal(mixedHeaderOk({ ...view, details: [view.details] }), false);
+  assert.equal(mixedDesksOk({ ...view, j: [view.j] }), false);
+  assert.equal(mixedHeaderOk(null), false);
+  assert.equal(mixedDesksOk(null), false);
 });
 
 test('Phase B never repeats a completed probe that returns null', async () => {

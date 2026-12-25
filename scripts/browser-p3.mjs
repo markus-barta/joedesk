@@ -10,7 +10,7 @@ import { retainedDocument, assertSignedOutPage } from '../test/fixtures/signed-o
 import { designResults } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, load as loadPage, go as goPage, navigate, runBoth, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { VIEWPORTS, THEMES, checkPointer, load as loadPage, go as goPage, navigate, runBoth, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
 import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
@@ -18,7 +18,7 @@ import { runBudget, budgetTable, CI_GUARD, REFERENCE_BUDGET } from './browser/bu
 import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs';
 import { TERMS } from '../public/joe/terms.js';
 import { createGate, clickAndPaint, readAfterPaint, proportional, shifted, WIDE_FONT } from './browser/gate.mjs';
-import { phaseBChecks, deskRankingFocusChecks } from './browser/phase-b.mjs';
+import { phaseBChecks, deskRankingFocusChecks, showPhaseB } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
 import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines, withDocumentScript, withFixtureClock } from './browser/board-run.mjs';
@@ -31,6 +31,14 @@ import { parseBoardSweepArgs, createBoardSweepPlan, boardSweepErrors, boardSweep
 // is in the header. Plan before any side effects, so invalid CLI options or
 // unhandled breakpoints fail immediately.
 const COMPACT = 480;
+const ONLY = (process.env.JOED_P3_ONLY ?? '').split(',').map(name => name.trim()).filter(Boolean);
+const groups = new Set(['phase-b', 'design', 'sessions', 'fixtures', 'nodata', 'cold', 'signed-out',
+  'passthrough', 'journey', 'lines', 'nav', 'sweep', 'history', 'basis', 'budget']);
+const unknown = ONLY.filter(name => !groups.has(name));
+if (unknown.length) throw new Error(`Unknown JOED_P3_ONLY groups: ${unknown.join(', ')}`);
+if (process.env.JOED_DEFER_BUDGET === '1' && ONLY.length && ONLY.every(name => name === 'budget')) {
+  throw new Error('JOED_P3_ONLY selects only the deferred budget. No checks would run.');
+}
 const joeDirectory = new URL('../public/joe/', import.meta.url);
 const sweepPlan = createBoardSweepPlan({ mode: parseBoardSweepArgs(process.argv.slice(2)), compact: COMPACT,
   css: readFileSync(new URL('app.css', joeDirectory), 'utf8'),
@@ -534,7 +542,6 @@ async function resultsChecks(page, viewport, theme) {
 }
 
 // Focused runs stay sequential. The budget always runs on the original thread.
-const ONLY = (process.env.JOED_P3_ONLY ?? '').split(',').map(name => name.trim()).filter(Boolean);
 const pendingGroups = new Set(ONLY);
 const run = name => {
   pendingGroups.delete(name);
@@ -549,6 +556,18 @@ let board = null, current = null, budgetTrace = null;
 const deferredLight = [];
 const boards = [];
 async function newBoard(options) { const b = await startBoard(options); boards.push(b); return b; }
+
+// Each JOED-95 visit ends at most 160 seconds after its initial snapshot
+// and sends at most six observations. Advance all simultaneous observations
+// together, leaving the start of the trading day fixed.
+function estimateVisit(template, start, visit) {
+  const now = at(start, visit * 180);
+  const { initial, sessionOpen } = JSON.parse(template.replaceAll(JSON.stringify(start), JSON.stringify(now)));
+  initial.seq += visit * 6;
+  const estimate = { ...initial, pnlSources: { ...initial.pnlSources, day: sessionOpen } };
+  return { now, initial, estimate, recovery: { ...initial } };
+}
+
 const rects = selectors => page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
 // Answer chosen reads of the page and of its worker without the server: a
 // fixed status and body with no clock header, a failed connection, a redirect;
@@ -567,11 +586,14 @@ async function route(rules) {
   browser.on(handler);
   try { await page.setFetch(rules.map(r => ({ urlPattern: `*${r.path}*` }))); }
   catch (error) { browser.off(handler); throw error; }
-  return async () => {
+  const release = async () => {
     try { await page.setFetch(null); }
-    finally { browser.off(handler); }
+    finally { activeRoutes.delete(release); browser.off(handler); }
   };
+  activeRoutes.add(release);
+  return release;
 }
+const activeRoutes = new Set();
 // The two state lines that clamp, and the wide font that stands in for Linux's.
 const STATE_BOXES = ['#statusAlert', '#hdrHealth', '#heroL .say'];
 const DESK_SHIFT = [...SHIFT_SELECTORS, '#hdrHealth', '#heroL .say', '#heroL .kpi .c', '#positions .pstate', '#kept .keep-cap', '#kept .pstate', '#kept .prow'];
@@ -606,7 +628,7 @@ const workers = startGroupWorkers(import.meta.url, ONLY.length ? [] : boardBatch
 const runErrors = [];
 try {
   // Start all browsers together. Even a failed setup must join the workers.
-  browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1' });
+  browser = await launch({ hostRules: 'MAP joedesk.example.test 127.0.0.1', commandTimeout: 60000 });
   // The performance reference: this browser build on this machine, recorded with every trace.
   const engine = await browser.send('Browser.getVersion');
   reference = `${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, Node ${process.version}`;
@@ -729,7 +751,7 @@ try {
       await auditScreen(page, viewport, theme, screen);
       await shot(page, viewport, `${viewport.name}-${theme}-${screen}`, `${screen[0].toUpperCase()}${screen.slice(1)}, design scenario`);
       if (screen === 'desk') await deskChecks(page, viewport, theme, snapshot);
-      if (screen === 'desk') await accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url: board.url });
+      if (screen === 'desk') await accountHeroChecks({ page, viewport, theme, check, rects, moves, snapshot, load, url: board.url });
     }
     if (viewport.name === '1440') { await go(page, 'desk'); await focusChecks(page, `${viewport.name} ${theme} desk`); }
     if (viewport.mobile) {
@@ -1028,28 +1050,31 @@ try {
   // CI owns execution; the local night worker only prepares these assertions.
   {
     const estimateViewports = [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }];
-    const sessionOpen = fixture('b-session-open-estimate').payload.pnlSources.day;
+    const template = JSON.stringify({ initial: ingress(valid.data), sessionOpen: fixture('b-session-open-estimate').payload.pnlSources.day });
     const selectors = [...DESK_SHIFT, '.dnums .k', '.dnums .v', '.compact-label', '.compact-figure .bn'];
     const boxes = `(${readDeskRects})(${JSON.stringify(selectors)})`;
-    for (const viewport of estimateViewports) for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
-      const b = await newBoard(), estimate = ingress(valid.data), recovery = ingress(valid.data);
-      let seq = valid.data.seq;
-      estimate.pnlSources.day = structuredClone(sessionOpen);
-      b.setNow(valid.data.receivedAt);
-      await runBoth(() => b.push(ingress(valid.data)), () => configure(page, viewport, theme));
-      b.setNow(at(valid.data.receivedAt, 9));
-      await load(page, b.url, 'desk');
-      const before = font ? await readAfterPaint(page, `document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`, boxes)
-        : await page.evaluate(boxes);
+    const visits = THEMES.flatMap(theme => [null, WIDE_FONT].map(font => ({ theme, font })));
+    let b;
+    for (const viewport of estimateViewports) for (const [visit, { theme, font }] of visits.entries()) {
+      if (!visit) b = await newBoard();
+      const { now, initial, estimate, recovery } = estimateVisit(template, valid.data.receivedAt, visit);
+      let seq = initial.seq;
+      b.setNow(now);
+      const setup = font ? checkPointer : configure;
+      await runBoth(() => b.push(initial), () => setup(page, viewport, theme));
+      b.setNow(at(now, 9));
+      await showPhaseB(page, b.url, { reuse: visit > 0, font });
+      const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''}`;
+      const before = await page.evaluate(`document.querySelector('.estimate-mark') ? null : ${boxes}`);
+      if (!before?.length) throw new Error(`${tag}: missing exact layout before JOED-95 estimate`);
       const refresh = (seconds, phase) => {
-        b.setNow(at(valid.data.receivedAt, seconds));
+        b.setNow(at(now, seconds));
         return refreshEstimate(page, selectors, phase);
       };
       // A changed method is a new observation. Frozen generations deliberately
       // preserve the earlier last-good source through a later outage (JOED-120).
-      estimate.seq = ++seq; estimate.generatedAt = at(valid.data.receivedAt, 1); b.setNow(estimate.generatedAt);
+      estimate.seq = ++seq; estimate.generatedAt = at(now, 1); b.setNow(estimate.generatedAt);
       check('fixtures', 'JOED-95 estimate accepted', (await b.push(estimate)).status === 200);
-      const tag = `${viewport.name} ${theme}${font ? ' wide font' : ''}`;
       const checkMarks = (state, { marks, money }) => {
         check('fixtures', `${tag}: ${state} estimated Today cells say Estimated visibly, accessibly, without overlapping the complete label and state icon`,
           marks.length === 6 && marks.every(m => m.text === 'Estimated' && m.role === 'img' && m.label?.startsWith('Estimated from the session open') && m.size >= 10 && !m.title && m.contained && m.separate), marks);
@@ -1059,24 +1084,24 @@ try {
       const fresh = await refresh(9, 'fresh');
       checkMarks('fresh', fresh);
       check('no-shift', `${tag}: exact → estimate adds only the estimate caption`, JSON.stringify(before) === JSON.stringify(fresh.boxes), shifted(before, fresh.boxes));
-      recovery.seq = ++seq; recovery.generatedAt = at(valid.data.receivedAt, 2); b.setNow(recovery.generatedAt); await b.push(recovery);
+      recovery.seq = ++seq; recovery.generatedAt = at(now, 2); b.setNow(recovery.generatedAt); await b.push(recovery);
       const exact = await refresh(9, 'exact');
       check('no-shift', `${tag}: estimate → exact restores the layout and removes all estimate marks`,
         JSON.stringify(before) === JSON.stringify(exact.boxes) && exact.marks === 0, { marks: exact.marks, moved: shifted(before, exact.boxes) });
       if (viewport.mobile) {
-        estimate.seq = ++seq; estimate.generatedAt = at(valid.data.receivedAt, 3); b.setNow(estimate.generatedAt); await b.push(estimate);
+        estimate.seq = ++seq; estimate.generatedAt = at(now, 3); b.setNow(estimate.generatedAt); await b.push(estimate);
         const stale = await refresh(70, 'stale');
         check('fixtures', `${tag}: stale estimate really has a stale Today icon`, stale.icon);
         checkMarks('stale', stale);
         const outage = structuredClone(estimate); outage.seq = ++seq;
-        outage.generatedAt = outage.safety.gateway.checkedAt = at(valid.data.receivedAt, 80);
+        outage.generatedAt = outage.safety.gateway.checkedAt = at(now, 80);
         for (const bag of [outage.totals, ...outage.desks.map(d => d.money)]) {
           bag.dayPnl = null; (bag.reasons ??= {}).dayPnl = 'source_unavailable';
         }
         for (const sources of [outage.pnlSources, ...outage.desks.map(d => d.pnlSources)].filter(Boolean)) Object.assign(sources.day, {
           status: 'unavailable', observedAt: null, reason: 'source_unavailable',
         });
-        b.setNow(at(valid.data.receivedAt, 80));
+        b.setNow(at(now, 80));
         check('fixtures', `${tag}: estimate outage accepted`, (await b.push(outage)).status === 200);
         const kept = await refresh(85, 'kept');
         check('fixtures', `${tag}: outage really keeps the estimate with a broken Today icon`, kept.icon);
@@ -1084,8 +1109,8 @@ try {
         const byKey = boxes => JSON.stringify(boxes.toSorted((a, b) => a.key.localeCompare(b.key)));
         check('no-shift', `${tag}: stale → kept estimate removes only the board warning`, byKey(stale.boxes) === byKey(kept.boxes), shifted(kept.boxes, stale.boxes));
         const restoredEstimate = structuredClone(estimate); restoredEstimate.seq = ++seq;
-        restoredEstimate.generatedAt = restoredEstimate.safety.gateway.checkedAt = at(valid.data.receivedAt, 90);
-        b.setNow(at(valid.data.receivedAt, 90));
+        restoredEstimate.generatedAt = restoredEstimate.safety.gateway.checkedAt = at(now, 90);
+        b.setNow(at(now, 90));
         check('fixtures', `${tag}: estimate recovery accepted`, (await b.push(restoredEstimate)).status === 200);
         const restored = await refresh(160, 'restored');
         check('no-shift', `${tag}: kept → stale estimate restores exactly the earlier layout`, JSON.stringify(stale.boxes) === JSON.stringify(restored.boxes), shifted(stale.boxes, restored.boxes));
@@ -1885,6 +1910,12 @@ try {
   runErrors.push(error);
 } finally {
   timing.enter('cleanup');
+  // A failed fixture can leave a request intercepted before its normal
+  // unroute call. Release it before closing Chrome and the board stores.
+  for (const release of activeRoutes) {
+    try { await release(); }
+    catch (error) { runErrors.push(error); }
+  }
   await closeBoardRun(browser, boards, { workers, runErrors });
 }
 const timePerGroup = workers.finish({ sweepRan, sweepErrors }, report => {

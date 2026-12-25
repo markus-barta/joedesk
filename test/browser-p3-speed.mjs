@@ -2,9 +2,49 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { dragAccountStrip, readAccountRanges } from '../scripts/browser/account-hero.mjs';
 import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { functionalWaits, MOUSE, pointerMedia, settle, TOUCH } from '../scripts/browser/shots.mjs';
+
+test('P3 validates the complete group inventory before opening Chrome and rejects empty deferred runs', () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const filter = source.slice(source.indexOf('const ONLY ='), source.indexOf('const joeDirectory ='));
+  const select = (only, defer) => runInNewContext(filter + '[...groups]', {
+    process: { env: { JOED_P3_ONLY: only, JOED_DEFER_BUDGET: defer } },
+  });
+  const inventory = [...new Set([...source.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]))].sort();
+  assert.deepEqual([...select('design, budget', '1')].sort(), inventory);
+  assert.throws(() => select('fixtures, typo'), /Unknown JOED_P3_ONLY groups: typo/);
+  assert.throws(() => select('budget', '1'), /deferred budget/);
+});
+
+test('account strip drag always releases at the last confirmed point and retains both failures', async () => {
+  const from = { x: 70, y: 30 }, to = { x: 10, y: 30 };
+  const move = Error('move'), release = Error('release');
+  for (const fail of [false, true]) {
+    const events = [];
+    const pending = dragAccountStrip({ s(method, input) {
+      assert.equal(method, 'Input.dispatchMouseEvent');
+      events.push([input.type, input.x]);
+      if (fail && input.x === 50) throw move;
+      if (fail && input.type === 'mouseReleased') throw release;
+    } }, from, to);
+    if (fail) await assert.rejects(pending, { errors: [move, release] });
+    else await pending;
+    assert.deepEqual(events.at(-1), ['mouseReleased', fail ? 60 : 10]);
+    assert.equal(events.length, fail ? 5 : 9);
+  }
+});
+
+test('account range failures name the missing control without spending frames on later ranges', async () => {
+  let frames = 0;
+  await assert.rejects(runInNewContext(`(${readAccountRanges})([], () => ({}))`, {
+    document: { querySelector: selector => selector.includes('5D') ? null : { click() {} } },
+    __audit: { rects: () => [] }, requestAnimationFrame(fn) { frames++; fn(); },
+  }), /Missing account range control: 5D/);
+  assert.equal(frames, 2);
+});
 
 // Rounded local baseline group seconds. Exercise the actual worker cap
 // without relying on the speed or load of the machine running the test.
@@ -205,6 +245,24 @@ test('a P3 route never leaves the Fetch handler attached after setup or teardown
     }
     assert.equal(handlers.size, 0);
   }
+});
+
+test('a failed P3 fixture releases its active interception before closing the browser and stores', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const routes = source.slice(source.indexOf('async function route('), source.indexOf('const STATE_BOXES'));
+  const teardown = source.slice(source.lastIndexOf("  timing.enter('cleanup');"), source.indexOf('\n}\nconst timePerGroup'));
+  const failure = Error('check'), cleanup = Error('release'), events = [];
+  const browser = { on() {}, off() { events.push('off'); }, close() { events.push('close'); } };
+  await assert.rejects(runInNewContext(`(async () => {
+    ${routes}
+    await route([{path:'history.json'}]);
+    ${teardown}
+  })()`, {
+    browser, page: { setFetch(patterns) { if (!patterns) throw cleanup; } },
+    boards: [{ close() { events.push('board'); } }], workers: { join() { events.push('join'); } },
+    timing: { enter() {} }, runErrors: [failure], closeBoardRun,
+  }), { errors: [failure, cleanup] });
+  assert.deepEqual(events, ['off', 'close', 'board', 'join']);
 });
 
 test('P3 probes all lines and restores both status labels, nested amounts and titles even on failure', () => {
