@@ -14,7 +14,7 @@ import { functionalWaits } from '../scripts/browser/shots.mjs';
 import './fixtures/preview-dom.mjs';
 
 const { historyChangeText } = await import('../scripts/browser/history-compare.mjs');
-const { brokenJourneyTotalsOk, keptOnlyInAccount, percentText } = await import('../scripts/browser/desk-checks.mjs');
+const { brokenJourneyTotalsOk, keptOnlyInAccount, percentText, refreshEstimate } = await import('../scripts/browser/desk-checks.mjs');
 
 test('only changed Desk disclosures paint and both capture modes retain their delay', async () => {
   for (const functional of [true, false]) {
@@ -33,15 +33,38 @@ test('only changed Desk disclosures paint and both capture modes retain their de
     } };
     functionalWaits(page, functional);
     await setDeskDisclosures(page, true);
-    assert.deepEqual(events.splice(0), ['evaluate', 1, 2, 'evaluate', 'frame', 'frame', functional ? 0 : 30]);
+    assert.deepEqual(events.splice(0), ['evaluate', 1, 2, 'frame', 'frame', functional ? 0 : 30]);
     await setDeskDisclosures(page, true);
     assert.deepEqual(events.splice(0), ['evaluate']);
     await setDeskDisclosures(page, false);
-    assert.deepEqual(events.splice(0), ['evaluate', 0, 1, 2, 'evaluate', 'frame', 'frame', functional ? 0 : 30]);
+    assert.deepEqual(events.splice(0), ['evaluate', 0, 1, 2, 'frame', 'frame', functional ? 0 : 30]);
     await assert.rejects(setDeskDisclosures(page, 'false'), /boolean/);
     expanded[0] = undefined;
     await assert.rejects(setDeskDisclosures(page, true), /aria-expanded/);
     assert.deepEqual(events, ['evaluate', 'evaluate']);
+  }
+});
+
+test('a disabled Desk disclosure fails before an earlier button is clicked', async () => {
+  const button = { getAttribute: () => 'false', click: assert.fail };
+  const document = { querySelectorAll: () => [button, { ...button, disabled: true, id: 'joel' }] };
+  await assert.rejects(setDeskDisclosures({ evaluate: script => runInNewContext(script, { document }) }, true), /Cannot click.*joel/);
+});
+
+test('missing Desk estimate state or retained figure fails the icon check without aborting later reads', async () => {
+  const nodes = new Map([['#desk-j .compact-state[aria-label^="Broken"]', {}]]);
+  const page = { evaluate: script => runInNewContext(script, {
+    window: { __joedesk: { refresh() {} } },
+    document: { querySelector: key => nodes.get(key), querySelectorAll: () => [], createRange() {} },
+    __audit: { rects: () => [] }, requestAnimationFrame: done => done(), setTimeout: done => done(),
+  }) };
+  assert.throws(() => refreshEstimate(page, [], 'invalid'), /estimate phase/);
+  assert.equal((await refreshEstimate(page, [], 'stale')).icon, false);
+  nodes.set('#desk-j .dnums > div', { dataset: { state: 'broken' } });
+  assert.equal((await refreshEstimate(page, [], 'kept')).icon, false);
+  for (const textContent of [' ', ' — ', '+€10']) {
+    nodes.set('#desk-j .compact-figure .bn', { textContent });
+    assert.equal((await refreshEstimate(page, [], 'kept')).icon, textContent === '+€10');
   }
 });
 

@@ -32,13 +32,18 @@ globalThis.removeEventListener = (type, fn) => { if (type === 'beforeunload') le
 const panels = '<nav id="setNav"></nav><main id="setMain"></main><nav id="systemNav"></nav><main id="systemMain"></main>';
 const editor = panels + '<p id="fleetNotice" hidden></p><p id="setSub"></p><div id="editbar" hidden><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div>';
 
-// Draft changes repeatedly look up every control and description by ID.
-// Stop at the first match in document order, always walking the live tree
-// because changing a wake window can replace the controls.
-function editorDocument(dialog = '', decorate) {
-  const doc = htmlDocument(editor + dialog + '<div id="toast"></div>');
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} };
+// Draft changes repeatedly look up the same controls and descriptions.
+// The preview DOM leaves parent pointers on detached children, so verify
+// each link before reusing a hit after a field group has been rebuilt.
+function settingsDocument(markup, decorate) {
+  const doc = htmlDocument(markup), ids = new Map();
+  function attached(node) {
+    while (node !== doc) {
+      if (!node.parentElement?.children.includes(node)) return false;
+      node = node.parentElement;
+    }
+    return true;
+  }
   function findId(parent, id) {
     for (const child of parent.children) {
       if (typeof child === 'string') continue;
@@ -55,15 +60,39 @@ function editorDocument(dialog = '', decorate) {
   const query = doc.querySelector.bind(doc);
   doc.querySelector = selector => {
     if (!/^#[\w-]+$/.test(selector)) return query(selector);
-    const el = findId(doc, selector.slice(1));
+    const id = selector.slice(1);
+    let el = ids.get(id);
+    if (!el || el.id !== id || !attached(el)) {
+      el = findId(doc, id);
+      if (el) ids.set(id, el);
+      else ids.delete(id);
+    }
     return el && decorate ? decorate(el) : el;
   };
   return doc;
 }
 
+function editorDocument(dialog = '', decorate) {
+  const doc = settingsDocument(editor + dialog + '<div id="toast"></div>', decorate);
+  doc.documentElement = { dataset: {} };
+  doc.body = { dataset: {} };
+  return doc;
+}
+
+test('Settings lookups follow replaced controls and do not cache misses', () => {
+  const doc = settingsDocument('<div id="fields"><div><input id="amount"></div></div>');
+  const fields = doc.getElementById('fields'), first = doc.getElementById('amount');
+  fields.innerHTML = '<div><input id="amount"></div>';
+  assert.notEqual(doc.getElementById('amount'), first);
+  fields.innerHTML = '';
+  assert.equal(doc.getElementById('amount'), null);
+  fields.innerHTML = '<input id="amount">';
+  assert.equal(doc.getElementById('amount'), fields.firstElementChild);
+});
+
 test('Settings and System keep every section, with canonical links and working Settings bookmarks', async () => {
   const previous = globalThis.document;
-  const doc = htmlDocument(panels);
+  const doc = settingsDocument(panels);
   doc.documentElement = { dataset: {} };
   globalThis.document = doc;
   try {
@@ -223,16 +252,15 @@ test('JOED-155 Low 2: reviewed unset replaces missing or damaged storage with an
 test('account start rendered form requires confirmation, invalidates edited/stale reviews and keeps failed drafts', async () => {
   const board = await import('../public/joe/board-settings.js');
   const realDocument = globalThis.document, realFetch = globalThis.fetch;
-  const doc = htmlDocument(panels);
   let focused = null, calls = [], stored = { accountStart: null, reason: 'missing' }, fail = false;
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(el => { el.focus = () => { focused = el.id; }; return el; });
+  const doc = settingsDocument(panels, el => { el.focus = () => { focused = el.id; }; return el; });
   globalThis.document = doc;
   globalThis.fetch = async (_, init) => {
     calls.push(init);
     if (init.method === 'POST') {
       if (fail) return { status: 500, json: async () => ({ ok: false, error: 'fixture store failure' }) };
-      stored = { ...JSON.parse(init.body), reason: JSON.parse(init.body).accountStart ? null : 'unset' };
+      const body = JSON.parse(init.body);
+      stored = { ...body, reason: body.accountStart ? null : 'unset' };
       return { status: 200, json: async () => ({ ok: true, ...stored }) };
     }
     return { status: 200, json: async () => stored };
@@ -913,7 +941,7 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
 for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) test(`${screen} section links move focus and the highlight follows scrolling and resize`, async () => {
   const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'requestAnimationFrame', 'innerHeight', 'scrollY'];
   const before = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
-  const doc = htmlDocument(indexHtml);
+  const doc = settingsDocument(indexHtml);
   const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
   let spacing = 300, frame;
   const starts = new Map();

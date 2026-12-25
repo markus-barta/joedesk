@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
-import { readSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
+import { openIsolatedPage, openSettingsCases, readSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
 
 const suite = name => readFileSync(new URL(`./${name}-browser.mjs`, import.meta.url), 'utf8');
 
@@ -51,6 +51,41 @@ test('Settings awaits every reader before reporting failures in viewport order',
   });
   held.reject(failures[0]);
   await checked;
+});
+
+test('Settings rejects a missing context ID before a page can fall back to shared storage', async () => {
+  const browser = { send(method) {
+    assert.equal(method, 'Target.createBrowserContext');
+    return {};
+  } };
+  await assert.rejects(openIsolatedPage(browser), /Missing browser context ID/);
+});
+
+test('Settings drains page setup before disposing the whole failed batch and reports cleanup errors', async () => {
+  const held = Promise.withResolvers(), disposed = [], cleanup = Error('cannot dispose');
+  let count = 0;
+  const browser = { async send(method, params) {
+    if (method === 'Target.createBrowserContext') return { browserContextId: String(++count) };
+    const id = params.browserContextId;
+    if (method === 'Target.createTarget') {
+      if (id === '2') return held.promise;
+      throw Error('failed first target');
+    }
+    assert.equal(method, 'Target.disposeBrowserContext');
+    disposed.push(id);
+    if (id === '1') throw cleanup;
+  } };
+  const pending = openSettingsCases(browser, 'http://fixture/', {}, [{ width: 390, height: 844, mobile: true }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(disposed, []);
+  held.reject(Error('failed second target'));
+  await assert.rejects(pending, error => {
+    const [setup, failure] = error.errors;
+    assert.deepEqual(setup.errors.map(e => e.message), ['390px light: failed first target', '390px dark: failed second target']);
+    assert.equal(failure, cleanup);
+    return true;
+  });
+  assert.deepEqual(disposed, ['1', '2']);
 });
 
 test('Settings observes the complete tick value and releases both timeout and observer on either outcome', async () => {
@@ -139,8 +174,28 @@ test('Settings sign-out preserves a late reply failure alongside a failed route 
   await checked;
 });
 
+test('a synchronous sign-out reply failure cannot escape the listener or hide teardown failures', async () => {
+  const reply = Error('reply'), reset = Error('reset'), off = Error('off');
+  let listener;
+  const browser = { on(fn) { listener = fn; }, off() { throw off; }, send() { throw reply; } };
+  const page = {
+    owns: () => true,
+    setFetch(patterns) { if (!patterns) throw reset; },
+    evaluate() {
+      assert.doesNotThrow(() => listener({ method: 'Fetch.requestPaused', params: { requestId: 'state' } }));
+      return new Promise(() => {});
+    },
+  };
+  await assert.rejects(signOutSettings(browser, page), error => {
+    assert.deepEqual(error.errors, [reply, reset, off]);
+    return true;
+  });
+});
+
 test('browser contracts resolve for the UI transport and leave non-UI imports alone', async () => {
-  await import('./register-browser-contracts.mjs');
+  // Transport also imports the read and schema validators. Use the same
+  // browser URL mapping as the other UI tests for all three entry points.
+  await import('./fixtures/preview-dom.mjs');
   const { classifyResponse, AUTHENTICATED, NO_EVIDENCE } = await import('../public/joe/transport.js');
   const classify = reason => classifyResponse('/joe/state.json', { status: 200, payload: { feeds: { data: { value: null, reason } } } });
   assert.equal(classify('feed_not_received'), AUTHENTICATED);

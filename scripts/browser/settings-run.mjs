@@ -1,8 +1,22 @@
 import { availableParallelism } from 'node:os';
 import { deserialize, serialize } from 'node:v8';
-import { configure as configureSweep } from './board-run.mjs';
+import { at, scenario, startBoard } from './board.mjs';
+import { closeBoardRun, configure as configureSweep } from './board-run.mjs';
+import { launch } from './cdp.mjs';
 import { pointerMedia, runBoth, screenshotBytes, settle } from './shots.mjs';
 import { designSnapshot, NOW } from './settings-fixtures.mjs';
+
+// Chrome can initialize while the short history is seeded. Register the
+// browser immediately so even a failed board setup gets full teardown.
+export async function startSettingsTest(t) {
+  const browser = await launch({ commandTimeout: 30000 });
+  let board;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
+  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
+  board = await startBoard({ history });
+  board.setNow(NOW);
+  return { browser, board, snapshot };
+}
 
 // Serialized into one sweep document. Chrome can start painting the new
 // width before the pointer checks return. Count both frames from resize,
@@ -54,7 +68,8 @@ export async function createSettingsSweep(page, theme) {
 // crop reads document coordinates in place, without scrolling the live page.
 export async function settingsPng(page, selector) {
   const options = { format: 'png', optimizeForSpeed: true };
-  if (selector) {
+  if (selector != null) {
+    if (typeof selector !== 'string' || !selector.trim()) throw new TypeError('Invalid Settings screenshot selector');
     options.captureBeyondViewport = true;
     options.clip = await page.evaluate(`(() => {
       const selector = ${JSON.stringify(selector)};
@@ -74,29 +89,38 @@ export async function settingsPng(page, selector) {
 // snapshot separately so snapshot-only cases never copy the week again.
 export function createSettingsFixtures(build = designSnapshot) {
   let pending, snapshot, encoded;
-  function design(options) {
-    const fixture = options ? build(NOW, options) : pending ??= build(NOW);
-    if (!fixture?.snapshot || typeof fixture.snapshot !== 'object' || Array.isArray(fixture.snapshot)) {
-      pending = undefined;
-      throw new Error('Missing or malformed Settings snapshot');
-    }
+  function takeDesign() {
+    // Drop the pending entry before reading a lazy property or cloning.
+    // Even a throwing getter must leave the next attempt free to rebuild.
+    const fixture = pending ?? build(NOW);
+    pending = undefined;
     return fixture;
+  }
+  function checkedSnapshot(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Missing or malformed Settings snapshot');
+    return value;
   }
   return {
     board(options) {
       if (!options && snapshot) return encoded ? deserialize(encoded) : designSnapshot(NOW);
-      const first = { ...design(options) };
+      const first = { ...(options ? build(NOW, options) : takeDesign()) };
+      checkedSnapshot(first.snapshot);
       if (!Array.isArray(first.history?.points) || !first.history.points.length) {
-        pending = undefined;
         throw new Error('Missing or empty Settings board history');
       }
       if (options) return first;
+      const copy = structuredClone(first.snapshot);
       if (build !== designSnapshot) encoded = serialize(first);
-      snapshot = structuredClone(first.snapshot);
-      pending = undefined;
+      snapshot = copy;
       return first;
     },
-    snapshot: () => structuredClone(snapshot ?? design().snapshot),
+    snapshot() {
+      if (snapshot) return structuredClone(snapshot);
+      const fixture = takeDesign();
+      const copy = structuredClone(checkedSnapshot(fixture?.snapshot));
+      pending = fixture;
+      return copy;
+    },
   };
 }
 

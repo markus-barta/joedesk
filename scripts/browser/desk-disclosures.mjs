@@ -21,10 +21,14 @@ export async function launchDeskBrowser(start = launch) {
   }
   try {
     const browser = await spawnBrowser();
-    return { ...browser, async close() {
+    let closing;
+    async function closeAndDiscard() {
       // If Chrome cannot exit, preserve its still-active profile.
       await browser.close();
       await cleanup();
+    }
+    return { ...browser, close() {
+      return closing ??= closeAndDiscard().catch(error => { closing = undefined; throw error; });
     } };
   } catch (error) {
     try { await cleanup(); }
@@ -96,15 +100,19 @@ export function clickDeskDisclosures(open) {
     if (expanded !== 'true' && expanded !== 'false') {
       throw new Error(`Invalid Desk disclosure aria-expanded=${JSON.stringify(expanded)} for ${button.dataset?.deskDisclosure ?? button.id}`);
     }
+    if (button.disabled || typeof button.click !== 'function') {
+      throw new Error(`Cannot click Desk disclosure for ${button.dataset?.deskDisclosure ?? button.id}`);
+    }
     pending.push(button);
   }
   for (const button of pending) button.click();
   return pending.length > 0;
 }
 
-export async function setDeskDisclosures(page, open) {
-  const changed = await page.evaluate(`(${clickDeskDisclosures})(${JSON.stringify(open)})`);
-  if (changed) await settle(page);
+export function setDeskDisclosures(page, open) {
+  // Start the paint wait in the click task. An unchanged layout can return
+  // immediately, and settle still owns the functional vs. capture delay.
+  return settle(page, `if (!(${clickDeskDisclosures})(${JSON.stringify(open)})) return`);
 }
 
 export async function deskScopeText(page) {

@@ -96,14 +96,19 @@ function readEstimateStep(phase, boxes) {
     return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
   });
   const step = { boxes, marks, money };
-  if (phase === 'stale') step.icon = document.querySelector('#desk-j .dnums > div').dataset.state === 'stale' &&
-    document.querySelector('#desk-j .compact-state[aria-label^="Stale"]') !== null;
-  if (phase === 'kept') step.icon = document.querySelector('#desk-j .dnums > div').dataset.state === 'broken' &&
-    document.querySelector('#desk-j .compact-state[aria-label^="Broken"]') !== null && document.querySelector('#desk-j .compact-figure .bn').textContent !== '—';
+  if (phase === 'stale' || phase === 'kept') {
+    const state = document.querySelector('#desk-j .dnums > div')?.dataset.state;
+    if (phase === 'stale') step.icon = state === 'stale' && !!document.querySelector('#desk-j .compact-state[aria-label^="Stale"]');
+    else {
+      const amount = document.querySelector('#desk-j .compact-figure .bn')?.textContent?.trim();
+      step.icon = state === 'broken' && !!document.querySelector('#desk-j .compact-state[aria-label^="Broken"]') && !!amount && amount !== '—';
+    }
+  }
   return step;
 }
 
 export function refreshEstimate(page, selectors, phase) {
+  if (!['fresh', 'exact', 'stale', 'kept', 'restored'].includes(phase)) throw new TypeError(`Invalid Desk estimate phase: ${phase}`);
   const boxes = `(${readDeskRects})(${JSON.stringify(selectors)})`;
   return readAfterPaint(page, 'await window.__joedesk.refresh()', `(${readEstimateStep})(${JSON.stringify(phase)}, ${boxes})`);
 }

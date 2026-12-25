@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
-import { designFleet, longFleet } from '../scripts/browser/settings-fixtures.mjs';
+import { designFleet, designSnapshot, longFleet } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
 
@@ -66,6 +66,39 @@ test('Settings rejects malformed designs without poisoning retries or forcing sn
   }
 });
 
+test('Settings rebuilds after a lazy read or copy fails and isolates failed overrides', () => {
+  const valid = { snapshot: { seq: 1 }, history: { points: [{ t: 'one' }] } };
+  for (const broken of [
+    { get snapshot() { throw Error('snapshot read'); } },
+    { snapshot: { bad() {} } },
+  ]) {
+    const builds = [broken, valid];
+    const fixtures = createSettingsFixtures(() => builds.shift());
+    assert.throws(() => fixtures.snapshot(), /snapshot read|could not be cloned/);
+    assert.deepEqual(fixtures.board(), valid);
+  }
+  const builds = [
+    { snapshot: valid.snapshot, get history() { throw Error('history read'); } },
+    { snapshot: null },
+    valid,
+  ];
+  const fixtures = createSettingsFixtures(() => builds.shift());
+  assert.deepEqual(fixtures.snapshot(), valid.snapshot);
+  assert.throws(() => fixtures.board({ executor: false }), /Settings snapshot/);
+  assert.throws(() => fixtures.board(), /history read/);
+  assert.deepEqual(fixtures.board(), valid);
+});
+
+test('Settings rejects unmasked hints without echoing them and refuses ambiguous executor overrides', () => {
+  const hint = 'DU1234567';
+  assert.throws(() => designSnapshot(undefined, { hint }), error => {
+    assert.match(error.message, /masked Settings account hint/);
+    assert.ok(!error.message.includes(hint));
+    return true;
+  });
+  assert.throws(() => designSnapshot(undefined, { executor: 'false' }), /boolean Settings executor/);
+});
+
 test('Settings keeps the cached design isolated across real boards, snapshots and long-form edits', () => {
   const fleet = designFleet();
   fleet.cadence.wakeWindows[0].days.pop();
@@ -112,6 +145,7 @@ test('Settings validates sweep widths before resizing and restores emulation aft
 });
 
 test('Settings rejects a missing or empty crop before requesting a screenshot', async () => {
+  for (const selector of ['', ' ', false, 1, []]) await assert.rejects(settingsPng({}, selector), /screenshot selector/);
   for (const box of [null, { width: 0, height: 44 }, { width: 390, height: 0 }]) {
     const page = {
       evaluate: source => runInNewContext(source, {
