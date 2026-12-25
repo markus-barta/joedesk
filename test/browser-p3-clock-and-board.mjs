@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { at, coupledUnavailable, fixture, ingress, singleMissingDesk, startBoard, valid } from '../scripts/browser/board.mjs';
@@ -9,6 +10,33 @@ import { htmlDocument } from './fixtures/preview-dom.mjs';
 const { createFeed } = await import('../public/joe/feed.js');
 const { stateLine } = await import('../public/joe/account.js');
 const { heroProblemCaption, refreshEstimate } = await import('../scripts/browser/desk-checks.mjs');
+
+test('JOED-95 resets all simultaneous observations and leaves room for the entire phone outage before the next visit', () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('function estimateVisit('), source.indexOf('const rects = selectors'));
+  const visit = runInNewContext(code + 'estimateVisit', { at });
+  const initial = ingress(valid.data), sessionOpen = fixture('b-session-open-estimate').payload.pnlSources.day;
+  const template = JSON.stringify({ initial, sessionOpen });
+  let prior;
+  for (let i = 0; i < 4; i++) {
+    const step = visit(template, valid.data.receivedAt, i);
+    if (prior) {
+      assert.ok(step.now > at(prior.now, 160));
+      assert.ok(step.initial.seq > prior.initial.seq + 5);
+    }
+    assert.equal(step.initial.generatedAt, step.now);
+    assert.equal(step.initial.safety.gateway.checkedAt, step.now);
+    assert.equal(step.estimate.pnlSources.day.observedAt, step.now);
+    assert.equal(step.estimate.pnlSources.day.periodStart, sessionOpen.periodStart);
+    assert.equal(step.estimate.pnlSources.day.method, 'session-open-estimate');
+    assert.deepEqual(step.recovery, step.initial);
+    assert.equal(step.recovery.pnlSources.day.method, initial.pnlSources.day.method);
+    step.estimate.seq++;
+    step.estimate.generatedAt = at(step.now, 1);
+    assert.equal(step.initial.generatedAt, step.now);
+    prior = step;
+  }
+});
 
 test('P3 keeps the exact 404 age, value and reason across a second boundary, only in fixture documents', async t => {
   const f = fixture('d-routing-stub'), receipt = valid.data.receivedAt;

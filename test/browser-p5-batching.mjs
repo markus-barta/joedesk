@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { shifted } from '../scripts/browser/gate.mjs';
+import { afterStableLayout } from '../scripts/browser/settled-layout.mjs';
+import { runBoth, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 // Exercise the CLI's actual helpers without starting Chrome or group workers.
 const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
@@ -11,6 +13,30 @@ function section(start, end) {
   assert.ok(from >= 0 && to > from, start);
   return source.slice(from, to);
 }
+
+test('cash drains only a poll started before the fixture change, without retrying failed reads', async () => {
+  const reads = [];
+  let timings = [{ startTime: 9 }], failure;
+  const refresh = runInNewContext(section('async function refreshCashState(', 'const fixtures =') + 'refreshCashState', {
+    URL, location: { href: 'http://board/joe/#desk' },
+    Performance: { prototype: { now: () => 10 } },
+    performance: { now: () => 0, getEntriesByName(url, type) {
+      assert.equal(url, 'http://board/joe/state.json');
+      assert.equal(type, 'resource');
+      return timings;
+    } },
+    window: { __joedesk: { async refresh(kind) { reads.push(kind); if (failure) throw failure; } } },
+  });
+  await refresh();
+  assert.deepEqual(reads.splice(0), ['state', 'state'], 'one new poll after joining an older one');
+  for (timings of [[{ startTime: 9 }, { startTime: 10 }], [{ startTime: 11 }], []]) {
+    await refresh();
+    assert.deepEqual(reads.splice(0), ['state']);
+  }
+  failure = Error('state read failed');
+  await assert.rejects(refresh(), failure);
+  assert.deepEqual(reads, ['state']);
+});
 
 test('executor views reset through ingress with a fresh healthy observation and a strictly increasing sequence', async () => {
   const executorFeed = runInNewContext(section('function executorFeed(', 'const served =') + 'executorFeed');
@@ -119,15 +145,77 @@ test('P5 balances whole groups after executor reuse and keeps the CPU cap and fi
 
 test('filtered P5 runs cannot report success for a misspelled or skipped group', () => {
   const events = [];
-  const selection = section('const ONLY =', 'function p5Batches(');
-  const { run, verifySelection } = runInNewContext(selection + '({ run, verifySelection })', {
-    process: { env: { JOED_P5_ONLY: ' design, missing, typo' } },
+  const selection = section('const ONLY =', 'const QA_DIR =');
+  const select = filter => runInNewContext(selection + '({ run, verifySelection, groups })', {
+    process: { env: { JOED_P5_ONLY: filter } },
     workers: { owns: () => true }, timing: { enter: name => events.push(name) },
   });
+  assert.throws(() => select(' design, missing, typo'), /Unknown JOED_P5_ONLY groups: typo/);
+  const { run, verifySelection, groups } = select(' design, missing');
+  assert.deepEqual([...groups].sort(), [...source.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]).sort());
   assert.equal(run('design'), true);
   assert.equal(run('sweep'), false);
-  assert.throws(verifySelection, /Unknown JOED_P5_ONLY groups: missing, typo/);
+  assert.throws(verifySelection, /Unknown JOED_P5_ONLY groups: missing/);
   assert.equal(run('missing'), true);
-  assert.throws(verifySelection, /Unknown JOED_P5_ONLY groups: typo/);
+  verifySelection();
   assert.deepEqual(events, ['design', 'missing']);
+});
+
+test('executor reloads for phone copy and failed resets, confirming healthy System before reuse', async () => {
+  const events = [];
+  let healthy = true;
+  const visits = runInNewContext(section('function executorVisits(', '// ---------- Page helpers') + 'executorVisits', {
+    runBoth, page: { s: method => events.push(method) },
+    openSettings: (_, viewport) => events.push('load ' + viewport.name),
+    go: (_, screen) => events.push(screen),
+    configure: (_, viewport) => events.push('resize ' + viewport.name),
+    settle: (_, action) => { assert.match(action, /refresh\('state'\)/); events.push('paint'); },
+    ev: () => healthy,
+  });
+  const show = visits({}, { reset() { events.push('push'); } });
+  await show(VIEWPORTS[0], 'light');
+  await show(VIEWPORTS[1], 'dark');
+  await show(VIEWPORTS[2], 'light');
+  assert.deepEqual(events.splice(0), ['push', 'load 1440', 'system',
+    'push', 'resize 1024', 'Input.dispatchMouseEvent', 'paint', 'push', 'load 390', 'system']);
+  healthy = false;
+  await assert.rejects(show(VIEWPORTS[2], 'dark'), /390 dark: executor did not reset/);
+  healthy = true;
+  await show(VIEWPORTS[2], 'dark');
+  assert.deepEqual(events.slice(-3), ['push', 'load 390', 'system']);
+});
+
+test('executor measures all header variants after one stable layout and restores live attributes on a failed scan', async () => {
+  const template = section('async function measureHeaders(', 'const measurements = await measureHeaders');
+  const variants = ['first', 'second'].map(html => ({ html, title: html, label: html + ' status' }));
+  for (const fail of [false, true]) {
+    let frames = 0;
+    const box = { top: 0, left: 16, right: 100, width: 84, height: 58 };
+    const button = {
+      innerHTML: 'live', 'aria-label': 'live status',
+      getAttribute(key) { return this[key] ?? null; },
+      setAttribute(key, value) { this[key] = value; }, removeAttribute(key) { delete this[key]; },
+      querySelector() { return this; }, getBoundingClientRect: () => box,
+    };
+    const context = {
+      Performance: { prototype: { now: () => frames } }, performance: {},
+      document: { fonts: { ready: Promise.resolve() }, documentElement: { clientWidth: 100, scrollWidth: 100 },
+        getElementById: () => button, querySelector: () => button },
+      getComputedStyle: () => ({}), requestAnimationFrame(fn) { frames++; fn(); },
+      __audit: { rects: () => [box], clamps: () => [{ text: button.innerHTML }], clipping() {
+        if (fail && button.innerHTML === 'second') throw Error('scan failed');
+        return [];
+      } },
+    };
+    const measure = runInNewContext(template + 'measureHeaders', {
+      ev: payload => runInNewContext(payload, context), afterStableLayout, J: JSON.stringify,
+      reference: { html: 'reference' }, geometrySelectors: [], headerLayout: () => ({}),
+    });
+    if (fail) await assert.rejects(measure(variants), /scan failed/);
+    else assert.deepEqual(Array.from(await measure(variants), row => row.clamps[0].text), ['first', 'second']);
+    assert.equal(frames, 2);
+    assert.equal(button.innerHTML, 'live');
+    assert.equal(button.getAttribute('title'), null);
+    assert.equal(button.getAttribute('aria-label'), 'live status');
+  }
 });

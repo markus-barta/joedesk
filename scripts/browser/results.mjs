@@ -7,10 +7,11 @@
 import { deserialize, serialize } from 'node:v8';
 import { ACTOR, scenario, startBoard, NOW, valid } from './board.mjs';
 import { launch, openPage } from './cdp.mjs';
+import { closeBoardRun } from './board-run.mjs';
 import { clickAndPaint } from './gate.mjs';
-import { configure, functionalWaits, navigate, settle, waitFor } from './shots.mjs';
+import { configure, functionalWaits, navigate, runBoth, settle, waitFor, waitForBoard } from './shots.mjs';
 import { SCHEMAS, validateContract } from '../../contracts/index.mjs';
-import { marketSession, zonedInstant, viennaDay, NY } from '../../time.mjs';
+import { marketSession, viennaDay } from '../../time.mjs';
 import { decimalUnits, unitsDecimal } from '../../contracts/decimal.mjs';
 
 const DESKS = ['j', 'joe', 'joel'];
@@ -21,12 +22,19 @@ function random(seed) { return () => { seed = (seed + 0x6D2B79F5) | 0; let t = M
 const cents = c => { const s = (Math.abs(c) / 100).toFixed(2).replace(/\.?0+$/, ''); return `${c < 0 && s !== '0' ? '-' : ''}${s}`; };
 const dec = (n, d) => { const s = n.toFixed(d).replace(/\.?0+$/, ''); return s === '-0' ? '0' : s; };
 const addDays = (k, n) => new Date(Date.parse(`${k}T00:00:00.000Z`) + n * 864e5).toISOString().slice(0, 10);
-const session = k => { const s = marketSession(zonedInstant(k, '12:00:00', NY)); return s.reason !== 'market_closed'; };
+// Only the New York calendar date matters. 17:00 UTC falls on that date
+// in both standard and daylight time, including early-close days.
+const session = k => marketSession(`${k}T17:00:00.000Z`).reason !== 'market_closed';
 
 // Exact decimal arithmetic in 10⁻⁶ steps for the generator's own sums.
 const U = 1e6;
 const toU = s => Math.round(Number(s) * U);
 const fromU = u => dec(u / U, 6);
+
+function summary({ count, net, fees }) {
+  return { realisedNet: { amount: unitsDecimal(net), currency: 'EUR' },
+    fees: { amount: unitsDecimal(fees), currency: 'EUR' }, trades: count };
+}
 
 // Fixture builder: retain independently chosen equity closes, but supply real
 // day/desk trade totals when a scenario replaces or expands the trade window.
@@ -45,11 +53,7 @@ export function withTradeSummaries(record) {
     total.net += decimalUnits(t.netEur.amount);
     total.fees += decimalUnits(t.feesEur.amount);
   }
-  for (const [desk, total] of totals) {
-    desk.trades = total.count;
-    desk.realisedNet = { amount: unitsDecimal(total.net), currency: 'EUR' };
-    desk.fees = { amount: unitsDecimal(total.fees), currency: 'EUR' };
-  }
+  for (const [desk, total] of totals) Object.assign(desk, summary(total));
   return record;
 }
 
@@ -180,57 +184,78 @@ export function createResultsFixtures(build = scenario) {
 export async function openResultsBoard(page, url, screen) {
   const origin = new URL(url).origin;
   // Drain both pipe replies before a failed setup can retry or tear down.
-  const [pointer, location] = await Promise.allSettled([
-    Promise.resolve().then(() => page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 })),
-    Promise.resolve().then(() => page.evaluate(`location.origin === ${JSON.stringify(origin)}`)),
-  ]);
-  if (pointer.status === 'rejected') throw pointer.reason;
-  if (location.status === 'rejected') throw location.reason;
-  if (location.value) {
+  const [, sameBoard] = await runBoth(
+    () => page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 }),
+    () => page.evaluate(`location.origin === ${JSON.stringify(origin)}`));
+  if (sameBoard) {
     await navigate(page, 'about:blank');
     await waitFor(page, `location.href === 'about:blank'`);
   }
   await navigate(page, `${url}#${screen}`);
-  await waitFor(page, `location.href.split('#')[0] === ${JSON.stringify(url)} &&
-    document.documentElement.dataset.ready === '1' && document.readyState === 'complete' &&
-    document.body.dataset.screen === ${JSON.stringify(screen)}`);
+  await waitForBoard(page, url, screen);
   await page.evaluate('document.fonts.ready.then(() => true)');
 }
 
-// Standalone report tests use one isolated board and browser each. Chrome
-// can start while we build the history used by both the board and its trades.
+// The standalone reports change the board clock and closed trades only.
+// Read both together and start painting as soon as the render is visible.
+export async function refreshResults(page, condition) {
+  const ready = await settle(page, `
+    await Promise.all([window.__joedesk.refresh('state'), window.__joedesk.refresh('results')]);
+    if (!(${condition})) return false`);
+  if (ready === false) {
+    await waitFor(page, condition);
+    await settle(page);
+  }
+}
+
+// Serialized into Chrome. Fail with the control name instead of leaving a
+// pending event listener until the browser command itself times out.
+export async function toggleReport(selector) {
+  const panel = document.querySelector(selector);
+  const summary = panel?.querySelector('summary');
+  if (!summary) throw new Error('Missing Results disclosure: ' + selector);
+  let timer, done;
+  try {
+    await new Promise((resolve, reject) => {
+      done = resolve;
+      panel.addEventListener('toggle', done, { once: true });
+      timer = setTimeout(() => reject(new Error('Timed out toggling Results disclosure: ' + selector)), 15000);
+      summary.click();
+    });
+  } finally {
+    clearTimeout(timer);
+    panel.removeEventListener('toggle', done);
+  }
+}
+
+// Prepare the blank tab while the independent board starts and accepts its
+// fixtures. Neither operation may still be running when teardown begins.
 export async function startResultsTest(t, phone, { preload = false } = {}) {
   const browser = await launch({ commandTimeout: 30000 });
   let board;
-  t.after(async () => {
-    try { await browser.close(); }
-    finally { await board?.close(); }
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
+  const [page, record] = await runBoth(async () => {
+    const tab = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
+    functionalWaits(tab);
+    await configure(tab, phone, 'light');
+    return tab;
+  }, async () => {
+    const { snapshot, history } = scenario();
+    board = await startBoard({ history });
+    board.setNow(NOW);
+    await board.push(snapshot);
+    const record = designResults(NOW, { history });
+    delete record.receivedAt;
+    if (preload) await board.pushResults(record);
+    return record;
   });
-  const { snapshot, history } = scenario();
-  board = await startBoard({ history });
-  board.setNow(NOW);
-  await board.push(snapshot);
-  const record = designResults(NOW, { history });
-  delete record.receivedAt;
-  if (preload) await board.pushResults(record);
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
-  functionalWaits(page);
-  await configure(page, phone, 'light');
   await openResultsBoard(page, board.url, 'results');
   await settle(page);
   // Period and desk clicks render synchronously. A disclosure dispatches
   // toggle in a later task and can schedule another render from that task.
   const click = selector => clickAndPaint(page, selector);
-  const toggle = selector => settle(page, `
-    const panel = document.querySelector(${JSON.stringify(selector)});
-    const toggled = new Promise(resolve => panel.addEventListener('toggle', resolve, { once: true }));
-    panel.querySelector('summary').click();
-    await toggled`);
-  const refresh = async condition => {
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, condition);
-    await settle(page);
-  };
+  const toggle = selector => settle(page, `await (${toggleReport})(${JSON.stringify(selector)})`);
+  const refresh = condition => refreshResults(page, condition);
   return { board, browser, page, record, click, toggle, refresh };
 }
 
@@ -369,10 +394,19 @@ export function largeResults(now = NOW, trades = 14000, history) {
   const R = random(7);
   const sessions = [], today = viennaDay(now);
   for (let k = out.trackingStart; k < today; k = addDays(k, 1)) if (session(k)) sessions.push(k);
-  const starts = sessions.map(date => Date.parse(`${date}T13:35:00.000Z`));
+  // Every synthetic close falls between 13:35 and 19:54 UTC, on the same
+  // Vienna date. Accumulate exact units in its known session while building
+  // the record, converting each repeated template's amounts just once.
+  const amounts = base.trades.map(t => ({ net: decimalUnits(t.netEur.amount), fees: decimalUnits(t.feesEur.amount) }));
+  const days = sessions.map(date => ({ date, start: Date.parse(`${date}T13:35:00.000Z`),
+    totals: Object.fromEntries(DESKS.map(d => [d, { count: 0, net: 0n, fees: 0n }])) }));
   for (let i = 0; i < trades; i++) {
-    const t = base.trades[i % base.trades.length];
-    const closeMs = starts[Math.floor(i * starts.length / trades)] + Math.floor(R() * 380) * 60000;
+    const index = i % base.trades.length, t = base.trades[index];
+    const day = days[Math.floor(i * days.length / trades)], total = day.totals[t.desk];
+    total.count++;
+    total.net += amounts[index].net;
+    total.fees += amounts[index].fees;
+    const closeMs = day.start + Math.floor(R() * 380) * 60000;
     const closedAt = new Date(closeMs).toISOString();
     // Each repeated template still owns all six mutable price, money and
     // FX objects, without a general-purpose deep clone for every trade.
@@ -381,8 +415,10 @@ export function largeResults(now = NOW, trades = 14000, history) {
       feesEur: { ...t.feesEur }, netEur: { ...t.netEur }, fx: { ...t.fx, observedAt: closedAt } });
   }
   const level = { j: 500000, joe: 500000, joel: 500000 };
-  out.days = sessions.map(k => ({ date: k, desks: Object.fromEntries(DESKS.map(d => { level[d] += Math.round((R() - 0.5) * 400); return [d, { equityClose: { amount: cents(level[d]), currency: 'EUR' }, realisedNet: { amount: '0', currency: 'EUR' }, fees: { amount: '0', currency: 'EUR' }, trades: 0 }]; })) }));
-  withTradeSummaries(out);
+  out.days = days.map(({ date, totals }) => ({ date, desks: Object.fromEntries(DESKS.map(d => {
+    level[d] += Math.round((R() - 0.5) * 400);
+    return [d, { equityClose: { amount: cents(level[d]), currency: 'EUR' }, ...summary(totals[d]) }];
+  })) }));
   const checked = validateContract('results', out);
   if (!checked.ok) throw new Error(`large results invalid: ${JSON.stringify(checked.errors.slice(0, 5))}`);
   return out;

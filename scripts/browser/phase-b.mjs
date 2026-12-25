@@ -32,12 +32,13 @@ export function deskRankingInitial(index) {
   return data;
 }
 
-// A manual refresh normally resolves with the change already rendered.
+// Only state.json changes in these Desk fixtures. A manual refresh
+// normally resolves with the change already rendered.
 // Start both frames only once it is visible. A late render gets the full
 // wait and its own paint, without sending the refresh again.
 export async function readPhaseBRefresh(page, ready, probe) {
   const result = await readAfterPaint(page, `
-    await window.__joedesk.refresh();
+    await window.__joedesk.refresh('state');
     if (!(${ready})) return null`, `[${probe}]`);
   if (result !== null) return result[0];
   await waitFor(page, ready);
@@ -83,7 +84,7 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
         await document.fonts.ready;
         (${clickDeskDisclosures})(${mode !== 'phone-row'});
         document.activeElement.blur(); document.body.click();
-        await window.__joedesk.refresh();
+        ${index ? "await window.__joedesk.refresh('state');" : ''}
         if (!(${initialOrder})) return false;
         ${scroll}
       `);
@@ -133,11 +134,12 @@ export async function deskRankingFocusChecks({ page, newBoard, check }) {
 // at every width. On phones the page joins "·" to the word before it with a
 // no-break space (app.js), so visible text compares through copyText; names
 // and titles are attributes and are compared as they are.
-export const mixedHeaderOk = result => result.headerTone === 'warn' && result.headerReason === 'open_unavailable_rth' &&
+export const mixedHeaderOk = result => result?.headerTone === 'warn' && result.headerReason === 'open_unavailable_rth' &&
+  typeof result.details === 'string' &&
   /Desk values are not exact(?! yet)/.test(result.details) &&
   copyText(result.details).includes('Exact for Joel; not exact for J · desk ledger not reconciled; not exact for Joe · start-of-day value missing') &&
   !/Today: not exact/.test(result.details);
-export const mixedDesksOk = result => typeof result.joe === 'string' && typeof result.joel === 'string' &&
+export const mixedDesksOk = result => typeof result?.j === 'string' && typeof result.joe === 'string' && typeof result.joel === 'string' &&
   /desk ledger not reconciled/.test(result.j) &&
   result.joeDay?.name === 'Today: not exact · start-of-day value missing' && result.joeDay.title === result.joeDay.name &&
   !/start-of-day value missing/.test(result.joe) && result.joeStatus === null &&
@@ -177,8 +179,8 @@ async function openDesk(page, url) {
 
 export async function showPhaseB(page, url, { reuse, font }) {
   if (!reuse) await openDesk(page, url);
-  // The exact fixture's history, clock and Results are unchanged. Reset
-  // the font even on reuse and always paint after the last real click.
+  // The new snapshot arrives through state.json. Reset the font even on
+  // reuse and always paint after the last real click.
   await settle(page, `
     window.scrollTo(0, 0);
     document.documentElement.style.setProperty('--font', ${JSON.stringify(font ?? '')});
@@ -188,7 +190,44 @@ export async function showPhaseB(page, url, { reuse, font }) {
   `);
 }
 
+// JOED-153 wraps exact Today/Since figures in Results links. Dashes
+// remain direct children: measure every amount in both states.
+function phaseBInspection(mixed) {
+  const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
+  return `(() => {
+    const text = selector => document.querySelector(selector)?.innerText.replace(/\\s/g, '') ?? '';
+    const range = document.createRange();
+    const money = Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
+      range.selectNodeContents(el);
+      const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
+      return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
+    });
+    return {
+      money, boxes: ${mixed ? `(${readDeskRects})(${JSON.stringify(selectors)})` : 'null'},
+      day: text('[data-cell="hero.day"] .bn'), since: text('[data-cell="hero.since"] .bn'),
+      percentages: [...document.querySelectorAll('#heroL .performance-pct')].map(e => e.textContent.replace(/\\s/g, '')),
+      j: document.querySelector('#desk-j .desk-detail')?.innerText,
+      joe: document.querySelector('#desk-joe .desk-detail')?.innerText,
+      joeDay: (() => { const dash = document.querySelector('#desk-joe .desk-detail .dnums .bn'); return dash ? { name: dash.getAttribute('aria-label'), title: dash.title } : null; })(),
+      joeStatus: document.querySelector('#desk-joe .card-status')?.innerText ?? null,
+      joeBars: document.querySelector('#desk-joe .spark-h')?.innerText,
+      joel: text('#desk-joel .dnums'),
+      positions: text('#positions'),
+      kept: text('#kept'),
+      positionReason: document.querySelector('#positions .pstate')?.innerText,
+      nulls: [...document.querySelectorAll('#positions .position-value')].map(e => ({ text: e.textContent, label: e.getAttribute('aria-label'), title: e.title })),
+      keeps: [...document.querySelectorAll('[data-keep]')].map(e => ({ symbol: e.dataset.keep, actions: e.querySelectorAll('button, a, input, [tabindex]').length })),
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      mode: document.getElementById('modeLabel')?.innerText,
+      headerTone: document.getElementById('hdrHealth')?.dataset.tone,
+      headerReason: document.getElementById('hdrHealth')?.dataset.reason,
+      details: document.getElementById('healthPop')?.textContent,
+    };
+  })()`;
+}
+
 export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, mixed = false }) {
+  const inspection = phaseBInspection(mixed);
   let b;
   for (const { viewport, theme, font, data, reuse } of phaseBViews(mixed)) {
     if (!reuse) b = await newBoard();
@@ -201,39 +240,6 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
     const tag = `${viewport.name} ${theme}${fontTag} Phase B ${mixed ? 'mixed' : 'exact'}`;
     check('phase-b', `${tag}: real ingress accepts rev 10`, accepted.status === 200, accepted.body);
     await showPhaseB(page, b.url, { reuse, font });
-    // JOED-153 wraps exact Today/Since figures in Results links. Dashes
-    // remain direct children: measure every amount in both states.
-    const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
-    const inspection = `(() => {
-      const text = selector => document.querySelector(selector)?.innerText.replace(/\\s/g, '') ?? '';
-      const range = document.createRange();
-      const money = Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
-        range.selectNodeContents(el);
-        const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
-        return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
-      });
-      return {
-        money, boxes: ${mixed ? `(${readDeskRects})(${JSON.stringify(selectors)})` : 'null'},
-        day: text('[data-cell="hero.day"] .bn'), since: text('[data-cell="hero.since"] .bn'),
-        percentages: [...document.querySelectorAll('#heroL .performance-pct')].map(e => e.textContent.replace(/\\s/g, '')),
-        j: document.querySelector('#desk-j .desk-detail')?.innerText,
-        joe: document.querySelector('#desk-joe .desk-detail')?.innerText,
-        joeDay: (() => { const dash = document.querySelector('#desk-joe .desk-detail .dnums .bn'); return dash ? { name: dash.getAttribute('aria-label'), title: dash.title } : null; })(),
-        joeStatus: document.querySelector('#desk-joe .card-status')?.innerText ?? null,
-        joeBars: document.querySelector('#desk-joe .spark-h')?.innerText,
-        joel: text('#desk-joel .dnums'),
-        positions: text('#positions'),
-        kept: text('#kept'),
-        positionReason: document.querySelector('#positions .pstate')?.innerText,
-        nulls: [...document.querySelectorAll('#positions .position-value')].map(e => ({ text: e.textContent, label: e.getAttribute('aria-label'), title: e.title })),
-        keeps: [...document.querySelectorAll('[data-keep]')].map(e => ({ symbol: e.dataset.keep, actions: e.querySelectorAll('button, a, input, [tabindex]').length })),
-        overflow: document.documentElement.scrollWidth > innerWidth,
-        mode: document.getElementById('modeLabel')?.innerText,
-        headerTone: document.getElementById('hdrHealth')?.dataset.tone,
-        headerReason: document.getElementById('hdrHealth')?.dataset.reason,
-        details: document.getElementById('healthPop')?.textContent,
-      };
-    })()`;
     const inspect = async (state, ready) => {
       const { money, boxes, ...result } = ready
         ? await readPhaseBRefresh(page, ready, inspection)

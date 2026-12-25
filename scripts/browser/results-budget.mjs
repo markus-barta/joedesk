@@ -61,7 +61,10 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   // Use the same validated history for the generator and the board. Every
   // measurement still loads a fresh page and indexes the entire record.
   const record = largeResults(NOW, undefined, history);
-  const sizeBytes = new TextEncoder().encode(JSON.stringify(record)).length;
+  // The generated record is ASCII. Only allocate an encoded copy if a
+  // future fixture introduces multi-byte characters.
+  const byteLength = text => /[^\x00-\x7f]/.test(text) ? new TextEncoder().encode(text).length : text.length;
+  const sizeBytes = byteLength(JSON.stringify(record));
   const unserve = await serve(record, board);
   const clicks = ['#periodSeg [data-period="all"]', '#deskSeg [data-desk="j"]', '#periodSeg [data-period="ytd"]', '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]',
     '#prevPer', '#periodSeg [data-period="day"]', '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
@@ -92,23 +95,35 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
     if (!Number.isFinite(start) || start < 0) throw new Error('Missing or invalid Results worker arrival time');
     // Discard initial renders, but a page-side acceptance during startup is
     // already a breach even if a later worker read succeeded.
-    timings.splice(0, timings.length, ...timings.filter(t => t.reason === 'results-accept'));
+    let retained = 0;
+    for (const timing of timings) if (timing.reason === 'results-accept') timings[retained++] = timing;
+    timings.length = retained;
     for (const selector of ${JSON.stringify(clicks)}) {
       const before = timings.length;
-      document.querySelector(selector).click();
+      const control = document.querySelector(selector);
+      if (!control) throw new Error('Missing Results control: ' + selector);
+      control.click();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 30))));
       // An extra render on one click cannot compensate for a later no-op.
-      if (!timings.slice(before).some(t => /^results-(period|desk|step|day)$/.test(t.reason))) {
-        throw new Error('Missing Results render for ' + selector);
+      let rendered = false;
+      for (let i = before; i < timings.length; i++) {
+        if (/^results-(period|desk|step|day)$/.test(timings[i].reason)) { rendered = true; break; }
       }
+      if (!rendered) throw new Error('Missing Results render for ' + selector);
     }
     return start;
   })()`;
+  // Keep the original load/measurement failure if Chrome also rejects
+  // removal of the injected observer or the Results interceptor.
+  const failures = [];
   const measure = async (viewport, timing) => {
     const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
     try {
       await load(page, board.url, 'results', `window.__joedesk.timings.some(t => t.reason === 'results-worker') &&
         document.querySelectorAll('#tiles .tile .tval .num').length > 0`, 30000);
+    } catch (error) {
+      failures.push(error);
+      throw error;
     } finally { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
     const arrived = await page.evaluate(switches);
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.slice(), long: window.__longTasks(), worker: window.__joedesk.worker() })`);
@@ -179,7 +194,13 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
           ...final, ...(decision.remeasured ? { attemptRows: rows } : {}), ...judgment });
       }
     }
-  } finally { await unserve(); }
+  } catch (error) {
+    if (!failures.includes(error)) failures.push(error);
+  }
+  try { await unserve(); }
+  catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Results budget and cleanup failed');
   return traces;
 }
 
