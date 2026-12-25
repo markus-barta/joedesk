@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261225074838.0.0` (`inspr-calver-3`, stable sequence 90), reserved once at `2026-12-25T07:48:38Z`. Speed up P3, P5 and Results browser checks and harden failure cleanup (#434). Speed up Desk sessions and Settings tests and harden browser cleanup (#435). Speed up Results and Desk tests and harden browser cleanup (#436). No release-90 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261225091454.0.0` (`inspr-calver-3`, stable sequence 91), reserved once at `2026-12-25T09:14:54Z`. Speed up board fixtures and UI checks and harden browser cleanup and offline writes (#437). Speed up History and Header-Nav CI checks and harden browser cleanup (#438). Speed up signed-out CI and cancel sibling shards on invalid reports (#439). No release-91 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261225052729.0.0` / sequence 89,
-published on `main` at `d8affb783109a2ffb9fc4dedd7abdc02ff3e8db7` by PR #433 and
-live on csb0 since 2026-12-25 07:33 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 89, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261225074838.0.0` / sequence 90,
+published on `main` at `f902f2f6d139f38146eb4ed6afee2343219f487a` by PR #440 and
+live on csb0 since 2026-12-25 10:14 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 90, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 89 (`261225052729.0.0`) was published on `main` at `d8affb783109a2ffb9fc4dedd7abdc02ff3e8db7` by PR #433 and
+live on csb0 since 2026-12-25 07:33 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 88 (`261225011941.0.0`) was published on `main` at `36a7e87f2a1d8ec6fec9e5235a2bf6022ed365f3` by PR #430 and
 live on csb0 since 2026-12-25 05:24 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 87 (`261224111726.0.0`) was published on `main` at `f96378b7c18f8296c0b5649f9d0b2054999199b3` by PR #399 and
@@ -166,14 +168,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-90 candidate has not been published. The candidate
+cutover**. The sequence-91 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -223,7 +225,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261225074838.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261225091454.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4706,5 +4708,21 @@ Sequence 89 (`261225052729.0.0`) was published on `main` at `d8affb783109a2ffb9f
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 90: Speed up P3, P5 and Results browser checks and harden failure cleanup (#434). Speed up Desk sessions and Settings tests and harden browser cleanup (#435). Speed up Results and Desk tests and harden browser cleanup (#436). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 91 candidate
+
+Reserved `261225091454.0.0` at `2026-12-25T09:14:54Z` using `inspr-calver-3`, stable sequence 91.
+The release ticket is `null`. The base is `26edd7ec13a9051ae11b12c12fc34b8984a773c9`.
+
+- #437 Speed up board fixtures and UI checks and harden browser cleanup and offline writes (`e282c40d5c101ac38db9a7b20d859b6b7057eaef`)
+- #438 Speed up History and Header-Nav CI checks and harden browser cleanup (`9857b0d1fae2eb4393b6d6e1f3397d788d564468`)
+- #439 Speed up signed-out CI and cancel sibling shards on invalid reports (`50c225959c6045b5fa8073133d207fff41710282`)
+
+Sequence 90 (`261225074838.0.0`) was published on `main` at `f902f2f6d139f38146eb4ed6afee2343219f487a` by PR #440 and live on csb0 since 2026-12-25 10:14 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 91: Speed up board fixtures and UI checks and harden browser cleanup and offline writes (#437). Speed up History and Header-Nav CI checks and harden browser cleanup (#438). Speed up signed-out CI and cancel sibling shards on invalid reports (#439). The contract set is unchanged.
 
 Publication and deployment require separate approval.
