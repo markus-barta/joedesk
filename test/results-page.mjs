@@ -11,8 +11,7 @@ const root = new URL('../', import.meta.url);
 const moduleUrl = file => new URL(`public/joe/${file}`, root);
 function sourceModule(file, revision, modelUrl) {
   const url = moduleUrl(file);
-  const source = revision ? execFileSync('git', ['show', `${revision}:public/joe/${file}`], { cwd: root, encoding: 'utf8' })
-    : readFileSync(url, 'utf8');
+  const source = execFileSync('git', ['show', `${revision}:public/joe/${file}`], { cwd: root, encoding: 'utf8' });
   const absolute = source.replace(/from (['"])(\.[^'"]+)\1/g, (_match, _quote, specifier) => {
     const target = specifier === './results-model.js' && modelUrl ? modelUrl
       : new URL(specifier === './time.mjs' || specifier.startsWith('./contracts/') ? `../../${specifier.slice(2)}` : specifier, url).href;
@@ -21,11 +20,14 @@ function sourceModule(file, revision, modelUrl) {
   return `data:text/javascript,${encodeURIComponent(absolute)}`;
 }
 async function loadPage(revision) {
-  const modelUrl = sourceModule('results-model.js', revision);
-  return { page: await import(sourceModule('results.js', revision, modelUrl)), model: await import(modelUrl) };
+  // preview-dom resolves the shipped imports. Only a historical replay needs
+  // to rewrite sources and embed the model in the renderer's module URL.
+  const modelUrl = revision ? sourceModule('results-model.js', revision) : moduleUrl('results-model.js');
+  const pageUrl = revision ? sourceModule('results.js', revision, modelUrl) : moduleUrl('results.js');
+  return Promise.all([import(pageUrl), import(modelUrl)]);
 }
 const replay = process.env.RESULTS_PAGE_PARENT === '1';
-const { page, model: M } = await loadPage(replay ? 'd848cd0' : null);
+const [page, M] = await loadPage(replay ? 'd848cd0' : null);
 const ALL = ['j', 'joe', 'joel'];
 const rollover = '9999-12-31T23:30:00.000Z';
 const fixture = JSON.parse(readFileSync(new URL('fixtures/results/exact-decimals.json', root), 'utf8'));
@@ -45,26 +47,34 @@ function context(value, now) {
   return { now, states: { results: { state: 'fresh', value: { index: ix } } }, feeds: {} };
 }
 function capture(t, target = page) {
-  const before = globalThis.document, state = { ...target.RS }, nodes = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'document'), state = { ...target.RS }, nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, { innerHTML: '', textContent: '', clientWidth: 0, clientHeight: 0,
       querySelector: () => null, querySelectorAll: () => [] });
     return nodes.get(id);
   };
-  globalThis.document = { querySelector: node, querySelectorAll: () => [], activeElement: null };
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true,
+    value: { querySelector: node, querySelectorAll: () => [], activeElement: null } });
   Object.assign(target.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
   target.forgetResults();
   let restored = false;
   const restore = () => {
     if (restored) return;
     restored = true;
-    if (before === undefined) delete globalThis.document;
-    else globalThis.document = before;
+    if (before) Object.defineProperty(globalThis, 'document', before);
+    else delete globalThis.document;
     Object.assign(target.RS, state);
+    target.requestResultsRoute('');
     target.forgetResults();
   };
   t.after(restore);
-  const dom = id => htmlDocument(node(id).innerHTML);
+  // The calendar is queried repeatedly between renders. Reparse only when
+  // the renderer has changed the markup of the panel under inspection.
+  const dom = id => {
+    const panel = node(id);
+    if (panel.parsed?.innerHTML !== panel.innerHTML) panel.parsed = htmlDocument(panel.innerHTML);
+    return panel.parsed;
+  };
   return { node, dom, restore, cell: date => dom('#cal').querySelector(`[data-day="${date}"]`) };
 }
 function select(date, period = 'week') {
@@ -190,6 +200,23 @@ test('JOED-168 page: emitted expanded-year URL restores its selected date', t =>
   select('9999-12-31');
   assert.equal(page.applyResultsRoute(query, view), true);
   assert.equal(page.RS.sel, '10000-01-01');
+});
+
+test('malformed routes cancel pending links without changing the selected day or desk', t => {
+  const c = capture(t), view = { today: '2026-03-01', trackingStart: '2026-01-01' };
+  select('2026-02-28', 'day');
+  page.chooseDesk('joe');
+  const url = '#results?period=day&date=2026-02-28&desk=joe';
+  for (const invalid of ['date=2026-02-29', 'date=2026-02-28%00', 'desk=constructor&period=__proto__']) {
+    assert.equal(page.requestResultsRoute('desk=j'), true);
+    assert.equal(page.requestResultsRoute(invalid), false);
+    assert.equal(page.settleResultsRoute({ ...view, clock: true, ix: {} }), false);
+    assert.equal(page.applyResultsRoute(invalid, view), false);
+    assert.equal(page.resultsUrl(view), url);
+  }
+  assert.equal(page.requestResultsRoute('period=week'), true);
+  c.restore();
+  assert.equal(page.resultsRoutePending(), false);
 });
 
 test('JOED-168 page: December 31 partial warning survives the expanded-year boundary', t => {

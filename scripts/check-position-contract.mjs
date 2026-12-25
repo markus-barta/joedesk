@@ -42,6 +42,9 @@ function checkSnapshot(snapshot, label) {
   if (typeof result?.ok !== "boolean" || !Array.isArray(result.errors) || result.ok !== (result.errors.length === 0)) {
     fail(`${label}: validator must return a boolean ok consistent with its errors array`);
   }
+  for (const error of result.errors) {
+    if (typeof error !== "string" || !error.trim()) fail(`${label}: validator errors must be nonempty strings`);
+  }
   return result;
 }
 
@@ -95,6 +98,9 @@ assertTimestamp("2026-02-30T12:00:00Z", false, "impossible calendar date");
 assertTimestamp("2026-09-10T25:00:00Z", false, "impossible clock time");
 assertTimestamp("2026-09-10T12:00:00+25:00", false, "impossible offset hour");
 assertTimestamp("2026-09-10T12:00:00+14:01", false, "offset beyond RFC3339 bounds");
+assertTimestamp("2026-09-10T23:59:60Z", false, "unsupported leap second");
+assertTimestamp("2026-09-10T23:59:59", false, "missing time zone");
+assertTimestamp("2026-09-10T23:59:59.0-13:59", true, "single fractional digit and last offset minute");
 assertTimestamp("2026-09-08T08:00:00.123Z", true, "fractional seconds with UTC");
 assertTimestamp("2026-09-08T08:00:00+02:00", true, "numeric offset");
 assertTimestamp("2024-02-29T23:59:59.123456789-14:00", true, "leap day and maximum precision and offset");
@@ -285,6 +291,8 @@ subtotal.points = Array.from({ length: 2048 }, (_, i) => ({
   realizedPnl: i === 2047 ? subtotal.realizedPnl : i,
 }));
 assertOk(longBackfill, "captured curve at the 2048-point limit");
+// Cross the limit by one with an otherwise valid interval and endpoint.
+const oversizedPoints = [...subtotal.points, { at: subtotal.throughInclusive, realizedPnl: subtotal.realizedPnl }];
 subtotal.points[2046] = null;
 assertFail(longBackfill, /points\[2046\] must be object/, "missing observation near the end of a long curve");
 
@@ -333,7 +341,9 @@ for (const [mutate, pattern, label] of [
   [(captured) => { captured.points.at = "ignored"; captured.points[0].execId = "private"; }, /unknown key execId/, "raw id on point"],
   [(captured) => { captured.points[0].currency = "USD"; }, /unknown key currency/, "per-point currency"],
   [(captured) => { captured.points.at = "ignored"; captured.points[captured.points.length - 1].realizedPnl = -37; }, /endpoint must match/, "endpoint mismatch"],
-  [(captured) => { captured.points = Array.from({ length: 2049 }, (_, index) => ({ at: new Date(start + index).toISOString(), realizedPnl: index })); }, /at most 2048/, "oversized curve"],
+  [(captured) => { captured.points = oversizedPoints; }, /at most 2048/, "oversized curve"],
+  [(captured) => { captured.points[1].realizedPnl = Infinity; }, /points\[1\]\.realizedPnl must be finite/, "non-finite intermediate point"],
+  [(captured) => { captured.points.at(-1).at = "2026-09-10T08:05:00.001Z"; }, /outside captured interval/, "after capture"],
   [(captured) => { captured.realizedPnl = null; captured.currency = null; captured.method = "captured-fifo-matched-roundtrips"; captured.points = []; }, /method must be null/, "FIFO claim without subtotal"],
 ]) {
   const invalidCurve = structuredClone(curvedBackfill);
@@ -407,6 +417,8 @@ assertFail(withDeskRows([deskRow, { ...deskRow, desk: "joel" }]), /desks\[0\]\.p
   "second position mismatches its parent desk");
 assertFail(withDeskRows([deskRow, { ...deskRow, marketValue: -Infinity }]),
   /desks\[0\]\.positions\[1\]\.marketValue must be number or null/, "non-finite market value in second per-desk position");
+assertFail({ ...withDeskRows([deskRow, { ...deskRow, quantity: "0" }]), positions: [] },
+  /desks\[0\]\.positions\[1\]\.quantity must be number or null/, "empty top-level list cannot mask a bad desk quantity");
 
 const sparseDesks = structuredClone(syntheticPerDesk);
 delete sparseDesks.desks[2].positions;
@@ -445,6 +457,9 @@ for (const [field, value, pattern] of [
   ["symbol", "", /positions\[1\]\.symbol required/],
   ["side", "both", /positions\[1\]\.side invalid/],
   ["quantity", Infinity, /positions\[1\]\.quantity must be number or null/],
+  ["dayPnl", "0", /positions\[1\]\.dayPnl must be number or null/],
+  ["openPnl", NaN, /positions\[1\]\.openPnl must be number or null/],
+  ["currency", ["EUR"], /positions\[1\]\.currency must be uppercase three-letter code/],
   ["updatedAt", "2026-09-10T12:00:00-14:01", /positions\[1\]\.updatedAt invalid/],
 ]) {
   const positions = [topRow, { ...pair.positions[1], [field]: value }];

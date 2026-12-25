@@ -21,19 +21,30 @@ const rejected = (cli, args, reason) => assert.rejects(
   { code: 1, stdout: '', stderr: 'Data preparation failed: ' + reason + '\n' },
 );
 
-describe('Input preflight', { concurrency: 3 }, () => {
+// Drain every child before changing or removing the shared read-only fixture,
+// including when an assertion fails.
+async function rejectCases(cli, cases) {
+  for (let i = 0; i < cases.length; i += 3) {
+    const results = await Promise.allSettled(cases.slice(i, i + 3).map(([args, reason]) => rejected(cli, args, reason)));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  }
+}
+
+describe('Input preflight', { concurrency: 4 }, () => {
   test('bad preparation arguments and sources fail before loading any store or contract code', async t => {
     const dir = temporary(t), cli = join(dir, 'prepare-data.mjs');
     fs.copyFileSync(script('prepare-data'), cli);
-    const cases = [
+    await rejectCases(cli, [
       [['verify', dir], 'offline_writers_must_be_stopped'],
       [['constructor', '--offline', dir], 'usage'],
       [['check-fleet', cli], 'directory_required'],
       [['backup', '--offline', dir, join(dir, 'out'), 'unknown'], 'backup_schema_required'],
       [['restore', '--offline', dir, join(dir, 'out'), 'constructor'], 'rollback_data_incompatible'],
       [['migrate-v2', '--offline', dir, '  ', cli, 'private'], 'usage'],
-    ];
-    for (const [args, reason] of cases) await rejected(cli, args, reason);
+      [['verify', '--offline', dir, 'extra'], 'usage'],
+      [['__proto__', '--offline', dir], 'usage'],
+      [['backup', '--offline', dir, join(dir, 'out'), 'v1 '], 'backup_schema_required'],
+    ]);
     assert.deepEqual(fs.readdirSync(dir), ['prepare-data.mjs']);
   });
 
@@ -43,35 +54,35 @@ describe('Input preflight', { concurrency: 3 }, () => {
     fs.mkdirSync(source);
     fs.symlinkSync(source, join(dir, 'alias'));
     fs.symlinkSync(cli, join(source, 'fleet-config-actions.json'));
-    await rejected(cli, ['check-fleet', join(dir, 'alias') + '/.'], 'directory_required');
-    await rejected(cli, ['check-fleet', source], 'backup_file_invalid');
-    await rejected(cli, ['verify', '--offline', source], 'backup_file_invalid');
+    await rejectCases(cli, [
+      [['check-fleet', join(dir, 'alias') + '/.'], 'directory_required'],
+      [['check-fleet', source], 'backup_file_invalid'],
+      [['verify', '--offline', source], 'backup_file_invalid'],
+    ]);
     fs.mkdirSync(join(source, 'backup-manifest.json'));
     await rejected(cli, ['check-fleet', source], 'backup_file_invalid');
     assert.deepEqual(fs.readdirSync(source).sort(), ['backup-manifest.json', 'fleet-config-actions.json']);
-  });
-
-  test('an invalid migration receipt fails before opening a missing private snapshot', async t => {
-    const dir = temporary(t);
-    await rejected(script('prepare-data'), ['migrate-v2', '--offline', dir, join(dir, 'out'),
-      join(dir, 'private'), '2026-02-29T12:00:00.000Z'], 'migration_receipt_required');
-    assert.deepEqual(fs.readdirSync(dir), []);
+    fs.unlinkSync(join(source, 'fleet-config-actions.json'));
+    await rejected(cli, ['check-fleet', source], 'backup_file_invalid');
+    assert.deepEqual(fs.readdirSync(source), ['backup-manifest.json']);
   });
 
   test('aggregate UI checks read shared package sources exactly once', async () => {
+    const shared = ['package.json', 'public/joe/app.js', 'public/joe/index.html']
+      .map(path => fileURLToPath(new URL('../' + path, import.meta.url)));
     const preload = `
       import io from 'node:fs/promises';
       import { syncBuiltinESMExports } from 'node:module';
-      const read = io.readFile, seen = new Set();
+      const read = io.readFile, seen = new Set(), shared = new Set(${JSON.stringify(shared)});
       io.readFile = (file, ...args) => {
-        if (typeof file === 'string' && /public\\/joe\\/(?:app\\.js|index\\.html)$/.test(file)) {
+        if (shared.has(file)) {
           if (seen.has(file)) throw Error('repeated UI read');
           seen.add(file);
         }
         return read(file, ...args);
       };
       syncBuiltinESMExports();
-      process.on('exit', () => { if (seen.size !== 2) process.exitCode = 1; });
+      process.on('exit', () => { if (seen.size !== shared.size) process.exitCode = 1; });
     `;
     const run = await exec(process.execPath, ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64'),
       script('check-static')], { timeout: 10000 });
@@ -96,6 +107,15 @@ describe('Input preflight', { concurrency: 3 }, () => {
     fs.renameSync(board, board + '-actual');
     fs.symlinkSync(board + '-actual', board);
     await fails(/public\/joe: real directory required/);
+  });
+
+  test('an invalid migration receipt fails before opening a missing private snapshot', async t => {
+    const dir = temporary(t);
+    await rejectCases(script('prepare-data'), ['2026-02-29T12:00:00.000Z', '2024-02-29T24:00:00.000Z',
+      '2024-02-29T23:59:59.999'].map(receipt => [
+      ['migrate-v2', '--offline', dir, join(dir, 'out'), join(dir, 'private'), receipt], 'migration_receipt_required',
+    ]));
+    assert.deepEqual(fs.readdirSync(dir), []);
   });
 });
 

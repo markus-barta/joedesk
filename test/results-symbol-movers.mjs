@@ -5,9 +5,9 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
-const M = await import('../public/joe/results-model.js');
-const { resultsView, feeProblem, renderTradeReports, symbolMoversHtml } = await builders('results.js',
-  ['feeProblem', 'renderTradeReports', 'symbolMoversHtml']);
+const [M, { resultsView, feeProblem, renderTradeReports, symbolMoversHtml }] = await Promise.all([
+  import('../public/joe/results-model.js'), builders('results.js', ['feeProblem', 'renderTradeReports', 'symbolMoversHtml']),
+]);
 const today = '2026-10-14', week = M.periodOf('week', today, today), day = M.periodOf('day', today, today);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, symbol, net, { desk = 'j', closedAt = NOW, fees = '0' } = {}) {
@@ -21,7 +21,8 @@ function index(trades, other = {}) {
 const movers = (ix, desks = M.DESK_IDS, per = week) => M.symbolMovers(ix, per, desks, today);
 const doc = report => htmlDocument(symbolMoversHtml(report, 'All desks · this week'));
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
-const lines = report => doc(report).querySelectorAll('p').map(text);
+const panelLines = panel => panel.querySelectorAll('p').map(text);
+const lines = report => panelLines(doc(report));
 
 test('combine selected desks by symbol before ranking, counting offsetting and flat trades after fees', () => {
   const ix = index([close(1, 'ABC', '10'), close(2, 'ABC', '-9', { desk: 'joe' }), close(3, 'ABC', '-1'),
@@ -44,9 +45,12 @@ test('rank exact large amounts before display rounding and resolve ties alphabet
     close(5, 'D', larger), close(6, 'C', '-' + larger)];
   const report = movers(index(trades));
   assert.deepEqual([report.best.symbol, report.worst.symbol], ['D', 'C']);
-  assert.equal(text(doc(report).querySelector('.gain')), '+€ 123.456.789.012.345.678.901,13');
-  assert.equal(text(doc(report).querySelector('.loss')), '−€ 123.456.789.012.345.678.901,13');
-  assert.deepEqual(movers(index(trades.reverse())), report);
+  const panel = doc(report);
+  assert.equal(text(panel.querySelector('.gain')), '+€ 123.456.789.012.345.678.901,13');
+  assert.equal(text(panel.querySelector('.loss')), '−€ 123.456.789.012.345.678.901,13');
+  const reversed = movers(index(trades.toReversed()));
+  assert.deepEqual(reversed, report);
+  assert.equal(symbolMoversHtml(reversed, 'All desks · this week'), panel.innerHTML);
 });
 
 test('apply the half-cent threshold to the sum and keep flat symbols out of both extremes', () => {
@@ -62,11 +66,13 @@ test('apply the half-cent threshold to the sum and keep flat symbols out of both
 test('empty, single-symbol and one-sided selections never invent an opposite result', () => {
   const empty = movers(index([]));
   assert.deepEqual([empty.symbols, empty.best, empty.worst], [0, null, null]);
-  assert.equal(lines(empty).at(-1), 'No closed trades recorded.');
-  assert.doesNotMatch(text(doc(empty)), /€|Best|Worst/);
+  const panel = doc(empty);
+  assert.equal(panelLines(panel).at(-1), 'No closed trades recorded.');
+  assert.doesNotMatch(text(panel), /€|Best|Worst/);
   const win = movers(index([close(1, 'ONE', '1')]));
-  assert.match(lines(win)[0], /1 symbol /);
-  assert.deepEqual(lines(win).slice(1), ['Best · ONE · +€ 1,00 · 1 trade', 'No losing symbols.']);
+  const winLines = lines(win);
+  assert.match(winLines[0], /1 symbol /);
+  assert.deepEqual(winLines.slice(1), ['Best · ONE · +€ 1,00 · 1 trade', 'No losing symbols.']);
   const wins = movers(index([close(1, 'A', '1'), close(2, 'B', '2')]));
   assert.deepEqual([wins.best.symbol, wins.worst], ['B', null]);
   const losses = movers(index([close(1, 'A', '-1'), close(2, 'B', '-2')]));
@@ -91,15 +97,17 @@ test('real paper closes show partial coverage even when equity is unavailable', 
   const record = read('fixtures/results/real/2026-10-22-paper-proof.json');
   const ix = M.indexResults(preflightSnapshot('results', ingress(record), null, record.receivedAt).value);
   const end = '2026-10-23', report = M.symbolMovers(ix, M.periodOf('week', end, end), M.DESK_IDS, end);
-  assert.match(text(doc(report)), /Only recorded trades are shown/);
-  assert.deepEqual(lines(report).slice(-2), ['Best · NVDA · +€ 12,55 · 1 trade', 'Worst · F · −€ 3,32 · 1 trade']);
+  const panel = doc(report);
+  assert.match(text(panel), /Only recorded trades are shown/);
+  assert.deepEqual(panelLines(panel).slice(-2), ['Best · NVDA · +€ 12,55 · 1 trade', 'Worst · F · −€ 3,32 · 1 trade']);
 });
 
 test('the open summary follows the controls and clears stale or KEEP-conflicting results', t => {
-  const previous = globalThis.document;
-  t.after(() => { if (previous) globalThis.document = previous; else delete globalThis.document; });
-  const page = globalThis.document = htmlDocument('<details id="tradeProfile"><div class="card"></div></details>' +
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
+  const page = htmlDocument('<details id="tradeProfile"><div class="card"></div></details>' +
     '<details id="symbolMovers"><div class="card"></div></details>');
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
   const panel = page.querySelector('#symbolMovers');
   panel.open = true;
   const ix = index([close(1, 'ABC', '5', { closedAt: at(NOW, -86400) }), close(2, 'DEF', '-3', { desk: 'joe' })]);
