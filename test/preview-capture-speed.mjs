@@ -57,7 +57,7 @@ function mockBrowser(readHealth, { shots = [], waits = [], crops = [] } = {}) {
   let frames, scrolled;
   const paint = createContext({
     scrollX: 2, scrollY: 400,
-    document: { fonts: { ready: Promise.resolve() }, querySelector: selector => ({
+    document: { fonts: { ready: Promise.resolve() }, querySelectorAll: () => [], querySelector: selector => ({
       scrollIntoView({ block }) { scrolled = true; crops.push([selector, block, frames]); },
       getBoundingClientRect() {
         assert.ok(scrolled, 'scroll and measurement share one CDP call');
