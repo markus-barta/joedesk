@@ -135,11 +135,17 @@ export function timelineCounts(rows) {
   return counts;
 }
 
-function summaryText({ rows, counts: { moments, decisions, issues, learning } }) {
+function summaryText({ rows, counts: { moments, decisions, issues, learning } }, desk, kind) {
+  if (!rows.length) {
+    const what = { decisions: 'decisions', issues: 'issues', learning: 'learning updates' }[kind] ?? 'changes';
+    const who = desk === 'all' ? '' : ` for ${capital(desk)}`;
+    const reset = [desk !== 'all' && 'All desks', kind !== 'all' && 'All events'].filter(Boolean);
+    return [`No ${what}${who}.`, reset.length ? `Try ${reset.join(' or ')}.` : 'New changes will appear here.'];
+  }
   const count = (n, word) => `${n}${NB}${word}${n === 1 ? '' : 's'}`;
-  const parts = [count(moments, 'moment'), count(decisions, 'decision'), count(issues, 'issue'), count(learning, `learning${NB}item`)];
-  if (rows.length > SHOWN_EVENTS) parts.push(`Newest ${SHOWN_EVENTS} entries shown`);
-  return (rows.length ? '' : 'No changes match these filters.\n') + parts.join(' · ');
+  const limit = rows.length > SHOWN_EVENTS ? ` · Newest ${SHOWN_EVENTS} entries shown` : '';
+  return [count(moments, 'desk update') + limit,
+    [count(decisions, 'decision'), count(issues, 'issue'), count(learning, `learning${NB}item`)].join(' · ')];
 }
 
 // A filter change happens between History renders. Patch the same escaped
@@ -160,58 +166,64 @@ function timelineView(list, select) {
   if (!panel) return;
   timelineViews.get(list)?.dispose();
   const { whiteSpace, overflowWrap } = list.style, hidden = list.hidden;
+  const { minHeight } = panel.style;
   list.style.whiteSpace = 'pre-line';
   list.style.overflowWrap = 'anywhere';
   const heading = panel.querySelector('.sec-h h2');
   const subtitle = panel.querySelector('.sec-h .sub');
-  const title = heading?.textContent, note = subtitle?.textContent;
-  panel.insertAdjacentHTML('afterbegin', `<div hidden>
+  const title = heading?.textContent, titleWidth = heading?.style.minWidth, note = subtitle?.textContent;
+  panel.insertAdjacentHTML('afterbegin', `<div hidden style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px">
     <select class="btn" aria-label="Filter events by desk" aria-controls="events">
       <option value="all">All desks</option><option value="j">J</option><option value="joe">Joe</option><option value="joel">Joel</option>
     </select>
     <select class="btn" aria-label="Filter events by kind" aria-controls="events">
-      <option value="all">All kinds</option><option value="decisions">Decisions</option><option value="issues">Issues</option><option value="learning">Learning</option>
+      <option value="all">All events</option><option value="decisions">Decisions</option><option value="issues">Issues</option><option value="learning">Learning</option>
     </select>
-    <p class="sub" role="status" aria-atomic="true"></p>
+    <p class="sub" role="status" aria-atomic="true" style="grid-column:1/-1;min-height:2lh;white-space:pre-line"><strong class="ink2"></strong>\n<span></span></p>
   </div>`);
   const controls = panel.firstElementChild;
   panel.insertBefore(controls, list);
   const [desk, kind] = controls.querySelectorAll('select');
   const status = controls.querySelector('[role="status"]');
-  kind.style.marginInlineStart = '4px';
-  status.style.margin = '8px 0';
-  status.style.whiteSpace = 'pre-line';
+  const headline = status.querySelector('strong'), description = status.querySelector('span');
   controls.onchange = () => {
+    // At the end of the page, an empty result would clamp the scroll
+    // position. Keep the visible part of the panel under the filters.
+    const box = panel.getBoundingClientRect();
+    if (box.height) panel.style.minHeight = `${Math.min(box.height, Math.max(0, innerHeight - box.top))}px`;
     const rows = select({ deskId: desk.value, kind: kind.value });
     patch(list, filteredRowsHtml(rows));
   };
-  let showingDecisions = false, previousSummary = '';
+  let showingDecisions = false;
   function update(view) {
     // Keep the original Desk changes view until the log has a decision,
     // even one outside the visible 20. Once shown, filters stay available
     // through diagnostic-only results and empty selections.
     if (controls.hidden && !view.counts.decisions) return;
-    controls.hidden = false;
-    list.hidden = !view.rows.length;
-    const text = summaryText(view);
-    if (previousSummary !== text) {
-      status.textContent = text;
-      previousSummary = text;
+    if (controls.hidden) {
+      controls.hidden = false;
+      // The desktop subtitle sits beside either heading.
+      if (heading) heading.style.minWidth = '9em';
+      if (subtitle) subtitle.textContent = 'This browser · Vienna time · Newest first';
     }
+    list.hidden = !view.rows.length;
+    const [summary, detail] = summaryText(view, desk.value, kind.value);
+    if (headline.textContent !== summary) headline.textContent = summary;
+    if (description.textContent !== detail) description.textContent = detail;
     const decisions = view.rows.slice(-SHOWN_EVENTS).some(row => row.decision);
     if (decisions === showingDecisions) return;
     showingDecisions = decisions;
     if (heading) heading.textContent = decisions ? 'Decision timeline' : title;
-    if (subtitle) subtitle.textContent = decisions ? 'Seen in this browser · Vienna time, newest first' : note;
   }
   function dispose() {
     if (timelineViews.get(list) !== api) return;
     timelineViews.delete(list);
     controls.onchange = null;
     controls.remove();
+    panel.style.minHeight = minHeight;
     list.hidden = hidden;
     Object.assign(list.style, { whiteSpace, overflowWrap });
-    if (heading) heading.textContent = title;
+    if (heading) { heading.textContent = title; heading.style.minWidth = titleWidth; }
     if (subtitle) subtitle.textContent = note;
   }
   const api = { update, dispose };
