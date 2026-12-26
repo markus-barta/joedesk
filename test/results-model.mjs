@@ -2261,6 +2261,9 @@ test('JOED-30 partial summary: 99 trades keep the exact large amount and so far 
     assert.match(textOf(html), /Partial · 99 trades · −€ 999\.999,99 so far/);
     assert.match(html, /<span class="dp-trades">99 trades · <\/span><span class="dp-amount">−€ 999\.999,99 so far<\/span>/);
   }
+  const [label, sum] = htmlDocument(r.sheet).querySelectorAll('p');
+  assert.equal(label.textContent, 'Total after fees');
+  assert.ok(sum.matches('.dp-sum'), 'the summary has its own line below the fee label');
   assert.doesNotMatch(r.cell(day), /so far/);
 });
 
@@ -2664,6 +2667,8 @@ test('Results: four headline tiles and four in More stats keep their values and 
   const headline = key => doc.querySelector(`#headlineTiles [data-tile="${key}"]`).querySelectorAll('.tval, .tmean').map(el => el.textContent);
   assert.deepEqual(headline('trades'), ['2', '1 won · 1 lost']);
   assert.deepEqual(headline('avgtrade'), ['+€0,50', 'Average gain']);
+  const caption = key => details.querySelector(`[data-tile="${key}"] .tmean`).textContent;
+  assert.equal(caption('pf'), 'Gains exceed losses');
   const pair = details.querySelector('[data-tile="typical"] .tval');
   assert.equal(pair.querySelectorAll('.pair-value').length, 2, 'a pair keeps both values and each one’s own length');
   details.setAttribute('open', '');
@@ -2672,13 +2677,19 @@ test('Results: four headline tiles and four in More stats keep their values and 
   tilesOf(roll(ix, 'day', '2026-10-13'));
   assert.deepEqual(headline('trades'), ['1', '0 won · 1 lost'], 'only trades closed on the selected day');
   assert.deepEqual(headline('avgtrade'), ['−€1,00', 'Average loss']);
+  assert.equal(caption('pf'), 'Losses exceed gains');
   tilesOf(roll(ix, 'day', '2026-10-13', ['j']));
   assert.deepEqual(headline('trades'), ['0', 'No finished trades'], 'a different desk closed the trade');
   tilesOf(roll(M.indexResults(fixture('scratches')), 'day', '2026-10-13'));
   assert.deepEqual(headline('trades'), ['8', '3 won · 2 lost · 3 flat']);
   assert.deepEqual(headline('won'), ['60%', '3 of 5 · small sample']);
+  const flat = record([closeDay(today, '5000')], [tradeOf('rt-flat', 'j', today + 'T15:00:00.000Z', '0', '0.5')]);
+  tilesOf(roll(M.indexResults(flat), 'day', today));
+  assert.deepEqual(headline('won'), ['—', 'Needs a win or loss']);
+  assert.equal(caption('besttrade'), 'All trades were flat');
   tilesOf(roll(M.indexResults(fixture('empty')), 'week', '2026-10-07'));
   assert.deepEqual(headline('trades'), ['0', 'No finished trades']);
+  assert.equal(caption('besttrade'), 'No finished trades');
   assert.equal(details.querySelector('.result-status').textContent, 'Result — · No change in this period');
   tilesOf(null);
   assert.equal(doc.querySelector('#tiles details[open]'), details, 'refresh keeps the open disclosure in place');
@@ -2702,6 +2713,42 @@ test('JOED-151 By desk: one card that ends in All desks, every bar coloured by i
   assert.match(index, /<div class="card bdcard" id="breakdown"><\/div>/, 'By desk is one card');
 });
 
+test('Results phone sheet labels the total after fees only when the selected desks have closes', t => {
+  const render = calendarCapture(t), day = '2026-10-13', now = '2026-10-14T12:00:00.000Z';
+  const trades = [tradeOf('rt-gain', 'j', day + 'T15:00:00.000Z', '2', '0.5'),
+    tradeOf('rt-loss', 'joe', day + 'T16:00:00.000Z', '-2', '0.25')];
+  const value = record([closeDay(day, '5002', '4998')], trades);
+  const summary = (value, desks) => {
+    const { sheet, panel } = render(value, now, day, desks);
+    assert.doesNotMatch(htmlDocument(panel).textContent, /after fees/i);
+    const doc = htmlDocument(sheet);
+    assert.equal(doc.textContent.match(/after fees/gi)?.length ?? 0, doc.querySelector('.trow') ? 1 : 0);
+    return doc.querySelectorAll('p.sub, p.dp-sum').map(p => p.textContent).join(' ').replace(/\s+/g, ' ').trim();
+  };
+  assert.equal(summary(value, ALL), 'Total after fees 2 trades · € 0,00');
+  assert.equal(summary(value, ['j']), 'Total after fees 1 trade · +€ 2,00');
+  assert.equal(summary(value, ['joel']), 'No trades closed');
+  const missing = record([], trades);
+  missing.missingDays = [day];
+  assert.equal(summary(missing, ['joe']), 'Total after fees Stale · 1 trade · −€ 2,00');
+});
+
+test('Results: a day without closes can still have open positions and explains a market closure only once', t => {
+  const render = calendarCapture(t), day = '2026-10-13', now = '2026-10-14T12:00:00.000Z';
+  const value = record([closeDay(day, '5000')]);
+  const positions = [{ desk: 'joe', symbol: 'KO', openedAt: day + 'T09:15:00.000Z' }];
+  const open = htmlDocument(render(value, now, day, ALL, positions).sheet);
+  assert.equal(open.querySelector('.dp-sum').textContent, 'No trades closed');
+  assert.match(open.querySelector('.dp-position-note').textContent, /KO \(Joe\).*is still open/);
+  assert.doesNotMatch(open.textContent, /sat out|after fees/i);
+  for (const [date, reason] of [['2026-10-11', /weekend/], ['2026-09-09', /Paper results start on 10\sSep 2026/]]) {
+    const sheet = htmlDocument(render(value, now, date).sheet);
+    assert.equal(sheet.textContent.match(/No trades/g)?.length, 1);
+    assert.match(sheet.querySelector('.dp-empty').textContent, reason);
+    assert.doesNotMatch(sheet.textContent, /after fees/i);
+  }
+});
+
 test('JOED-151 trades: exact rates stay with the prices, with no repeated currency note in the panel or sheet', t => {
   const render = calendarCapture(t);
   const usd = tradeOf('rt-rate-usd', 'j', '2026-10-13T15:00:00.000Z', '1');
@@ -2712,7 +2759,8 @@ test('JOED-151 trades: exact rates stay with the prices, with no repeated curren
     assert.deepEqual(rates.map(el => el.textContent), ['at € 0,90 per $', 'at € 0,85861234 per $'], 'at least two decimals, all recorded ones');
     assert.ok(rates.every(el => el.parentElement.getAttribute('class') === 'ln'), 'the rate sits with the prices');
     assert.equal(doc.querySelectorAll('.dp-fx').length, 0);
-    assert.doesNotMatch(doc.textContent, /after fees|Prices in USD|Interactive Brokers|Kept holdings/i);
+    assert.doesNotMatch(doc.textContent, /Prices in USD|Interactive Brokers|Kept holdings/i);
+    for (const row of doc.querySelectorAll('.trow')) assert.doesNotMatch(row.textContent, /after fees/i);
     assert.equal(doc.querySelectorAll('.trade-net').length, 2);
     assert.equal(doc.querySelectorAll('.fee').length, 2);
   }

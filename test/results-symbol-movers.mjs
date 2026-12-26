@@ -118,6 +118,8 @@ test('the open summary follows the controls and clears stale or KEEP-conflicting
     return text(panel);
   };
   assert.match(show(week, M.DESK_IDS), /This week.*ABC.*DEF/);
+  show(M.periodOf('ytd', today, today), M.DESK_IDS);
+  assert.equal(panelLines(panel)[0], 'All desks · 2026 · tracked from 10 Sep · 2 symbols');
   assert.match(show(day, ['joe']), /Joe · Today.*1 symbol.*No winning symbols.*DEF/);
   assert.doesNotMatch(text(panel), /ABC/);
   assert.match(show(day, ['j']), /No closed trades recorded/);
