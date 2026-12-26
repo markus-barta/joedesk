@@ -1025,9 +1025,9 @@ export function deskScopeDetails(ctx, facts = deskFacts(ctx)) {
     'Results are after fees. These euro figures cover J, Joe and Joel. Kept holdings count only in the paper account.',
     'Today starts at midnight in New York unless marked as an estimate. Since start includes open positions, whose value can change until they close.',
     `For percentages, ${day}Since start uses ${eur(STARTING_MONEY, false, 0)} of practice capital.`,
-    'Past session bars use the Results trade record. Prices and exchange rates can move today’s result after the close.',
+    'Past session bars use the trade record in Results. Prices and exchange rates can change today’s result after the close.',
   ];
-  if (facts.recent) paragraphs.push('Trades are grouped by closing time in Vienna. The average includes flat trades. The win rate excludes them.');
+  if (facts.recent) paragraphs.push('Trades are grouped by closing time in Vienna. The average includes flat trades (no gain or loss). The win rate excludes them.');
   return paragraphs.map(scopeParagraph).join('');
 }
 
@@ -1398,7 +1398,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   const go = `<a class="card-go" href="${resultsHref('week', today, id)}" aria-label="${esc(`Results for ${LABEL[id]}`)}">Results${icon('chev-r')}</a>`;
   const name = esc(desk?.label ?? LABEL[id]);
   const quietSince = noTradesSinceStart(ctx, facts, id), feed = feedMark(facts.view);
-  const summary = `<p class="desk-summary">${esc(deskSummary(facts, id))}</p>`;
+  const summary = `<p class="desk-summary" style="text-wrap:balance">${esc(deskSummary(facts, id))}</p>`;
   // Every number that is not fresh gets its own line, age and reason; numbers
   // that share all three share a line, and a reason the whole snapshot shares
   // is on the hero's line instead. A not-exact Today that is the card's only
@@ -1518,13 +1518,18 @@ function positionReasons(row, cell, sharedReason = null) {
   // while independent reasons keep their existing field list.
   const day = sharedReason && presentNull(row, 'dayPnl') && rowReason(row, 'dayPnl', cell) === sharedReason
     ? `<span class="position-day">Today’s result: ${positionValue(row, 'dayPnl', cell)}</span>` : '';
-  return day + reasons;
+  return { day, reasons };
 }
-function positionNotes(row, cell, sharedReason, dayNote, reserveLine = false) {
-  if (dayNote && !reserveLine) return '';
-  const content = dayNote ? '' : positionReasons(row, cell, sharedReason);
-  const style = reserveLine ? ' style="display:block;min-height:1lh"' : '';
-  return `<span class="position-notes"${style}${content ? '' : ' aria-hidden="true"'}>${content}</span>`;
+function positionNotes(row, cell, sharedReason, dayNote, keptColumns = false) {
+  if (dayNote && !keptColumns) return { byName: '', byWorth: '' };
+  const { day, reasons } = dayNote ? { day: '', reasons: '' } : positionReasons(row, cell, sharedReason);
+  const hidden = day || reasons ? '' : ' aria-hidden="true"';
+  // Only the short “Today’s result: —” needs a stable slot beside Worth.
+  // Longer field explanations keep the wider space under the holding name.
+  if (keptColumns && !reasons) {
+    return { byName: '', byWorth: `<span class="position-notes sub" style="display:block;flex:auto;min-height:1lh"${hidden}>${day}</span>` };
+  }
+  return { byName: `<span class="position-notes"${hidden}>${day}${reasons}</span>`, byWorth: '' };
 }
 
 // JOED-207: up to 700 px the Positions header row is hidden and side, price
@@ -1858,7 +1863,7 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
       ${symBadge(badge, knownDesk ? r.desk : null)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${positionNotes(r, cell, shared, dayNote)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${positionNotes(r, cell, shared, dayNote).byName}</div>
       <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
@@ -1904,15 +1909,17 @@ export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.state
     const side = r.side === 'long' ? 'Long' : 'Short';
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
     const summary = columns ? '' : `<span class="position-summary">${side} ${quantity} · last price ${mark}</span>`;
-    // Without the inline summary, reserve one line under the name for
-    // “Today’s result: —” so a broker outage can't resize the desktop row.
-    const notes = positionNotes(r, cell, shared, dayNote, columns);
+    const { byName, byWorth } = positionNotes(r, cell, shared, dayNote, columns);
+    const value = positionValue(r, 'marketValue', cell);
+    const worthCell = byWorth
+      ? `<div class="c-worth" style="display:flex;align-items:center;flex-wrap:wrap;column-gap:12px"><span class="num">${value}</span>${byWorth}</div>`
+      : `<div class="c-worth num">${value}</div>`;
     return `<div class="prow" data-keep="${esc(r.symbol)}">
       ${symBadge(r.symbol)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${notes}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${value}</span>${byName}</div>
       <div class="side c-side">${icon(r.side)}${side} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
-      <div class="c-worth num">${positionValue(r, 'marketValue', cell)}</div>
+      ${worthCell}
       <div class="r"><span class="kept-label">${icon('keep')}<span>Kept</span><span class="vh"> · not traded by any desk</span></span></div>
     </div>`;
   }).join('')}`;

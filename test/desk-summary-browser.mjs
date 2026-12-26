@@ -11,7 +11,7 @@ import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
 import { THEMES, VIEWPORTS, configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
 
-test('each expanded desk keeps the whole summary at 360px and on desktop through feed changes', async t => {
+test('expanded desk summaries wrap cleanly on phones and stay visible through feed changes', async t => {
   const browser = await launchDeskBrowser();
   let board;
   t.after(() => closeBoardRun(browser, board ? [board] : []));
@@ -60,8 +60,8 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
   await board.pushResults(withTradeSummaries(record));
   await page.evaluate('window.__joedesk.refresh("results")');
   await waitFor(page, `document.querySelector('#desk-joel .drow .desk-summary')`);
-  for (const viewport of [phone, desktop]) {
-    const theme = viewport.mobile ? 'light' : 'dark';
+  for (const viewport of [phone, { ...phone, width: 390 }, { ...phone, width: 430, height: 932 }, desktop]) {
+    const theme = viewport.width <= 390 ? 'light' : 'dark';
     await configure(page, viewport, theme);
     const lines = await checkLayout(viewport, theme);
     assert.deepEqual(lines.filter(line => line.quiet).map(line => line.id), ['desk-joel']);
@@ -70,6 +70,20 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
     assert.match(j.text, /T closed.*\+€\s0,11.*BAC/);
     assert.match(await deskScopeText(page), /Results are after fees/);
     assert.equal(j.wrapped, viewport.mobile);
+    if ([390, 430].includes(viewport.width)) {
+      const lineCounts = await page.evaluate(`(() => {
+        const text = document.querySelector('#desk-j .desk-summary').firstChild;
+        const range = document.createRange();
+        return ['(+€ 0,11)', 'BAC position.'].map(phrase => {
+          const start = text.data.indexOf(phrase);
+          if (start < 0) return 0;
+          range.setStart(text, start);
+          range.setEnd(text, start + phrase.length);
+          return range.getClientRects().length;
+        });
+      })()`);
+      assert.deepEqual(lineCounts, [1, 1], `${viewport.width}px keeps the signed amount and the position label together`);
+    }
     assert.match(lines.find(line => line.id === 'desk-joe').text, /NIO closed.*No open positions/);
     if (process.env.JOED_QA_DIR) {
       await settle(page, `document.querySelector('#desk-j').scrollIntoView({ block: 'center', behavior: 'instant' })`);
@@ -101,7 +115,7 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
   assert.deepEqual(page.errors, []);
 });
 
-test('desktop kept rows stay the same height when broker-down notes appear', async t => {
+test('desktop kept names stay centered and rows keep their height when broker-down notes appear', async t => {
   const browser = await launchDeskBrowser();
   const boards = [];
   t.after(() => closeBoardRun(browser, boards));
@@ -110,30 +124,45 @@ test('desktop kept rows stay the same height when broker-down notes appear', asy
   // Measure the actual boxes before the P3 layout check subtracts explanatory lines.
   const layout = () => readAfterPaint(page, '', `(() => {
     const kept = document.querySelector('#kept').getBoundingClientRect();
-    const rows = [...document.querySelectorAll('#kept [data-keep]')].map(row => {
+    const center = el => {
+      const box = el.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
+    const rows = [...document.querySelectorAll('#kept .prow')].map(row => {
       const box = row.getBoundingClientRect();
-      return { symbol: row.dataset.keep, top: box.top - kept.top, height: box.height };
+      const symbol = row.dataset.keep;
+      const offset = symbol ? center(row.querySelector('.name b')) - center(row.querySelector('.sym')) : 0;
+      return { symbol: symbol ?? 'header', top: box.top - kept.top, height: box.height, offset };
     });
-    return { rows, height: kept.height, footer: document.querySelector('footer.foot').getBoundingClientRect().top - kept.top,
+    return { rows, width: innerWidth, theme: getComputedStyle(document.documentElement).colorScheme,
+      height: kept.height, footer: document.querySelector('footer.foot').getBoundingClientRect().top - kept.top,
       fits: document.documentElement.scrollWidth <= innerWidth };
   })()`);
   for (const viewport of VIEWPORTS.filter(view => view.width > 900)) for (const theme of THEMES) {
-    const board = await startBoard(), down = fixture('a-gateway-up-but-dead');
+    const board = await startBoard(), fresh = ingress(valid.data), down = fixture('a-gateway-up-but-dead');
     boards.push(board);
+    // Cover a full company name as well as a bare symbol at tablet width.
+    for (const data of [fresh, down.payload]) data.positions.rows.find(r => r.symbol === 'SXR8').company = 'iShares Core S&P 500 ETF';
     board.setNow(valid.data.receivedAt);
-    await board.push(ingress(valid.data));
+    await board.push(fresh);
     board.setNow(at(valid.data.receivedAt, 9));
     await configure(page, viewport, theme);
     await load(page, board.url, 'desk', { direct: true });
     await settle(page, `document.querySelector('[data-desk-disclosure="kept"]').click()`);
     const before = await layout();
-    assert.deepEqual(before.rows.map(row => row.symbol), ['SXR8', 'TSLA']);
+    assert.deepEqual([before.width, before.theme], [viewport.width, theme]);
+    assert.deepEqual(before.rows.map(row => row.symbol), ['header', 'SXR8', 'TSLA']);
     assert.ok(before.fits && before.rows.every(row => row.height > 0));
+    assert.ok(before.rows.every(row => Math.abs(row.offset) <= 1), JSON.stringify(before.rows));
     board.setNow(down.receivedAt);
     await board.push(down.payload);
     board.setNow(down.now);
     await page.evaluate('window.__joedesk.refresh()');
     await waitFor(page, `document.querySelectorAll('#kept .position-day .position-value[aria-label="Today’s result: broker connection down"]').length === 2`);
+    assert.ok(await page.evaluate(`[...document.querySelectorAll('#kept .position-day')].every(note => {
+      const box = note.getBoundingClientRect(), cell = note.closest('.prow').getBoundingClientRect();
+      return box.width > 0 && box.height > 0 && box.left >= cell.left && box.right <= cell.right;
+    })`), 'both daily results remain visible');
     assert.deepEqual(await layout(), before, `${viewport.width} ${theme}`);
   }
   assert.deepEqual(page.errors, []);
@@ -165,7 +194,7 @@ test('Desk help leads with fees, separates paragraphs and keeps holding details 
   await board.pushResults(record);
   await page.evaluate('window.__joedesk.refresh("results")');
   assert.equal(await page.evaluate(`${button} === document.activeElement`), true);
-  assert.match(await page.evaluate('document.querySelector("#tip.on.pinned").innerText'), /flat trades/);
+  assert.match(await page.evaluate('document.querySelector("#tip.on.pinned").innerText'), /flat trades \(no gain or loss\)/);
   await settle(page, `${button}.click(); document.querySelector('[data-desk-disclosure="kept"]').click()`);
 
   for (const width of [390, 430, 900, 901, 1440]) {
