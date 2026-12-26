@@ -204,7 +204,7 @@ export function deskStatusSummary({ feeds = {}, states = {}, now } = {}, counts)
       checkIn: checkIns ? deskCheckIn(d.heartbeatAt, data.generatedAt, elapsed) : null };
   });
   const recent = rows.filter(row => row.checkIn?.tone === 'ok').length;
-  const summary = checkIns ? `${recent} of ${rows.length} checked in this past minute.` : 'Check-ins not reported.';
+  const summary = checkIns ? `${recent} of ${rows.length} ${rows.length === 1 ? 'desk' : 'desks'} reported in the last minute.` : 'Check-ins not reported.';
   return { summary, rows };
 }
 
@@ -290,12 +290,12 @@ export const GROUPS = Object.freeze([
     ['quota.behavior.red', 'When capacity is too low', '', 'Fixed by the settings format: too little capacity always parks nonessential work.', 'Fleet usage policy', 'fixed', { dot: 'bad', policy: true }]] },
   { id: 'cadence', icon: 'alarm', nav: 'Wake times', title: 'Wake times', purpose: 'Schedules use Vienna time. Routine names don’t set run times.', fields: [
     ['cadence.timeZone', 'Time zone', '', 'Fixed by the settings format, including daylight-saving changes.', 'All schedules', 'fixed', {}],
-    ['cadence.usOpenArm', 'Earliest US-open start', 'Use 24-hour time.', '24-hour time, for example 15:35. Settings say when a routine may run; they do not show whether it ran.', 'US-open paper routine', 'time'],
+    ['cadence.usOpenArm', 'Earliest US-open start', '24-hour Vienna time.', '24-hour time, for example 15:35. Settings say when a routine may run; they do not show whether it ran.', 'US-open paper routine', 'time'],
     ['cadence.wakeWindows', 'When desks may wake', '', 'An empty list does not prove the desks are asleep; their scheduler may be set elsewhere.', 'Named paper desks, Vienna time', 'windows'],
     ['cadence.deskWatch', 'Desk watcher routine', '', 'Lowercase routine name. This names the routine; it is not how often it runs.', 'Desk monitoring', 'routine'],
     ['cadence.darwin', 'Learning review routine', '', 'Lowercase routine name; not a repeat interval.', 'Learning review', 'routine'],
     ['cadence.quotaGovernor', 'Capacity check routine', '', 'Lowercase routine name; not a timer.', 'Capacity governor', 'routine']] },
-  { id: 'amy', icon: 'chat', nav: 'Amy’s check-ins', title: 'Amy’s check-ins', purpose: 'Name each check-in. Timing stays the same.', fields: [
+  { id: 'amy', icon: 'chat', nav: 'Amy’s check-ins', title: 'Amy’s check-ins', purpose: 'Check-in names don’t affect the schedule.', fields: [
     ['amy.routines.morning', 'Morning check-in', 'Today’s limits and priorities.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s morning routine', 'text'],
     ['amy.routines.review', 'Desk review', 'Lessons and safeguards to review.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s review routine', 'text'],
     ['amy.routines.close', 'Close of day', 'The day’s result.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s close routine', 'text']] },
