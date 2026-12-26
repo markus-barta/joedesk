@@ -30,7 +30,9 @@ test('gross share combines long and short amounts by symbol while age follows on
     count: 3, largest: { symbol: 'AAA', value: decimalUnits('40'), percent: 55n },
     oldest: { symbol: 'BBB', desk: 'joel', age: '3\u00a0days' },
   });
-  assert.equal(words(render(...rows)), 'Largest AAA € 40,00 (55 %) Concentrated Oldest BBB (Joel) · 3 days');
+  assert.equal(words(render(...rows)), 'Largest AAA € 40,00 (55 %) Oldest BBB (Joel) · 3 days');
+  const panel = htmlDocument(positionsHtml(context(fresh(...rows))).html);
+  assert.equal(words(panel.querySelector('summary .tone-warn')), 'Concentrated');
   assert.deepEqual(rows, before);
 });
 
@@ -58,7 +60,8 @@ test('legacy holdings stay in the gross total but outside first-stage concentrat
   const rows = [legacy, row('A', '60', 'j', NOW), row('B', '40', 'joe', at(NOW, -3600))];
   const panel = htmlDocument(positionsHtml(context(fresh(...rows))).html);
   assert.match(words(panel.querySelector('[data-open-exposure]')), /Gross value € 1\.000,00/);
-  assert.equal(words(concentration(panel)), 'First stage Largest A € 60,00 (60 %) Concentrated Oldest B (Joe) · 1 h');
+  assert.equal(words(panel.querySelector('summary .tone-warn')), 'First stage concentrated');
+  assert.equal(words(concentration(panel)), 'First stage Largest A € 60,00 (60 %) Oldest B (Joe) · 1 h');
   assert.equal(openConcentration([legacy], nowMs), null);
   assert.equal(render(legacy), null);
 });
@@ -67,7 +70,8 @@ test('one open position shows its age without ranking it against itself', () => 
   const only = row('ONLY', '-100', 'joe', at(NOW, -7500));
   const panel = htmlDocument(positionsHtml(context(fresh(only))).html);
   assert.equal(words(concentration(panel)), 'ONLY € 100,00 (100 %) Open for 2 h 5 min');
-  assert.doesNotMatch(words(panel.querySelector('[data-open-exposure]')), /Gross value|across|Oldest|Largest/);
+  assert.equal(words(panel.querySelector('[data-open-exposure]')), 'Gross value € 100,00 Open result 1 up');
+  assert.doesNotMatch(words(panel.querySelector('[data-open-composition]')), /across|Oldest|Largest/);
   assert.equal(words(render({ ...only, openedAt: NOW, marketValue: money('0') })), 'Open for 0 s');
   assert.equal(render(row('ZERO', '0')), null);
 });

@@ -505,8 +505,10 @@ export function marketBlock(now) {
   }
   return { summary, html: `${html}${dayBar(now)}<div class="mkt-ny">${nyLine(now)}</div>` };
 }
-// Keep the full accessible name, including a separator when the state wraps.
-export const marketTitle = summary => `New York<span class="market-suffix"> market</span><span class="dis-sub"><span class="vh"> · </span>${esc(summary)}</span>`;
+// The open card already gives the full market status above its day bar.
+// Ease the tracking back to normal above the narrowest phone widths.
+export const marketTitle = summary => expanded.has('chart') ? 'Market hours'
+  : `New York<span class="market-suffix"> market</span><span class="dis-sub" style="letter-spacing:clamp(-.035em,1vw - 4px,0em)"><span class="vh"> · </span>${esc(summary)}</span>`;
 // Without the calendar there is no session to place; New York's time still is.
 const dayBarless = now => `<div class="mkt-ny">${nyLine(now)}</div>`;
 
@@ -1723,7 +1725,7 @@ function openMoversHtml(movers, count) {
   return `<span class="legend" data-open-pnl>${text}</span>`;
 }
 
-function largestHtml({ count, currency, total, largest }, whole) {
+function largestHtml({ currency, total, largest }, whole) {
   const { symbol, value, share, concentrated } = largest;
   // Keep the exact warning boundary and never imply that a smaller
   // holding disappeared just because the largest rounded up to 100%.
@@ -1731,17 +1733,18 @@ function largestHtml({ count, currency, total, largest }, whole) {
   if (concentrated && (whole === 35n || share === 3500n)) percent = '&gt;35';
   if (value < total && share === 10000n) percent = '&gt;99,99';
   else if (value < total && whole === 100n) percent = '&gt;99';
-  const parts = [`<span>Largest <b>${esc(symbol)}</b> ${money(value, currency)} (${percent}${NB}%)</span>`];
-  if (concentrated && count > 1) parts.push(`<strong class="tone-warn" title="More than 35${NB}% in one symbol">Concentrated</strong>`);
-  return parts.join(' ');
+  return `<span>Largest <b>${esc(symbol)}</b> ${money(value, currency)} (${percent}${NB}%)</span>`;
 }
 
 function openConcentrationHtml({ stage, exposure }, concentration) {
   const { count, largest, oldest } = concentration ?? {};
-  const parts = [];
-  // Keep the existing native-currency ranking outside the euro note.
-  if (!largest && exposure.largest && (!stage || count === exposure.count)) parts.push(largestHtml(exposure));
-  if (!largest && !oldest) return parts.join(' ');
+  // Keep the warning visible even with the breakdown closed. Its scope
+  // must be the same as the ranking, especially with older holdings.
+  const ranked = largest ? stage.gross : (!stage || count === exposure.count) ? exposure : null;
+  const warning = ranked?.largest?.concentrated && ranked.count > 1
+    ? `<strong class="tone-warn" title="More than 35${NB}% in one symbol">${ranked.count === exposure.count ? 'Concentrated' : 'First stage concentrated'}</strong>` : '';
+  const native = !largest && ranked?.largest ? largestHtml(ranked) : '';
+  if (!largest && !oldest) return { warning, detail: native };
   const note = [];
   if (count !== exposure.count) note.push('<b>First stage</b>');
   if (largest) note.push(count === 1 && oldest
@@ -1753,28 +1756,33 @@ function openConcentrationHtml({ stage, exposure }, concentration) {
     note.push(count === 1 ? `<span>Open for ${duration}</span>`
       : `<span>Oldest <b>${esc(oldest.symbol)}</b>${desk} · ${duration}</span>`);
   }
-  parts.push(`<span class="legend" data-open-concentration>${note.join(' ')}</span>`);
-  return parts.join(' ');
+  return { warning, detail: `${native} <span class="legend" data-open-concentration>${note.join(' ')}</span>` };
 }
 
 function openSummaryHtml(summary, concentration) {
   if (!summary) return '';
   const { count, symbols, issue, total, currency, breadth } = summary.exposure;
   const across = count === 1 ? '' : ` across ${symbols} symbol${symbols === 1 ? '' : 's'}`;
-  const parts = ['<b>Open exposure</b>', `<span>${count} ${issue === 'size' ? 'listed' : 'open'}${across}</span>`];
-  if (issue) {
-    const reason = { size: 'sizes incomplete', value: 'missing values', currency: 'mixed currencies' }[issue];
-    parts.push(`<span>Total unavailable · ${reason}</span>`);
-  } else if (count > 1 || !concentration?.largest) {
-    parts.push(`<span>Gross value <b>${money(total, currency)}</b>${currency === 'EUR' ? '' : ' · EUR unavailable'}</span>`);
-  }
-  parts.push(openConcentrationHtml(summary, concentration));
+  const reason = { size: 'sizes incomplete', value: 'missing values', currency: 'mixed currencies' }[issue];
+  const value = issue ? `Total unavailable · ${reason}` : `Gross value <b>${money(total, currency)}</b>`;
+  const { warning, detail } = openConcentrationHtml(summary, concentration);
   const bothSides = count > 1 && !breadth.unknown;
   const results = breadth.unknown === count ? 'unavailable' : Object.entries(breadth)
     .filter(([word, n]) => n || (bothSides && (word === 'up' || word === 'down')))
     .map(([word, n]) => `${n}${NB}${word}`).join(' · ');
-  parts.push(`<span><b>${OPEN}</b> ${results}</span>`);
-  return `<p class="position-summary desk-summary legend">${openDirectionHtml(summary.direction, currency)} ${openBreadthHtml(summary.desks)} <span class="legend" data-open-exposure>${parts.join(' ')}</span> ${openMoversHtml(summary.movers, count)}</p>`;
+  return `<details id="positionBreakdown" class="position-summary desk-summary more-stats" style="min-height:0;padding-block:0">
+    <summary style="width:100%;font-weight:400">
+      <span class="legend" data-open-exposure style="display:inline-flex;vertical-align:top;max-width:calc(100% - 20px)">
+        <span>${value}</span> ${warning} <span><b>${OPEN}</b> ${results}</span>
+      </span>
+    </summary>
+    <div class="legend" style="flex-direction:column;align-items:stretch;padding:10px 0;border-top:1px solid var(--line)">
+      <div class="legend" data-open-composition><span>${count} ${issue === 'size' ? 'listed' : 'open'}${across}</span> ${detail}</div>
+      ${openDirectionHtml(summary.direction, currency)}
+      ${openBreadthHtml(summary.desks)}
+      ${openMoversHtml(summary.movers, count)}
+    </div>
+  </details>`;
 }
 
 // The v2 feed can withhold just the unlisted Today figure for every
@@ -1812,7 +1820,9 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
   const rows = openPositionRows(cell);
   const data = ctx.feeds.data?.value;
   const shared = positionSectionReason(cell);
-  const header = `<div class="prow hd"><span></span><span class="sub">Holding</span><span class="sub c-side">${term('side')}</span><span class="sub r c-px">${term('lastprice')}</span><span class="sub c-worth">${term('worth')}</span><span class="sub r">${term('open', 'Open result')}</span><span class="sub r c-opened">Updated</span></div>`;
+  // The card already supplies the side gutters. Give the holding name
+  // that extra space at 360px and keep the header columns aligned.
+  const header = `<div class="prow hd" style="padding-inline:0"><span></span><span class="sub">Holding</span><span class="sub c-side">${term('side')}</span><span class="sub r c-px">${term('lastprice')}</span><span class="sub c-worth">${term('worth')}</span><span class="sub r">${term('open', 'Open result')}</span><span class="sub r c-opened">Updated</span></div>`;
   const observed = data?.positions?.observedAt ?? data?.generatedAt;
   const state = sectionState(cell, 'pos', { fresh: `Up to date · prices from ${validInstant(observed) ? timeHMS(observed) : 'the last snapshot'}`, held: 'last good positions',
     missing: 'Position detail is unavailable', absent: 'Position detail is not present in this snapshot.', sharedReason: shared });
@@ -1856,12 +1866,13 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
     const side = r.side === 'long' ? 'Long' : r.side === 'short' ? 'Short' : null;
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
     const worth = value === null ? missingPositionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
-    // Wrap the price and worth with their labels when the phone line breaks.
-    const mobile = `<span class="position-mobile">${side ?? 'Side unknown'} ${quantity} · <span style="display:inline-block">last price ${mark}</span> · <span style="display:inline-block">worth ${worth}</span></span>`;
+    // Worth starts its own line, as in Kept. Only a spoken reading
+    // needs a separator between the two lines.
+    const mobile = `<span class="position-mobile">${side ?? 'Side unknown'} ${quantity} · <span style="display:inline-block">last price ${mark}</span><span class="vh"> · </span><span>worth ${worth}</span></span>`;
     // Keep long symbols out of the neighbouring text in the 38 px badge.
     // The holding and its open result always use the full symbol.
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
-    return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
+    return `<div class="prow" data-desk="${esc(r.desk ?? '')}" style="padding-inline:0">
       ${symBadge(badge, knownDesk ? r.desk : null)}
       <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${positionNotes(r, cell, shared, dayNote).byName}</div>
       <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
@@ -1873,7 +1884,10 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
   }).join('');
   const unmatched = rows.filter(unmapped).length;
   const note = openSummaryHtml(summary, concentration);
-  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${note}${header}${body}`, dayNote };
+  const currency = summary?.exposure.currency;
+  const exposureNote = summary ? scopeParagraph('Gross value adds longs and shorts. Net exposure subtracts shorts. Concentrated means over 35% in one symbol.' +
+    (currency && currency !== 'EUR' ? ' No euro conversion is available.' : '')) : '';
+  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${note}${header}${body}`, dayNote, exposureNote };
 }
 
 // The heading already says Read-only. Keep the whole account separate from
@@ -1916,7 +1930,7 @@ export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.state
       : `<div class="c-worth num">${value}</div>`;
     return `<div class="prow" data-keep="${esc(r.symbol)}">
       ${symBadge(r.symbol)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${value}</span>${byName}</div>
+      <div class="name" style="text-wrap:pretty"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${value}</span>${byName}</div>
       <div class="side c-side">${icon(r.side)}${side} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       ${worthCell}
@@ -2080,8 +2094,12 @@ export function renderDesk(ctx) {
   // update never forces a layout of the whole position list mid-render.
   const history = ctx.states.history?.value?.columns ? ctx.states.history.value : null;
   drawHeroChart(ctx, history, facts.label);
-  patch($('#positions'), pos.html);
-  setTermDetails($('.positions-section .scope-info'), pos.dayNote ?? '');
+  const breakdownOpen = $('#positionBreakdown')?.open;
+  if (patch($('#positions'), pos.html) && breakdownOpen) {
+    const breakdown = $('#positionBreakdown');
+    if (breakdown) breakdown.open = true;
+  }
+  setTermDetails($('.positions-section .scope-info'), (pos.dayNote ?? '') + (pos.exposureNote ?? ''));
   const keptNote = sharedDayNote(ctx.states.kept, ctx.states.kept?.value);
   setTermDetails($('.kept-section .scope-info'), keptNote);
   patch($('#kept'), keptHtml(ctx, keptNote));

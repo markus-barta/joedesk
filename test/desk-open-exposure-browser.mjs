@@ -15,7 +15,7 @@ const position = (desk, symbol, value, result) => ({
   scope: 'stage0', desk, symbol, quantity: '1', side: 'long', updatedAt: NOW,
   mark: eur(value), marketValue: eur(value), openPnl: eur(result),
 });
-const views = [{ width: 360, height: 844, mobile: true }, { width: 1440, height: 900, mobile: false }];
+const views = [360, 390, 430, 1024, 1440].map(width => ({ width, height: width < 700 ? 844 : 900, mobile: width < 700 }));
 const strip = 'document.querySelector("#positions [data-open-exposure]")';
 
 test('Open exposure fits both themes on phone and desktop and follows the paper feed', async t => {
@@ -44,7 +44,8 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
   async function checkLayout(view, theme) {
     await configure(page, view, theme);
     const { label, warning, ...layout } = await readAfterPaint(page, '', `(() => {
-      const el = ${strip}, box = el.getBoundingClientRect();
+      const el = ${strip}, box = el.getBoundingClientRect(), details = el.closest('details');
+      const toggle = details.querySelector('summary').getBoundingClientRect();
       const clipped = [el, ...el.children].filter(node => {
         const r = node.getBoundingClientRect(), style = getComputedStyle(node);
         return !r.height || r.left < box.left || r.right > box.right || r.bottom > box.bottom ||
@@ -53,18 +54,21 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
       });
       return { width: innerWidth, height: innerHeight, theme: getComputedStyle(document.documentElement).colorScheme,
         label: el.textContent.replace(/\\s+/g, ' ').trim(), warning: Boolean(el.querySelector('.tone-warn')),
-        fits: box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+        fits: box.left >= toggle.left && box.right <= toggle.right && box.top >= toggle.top && box.bottom <= toggle.bottom &&
+          toggle.height >= 44 && toggle.left >= 0 && toggle.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
+        compact: !details.open && details.getBoundingClientRect().height === toggle.height &&
+          !details.querySelector('[data-open-composition]').getClientRects().length,
         clipped: clipped.map(node => node.textContent),
         wrapped: el.firstElementChild.offsetTop !== el.lastElementChild.offsetTop };
     })()`);
-    assert.deepEqual(layout, { width: view.width, height: view.height, theme, fits: true, clipped: [], wrapped: view.mobile });
+    assert.deepEqual(layout, { width: view.width, height: view.height, theme, fits: true, compact: true, clipped: [], wrapped: view.mobile });
     assert.deepEqual(page.errors, []);
     return { label, warning };
   }
   assert.deepEqual(THEMES.toSorted(), ['dark', 'light']);
   for (const view of views) for (const theme of THEMES) {
     const { label, warning } = await checkLayout(view, theme);
-    assert.equal(label, 'Open exposure 4 open across 3 symbols Gross value € 1.000,00 Largest BAC € 400,00 (40 %) Concentrated Open result 2 up · 1 down · 1 flat');
+    assert.equal(label, 'Gross value € 1.000,00 Concentrated Open result 2 up · 1 down · 1 flat');
     assert.ok(warning);
     if (process.env.JOED_QA_DIR) {
       await settle(page, `${strip}.scrollIntoView({ block: 'center', behavior: 'instant' })`);
@@ -89,7 +93,7 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
     reasons: { mark: 'position_stale', marketValue: 'position_stale', openPnl: 'open_pnl_unavailable' } };
   await update(80, [missing, snapshot.positions.rows[1]]);
   const partial = await text();
-  assert.match(partial, /2 open across 2 symbols.*Total unavailable.*1 down · 1 unknown/);
+  assert.match(partial, /Total unavailable · missing values.*1 down · 1 unknown/);
   assert.doesNotMatch(partial, /Largest|€|%|Concentrated/);
   assert.equal((await checkLayout(views[0], 'dark')).label, partial);
 
@@ -99,10 +103,18 @@ test('Open exposure fits both themes on phone and desktop and follows the paper 
 
   await update(90, [position('j', 'ABCDEFGHIJKLMNOP', '123456789.99', '0')]);
   const { label: last } = await checkLayout(views[0], 'light');
-  assert.match(last, /Largest ABCDEFGHIJKLMNOP € 123\.456\.789,99 \(100 %\).*1 flat/);
+  assert.equal(last, 'Gross value € 123.456.789,99 Open result 1 flat');
+  const composition = () => page.evaluate(`document.querySelector('[data-open-composition]').innerText.replace(/\\s+/g, ' ').trim()`);
+  await settle(page, `document.querySelector('#positionBreakdown summary').focus(); document.querySelector('#positionBreakdown summary').click()`);
+  assert.match(await composition(), /Largest ABCDEFGHIJKLMNOP € 123\.456\.789,99 \(100 %\)/);
+  await update(91, [position('j', 'BAC', '100', '0')]);
+  assert.equal(await page.evaluate(`document.querySelector('#positionBreakdown').open &&
+    document.activeElement === document.querySelector('#positionBreakdown summary')`), true, 'feed refresh preserves the open breakdown and focus');
+  assert.equal(await composition(), '1 open Largest BAC € 100,00 (100 %)');
+  const updated = await text();
   await page.setHeaders({});
   await refresh();
   assert.ok(await page.evaluate(`${strip}.closest('#positions[data-frozen]') && document.querySelector('#app').inert`));
-  assert.equal(await text(), last, 'sign-out freezes the last known figures in place');
+  assert.equal(await text(), updated, 'sign-out freezes the last known figures in place');
   assert.deepEqual(page.errors, []);
 });
