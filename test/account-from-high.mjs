@@ -9,7 +9,7 @@ const { windowHtml } = await builders('account.js', ['windowHtml']);
 const full = [-Infinity, Infinity];
 const snapshots = (...amounts) => acceptAccountHistory(body(amounts.map((amount, i) => point(SNAP + i * MIN, amount)), [])).short;
 const figure = (s, shown = full) => htmlDocument(windowHtml(s, shown, s)).querySelector('#acctFromHigh');
-const fields = item => ['.ink2', '.acct-fig', '.muted'].map(selector => words(item.querySelector(selector).textContent));
+const fields = item => ['.ink2', '.acct-fig', '.muted'].map(selector => words(item.querySelector(selector)?.textContent ?? ''));
 
 test('an open edge keeps the first retained high until the window moves one millisecond past it', () => {
   const oldest = SNAP - 4000 * DAY;
@@ -43,8 +43,10 @@ test('gaps and inexact observations supply neither a high nor a last value', () 
   assert.deepEqual(windowFigures(s, full).fromHigh, { t: s.t[3], highAt: s.t[1], change: units('-20'), pct: -2500n });
   for (const shown of [[s.t[1] + 1, Infinity], [s.t[3] + 1, Infinity]]) {
     assert.equal(windowFigures(s, shown).fromHigh, null);
-    const item = figure(s, shown);
-    assert.deepEqual(fields(item), ['From high', '—', 'Need 2 points']);
+    const doc = htmlDocument(windowHtml(s, shown, s));
+    const item = doc.querySelector('#acctFromHigh');
+    assert.deepEqual(fields(item), ['From high', '—', '']);
+    assert.equal(doc.textContent.match(/Drops need 2 values/g)?.length, 1, 'one explanation covers both dashes');
     assert.equal(item.querySelector('.loss'), null);
   }
 });

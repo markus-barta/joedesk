@@ -65,7 +65,7 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
   await push(mixed);
   await Promise.all(cases.map(({ page, theme, name }, i) => t.test(name, async () => {
     const first = initial[i], absent = missing[i];
-    assert.equal(first.summary, '3 of 3 checked in this past minute.');
+    assert.equal(first.summary, '3 of 3 desks reported in the last minute.');
     assert.deepEqual(first.rows, [
       ['J Working', 'Checked in 9 s ago 1 open position'],
       ['Joe Sitting out', 'Checked in 9 s ago No open positions'],
@@ -77,7 +77,7 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
     assert.deepEqual(absent.badges, ['ok', 'none', 'ok']);
 
     const partial = await readCard(page, theme, true);
-    assert.equal(partial.summary, '1 of 3 checked in this past minute.');
+    assert.equal(partial.summary, '1 of 3 desks reported in the last minute.');
     assert.deepEqual(partial.rows, [
       ['J Working', 'Checked in 59 s ago 1 open position'],
       ['WWWWWWWWWWWWWWWW Sitting out', 'Late check-in 2 min ago No open positions'],
@@ -86,7 +86,7 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
     assert.deepEqual(partial.badges, ['ok', 'ok', 'none', 'warn', 'bad', 'bad']);
 
     // The real one-second tick crosses both bounds without a new snapshot.
-    await waitForSettingsTick(page, 1000, '#deskStatusSummary', '0 of 3 checked in this past minute.');
+    await waitForSettingsTick(page, 1000, '#deskStatusSummary', '0 of 3 desks reported in the last minute.');
     const later = await readCard(page, theme);
     assert.deepEqual(later.layout, partial.layout);
     assert.deepEqual(later.rows.map(([, value]) => value), [

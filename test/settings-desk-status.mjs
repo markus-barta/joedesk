@@ -24,7 +24,7 @@ test('Settings shows the snapshot desks in order, independently of whether they 
   feeds.data.value.desks = [joel, j, joe];
   const before = structuredClone(feeds);
   const { summary, rows } = select(feeds);
-  assert.equal(summary, '1 of 3 checked in this past minute.');
+  assert.equal(summary, '1 of 3 desks reported in the last minute.');
   assert.deepEqual(rows.map(r => [r.key, r.label, r.state, r.tone, r.positions]), [
     ['joel', 'Joel East', 'Stuck', 'bad', 'No open positions'],
     ['j', 'J', 'Working', 'ok', '1 open position'],
@@ -48,7 +48,7 @@ test('Desk ages tick through the same minute and three-minute bounds as feed fre
   ]) {
     const { rows, summary } = select(feeds, at(now, seconds));
     assert.deepEqual(rows[0].checkIn, { state, tone, age });
-    assert.equal(summary, `${seconds < 60 ? 3 : 0} of 3 checked in this past minute.`);
+    assert.equal(summary, `${seconds < 60 ? 3 : 0} of 3 desks reported in the last minute.`);
   }
 });
 
@@ -134,12 +134,14 @@ test('Cold, missing, non-paper and partial desk data never invent desks, states 
   }
   data.desks = [null, { id: 'joe', label: ' ', heartbeatAt: now }, { id: 'j', state: 'constructor', heartbeatAt: null }];
   const { rows, summary } = deskStatusSummary({ feeds, now }, { joe: NaN });
-  assert.equal(summary, '1 of 2 checked in this past minute.');
+  assert.equal(summary, '1 of 2 desks reported in the last minute.');
   assert.deepEqual(rows.map(r => [r.label, r.state, r.positions]), [
     ['Joe', 'Not reported', 'Positions not reported'], ['J', 'Not reported', 'Positions not reported'],
   ]);
   assert.equal(rows[1].checkIn.state, 'Check-in missing');
   assert.doesNotMatch(JSON.stringify(rows), /NaN|undefined/);
+  data.desks = [data.desks[1]];
+  assert.equal(deskStatusSummary({ feeds, now }).summary, '1 of 1 desk reported in the last minute.');
 });
 
 test('A signed-out selection suppresses all cached desk details', () => {

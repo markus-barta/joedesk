@@ -50,7 +50,11 @@ async function checkTheme(board, browser, theme) {
   }
   const show = fixedBoardWidths(page, theme, () =>
     load(page, board.url, 'results?view=curve&range=fit&desk=all&mode=change', { direct: true }));
-  for (const viewport of VIEWPORTS) {
+  const positions = () => page.evaluate(`['histChart', 'histMini', 'histCtl'].map(id => {
+    const r = document.getElementById(id).getBoundingClientRect();
+    return [r.left, r.top + scrollY, r.width, r.height];
+  })`);
+  for (const viewport of [...VIEWPORTS, { ...VIEWPORTS[2], name: '430', width: 430 }]) {
     // At the end of the last width all desks and Fit are already selected.
     if (await show(viewport)) await click('[data-measure=change]');
     const initial = await page.evaluate(`({ theme: getComputedStyle(document.documentElement).colorScheme, worker: window.__joedesk.worker(),
@@ -65,13 +69,19 @@ async function checkTheme(board, browser, theme) {
     await checkLayout(viewport);
     if (process.env.JOED_QA_DIR) await screenshot(page, viewport,
       join(process.env.JOED_QA_DIR, `daily-moves-${viewport.width}-${theme}.png`), { selector: '.hcard' });
+    const before = await positions();
     assert.equal(await click('[data-measure=money]'), total);
+    assert.deepEqual(await positions(), before, 'Money keeps the chart and controls in place');
+    assert.ok(await page.evaluate(`document.getElementById('histCompare').scrollWidth <= document.getElementById('histCompare').clientWidth`));
     assert.match(clean(await page.evaluate(text('histCompare'))), /J € 5\.300,00.*Joe € 4\.950,00/);
     assert.match(await click('[data-hdesk=j]'), /Daily moves · J .*Average daily move \+€ 75,00 .*Worst day · 12 Oct −€ 100,00 \(−1,89 %\)/);
+    assert.equal(await page.evaluate(text('histCompare')), 'Showing J only. Choose All desks to compare.');
     assert.match(await click('[data-hdesk=joe]', true), /Daily moves · J \+ Joe .*Best day · 11 Oct \+€ 300,00 \(\+3,00 %\)/);
     await click('[data-hdesk=joe]');
     const height = await page.evaluate("document.querySelector('.hcard').offsetHeight");
     assert.equal(await click('[data-hdesk=joe]', true), '');
+    assert.equal(await page.evaluate(text('histCompare')), 'No desks selected. Choose All desks to compare.');
+    assert.deepEqual(await positions(), before, 'clearing the filter leaves the controls in place');
     assert.equal(await page.evaluate("document.querySelector('.hcard').offsetHeight"), height);
     assert.equal(await click('[data-hdesk=all]'), total);
     const day = await click('#histRange [data-range="1d"]');

@@ -13,19 +13,20 @@ function measure(page, change) {
     const list = document.getElementById('events');
     const controls = list.previousElementSibling;
     const status = controls.querySelector('[role="status"]');
-    const rects = [...controls.querySelectorAll('select'), status, list.parentElement.querySelector('.sec-h .sub')].map(node => {
+    const heading = list.parentElement.querySelector('.sec-h h2');
+    const rects = [...controls.querySelectorAll('select'), status, heading, list.parentElement.querySelector('.sec-h .sub')].map(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
       return [x, y, width, height];
     });
     return {
-      rects, focused: document.activeElement.getAttribute('aria-label'),
+      rects, heading: heading.innerText, focused: document.activeElement.getAttribute('aria-label'),
       fits: document.documentElement.scrollWidth <= innerWidth && status.scrollWidth <= status.clientWidth,
       count: list.hidden ? 0 : list.children.length, text: status.innerText.replace(/\\s+/g, ' '),
     };
   })()`);
 }
 
-test('Filtering a full timeline down to one or zero entries keeps the controls and focus in place', { concurrency: 4 }, async t => {
+test('Filtering a full timeline down to one or zero entries keeps the heading, controls and focus in place', { concurrency: 4 }, async t => {
   const { browser, board, snapshot } = await startSettingsTest(t);
   await board.push(snapshot);
   const events = Array.from({ length: 24 }, (_, i) => ({
@@ -48,6 +49,7 @@ test('Filtering a full timeline down to one or zero entries keeps the controls a
       desk.scrollIntoView({ block: 'center' });
       desk.focus({ preventScroll: true })`);
     assert.ok(first.fits);
+    assert.equal(first.heading, 'Desk changes');
     assert.equal(first.count, 20);
     assert.match(first.text, /^24 desk updates · Newest 20 entries shown/);
     if (viewport.mobile) assert.ok(first.rects.slice(0, 2).every(rect => rect[3] >= 44));
@@ -58,6 +60,7 @@ test('Filtering a full timeline down to one or zero entries keeps the controls a
         desk.value = '${value}';
         desk.dispatchEvent(new Event('change', { bubbles: true }))`);
       assert.equal(next.focused, 'Filter events by desk');
+      assert.equal(next.heading, first.heading);
       assert.deepEqual(next.rects, first.rects);
       assert.ok(next.fits);
       assert.equal(next.count, count);

@@ -100,10 +100,14 @@ test('Account window follows all ranges, zoom, pan and live equity in both theme
     if (process.env.JOED_QA_DIR) await screenshot(page, view, join(process.env.JOED_QA_DIR, `window-${view.width}-${theme}.png`), { selector: '#acctHero' });
     assert.deepEqual(await key('+'), ['High € 31.500,00 14 Oct, 19:42', 'Low € 30.500,00 14 Oct, 04:42', 'Biggest drop None 0 %']);
     assert.deepEqual(await key('Home', true), older);
-    assert.deepEqual(await key('ArrowRight', true), ['High —', 'Low —', 'Biggest drop — Need 2 points']);
+    assert.deepEqual(await key('ArrowRight', true), ['High —', 'Low —', 'Biggest drop —']);
+    assert.match(await page.evaluate('document.getElementById("acctWindow").innerText'), /0 snapshots\s+· Vienna time\s· Drops need 2 values/);
+    assert.equal(await page.evaluate('document.querySelector("#acctHero").offsetHeight'), height);
     await key('End', true);
     for (let i = 0; i < 5; i++) await key('+');
-    assert.deepEqual(await figures(page), ['High € 31.500,00 14 Oct, 19:42', 'Low € 31.500,00 14 Oct, 19:42', 'Biggest drop — Need 2 points']);
+    assert.deepEqual(await figures(page), ['High € 31.500,00 14 Oct, 19:42', 'Low € 31.500,00 14 Oct, 19:42', 'Biggest drop —']);
+    assert.match(await page.evaluate('document.getElementById("acctWindow").innerText'), /1 snapshot\s+· Vienna time\s· Drops need 2 values/);
+    assert.equal(await page.evaluate('document.querySelector("#acctHero").offsetHeight'), height);
   }
 
   // Refresh only the headline. Today's previous daily value must disappear.
@@ -149,12 +153,14 @@ test('Account waits for recorded history and distinguishes a tiny live fall from
   assert.equal(page.routing.errors, 0);
   await waitFor(page, `document.querySelector('#acctChart svg')?.textContent.includes('Nothing recorded yet')`);
   assert.deepEqual(await figures(page), []);
+  assert.equal(await page.evaluate('document.getElementById("acctNote").innerText'), 'This range uses the last value of each Vienna day.');
 
   await board.push(snapshot);
   await page.evaluate(`window.__joedesk.refresh('state')`);
   assert.deepEqual(await figures(page), [], 'a live headline alone does not populate the chart');
   await page.evaluate('window.__joedesk.refreshAccount()');
-  assert.equal((await clickRange(page, '1D'))[2], 'Biggest drop — Need 2 points');
+  assert.equal((await clickRange(page, '1D'))[2], 'Biggest drop —');
+  assert.match(await page.evaluate('document.getElementById("acctWindow").innerText'), /Drops need 2 values/);
   board.setNow(at(NOW, 5));
   const next = advance(snapshot, board.clock(), snapshot.seq + 1);
   next.brokerAccount.equity.amount = '31482.74999999';

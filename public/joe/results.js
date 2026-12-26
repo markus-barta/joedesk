@@ -366,7 +366,7 @@ export function renderHero(view, per, desks, R) {
 // value that steps its size down to the tile's width (never clips) and what
 // it means.
 const size = html => Math.max(1, html.replace(/<[^>]*>/g, '').length);
-const tile = (k, val, mean) => `<article class="card tile" role="listitem" data-tile="${k}"><div class="tile-top"><h3>${TERMS[k][0]}</h3><button type="button" class="learn metric-info" data-term="${k}" data-learn="1" aria-expanded="false" aria-label="Learn about ${TERMS[k][0]}">${icon('info')}</button></div><div class="tval" style="--characters:${size(val)}">${val}</div><p class="tmean">${mean}</p></article>`;
+const tile = (k, val, mean) => `<article class="card tile" role="listitem" data-tile="${k}"><div class="tile-top"><h3>${TERMS[k][0]}</h3><button type="button" class="learn metric-info" data-term="${k}" data-learn="1" aria-expanded="false" aria-label="Learn about ${TERMS[k][0]}">${icon('info')}</button></div><div class="tval" style="--characters:${size(val)}">${val}</div><p class="tmean" style="text-wrap-style:balance">${mean}</p></article>`;
 // Two signed amounts share a tile: one line where there is room, else one
 // line each (phones). Each part carries its own length for that case.
 const two = (a, b) => `<span class="pair-value" style="--characters:${size(a)}">${a}</span><span class="pair-value" style="--characters:${size(b) + 1}"><span class="sl">/</span>${b}</span>`;
@@ -404,14 +404,14 @@ function tileValues(R) {
     // A valid record can have zero closes even when open positions moved.
     trades: [`<span class="num">${R.trades}</span>`,
       R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
-    won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a won or lost trade' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
+    won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a win or loss' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
     avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
       : isZero(u.expectancy) ? 'Break-even' : u.expectancy > 0n ? 'Average gain' : 'Average loss'],
     dip: [R.empty || R.dd === null ? D : bn(u.dd), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed' : R.dd === null ? 'The desks’ money is not available'
       : R.dd === 0 ? 'Never below its high point' : `${pct(-R.ddPct, 2)} below the high point`],
-    pf: [R.pf === null ? D : `<span class="num">${digits(R.pf)}</span>`, R.pf === null ? 'Needs a losing trade' : R.pf > 1 ? 'Above 1: won more than lost' : R.pf < 1 ? 'Below 1: lost more than won' : 'Exactly 1: won as much as lost'],
+    pf: [R.pf === null ? D : `<span class="num">${digits(R.pf)}</span>`, R.pf === null ? 'Needs a losing trade' : R.pf > 1 ? 'Gains exceed losses' : R.pf < 1 ? 'Losses exceed gains' : 'Roughly even'],
     typical: [typical, R.sizeRatio !== null ? `A win is ${digits(R.sizeRatio)} times a loss` : 'Needs a win and a loss'],
-    besttrade: [extremes, R.best && R.worst ? `${tradeName(R.best)} · ${tradeName(R.worst)}` : R.best ? `${tradeName(R.best)} · no losing trade` : R.worst ? `No winning trade · ${tradeName(R.worst)}` : 'No finished trades'],
+    besttrade: [extremes, R.best && R.worst ? `${tradeName(R.best)} · ${tradeName(R.worst)}` : R.best ? `${tradeName(R.best)} · no losing trade` : R.worst ? `No winning trade · ${tradeName(R.worst)}` : R.trades ? 'All trades were flat' : 'No finished trades'],
     bestday: [days.val, days.mean],
   };
 }
@@ -437,6 +437,8 @@ function tradePeriodProblem(view, per) {
 }
 
 function tradeScope(desks, per, start) {
+  // A midyear start supersedes the period label's “since 1 Jan”.
+  if (per.p === 'ytd' && start !== per.start) return `${whoOf(desks)} · ${M.ymOf(start)[0]} · tracked from ${M.fmtDM(start)}`;
   const from = start === per.start ? '' : ` · tracking from ${M.fmtDay(start)}`;
   return `${whoOf(desks)} · ${per.lab}${from}`;
 }
@@ -449,7 +451,7 @@ function renderTradeReports({ ix, today }, per, desks, problem) {
   if (!problem && tradeRequest?.ix === ix && tradeRequest.key === key) return;
   tradeRequest = problem ? null : { ix, per, desks, today, key };
   renderTradeReport('tradeProfile', 'Trade profile', M.tradeProfile, tradeProfileHtml, problem);
-  renderTradeReport('symbolMovers', 'Top symbols', M.symbolMovers, symbolMoversHtml, problem);
+  renderTradeReport('symbolMovers', 'Best and worst symbols', M.symbolMovers, symbolMoversHtml, problem);
 }
 
 // Offer each disclosure with the first usable report. Keep it mounted
@@ -968,22 +970,25 @@ function dayContent(view, k, desks) {
   const summary = partial ? ts.length
     ? `<span class="dp-trades">${plural(ts.length, 'trade')} · </span><span class="dp-amount">${eur(r.units, true)} so far</span>`
     : k === today ? 'No trades so far' : 'record incomplete'
-    : ts.length ? `${plural(ts.length, 'trade')} · ${eur(r.units, true)}` : 'No trades';
+    : ts.length ? `${plural(ts.length, 'trade')} · ${eur(r.units, true)}` : 'No trades closed';
   const sum = warning ? `${st('warn', warning.label)} · ${summary}` : summary;
   const closed = M.isWeekend(k) || M.marketHoliday(k);
-  const why = M.compareDates(k, today) > 0 ? `${M.fmtDDM(k)} is still ahead.` : closed ? `No trades on ${M.fmtDDM(k)}: ${M.isWeekend(k) ? 'weekend' : 'US market holiday'}, markets closed.`
-    : M.compareDates(k, view.trackingStart) < 0 ? `No trades on ${M.fmtDDM(k)}: paper results start on ${startText(view.trackingStart)}.` : `No trades on ${M.fmtDDM(k)}: the desks sat out.`;
-  const body = ts.length ? tradeRows(ts) : incomplete ? '' : `<p class="dp-empty">${icon(closed ? 'clock' : 'info')}<span>${esc(why)}</span></p>`;
+  const why = M.compareDates(k, today) > 0 ? `${M.fmtDDM(k)} is still ahead.`
+    : closed ? (M.isWeekend(k) ? 'Markets close on weekends.' : 'US markets are closed for the holiday.')
+    : M.compareDates(k, view.trackingStart) < 0 ? `Paper results start on ${startText(view.trackingStart)}.` : '';
+  const body = ts.length ? tradeRows(ts) : incomplete || !why ? '' : `<p class="dp-empty">${icon(closed ? 'clock' : 'info')}<span>${esc(why)}</span></p>`;
   // A lot opened this day and still held counts in Still open and on Desk.
   const opened = (view.positions ?? []).filter(p => p.openedAt && desks.includes(p.desk) && dateKeyAt(Date.parse(p.openedAt)) === k);
   const reasons = partial && !missingDay(ix, k, desks) ? M.partialReasons(ix.partialDetails?.get(k)) : [];
   const note = reasons.length || k === today ? '' : warning?.note ?? (partial ? PARTIAL_REASON : '');
   const positionNote = opened.map(p => `${p.company ? `${p.company} (${p.symbol}, ${LABEL[p.desk]})` : `${p.symbol} (${LABEL[p.desk]})`}, opened ${k === today ? `today at ${viennaTimeHM(p.openedAt)}` : 'this day'}, is still open; it counts as Still open and on Desk.`).join(' ');
-  return { sum, body, note, reasons, deskNote: partial && desks.length === 1 && (note || reasons.length) ? M.PARTIAL_DESK_NOTE : '', positionNote };
+  return { sum, hasTrades: ts.length > 0, body, note, reasons, deskNote: partial && desks.length === 1 && (note || reasons.length) ? M.PARTIAL_DESK_NOTE : '', positionNote };
 }
 
 function sheetContent(day) {
-  return `<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}`;
+  // Keep the full sheet width for the warning and amount even after the count drops.
+  const label = day.hasTrades ? '<p class="sub"><strong class="ink2">Total after fees</strong></p>' : '';
+  return `${label}<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}`;
 }
 
 // The sheet already has room for every reason. Remove the one-way disclosure

@@ -104,8 +104,8 @@
     },
     {
       "path": "public/joe/account-model.js",
-      "size": 30789,
-      "sha256": "1534a6f9d8b3e8c46cf1b8c47ab570f08b7ae3b220d7779cec385d77650d2db8"
+      "size": 30934,
+      "sha256": "ba98e8ca375377060c821eefa70c1966a88558ebc9ba8f41712b9d6a0fb9dd8c"
     },
     {
       "path": "public/joe/account-worker.js",
@@ -114,8 +114,8 @@
     },
     {
       "path": "public/joe/account.js",
-      "size": 77445,
-      "sha256": "4196a5cf8b34c483e19ec95ff647d8b374216893c7eee7c552a0e356cd5166a8"
+      "size": 77878,
+      "sha256": "f670543d070f02a0996c3e88807c56103f982c4a5ffc3065878922fe4ab3532f"
     },
     {
       "path": "public/joe/app.css",
@@ -159,13 +159,13 @@
     },
     {
       "path": "public/joe/desk.js",
-      "size": 142380,
-      "sha256": "a604b2d878c455d0285d1638159c3758ff831219fb18dfc1ee6e2d9d67776f50"
+      "size": 144554,
+      "sha256": "7d80ed2b83052a4185be6e80cf81ce39e4570bd93b7e53f082beee5f97c7bb77"
     },
     {
       "path": "public/joe/events.js",
-      "size": 16254,
-      "sha256": "28e935c3906719a89959c8e9572388f4d237ae48a07da674a102833a772818d8"
+      "size": 15664,
+      "sha256": "df88202903b80004ca6c4d6137dab7110b9ae094d3823ec9eeb69d34fbd9dcb2"
     },
     {
       "path": "public/joe/feed.js",
@@ -219,8 +219,8 @@
     },
     {
       "path": "public/joe/history.js",
-      "size": 72821,
-      "sha256": "6bc871bb3dcfdf60f664cf648158350e0ad4fbfaa79e3d0701671336922d8d7d"
+      "size": 73584,
+      "sha256": "083da0efa02a266597ab4de092099deaa28241a710caf12ffd0fe70cde5c6aea"
     },
     {
       "path": "public/joe/host.js",
@@ -254,8 +254,8 @@
     },
     {
       "path": "public/joe/results.js",
-      "size": 72800,
-      "sha256": "575acc0edd3359bc480d4e957b81e46936c6dc03b9f6f5a94eda7c712f4273f0"
+      "size": 73198,
+      "sha256": "fc0568f6047fdf5bff2a1ebbd1a8c177a547d133d8f0c60034200be17e1e4fb3"
     },
     {
       "path": "public/joe/route.js",
@@ -264,13 +264,13 @@
     },
     {
       "path": "public/joe/settings-model.js",
-      "size": 65808,
-      "sha256": "9edf8cf3d43ed2f03838da8fde73cbe616cd1552be3e5de5a18c736418e129c5"
+      "size": 65852,
+      "sha256": "f3bc7a7e10c368959316a7da886b0504813c872e7f9f8ebda91bd007b2e7ef4a"
     },
     {
       "path": "public/joe/settings.js",
-      "size": 69324,
-      "sha256": "7cfd2940f312f8b41724840bea6d5aa6cf6ae8db7b33e3dd94fb8a1850a1adbd"
+      "size": 69317,
+      "sha256": "d7e7a273ecf58fca2653e7059c82a670ded7101055132b04cd2a17fe62d2f251"
     },
     {
       "path": "public/joe/terms.js",

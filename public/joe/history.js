@@ -39,10 +39,14 @@ function columnsOf(cell) {
 export const HS = { desks: DESK_IDS.slice(), preset: '1w', view: null, follow: true, measure: 'change', full: null, shown: null };
 const RANGE_WORD = { '1d': 'last day', '1w': 'last week', '1m': 'last month', ytd: 'this year', all: 'all kept history' };
 const DAY = 864e5, HOUR = 3600e3;
-const SUBTITLE = {
-  change: 'Each desk’s change in € since the start of the view · paper · EUR · kept holdings left out',
-  money: 'Each desk’s money as observed · paper · EUR · kept holdings left out',
-};
+function chartScope(cols, bounds, endAt, preset) {
+  const all = cols?.n && cols.t[0] < endAt && bounds[0] === cols.t[0] && bounds[1] === endAt &&
+    rangeSpanMs(preset, endAt) > endAt - cols.t[0];
+  const change = HS.measure === 'change';
+  const measure = all ? `${change ? 'Change' : 'Balances'} over all ${spanText(endAt - cols.t[0])}`
+    : change ? 'Change from the start of the range' : 'Recorded balances';
+  return `${measure} · Paper desks in EUR · Excludes kept holdings`;
+}
 
 // The vertical axis, one choice per measure (their euros differ), each
 // remembered in this browser (chart.js: createAxisMode).
@@ -100,23 +104,32 @@ const thinnedOf = cell => { const at = Date.parse(cell?.value?.compactedThrough 
 // an arrow icon between the two ends (the words say "to").
 const plainLine = text => ({ text, html: esc(text) });
 function compareLine(cols, bounds, endAt, measure = HS.measure) {
-  if (HS.desks.length < 2) return plainLine('Choose two or more desks to compare them over the same window.');
+  if (!HS.desks.length) return plainLine('No desks selected. Choose All desks to compare.');
+  if (HS.desks.length === 1) return plainLine(`Showing ${LABEL[HS.desks[0]]} only. Choose All desks to compare.`);
   const result = sharedWindowCompare(cols, HS.desks, bounds, endAt);
   if (!result.ok) {
-    return plainLine(result.reason === 'incomplete-coverage' ? 'Comparing needs the same moments for every chosen desk in this window.'
-      : result.reason === 'gap' ? 'Comparing needs two moments with continuous data in this window.'
+    return plainLine(result.reason === 'incomplete-coverage' ? 'The desks need two readings at matching times.'
+      : result.reason === 'gap' ? 'Comparison needs two readings in a row after the gap.'
         : result.reason === 'incompatible-basis' ? 'Comparing needs two moments on every chosen desk’s current bookkeeping basis.'
-          : result.reason === 'insufficient-points' ? 'Not enough history in this window to compare.' : 'Choose two or more desks to compare them over the same window.');
+          : result.reason === 'insufficient-points' ? 'Not enough history in this window to compare.' : 'Choose All desks to compare.');
   }
   return compareWords(result, measure);
 }
 function compareWords(result, measure) {
   const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`, change = measure === 'change';
+  const value = html => `<span style="display:inline-block;max-width:100%;overflow-wrap:anywhere">${html}</span>`;
   const figures = result.desks.map(d => {
     const exact = typeof d.startUnits === 'bigint' && typeof d.endUnits === 'bigint';
     const start = exact ? d.startUnits : d.start, end = exact ? d.endUnits : d.end, name = LABEL[d.id];
-    if (change) return plainLine(`${name} ${eur(end - start, true)}`);
-    return { text: `${name} ${eur(start)} to ${eur(end)}`, html: `${esc(name)} ${esc(eur(start))}${icon('arrow', 'i cmp-to')}<span class="vh"> to </span>${esc(eur(end))}` };
+    if (change) {
+      const delta = end - start, amount = eur(delta, true);
+      return { text: `${name} ${amount}`, html: value(`${esc(name)} <b class="${tone(delta)}">${esc(amount)}</b>`) };
+    }
+    // The usual .i is block-level. Keep this arrow beside its destination
+    // even when the pair wraps onto two lines in a phone column.
+    const first = `${name} ${eur(start)}`, last = eur(end);
+    const to = `${icon('arrow', 'cmp-to')}<span class="vh"> to </span>${esc(last)}`;
+    return { text: `${first} to ${last}`, html: `<span>${value(esc(first))}${value(to)}</span>` };
   });
   // A comparison that cannot use the whole window names the stretch it uses:
   // continuous data (every interval observed, every number there) after a gap
@@ -127,17 +140,18 @@ function compareWords(result, measure) {
     const stretch = `${run} ${result.after === 'incompatible-basis' ? 'on the current bookkeeping' : 'with continuous data'}, from ${when(result.startAt)}`;
     lead = change ? `Change in the last ${stretch}` : `Last ${stretch}`;
   } else lead = `${change ? 'Change from' : 'From'} ${when(result.startAt)} to ${when(result.endAt)}`;
-  return { text: `${lead}: ${figures.map(f => f.text).join(' · ')}`, html: `${esc(lead)}: ${figures.map(f => f.html).join(' · ')}` };
+  const layout = change ? 'display:inline-block' : 'display:inline-grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);column-gap:12px';
+  const values = figures.map(f => f.html).join(change ? ' · ' : '<span class="vh"> · </span>');
+  return { text: `${lead}: ${figures.map(f => f.text).join(' · ')}`,
+    html: `<span style="display:inline-block;max-width:100%;text-wrap:balance">${esc(lead)}:</span> <span style="${layout};max-width:100%;vertical-align:top">${values}</span>` };
 }
-// The longest line each measure can write (three desks, the longest stretch
-// wording, wide amounts and a wide date, Wed 28 May), laid out invisibly
-// under the real one: the line keeps one height per measure while presets,
-// desks and the window change.
+// Both measures share the space for three start/end pairs, a wide date
+// and the longest stretch wording. Switching modes leaves the plot still.
 const SIZING_AT = Date.parse('2025-05-28T21:59:00.000Z');
-const sizing = {};
-function compareSizing(measure) {
-  return (sizing[measure] ??= compareWords({ after: 'incompatible-basis', startAt: new Date(SIZING_AT - 86340e3).toISOString(), endAt: new Date(SIZING_AT).toISOString(),
-    desks: DESK_IDS.map(id => (measure === 'change' ? { id, start: 0, end: -8888.88 } : { id, start: 88888.88, end: 88888.88 })) }, measure).html);
+let sizing;
+function compareSizing() {
+  return (sizing ??= compareWords({ after: 'incompatible-basis', startAt: new Date(SIZING_AT - 86340e3).toISOString(), endAt: new Date(SIZING_AT).toISOString(),
+    desks: DESK_IDS.map(id => ({ id, start: 88888.88, end: 88888.88 })) }, 'money').html);
 }
 
 // Both chart modes describe the same observed equity. Change's shifted
@@ -984,9 +998,9 @@ export function initHistoryInput({ schedule }) {
 // at once; Custom starts from the range on screen, and its bottom and top
 // apply with Enter or Apply, in euros of the current measure.
 const AXIS_NOTE = {
-  auto: () => 'Fits the shown window and glides with every move.',
-  max: () => (HS.measure === 'change' ? 'Holds every change all kept history can show, so moving never rescales.' : 'Holds all kept history, so moving never rescales.'),
-  custom: () => `Your own bottom and top, in euros${HS.measure === 'change' ? ' of change' : ''}.`,
+  auto: () => 'Fits the values in view as you move or zoom.',
+  max: () => (HS.measure === 'change' ? 'One scale for all rises and falls in history.' : 'One scale for all balances in history.'),
+  custom: () => `Set the lowest and highest ${HS.measure === 'change' ? 'change' : 'balance'} in euros.`,
 };
 const typedBound = n => `${n < 0 ? MINUS : ''}${String(Math.abs(n)).replace('.', ',')}`;
 const axisShown = { key: null };
@@ -1097,7 +1111,7 @@ function capturedHtml(desk) {
   const count = n => Number.isSafeInteger(n) && n >= 0 ? n : '—';
   const coverage = backfill.coverage;
   const partial = backfill.status === 'COMPLETE' ? 'complete' : 'partial';
-  return `<div class="sec-h small"><h2>${term('captured')}, ${partial}</h2><span class="sub">In ${curWord}, on their own scale; never added to the euro totals</span></div>
+  return `<div class="sec-h small"><h2>${term('captured')}, ${partial}</h2><span class="sub">In ${curWord} · Separate scale · Excluded from euro totals</span></div>
     ${chart}
     <dl class="facts-dl">
       <dt>Captured result</dt><dd>${pl(total, cur)} from ${count(captured.executionCount)}${NB}fills and ${count(captured.commissionCount)}${NB}commissions</dd>
@@ -1112,7 +1126,7 @@ function capturedHtml(desk) {
 function bookkeepingHtml(ctx) {
   const data = ctx.feeds.data?.value;
   const desk = boardDesks(data).find(d => d?.id === 'j');
-  if (!desk) return `<p class="empty-line">${icon('info')}<span>J’s bookkeeping arrives with the first valid snapshot.</span></p>`;
+  if (!desk) return `<p class="empty-line">${icon('info')}<span>Waiting for J’s first update.</span></p>`;
   const acc = desk.accounting;
   const cell = ctx.states['desks.j.totalPnl'];
   const since = validInstant(acc?.periodStart) ? dayDM(acc.periodStart, NY) : null;
@@ -1121,8 +1135,8 @@ function bookkeepingHtml(ctx) {
   const value = `${result !== null ? pl(result) : '<span class="muted">—</span>'}${caption ? ` <span class="cap" data-state="${cell?.state ?? 'not reported'}">· ${caption}</span>` : ''}`;
   return `<dl class="facts-dl">
       <dt>Counted from</dt><dd>${since ? `${since} (New York date)` : 'Not reported'}</dd>
-      <dt>How it is counted</dt><dd>${acc ? `${term('bookkeeping')}: oldest purchase first, after fees, dollars turned into euros at the rate seen at the time` : 'Not reported'}</dd>
-      <dt>Note</dt><dd>${acc?.detail ? esc(acc.detail) : 'No bookkeeping detail in this snapshot.'}</dd>
+      <dt>Method</dt><dd>${acc ? `${term('bookkeeping')} · Oldest purchase first, after fees` : 'Not reported'}</dd>
+      <dt>Note</dt><dd>${acc?.detail ? esc(acc.detail) : 'No details reported.'}</dd>
       <dt>J ${since ? `since ${since}` : 'since start'}</dt><dd class="jtotal">${value}</dd>
     </dl>${capturedHtml(desk)}`;
 }
@@ -1131,7 +1145,7 @@ const EVENT_ICON = { state: 'work', action: 'work', learning: 'learning', issues
 const EVENT_WORD = { state: 'state', action: 'what it does', learning: 'learning', issues: 'problem' };
 function eventsHtml(ctx) {
   const list = ctx.events.recent();
-  if (!list.length) return `<li class="ev-empty"><span class="ev">${icon('info')}</span><div>${ctx.events.baseline() ? 'Baseline recorded. Changes appear when later snapshots differ.' : 'Waiting for the first snapshot.'}</div></li>`;
+  if (!list.length) return `<li class="ev-empty"><span class="ev">${icon('info')}</span><div>${ctx.events.baseline() ? 'Baseline recorded. No desk changes yet.' : 'Waiting for the first snapshot.'}</div></li>`;
   return list.map(e => `<li><span class="ev">${icon(EVENT_ICON[e.kind] ?? 'info')}</span><div><div>${esc(e.summary)}</div><div class="m">${dayDDM(e.snapshotAt)}, ${viennaTimeHM(e.snapshotAt)} · ${LABEL[e.deskId] ?? esc(e.deskId)} · ${EVENT_WORD[e.kind] ?? esc(e.kind)} · ${esc(e.sourceLabel)}</div></div></li>`).join('');
 }
 
@@ -1139,9 +1153,9 @@ const hatch = '<svg viewBox="0 0 22 10" aria-hidden="true"><defs><pattern id="ht
 export function renderHistory(ctx) {
   patch($('#histDesks'), deskPicker(HS.desks, 'hdesk'));
   for (const b of $$('#histMeasure [data-measure]')) setAttrs(b, { 'aria-pressed': b.dataset.measure === HS.measure });
-  setText($('#histSub'), SUBTITLE[HS.measure]);
-  patch($('#histLegend'), `${DESK_IDS.map(id => `<span class="lg">${swatch(`var(--desk-${id})`, '', 2.4)}${LABEL[id]}</span>`).join('')}<span class="lg">${swatch('var(--est)', '5 4', 1.6)}${term('estimate')} (drawn, not measured)</span><span class="lg">${hatch}${term('nodata')}</span>`);
-  patch($('#histCompareSize'), compareSizing(HS.measure));
+  const desks = DESK_IDS.map(id => `<span class="lg">${swatch(`var(--desk-${id})`, '', 2.4)}${LABEL[id]}</span>`).join('');
+  patch($('#histLegend'), `${desks}<span style="display:inline-flex;flex-wrap:wrap;gap:inherit"><span class="lg">${swatch('var(--est)', '5 4', 1.6)}${term('estimate')}</span><span class="lg">${hatch}${term('nodata')}</span></span>`);
+  patch($('#histCompareSize'), compareSizing());
   const hint = $('#histHint');
   patch(hint, chartHintHtml());
   if (hint && chartHintSeen() && hint.getAttribute('data-seen') === null) hint.setAttribute('data-seen', '');
@@ -1153,6 +1167,7 @@ export function renderHistory(ctx) {
   if (Number.isFinite(Date.parse(ctx.now))) {
     const endAt = Date.parse(ctx.now), range = keptRange(cols, endAt), bounds = resolveView(range, HS);
     pressed = windowPreset(range, bounds, HS.preset);
+    setText($('#histSub'), chartScope(cols, bounds, endAt, pressed));
     patch($('#histCompare'), compareLine(cols, bounds, endAt).html);
     patch($('#histDrawdown'), drawdownHtml(cell, bounds, endAt));
     renderWindowSummaries(cell, bounds, endAt);
@@ -1161,9 +1176,10 @@ export function renderHistory(ctx) {
     const excluded = basisNotice(cols, DESK_IDS, range, endAt);
     setText($('#histBasis'), excluded.length ? `This chart shows comparable records for ${excluded.map(id => LABEL[id]).join(' and ')}. Older records on another bookkeeping basis stay in the history file.` : '');
     const thin = thinnedOf(cell);
-    setText($('#histThin'), thin !== null && thin > range[0] ? `Before ${when(Math.min(thin, endAt))} the history is thinned to fit its size limit: the line joins kept observations where continuous reporting is recorded. Other stretches are hatched; where coverage cannot be proved, the tooltip says coverage unknown.` : '');
+    setText($('#histThin'), thin !== null && thin > range[0] ? `Fewer readings are stored before ${when(Math.min(thin, endAt))}. Solid lines show continuous reporting. Check hatched gaps for “coverage unknown”.` : '');
   } else {
-    patch($('#histCompare'), esc('Comparing waits for the board server’s clock.'));
+    setText($('#histSub'), chartScope());
+    patch($('#histCompare'), esc('Waiting for the board clock to compare desks.'));
     patch($('#histDrawdown'), drawdownHtml(cell));
     renderWindowSummaries();
     setText($('#histBasis'), '');
