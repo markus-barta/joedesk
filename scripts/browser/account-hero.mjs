@@ -145,8 +145,13 @@ export async function accountHeroChecks({ page, viewport, theme, check, rects, m
       (viewport.mobile ? s.note === 'Pinch to zoom' : /^(Ctrl|⌘) \+ scroll to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
   check('JOED-156', `${tag}: the account history is read and converted in a worker`, s.worker);
   check('JOED-156', `${tag}: Since start asks for the account start in Settings; Cash; kept holdings each in its own currency, never actionable`,
-    /Account start not set · set in Settings/.test(s.sub) && /Cash/.test(s.sub) && s.keptActions === 0 &&
-    (viewport.mobile || /incl\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(s.sub)), s);
+    /No account start · set in Settings/.test(s.sub) && /Cash/.test(s.sub) && s.keptActions === 0 &&
+    (viewport.mobile || /Kept holdings SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(s.sub)), s);
+  check('JOED-156', `${tag}: the Settings link leaves Max drawdown help tappable`, await page.evaluate(`(() => {
+    const help = document.querySelector('#acctMaxDrawdown .term');
+    const { left, top, width, height } = help.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].every(x => help.contains(document.elementFromPoint(left + width * x, top + height / 2)));
+  })()`));
   // The Since start · Cash line keeps the lines reserved for the block's
   // content width, read as the container query reads it (app.css bands from
   // 240 px, proved in test/account-hero.mjs: below `below` px, the rule's
@@ -177,8 +182,8 @@ export async function accountHeroChecks({ page, viewport, theme, check, rects, m
     near(seen['1D'].x1 - seen['1D'].x0, DAY, 1000) && seen['5D'].gaps >= 1,
     readings.map(({ r, state: { source, range, pressed, x0, x1, gaps } }) => ({ r, source, range, pressed, x0, x1, gaps })));
   check('JOED-156', `${tag}: a range longer than the record says since when it records and what the change covers`,
-    /^Recording since \d{1,2}\s\w{3}, \d\d:\d\d · 3\sdays so far$/.test(seen['5D'].note) && /^since /.test(seen['5D'].chip) &&
-    /^Recording since \d{1,2}\s\w{3} · \d+\sdays so far$/.test(seen['6M'].note) && /^since /.test(seen['6M'].chip) &&
+    /^History starts \d{1,2}\s\w{3}, \d\d:\d\d · 3\sdays ago$/.test(seen['5D'].note) && /^since /.test(seen['5D'].chip) &&
+    /^\d+\sdays recorded since \d{1,2}\s\w{3}$/.test(seen['6M'].note) && /^since /.test(seen['6M'].chip) &&
     seen['1M'].noteKind !== 'note' && seen.All.noteKind !== 'note' && seen.All.chip === 'All', { '5D': [seen['5D'].note, seen['5D'].chip], '6M': [seen['6M'].note, seen['6M'].chip], All: seen.All.chip });
 
   // The tooltip and the keyboard reading: the same words, time and value.
@@ -317,7 +322,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, rects, m
   })()`);
   check('JOED-156', `${tag}: Account details explains the base currency and lists each kept holding in its own currency`,
     details.expanded === 'true' && details.described === 'tip' && details.visible && details.keptActions === 0 &&
-    /^EUR is the base currency of the whole Interactive Brokers paper account\. Kept holdings count only in this total\. Each is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
+    /^Base currency · EUR Desk results exclude kept holdings\. Each is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
   const withDetails = await rects(controls);
   await press(page, 'Escape');
   const closedDetails = await readAfterPaint(page, '', `({

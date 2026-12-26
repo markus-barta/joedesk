@@ -220,17 +220,18 @@ test('JOED-156 model: a range without enough history says since when it records,
   const h = accountSeries();
   const say = (series, range, now = NOW) => words(M.recordingText(M.coverage(series, range, now), series.source, now));
   assert.equal(say(h.daily, '1M'), '', 'a month is recorded');
-  assert.equal(say(h.daily, '6M'), 'Recording since 5 Sep · 39 days so far');
-  assert.equal(say(h.daily, 'YTD'), 'Recording since 5 Sep · 39 days so far');
+  assert.equal(say(h.daily, '6M'), '39 days recorded since 5 Sep');
+  assert.equal(say(h.daily, 'YTD'), '39 days recorded since 5 Sep');
   assert.equal(say(h.daily, 'All'), '', 'All is everything recorded');
   assert.equal(say(h.short, '1D'), '');
-  assert.equal(say(h.short, '5D'), 'Recording since 11 Oct, 19:42 · 3 days so far');
+  assert.equal(say(h.short, '5D'), 'History starts 11 Oct, 19:42 · 3 days ago');
   const one = M.sliceSeries(h.daily, h.daily.t.length - 1, h.daily.t.length);
-  assert.equal(say(one, '1M'), 'Recording since 14 Oct · 1 day so far');
+  assert.equal(say(one, '1M'), '1 day recorded since 14 Oct');
   const fresh = M.sliceSeries(h.short, h.short.t.length - 30, h.short.t.length);
-  assert.equal(say(fresh, '1D'), 'Recording since 14 Oct, 17:12 · 2 h so far');
+  assert.equal(say(fresh, '1D'), 'History starts 14 Oct, 17:12 · 2 h ago');
+  assert.equal(say(fresh, '1D', fresh.t[0]), 'History starts 14 Oct, 17:12');
   assert.deepEqual(M.coverage(M.emptySeries('daily'), '1M', NOW), { recorded: false, complete: false });
-  for (const text of [say(h.daily, '6M'), say(h.short, '5D'), 'Recording since 30 Sep, 23:59 · 23 h so far', `Recording since 30 Sep · 2196 days so far`]) {
+  for (const text of [say(h.daily, '6M'), say(h.short, '5D'), 'History starts 30 Sep, 23:59 · 23 h ago', `2196 days recorded since 30 Sep`]) {
     assert.ok(words(text).length <= 56, `fits two phone lines: ${text}`);
   }
   for (const reason of ['history_write_failed', 'store_version_unsupported', 'contract_invalid', 'feed_not_received', null]) {
@@ -238,7 +239,7 @@ test('JOED-156 model: a range without enough history says since when it records,
     assert.ok(note.length <= 56, note);
     assert.equal(Boolean(note), ['history_write_failed', 'store_version_unsupported', 'contract_invalid'].includes(reason));
   }
-  assert.equal(words(M.storeNote({ reason: 'contract_invalid', loss: { at: '2026-10-12T08:00:00.000Z' } })), 'Recording restarted 12 Oct after the store was damaged');
+  assert.equal(words(M.storeNote({ reason: 'contract_invalid', loss: { at: '2026-10-12T08:00:00.000Z' } })), 'Recording restarted 12 Oct after history was damaged');
 });
 
 test('JOED-156 model: the change over a window is exact, from the value standing at its start', () => {

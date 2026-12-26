@@ -113,7 +113,7 @@ test('JOED-156 hero: the whole account, its change for the range, Cash and the k
   const sub = p.text('#acctSub');
   assert.match(sub, /^Account start loading/);
   assert.match(sub, /Cash — · no data received yet/);
-  assert.match(sub, /incl\. SXR8 € 600,00 · TSLA \$ 200,00$/, 'never converted');
+  assert.match(sub, /Kept holdings SXR8 € 600,00 · TSLA \$ 200,00$/, 'never converted');
   // Kept holdings are text only: nothing there can be acted on.
   const kept = p.$('#acctSub').innerHTML.split('<span class="acct-item">').at(-1);
   assert.match(kept, /SXR8.*TSLA/);
@@ -139,7 +139,7 @@ test('JOED-156 hero: Since start comes from the Settings start; until it is set 
   for (const reason of ['missing', 'unset']) {
     const unset = A.subParts(ctx, null, { reason });
     const doc = htmlDocument(unset.wide);
-    assert.match(words(doc.textContent), /^Account start not set · set in Settings/);
+    assert.match(words(doc.textContent), /^No account start · set in Settings/);
     // A plain link: the router (route.js) opens Settings at the account start, one history entry.
     const link = doc.querySelector('a.set-link');
     assert.deepEqual([link.getAttribute('href'), link.getAttribute('data-go'), link.getAttribute('data-anchor')], ['#settings/set-account', null, null]);
@@ -221,13 +221,13 @@ test('JOED-156 hero: each range draws its own store; a range longer than the rec
   await p.render();
   svg = p.svg();
   assert.equal(svg.dataset.range, '5D');
-  assert.equal(p.text('#acctNote'), 'Recording since 11 Oct, 19:42 · 3 days so far');
+  assert.equal(p.text('#acctNote'), 'History starts 11 Oct, 19:42 · 3 days ago');
   assert.equal(p.text('#acctChange .acct-rng'), 'since Sun 19:42', 'the change says what it covers, to the minute');
   assert.equal(words(p.$('#acctChange .acct-rng').getAttribute('title')), 'Change from 11 Oct, 19:42 to now');
   A.chooseRange('6M');
   await p.render();
   assert.equal(p.svg().dataset.source, 'daily');
-  assert.equal(p.text('#acctNote'), 'Recording since 5 Sep · 39 days so far');
+  assert.equal(p.text('#acctNote'), '39 days recorded since 5 Sep');
   assert.equal(p.text('#acctChange .acct-rng'), 'since 5 Sep', 'six months asked, five weeks recorded: the change says so');
   A.chooseRange('All');
   await p.render();
@@ -324,8 +324,8 @@ test('Account details uses the shared tip, updates kept values in place and retu
   assert.equal(button.getAttribute('aria-expanded'), 'true');
   assert.equal(button.getAttribute('aria-describedby'), 'tip');
   assert.match(p.text('#tip'), /IB paper account NAV/);
-  assert.match(p.text('#tip .acct-details'), /^EUR is the base currency of the whole Interactive Brokers paper account\./);
-  assert.match(p.text('#tip .acct-details'), /Kept holdings count only in this total\. Each is shown in its own currency\. SXR8 € 600,00 · TSLA \$ 200,00$/);
+  assert.match(p.text('#tip .acct-details'), /^Base currency · EUR/);
+  assert.match(p.text('#tip .acct-details'), /Desk results exclude kept holdings\. Each is shown in its own currency\. SXR8 € 600,00 · TSLA \$ 200,00$/);
   assert.equal(p.$('#tip .acct-details button, #tip .acct-details a'), null);
   ctx.states.kept.value = [];
   await p.render(ctx);
@@ -364,7 +364,7 @@ test('JOED-156 hero: Controls lists the moves for this device and offers the ver
   assert.equal(p.text('#acctAxisName'), 'Vertical axis');
   assert.deepEqual(group.querySelectorAll('[data-axis]').map(b => [b.dataset.axis, b.textContent, b.getAttribute('aria-pressed')]),
     [['auto', 'Auto', 'true'], ['max', 'Max', 'false'], ['custom', 'Custom', 'false']]);
-  assert.equal(p.text('#acctAxisNote'), 'Fits the shown window and glides with every move.');
+  assert.equal(p.text('#acctAxisNote'), 'Fits the values in view as you move or zoom.');
   assert.equal(pop.querySelector('#acctAxisForm').hidden, true);
   p.$('#acctHero .acct-foot').listeners.keydown({ key: 'Escape', preventDefault() {} });
   assert.equal(button.getAttribute('aria-expanded'), 'false');
@@ -388,7 +388,7 @@ test('JOED-147 merge: the account chart’s vertical axis is JOED-154’s: Auto,
   // Max: every value loaded (forty days of closes and the value now), not only the month shown.
   await choose('max');
   const loaded = [...recorded.dailyCloses.days.map(d => Number(d.equity.amount)), 28000];
-  assert.deepEqual([svg.dataset.axis, pressed(), p.text('#acctAxisNote')], ['max', ['max'], 'Holds everything loaded, so moving never rescales.']);
+  assert.deepEqual([svg.dataset.axis, pressed(), p.text('#acctAxisNote')], ['max', ['max'], 'One scale for all loaded values.']);
   assert.ok(Number(svg.dataset.ylo) <= Math.min(...loaded) && Number(svg.dataset.yhi) >= Math.max(...loaded), `${svg.dataset.ylo} – ${svg.dataset.yhi}`);
   assert.match(p.chart.getAttribute('aria-label'), /vertical axis fixed to everything loaded$/);
   const held = [svg.dataset.ylo, svg.dataset.yhi];
@@ -907,7 +907,7 @@ test('JOED-156 r39: the Since start · Cash line reserves the lines its longest 
   assert.ok(narrow.some(h => text(h).endsWith(`Cash −€ 1.000.000.000,00 · ${CELL_REASON[longest]}`)), `the longest Cash reason (${longest}) beside the widest value`);
   assert.ok(heads.some(h => /\(€ 999\.999\.999,99 on 28 \w+ 2025\): [+−]€ 1\.000\.000\.000,00 · [+−]99\.999,99 %/.test(text(h))), 'the widest start with cents');
   assert.ok(heads.some(h => /\(€ 1\.000\.000\.000 on 28 \w+ 2025\): —/.test(text(h))), 'the whole-euro start, the value not current');
-  assert.ok(tails.some(h => text(h).endsWith('incl. SXR8 −€ 1.000.000.000,00 · TSLA −$ 1.000.000.000,00')));
+  assert.ok(tails.some(h => text(h).endsWith('Kept holdings SXR8 −€ 1.000.000.000,00 · TSLA −$ 1.000.000.000,00')));
   assert.ok(tails.some(h => text(h).endsWith(`Kept holdings — · ${CELL_REASON[longest]}`)));
   assert.ok(heads.length >= 1140 && tails.length === 7 + 1 + Object.keys(CELL_REASON).length, `${heads.length} heads × ${tails.length} tails`);
 
