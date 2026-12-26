@@ -4,15 +4,20 @@
 // gap-preserving compaction with what the page reads from it.
 // Model and chart inspection, no browser.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import dstWeeks from '../fixtures/results/dst-weeks.json' with { type: 'json' };
+import { immutableJson } from '../server/account-store.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { scenario } from '../scripts/browser/board.mjs';
+import { drag, historyControlChecks, historySummaryControls, press, scrollHistoryPage } from '../scripts/browser/history-controls.mjs';
+import { navigate, screenshot, setPointer, waitFor } from '../scripts/browser/shots.mjs';
 
 const hm = await import('../public/joe/history-model.js');
 const { wheelIntent, createWheelLatch, wheelPixels, wheelZoomFactor, overviewTargets } = await import('../public/joe/chart.js');
 const { HS, historyChart, wallTicks, historyPointDetails } = await import('../public/joe/history.js');
-const { axisLabels, compareLine } = await builders('history.js', ['axisLabels', 'compareLine']);
+const { axisLabels, compareLine, overviewSvg, bookkeepingHtml } = await builders('history.js',
+  ['axisLabels', 'compareLine', 'overviewSvg', 'bookkeepingHtml']);
 const { compactPoints, compactHistory, boundHistory, measureHistory, HISTORY_WARNING } = await import('../server/history.mjs');
 const { emptyContinuity, continuityClaims } = await import('../public/joe/history-continuity.js');
 const { CONTRACTS, validateContract } = await import('../contracts/index.mjs');
@@ -21,9 +26,8 @@ const { historyChangeText } = await import('../scripts/browser/history-compare.m
 
 const MIN = 60e3, HOUR = 3600e3, DAY = 864e5, GAP = 20 * MIN;
 const K0 = Date.parse('2026-10-07T00:00:00.000Z'), K1 = K0 + 7.75 * DAY, RANGE = [K0, K1];
-const fallbackTrades = JSON.parse(readFileSync(new URL('../fixtures/results/dst-weeks.json', import.meta.url))).trades;
 const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
-  Date.parse(fallbackTrades.find(trade => trade.id === id).closedAt));
+  Date.parse(dstWeeks.trades.find(trade => trade.id === id).closedAt));
 const span = ([a, b]) => b - a;
 const inside = ([a, b], [k0, k1] = RANGE) => a >= k0 && b <= k1 && a <= b;
 
@@ -211,6 +215,123 @@ test('JOED-145 overview: the window stays a 44 px drag target and the edge handl
   assert.deepEqual(overviewTargets({ width: 30, left: 10, right: 12, hit: 16 }).win.hit, { x: 0, w: 30 }, 'a strip narrower than a finger is all target');
 });
 
+test('History reads each summary once after the click observer or the scheduled key draw', async () => {
+  const events = [], frames = [];
+  let summary;
+  class Input {
+    constructor(type, options) { this.type = type; Object.assign(this, options); }
+  }
+  const document = {
+    querySelector: selector => selector === '#missing' ? null : {
+      dispatchEvent(event) {
+        events.push([selector, event.type, event.bubbles]);
+        const paint = () => { summary = { innerText: event.shiftKey ? ' J  +  Joe ' : event.key }; };
+        if (event.type === 'click') queueMicrotask(paint);
+        else frames.push(paint);
+      },
+    },
+    getElementById(id) { assert.equal(id, 'histDailyMoves'); return summary; },
+  };
+  const page = { evaluate: source => runInNewContext(source, {
+    document, MouseEvent: Input, KeyboardEvent: Input,
+    requestAnimationFrame(done) { events.push('frame'); frames.shift()(); done(); },
+  }) };
+  const { click, key } = historySummaryControls(page, 'histDailyMoves');
+  assert.equal(await click('[data-hdesk="joe"]', true), 'J + Joe');
+  assert.equal(await key('#histWin', 'End'), 'End');
+  await assert.rejects(click('#missing'), /Missing History control: #missing/);
+  assert.deepEqual(events, [['[data-hdesk="joe"]', 'click', true], ['#histWin', 'keydown', true], 'frame']);
+});
+
+test('History releases unacknowledged input and preserves both failures', async () => {
+  for (const [run, down, up] of [
+    [page => press(page, 'ArrowLeft'), 'keyDown', 'keyUp'],
+    [page => drag(page, { x: 1, y: 1 }, { x: 2, y: 2 }), 'mousePressed', 'mouseReleased'],
+    [page => scrollHistoryPage(page, {}, {}), 'touchStart', 'touchCancel'],
+  ]) {
+    const sent = [], lost = Error('lost acknowledgement'), release = Error('release');
+    const page = { evaluate() {}, s(_, { type }) {
+      if (type === 'mouseMoved') return;
+      sent.push(type);
+      throw type === down ? lost : release;
+    } };
+    await assert.rejects(run(page), error => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, [lost, release]);
+      return true;
+    });
+    assert.deepEqual(sent, [down, up]);
+  }
+});
+
+test('History releases an interrupted drag at its last successful move and reports a failed release too', async () => {
+  const move = Error('move'), release = Error('release'), inputs = [];
+  const page = { s(method, event) {
+    assert.equal(method, 'Input.dispatchMouseEvent');
+    inputs.push([event.type, event.x]);
+    if (event.type === 'mouseMoved' && event.x === 30) throw move;
+    if (event.type === 'mouseReleased') throw release;
+  } };
+  await assert.rejects(drag(page, { x: 10, y: 1 }, { x: 40, y: 1 }, { steps: 3 }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [move, release]);
+    return true;
+  });
+  assert.deepEqual(inputs, [['mouseMoved', 10], ['mousePressed', 10], ['mouseMoved', 20], ['mouseMoved', 30], ['mouseReleased', 20]]);
+});
+
+test('History restores an existing page clock on refresh failure and clears swipe state even if removal fails', async () => {
+  const refresh = Error('refresh'), move = Error('move'), remove = Error('remove');
+  const context = {
+    performance: { now: () => 42 }, window: { __joedesk: { refresh() { throw refresh; } } },
+    document: { addEventListener() {}, removeEventListener() { throw remove; } },
+  };
+  const saved = Object.getOwnPropertyDescriptor(context.performance, 'now');
+  const page = { evaluate: source => runInNewContext(source, context),
+    s(_, event) { if (event.type === 'touchMove') throw move; } };
+  await assert.rejects(historyControlChecks({ page, viewport: { mobile: false } }), error => error === refresh);
+  assert.deepEqual(Object.getOwnPropertyDescriptor(context.performance, 'now'), saved);
+  assert.equal(Object.hasOwn(context.window, '__restoreHistoryClock'), false);
+  await assert.rejects(scrollHistoryPage(page, { x: 0, y: 100 }, { x: 0, y: 0 }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [move, remove]);
+    return true;
+  });
+  assert.equal(Object.hasOwn(context.window, '__historySwipe'), false);
+});
+
+test('History page setup surfaces bad navigation and wait failures and resets an unacknowledged touch override', async () => {
+  await assert.rejects(navigate({ s: () => ({ isDownload: true }) }, 'about:blank'), /download/);
+  const syntax = Error('evaluate: SyntaxError: invalid selector'), lost = Error('lost context');
+  await assert.rejects(waitFor({ evaluate() { throw syntax; } }, 'bad', 0), error => error === syntax);
+  await assert.rejects(waitFor({ evaluate() { throw lost; } }, 'loading', 0), error => error.cause === lost);
+  const changes = [];
+  const page = { s(method, params) {
+    if (method === 'Emulation.setTouchEmulationEnabled') {
+      changes.push(params.enabled);
+      if (params.enabled) throw lost;
+    }
+  } };
+  await assert.rejects(setPointer(page, true), error => error === lost);
+  await setPointer(page, false);
+  await setPointer(page, false);
+  assert.deepEqual(changes, [true, false]);
+});
+
+test('History captures reject noncanonical screenshot bytes and restore the viewport', async () => {
+  const viewport = { width: 390, height: 844, mobile: true };
+  for (const data of ['-___', 'AB==', 'AAH=']) {
+    const heights = [];
+    const page = { evaluate: source => source.includes('scrollHeight') ? 1200 : undefined,
+      s(method, params) {
+        if (method === 'Page.captureScreenshot') return { data };
+        heights.push(params.height);
+      } };
+    await assert.rejects(screenshot(page, viewport), /Invalid screenshot encoding/);
+    assert.deepEqual(heights, [1200, 844]);
+  }
+});
+
 test('JOED-145 input: a wheel zooms with ⌘ or Ctrl (pinch), pans sideways, and a plain vertical wheel is the page’s', () => {
   assert.equal(wheelIntent({ deltaY: -3, ctrlKey: true }), 'zoom', 'Chrome and Firefox send a pinch as a Ctrl wheel');
   assert.equal(wheelIntent({ deltaY: 100, metaKey: true }), 'zoom', '⌘ with a mouse wheel');
@@ -379,10 +500,18 @@ test('JOED-154 tooltip: in Change each value is the signed change since the wind
   assert.doesNotMatch(historyPointDetails([{ v: 4 }], x, ['j'], false, null, [true]).text, /estimated start/, 'Money has no start to name');
 });
 
+const zoomFixtures = new Map();
 function zoomedHistory(t, stepMinutes, measure, startMinute) {
-  const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, state: { ...HS } };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; Object.assign(HS, saved.state); });
+  if (!zoomFixtures.has(stepMinutes)) {
+    const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
+    zoomFixtures.set(stepMinutes, immutableJson(history));
+  }
+  const history = zoomFixtures.get(stepMinutes), saved = { ...HS };
+  t.after(() => { Object.assign(HS, saved); });
+  for (const key of ['document', 'matchMedia']) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (prior) Object.defineProperty(globalThis, key, prior); else delete globalThis[key]; });
+  }
   globalThis.document = htmlDocument('<div id="histChart"><div class="ctip"></div></div><div id="histLive"></div>');
   globalThis.matchMedia = () => ({ matches: true });
   const chart = document.querySelector('#histChart'), tip = chart.querySelector('.ctip'), live = document.querySelector('#histLive');
@@ -501,6 +630,24 @@ test('JOED-161 browser oracle: Change names both ends or the truthful partial st
   assert.equal(historyChangeText({ ok: false, reason: 'incompatible-basis' }), null, 'no figures when no shared comparable interval exists');
 });
 
+test('History comparison rejects contradictory failures and missing or inherited desk evidence', () => {
+  const desk = { id: 'j', startUnits: 1n, endUnits: 2n }, other = { ...desk, id: 'joe' };
+  const result = { ok: true, startAt: new Date(K0).toISOString(), endAt: new Date(K0 + MIN).toISOString(), desks: [desk, other] };
+  for (const reason of ['insufficient-selection', 'insufficient-points', 'gap', 'incomplete-coverage']) {
+    assert.equal(historyChangeText({ ok: false, reason }), null);
+  }
+  assert.throws(() => historyChangeText({ ok: false, reason: 'unknown' }), /unavailable/);
+  assert.throws(() => historyChangeText({ __proto__: { reason: 'gap' }, ok: false }), /unavailable/);
+  assert.throws(() => historyChangeText({ __proto__: { after: 'gap' }, ...result }), /interval/);
+  assert.throws(() => historyChangeText({ ...result, ok: false }), /unavailable/);
+  assert.throws(() => historyChangeText({ ...result, reason: 'gap' }), /interval/);
+  const sparse = [desk, ,];
+  Object.setPrototypeOf(sparse, [desk, other]);
+  for (const desks of [sparse, [desk, Object.create(other)], [desk, Object.assign([], other)]]) {
+    assert.throws(() => historyChangeText({ ...result, desks }), /index 1/);
+  }
+});
+
 test('JOED-145 bands: hatched only where every chosen desk lacks numbers for more than five minutes', () => {
   const g = (from, to) => [{ x: from, y: 1 }, { x: (from + to) / 2, y: 1 }, { x: to, y: 1 }];
   const j = [g(K0, K0 + HOUR), g(K0 + 3 * HOUR, K0 + 5 * HOUR)];
@@ -516,32 +663,70 @@ test('JOED-145 bands: hatched only where every chosen desk lacks numbers for mor
 const row = (ms, values) => ({ t: new Date(ms).toISOString(), totals: {},
   desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, { money: values[id] === undefined ? {} : { equity: values[id] === null ? null : { amount: String(values[id]), currency: 'EUR' } } }])) });
 
+test('empty History shows only an estimate and never compares future rows', () => {
+  for (const cols of [hm.toColumns([]), hm.toColumns([row(K0 + 1, { j: 0, joe: 1 })])]) {
+    const bounds = hm.keptRange(cols, K0);
+    assert.deepEqual(bounds, [K0 - DAY, K0]);
+    const { observed, gaps } = hm.continuitySeries(cols, 'j', 'all', K0);
+    assert.deepEqual(observed, []);
+    assert.deepEqual(gaps.map(group => group.map(p => p.x)), [bounds]);
+    assert.ok(gaps[0].every(p => p.estimated && p.assumption === 'no-history-baseline'));
+    assert.deepEqual(hm.sharedWindowCompare(cols, ['j', 'joe'], bounds, K0), { ok: false, reason: 'insufficient-points' });
+  }
+});
+
+test('History compares real zeroes and keeps sub-cent changes on extreme balances exact', () => {
+  const end = K0 + MIN, ids = ['j', 'joe'];
+  const cols = hm.toColumns([row(K0, { j: 0, joe: '9007199254740993.00000001' }),
+    row(end, { j: 0, joe: '9007199254740993.00000000' })]);
+  const zeroes = hm.continuitySeries(cols, 'j', 'all', end);
+  assert.deepEqual(zeroes.observed, [{ x: K0, y: 0 }, { x: end, y: 0 }]);
+  assert.deepEqual(zeroes.gaps, []);
+  const comparison = hm.sharedWindowCompare(cols, ids, [K0, end], end);
+  assert.equal(comparison.ok, true);
+  const [flat, falling] = comparison.desks;
+  assert.deepEqual([flat.startUnits, flat.endUnits, flat.pct], [0n, 0n, null]);
+  assert.equal(falling.endUnits - falling.startUnits, -1n);
+  assert.ok(falling.pct < 0);
+  assert.deepEqual(hm.changeExtremes([0, NaN, -1e30, 1e30, 0]), [-1e30, 2e30]);
+});
+
 // The producer's stream: rows every 30 s, every 900 s overnight (22:00 to
 // 06:00 UTC, the scheduler's slowest regime) unless `night` is off, none
 // inside an outage. Through the server's own compaction (server/history.mjs)
 // a pass runs whenever the store holds more than `cap` rows, as boundHistory
 // does at its size warning, and marks the newest row it thinned. Money moves
 // a few cents every row, as on a trading day.
-function stream({ days = 2, cap = Infinity, outages = [], night = true } = {}) {
+function stream({ days = 2, cap = Infinity, outages = [], night = true, limit = Infinity } = {}) {
   let seed = 7, points = [], thinnedThrough = null, passes = 0;
   const continuity = emptyContinuity(1);
   const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const cents = { j: 500000, joe: 500000, joel: 500000 };
-  for (let t = K0; t < K0 + days * DAY;) {
+  const values = {};
+  for (let t = K0; t < K0 + days * DAY && points.length < limit;) {
     if (!outages.some(([a, b]) => t >= a && t < b)) {
-      for (const id of hm.DESK_IDS) cents[id] += Math.round((rand() - 0.5) * 40);
-      points.push(row(t, Object.fromEntries(hm.DESK_IDS.map(id => [id, cents[id] / 100]))));
+      for (const id of hm.DESK_IDS) {
+        cents[id] += Math.round((rand() - 0.5) * 40);
+        values[id] = cents[id] / 100;
+      }
+      points.push(row(t, values));
       if (points.length > cap) { const compacted = compactHistory(points, { continuity }); points = compacted.points; continuity.intervals = compacted.intervals; thinnedThrough = Date.parse(points.at(-1).t); passes++; }
     }
-    const hour = new Date(t).getUTCHours();
+    const hour = (t % DAY) / HOUR;
     t += night && (hour >= 22 || hour < 6) ? 900e3 : 30e3;
   }
-  return { points, continuity, cols: hm.toColumns(points, continuity), thinnedThrough, passes, end: Date.parse(points.at(-1).t) };
+  return { points, continuity, thinnedThrough, passes, end: Date.parse(points.at(-1).t) };
 }
 const bandsOf = (cols, end) => hm.missingBands(hm.DESK_IDS.map(id => hm.continuitySeries(cols, id, 'all', end).gaps));
 // Every interval longer than GAP_MS, as [from, to] times.
-const gapsIn = (points, continuity = null) => points.flatMap((p, i) => (i && Date.parse(p.t) - Date.parse(points[i - 1].t) > GAP && !continuityClaims(continuity).has(`${points[i - 1].t}/${p.t}`) ? [[points[i - 1].t, p.t]] : []));
-const steps = points => points.slice(1).map((p, i) => Date.parse(p.t) - Date.parse(points[i].t));
+function gapsIn(points, continuity = null) {
+  const claims = continuityClaims(continuity), gaps = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1].t, b = points[i].t;
+    if (Date.parse(b) - Date.parse(a) > GAP && !claims.has(`${a}/${b}`)) gaps.push([a, b]);
+  }
+  return gaps;
+}
 
 test('JOED-145 thinning: the server and the page share one GAP_MS, longer than the slowest normal cadence', () => {
   assert.equal(hm.GAP_MS, GAP);
@@ -566,13 +751,16 @@ test('JOED-145 thinning: two nearby outages keep both bands through one compacti
 
 test('JOED-145 thinning: a normally thinned 14-day store draws no band and no estimate, its 900-second nights included', () => {
   const store = stream({ days: 14, cap: 10000 });
-  const thinned = steps(store.points).filter((_, i) => Date.parse(store.points[i + 1].t) <= store.thinnedThrough);
+  const cols = hm.toColumns(store.points, store.continuity);
+  const times = store.points.map(p => Date.parse(p.t));
+  const steps = times.slice(1).map((t, i) => t - times[i]);
+  const thinned = steps.filter((_, i) => times[i + 1] <= store.thinnedThrough);
   assert.ok(store.passes >= 2 && Math.max(...thinned) > 10 * MIN, `thinned by ${store.passes} passes, up to ${Math.max(...thinned) / MIN} min between kept rows`);
-  assert.ok(Math.max(...steps(store.points)) > GAP, 'thinning is no longer blocked by GAP_MS');
+  assert.ok(Math.max(...steps) > GAP, 'thinning is no longer blocked by GAP_MS');
   assert.deepEqual(gapsIn(store.points, store.continuity), [], 'every long kept interval has explicit continuity');
-  assert.deepEqual(bandsOf(store.cols, store.end), [], 'thinning and the night cadence draw no band');
-  for (const id of hm.DESK_IDS) assert.deepEqual(hm.continuitySeries(store.cols, id, 'all', store.end).gaps, [], `${id}: no estimate either`);
-  const all = hm.keptRange(store.cols, store.end), result = hm.sharedWindowCompare(store.cols, hm.DESK_IDS, all, store.end);
+  assert.deepEqual(bandsOf(cols, store.end), [], 'thinning and the night cadence draw no band');
+  for (const id of hm.DESK_IDS) assert.deepEqual(hm.continuitySeries(cols, id, 'all', store.end).gaps, [], `${id}: no estimate either`);
+  const all = hm.keptRange(cols, store.end), result = hm.sharedWindowCompare(cols, hm.DESK_IDS, all, store.end);
   assert.deepEqual([result.ok, result.after, result.startAt], [true, null, store.points[0].t], 'the comparison runs over all 14 days');
 });
 
@@ -625,10 +813,10 @@ test('JOED-145 compaction: never across a gap, both ends of every run kept, ever
   let points = raw;
   const continuity = emptyContinuity(1);
   for (const pass of [1, 2, 3]) {
-    const before = points;
+    const before = new Set(points);
     const compacted = compactHistory(points, { continuity });
     points = compacted.points; continuity.intervals = compacted.intervals;
-    assert.ok(points.length < raw.length / 4 && points.every(p => before.includes(p)), `pass ${pass}: ${points.length} of the rows before it, unchanged`);
+    assert.ok(points.length < raw.length / 4 && points.every(p => before.has(p)), `pass ${pass}: ${points.length} of the rows before it, unchanged`);
     assert.deepEqual(gapsIn(points, continuity), gaps, `pass ${pass}: exactly the gaps the stream had, none merged across, none made by thinning`);
     for (const p of ends) assert.ok(points.includes(p), `pass ${pass}: ${p.t} ends a run and is kept`);
     assert.ok(continuity.intervals.length > 0, `pass ${pass}: explicit continuous thinned intervals`);
@@ -642,7 +830,8 @@ test('JOED-145 compaction: the size cap still holds, every gap kept', () => {
   // with two outages, until the store passes its size warning.
   const accounting = { periodStart: '2026-10-01T04:00:00.000Z', method: 'execution-fifo-net-current-fx', detail: 'é'.repeat(240) };
   const outages = [[K0 + 5 * HOUR, K0 + 6 * HOUR], [K0 + 20 * HOUR, K0 + 20 * HOUR + 25 * MIN]];
-  const points = stream({ days: 2, outages, night: false }).points.slice(0, 4000);
+  const points = stream({ days: 2, outages, night: false, limit: 4000 }).points;
+  assert.equal(points.length, 4000);
   for (const p of points) for (const id of hm.DESK_IDS) p.desks[id] = { ...p.desks[id], accounting, historyBasis: `${id}.paper.v2` };
   const value = { schema: CONTRACTS.contracts.history, seq: 1, generatedAt: points.at(-1).t, receivedAt: points.at(-1).t, points, sizeBytes: 0 };
   const original = points.slice(), gaps = gapsIn(original);
@@ -653,21 +842,106 @@ test('JOED-145 compaction: the size cap still holds, every gap kept', () => {
   assert.equal(value.compactedThrough, original.at(-1).t);
   assert.equal(validateContract('history', value).ok, true, 'the contract is unchanged and still holds');
   assert.deepEqual(gapsIn(value.points, continuity), gaps, 'both gaps kept');
-  assert.ok(value.points.every(p => original.includes(p)), 'kept rows are unchanged');
+  const originals = new Set(original);
+  assert.ok(value.points.every(p => originals.has(p)), 'kept rows are unchanged');
 });
 
 
 test('JOED-145 absolute-grid compaction is byte-idempotent, including the 2,880-row reproduction', () => {
+  // The runs are prefixes of one immutable stream. Only timestamps vary.
+  const flat = row(K0, { j: 5000, joe: 5000, joel: 5000 });
+  const stream = immutableJson(Array.from({ length: 14 * 2880 }, (_, i) =>
+    ({ ...flat, t: new Date(K0 + i * 30e3).toISOString() })));
   for (const days of [1, 3, 14]) {
-    const points = Array.from({ length: days * 2880 }, (_, i) => row(K0 + i * 30e3, { j: 5000, joe: 5000, joel: 5000 }));
-    const before = JSON.stringify(points), first = compactPoints(points);
-    assert.equal(JSON.stringify(compactPoints(first)), JSON.stringify(first), `${days} days: no sidecar needed for row idempotence`);
+    const points = Object.freeze(stream.slice(0, days * 2880));
+    const before = JSON.stringify(points);
+    // Both checks start from the same first pass. compactPoints returns
+    // just the rows of compactHistory, without the continuity proof.
     const full = compactHistory(points), continuity = { ...emptyContinuity(1), intervals: full.intervals };
+    assert.equal(JSON.stringify(compactPoints(full.points)), JSON.stringify(full.points), `${days} days: no sidecar needed for row idempotence`);
     assert.equal(JSON.stringify(compactHistory(full.points, { continuity })), JSON.stringify(full), `${days} days: claims stable too`);
     assert.equal(JSON.stringify(points), before, 'pure function: inputs unchanged');
     // Bucket representatives stay on the same UTC grid if retention moves the
     // first point inside a bucket; the run's new endpoint is the only addition.
     const trimmed = compactHistory(points.slice(1));
     assert.deepEqual(trimmed.points.slice(1), full.points.slice(1));
+  }
+});
+
+test('multi-year Curve dates span the plot and overview without one grid line per day', () => {
+  const start = Date.parse('1990-04-04T11:00:00.000Z'), end = K0;
+  assert.equal(wallTicks(K0, K0 + 100 * DAY, 1440).length, 100);
+  assert.deepEqual(wallTicks(K0, K1, 0), []);
+  assert.deepEqual(wallTicks(NaN, K1, 60), []);
+  assert.deepEqual(axisLabels(K0, K0, 800), []);
+  for (const width of [240, 800]) {
+    const labels = axisLabels(start, end, width);
+    const px = x => (x - start) / (end - start) * width;
+    assert.ok(labels.length >= 2 && labels.length <= width / 56);
+    assert.ok(px(labels.at(-1).x) > width / 2);
+    for (const [i, label] of labels.entries()) {
+      assert.match(label.text, / (19|20)\d\d$/);
+      assert.equal(timeHM(new Date(label.x).toISOString()), '00:00');
+      if (i) assert.ok(px(label.x) - px(labels[i - 1].x) >= 56);
+      assert.ok(px(label.x) + label.text.length * 6.4 <= width);
+    }
+    const model = { models: [{ id: 'j', lines: [{ x: start, v: 50 }, { x: end, v: 52 }] }] };
+    const mini = htmlDocument(overviewSvg(model, [start, end], [[]], [], width, 54));
+    assert.deepEqual(mini.querySelectorAll('text').map(t => t.textContent), labels.map(l => l.text));
+    assert.ok(mini.querySelectorAll('line').length <= width / 56 + 1);
+  }
+});
+
+test('sparse Curve keeps gaps separate and attributes keyboard readings to the drawn selection', async t => {
+  const { chooseHistoryDesk } = await import('../public/joe/history.js');
+  const h = zoomedHistory(t, 4, 'money', 29);
+  const el = document.getElementById('histChart');
+  const columns = hm.toColumns([0, 1, 2, 3].map(i => row(K0 + i * DAY, { j: 50 + i, joe: 80 + i })));
+  delete columns.desks.joel;
+  Object.assign(HS, { preset: 'all', follow: true, view: null });
+  const ctx = { now: new Date(K0 + 3 * DAY).toISOString(), states: { history: { value: { columns } } } };
+  chooseHistoryDesk('j');
+  chooseHistoryDesk('future-desk');
+  assert.deepEqual(HS.desks, ['j']);
+  historyChart(ctx);
+  const estimates = el.querySelectorAll('[data-estimate]');
+  assert.equal(estimates.length, 1);
+  assert.equal(estimates[0].getAttribute('d').match(/M/g).length, 3);
+  assert.equal(el.querySelectorAll('linearGradient').length, 0);
+  assert.equal(el.querySelectorAll('[data-gap]').length, 3);
+  chooseHistoryDesk('joe');
+  assert.match(h.key('End'), /J €.53,00 observed/);
+  chooseHistoryDesk('joel', true);
+  historyChart(ctx);
+  assert.match(h.key('End'), /Joe €.83,00 observed\nJoel €.5\.000,00 estimated/);
+  assert.doesNotMatch(el.innerHTML, /NaN|undefined|Infinity/);
+  columns.desks.joel = { equity: columns.desks.joe.equity };
+  historyChart(ctx);
+  assert.match(h.key('End'), /Joe €.83,00 observed\nJoel €.5\.000,00 estimated/);
+  assert.ok(columns.desks.joel.equity, 'the source columns stay intact');
+  assert.equal(historyChart({ ...ctx, now: 'bad clock' }), null);
+  assert.equal(el.onkeydown, null);
+  assert.equal(HS.full, null);
+  assert.match(el.textContent, /Waiting for the board/);
+  assert.ok(historyChart({ ...ctx, states: { history: { value: { columns: {} } } } }));
+});
+
+test('a single new observation still shows the estimated baseline for an absent sibling', t => {
+  const h = zoomedHistory(t, 4, 'money', 29);
+  const columns = hm.toColumns([row(K0, { j: 0 })]);
+  historyChart({ now: new Date(K0).toISOString(), states: { history: { value: { columns } } } });
+  assert.match(h.key('End'), /J €.0,00 observed\nJoe €.5\.000,00 estimated/);
+});
+
+test('incomplete bookkeeping keeps the independent result without drawing through missing money', () => {
+  const render = desks => bookkeepingHtml({ feeds: { data: { value: { desks } } }, states: {} });
+  assert.match(render(undefined), /first valid snapshot/);
+  const realizedPnl = { amount: '1.23', currency: 'EUR' }, point = { at: new Date(K0).toISOString(), realizedPnl };
+  for (const points of [undefined, [point, null, point], [{ ...point, realizedPnl: {} }], [{ ...point, at: 'bad' }],
+    [{ ...point, realizedPnl: { ...realizedPnl, currency: 'USD' } }]]) {
+    const html = render([null, { id: 'j', accounting: {}, backfill: { capturedSubtotal: { points, realizedPnl } } }]);
+    assert.match(html, /\+€.1,23/);
+    assert.doesNotMatch(html, /class="capt"|NaN|undefined|Infinity/);
+    assert.match(html, /Record checked<\/dt><dd>Not reported/);
   }
 });

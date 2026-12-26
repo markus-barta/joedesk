@@ -3,32 +3,54 @@
 // currencies, the ranges, the chart and its input, Controls and the hint.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test, beforeEach } from 'node:test';
+import { test } from 'node:test';
+import { immutableJson } from '../server/account-store.mjs';
+import dstWeeks from '../fixtures/results/dst-weeks.json' with { type: 'json' };
+import { matchesAccountRanges } from '../scripts/browser/account-hero.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
-import { MIN, HOUR, DAY, iso, valid, words, point, close, body, SNAP, NOW, history, ctxFor } from './fixtures/account-fixtures.mjs';
+import { MIN, HOUR, DAY, iso, valid, words, point, close, body, SNAP, NOW, history as buildHistory, ctxFor } from './fixtures/account-fixtures.mjs';
 
 import { freshPageSession } from './fixtures/board-session.mjs';
-beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
 const { boardSession } = await import('../public/joe/transport.js');
 const M = await import('../public/joe/account-model.js');
 const A = await import('../public/joe/account.js');
 const { initTips, setTermDetails } = await import('../public/joe/ui.js');
 const { chartHintSeen, dismissChartHint, forgetChartMemory, createAxisMode, CHART_HINT_KEY, CHART_AXES_KEY } = await import('../public/joe/chart.js');
-const fallbackTrades = JSON.parse(readFileSync(new URL('../fixtures/results/dst-weeks.json', import.meta.url))).trades;
 const repeatedViennaTimes = ['rt-fixture-009', 'rt-fixture-012'].map(id =>
-  Date.parse(fallbackTrades.find(trade => trade.id === id).closedAt));
+  Date.parse(dstWeeks.trades.find(trade => trade.id === id).closedAt));
 
 // ---------- The hero on the real page ----------
+// Each page builds a new DOM and validates the endpoint into fresh columns.
+// Share frozen input rows, copying only the arrays that a test edits.
+const markup = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+const recorded = immutableJson(buildHistory());
+
+// Simple ID lookups dominate redraws. Stop at the first match in the live
+// tree, including any replacement nodes created by the latest patch.
+function byId(parent, id) {
+  for (const node of parent.children) {
+    if (typeof node === 'string') continue;
+    if (node.id === id) return node;
+    const found = byId(node, id);
+    if (found) return found;
+  }
+  return null;
+}
+
 // The Node DOM has no events: record listeners per element and run them by hand.
-function page(t, { phone = false, storage = new Map(), body: answer = history() } = {}) {
-  const proto = Object.getPrototypeOf(htmlDocument(''));
+function page(t, { phone = false, storage = new Map(), body: answer = recorded } = {}) {
+  // Scope the session to this page, including when ui-modules imports the suite.
+  t.after(freshPageSession());
+  const doc = htmlDocument(markup), proto = Object.getPrototypeOf(doc);
+  const query = doc.querySelector.bind(doc);
+  doc.querySelector = selector => /^#[\w-]+$/.test(selector) ? byId(doc, selector.slice(1)) : query(selector);
   const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, fetch: globalThis.fetch,
     window: Object.getOwnPropertyDescriptor(globalThis, 'window'), add: Object.getOwnPropertyDescriptor(proto, 'addEventListener') };
   t.after(() => {
     globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; globalThis.fetch = saved.fetch;
     if (saved.window) Object.defineProperty(globalThis, 'window', saved.window); else delete globalThis.window;
     if (saved.add) Object.defineProperty(proto, 'addEventListener', saved.add); else delete proto.addEventListener;
-    boardSession.observe('/joe/account-history.json', { auth: false });
     A.forgetAccountHistory(); forgetChartMemory();
     Object.assign(A.AS, { range: '1M', view: null, follow: true, full: null, shown: null });
   });
@@ -41,7 +63,7 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
     if (focus) Object.defineProperty(proto, 'focus', focus); else delete proto.focus;
     if (contains) Object.defineProperty(proto, 'contains', contains); else delete proto.contains;
   });
-  globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  globalThis.document = doc;
   globalThis.matchMedia = query => ({ matches: /reduce/.test(query) || (phone && /max-width: (480|700)px|coarse/.test(query)) });
   // The charts' memory (the hint, the vertical axis) is the window's storage, as on a page.
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { localStorage: storage instanceof Map
@@ -63,9 +85,8 @@ function page(t, { phone = false, storage = new Map(), body: answer = history() 
 }
 
 test('JOED-156 hero: the account has a dedicated Desk slot and every module is on the release’s import map', () => {
-  const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-  assert.equal(htmlDocument(html).querySelectorAll('#scr-desk #acctHero').length, 1);
-  for (const name of ['account.js', 'account-model.js']) assert.match(html, new RegExp(`"/joe/${name}": "/joe/${name}\\?v=\\d{12}\\.0\\.0"`));
+  assert.equal(htmlDocument(markup).querySelectorAll('#scr-desk #acctHero').length, 1);
+  for (const name of ['account.js', 'account-model.js']) assert.match(markup, new RegExp(`"/joe/${name}": "/joe/${name}\\?v=\\d{12}\\.0\\.0"`));
   for (const file of ['../server.mjs', '../scripts/check-package.mjs']) {
     assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /"desk\.js", "account\.js", "account-model\.js"/, file);
   }
@@ -166,6 +187,24 @@ test('JOED-156 hero: a value that is not current and exact keeps its state, neve
   assert.equal(M.liveObservation(ctx.states.paperAccount, ctx.feeds.data.value), null);
 });
 
+test('the browser checks the drawing, selection and time span on every visit to a range', () => {
+  const readings = [...M.RANGES, '1M'].map(r => ({
+    r, state: { source: M.sourceOf(r), range: r, pressed: [r], x0: 0, x1: 1 },
+  }));
+  assert.ok(matchesAccountRanges(readings));
+  const sparse = readings.slice();
+  delete sparse[2];
+  for (const bad of [null, [], sparse, readings.slice(1), readings.toReversed()]) {
+    assert.equal(matchesAccountRanges(bad), false);
+  }
+  for (const change of [{ range: '6M' }, { source: 'short' }, { pressed: [] }, { pressed: ['1M', '1M'] },
+    { pressed: [['1M']] }, { x0: null }, { x0: NaN }, { x1: Infinity }, { x1: 0 }, { x1: -1 }]) {
+    const first = { r: '1M', state: { ...readings[2].state, ...change } };
+    assert.equal(matchesAccountRanges(readings.with(2, first)), false, 'a correct return to 1M cannot mask the first visit');
+  }
+  assert.ok(matchesAccountRanges(readings));
+});
+
 test('JOED-156 hero: each range draws its own store; a range longer than the record says since when it records', async t => {
   const p = page(t);
   await p.render();
@@ -202,7 +241,7 @@ test('JOED-156 hero: a failed read keeps the last good history and says so; with
   await p.render();
   assert.equal(boardSession.signedOut(), false);
   assert.match(p.text('#acctNote'), /unavailable|failed/i);
-  answer = history();
+  answer = recorded;
   await A.refreshAccountHistory();
   await p.settle();
   assert.equal(p.svg().dataset.source, 'daily');
@@ -212,7 +251,7 @@ test('JOED-156 hero: a failed read keeps the last good history and says so; with
   assert.match(p.text('#acctNote'), /^Update failed · showing what loaded \d+ s ago$/);
   assert.equal(p.svg().dataset.source, 'daily', 'the last good series stays');
   // A body off the documented shape is refused the same way.
-  answer = { ...history(), schema: 'something-else' };
+  answer = { ...recorded, schema: 'something-else' };
   await A.refreshAccountHistory();
   await p.settle();
   assert.match(p.text('#acctNote'), /^Update failed/);
@@ -278,6 +317,7 @@ test('Account details uses the shared tip, updates kept values in place and retu
     globalThis[key] = value;
   }
   const tips = initTips();
+  t.after(tips.cancel);
   const click = () => document.listeners.click({ target: button, preventDefault() {} });
   click();
   assert.ok(tip.classList.contains('on') && tip.classList.contains('pinned'));
@@ -304,7 +344,6 @@ test('Account details uses the shared tip, updates kept values in place and retu
   assert.equal(button.getAttribute('aria-expanded'), 'false');
   assert.equal(button.getAttribute('aria-describedby'), null);
   assert.ok(!tip.classList.contains('on'));
-  tips.hide();
 });
 
 test('JOED-156 hero: Controls lists the moves for this device and offers the vertical axis', async t => {
@@ -348,7 +387,7 @@ test('JOED-147 merge: the account chart’s vertical axis is JOED-154’s: Auto,
   const saved = () => JSON.parse(storage.get(CHART_AXES_KEY) ?? '{}');
   // Max: every value loaded (forty days of closes and the value now), not only the month shown.
   await choose('max');
-  const loaded = [...history().dailyCloses.days.map(d => Number(d.equity.amount)), 28000];
+  const loaded = [...recorded.dailyCloses.days.map(d => Number(d.equity.amount)), 28000];
   assert.deepEqual([svg.dataset.axis, pressed(), p.text('#acctAxisNote')], ['max', ['max'], 'Holds everything loaded, so moving never rescales.']);
   assert.ok(Number(svg.dataset.ylo) <= Math.min(...loaded) && Number(svg.dataset.yhi) >= Math.max(...loaded), `${svg.dataset.ylo} – ${svg.dataset.yhi}`);
   assert.match(p.chart.getAttribute('aria-label'), /vertical axis fixed to everything loaded$/);
@@ -467,7 +506,7 @@ test('JOED-164 input: the account chart holds each finger until it lifts, so a p
 });
 
 test('JOED-156 hero: the tooltip and the keyboard reading say the same words', () => {
-  const h = M.acceptAccountHistory(history());
+  const h = M.acceptAccountHistory(recorded);
   const short = A.pointDetails({ x: h.short.t[10], v: h.short.v[10], u: h.short.u[10], i: 10, gap: false }, h.short.t[10], h.short);
   assert.match(words(short.text), /^\w{3} \d{1,2} \w{3}, \d\d:\d\d Vienna time\n€ 27\.005,00$/);
   assert.equal(words(short.html.replace(/<[^>]+>/g, '\n').replace(/\n+/g, '\n').trim()), words(short.text));
@@ -497,7 +536,7 @@ test('Account tooltip matches the visible gap from stopped recording to now', as
   A.chooseRange('1D');
   await p.render(ctx);
 
-  const last = M.acceptAccountHistory(history()).short.t.at(-1), inside = last + 5 * MIN;
+  const last = M.acceptAccountHistory(recorded).short.t.at(-1), inside = last + 5 * MIN;
   const svg = p.svg(), x0 = Number(svg.dataset.x0), x1 = Number(svg.dataset.x1);
   const clientX = 58 + (inside - x0) / (x1 - x0) * (p.chart.clientWidth - 58 - 14);
   p.chart.onpointermove({ clientX, target: { closest: () => null } });
@@ -508,7 +547,7 @@ test('Account tooltip matches the visible gap from stopped recording to now', as
 
 // ---------- Fix round 1 (the Codex gate's findings) ----------
 test('JOED-156 fix 1: a day starting on an unavailable snapshot is no whole 1D: the chip names the time the change starts', async t => {
-  const answer = history();
+  const answer = { ...recorded, points: recorded.points.slice() };
   const start = answer.points.findIndex(q => q.t === iso(SNAP - DAY));
   answer.points[start] = point(SNAP - DAY, null);
   const p = page(t, { body: answer });
@@ -555,20 +594,20 @@ test('JOED-156 fix 4: a worker reads and converts the account history; the page 
   const saved = { Worker: globalThis.Worker, JoeVersion: globalThis.JoeVersion, hooks: globalThis.__joedesk };
   t.after(() => { for (const [k, v] of Object.entries({ Worker: saved.Worker, JoeVersion: saved.JoeVersion, __joedesk: saved.hooks })) { if (v === undefined) delete globalThis[k]; else globalThis[k] = v; } });
   const made = [], sent = [];
-  let reply = () => ({ kind: 'account', status: 200, reason: null, value: M.acceptAccountHistory(history()), key: 'k1', ms: 4 });
+  let reply = () => ({ kind: 'account', status: 200, reason: null, value: M.acceptAccountHistory(recorded), key: 'k1', ms: 4 });
   globalThis.Worker = class {
     constructor(url, options) { made.push({ url: String(url), options, worker: this }); }
     // A failing worker reports two errors at once: it still fails only once.
     postMessage(data) { sent.push(data); const out = reply(data); queueMicrotask(() => (out === 'fail' ? (this.onerror(new Error('worker failed')), this.onerror(new Error('and again'))) : this.onmessage({ data: out }))); }
     terminate() { this.terminated = true; }
   };
-  globalThis.JoeVersion = { APP_VERSION: '261221022505.0.0' };
+  globalThis.JoeVersion = { APP_VERSION: '261225091454.0.0' };
   globalThis.__joedesk = { timings: [] };
   const p = page(t);
   await p.render();
   assert.deepEqual(p.reads, [], 'nothing is read or parsed on the page');
   assert.equal(made.length, 1);
-  assert.match(made[0].url, /\/joe\/v\/261221022505\.0\.0\/account-worker\.js$/, 'under this release’s own path');
+  assert.match(made[0].url, /\/joe\/v\/261225091454\.0\.0\/account-worker\.js$/, 'under this release’s own path');
   assert.deepEqual(made[0].options, { type: 'module' });
   assert.deepEqual(sent[0], { read: 'account', have: null });
   assert.equal(p.svg().dataset.source, 'daily');
@@ -612,7 +651,7 @@ test('JOED-156 fix round 2: a worker that never answers is terminated after the 
     postMessage() { this.posts++; if (this.terminated) throw new Error('posted to a terminated worker'); }
     terminate() { this.terminated = true; }
   };
-  globalThis.JoeVersion = { APP_VERSION: '261221022505.0.0' };
+  globalThis.JoeVersion = { APP_VERSION: '261225091454.0.0' };
   globalThis.__joedesk = { timings: [] };
   const p = page(t);
   await p.render();
@@ -649,10 +688,10 @@ test('JOED-156 fix round 2: two reads asked at once are one read, so a healthy w
   const workers = [];
   globalThis.Worker = class {
     constructor() { this.posts = 0; this.terminated = false; workers.push(this); }
-    postMessage() { const n = ++this.posts; queueMicrotask(() => this.onmessage({ data: { kind: 'account', status: 200, reason: null, value: M.acceptAccountHistory(history()), key: `k${n}`, ms: 2 } })); }
+    postMessage() { const n = ++this.posts; queueMicrotask(() => this.onmessage({ data: { kind: 'account', status: 200, reason: null, value: M.acceptAccountHistory(recorded), key: `k${n}`, ms: 2 } })); }
     terminate() { this.terminated = true; }
   };
-  globalThis.JoeVersion = { APP_VERSION: '261221022505.0.0' };
+  globalThis.JoeVersion = { APP_VERSION: '261225091454.0.0' };
   globalThis.__joedesk = { timings: [] };
   const p = page(t);
   await p.render();
@@ -678,7 +717,7 @@ test('JOED-156 fix round 2: a worker that refuses the post fails like one that n
     postMessage() { throw new Error('the post was refused'); }
     terminate() { this.terminated = true; }
   };
-  globalThis.JoeVersion = { APP_VERSION: '261221022505.0.0' };
+  globalThis.JoeVersion = { APP_VERSION: '261225091454.0.0' };
   globalThis.__joedesk = { timings: [] };
   const p = page(t);
   await p.render();
@@ -688,7 +727,6 @@ test('JOED-156 fix round 2: a worker that refuses the post fails like one that n
 });
 
 test('JOED-156 fix 5: each pointer sees its own Controls list; only the pointer rules set the lists’ display', () => {
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const shared = css.match(/(?:^|\n)\.acct-keys\s*\{([^}]*)\}/)?.[1];
   assert.ok(shared !== undefined, 'the lists’ shared rule');
   assert.doesNotMatch(shared, /display\s*:/, 'the shared rule leaves display to the pointer rules');
@@ -740,8 +778,9 @@ function lineWords(html, font, px) {
       const weight = bold ? 'bold' : 'regular', text = m[4].replace(/&(amp|lt|gt|quot|#39);/g, e => ENTITY[e]);
       const advance = ch => {
         if (DIGITS.includes(ch)) return widest[weight];
-        assert.ok(font[weight][ch] !== undefined, `no width for ${JSON.stringify(ch)}`);
-        return font[weight][ch];
+        const width = font[weight][ch];
+        if (!Number.isFinite(width)) assert.fail(`no width for ${JSON.stringify(ch)}`);
+        return width;
       };
       (nowrap ? [text] : text.split(' ')).forEach((part, k) => {
         if (k) words.push({ w: 0, gap: font[weight][' '] * px });
@@ -758,14 +797,28 @@ function lineWords(html, font, px) {
   }
   return words.filter(({ w }) => w > 0);
 }
-function lineCount(words, width) {
+// The separator joins the last head word to the first tail word. Wrap the
+// common prefix once per width, then try every tail from that same position.
+function mostLines(words, width, tails) {
   let lines = 1, used = 0;
-  for (const { w, gap } of words) {
+  function add(w, gap) {
     if (!used) used = w;
     else if (used + gap + w <= width) used += gap + w;
     else { lines++; used = w; }
   }
-  return lines;
+  const end = tails ? words.length - 1 : words.length;
+  for (let i = 0; i < end; i++) add(words[i].w, words[i].gap);
+  if (!tails) return lines;
+  const prefixLines = lines, prefixWidth = used, last = words[end];
+  let worst = 0;
+  for (const tail of tails) {
+    lines = prefixLines;
+    used = prefixWidth;
+    add(last.w + tail[0].w, last.gap);
+    for (let i = 1; i < tail.length; i++) add(tail[i].w, tail[i].gap);
+    worst = Math.max(worst, lines);
+  }
+  return worst;
 }
 // The bands, from the floor up: below `below` px of content width (the
 // rule's max-width is `below` − 0.02 px), `lines` lines; from the last width
@@ -778,7 +831,6 @@ const RESERVE = {
 };
 
 test('JOED-156 r39: the Since start · Cash line’s bands run contiguous from the 240 px floor to infinity, in app.css and in the browser check', () => {
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /\n\.acct-hero \{ container: acct \/ inline-size; \}/, 'the block is the container: its content width decides');
   // Every rule on the container; widths in hundredths of a px, a rule on N.98 px applying up to N·100 + 98.
   const rules = [...css.matchAll(/@container acct \(max-width: (\d+)\.98px\) \{ \.acct-sub\.acct-(narrow|wide) \{ min-height: (\d+)px; \} \}/g)]
@@ -808,7 +860,6 @@ test('JOED-156 r39: the Since start · Cash line’s bands run contiguous from t
 
 test('JOED-156 r39: the Since start · Cash line reserves the lines its longest form needs at every width from the floor, in the board’s fonts', () => {
   // The premises: the line's size and figures, in either form.
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /\n\.acct-sub \{ min-height: 36px; margin-top: 6px; font-size: 12\.5px; line-height: 18px;/, 'two lines of 18 px at 12,5 px');
   assert.match(css, /\n {2}\.acct-sub \{ min-height: 34px; margin-top: 4px; font-size: 12px; line-height: 17px; \}/, 'on a phone two lines of 17 px at 12 px');
   assert.match(css, /\n {2}font: 14px\/1\.5 var\(--font\); font-variant-numeric: tabular-nums;/, 'the page’s tabular figures');
@@ -863,16 +914,14 @@ test('JOED-156 r39: the Since start · Cash line reserves the lines its longest 
   // At the narrowest width of each band, every form fits the lines reserved
   // there: the floor, then just past the band before (its rule's max-width,
   // below − 0.02 px).
-  const joined = (head, tail) => head.slice(0, -1).concat([{ w: head.at(-1).w + tail[0].w, gap: head.at(-1).gap }], tail.slice(1));
   for (const [fontName, font] of Object.entries(LINE_FONTS)) {
-    const { narrow: { px: phone }, wide: { px: wider } } = RESERVE;
-    const lines = { narrow: narrow.map(h => [lineWords(h, font, phone)]),
-      wide: (() => { const t = tails.map(h => lineWords(h, font, wider)); return heads.map(h => { const w = lineWords(h, font, wider); return t.map(tail => joined(w, tail)); }); })() };
-    for (const [kind, { steps }] of Object.entries(RESERVE)) {
+    for (const [kind, { px, steps }] of Object.entries(RESERVE)) {
+      const lines = (kind === 'wide' ? heads : narrow).map(h => lineWords(h, font, px));
+      const endings = kind === 'wide' ? tails.map(h => lineWords(h, font, px)) : null;
       let at = LINE_FLOOR;
       for (const [below, reserved] of steps) {
         let need = 0;
-        for (const group of lines[kind]) for (const w of group) need = Math.max(need, lineCount(w, at));
+        for (const line of lines) need = Math.max(need, mostLines(line, at, endings));
         assert.ok(need <= reserved, `${fontName} ${kind} at ${at} px of line: ${need} lines needed, ${reserved} reserved`);
         if (below === Infinity) break;
         at = below - 0.02;
@@ -899,10 +948,10 @@ for (const [range, current, next, currentText, nextText] of [
   ['1M', '26205', '26195', '26.205,00', '26.195,00'],
 ]) {
   test(`Account ${range} change and chart follow the headline when history arrives one snapshot ahead`, async t => {
-    const { points, dailyCloses } = history(), later = SNAP + 4 * SEC;
-    points.push(point(SNAP, current), point(later, next));
-    dailyCloses.days.splice(-1, 1, close('2026-10-14', iso(later), next));
-    const p = page(t, { body: body(points, dailyCloses.days) });
+    const later = SNAP + 4 * SEC;
+    const points = [...recorded.points, point(SNAP, current), point(later, next)];
+    const days = recorded.dailyCloses.days.with(-1, close('2026-10-14', iso(later), next));
+    const p = page(t, { body: body(points, days) });
     A.chooseRange(range);
     const checkEnd = amount => {
       p.chart.onkeydown({ key: 'End', target: p.chart, preventDefault() {} });
@@ -1071,7 +1120,7 @@ test('JOED-158 chart parity: normal motion halos, edge chevrons and custom notes
   await p.render(snapshotAt(SNAP, '29000.00'));
   const reduced = globalThis.matchMedia;
   globalThis.matchMedia = query => /reduce/.test(query) ? { matches: false } : reduced(query);
-  const fresh = async ctx => { A.useAccountHistory(history()); await p.render(ctx); return shown(p.svg()); };
+  const fresh = async ctx => { A.useAccountHistory(recorded); await p.render(ctx); return shown(p.svg()); };
   // First normal-motion draw adds the breathing halo. Every later update
   // compares complete visible marks against an independently forced redraw.
   await fresh(snapshotAt(SNAP, '29000.00'));
@@ -1103,7 +1152,144 @@ test('JOED-173 fix15 cold account expiry stays at its prior loading render after
   const p = page(t, { body: () => answer }); await p.render();
   assert.equal(boardSession.signedOut(), true);
   const before = document.querySelector('#acctHero').innerHTML;
-  answer = history(); await A.refreshAccountHistory(); await p.settle();
+  answer = recorded; await A.refreshAccountHistory(); await p.settle();
   assert.equal(document.querySelector('#acctHero').innerHTML, before);
   assert.equal(boardSession.signedOut(), true);
+});
+
+test('collapsed account summary follows the selected store and latest snapshot', async t => {
+  const p = page(t);
+  await p.render();
+  p.chart.clientWidth = 0;
+  A.chooseRange('1D');
+  await p.render(snapshotAt(SNAP + 10 * SEC, '28050'));
+  assert.equal(p.text('#acctChange .acct-rng'), '1D');
+  const collapsed = p.text('#acctChange');
+  assert.match(collapsed, /\+€762,00/);
+  p.chart.clientWidth = 900;
+  await p.render(snapshotAt(SNAP + 10 * SEC, '28050'));
+  assert.equal(p.text('#acctChange'), collapsed);
+  assert.equal(p.svg().dataset.source, 'short');
+});
+
+test('queued account range switches discard stale strip drags and old source windows', async t => {
+  const p = page(t);
+  withStrip(p);
+  await p.render();
+  const track = p.$('#acctTrack');
+  track.listeners.pointerdown({ pointerId: 1, clientX: 400, target: p.$('#acctWin') });
+  track.listeners.pointermove({ pointerId: 1, clientX: 300 });
+  assert.equal(track.classList.contains('dragging'), true);
+  A.chooseRange('5D');
+  A.chooseRange('1D');
+  track.listeners.pointermove({ pointerId: 1, clientX: 200 });
+  assert.equal(track.classList.contains('dragging'), false);
+  assert.equal(A.AS.view, null);
+  assert.equal(A.AS.full, null);
+  await p.render();
+  assert.equal(p.svg().dataset.range, '1D');
+  assert.equal(A.AS.shown[1] - A.AS.shown[0], DAY);
+  A.chooseRange('1M');
+  A.chooseRange('1D');
+  await p.render();
+  assert.equal(A.AS.shown[1] - A.AS.shown[0], DAY);
+  assert.ok(p.chart.onkeydown);
+  track.listeners.pointerdown({ pointerId: 2, clientX: 400, target: track });
+  track.clientWidth = 0;
+  track.listeners.pointermove({ pointerId: 2, clientX: 100 });
+  track.listeners.pointerup({ type: 'pointerup', pointerId: 2, clientX: 100 });
+  assert.equal(A.AS.view, null, 'hiding the strip mid-click cannot move the window');
+});
+
+test('All labels the full account timeline beyond 400 months', async t => {
+  const oldest = close('1940-06-05', '1940-06-05T12:00:00.000Z', '20345');
+  const p = page(t, { body: body(recorded.points, [oldest, ...recorded.dailyCloses.days]) });
+  A.chooseRange('All');
+  await p.render();
+  const labels = p.svg().querySelectorAll('text').filter(node => /^\d{4}$/.test(node.textContent));
+  assert.ok(labels.length > 3 && labels.length <= p.chart.clientWidth / 56);
+  assert.ok(Number(labels[0].textContent) < 1950 && Number(labels.at(-1).textContent) >= 2010);
+  const xs = labels.map(node => Number(node.getAttribute('x')));
+  for (let i = 1; i < xs.length; i++) assert.ok(xs[i] - xs[i - 1] >= 56);
+});
+
+test('account window announcements survive redraw, and Escape cancels a queued announcement', async t => {
+  const p = page(t);
+  await p.render();
+  document.activeElement = p.chart;
+  const key = (key, shiftKey = false) => {
+    const event = { key, shiftKey, target: p.chart, preventDefault() {} };
+    p.chart.listeners.keydown(event);
+    p.chart.onkeydown(event);
+  };
+  key('Home');
+  key('ArrowLeft', true);
+  await p.render();
+  const moved = p.text('#acctLive');
+  assert.match(moved, /^Showing .* Vienna time$/);
+  p.chart.clientWidth--;
+  await p.render();
+  assert.equal(p.text('#acctLive'), moved);
+  key('ArrowRight');
+  assert.match(p.text('#acctLive'), /€ /);
+  key('+');
+  key('Escape');
+  await p.render();
+  assert.equal(p.text('#acctLive'), '');
+  assert.equal(p.$('#acctTip').classList.contains('on'), false);
+});
+
+test('keyboard End tracks in-place live timestamps next to another snapshot', async t => {
+  const p = page(t, { body: body([point(SNAP - DAY, '26000'), point(SNAP - SEC, '27500')], []) });
+  A.chooseRange('1D');
+  await p.render(snapshotAt(SNAP, '28000'));
+  const svg = p.svg();
+  await p.render(snapshotAt(SNAP + 10 * SEC, '28000'));
+  assert.equal(p.svg(), svg, 'the end moved without rebuilding the chart');
+  p.chart.onkeydown({ key: 'End', target: p.chart, preventDefault() {} });
+  assert.match(p.text('#acctLive'), /€ 28\.000,00/);
+  assert.match(p.text('#acctTip'), /€ 28\.000,00/);
+});
+
+test('partial worker replies retain both good series, report a failure and allow recovery', async t => {
+  for (const key of ['Worker', 'JoeVersion']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+  let value = M.acceptAccountHistory(recorded);
+  globalThis.JoeVersion = { APP_VERSION: 'test' };
+  globalThis.Worker = class {
+    postMessage() { queueMicrotask(() => this.onmessage({ data: { kind: 'account', status: 200, value } })); }
+    terminate() {}
+  };
+  const p = page(t);
+  await p.render();
+  const before = shown(p.svg());
+  for (const partial of [{ daily: value.daily }, { ...value, short: { ...value.short, u: [] } }]) {
+    value = partial;
+    assert.equal(await A.refreshAccountHistory(), false);
+    assert.deepEqual(shown(p.svg()), before);
+    assert.equal(p.$('#acctHero').dataset.history, 'contract_invalid');
+    assert.match(p.text('#acctNote'), /Update failed/);
+  }
+  value = M.acceptAccountHistory(recorded);
+  assert.equal(await A.refreshAccountHistory(), true);
+  assert.equal(p.$('#acctHero').dataset.history, 'ok');
+});
+
+test('invalid board time clears account interaction, and partial account data cannot imply a euro gain', async t => {
+  const p = page(t), ctx = await p.render();
+  withStrip(p);
+  await p.render({ ...ctx, now: 'invalid' });
+  assert.match(p.svg().textContent, /Waiting for the board/);
+  assert.equal(p.chart.onkeydown, null);
+  assert.equal(A.AS.shown, null);
+  await p.render(ctx);
+  assert.equal(p.svg().dataset.source, 'daily');
+  ctx.states.paperAccount.value = { amount: '32000', currency: 'USD' };
+  ctx.states.kept = { value: [null, { symbol: 'AAA' }] };
+  const parts = A.subParts(ctx, { amountEur: 30000, date: '2025-01-01' }, {});
+  assert.match(htmlDocument(parts.wide).textContent, /Since start .*—/);
+  assert.match(htmlDocument(parts.wide).textContent, /Kept holdings —/);
+  assert.equal(A.keptWorth({ value: {} }).rows, null);
 });

@@ -1,16 +1,30 @@
 // Theme: light, dark or system, saved in this browser only. With nothing
 // stored the page follows the system; the header button remembers its choice.
 export const THEME_KEY = 'joe-board-theme-v1';
-const root = document.documentElement;
+const explicit = mode => mode === 'light' || mode === 'dark';
+let unsaved = null;
 
 export function storedTheme() {
-  try { const m = localStorage.getItem(THEME_KEY); return m === 'light' || m === 'dark' || m === 'system' ? m : 'system'; } catch { return 'system'; }
+  // Storage may still return the old preference after refusing a write.
+  if (unsaved) return unsaved;
+  let mode;
+  try { mode = localStorage.getItem(THEME_KEY); } catch { mode = document.documentElement.dataset.theme; }
+  return explicit(mode) ? mode : 'system';
 }
-export const resolvedTheme = () => root.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+export function mediaQuery(query) {
+  try { return globalThis.matchMedia?.(query); } catch { return null; }
+}
+export function resolvedTheme() {
+  const mode = document.documentElement.dataset.theme;
+  if (explicit(mode)) return mode;
+  return mediaQuery('(prefers-color-scheme: dark)')?.matches ? 'dark' : 'light';
+}
 
 export function setTheme(mode) {
+  if (!explicit(mode) && mode !== 'system') return;
+  const root = document.documentElement;
   if (mode === 'system') delete root.dataset.theme; else root.dataset.theme = mode;
-  try { localStorage.setItem(THEME_KEY, mode); } catch { /* this session only */ }
+  try { localStorage.setItem(THEME_KEY, mode); unsaved = null; } catch { unsaved = mode; }
   syncThemeButton();
 }
 export function syncThemeButton() {

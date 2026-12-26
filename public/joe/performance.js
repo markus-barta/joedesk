@@ -4,7 +4,8 @@
 import { decimalUnits, divRound } from './contracts/decimal.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { NOT_EXACT_REASONS, outageValue } from './board-state.js';
-import { nyDay } from './time.mjs';
+import { NY } from './time.mjs';
+import { localDay } from './format.js';
 
 export const STARTING_MONEY = decimalUnits('15000');
 // Since start counts from the paper desks' verified ledger start, one New York
@@ -25,8 +26,8 @@ export function sinceStarts(feeds) {
   const desks = feeds?.data?.value?.desks ?? [];
   const trackingStart = feeds?.results?.value?.trackingStart ?? null;
   const own = Object.fromEntries(DESK_IDS.map(id => {
-    const periodStart = desks.find(desk => desk.id === id)?.accounting?.periodStart;
-    return [id, periodStart ? nyDay(periodStart) : null];
+    const periodStart = desks.find(desk => desk?.id === id)?.accounting?.periodStart;
+    return [id, validInstant(periodStart) ? localDay(periodStart, NY) : null];
   }));
   const effective = Object.fromEntries(DESK_IDS.map(id => [id, own[id] ?? SINCE_START]));
   const differ = trackingStart ? DESK_IDS.filter(id => effective[id] !== trackingStart) : [];
@@ -40,8 +41,10 @@ export function exactMoney(value) {
   try { return decimalUnits(value.amount); } catch { return null; }
 }
 
+const unavailable = source => source?.status === 'unavailable' || Boolean(source?.reason);
 export function exactCell(cell) {
-  if (!cell || outageValue(cell) || !['fresh', 'stale'].includes(cell.state) || NOT_EXACT_REASONS.has(cell.reason)) return null;
+  if (!cell || outageValue(cell) || !['fresh', 'stale'].includes(cell.state) ||
+      NOT_EXACT_REASONS.has(cell.reason) || unavailable(cell.valueSource)) return null;
   return exactMoney(cell.value);
 }
 
@@ -55,13 +58,15 @@ export function percentOf(result, base) {
 // today, that is their exact money now minus today's exact result, both from
 // one snapshot. Null whenever todayPercent has no percentage to show.
 export function todayBase(states, source) {
-  if (source?.method === 'session-open-estimate') return null;
-  const day = states['today.dayPnl'], equity = states['today.equity'];
+  const day = states?.['today.dayPnl'], equity = states?.['today.equity'];
+  if (unavailable(source) || source?.method === 'session-open-estimate' ||
+      day?.valueSource?.method === 'session-open-estimate') return null;
   const result = exactCell(day), moneyNow = exactCell(equity);
   // Never combine observations from different snapshots into a new baseline.
   if (result === null || moneyNow === null || !validInstant(day.valueReceivedAt) ||
       day.valueReceivedAt !== equity.valueReceivedAt) return null;
-  return moneyNow - result > 0n ? moneyNow - result : null;
+  const base = moneyNow - result;
+  return base > 0n ? base : null;
 }
 
 export function todayPercent(states, source) {
@@ -69,10 +74,10 @@ export function todayPercent(states, source) {
   return base === null ? null : percentOf(exactCell(states['today.dayPnl']), base);
 }
 
-export const sincePercent = states => percentOf(exactCell(states['today.totalPnl']), STARTING_MONEY);
+export const sincePercent = states => percentOf(exactCell(states?.['today.totalPnl']), STARTING_MONEY);
 
 export function rankDesks(states, order) {
-  return order.map((id, index) => ({ id, index, result: exactCell(states[`desks.${id}.totalPnl`]) }))
+  return order.map((id, index) => ({ id, index, result: exactCell(states?.[`desks.${id}.totalPnl`]) }))
     .sort((a, b) => a.result === b.result ? a.index - b.index
       : a.result === null ? 1 : b.result === null ? -1 : a.result > b.result ? -1 : 1)
     .map(d => d.id);

@@ -11,10 +11,22 @@ const { axis, fixedAxis, eurAxis, changeAxis, axisChoice, axisBound, customAxis,
   drawChart, AXIS_MODES, AXIS_LIMIT, CHART_AXES_KEY, CHART_HINT_KEY, DRAWN_SLACK } = chart;
 const NB = ' ', MINUS = '−';
 
+// A single range sweep builds dozens of independent canvases. Save the
+// original globals once so cleanup cannot reinstall an earlier fixture.
+const fixtures = new WeakSet();
+function saveGlobals(t) {
+  if (fixtures.has(t)) return;
+  fixtures.add(t);
+  for (const key of ['window', 'document', 'matchMedia']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+}
+
 // A browser's storage for one test: a Map, or one that throws like a blocked
 // or full storage. Charts read it through window, as a page does.
 function withStorage(t, store = new Map(), { throws = false } = {}) {
-  const saved = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  saveGlobals(t);
   const localStorage = {
     getItem: key => { if (throws) throw new Error('blocked'); return store.has(key) ? store.get(key) : null; },
     setItem: (key, value) => { if (throws) throw new Error('full'); store.set(key, String(value)); },
@@ -22,7 +34,7 @@ function withStorage(t, store = new Map(), { throws = false } = {}) {
   };
   Object.defineProperty(globalThis, 'window', { value: { localStorage }, configurable: true, writable: true });
   forgetChartMemory();
-  t.after(() => { if (saved) Object.defineProperty(globalThis, 'window', saved); else delete globalThis.window; forgetChartMemory(); });
+  t.after(forgetChartMemory);
   return store;
 }
 // Labels stay at least `gap` px apart on `px` of axis.
@@ -90,6 +102,17 @@ test('JOED-154 axis memory: without storage, or with storage that throws, a choi
   assert.deepEqual(createAxisMode('x').setAxisMode({ mode: 'custom', min: 1, max: 2 }).ok, true);
 });
 
+test('Account and Curve offer one zoom hint per pointer with the platform modifier', t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => { if (saved) Object.defineProperty(globalThis, 'navigator', saved); else delete globalThis.navigator; });
+  for (const [platform, key] of [['Linux x86_64', 'Ctrl'], ['Win32', 'Ctrl'], ['MacIntel', '⌘'], ['iPad', '⌘']]) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
+    const hint = htmlDocument(chart.chartHintHtml());
+    assert.deepEqual(hint.querySelectorAll('.hint-fine').map(el => el.textContent), [`${key} + scroll to zoom`], platform);
+    assert.deepEqual(hint.querySelectorAll('.hint-touch').map(el => el.textContent), ['Pinch to zoom'], platform);
+  }
+});
+
 test('JOED-154 first-visit hint: shown until the first gesture, then never again in this browser', t => {
   const store = withStorage(t);
   assert.equal(chartHintSeen(), false);
@@ -155,19 +178,22 @@ test('JOED-154 axis labels: Money and Change euros; a 2,5 step keeps its decimal
   assert.equal(eurAxis(0.25, 0.25), `€${NB}0,25`);
 });
 
-// drawChart on the Node test DOM. matchMedia answers reduced motion unless a
-// test says otherwise.
+// drawChart remembers first draws by element ID, even across documents.
+let chartId = 0;
 function canvas(t, { reduce = true, height = 300 } = {}) {
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; });
-  globalThis.document = htmlDocument(`<div id="axisChart${Math.random().toString(36).slice(2)}"><div class="ctip"></div></div>`);
+  saveGlobals(t);
+  globalThis.document = htmlDocument(`<div id="axisChart${++chartId}"><div class="ctip"></div></div>`);
   const motion = { reduce };
   globalThis.matchMedia = query => ({ matches: /reduce/.test(query) ? motion.reduce : false });
   const el = document.querySelector('div');
   Object.assign(el, { clientWidth: 600, clientHeight: height, getBoundingClientRect: () => ({ left: 0, top: 0 }) });
   Object.assign(el.querySelector('.ctip'), { offsetWidth: 80, offsetHeight: 40 });
   const svg = () => el.querySelector(':scope > svg');
-  return { el, motion, svg, range: () => [Number(svg().getAttribute('data-ylo')), Number(svg().getAttribute('data-yhi'))] };
+  function range() {
+    const plot = svg();
+    return [Number(plot.getAttribute('data-ylo')), Number(plot.getAttribute('data-yhi'))];
+  }
+  return { el, motion, svg, range };
 }
 const line = (values, x0 = 0) => [{ pts: values.map((v, i) => ({ x: x0 + i, v })), color: 'var(--desk-j)', area: false }];
 
@@ -228,9 +254,8 @@ test('JOED-154 drawChart: Custom is exactly its bounds, says so on the chart and
 
 test('JOED-154 drawChart: a new range glides over the ease time, landing exactly; reduced motion, the first drawing and a new key land at once', t => {
   const c = canvas(t, { reduce: true });
-  const clock = { now: 1000 }, realNow = performance.now;
-  performance.now = () => clock.now;
-  t.after(() => { performance.now = realNow; });
+  const clock = { now: 1000 };
+  t.mock.method(performance, 'now', () => clock.now);
   let again = 0;
   const draw = (values, key = 'change') => drawChart(c.el, { series: line(values), xDomain: [0, values.length - 1], zero: true, yFmt: changeAxis, tickGap: 56, ease: 180, easeKey: key, again: () => { again++; } });
   const first = draw([0, 10]).target;
@@ -492,4 +517,101 @@ test('JOED-154 fix 10: an inspected value beyond a custom axis is marked by one 
   scale.inspectAt(scale.X(2));
   assert.deepEqual(shown(), [], 'and none once a value that fits is inspected');
   assert.equal(c.el.querySelector('.xd').getAttribute('visibility'), 'visible');
+});
+
+test('axis fits sparse arrays above the argument limit and nearly equal large balances', () => {
+  const values = new Float64Array(200000).fill(NaN);
+  values[0] = -36;
+  values[values.length - 1] = 123;
+  for (const fit of [chart.chartAxis({}, values, 220),
+    chart.chartAxis({ axis: { mode: 'max' }, maxValues: values }, [1], 220)]) {
+    assert.ok(fit.lo <= -36 && fit.hi >= 123);
+  }
+  for (const series of [[], [NaN, null, Infinity], [1e30], [1e16, 1e16 + 2]]) {
+    const fit = chart.chartAxis({ margin: 0.08 }, series, 220);
+    assert.ok(Number.isFinite(fit.hi - fit.lo) && fit.hi > fit.lo);
+    assert.ok(fit.ticks.length && fit.ticks.every(Number.isFinite));
+    for (const v of series.filter(Number.isFinite)) assert.ok(fit.lo <= v && v <= fit.hi);
+  }
+});
+
+test('Max redraws distinguish a flat zero line, an empty series and extreme values', t => {
+  const c = canvas(t);
+  const draw = values => drawChart(c.el, { series: line(values), xDomain: [0, 2],
+    axis: { mode: 'max' }, maxValues: [NaN, null, -Infinity], zero: true, tickGap: 56 });
+  const zero = draw([0, -0, 0]);
+  assert.ok(zero.ax.lo <= 0 && zero.ax.hi > 0);
+  assert.equal(zero.ax.ticks.filter(v => v === 0).length, 1);
+  assert.equal(Number(c.svg().querySelector('circle[r="4"]').getAttribute('cy')), Number(zero.Y(0).toFixed(1)));
+  assert.equal(draw([]), null);
+  assert.equal(c.svg().getAttribute('aria-label'), 'No data');
+  assert.equal(c.svg().querySelector('circle'), null);
+  for (const limit of [2 ** 54, 1e30]) {
+    const { ax, Y, pad, ph } = draw([-limit, 0, limit]);
+    // At 1e30 the rounded tick step can put the bound one float below the
+    // sample. Check both endpoints at the renderer's tenth-pixel precision.
+    const tolerance = limit === 1e30 ? limit * Number.EPSILON : 0;
+    assert.ok(ax.lo <= -limit + tolerance && ax.hi >= limit - tolerance);
+    assert.ok(Number(Y(limit).toFixed(1)) >= pad.t && Number(Y(-limit).toFixed(1)) <= pad.t + ph);
+    assert.ok(ax.ticks.includes(0) && ax.ticks.every((v, i) => Number.isFinite(v) && (!i || v > ax.ticks[i - 1])));
+    assert.doesNotMatch(c.svg().textContent, /NaN|Infinity|No data/);
+    assert.doesNotMatch(c.svg().querySelector('path').getAttribute('d'), /NaN|Infinity/);
+  }
+});
+
+test('invalid samples break paths and never become endpoints, axis values or hover targets', t => {
+  const c = canvas(t);
+  const pts = [{ x: 0, v: 5 }, null, { x: 1, v: NaN }, { x: 2, v: 2 }, { x: NaN, v: 1e6 },
+    { x: 4, v: 7 }, { x: 5, v: Infinity }];
+  const scale = drawChart(c.el, { series: [{ pts, color: 'red' }], xDomain: [0, 5], tipFmt: ([p]) => String(p.v) });
+  assert.doesNotMatch(c.svg().innerHTML, /NaN|Infinity/);
+  assert.ok(scale.ax.hi < 100);
+  assert.equal(c.svg().querySelectorAll('path').length, 0);
+  assert.equal(c.svg().querySelectorAll('circle[r="2"]').length, 3);
+  assert.equal(Number(c.svg().querySelector('circle[r="4"]').getAttribute('cx')), Number(scale.X(4).toFixed(1)));
+  assert.equal(scale.inspectAt(scale.X(5)), true);
+  assert.equal(c.el.querySelector('.ctip').textContent, '7');
+  drawChart(c.el, { series: line([NaN, null]), xDomain: [0, 1] });
+  assert.equal(c.svg().textContent, 'No data');
+  assert.equal(c.el.querySelector('.ctip').classList.contains('on'), false);
+  assert.equal(c.el.onpointermove, null);
+});
+
+test('hover stops at plot edges, clears missing hits and survives a temporarily undersized plot', t => {
+  const c = canvas(t), tip = c.el.querySelector('.ctip');
+  const o = { series: line([1, 2]), xDomain: [0, 1], hitTest: x => [x === 0 ? { x, v: 1 } : null],
+    tipFmt: ([p]) => String(p.x) };
+  const scale = drawChart(c.el, o);
+  assert.ok(scale.inspectAt(scale.X(0) - 3));
+  assert.equal(tip.textContent, '0');
+  assert.equal(scale.inspectAt(NaN), false);
+  assert.equal(scale.inspectAt(scale.X(1)), false);
+  assert.equal(tip.classList.contains('on'), false);
+  assert.equal(c.el.querySelector('.xh').getAttribute('visibility'), 'hidden');
+  for (const size of [{ w: 78, h: 300 }, { w: 600, h: 20 }]) {
+    drawChart(c.el, o);
+    assert.equal(drawChart(c.el, { ...o, size }), null);
+    assert.equal(c.el.onpointermove, null);
+    assert.equal(c.svg(), null);
+  }
+  assert.ok(drawChart(c.el, o).inspectAt(scale.X(0)));
+  assert.equal(drawChart(c.el, { ...o, xDomain: [0, NaN] }), null);
+  assert.equal(c.svg().textContent, 'No data');
+});
+
+test('a redraw without keyboard stops retires the previous cursor and live announcement', t => {
+  const { el } = canvas(t), live = { textContent: '' };
+  const draw = points => drawChart(el, { series: line([4, 5]), xDomain: [0, 1],
+    inspect: { points, live }, tipFmt: ([p]) => ({ text: String(p.v), html: String(p.v) }) });
+  document.activeElement = el;
+  draw([0, 1]);
+  el.onkeydown({ target: el, key: 'End', preventDefault() {} });
+  assert.equal(live.textContent, '5');
+  draw([null, NaN, 2]);
+  assert.equal(live.textContent, '');
+  assert.equal(el.getAttribute('tabindex'), '-1');
+  assert.equal(el.onkeydown, null);
+  draw([0, 1]);
+  assert.equal(live.textContent, '');
+  assert.equal(el.querySelector('.ctip').classList.contains('on'), false);
 });

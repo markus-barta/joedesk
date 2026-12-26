@@ -5,8 +5,9 @@ import { NOW, at, ingress, preflightSnapshot, valid } from '../scripts/browser/b
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
-const M = await import('../public/joe/results-model.js');
-const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
+const [M, { tradeProfileHtml }] = await Promise.all([
+  import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),
+]);
 const today = '2026-10-14', week = M.periodOf('week', today, today), day = M.periodOf('day', today, today);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, net, { desk = 'j', closedAt = at(NOW, n - 60), fees = '0' } = {}) {
@@ -19,7 +20,8 @@ function index(trades, other = {}) {
 }
 const outcomes = (ix, desks = M.DESK_IDS, per = week) => M.tradeOutcomeProfile(ix, per, desks, today);
 const line = report => htmlDocument(tradeProfileHtml(report, 'All desks · this week')).querySelector('#tradeOutcomes');
-const text = report => line(report).textContent.replace(/\s+/g, ' ').trim();
+const lineText = el => el.textContent.replace(/\s+/g, ' ').trim();
+const text = report => lineText(line(report));
 
 test('average wins and losses after fees and show the current run alongside longer past streaks', () => {
   const ix = index([close(1, '4'), close(2, '6'), close(3, '8'), close(4, '-2', { fees: '3' }), close(5, '-3'), close(6, '2')]);
@@ -54,7 +56,10 @@ test('close time takes precedence over trade ID, which breaks ties regardless of
     close(4, '3', { closedAt: at(NOW, -1) }), close(2, '-4', { desk: 'joe', closedAt: NOW })];
   const ix = index(trades);
   assert.deepEqual(outcomes(ix), { avgWinCents: 200n, avgLossCents: -300n, winRun: 0, lossRun: 2 });
-  assert.deepEqual(outcomes(index(trades.reverse())), outcomes(ix));
+  const reversed = index(trades.toReversed());
+  assert.deepEqual(outcomes(reversed), outcomes(ix));
+  assert.equal(text(M.tradeProfile(reversed, week, M.DESK_IDS, today)),
+    text(M.tradeProfile(ix, week, M.DESK_IDS, today)));
   assert.equal(text(M.tradeProfile(ix, week, ['j'], today)), 'Average win +€ 2,00 Average loss −€ 2,00 Current streak 1 loss');
 });
 
@@ -75,6 +80,7 @@ test('large averages keep every cent and wrap between thousands groups', () => {
   const report = M.tradeProfile(ix, week, ['j'], today);
   assert.deepEqual(report.outcomes, { avgWinCents: 12345678901234567890113n, avgLossCents: -12345678901234567890112n,
     winRun: 0, lossRun: 1 });
-  assert.equal(text(report), 'Average win +€ 123.456.789.012.345.678.901,13 Average loss −€ 123.456.789.012.345.678.901,12 Current streak 1 loss');
-  assert.ok(line(report).querySelector('wbr'));
+  const panel = line(report);
+  assert.equal(lineText(panel), 'Average win +€ 123.456.789.012.345.678.901,13 Average loss −€ 123.456.789.012.345.678.901,12 Current streak 1 loss');
+  assert.ok(panel.querySelector('wbr'));
 });

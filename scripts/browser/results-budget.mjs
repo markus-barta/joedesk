@@ -11,23 +11,41 @@ import { loadBudget as load } from './budget-tasks.mjs';
 import { decideTaskGuard, TIMING_GUARDS, CI_GUARD } from './budget.mjs';
 import { captureMachineLoad, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine, assessBudgetCheck } from './machine-load.mjs';
 import { runReferenceProbe, captureReferenceProbe, probeCell } from './reference-probe.mjs';
-import { PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
-
-const max = list => (list.length ? Math.max(...list) : NaN);
+import { worstTiming as max, PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard,
+  calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
 
 // Answer the page's (and its worker's) results.json reads with one record, in
 // its served form, and the board's clock.
 export async function serveResults(browser, page, board, payload) {
-  const body = () => Buffer.from(JSON.stringify({ ...payload, receivedAt: at(board.clock(), -18) })).toString('base64');
+  // Only the wire bytes are shared across fresh pages. A clock change
+  // invalidates both the receipt in the body and the server time header.
+  const origin = board.url && new URL(board.url).origin;
+  let encodedAt, body;
   const handler = m => {
     if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
     const id = { requestId: m.params.requestId };
-    if (!m.params.request.url.includes('results.json')) { browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {}); return; }
-    browser.send('Fetch.fulfillRequest', { ...id, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Server-Now', value: board.clock() }], body: body() }, m.sessionId).catch(() => {});
+    // The CDP wildcard also matches query values and similarly named files.
+    let url;
+    try { url = new URL(m.params.request.url); }
+    catch { /* Continue unrecognized requests without serving the fixture. */ }
+    if (url?.pathname !== '/joe/results.json' || (origin && url.origin !== origin)) {
+      browser.send('Fetch.continueRequest', id, m.sessionId).catch(() => {});
+      return;
+    }
+    const now = board.clock();
+    if (now !== encodedAt) {
+      body = Buffer.from(JSON.stringify({ ...payload, receivedAt: at(now, -18) })).toString('base64');
+      encodedAt = now;
+    }
+    browser.send('Fetch.fulfillRequest', { ...id, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Server-Now', value: now }], body }, m.sessionId).catch(() => {});
   };
   browser.on(handler);
-  await page.setFetch([{ urlPattern: '*results.json*' }]);
-  return async () => { await page.setFetch(null); browser.off(handler); };
+  try { await page.setFetch([{ urlPattern: '*results.json*' }]); }
+  catch (error) { browser.off(handler); throw error; }
+  return async () => {
+    try { await page.setFetch(null); }
+    finally { browser.off(handler); }
+  };
 }
 
 export async function runResultsBudget({ page, newBoard, check, limits, serve, sampleLoad = captureMachineLoad, waitForQuiet = waitForQuietHost, probe = runReferenceProbe, calibration = PROBE_CALIBRATION, runSource, traces = [] }) {
@@ -43,46 +61,87 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   // Use the same validated history for the generator and the board. Every
   // measurement still loads a fresh page and indexes the entire record.
   const record = largeResults(NOW, undefined, history);
-  const sizeBytes = new TextEncoder().encode(JSON.stringify(record)).length;
+  // The generated record is ASCII. Only allocate an encoded copy if a
+  // future fixture introduces multi-byte characters.
+  const byteLength = text => /[^\x00-\x7f]/.test(text) ? new TextEncoder().encode(text).length : text.length;
+  const sizeBytes = byteLength(JSON.stringify(record));
   const unserve = await serve(record, board);
   const clicks = ['#periodSeg [data-period="all"]', '#deskSeg [data-desk="j"]', '#periodSeg [data-period="ytd"]', '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]',
     '#prevPer', '#periodSeg [data-period="day"]', '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
   // Drain queued tasks too, even if the last observer callback is still pending.
   const observerSource = `(() => {
     const tasks = [];
-    const record = entries => { for (const e of entries) tasks.push([e.startTime, Math.round(e.duration)]); };
+    let invalid = false;
+    const record = entries => {
+      for (const { startTime, duration } of entries) {
+        if (!Number.isFinite(startTime) || !Number.isFinite(duration) || startTime < 0 || duration < 0) invalid = true;
+        else tasks.push([startTime, Math.round(duration)]);
+      }
+    };
     const observer = new PerformanceObserver(list => record(list.getEntries()));
     observer.observe({ type: 'longtask', buffered: true });
-    window.__longTasks = () => { record(observer.takeRecords()); return tasks; };
+    window.__longTasks = () => {
+      record(observer.takeRecords());
+      // Surface callback errors on the awaited read, before CDP serializes non-finite numbers as null.
+      if (invalid) throw new Error('Invalid Results long-task timing');
+      return tasks;
+    };
   })()`;
   // Keep each switch in its own task with the same two frames and 30 ms
   // post-paint delay as settle(). Re-query controls rebuilt by each render.
   const switches = `(async () => {
     const timings = window.__joedesk.timings;
-    const start = timings.find(t => t.reason === 'results-worker')?.at ?? 0;
-    timings.length = 0;
+    const start = timings.find(t => t.reason === 'results-worker')?.at;
+    if (!Number.isFinite(start) || start < 0) throw new Error('Missing or invalid Results worker arrival time');
+    // Discard initial renders, but a page-side acceptance during startup is
+    // already a breach even if a later worker read succeeded.
+    let retained = 0;
+    for (const timing of timings) if (timing.reason === 'results-accept') timings[retained++] = timing;
+    timings.length = retained;
     for (const selector of ${JSON.stringify(clicks)}) {
-      document.querySelector(selector).click();
+      const before = timings.length;
+      const control = document.querySelector(selector);
+      if (!control) throw new Error('Missing Results control: ' + selector);
+      control.click();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 30))));
+      // An extra render on one click cannot compensate for a later no-op.
+      let rendered = false;
+      for (let i = before; i < timings.length; i++) {
+        if (/^results-(period|desk|step|day)$/.test(timings[i].reason)) { rendered = true; break; }
+      }
+      if (!rendered) throw new Error('Missing Results render for ' + selector);
     }
     return start;
   })()`;
+  // Keep the original load/measurement failure if Chrome also rejects
+  // removal of the injected observer or the Results interceptor.
+  const failures = [];
   const measure = async (viewport, timing) => {
     const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
     try {
       await load(page, board.url, 'results', `window.__joedesk.timings.some(t => t.reason === 'results-worker') &&
         document.querySelectorAll('#tiles .tile .tval .num').length > 0`, 30000);
+    } catch (error) {
+      failures.push(error);
+      throw error;
     } finally { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
     const arrived = await page.evaluate(switches);
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.slice(), long: window.__longTasks(), worker: window.__joedesk.worker() })`);
-    const renders = trace.timings.filter(t => t.reason.startsWith('results-') && !/-(accept|worker)$/.test(t.reason)).map(t => t.ms);
+    const renders = [], longTasks = [];
+    let mainThreadResults = 0;
+    for (const { reason, ms } of trace.timings) {
+      if (reason === 'results-accept') mainThreadResults++;
+      else if (reason.startsWith('results-') && !/-(accept|worker)$/.test(reason)) renders.push(ms);
+    }
+    for (const [start, ms] of trace.long) if (ms !== null && start + ms >= arrived) longTasks.push(ms);
     const row = { viewport: viewport.name, phase: `${record.trades.length} trades, ${record.days.length} days (${(sizeBytes / 1048576).toFixed(2)} MiB)`, switches: renders.length, switchWorst: max(renders),
-      mainThreadResults: trace.timings.filter(t => t.reason === 'results-accept').length, longTasks: trace.long.filter(([start, ms]) => start + ms >= arrived).map(([, ms]) => ms) };
+      mainThreadResults, longTasks };
     return { row, checks: [
       { name: `${viewport.name}: the ${record.trades.length}-trade record is read, validated and indexed in the worker, never on the page`,
-        conditions: { worker: trace.worker, noMainThreadResults: !row.mainThreadResults } },
+        conditions: { worker: trace.worker === true, noMainThreadResults: !row.mainThreadResults } },
       { name: `${viewport.name}: each of ${clicks.length} period, desk, step and day changes renders Results in ${bound(timing.patchMs)} (${limits.name})`,
-        conditions: { switchRenders: renders.length >= clicks.length, finite: renders.every(Number.isFinite), renderBudget: within(row.switchWorst, timing.patchMs) } },
+        conditions: { switchRenders: renders.length >= clicks.length, finite: renders.every(Number.isFinite),
+          nonNegative: renders.every(ms => ms >= 0), renderBudget: within(row.switchWorst, timing.patchMs) } },
       { name: `${viewport.name}: no task on the page reaches ${displayMs(timing.taskMs)} ms once the record has arrived (${limits.name})`,
         conditions: { taskBudget: !row.longTasks.some(ms => ms >= timing.taskMs) } },
     ] };
@@ -99,7 +158,8 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
       const rows = [{ ...first.row, machineLoad: firstLoad, ...firstProbe, attempt: 1 }];
       traces.push(rows[0]);
       console.log(budgetAttemptLine('Results', rows[0]));
-      let decision = decideTaskGuard(conditions(first), null, limits);
+      const firstConditions = conditions(first);
+      let decision = decideTaskGuard(firstConditions, null, limits);
       // Two explicit calls: only a CI timing-only breach gets a second sample.
       const quietWait = decision.remeasure ? await waitForQuiet() : null;
       const secondLoad = decision.remeasure ? sampleLoad() : null;
@@ -112,37 +172,56 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
         traces.push(rows[1]);
         console.log(budgetAttemptLine('Results', rows[1]));
       }
-      if (second) decision = decideTaskGuard(conditions(first), conditions(second), limits);
+      if (second) decision = decideTaskGuard(firstConditions, conditions(second), limits);
       for (const row of rows) Object.assign(row, { attempts: decision.attempts, remeasured: decision.remeasured });
       const result = decision.remeasured ? second : first;
+      const final = rows.at(-1);
+      const offendingTasks = final.longTasks.filter(ms => ms >= final.limitMs.taskMs);
+      const worstTasks = rows.map(r => r.longTasks.length ? max(r.longTasks) : null);
       for (const original of result.checks) {
         const label = decision.remeasured && Object.keys(original.conditions).some(key => TIMING_GUARDS.includes(key))
           ? original.name.replace(`(${limits.name})`, `(${limits.name}; re-measured once after a breach)`) : original.name;
-        const { name, conditions, failed, ok, ...judgment } = assessBudgetCheck(label, original.conditions, rows.at(-1), TIMING_GUARDS);
+        const { name, conditions, failed, ok, ...judgment } = assessBudgetCheck(label, original.conditions, final, TIMING_GUARDS);
         check('budget', name, ok, { failed, conditions,
           // Keep both concise samples ahead of potentially large task lists.
-          measurements: rows.map(r => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
-            switchMs: r.switchWorst, taskMs: r.longTasks.length ? max(r.longTasks) : null,
+          measurements: rows.map((r, i) => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
+            switchMs: r.switchWorst, taskMs: worstTasks[i],
             load1: r.machineLoad?.loadavg?.[0] ?? null, probeMs: r.probeMs,
             ...(r.quietWait ? { quietWait: { waitedSeconds: r.quietWait.waitedSeconds, quiet: r.quietWait.quiet,
               threshold: r.quietWait.threshold, endLoad1: r.quietWait.endLoad1, skipped: r.quietWait.skipped, skipReason: r.quietWait.skipReason } } : {}),
-            ...(r === rows.at(-1) ? judgment : {}) })),
-          calibration: rows.at(-1).calibration,
-          offendingTasks: rows.at(-1).longTasks.filter(ms => ms >= rows.at(-1).limitMs.taskMs),
-          ...rows.at(-1), ...(decision.remeasured ? { attemptRows: rows } : {}), ...judgment });
+            ...(r === final ? judgment : {}) })),
+          calibration: final.calibration, offendingTasks,
+          ...final, ...(decision.remeasured ? { attemptRows: rows } : {}), ...judgment });
       }
     }
-  } finally { await unserve(); }
+  } catch (error) {
+    if (!failures.includes(error)) failures.push(error);
+  }
+  try { await unserve(); }
+  catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Results budget and cleanup failed');
   return traces;
 }
 
 export function resultsBudgetTable(traces, limits, source) {
   const remeasured = traces.some(r => r.remeasured);
+  // Large traces can contain hundreds of thousands of tasks. Count breaches
+  // while finding the maximum without allocating a second list of breaches.
+  const taskCells = row => {
+    const limit = (row.limitMs ?? limits).taskMs;
+    let worst = 0, breaches = 0;
+    for (const ms of row.longTasks) {
+      worst = Math.max(worst, ms);
+      if (ms >= limit) breaches++;
+    }
+    return `${row.longTasks.length ? worst.toFixed(1) : '—'} | ${row.longTasks.length} | ${breaches}`;
+  };
   return `Probe calibration: ${traces[0]?.calibration ?? calibrationSummary()}
 
 | Width | Record | Probe layout / JS (ms) | k | Applied limits patch / history / task (ms) | Ratio evidence |${remeasured ? ' Attempt | Quiet wait seconds | Quiet reached | Quiet threshold (load1) | Wait start load1 | Job wait budget before (s) | Job wait budget after (s) | Wait skipped | Skip reason | Budget state |' : ''} Results render worst (ms) | Renders | Long task worst (ms) | Long tasks (≥ 50 ms) | Tasks ≥ applied task limit |
 | --- | --- | --- | --- | --- | --- |${remeasured ? ' --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |' : ''} --- | --- | --- | --- | --- |
-${traces.map(r => `| ${r.viewport} | ${r.phase} | ${probeCell(r)} |${ratioCells(r, limits)}${remeasured ? ` ${r.attempt}/${r.attempts}${r.remeasured ? ' (re-measured)' : ''} |${quietWaitCells(r.quietWait)}` : ''} ${r.switchWorst.toFixed(1)} | ${r.switches} | ${r.longTasks.length ? max(r.longTasks).toFixed(1) : '—'} | ${r.longTasks.length} | ${r.longTasks.filter(ms => ms >= (r.limitMs ?? limits).taskMs).length} |`).join('\n')}
+${traces.map(r => `| ${r.viewport} | ${r.phase} | ${probeCell(r)} |${ratioCells(r, limits)}${remeasured ? ` ${r.attempt}/${r.attempts}${r.remeasured ? ' (re-measured)' : ''} |${quietWaitCells(r.quietWait)}` : ''} ${r.switchWorst.toFixed(1)} | ${r.switches} | ${taskCells(r)} |`).join('\n')}
 
 ${machineLoadTable(traces)}
 ${calibrationEvidence(traces, source)}

@@ -12,6 +12,16 @@ const october = (...amounts) => daily(...amounts.map((amount, i) => ['2026-10-' 
 const result = (series, i, amount, pct) => ({ t: series.t[i], change: units(amount), pct });
 const summary = (series, shown = full) => htmlDocument(windowHtml(series, shown, series)).querySelector('#acctDaily');
 
+test('open edges keep consecutive changes on either side of a long gap without bridging it', () => {
+  const s = daily(['2000-02-28', '20'], ['2000-02-29', '10'], ['2026-10-13', '500'], ['2026-10-14', '505']);
+  const loss = result(s, 1, '-10', -5000n), gain = result(s, 3, '5', 100n);
+  assert.deepEqual(dailyChanges(s, full), { best: gain, worst: loss, up: 1, down: 1, flat: 0 });
+  assert.deepEqual(dailyChanges(s, [-Infinity, s.t[3] - 1]), { best: loss, worst: loss, up: 0, down: 1, flat: 0 });
+  assert.deepEqual(dailyChanges(s, [s.t[0] + 1, Infinity]), { best: gain, worst: gain, up: 1, down: 0, flat: 0 });
+  assert.equal(dailyChanges(s, [s.t[1], s.t[2]]), null);
+  assert.equal(summary(s, [s.t[1], s.t[2]]), null);
+});
+
 test('only pairs entirely inside the window count, with both edges inclusive', () => {
   const s = october('900', '100', '150', '120', '120', '200', '1');
   const want = { best: result(s, 5, '80', 6667n), worst: result(s, 3, '-30', -2000n), up: 2, down: 1, flat: 1 };

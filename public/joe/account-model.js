@@ -1,14 +1,14 @@
 // The whole IB paper account over time (pure, display only). The board server
 // records the account's exact EUR value, kept holdings included, in two
-// stores (GET /joe/account-history.json): the last 14 days, thinned with the
-// spacing floor below, and the last exact value of each Vienna calendar day for years.
+// stores (GET /joe/account-history.json): snapshots, thinned more aggressively
+// after 14 days, and the last exact value of each Vienna calendar day.
 // 1D and 5D read the first, the longer ranges the second. Only recorded
 // values are drawn: nothing before the first or after the last observation,
 // a gap breaks the line, and no value is ever interpolated, carried or
 // extrapolated. Changes are exact: decimal strings become BigInt units.
 import { viennaDay, zonedInstant, VIENNA } from './time.mjs';
 import { decimalUnits, divRound, UNIT } from './contracts/decimal.mjs';
-import { validInstant } from './contracts/schema-validator.mjs';
+import { validDate, validInstant } from './contracts/schema-validator.mjs';
 import { placeWindow, resolveView, resizeWindow } from './history-model.js';
 import { trustedCurrent } from './board-state.js';
 import { dayDM, viennaTimeHM, digits, MONTH, MINUS, NB } from './format.js';
@@ -71,7 +71,7 @@ export function acceptAccountHistory(body) {
   let lastDay = '';
   last = -Infinity;
   for (const d of body.dailyCloses.days) {
-    if (typeof d?.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d.day) || d.day <= lastDay) invalid();
+    if (!validDate(d?.day) || d.day <= lastDay) invalid();
     lastDay = d.day;
     // A day that recorded only cash has no account value to draw.
     if (d.equity === null) continue;
@@ -191,15 +191,27 @@ export function recordingText(cov, source, now) {
 // ---------- The change over a window ----------
 const lower = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] < x) lo = m + 1; else hi = m; } return lo; };
 const upper = (t, x) => { let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] <= x) lo = m + 1; else hi = m; } return lo; };
+// Inclusive time bounds, half-open row indices. Infinity can explicitly
+// open an edge, but a missing or NaN edge cannot select the whole record.
+function windowRows(t, shown) {
+  const left = shown?.[0], right = shown?.[1];
+  if (!t?.length || typeof left !== 'number' || typeof right !== 'number' || !(left <= right)) return [0, 0];
+  return [lower(t, left), upper(t, right)];
+}
+// Unavailable snapshots have a placeholder 0n. Both columns must agree
+// that an observation is usable, including after a worker transfer.
+const exactAt = (s, i) => Number.isFinite(s.t[i]) && Number.isFinite(s.v[i]) && typeof s.u?.[i] === 'bigint';
+
 // Only exact observations inside both edges count. The chart can draw a
 // line through an edge and rangeChange can look back before it. Neither
 // supplies a peak here. Keep the first occurrence of equal extremes.
-export function windowFigures({ t, v, u }, [x0, x1]) {
+export function windowFigures(series, shown) {
+  const { t, u } = series ?? {};
   let count = 0, high = -1, low = -1, last = -1, drop = 0n, peak = 0n;
   let relativeDrop = 0n, relativePeak = 0n;
-  const end = upper(t, x1);
-  for (let i = lower(t, x0); i < end; i++) {
-    if (!Number.isFinite(v[i]) || typeof u?.[i] !== 'bigint') continue;
+  const [start, end] = windowRows(t, shown);
+  for (let i = start; i < end; i++) {
+    if (!exactAt(series, i)) continue;
     count++;
     last = i;
     if (low < 0 || u[i] < u[low]) low = i;
@@ -232,13 +244,14 @@ export const windowSummary = (series, shown) => windowFigures(series, shown).sum
 // visible: a close before the window or a missing day supplies no baseline.
 // Rank by euros. As on Results, equal changes name the first best day and
 // the last worst day, so only a single comparison names the same day twice.
-export function dailySummary({ t, v, u, day }, [x0, x1]) {
+export function dailySummary(series, shown) {
+  const { t, u, day } = series ?? {};
   if (!day) return null;
   const counts = { up: 0, down: 0, flat: 0 }, totals = { up: 0n, down: 0n };
   let best = null, worst = null, last = -1, direction = null, count = 0;
-  const end = upper(t, x1), exact = i => Number.isFinite(v[i]) && typeof u?.[i] === 'bigint';
-  for (let i = lower(t, x0) + 1; i < end; i++) {
-    if (!exact(i - 1) || !exact(i) || day[i] !== nextDay(day[i - 1])) continue;
+  const [start, end] = windowRows(t, shown);
+  for (let i = start + 1; i < end; i++) {
+    if (!exactAt(series, i - 1) || !exactAt(series, i) || !day[i] || day[i] !== nextDay(day[i - 1])) continue;
     const change = u[i] - u[i - 1];
     const move = change > 0n ? 'up' : change < 0n ? 'down' : 'flat';
     counts[move]++;
@@ -268,16 +281,17 @@ export const dailyCadence = (series, shown) => dailySummary(series, shown)?.cade
 // unavailable observation and no gap follows it before the start. Otherwise
 // (an unavailable observation, a gap, nothing recorded yet) the change starts
 // at the first value after it, and fromStart says it does not cover the start.
-export function rangeChange(series, [x0, x1]) {
-  const { t, v, u } = series, n = t.length;
-  let e = upper(t, x1) - 1;
-  while (e >= 0 && !Number.isFinite(v[e])) e--;
-  if (e < 0 || t[e] < x0) return null;
-  const k = upper(t, x0) - 1;
-  const stands = k >= 0 && Number.isFinite(v[k]) && (t[k] === x0 ||
-    (x0 - t[k] <= TOLERANCE[series.source] && (k + 1 >= n || (Number.isFinite(v[k + 1]) && !apart(series, k, k + 1)))));
-  let s = stands ? k : Math.max(0, k + 1);
-  if (!stands) while (s < e && !Number.isFinite(v[s])) s++;
+export function rangeChange(series, shown) {
+  const { t, u } = series ?? {};
+  const [start, end] = windowRows(t, shown);
+  let e = end - 1;
+  while (e >= start && !exactAt(series, e)) e--;
+  if (e < start) return null;
+  const x0 = shown[0], k = t[start] === x0 ? start : start - 1;
+  const stands = k >= 0 && exactAt(series, k) && (t[k] === x0 ||
+    (x0 - t[k] <= TOLERANCE[series.source] && exactAt(series, start) && !apart(series, k, start)));
+  let s = stands ? k : start;
+  while (s < e && !exactAt(series, s)) s++;
   if (s >= e) return null;
   const a = u[s], b = u[e];
   return { from: t[s], to: t[e], startUnits: a, endUnits: b, change: b - a,
@@ -309,6 +323,7 @@ export const pctText = hundredths => (hundredths === null || typeof hundredths !
 const nextDays = new Map();
 const nextDay = day => {
   if (!nextDays.has(day)) {
+    if (!validDate(day)) return null;
     if (nextDays.size >= 4096) nextDays.clear();
     nextDays.set(day, new Date(Date.parse(`${day}T12:00:00Z`) + DAY).toISOString().slice(0, 10));
   }
@@ -358,7 +373,7 @@ export function chartPoints(series, [x0, x1], now, buckets = Infinity) {
   // From the last value before the window, across unavailable ones, so a gap
   // at the left edge is still drawn as one.
   let i0 = Math.max(0, lower(t, x0) - 1);
-  for (let k = 0; i0 > 0 && !Number.isFinite(v[i0]) && k < 10000; k++) i0--;
+  while (i0 > 0 && !Number.isFinite(v[i0])) i0--;
   // To the value after the window, across unavailable ones, so a gap at the
   // right edge reaches the edge too.
   let i1 = Math.min(t.length, upper(t, x1) + 1);

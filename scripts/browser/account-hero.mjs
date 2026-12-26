@@ -9,22 +9,40 @@
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
 import { returnToDesk } from './board-run.mjs';
+import { clickAndPaint, readAfterPaint } from './gate.mjs';
 import { waitFor } from './shots.mjs';
 import { phoneAccountInView } from './desk-disclosures.mjs';
 
 const DAY = 864e5;
 const near = (a, b, tolerance) => Math.abs(a - b) <= tolerance;
 const MOD = { Ctrl: 2, Shift: 8 };
+
+// Check each visit, including the first 1M drawing before the return to 1M.
+// Several daily ranges can share the same endpoints on a short record.
+function matchesAccountRange(r, state) {
+  const source = r === '1D' || r === '5D' ? 'short' : 'daily';
+  return state?.range === r && state.source === source && Array.isArray(state.pressed) &&
+    state.pressed.length === 1 && state.pressed[0] === r &&
+    Number.isFinite(state.x0) && Number.isFinite(state.x1) && state.x0 < state.x1;
+}
+
+export function matchesAccountRanges(readings) {
+  const expected = ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M'];
+  return Array.isArray(readings) && readings.length === expected.length &&
+    expected.every((r, i) => readings[i]?.r === r && matchesAccountRange(r, readings[i].state));
+}
+
 // Serialized into the page. Read the range from the drawing itself. Only
 // gestures need the strip geometry, and only the initial view needs fonts.
-function accountState(view) {
+export function accountState(view) {
   const hero = document.getElementById('acctHero'), svg = document.querySelector('#acctChart > svg'), note = document.getElementById('acctNote');
   if (view !== 'paged') hero.scrollIntoView({ block: 'center', behavior: 'instant' });
   const text = el => (el?.innerText ?? '').replace(/\s+/g, ' ').trim();
+  const time = value => value?.trim() ? Number(value) : null;
   const range = {
     chip: document.querySelector('#acctChange .acct-rng')?.innerText ?? null, note: text(note), noteKind: note.dataset.kind,
     pressed: [...document.querySelectorAll('#acctRanges [aria-pressed="true"]')].map(b => b.dataset.acctRange),
-    x0: Number(svg?.dataset.x0), x1: Number(svg?.dataset.x1), source: svg?.dataset.source ?? null, range: svg?.dataset.range ?? null,
+    x0: time(svg?.dataset.x0), x1: time(svg?.dataset.x1), source: svg?.dataset.source ?? null, range: svg?.dataset.range ?? null,
     gaps: svg?.querySelectorAll('[data-gap]').length ?? 0, scrollY,
   };
   if (view === 'range' || view === 'paged') return range;
@@ -35,6 +53,10 @@ function accountState(view) {
   if (view !== 'initial') return chart;
   const sub = __audit.visible(document.getElementById('acctSub')) ? document.getElementById('acctSub') : document.getElementById('acctSubN');
   return { ...chart, history: hero.dataset.history, value: text(document.getElementById('acctValue')), valueSize: parseFloat(getComputedStyle(document.getElementById('acctValue')).fontSize),
+    detailsClosed: document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !hero.querySelector('.acct-details'),
+    hintStored: (() => { try { return localStorage.getItem('joe-board-chart-hint-v1'); } catch { return 'unavailable'; } })(),
+    pointer: { coarse: matchMedia('(pointer: coarse)').matches, fine: __audit.visible(note.querySelector('.hint-fine')), touch: __audit.visible(note.querySelector('.hint-touch')) },
+    worker: window.__joedesk.accountWorker?.() === true && !window.__joedesk.timings.some(t => t.reason === 'account-accept'),
     eyebrow: text(hero.querySelector('.acct-eyebrow')), change: text(document.getElementById('acctChange')),
     state: document.querySelector('#acctChange [data-clamp]')?.innerText ?? null,
     sub: text(sub), keptActions: sub.querySelectorAll('b.nowrap button, b.nowrap a, b.nowrap [tabindex]').length,
@@ -49,7 +71,9 @@ function accountState(view) {
 export async function readAccountRanges(selectors, read) {
   const readings = [];
   for (const r of ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M']) {
-    document.querySelector(`#acctRanges [data-acct-range="${r}"]`).click();
+    const button = document.querySelector(`#acctRanges [data-acct-range="${r}"]`);
+    if (!button) throw new Error('Missing account range control: ' + r);
+    button.click();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     readings.push({ r, state: read('range'), boxes: __audit.rects(selectors) });
   }
@@ -61,11 +85,23 @@ async function click(page, at) {
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: at.x, y: at.y, button: 'left', clickCount: 1 });
   await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at.x, y: at.y, button: 'left', clickCount: 1 });
 }
-async function drag(page, from, to, steps = 6) {
+export async function dragAccountStrip(page, from, to, steps = 6) {
   await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y });
   await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', clickCount: 1 });
-  for (let i = 1; i <= steps; i++) await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x + (to.x - from.x) * i / steps, y: from.y, button: 'left', buttons: 1 });
-  await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+  let x = from.x;
+  const failures = [];
+  try {
+    for (let i = 1; i <= steps; i++) {
+      const next = from.x + (to.x - from.x) * i / steps;
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: next, y: from.y, button: 'left', buttons: 1 });
+      x = next;
+    }
+  } catch (error) { failures.push(error); }
+  // Release at the last confirmed position even if a movement failed.
+  try { await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y: failures.length ? from.y : to.y, button: 'left', clickCount: 1 }); }
+  catch (error) { failures.push(error); }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length) throw new AggregateError(failures, 'Account strip drag and release failed');
 }
 const wheel = (page, at, { deltaX = 0, deltaY = 0, modifiers = 0 } = {}) => page.s('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX, deltaY, modifiers });
 // Keys with their virtual key codes: Chrome moves focus on Tab only with one.
@@ -76,35 +112,38 @@ async function press(page, key, modifiers = 0) {
   await page.s('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
 }
 
-export async function accountHeroChecks({ page, viewport, theme, check, settle, rects, moves, snapshot, load, url }) {
+export async function accountHeroChecks({ page, viewport, theme, check, rects, moves, snapshot, load, url }) {
   const tag = `${viewport.name} ${theme} whole account`;
-  const state = (view = 'chart') => page.evaluate(`(${accountState})(${JSON.stringify(view)})`);
-  const range = async r => { await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="${r}"]').click()`); await settle(page); return state(); };
+  const readState = view => `(${accountState})(${JSON.stringify(view)})`;
+  const state = (view = 'chart') => page.evaluate(readState(view));
+  const paintedState = (view = 'chart') => readAfterPaint(page, '', readState(view));
+  // These gesture setups change only the drawing on an already sized
+  // chart. The layout sweep above still measures two frames per range.
+  const range = async r => { await clickAndPaint(page, `#acctRanges [data-acct-range="${r}"]`); return state(); };
   // Desk has already settled after the theme check. Only a late worker
   // response can require another wait before reading the initial view.
   const historyReady = "document.getElementById('acctHero').dataset.history === 'ok'";
-  if (!await page.evaluate(historyReady)) {
+  let s = await page.evaluate(`${historyReady} ? ${readState('initial')} : null`);
+  if (!s) {
     await waitFor(page, historyReady, 5000);
-    await settle(page);
+    s = await paintedState('initial');
   }
-  let s = await state('initial');
   const equity = snapshot.brokerAccount.equity.amount, digits = text => text.replace(/[^\d,]/g, '');
   check('JOED-156', `${tag}: the whole account incl. kept holdings in EUR follows the desks at every width, with its value from the feed`,
     s.history === 'ok' && s.hero.top > s.desks.bottom && /^€/.test(s.value) && digits(s.value) === equity.replace('.', ',') &&
-    s.eyebrow.startsWith('Paper account') && s.eyebrow.includes('· incl. SXR8, TSLA') && await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded') === 'false' && !document.querySelector('#acctHero .acct-details')`), s);
+    s.eyebrow.startsWith('Paper account') && s.eyebrow.includes('· incl. SXR8, TSLA') && s.detailsClosed, s);
   if (!viewport.mobile) check('JOED-156', `${tag}: Today is more prominent than the paper account`, s.others[0] > s.valueSize, { valueSize: s.valueSize, others: s.others });
   else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
   check('JOED-156', `${tag}: 1M shows the daily closes and the change for the month, ending now`,
-    s.range === '1M' && s.source === 'daily' && s.pressed.join() === '1M' && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
+    matchesAccountRange('1M', s) && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
   // The hint until the first drag, zoom or key press on any chart (one memory
   // for every chart, chart.js), remembered in this browser.
-  const hintStored = await page.evaluate(`(() => { try { return localStorage.getItem('joe-board-chart-hint-v1'); } catch { return 'unavailable'; } })()`);
-  const pointer = await page.evaluate(`({ coarse: matchMedia('(pointer: coarse)').matches, fine: __audit.visible(document.querySelector('#acctNote .hint-fine')), touch: __audit.visible(document.querySelector('#acctNote .hint-touch')) })`);
+  const { hintStored, pointer } = s;
   check('JOED-156', `${tag}: the first-visit hint shows until the first move, then stays gone, in this pointer's words only`,
     hintStored === '1' ? s.noteKind !== 'hint' : s.noteKind === 'hint' && pointer.coarse === viewport.mobile && pointer.fine === !viewport.mobile && pointer.touch === viewport.mobile &&
       (viewport.mobile ? s.note === 'Pinch to zoom' : /^(Ctrl|⌘) \+ scroll to zoom$/.test(s.note)), { hintStored, noteKind: s.noteKind, note: s.note, pointer });
-  check('JOED-156', `${tag}: the account history is read and converted in a worker`, await page.evaluate(`window.__joedesk.accountWorker?.() === true && !window.__joedesk.timings.some(t => t.reason === 'account-accept')`));
+  check('JOED-156', `${tag}: the account history is read and converted in a worker`, s.worker);
   check('JOED-156', `${tag}: Since start asks for the account start in Settings; Cash; kept holdings each in its own currency, never actionable`,
     /Account start not set · set in Settings/.test(s.sub) && /Cash/.test(s.sub) && s.keptActions === 0 &&
     (viewport.mobile || /incl\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(s.sub)), s);
@@ -134,9 +173,9 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   }
   check('no-shift', `${tag}: switching the seven ranges moves nothing`, !shifts.length, shifts.slice(0, 6));
   check('JOED-156', `${tag}: 1D and 5D draw the snapshots, the longer ranges the daily closes`,
-    ['1D', '5D'].every(r => seen[r].source === 'short' && seen[r].range === r && seen[r].pressed.join() === r) &&
-    ['1M', '6M', 'YTD', '1Y', 'All'].every(r => seen[r].source === 'daily' && seen[r].pressed.join() === r) &&
-    near(seen['1D'].x1 - seen['1D'].x0, DAY, 1000) && seen['5D'].gaps >= 1, Object.fromEntries(Object.entries(seen).map(([k, v]) => [k, { source: v.source, range: v.range, pressed: v.pressed, span: v.x1 - v.x0, gaps: v.gaps }])));
+    matchesAccountRanges(readings) &&
+    near(seen['1D'].x1 - seen['1D'].x0, DAY, 1000) && seen['5D'].gaps >= 1,
+    readings.map(({ r, state: { source, range, pressed, x0, x1, gaps } }) => ({ r, source, range, pressed, x0, x1, gaps })));
   check('JOED-156', `${tag}: a range longer than the record says since when it records and what the change covers`,
     /^Recording since \d{1,2}\s\w{3}, \d\d:\d\d · 3\sdays so far$/.test(seen['5D'].note) && /^since /.test(seen['5D'].chip) &&
     /^Recording since \d{1,2}\s\w{3} · \d+\sdays so far$/.test(seen['6M'].note) && /^since /.test(seen['6M'].chip) &&
@@ -147,19 +186,16 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="All"]').focus()`);
   await press(page, 'Tab');
   await press(page, 'ArrowLeft');
-  await settle(page);
-  const reading = await page.evaluate(`(() => { const tip = document.getElementById('acctTip'), live = document.getElementById('acctLive');
+  const reading = await readAfterPaint(page, '', `(() => { const tip = document.getElementById('acctTip'), live = document.getElementById('acctLive');
     return { focused: document.activeElement?.id, on: tip.classList.contains('on'), tip: tip.innerText.replace(/\\s+/g, ' ').trim(), live: live.textContent.replace(/\\s+/g, ' ').trim(),
       name: document.getElementById('acctChart').getAttribute('aria-label'), help: document.getElementById(document.getElementById('acctChart').getAttribute('aria-describedby'))?.textContent ?? '' }; })()`);
   check('JOED-156', `${tag}: Tab reaches the chart; Left reads a recorded value aloud with the tooltip's own words`,
     reading.focused === 'acctChart' && reading.on && /Vienna time/.test(reading.live) && /€\s[\d.]+,\d\d/.test(reading.live) && reading.tip === reading.live &&
     /kept holdings included/.test(reading.name) && /Left and Right/.test(reading.help), reading);
   await press(page, 'Escape');
-  await page.evaluate('document.activeElement?.blur()');
-
   // Controls opens and restores focus on Escape in the event handlers.
-  await page.evaluate(`document.getElementById('acctCtl').click()`);
-  const pop = await page.evaluate(`({ open: __audit.visible(document.getElementById('acctPop')), expanded: document.getElementById('acctCtl').getAttribute('aria-expanded'),
+  const pop = await page.evaluate(`document.activeElement?.blur(); document.getElementById('acctCtl').click();
+    ({ open: __audit.visible(document.getElementById('acctPop')), expanded: document.getElementById('acctCtl').getAttribute('aria-expanded'),
     text: [...document.querySelectorAll('#acctPop dl')].filter(__audit.visible).map(d => d.innerText).join(' '),
     fine: __audit.visible(document.querySelector('#acctPop .acct-keys.hint-fine')), touch: __audit.visible(document.querySelector('#acctPop .acct-keys.hint-touch')) })`);
   await page.evaluate(`document.getElementById('acctCtl').focus()`);
@@ -196,8 +232,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   await page.evaluate(`document.getElementById('acctCtl').click()`);
   const held = await axisChoose('max');
   const wider = await axisAfter(`document.querySelector('#acctRanges [data-acct-range="6M"]').click()`);
-  await page.evaluate(`document.querySelector('#acctRanges [data-acct-range="1M"]').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#acctRanges [data-acct-range="1M"]');
   check('JOED-156', `${tag}: Max holds everything loaded while the window changes, remembered for this chart`, held.axis === 'max' && held.pressed.join() === 'max' &&
     wider.axis === 'max' && wider.ylo === held.ylo && wider.yhi === held.yhi && held.saved?.mode === 'max', { held, wider });
   let axis = await axisChoose('custom');
@@ -219,53 +254,45 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     s = await range('5D');
     const at = { x: s.chart.left + 58 + (s.chart.width - 72) * 0.5, y: s.chart.top + s.chart.height / 2 - s.scrollY };
     await wheel(page, at, { deltaY: -120 });
-    await settle(page);
-    const paged = await state('paged');
+    const paged = await paintedState('paged');
     check('JOED-156', `${tag}: a plain vertical wheel scrolls the page, the window stays`, paged.scrollY < s.scrollY && paged.x0 === s.x0 && paged.x1 === s.x1, { scrollY: paged.scrollY });
     s = await state();
     const centre = s.chart.left + 58 + (s.chart.width - 72) * 0.5;
     await wheel(page, { x: centre, y: s.chart.top + s.chart.height / 2 - s.scrollY }, { deltaY: -100, modifiers: MOD.Ctrl });
-    await settle(page);
-    const zoomed = await state();
+    const zoomed = await paintedState();
     const anchor = (s.x0 + s.x1) / 2;
     check('JOED-156', `${tag}: Ctrl-wheel zooms in around the pointer; a zoomed window is no range`,
       zoomed.x1 - zoomed.x0 < (s.x1 - s.x0) * 0.9 && near((anchor - zoomed.x0) / (zoomed.x1 - zoomed.x0), 0.5, 0.03) && !zoomed.pressed.length && zoomed.noteKind !== 'hint' &&
       await page.evaluate(`(() => { try { return localStorage.getItem('joe-board-chart-hint-v1') === '1'; } catch { return true; } })()`), { s, zoomed });
     await wheel(page, { x: centre, y: zoomed.chart.top + zoomed.chart.height / 2 - zoomed.scrollY }, { deltaX: -60 });
-    await settle(page);
-    const panned = await state();
+    const panned = await paintedState();
     check('JOED-156', `${tag}: a sideways wheel moves back in time, same width`, panned.x1 < zoomed.x1 && near(panned.x1 - panned.x0, zoomed.x1 - zoomed.x0, 1000), { zoomed, panned });
     // The strip: its window drags; End on it returns to the newest value.
     check('JOED-156', `${tag}: the overview strip shows everything loaded and the window`, panned.stripOn && near(panned.k1 - panned.k0, 3 * DAY, 10 * 60e3) &&
       near(panned.win.left - panned.track.left, (panned.x0 - panned.k0) / (panned.k1 - panned.k0) * panned.track.width, 3), panned);
     const mid = { x: panned.win.left + panned.win.width / 2, y: panned.track.top + panned.track.height / 2 - panned.scrollY };
-    await drag(page, mid, { x: mid.x - 40, y: mid.y });
-    await settle(page);
-    const dragged = await state();
+    await dragAccountStrip(page, mid, { x: mid.x - 40, y: mid.y });
+    const dragged = await paintedState();
     const perPx = (dragged.k1 - dragged.k0) / dragged.track.width;
     check('JOED-156', `${tag}: dragging the strip's window 40 px moves the chart by 40 px of strip time`, near(panned.x0 - dragged.x0, 40 * perPx, 4 * perPx) && near(dragged.x1 - dragged.x0, panned.x1 - panned.x0, 1000), { panned, dragged, perPx });
     await page.evaluate(`document.getElementById('acctWin').focus()`);
     await press(page, 'End');
-    await settle(page);
-    const end = await state();
+    const end = await paintedState();
     check('JOED-156', `${tag}: End on the strip's window returns to the newest value`, near(end.x1, end.k1, 1000), end);
     await page.evaluate('document.activeElement?.blur()');
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
-    await settle(page);
-    const tip = await page.evaluate(`(() => { const t = document.getElementById('acctTip'); return { on: t.classList.contains('on'), ...__audit.opaque(t), text: t.innerText }; })()`);
+    const tip = await readAfterPaint(page, '', `(() => { const t = document.getElementById('acctTip'); return { on: t.classList.contains('on'), ...__audit.opaque(t), text: t.innerText }; })()`);
     check('AC-41', `${tag}: the account chart's tip is opaque and names the time and value`, tip.on && tip.bgAlpha === 1 && tip.opacity === 1 && /Vienna time/.test(tip.text) && /€/.test(tip.text), tip);
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY });
     await page.s('Input.dispatchMouseEvent', { type: 'mousePressed', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
     await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: centre, y: end.chart.top + end.chart.height / 2 - end.scrollY, button: 'left', clickCount: 2 });
-    await settle(page);
-    const fit = await state();
+    const fit = await paintedState();
     check('JOED-156', `${tag}: double-click shows everything loaded`, near(fit.x0, fit.k0, 1000) && near(fit.x1, fit.k1, 1000), fit);
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 });
     // The strip's end edge dragged far left on 1M: the closes keep three days.
     s = await range('1M');
-    await drag(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 - s.scrollY }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 - s.scrollY }, 10);
-    await settle(page);
-    const narrow = await state();
+    await dragAccountStrip(page, { x: s.track.left + s.track.width - 2, y: s.track.top + s.track.height / 2 - s.scrollY }, { x: s.track.left + 4, y: s.track.top + s.track.height / 2 - s.scrollY }, 10);
+    const narrow = await paintedState();
     check('JOED-156', `${tag}: dragging the strip's end edge keeps the closes' three days`, narrow.source === 'daily' && near(narrow.x1 - narrow.x0, 3 * DAY, 60e3) && !narrow.pressed.length, narrow);
     // Remembered in this browser: a reload shows no hint.
     await load(page, url, 'desk');
@@ -274,8 +301,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     // The Settings link, a plain link the router follows, opens the account start.
     const link = await page.evaluate(`(() => { const a = document.querySelector('#acctSub a.set-link'); a.scrollIntoView({ block: 'center' }); const r = a.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, href: a.getAttribute('href') }; })()`);
     await click(page, link);
-    await settle(page);
-    const opened = await page.evaluate(`({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
+    const opened = await readAfterPaint(page, '', `({ on: document.getElementById('scr-settings').classList.contains('on'), top: document.getElementById('set-account')?.getBoundingClientRect().top, hash: location.hash, focus: document.activeElement.id })`);
     check('JOED-156', `${tag}: "set in Settings" opens Settings at the account start, with focus on its heading`, opened.focus === 'h-account' && link.href === '#settings/set-account' && opened.on && opened.top >= 0 && opened.top < 300 && /^#settings/.test(opened.hash), { link, opened });
     await returnToDesk(page);
   }
@@ -283,8 +309,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
   s = await state();
   const controls = ['#acctDetailsBtn', '#acctRanges button', '#acctChart', '#deskHero'];
   const beforeDetails = await rects(controls);
-  await page.evaluate(`document.getElementById('acctDetailsBtn').click()`);
-  await settle(page);
+  await clickAndPaint(page, '#acctDetailsBtn');
   const details = await page.evaluate(`(() => {
     const b = document.getElementById('acctDetailsBtn'), tip = document.querySelector('#tip.on.pinned .acct-details');
     return { expanded: b.getAttribute('aria-expanded'), described: b.getAttribute('aria-describedby'), visible: __audit.visible(tip),
@@ -295,9 +320,13 @@ export async function accountHeroChecks({ page, viewport, theme, check, settle, 
     /^EUR is the base currency of the whole Interactive Brokers paper account\. Kept holdings count only in this total\. Each is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
   const withDetails = await rects(controls);
   await press(page, 'Escape');
-  await settle(page);
+  const closedDetails = await readAfterPaint(page, '', `({
+    closed: document.activeElement?.id === 'acctDetailsBtn' && document.activeElement.getAttribute('aria-expanded') === 'false' &&
+      !document.activeElement.hasAttribute('aria-describedby') && !document.querySelector('#tip.on'),
+    boxes: __audit.rects(${JSON.stringify(controls)})
+  })`);
   check('AC-39', `${tag}: Escape closes account details and returns focus to the info button`,
-    await page.evaluate(`document.activeElement?.id === 'acctDetailsBtn' && document.activeElement.getAttribute('aria-expanded') === 'false' && !document.activeElement.hasAttribute('aria-describedby') && !document.querySelector('#tip.on')`));
-  const shift = [...moves(beforeDetails, withDetails), ...moves(beforeDetails, await rects(controls))];
+    closedDetails.closed);
+  const shift = [...moves(beforeDetails, withDetails), ...moves(beforeDetails, closedDetails.boxes)];
   check('no-shift', `${tag}: account details leaves the range pills and chart in place`, !shift.length, shift);
 }

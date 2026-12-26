@@ -4,7 +4,8 @@ import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 import { builders } from './fixtures/preview-dom.mjs';
 
 const { DESK_IDS, toColumns, transferables, windowDailyMoves } = await import('../public/joe/history-model.js');
-const at = day => Date.parse('2026-10-10T12:00:00Z') + day * 864e5;
+const start = Date.parse('2026-10-10T12:00:00Z');
+const at = day => start + day * 864e5;
 const money = amount => amount === null ? null : { amount: String(amount), currency: 'EUR' };
 function point(day, j, joe = 20, joel = 30) {
   const values = [j, joe, joel];
@@ -19,15 +20,17 @@ const read = (rows, ids = ['j'], bounds = [at(0), at(10)], now = bounds[1]) =>
 test('the last exact value on each visible date sets the next baseline, including a partial final day', () => {
   const rows = [point(0, 900), point(1, 200), point(1.1, 100), point(1.2, null), point(2, 80),
     point(2.1, 125), point(3, 125), point(4, 110), point(5, 120), point(5.1, 1000)];
-  const result = read(rows, ['j'], [at(0) + 0.5, at(5.1) - 0.5], at(6));
+  const cols = toColumns(rows);
+  const pan = (left, right, now = at(6)) => windowDailyMoves(cols, ['j'], [left, right], now);
+  const result = pan(at(0) + 0.5, at(5.1) - 0.5);
   assert.deepEqual(result, {
     best: { at: at(2.1), changeUnits: units('25'), baseUnits: units('100') },
     worst: { at: at(4), changeUnits: units('-15'), baseUnits: units('125') },
     up: 2, down: 1, flat: 1, averageUnits: units('5'),
   });
-  assert.deepEqual(read(rows, ['j'], [at(1.1), at(6)], at(5)), result, 'future points stay outside the board clock');
-  assert.equal(read(rows, ['j'], [at(1.1), at(2)], at(6)).best.changeUnits, units('-20'));
-  assert.equal(read(rows, ['j'], [at(1.1) + 1, at(2.1)], at(6)), null, 'no baseline from before the left edge');
+  assert.deepEqual(pan(at(1.1), at(6), at(5)), result, 'future points stay outside the board clock');
+  assert.equal(pan(at(1.1), at(2)).best.changeUnits, units('-20'));
+  assert.equal(pan(at(1.1) + 1, at(2.1)), null, 'no baseline from before the left edge');
 });
 
 test('one visible date, no selection and missing values have no summary, even with estimated chart edges', () => {
@@ -59,7 +62,8 @@ test('Vienna midnight separates dates even on a 23-hour or 25-hour day, the repe
 });
 
 test('selection uses one shared row and honours withheld totals and retained desk values after worker transfer', () => {
-  const rows = [point(0, 100, 50, 25), point(1, 110, 30, 50), point(1.1, 120, 45, 80)];
+  const lastPoint = () => point(1.1, 120, 45, 80);
+  const rows = [point(0, 100, 50, 25), point(1, 110, 30, 50), lastPoint()];
   const cols = toColumns(rows), received = structuredClone(cols, { transfer: transferables(cols) });
   const move = ids => windowDailyMoves(received, ids, [at(0), at(2)], at(2)).best;
   assert.equal(move(['j']).changeUnits, units('20'));
@@ -70,11 +74,12 @@ test('selection uses one shared row and honours withheld totals and retained des
     p => { p.totals.reasons = { equity: 'retained_values' }; },
     p => { p.desks.joel.money.reasons = { equity: 'retained_values' }; },
   ]) {
-    const copy = structuredClone(rows);
-    change(copy[2]);
-    assert.equal(read(copy, DESK_IDS).best.changeUnits, units('15'));
-    assert.equal(read(copy, ['j', 'joe']).best.at, at(1.1));
-    assert.equal(read([copy[0], copy[2]], DESK_IDS), null);
+    const last = lastPoint();
+    change(last);
+    const adjusted = toColumns([rows[0], rows[1], last]);
+    assert.equal(windowDailyMoves(adjusted, DESK_IDS, [at(0), at(10)], at(10)).best.changeUnits, units('15'));
+    assert.equal(windowDailyMoves(adjusted, ['j', 'joe'], [at(0), at(10)], at(10)).best.at, at(1.1));
+    assert.equal(read([rows[0], last], DESK_IDS), null);
   }
   const split = [point(0, 20, 10), point(1, 30, null), point(1.1, null, 40)];
   assert.equal(read(split, ['j', 'joe']), null, 'never add different observation times');
@@ -83,10 +88,11 @@ test('selection uses one shared row and honours withheld totals and retained des
 test('panning cannot resurrect an older bookkeeping basis, including a reset on just one selected desk', () => {
   const rows = series(1000, 100, null, 20, 18);
   for (const row of rows.slice(3)) row.desks.j.historyBasis = 'j.paper.v2';
-  assert.equal(read(rows, DESK_IDS).worst.changeUnits, units('-2'));
-  assert.equal(read(rows, ['j', 'joe'], [at(0), at(1)], at(4)), null);
-  assert.equal(read(rows, ['j'], [at(0), at(1)], at(1)).worst.changeUnits, units('-900'));
-  assert.equal(read(rows, ['joe']).flat, 4);
+  const cols = toColumns(rows);
+  assert.equal(windowDailyMoves(cols, DESK_IDS, [at(0), at(10)], at(10)).worst.changeUnits, units('-2'));
+  assert.equal(windowDailyMoves(cols, ['j', 'joe'], [at(0), at(1)], at(4)), null);
+  assert.equal(windowDailyMoves(cols, ['j'], [at(0), at(1)], at(1)).worst.changeUnits, units('-900'));
+  assert.equal(windowDailyMoves(cols, ['joe'], [at(0), at(10)], at(10)).flat, 4);
 });
 
 test('rank euro moves before rounding, keep the earliest ties and include flats in the mean', () => {
@@ -107,8 +113,10 @@ test('rank euro moves before rounding, keep the earliest ties and include flats 
   assert.deepEqual([exact.best.changeUnits, exact.worst.changeUnits, exact.flat], [2n, -1n, 0]);
 });
 
-test('daily figures match History signs, dates, percentages and unavailable or very small amounts', async () => {
+test('daily figures match History signs, dates, percentages and unavailable or very small amounts', async t => {
   const { HS, dailyMovesHtml } = await builders('history.js', ['dailyMovesHtml']);
+  const desks = HS.desks;
+  t.after(() => { HS.desks = desks; });
   HS.desks = ['j'];
   const render = (...values) => dailyMovesHtml(read(series(...values))).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   assert.equal(render(10), '');

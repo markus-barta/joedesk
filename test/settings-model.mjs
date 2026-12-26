@@ -3,39 +3,96 @@
 // Confirm, Send) and its diff, the change log, and the one writer's guard.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import * as nodeModule from 'node:module';
-import { test } from 'node:test';
+import { after, afterEach, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { SETTINGS_SECTION_IDS, SYSTEM_SECTION_IDS, PHONE_SETTINGS_NOTE, fleetSettingsControls } from '../scripts/browser/settings-checks.mjs';
-
-const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
-  (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
-  ? new URL(`../../${specifier.slice(2)}`, parentURL).href : specifier);
-if (nodeModule.registerHooks) {
-  nodeModule.registerHooks({ resolve: (specifier, context, next) => next(mapped(specifier, context.parentURL), context) });
-} else {
-  nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
-export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
-}
+import { designFleet as design } from '../scripts/browser/settings-fixtures.mjs';
+import { valid } from '../scripts/browser/board.mjs';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 const M = await import('../public/joe/settings-model.js');
 const { validateContract } = await import('../contracts/index.mjs');
 const { withNextFleetRevision } = await import('../fleet-config.mjs');
 const schema = JSON.parse(readFileSync(new URL('../contracts/fleet-config.schema.json', import.meta.url)));
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+const actions = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url)));
+const auditNames = Object.freeze(actions.$defs.action.properties.changedKeys.items.enum);
 const NB = '\u00a0'; // numbers never part from their units
 // The page's window events under Node: Settings listens here before it is left.
 const leaving = new Set();
+for (const key of ['addEventListener', 'removeEventListener']) {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+  after(() => { if (prior) Object.defineProperty(globalThis, key, prior); else delete globalThis[key]; });
+}
+afterEach(() => leaving.clear());
 globalThis.addEventListener = (type, fn) => { if (type === 'beforeunload') leaving.add(fn); };
 globalThis.removeEventListener = (type, fn) => { if (type === 'beforeunload') leaving.delete(fn); };
 
 const panels = '<nav id="setNav"></nav><main id="setMain"></main><nav id="systemNav"></nav><main id="systemMain"></main>';
 const editor = panels + '<p id="fleetNotice" hidden></p><p id="setSub"></p><div id="editbar" hidden><p id="editNote"></p><button id="discardBtn"></button><button id="savePreview"></button><button id="reviewBtn"></button><button id="sendBtn"></button></div>';
 
+// Draft changes repeatedly look up the same controls and descriptions.
+// The preview DOM leaves parent pointers on detached children, so verify
+// each link before reusing a hit after a field group has been rebuilt.
+function settingsDocument(markup, decorate) {
+  const doc = htmlDocument(markup), ids = new Map();
+  function attached(node) {
+    while (node !== doc) {
+      if (!node.parentElement?.children.includes(node)) return false;
+      node = node.parentElement;
+    }
+    return true;
+  }
+  function findId(parent, id) {
+    for (const child of parent.children) {
+      if (typeof child === 'string') continue;
+      if (child.id === id) return child;
+      const match = findId(child, id);
+      if (match) return match;
+    }
+    return null;
+  }
+  if (decorate) {
+    const selectAll = doc.querySelectorAll.bind(doc);
+    doc.querySelectorAll = selector => selectAll(selector).map(decorate);
+  }
+  const query = doc.querySelector.bind(doc);
+  doc.querySelector = selector => {
+    if (!/^#[\w-]+$/.test(selector)) return query(selector);
+    const id = selector.slice(1);
+    let el = ids.get(id);
+    if (!el || el.id !== id || !attached(el)) {
+      el = findId(doc, id);
+      if (el) ids.set(id, el);
+      else ids.delete(id);
+    }
+    return el && decorate ? decorate(el) : el;
+  };
+  return doc;
+}
+
+function editorDocument(dialog = '', decorate) {
+  const doc = settingsDocument(editor + dialog + '<div id="toast"></div>', decorate);
+  doc.documentElement = { dataset: {} };
+  doc.body = { dataset: {} };
+  return doc;
+}
+
+test('Settings lookups follow replaced controls and do not cache misses', () => {
+  const doc = settingsDocument('<div id="fields"><div><input id="amount"></div></div>');
+  const fields = doc.getElementById('fields'), first = doc.getElementById('amount');
+  fields.innerHTML = '<div><input id="amount"></div>';
+  assert.notEqual(doc.getElementById('amount'), first);
+  fields.innerHTML = '';
+  assert.equal(doc.getElementById('amount'), null);
+  fields.innerHTML = '<input id="amount">';
+  assert.equal(doc.getElementById('amount'), fields.firstElementChild);
+});
+
 test('Settings and System keep every section, with canonical links and working Settings bookmarks', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const previous = globalThis.document;
-  const doc = htmlDocument(panels);
+  const doc = settingsDocument(panels);
   doc.documentElement = { dataset: {} };
   globalThis.document = doc;
   try {
@@ -68,7 +125,8 @@ test('Settings and System keep every section, with canonical links and working S
     // The small Node DOM handles individual selectors; supply native union
     // semantics while running the exact function serialized by the browser gate.
     const root = { querySelectorAll: selector => [...new Set(selector.split(',').flatMap(part => doc.querySelectorAll(part.trim())))] };
-    const controls = () => Array.from(runInNewContext(`(${fleetSettingsControls.toString()})(root)`, { root }));
+    const scanControls = runInNewContext(`(${fleetSettingsControls.toString()})`);
+    const controls = () => Array.from(scanControls(root));
     assert.equal(controls().length, 0);
     assert.equal(main.querySelectorAll('[data-value]').some(node => node.textContent === 'Not available'), true);
 
@@ -89,17 +147,15 @@ test('Settings and System keep every section, with canonical links and working S
     // reusing an account input id, or by being outside the usual fleet rows.
     doc.querySelector('#set-how').insertAdjacentHTML('afterbegin', '<input id="accountStartAmount">');
     assert.equal(controls().length, 1);
-  } finally { globalThis.document = previous; }
+  } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; }
 });
 
-test('phone Settings note exactly describes the independent account and appearance settings', async () => {
-  const { htmlDocument } = await import('./fixtures/preview-dom.mjs');
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+test('phone Settings note exactly describes the independent account and appearance settings', () => {
+  const doc = htmlDocument(indexHtml);
   assert.equal(doc.querySelector('.set-phone-note').textContent.trim(), PHONE_SETTINGS_NOTE);
 });
 
 test('About shows six recent releases and keeps the complete older ledger in a closed disclosure', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const previous = globalThis.JoeVersion, previousDocument = globalThis.document;
   const releases = Array.from({ length: 8 }, (_, i) => ({
     version: `release-${8 - i}`,
@@ -121,7 +177,6 @@ test('About shows six recent releases and keeps the complete older ledger in a c
     assert.equal(disclosure.hasAttribute('open'), false);
     assert.equal(disclosure.querySelector('summary').textContent, 'Older releases (2)');
     assert.deepEqual(doc.querySelectorAll('[data-product-version]').map(node => node.dataset.productVersion), releases.map(v => v.version));
-    const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
     assert.match(css, /\.ver-more:not\(\[open\]\) > \.ver \{ display: none; \}/,
       'a closed native disclosure explicitly removes old release text from layout');
 
@@ -168,6 +223,21 @@ test('account start review validates text without rounding, keeps calendar dates
   assert.equal(M.reviewAccountStart(draft, { accountStart: null, reason: 'invalid' }).error, undefined, 'a corrupt setting can be replaced');
 });
 
+test('account start review compares fields independent of key order and keeps diagnostics separate from display values', () => {
+  const saved = { accountStart: { date: '2024-02-29', amountEur: 12.34 }, reason: null };
+  const draft = Object.freeze({ amount: '12,34', date: '2024-02-29', clear: false });
+  assert.match(M.reviewAccountStart(draft, saved).error, /matches the saved/);
+  assert.deepEqual(M.reviewAccountStart({ ...draft, amount: '1' }, saved).changedFields, ['accountStart.amountEur']);
+  assert.deepEqual(M.reviewAccountStart({ ...draft, date: '2024-03-01' }, saved).changedFields, ['accountStart.date']);
+  assert.deepEqual(M.reviewAccountStart({ clear: true }, saved).changedFields, ['accountStart']);
+  const refused = M.reviewAccountStart({ amount: 'private-test-value', date: '2024-02-30' }, saved);
+  assert.deepEqual(refused.diagnostics, [
+    { path: 'accountStart.amountEur', reason: refused.errors.amount },
+    { path: 'accountStart.date', reason: refused.errors.date, value: '2024-02-30' },
+  ]);
+  assert.ok(!JSON.stringify(refused).includes('private-test-value'));
+});
+
 test('JOED-155 Low 2: reviewed unset replaces missing or damaged storage with an honest explanation', () => {
   for (const reason of ['missing', 'invalid', 'unreadable']) {
     const review = M.reviewAccountStart({ clear: true }, { accountStart: null, reason });
@@ -180,19 +250,17 @@ test('JOED-155 Low 2: reviewed unset replaces missing or damaged storage with an
 });
 
 test('account start rendered form requires confirmation, invalidates edited/stale reviews and keeps failed drafts', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const board = await import('../public/joe/board-settings.js');
   const realDocument = globalThis.document, realFetch = globalThis.fetch;
-  const doc = htmlDocument(panels);
   let focused = null, calls = [], stored = { accountStart: null, reason: 'missing' }, fail = false;
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(el => { el.focus = () => { focused = el.id; }; return el; });
+  const doc = settingsDocument(panels, el => { el.focus = () => { focused = el.id; }; return el; });
   globalThis.document = doc;
   globalThis.fetch = async (_, init) => {
     calls.push(init);
     if (init.method === 'POST') {
       if (fail) return { status: 500, json: async () => ({ ok: false, error: 'fixture store failure' }) };
-      stored = { ...JSON.parse(init.body), reason: JSON.parse(init.body).accountStart ? null : 'unset' };
+      const body = JSON.parse(init.body);
+      stored = { ...body, reason: body.accountStart ? null : 'unset' };
       return { status: 200, json: async () => ({ ok: true, ...stored }) };
     }
     return { status: 200, json: async () => stored };
@@ -257,6 +325,9 @@ test('account start rendered form requires confirmation, invalidates edited/stal
     $('#accountStartForm').hidden = false;
     $('#accountStartAmount').value = '14.34'; page.reviewAccountStart();
     $('#accountStartConfirmed').checked = true;
+    stored = { accountStart: { date: '2024-02-29', amountEur: 13.34 }, reason: null };
+    await board.refreshBoardSettings(); page.renderAccountStart();
+    assert.equal($('#accountStartSave').disabled, false, 'a reordered refresh preserves the review');
     stored = { accountStart: { amountEur: 15.34, date: '2024-02-29' }, reason: null };
     await board.refreshBoardSettings(); page.renderAccountStart();
     assert.equal($('#accountStartSave').disabled, true);
@@ -279,12 +350,26 @@ test('account start rendered form requires confirmation, invalidates edited/stal
     await page.saveAccountStart(event);
     assert.deepEqual(JSON.parse(calls.at(-1).body), { accountStart: null });
     assert.equal(board.accountStart(), null);
+    stored = { accountStart: null, reason: 'missing' }; await board.refreshBoardSettings();
+    $('#accountStartForm').hidden = false; page.resetAccountReview(); page.reviewAccountStart();
+    $('#accountStartConfirmed').checked = true;
+    stored = { accountStart: null, reason: 'invalid' }; await board.refreshBoardSettings();
+    const before = calls.length;
+    await page.saveAccountStart(event);
+    assert.equal(calls.length, before, 'a different reason for null needs a new review');
+    assert.equal($('#accountStartConfirmed').checked, false);
+    assert.equal($('#accountStartReviewBox').hidden, true);
+    doc.body = { dataset: { screen: 'system' } };
+    focused = null;
     for (const reason of ['missing', 'invalid', 'unreadable']) {
       stored = { accountStart: null, reason }; await board.refreshBoardSettings();
       $('#accountStartForm').hidden = false; page.resetAccountReview(); page.reviewAccountStart();
       assert.equal($('#accountStartBefore').textContent, `Before: Replace the ${reason} account start with 'not set'.`);
       $('#accountStartConfirmed').checked = true;
-      await page.saveAccountStart(event);
+      const beforeSave = calls.length;
+      await Promise.all([page.saveAccountStart(event), page.saveAccountStart(event)]);
+      assert.equal(calls.length, beforeSave + 1, 'a rapid second submit cannot duplicate a write');
+      assert.equal(focused, 'accountStartConfirmed', 'a response while on System cannot move focus to Settings');
       assert.deepEqual(JSON.parse(calls.at(-1).body), { accountStart: null });
       assert.deepEqual(board.boardSettingsState(), { accountStart: null, reason: 'unset' });
     }
@@ -300,19 +385,6 @@ test('P6 Saved captions: window and long symbol counts, complete strings for acc
   assert.equal(M.savedText(M.FIELD['desks.keep'], ''), 'SXR8, TSLA');
   assert.equal(M.savedText(M.FIELD['amy.routines.close'], 'x'.repeat(80)), 'x'.repeat(80));
 });
-
-// The approved design's settings (test-only): version 12, two wake windows.
-function design() {
-  const c = structuredClone(valid['fleet-config']);
-  Object.assign(c, { rev: 'fc-000012', updatedAt: '2026-10-09T18:12:44.000Z' });
-  c.quota.codex.reservePct = 15;
-  c.cadence.wakeWindows = [
-    { id: 'us-session', days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '15:25', until: '22:05', desks: ['j', 'joe', 'joel'] },
-    { id: 'eu-morning', days: ['mon', 'tue', 'wed', 'thu', 'fri'], from: '08:55', until: '11:30', desks: ['joel'] },
-  ];
-  c.secretSlots.agenix = ['joe-board-push-token'];
-  return c;
-}
 
 test('schema keys: Settings shows every leaf key of fleet-config.schema.json, and only those', () => {
   const leaves = M.schemaLeafKeys(schema);
@@ -381,6 +453,147 @@ test('validation: today’s messages for every field type', () => {
   assert.equal(msg('cadence.wakeWindows', JSON.stringify([{ ...w[0], id: 'Bad Name' }])), 'Wake window 1 needs a lowercase name, for example us-session.');
   assert.equal(msg('cadence.wakeWindows', JSON.stringify([{ ...w[0], until: '7pm' }])), 'Wake window 1 times must use 24-hour time like 15:25.');
   assert.equal(msg('cadence.wakeWindows', JSON.stringify(Array.from({ length: 33 }, (_, i) => ({ ...w[0], id: `w${i}` })))), 'Use at most 32 wake windows.');
+});
+
+test('pending changes use page order and compare kept symbols, windows and desk schedules by identity', () => {
+  const config = design();
+  config.desks.keep.push('SPY', 'OLD', 'DEMO');
+  const [us, eu] = config.cadence.wakeWindows;
+  const windows = [
+    { ...eu, id: 'weekend', days: ['sun'], desks: ['joe', 'j'] },
+    { ...us, from: '15:30', days: ['wed', 'mon'], desks: ['joel', 'j', 'desk-7'] },
+    { ...eu, id: 'early', desks: ['j'] },
+  ];
+  const base = Object.freeze(M.valuesOf(config));
+  const draft = Object.freeze({
+    ...base, 'cadence.wakeWindows': JSON.stringify(windows), 'quota.codex.reservePct': ' 015 ',
+    'desks.keep': 'ZZZ, SPY, AAA', 'desks.maxBusyDesks': ' 6 ', 'desks.stage0.capEur': '250,00',
+    'secretSlots.agenix': 'private-test-value', 'tools.entries': 'private-test-value',
+  });
+  const snapshot = structuredClone({ base, draft, config });
+  const summary = M.summarizeChanges(base, draft);
+  assert.deepEqual(summary, {
+    changedFields: ['desks.maxBusyDesks', 'desks.keep', 'cadence.wakeWindows'],
+    keptSymbols: { added: ['AAA', 'ZZZ'], removed: ['DEMO', 'OLD'] },
+    wakeWindows: {
+      added: ['early', 'weekend'], removed: ['eu-morning'],
+      changed: [{ id: 'us-session', fields: ['days', 'from', 'desks'] }],
+    },
+    deskOverrides: [
+      { desk: 'desk-7', added: ['us-session'], removed: [], changed: [] },
+      { desk: 'j', added: ['early', 'weekend'], removed: [], changed: ['us-session'] },
+      { desk: 'joe', added: ['weekend'], removed: ['us-session'], changed: [] },
+      { desk: 'joel', added: [], removed: ['eu-morning'], changed: ['us-session'] },
+    ],
+    diagnostics: [],
+  });
+  const reversed = Object.fromEntries(Object.entries(draft).reverse());
+  reversed['cadence.wakeWindows'] = JSON.stringify([...windows].reverse());
+  assert.deepEqual(M.summarizeChanges(base, reversed), summary);
+  const review = M.review({ ...M.editState(config), base, draft });
+  assert.deepEqual(review.summary, summary);
+  assert.deepEqual(review.rows.map(row => row.key), summary.changedFields);
+  assert.deepEqual({ base, draft, config }, snapshot);
+  assert.ok(validateContract('fleet-config', M.buildCandidate(config, base, review.s.draft)).ok);
+});
+
+test('no-op edits, reordered windows and membership-only edits do not invent schedule changes', () => {
+  const config = design(), base = M.valuesOf(config);
+  const [us, eu] = config.cadence.wakeWindows;
+  const clean = M.summarizeChanges(base, { ...base, 'desks.maxBusyDesks': ' 005 ' });
+  assert.deepEqual(clean.changedFields, []);
+  assert.deepEqual(clean.deskOverrides, []);
+  const diff = windows => M.summarizeChanges(base, { ...base, 'cadence.wakeWindows': JSON.stringify(windows) });
+  assert.deepEqual(diff([eu, us]).wakeWindows, clean.wakeWindows);
+  assert.deepEqual(diff([eu, us]).deskOverrides, []);
+  assert.deepEqual(diff([{ ...us, desks: ['joe', 'j'] }, eu]).deskOverrides, [
+    { desk: 'joel', added: [], removed: ['us-session'], changed: [] },
+  ]);
+  assert.deepEqual(diff([]).wakeWindows.removed, ['eu-morning', 'us-session']);
+  const newer = another(c => { c.desks.keep.push('NEW'); });
+  const reviewed = M.review(M.adopt(M.edit(M.editState(config), 'desks.keep', 'SPY'), newer));
+  assert.deepEqual(reviewed.summary.keptSymbols, { added: ['SPY'], removed: ['NEW'] });
+  assert.deepEqual(reviewed.summary.changedFields, ['desks.keep']);
+  assert.equal(reviewed.rows[0].overlap, true);
+});
+
+test('schedule comparison ignores JSON property order and permits repairing ambiguous saved lists', () => {
+  const key = 'cadence.wakeWindows', config = design();
+  const [us, eu] = config.cadence.wakeWindows;
+  const canonical = JSON.stringify([us, eu]);
+  config.cadence.wakeWindows[0] = Object.fromEntries(Object.entries(us).reverse());
+  const unchanged = M.review(M.edit(M.editState(config), key, canonical));
+  assert.deepEqual(unchanged.summary.changedFields, []);
+  assert.equal(M.isDirty(unchanged.s), false);
+
+  config.cadence.wakeWindows[1] = { ...eu, id: us.id };
+  const fixed = M.review(M.edit(M.editState(config), key, canonical));
+  assert.equal(fixed.error, null);
+  assert.deepEqual(fixed.summary.changedFields, [key]);
+  assert.equal(fixed.summary.diagnostics[0].source, 'base');
+  assert.equal(fixed.summary.diagnostics[0].path, `${key}[1].id`);
+  assert.equal(fixed.summary.wakeWindows, null);
+  assert.equal(fixed.summary.deskOverrides, null);
+  const unreadable = M.summarizeChanges({ ...fixed.s.base, [key]: '{private-test-value' }, fixed.s.draft);
+  assert.equal(unreadable.diagnostics[0].source, 'base');
+  assert.ok(!JSON.stringify(unreadable).includes('private-test-value'));
+});
+
+test('review reports indexed schedule errors together, keeps focus and rejects duplicate IDs before sending', () => {
+  const s = M.editState(design()), key = 'cadence.wakeWindows';
+  const [us, eu] = s.config.cadence.wakeWindows;
+  const windows = [us, { ...eu, id: us.id, days: ['mon', 'mon', 'bad'], from: ['08:55'], until: '24:00',
+    desks: ['joe', 'joe', { token: 'private-test-value' }] }];
+  const draft = M.edit(s, key, JSON.stringify(windows));
+  const result = M.review(draft);
+  assert.deepEqual(result.s.errors[key].at, { window: 1, part: 'id' });
+  assert.match(result.error, /same name as wake window 1.*unique/);
+  const { diagnostics } = result.summary;
+  assert.deepEqual(diagnostics.map(d => d.path), ['id', 'days[1]', 'days[2]', 'from', 'until', 'desks[1]', 'desks[2]']
+    .map(part => `${key}[1].${part}`));
+  assert.deepEqual(diagnostics.map(d => d.value), [undefined, 'mon', undefined, undefined, '24:00', 'joe', undefined]);
+  assert.match(diagnostics[1].reason, /duplicate/);
+  assert.match(diagnostics[2].reason, /mon, tue/);
+  assert.match(diagnostics[6].reason, /lowercase desk ID/);
+  assert.ok(!JSON.stringify(result.summary).includes('private-test-value'));
+  assert.deepEqual(result.s.draft, draft.draft);
+  assert.deepEqual(result.rows, []);
+  assert.equal(M.canSend(M.confirm(result.s, true)), false);
+  const duplicateOnly = JSON.stringify([us, { ...eu, id: us.id }]);
+  assert.throws(() => M.buildCandidate(s.config, s.base, { ...s.draft, [key]: duplicateOnly }), /unique name/);
+  const fixed = M.edit(result.s, key, JSON.stringify([us, { ...eu, id: 'fixed' }]));
+  assert.deepEqual(fixed.errors, {});
+  assert.deepEqual(M.review(fixed).summary.diagnostics, []);
+});
+
+test('numeric bounds, array indices and malformed schedules use only safe diagnostic context', () => {
+  const base = M.valuesOf(design()), key = 'cadence.wakeWindows', secret = 'private-test-value';
+  const draft = { ...base, 'amy.routines.morning': secret.repeat(10), 'cadence.usOpenArm': '25:01',
+    'quota.grok.reservePct': '101', 'desks.stage0.capEur': '-0,01', 'desks.maxBusyDesks': '0',
+    'desks.keep': 'ABC,ABC', [key]: secret, 'secretSlots.janus': secret };
+  const summary = M.summarizeChanges(base, draft);
+  assert.deepEqual(summary.diagnostics.map(({ path, value }) => [path, value]), [
+    ['desks.maxBusyDesks', 0], ['desks.stage0.capEur', -0.01], ['desks.keep[3]', undefined],
+    ['quota.grok.reservePct', 101], ['cadence.usOpenArm', '25:01'], [key, undefined], ['amy.routines.morning', undefined],
+  ]);
+  assert.match(summary.diagnostics[0].reason, /from 1 to 32/);
+  assert.match(summary.diagnostics[1].reason, /from 0 to 1.000.000/);
+  assert.match(summary.diagnostics[3].reason, /from 0 to 100/);
+  assert.ok(!JSON.stringify(summary).includes(secret));
+  const [w] = design().cadence.wakeWindows;
+  for (const [windows, path, reason] of [
+    [{ token: secret }, key, /list/],
+    [[null], `${key}[0]`, /object/],
+    [[{ ...w, [secret]: secret }], `${key}[0]`, /accepts only/],
+    [[{ ...w, desks: { j: secret } }], `${key}[0].desks`, /list of desks/],
+    [[{ ...w, id: 'BAD ' + secret }], `${key}[0].id`, /lowercase/],
+    [[{ ...w, desks: Array(33).fill(secret) }], `${key}[0].desks`, /at most 32/],
+  ]) {
+    const invalid = M.summarizeChanges(base, { ...base, [key]: JSON.stringify(windows) });
+    assert.equal(invalid.diagnostics[0].path, path);
+    assert.match(invalid.diagnostics[0].reason, reason);
+    assert.ok(!JSON.stringify(invalid).includes(secret));
+  }
 });
 
 test('diff model: Before and After in plain words; the kept floor always shows', () => {
@@ -654,18 +867,12 @@ test('JOED-208 review: a wake window’s error names the window and the control 
 });
 
 test('JOED-208 rendered Settings: a refused review marks, describes and focuses the field, without a toast, until it is fixed', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
-  const doc = htmlDocument(editor + '<div id="toast"></div>');
   let focused = null, scrolled = null;
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(el => {
+  const doc = editorDocument('', el => {
     el.focus = () => { focused = el; }; el.scrollIntoView = options => { scrolled = [el, options.block]; };
     return el;
   });
-  doc.getElementById = id => doc.querySelector(`#${id}`);
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} };
   globalThis.document = doc;
   globalThis.matchMedia = () => ({ matches: false });
   let page;
@@ -732,10 +939,9 @@ test('JOED-208 rendered Settings: a refused review marks, describes and focuses 
 // The real page and the real click handler: a link in the section list, and a
 // link from another screen (app.js calls showSection), must bring focus along.
 for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], ['system', 'systemNav', SYSTEM_SECTION_IDS]]) test(`${screen} section links move focus and the highlight follows scrolling and resize`, async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const names = ['document', 'matchMedia', 'fetch', 'setInterval', 'addEventListener', 'requestAnimationFrame', 'innerHeight', 'scrollY'];
   const before = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const doc = settingsDocument(indexHtml);
   const proto = Object.getPrototypeOf(doc), listeners = new Map(), calls = [];
   let spacing = 300, frame;
   const starts = new Map();
@@ -834,7 +1040,6 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
     for (const [name, descriptor] of before) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
   }
   // The ring is the page's own: no rule may hide it on a section's heading.
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /^:focus-visible \{ outline: 2px solid var\(--focus\);/m);
   assert.doesNotMatch(css, /\.(?:sec-head|mode-panel) h2:focus(?:-visible)?[^{]*\{[^}]*outline: none/);
 });
@@ -881,31 +1086,34 @@ test('JOED-117 warm refresh failure: last-good settings keep the draft but canno
   }
 });
 
-test('JOED-117 fleet transport: same-revision 304 clears feed rejection without proving sign-in or freshening the receipt', async () => {
+test('JOED-117 fleet transport: same-revision 304 clears feed rejection without proving sign-in or freshening the receipt', async t => {
+  t.mock.method(performance, 'now', () => 0);
   const { createFeed } = await import('../public/joe/feed.js');
   const realFetch = globalThis.fetch;
   const config = design(), tag = `"${config.rev}"`, receipt = valid.data.receivedAt;
+  const body = JSON.stringify(config);
+  const later = new Date(Date.parse(receipt) + 60000).toISOString();
   let answer, requestedTag;
   const notifications = [];
   globalThis.fetch = async (_url, init) => { requestedTag = init.headers?.['If-None-Match']; return answer(); };
   try {
     for (const status of [503, 401, 0]) {
       const feed = createFeed(key => notifications.push(key));
-      answer = () => new Response(JSON.stringify(config), { headers: { ETag: tag, 'X-Joe-Server-Now': receipt, 'X-Joe-Received-At': receipt } });
+      t.after(() => feed.stop());
+      answer = () => new Response(body, { headers: { ETag: tag, 'X-Joe-Server-Now': receipt, 'X-Joe-Received-At': receipt } });
       await feed.refreshFleet();
       let saved = feed.feeds['fleet-config'].value;
       answer = () => { if (!status) throw new TypeError('offline'); return new Response('{}', { status }); };
       await feed.refreshFleet();
       assert.equal(feed.feeds['fleet-config'].reason, status === 401 ? null : 'refresh_failed');
       const frozen = status === 401 ? feed.select() : null;
-      const later = new Date(Date.parse(receipt) + 60000).toISOString();
       answer = () => new Response(null, { status: 304, headers: { ETag: tag, 'X-Joe-Server-Now': later, 'X-Joe-Received-At': later } });
       const before = notifications.length;
       await feed.refreshFleet();
       if (status === 401) {
         assert.equal(feed.signedOut(), true, '304 has no validated body and cannot prove a new sign-in');
         assert.equal(notifications.length, before, 'no recovery notification without authentication evidence');
-        answer = () => new Response(JSON.stringify(config), { headers: {
+        answer = () => new Response(body, { headers: {
           ETag: tag, 'X-Joe-Server-Now': later, 'X-Joe-Received-At': receipt,
         } });
         await feed.refreshFleet();
@@ -914,16 +1122,17 @@ test('JOED-117 fleet transport: same-revision 304 clears feed rejection without 
         assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
         assert.equal(feed.select(), frozen, 'valid bodies and later HTTP clocks cannot alter the frozen selection');
         assert.deepEqual(notifications.slice(before), [], 'no in-place recovery notification or fleet update');
-        feed.stop(); continue;
+        continue;
       }
       assert.equal(requestedTag, tag);
       assert.equal(feed.feeds['fleet-config'].reason, null);
       assert.equal(feed.feeds['fleet-config'].value, saved);
       assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
-      assert.equal(feed.select().states['fleet-config'].state, 'stale', 'revalidation does not reset receipt age');
-      assert.ok(feed.select().states['fleet-config'].ageSeconds >= 60);
+      const { states } = feed.select();
+      assert.equal(states['fleet-config'].state, 'stale', 'revalidation does not reset receipt age');
+      assert.equal(states['fleet-config'].ageSeconds, 60);
       assert.deepEqual(notifications.slice(before), ['fleet'], 'normal revalidation redraws only Fleet');
-      assert.equal(feed.select().states.session, undefined, 'normal revalidation leaves the signed-in session live');
+      assert.equal(states.session, undefined, 'normal revalidation leaves the signed-in session live');
       answer = () => new Response(null, { status: 304, headers: { ETag: '"unrelated"' } });
       await feed.refreshFleet();
       assert.equal(feed.feeds['fleet-config'].reason, 'refresh_failed', 'an unrelated 304 cannot validate the saved value');
@@ -940,6 +1149,7 @@ test('JOED-117 fleet transport: same-revision 304 clears feed rejection without 
       assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
     }
     const cold = createFeed(() => {});
+    t.after(() => cold.stop());
     answer = () => new Response(null, { status: 304, headers: { ETag: tag } });
     await cold.refreshFleet();
     assert.equal(cold.feeds['fleet-config'].value, null);
@@ -1000,13 +1210,11 @@ test('JOED-117 fleet transport: healthy matching 304s preserve the feed object a
       assert.equal(feed.feeds['fleet-config'].receivedAt, receipt);
     }
     assert.deepEqual(notifications, []);
-  } finally { globalThis.fetch = realFetch; }
+  } finally { feed.stop(); globalThis.fetch = realFetch; }
 });
 
 test('JOED-117 rendered Settings: failed reads label last-good values and a newer revision labels an unsent draft base replaced', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document;
-  const doc = htmlDocument(editor + '<dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog><div id="toast"></div>');
   // Only the DOM operations used by the real render/update path; no browser.
   const decorated = new WeakSet();
   const decorate = el => {
@@ -1017,11 +1225,7 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
     if (el.tagName === 'dialog') el.close = () => el.removeAttribute('open');
     return el;
   };
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(decorate);
-  doc.getElementById = id => doc.querySelector(`#${id}`);
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} }; // Section scrolling is outside this render test.
+  const doc = editorDocument('<dialog id="diffDlg" open><input id="diffReviewed" type="checkbox"></dialog>', decorate);
   globalThis.document = doc;
   let page;
   try {
@@ -1087,20 +1291,14 @@ test('JOED-117 rendered Settings: failed reads label last-good values and a newe
 });
 
 test('rendered Settings: a draft under a newer version is reviewed against it, says what both changed, and survives a version saved during the review', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const realDocument = globalThis.document, realMatchMedia = globalThis.matchMedia;
-  const doc = htmlDocument(editor + '<dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog><div id="toast"></div>');
-  const selectAll = doc.querySelectorAll.bind(doc);
-  doc.querySelectorAll = selector => selectAll(selector).map(el => {
+  const doc = editorDocument('<dialog id="diffDlg"><h2 tabindex="-1"></h2><span id="diffBase"></span><ul id="diffList"></ul><input id="diffReviewed" type="checkbox"><button id="diffConfirm"></button></dialog>', el => {
     el.focus = () => {}; el.scrollIntoView = () => {};
     if (el.tagName === 'dialog') { el.showModal = () => { el.open = true; }; el.close = () => { el.open = false; }; }
     return el;
   });
   doc.querySelector('#diffDlg h2').focus = () => {};
   for (const button of doc.querySelectorAll('button')) button.disabled = true; // as index.html has them
-  doc.getElementById = id => doc.querySelector(`#${id}`);
-  doc.documentElement = { dataset: {} };
-  doc.body = { dataset: {} };
   globalThis.document = doc;
   globalThis.matchMedia = () => ({ matches: false });
   let page;
@@ -1354,7 +1552,6 @@ test('newer version beside another note: a failed send, a refused value and an o
 });
 
 test('rendered Settings: a release 56 draft is stored again complete; one that cannot move is named, and only Discard or Save draft removes it', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const real = Object.fromEntries(['document', 'matchMedia', 'localStorage', 'fetch'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const put = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   const store = new Map();
@@ -1365,10 +1562,8 @@ test('rendered Settings: a release 56 draft is stored again complete; one that c
   const pages = [];
   // One load of the page: a fresh document and module, the same browser storage.
   const open = async (config, systemFirst = false) => {
-    const doc = htmlDocument(editor + '<div id="toast"></div>');
+    const doc = editorDocument();
     for (const button of doc.querySelectorAll('button')) button.disabled = true;
-    doc.getElementById = id => doc.querySelector(`#${id}`);
-    doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
     put('document', doc);
     const page = await builders('settings.js', ['buildSkeleton', 'update', 'saveDraft', 'discardDraft', 'send'], `stored-draft-${pages.length}`);
     pages.push(page);
@@ -1497,7 +1692,6 @@ test('a draft is called saved only when a reload would bring back exactly the ch
 });
 
 test('rendered Settings: the page says whether the draft is saved, and is not left with an unsaved one without asking', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const real = Object.fromEntries(['document', 'matchMedia', 'localStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
   const put = (key, value) => Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   const store = new Map();
@@ -1505,11 +1699,8 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
   put('localStorage', { getItem: key => store.get(key) ?? null, removeItem: key => { store.delete(key); },
     setItem: (key, value) => { if (refuse) throw new Error('QuotaExceededError'); store.set(key, String(value)); } });
   put('matchMedia', () => ({ matches: false }));
-  const doc = htmlDocument(editor + '<div id="toast"></div>');
-  doc.getElementById = id => doc.querySelector(`#${id}`);
-  doc.documentElement = { dataset: {} }; doc.body = { dataset: {} };
+  const doc = editorDocument();
   put('document', doc);
-  leaving.clear();
   // What a reload does: every listener may ask; none listening asks nothing.
   const asks = () => {
     const event = { prevented: false, returnValue: undefined, preventDefault() { this.prevented = true; } };
@@ -1571,7 +1762,6 @@ test('rendered Settings: the page says whether the draft is saved, and is not le
     assert.doesNotMatch(doc.querySelector('#fleetNotice').textContent, /local draft is kept/);
   } finally {
     clearTimeout(page?.toast.timer);
-    leaving.clear();
     for (const [name, descriptor] of Object.entries(real)) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name];
   }
 });
@@ -1586,8 +1776,7 @@ test('change log: newest first; outcomes in plain words; malformed logs are refu
   assert.deepEqual(log.map(e => e.id), ['fa-3-cccccccc', 'fa-2-bbbbbbbb', 'fa-1-aaaaaaaa']);
   assert.deepEqual(M.actionView(entries[0]), { tone: 'ok', word: 'Sent', versions: { from: 11, to: 12 }, actor: 'markus', keys: ['desks.maxBusyDesks', 'desks.stage0.capEur'], what: null });
   // Every audit name the server can log is accepted.
-  const names = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url))).$defs.action.properties.changedKeys.items.enum;
-  assert.ok(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: [{ ...entries[0], changedKeys: names }] }), 'all audit names');
+  assert.ok(M.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries: [{ ...entries[0], changedKeys: auditNames }] }), 'all audit names');
   assert.deepEqual(M.actionView(entries[1]), { tone: 'bad', word: 'Not sent', versions: { from: 12, to: null, note: 'not changed' }, actor: 'markus', keys: ['desks.keep'], what: 'the version had changed' });
   assert.equal(M.actionView(entries[2]).versions.note, 'not confirmed');
   assert.equal(M.acceptActions({ schema: 'other', entries }), null);
@@ -1596,8 +1785,7 @@ test('change log: newest first; outcomes in plain words; malformed logs are refu
 });
 
 test('change log and send messages name every key the server can log as the page does; an unknown key stays as it is', () => {
-  const names = JSON.parse(readFileSync(new URL('../public/joe/fleet-config-actions.schema.json', import.meta.url))).$defs.action.properties.changedKeys.items.enum;
-  for (const key of names) assert.ok(M.isNamed(key) && M.keyName(key) !== key, key);
+  for (const key of auditNames) assert.ok(M.isNamed(key) && M.keyName(key) !== key, key);
   for (const f of M.FIELDS) assert.equal(M.keyName(f.key), f.label);
   assert.deepEqual(['mode', 'tools.[read-only]', 'secretSlots.[redacted]'].map(M.keyName), ['Mode', 'Connections', 'Secret references']);
   for (const key of ['desks.futureKey', 'constructor', 'toString']) { assert.equal(M.keyName(key), key); assert.equal(M.isNamed(key), false); }
@@ -1612,7 +1800,6 @@ test('change log and send messages name every key the server can log as the page
 });
 
 test('the rendered change log shows page names with the exact key as tooltip, and an unknown key in mono', async () => {
-  const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
   const { logHtml, SECTIONS } = await builders('settings.js', ['logHtml']);
   assert.equal(SECTIONS.find(s => s.id === 'set-mode').nav, M.keyName('mode'));
   const entry = { id: 'fa-1-aaaaaaaa', at: '2026-10-09T18:12:44.000Z', actor: 'markus', revBefore: 'fc-000011', revAfter: 'fc-000011',
@@ -1660,4 +1847,233 @@ test('JOED-158 p6: Saved-description refusal evaluates all whitespace-separated 
     assert.equal(runInNewContext(evaluated, { document }), false, JSON.stringify(value));
   }
   assert.equal(runInNewContext(evaluated, { document: { querySelectorAll: () => [] } }), true);
+});
+
+test('Account and cap reviews refuse decimals that would silently round or underflow', () => {
+  const snapshot = { accountStart: null, reason: 'unset' }, date = '2024-02-29';
+  for (const amount of ['70368744177664.01', '90071992547409,91']) {
+    const refused = M.reviewAccountStart({ amount, date: '2023-02-29' }, snapshot);
+    assert.deepEqual(Object.keys(refused.errors), ['amount', 'date']);
+    assert.match(refused.errors.amount, /exact cents/);
+    assert.equal(refused.value, undefined);
+  }
+  for (const amount of ['00000001,00', '000.01', '12.30', '90071992547409.90', '70368744177664,02']) {
+    assert.equal(M.reviewAccountStart({ amount, date }, snapshot).value.accountStart.amountEur, Number(amount.replace(',', '.')));
+  }
+  const key = 'desks.stage0.capEur';
+  for (const amount of ['1000000.00000000001', '0.100000000000000001', '0.' + '0'.repeat(324) + '1']) {
+    const r = M.review(M.edit(M.editState(design()), key, amount));
+    assert.equal(r.invalid, key);
+    assert.equal(r.s.draft[key], amount);
+    assert.match(r.error, /rounding/);
+    assert.equal(M.canSend(M.confirm(r.s, true)), false);
+  }
+  assert.equal(M.parseField(M.FIELD[key], '1000000,0000'), 1000000);
+});
+
+test('Settings ages partial feeds independently at the late and stopped boundaries', () => {
+  const feeds = {
+    data: { value: { receivedAt: valid.data.receivedAt, generatedAt: valid.data.generatedAt } },
+    history: { reason: 'refresh_failed' },
+    results: { value: valid.results },
+    'fleet-config': { value: design() },
+  };
+  const states = {
+    results: { state: 'fresh', ageSeconds: 0 },
+    'fleet-config': { state: 'stale', ageSeconds: 86400, reason: 'snapshot_stale' },
+  };
+  for (const [ms, state, tone] of [[59999, 'Fresh', 'ok'], [60000, 'Late', 'warn'],
+    [179999, 'Late', 'warn'], [180000, 'Stopped', 'bad']]) {
+    const now = new Date(Date.parse(valid.data.receivedAt) + ms).toISOString();
+    const rows = M.freshnessRows({ feeds, states, now });
+    assert.deepEqual(rows.map(r => [r.key, r.state, r.tone]), [
+      ['data', state, tone], ['history', 'Missing', 'bad'], ['results', 'Fresh', 'ok'],
+      ['fleet-config', 'Current', 'ok'], ['gateway', 'Unsure', 'warn'],
+    ], now);
+    assert.equal(rows[1].age, '—');
+    assert.equal(rows[4].reason, 'no check reported');
+    assert.deepEqual(M.freshnessSummary(rows), {
+      summary: ms === 180000 ? '2 of 5 checks current · Board data stopped, History missing.'
+        : `${ms < 60000 ? 3 : 2} of 5 checks current · History missing.`,
+      tone: 'bad',
+    });
+  }
+});
+
+test('Settings rejects malformed coverage bounds and unusable histories without losing sparse days', () => {
+  const closedAt = '2026-10-14T15:00:00.000Z', trades = [{ desk: 'joe', closedAt }];
+  for (const bad of [{ trackingStart: '2026-02-30' }, { generatedAt: 'bad' }, { receivedAt: null }, { generatedAt: '' }]) {
+    assert.equal(M.resultsCoverageSummary({ ...bad, trades }), null);
+    assert.equal(M.resultsCoverageSummary({ index: { meta: bad, trades: { n: 1, closedAt: [Date.parse(closedAt)], desk: [1] } } }), null);
+  }
+  assert.equal(M.resultsCoverageSummary({ trades }).count, 1);
+  const times = ['2000-01-01T10:00:00.000Z', closedAt];
+  const history = { value: { points: times.map(t => ({ t })) } };
+  assert.equal(M.historyCoverageSummary(history).days, 2);
+  assert.equal(M.historyCoverageSummary({ ...history, reason: 'auth_required' }), null);
+  assert.equal(M.historyCoverageSummary({ ...history, state: 'unavailable' }), null);
+  history.value.points.reverse();
+  assert.equal(M.historyCoverageSummary(history), null);
+  history.value.points[0] = history.value.points[1];
+  assert.equal(M.historyCoverageSummary(history), null);
+  const [first, last] = times.map(Date.parse);
+  for (const t of [[first], [first, NaN], [first, Infinity], [first, first], [last, first]]) {
+    const columns = { n: 2, t: new Float64Array(t), continuous: new Uint8Array([0, 1]) };
+    assert.equal(M.historyCoverageSummary({ value: { columns } }), null, `invalid History times ${t}`);
+  }
+});
+
+test('Conflicts and stored writes require the named version even after another edit or discard', () => {
+  const key = 'desks.maxBusyDesks', config = design();
+  const ready = M.confirm(M.review(M.edit(M.editState(config), key, '6')).s, true);
+  const busy = M.start(ready);
+  assert.equal(M.start(busy), busy);
+  assert.equal(M.discard(busy, another()), busy);
+  assert.equal(M.edit(busy, key, '8'), busy);
+  assert.equal(M.start(M.editState(config)).busy, false);
+  for (const status of [409, 500]) {
+    const result = M.sendOutcome(status, { currentRev: 'fc-000013' }, [key]);
+    const sent = M.finish(busy, result);
+    const edited = M.adopt(M.edit(sent, key, '8'), structuredClone(config));
+    assert.equal(M.bar(edited).buttons.review, false);
+    assert.match(M.review(edited).error, /version 13/);
+    assert.equal(M.canSend(M.confirm(M.review(edited).s, true)), false);
+    const discarded = M.discard(edited, config);
+    assert.equal(discarded.draft[key], status === 500 ? '6' : '5');
+    assert.equal(M.bar(M.edit(discarded, key, '9')).buttons.review, false);
+    const current = another(c => { c.desks.maxBusyDesks = 6; });
+    const retry = M.review(M.adopt(edited, current));
+    assert.equal(retry.error, null);
+    assert.equal(retry.s.config.rev, current.rev);
+    assert.equal(retry.s.draft[key], '8');
+    assert.equal(M.canSend(M.confirm(retry.s, true)), true);
+  }
+  const exhausted = M.edit(M.editState({ ...config, rev: 'fc-999999' }), key, '8');
+  assert.equal(M.nextRev('fc-999999'), null);
+  assert.match(M.review(exhausted).error, /limit/);
+  assert.equal(M.canSend(M.confirm(M.review(exhausted).s, true)), false);
+});
+
+test('A fleet refresh received during a write survives its older receipt, failure or discard', () => {
+  const key = 'desks.maxBusyDesks', ready = M.confirm(M.review(M.edit(M.editState(design()), key, '6')).s, true);
+  const newer = another(c => { c.rev = 'fc-000014'; c.desks.maxBusyDesks = 8; });
+  const busy = M.adopt(M.adopt(M.start(ready), newer), another());
+  assert.equal(busy.config.rev, 'fc-000012');
+  assert.equal(busy.latest, newer);
+  const written = another(c => { c.desks.maxBusyDesks = 6; });
+  for (const response of [{ ok: true, config: written }, { ok: false, stored: true, rev: written.rev }]) {
+    const s = M.finish(busy, { ...response, keys: [key] });
+    assert.equal(s.config, newer);
+    assert.equal(s.base[key], '8');
+    assert.equal(s.outcome.rev, written.rev);
+    assert.equal(M.adopt(s, written).config, newer, 'a late refresh cannot put the POST version back');
+    assert.equal(s.busy, false);
+    assert.equal(M.isDirty(s), false);
+  }
+  const failed = M.finish(busy, M.sendOutcome(0, null, [key]));
+  assert.equal(M.review(failed).s.config, newer);
+  assert.equal(M.review(failed).rows[0].overlap, true);
+  assert.equal(M.discard(failed, design()).config, newer);
+});
+
+async function openFleetEditor(t, config, name) {
+  const doc = editorDocument();
+  const store = new Map(), globals = {
+    document: doc, matchMedia: () => ({ matches: false }), fetch: globalThis.fetch,
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
+  const page = await builders('settings.js', ['buildSkeleton', 'toggleWindow', 'update', 'saveDraft', 'discardDraft', 'send', 'fleetReceipt'], name);
+  t.after(() => clearTimeout(page.toast.timer));
+  const { addTerms } = await import('../public/joe/ui.js');
+  addTerms(M.FIELD_TERMS);
+  page.buildSkeleton();
+  const ctx = { feeds: { 'fleet-config': { value: config } }, states: {}, now: valid.data.receivedAt };
+  page.renderSettings(ctx);
+  return { page, doc, ctx, store };
+}
+
+test('Wake windows can add a desk from a different window and undo its final removal after a tab switch', async t => {
+  const config = design(), key = 'cadence.wakeWindows';
+  config.cadence.wakeWindows[0].desks.push('east-2', 'constructor');
+  const { page, doc, ctx } = await openFleetEditor(t, config, 'new-desks');
+  const change = (i, d) => page.toggleWindow({ wdesk: String(i), d });
+  const windows = () => M.windowsOf(page.settingsState().draft[key]);
+  const button = () => doc.querySelector('[data-wdesk="1"][data-d="east-2"]');
+  assert.equal(button().getAttribute('aria-pressed'), 'false');
+  assert.equal(doc.querySelector('[data-wdesk="0"][data-d="constructor"]').textContent, 'constructor');
+  change(1, 'east-2');
+  assert.deepEqual(windows()[1].desks, ['joel', 'east-2']);
+  assert.equal(button().getAttribute('aria-pressed'), 'true');
+  change(0, 'east-2'); change(1, 'east-2');
+  page.renderSettings(ctx, 'system'); page.renderSettings(ctx, 'settings');
+  assert.equal(button().getAttribute('aria-pressed'), 'false');
+  change(1, 'east-2');
+  assert.deepEqual(windows()[1].desks, ['joel', 'east-2']);
+  const reviewed = M.review({ ...page.settingsState(), config });
+  assert.match(reviewed.rows[0].after, /constructor/);
+  assert.match(M.windowLines(windows()[0]).rest, /constructor/);
+  assert.deepEqual(reviewed.summary.deskOverrides, [{ desk: 'east-2', added: ['eu-morning'], removed: ['us-session'], changed: [] }]);
+
+  const full = design();
+  full.cadence.wakeWindows[0].desks = Array.from({ length: 32 }, (_, i) => 'desk-' + i);
+  page.update(M.editState(full));
+  change(0, 'j');
+  assert.deepEqual(windows(), full.cadence.wakeWindows);
+  assert.match(doc.querySelector('#toast').textContent, /at most 32/);
+  change(0, 'desk-0'); change(0, 'j');
+  assert.equal(windows()[0].desks.length, 32);
+  assert.ok(windows()[0].desks.includes('j'));
+});
+
+test('Fleet send locks controls, rejects mismatched receipts and keeps another tab’s draft during retry', async t => {
+  const config = design(), key = 'desks.maxBusyDesks';
+  const { page, doc, ctx, store } = await openFleetEditor(t, config, 'concurrent-send');
+  const draft = M.edit(M.editState(config), key, '7');
+  const ready = M.confirm(M.review(draft).s, true);
+  const candidate = M.buildCandidate(config, ready.base, ready.draft);
+  const written = withNextFleetRevision(candidate, config.rev);
+  const receipt = { ok: true, rev: written.rev, config: written };
+  const check = (body, status = 200) => page.fleetReceipt({ status, body }, candidate, [key]);
+  for (const bad of [{ ...receipt, rev: 'fc-000014' }, { ...receipt, config }, { ...receipt, config: another() },
+    { ...receipt, config: { ...written, updatedAt: 'bad' } }]) assert.equal(check(bad).ok, false);
+  assert.equal(check({ currentRev: config.rev }, 500).stored, undefined);
+  const reordered = Object.fromEntries(Object.entries(written).reverse());
+  assert.equal(check({ ...receipt, config: reordered }).ok, true);
+  assert.deepEqual(check({ ...receipt, action: { changedKeys: [null] } }).keys, [key]);
+
+  const calls = [];
+  globalThis.fetch = (_, init) => new Promise(resolve => calls.push({ init, resolve }));
+  page.update(ready); page.saveDraft();
+  const first = page.send();
+  await page.send();
+  assert.equal(calls.length, 1);
+  assert.equal(doc.querySelector('#grp-desks').inert, true);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { baseRev: config.rev, config: candidate });
+  calls[0].resolve(Response.json({ ...receipt, config: another() }));
+  await first;
+  assert.equal(doc.querySelector('#grp-desks').inert, false);
+  assert.equal(page.settingsState().draft[key], '7');
+  assert.equal(page.settingsState().confirmed, null);
+  assert.equal(page.settingsState().outcome.ok, false);
+  assert.ok(store.has(M.PREVIEW_KEY));
+  await page.send();
+  assert.equal(calls.length, 1, 'the retry requires review');
+  page.update(M.confirm(M.review({ ...page.settingsState(), config }).s, true));
+  const retry = page.send();
+  page.renderSettings(ctx, 'system');
+  const other = M.previewPayload(M.edit(M.editState(config), key, '8'));
+  store.set(M.PREVIEW_KEY, other);
+  calls[1].resolve(Response.json(receipt));
+  await retry;
+  assert.equal(page.settingsState().outcome.ok, true);
+  assert.equal(page.settingsState().config.rev, written.rev);
+  assert.equal(store.get(M.PREVIEW_KEY), other);
+  page.update(M.edit(M.editState(written), key, '9'));
+  page.discardDraft();
+  assert.equal(store.get(M.PREVIEW_KEY), other);
 });

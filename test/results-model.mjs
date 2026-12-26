@@ -8,10 +8,11 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as nodeModule from 'node:module';
 import { test } from 'node:test';
+import { immutableJson } from '../server/account-store.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import * as exactReference from './fixtures/results-exact-reference.mjs';
 import './results-page.mjs';
-import './results-layout.mjs';
+import { budgetResults } from './results-layout.mjs';
 import './results-symbol-fees.mjs';
 
 const mapped = (specifier, parentURL) => {
@@ -42,12 +43,21 @@ const { acceptRead } = await import('../contracts/read.mjs');
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
 const { panelStates } = await import('../contracts/panel-state.mjs');
 const hm = await import('../public/joe/history-model.js');
-const { designResults, largeResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } = await import('../scripts/browser/results.mjs');
+const { designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } = await import('../scripts/browser/results.mjs');
 const { scenario, preflightSnapshot } = await import('../scripts/browser/board.mjs');
 const { priorRollupBase, priorRollupPercent } = await import('./fixtures/period-base-reference.mjs');
 
-const fixture = name => JSON.parse(readFileSync(new URL(`../fixtures/results/${name}.json`, import.meta.url)));
-const realFixture = name => JSON.parse(readFileSync(new URL(`../fixtures/results/real/${name}.json`, import.meta.url)));
+// Share only immutable inputs. Each reader still builds its own transferable index.
+let design, hints;
+const designFixture = () => design ??= immutableJson(designResults());
+const hintFixture = () => hints ??= immutableJson(periodHintResults());
+const fixtureTexts = new Map();
+function fixture(name) {
+  if (!fixtureTexts.has(name)) fixtureTexts.set(name, readFileSync(new URL(`../fixtures/results/${name}.json`, import.meta.url), 'utf8'));
+  return JSON.parse(fixtureTexts.get(name));
+}
+const shellMarkup = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+const resultsCss = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 const ALL = ['j', 'joe', 'joel'];
 const E = euros => decimalUnits(String(euros));
 const today = '2026-10-14';
@@ -75,7 +85,7 @@ function record(days, trades = [], trackingStart = '2026-09-10', receivedAt = '2
 const histRow = (t, desks) => ({ t, desks: Object.fromEntries(Object.entries(desks).map(([id, [equity, basis]]) =>
   [id, { money: { equity: equity === null ? null : eurOf(equity) }, ...(basis ? { historyBasis: basis } : {}) }])), totals: {} });
 function withHistoryCloses(value, rows) {
-  const next = structuredClone(value), days = new Map(next.days.map(day => [day.date, day]));
+  const next = { ...value, days: structuredClone(value.days) }, days = new Map(next.days.map(day => [day.date, day]));
   for (const observed of hm.dailyEquityCloses(hm.toColumns(rows))) {
     const day = days.get(observed.date) ?? { date: observed.date, desks: {} };
     for (const [id, close] of Object.entries(observed.desks)) {
@@ -96,7 +106,7 @@ test('daily desk closes: real null-close payload uses exact History observations
     histRow('2026-10-22T10:00:00.000Z', { j: ['4990', 'j.paper.v2'], joe: ['5001', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
     histRow('2026-10-22T20:00:00.000Z', { j: ['5012.5517929', 'j.paper.v2'], joe: ['4996.68192921', 'joe.paper.v2'], joel: ['5000', 'joel.paper.v2'] }),
   ];
-  const value = withHistoryCloses(realFixture('2026-10-22-paper-proof'), rows);
+  const value = withHistoryCloses(fixture('real/2026-10-22-paper-proof'), rows);
   const checked = validateContract('results', value);
   assert.ok(checked.ok, JSON.stringify(checked.errors));
 
@@ -164,45 +174,25 @@ test('JOED-166 close coordinates: worker transfer preserves the next Vienna midn
   assert.deepEqual(curve.pts.filter(p => dates.includes(p.k) && !p.now && !p.edge).map(p => p.x), expected.slice(0, 3));
 });
 
-test('JOED-166 close coordinates: contract-valid extreme dates preserve indexing, worker replies and fallback results', { timeout: 5000 }, async () => {
-  const { createFeed } = await import('../public/joe/feed.js');
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch, realSelf = globalThis.self;
+test('JOED-166 close coordinates: contract-valid extreme dates preserve indexing, worker replies and fallback results', { timeout: 5000 }, async t => {
+  const read = await resultReadPaths(t);
   const ctx = ctxOf([E('5000'), E('5000'), E('5000')]);
-  try {
-    for (const name of ['empty', 'scratches']) for (const date of ['9999-12-31', '0100-01-01', '0999-12-31', '0000-01-01']) {
-      const value = fixture(name), before = M.indexResults(value);
-      value.days.push({ date, desks: {} });
-      assert.ok(validateContract('results', value).ok, `${name}: ${date} is contract-valid`);
-      const indexed = M.indexResults(value);
-      const transferred = structuredClone(indexed, { transfer: M.transferables(indexed) });
-      globalThis.fetch = async () => new Response(JSON.stringify(value), { headers: { 'X-Joe-Server-Now': value.receivedAt } });
-      const message = new Promise(resolve => {
-        globalThis.self = { postMessage: (data, transfer) => resolve(structuredClone(data, { transfer })) };
-      });
-      await import(`../public/joe/history-worker.js?joed166-extreme-${name}-${date}`);
-      self.onmessage({ data: 'results' });
-      const reply = await message;
-      assert.equal(reply.kind, 'results');
-      globalThis.Worker = undefined;
-      const feed = createFeed(() => {});
-      await feed.refreshResults();
-      assert.equal(feed.usesWorker(), false);
-      const cell = feed.select().states.results;
-      assert.equal(cell.state, 'fresh');
-      for (const ix of [transferred, reply.index, cell.value.index]) {
-        const at = ix.dates.indexOf(date);
-        assert.ok(at >= 0, 'the unused row is retained');
-        assert.deepEqual([...ix.close.state.slice(at * 3, at * 3 + 3)], [0, 0, 0], 'its desks remain empty');
-        assert.deepEqual(M.dayResult(ix, '2026-10-13', ALL), M.dayResult(before, '2026-10-13', ALL));
-        assert.deepEqual(roll(ix, 'week', today, ALL, ctx), roll(before, 'week', today, ALL, ctx));
-        const per = M.periodOf('week', today, today, ix.meta.trackingStart);
-        assert.deepEqual(M.curve(ix, per, ALL, ctx), M.curve(before, per, ALL, ctx));
-      }
+  for (const name of ['empty', 'scratches']) for (const date of ['9999-12-31', '0100-01-01', '0999-12-31', '0000-01-01']) {
+    const value = fixture(name), before = M.indexResults(value);
+    value.days.push({ date, desks: {} });
+    assert.ok(validateContract('results', value).ok, `${name}: ${date} is contract-valid`);
+    const indexed = M.indexResults(value);
+    const transferred = structuredClone(indexed, { transfer: M.transferables(indexed) });
+    const indexes = await read(value, `${name}-${date}`);
+    for (const ix of [transferred, ...indexes]) {
+      const at = ix.dates.indexOf(date);
+      assert.ok(at >= 0, 'the unused row is retained');
+      assert.deepEqual([...ix.close.state.slice(at * 3, at * 3 + 3)], [0, 0, 0], 'its desks remain empty');
+      assert.deepEqual(M.dayResult(ix, '2026-10-13', ALL), M.dayResult(before, '2026-10-13', ALL));
+      assert.deepEqual(roll(ix, 'week', today, ALL, ctx), roll(before, 'week', today, ALL, ctx));
+      const per = M.periodOf('week', today, today, ix.meta.trackingStart);
+      assert.deepEqual(M.curve(ix, per, ALL, ctx), M.curve(before, per, ALL, ctx));
     }
-  } finally {
-    globalThis.Worker = realWorker; globalThis.fetch = realFetch;
-    if (realSelf === undefined) delete globalThis.self;
-    else globalThis.self = realSelf;
   }
 });
 
@@ -211,64 +201,44 @@ for (const [name, instant, date] of [
   ['year-10000 rollover reproducer', '9999-12-31T23:00:00.000Z', '10000-01-01'],
   ['year-1 trade', '0001-06-15T10:00:00.000Z', '0001-06-15'],
   ['year-9999 final instant trade', '9999-12-31T23:59:59.999Z', '10000-01-01'],
-]) test(`JOED-168 extreme trades: ${name} survives indexing, worker transfer and main-thread fallback`, { timeout: 5000 }, async () => {
-  const { createFeed } = await import('../public/joe/feed.js');
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch, realSelf = globalThis.self;
+]) test(`JOED-168 extreme trades: ${name} survives indexing, worker transfer and main-thread fallback`, { timeout: 5000 }, async t => {
+  const read = await resultReadPaths(t);
   const ctx = ctxOf([E('5000'), E('5000'), E('5000')]);
   const coverageDate = instant.startsWith('9999-12-31T23:') ? null : instant.slice(0, 10);
-  try {
-    for (const fixtureName of ['empty', 'scratches']) for (const coverage of coverageDate ? ['absent', 'full', 'partial'] : ['absent']) {
-      const value = fixture(fixtureName), before = M.indexResults(value), trade = fixture('scratches').trades[0];
-      trade.id = 'rt-extreme1';
-      trade.openedAt = trade.closedAt = trade.fx.observedAt = instant;
-      value.trades.push(trade);
-      // An overflow into year 10000 has no schema-valid day row.
-      if (coverage !== 'absent') {
-        value.days.push({ ...closeDay(coverageDate, '5000'), coverage,
-          ...(coverage === 'partial' ? { partialReasons: ['history_gap'] } : {}) });
-      }
-      assert.ok(validateContract('results', value).ok, `${name}, ${coverage}: contract-valid trade`);
-      const indexed = M.indexResults(value);
-      const transferred = structuredClone(indexed, { transfer: M.transferables(indexed) });
-      assert.equal(indexed.close.at.byteLength, 0, 'close coordinates are transferred');
-      globalThis.fetch = async () => new Response(JSON.stringify(value), { headers: { 'X-Joe-Server-Now': value.receivedAt } });
-      const message = new Promise(resolve => {
-        globalThis.self = { postMessage: (data, transfer) => resolve(structuredClone(data, { transfer })) };
-      });
-      await import(`../public/joe/history-worker.js?joed166-fix2-${name}-${fixtureName}-${coverage}`);
-      self.onmessage({ data: 'results' });
-      const reply = await message;
-      assert.equal(reply.kind, 'results');
-      assert.ok(reply.index, 'the actual worker returns an index');
-      globalThis.Worker = undefined;
-      const feed = createFeed(() => {});
-      await feed.refreshResults();
-      assert.equal(feed.usesWorker(), false);
-      const cell = feed.select().states.results;
-      assert.equal(cell.state, 'fresh');
-      for (const ix of [transferred, reply.index, cell.value.index]) {
-        assertExactIndex(ix, exactReference.reference(value), `${name}, ${coverage}`);
-        const at = ix.dates.indexOf(date);
-        assert.ok(Number.isNaN(ix.close.at[at]), 'a nonmodern close coordinate is left uncached');
-        for (const k of before.dates) assert.equal(ix.close.at[ix.dates.indexOf(k)], before.close.at[before.dates.indexOf(k)], 'normal coordinates stay cached');
-        assert.equal(ix.trades.n, before.trades.n + 1);
-        assert.ok([...ix.trades.closedAt].includes(Date.parse(instant)));
-        assert.deepEqual(M.dayResult(ix, date, ALL), { count: 1, units: decimalUnits(trade.netEur.amount), net: unitsNumber(decimalUnits(trade.netEur.amount)) });
-        const actual = roll(ix, 'week', today, ALL, ctx), expected = roll(before, 'week', today, ALL, ctx);
-        // An earlier trade shifts internal array indexes; stable IDs and all money stay equal.
-        for (const key of ['best', 'worst']) {
-          if (actual[key]) delete actual[key].k;
-          if (expected[key]) delete expected[key].k;
-        }
-        assert.deepEqual(actual, expected);
-        const per = M.periodOf('week', today, today, ix.meta.trackingStart);
-        assert.deepEqual(M.curve(ix, per, ALL, ctx), M.curve(before, per, ALL, ctx));
-      }
+  for (const fixtureName of ['empty', 'scratches']) for (const coverage of coverageDate ? ['absent', 'full', 'partial'] : ['absent']) {
+    const value = fixture(fixtureName), before = M.indexResults(value), trade = fixture('scratches').trades[0];
+    trade.id = 'rt-extreme1';
+    trade.openedAt = trade.closedAt = trade.fx.observedAt = instant;
+    value.trades.push(trade);
+    // An overflow into year 10000 has no schema-valid day row.
+    if (coverage !== 'absent') {
+      value.days.push({ ...closeDay(coverageDate, '5000'), coverage,
+        ...(coverage === 'partial' ? { partialReasons: ['history_gap'] } : {}) });
     }
-  } finally {
-    globalThis.Worker = realWorker; globalThis.fetch = realFetch;
-    if (realSelf === undefined) delete globalThis.self;
-    else globalThis.self = realSelf;
+    assert.ok(validateContract('results', value).ok, `${name}, ${coverage}: contract-valid trade`);
+    const indexed = M.indexResults(value);
+    const transferred = structuredClone(indexed, { transfer: M.transferables(indexed) });
+    assert.equal(indexed.close.at.byteLength, 0, 'close coordinates are transferred');
+    const indexes = await read(value, `${name}-${fixtureName}-${coverage}`);
+    const expectedIndex = exactReference.reference(value);
+    for (const ix of [transferred, ...indexes]) {
+      assertExactIndex(ix, expectedIndex, `${name}, ${coverage}`);
+      const at = ix.dates.indexOf(date);
+      assert.ok(Number.isNaN(ix.close.at[at]), 'a nonmodern close coordinate is left uncached');
+      for (const k of before.dates) assert.equal(ix.close.at[ix.dates.indexOf(k)], before.close.at[before.dates.indexOf(k)], 'normal coordinates stay cached');
+      assert.equal(ix.trades.n, before.trades.n + 1);
+      assert.ok([...ix.trades.closedAt].includes(Date.parse(instant)));
+      assert.deepEqual(M.dayResult(ix, date, ALL), { count: 1, units: decimalUnits(trade.netEur.amount), net: unitsNumber(decimalUnits(trade.netEur.amount)) });
+      const actual = roll(ix, 'week', today, ALL, ctx), expected = roll(before, 'week', today, ALL, ctx);
+      // An earlier trade shifts internal array indexes; stable IDs and all money stay equal.
+      for (const key of ['best', 'worst']) {
+        if (actual[key]) delete actual[key].k;
+        if (expected[key]) delete expected[key].k;
+      }
+      assert.deepEqual(actual, expected);
+      const per = M.periodOf('week', today, today, ix.meta.trackingStart);
+      assert.deepEqual(M.curve(ix, per, ALL, ctx), M.curve(before, per, ALL, ctx));
+    }
   }
 });
 
@@ -279,37 +249,45 @@ test('JOED-166 differential reference: frozen 4b913c7 bytes stay pinned', () => 
   assert.equal(createHash('sha256').update(priorBytes).digest('hex'), '60a14349b927a17a0bd02efc508a5ebf6ceffaa2f3e13043bb574df03578dcbc');
 });
 
-// Exercise the actual worker handler and the actual feed fallback. Reusing
-// one worker per test also tests accepting successive indexes, not just cold
-// starts. No browser, replacement indexer or mocked acceptance boundary.
-async function resultReadPaths(tag) {
+function restoreGlobalsAfter(t, ...names) {
+  for (const name of names) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, name);
+    t.after(() => {
+      if (saved) Object.defineProperty(globalThis, name, saved);
+      else delete globalThis[name];
+    });
+  }
+}
+
+// A suite tag exercises successive indexes in one worker. The extreme-date
+// regressions pass a per-record tag instead to keep their cold starts.
+async function resultReadPaths(t, tag) {
   const { createFeed } = await import('../public/joe/feed.js');
-  const saved = { Worker: globalThis.Worker, fetch: globalThis.fetch, self: globalThis.self };
-  let handler;
-  globalThis.self = {};
-  await import(`../public/joe/history-worker.js?joed166-fix3-${tag}`);
-  handler = self.onmessage;
+  restoreGlobalsAfter(t, 'Worker', 'fetch', 'self');
   globalThis.Worker = undefined;
-  return {
-    async read(value) {
-      globalThis.fetch = async () => new Response(JSON.stringify(value), { headers: { 'X-Joe-Server-Now': value.receivedAt } });
-      const message = new Promise(resolve => { globalThis.self = { postMessage: (data, transfer) => resolve(structuredClone(data, { transfer })) }; });
-      handler({ data: 'results' });
-      const reply = await message;
-      assert.equal(reply.kind, 'results');
-      assert.ok(reply.index, 'the worker must return an accepted index');
-      const feed = createFeed(() => {});
+  async function loadWorker(name) {
+    globalThis.self = {};
+    await import(`../public/joe/history-worker.js?results-${name}`);
+    return self.onmessage;
+  }
+  const shared = tag && await loadWorker(tag);
+  return async (value, coldTag) => {
+    const handler = shared ?? await loadWorker(coldTag);
+    const body = JSON.stringify(value);
+    globalThis.fetch = async () => new Response(body, { headers: { 'X-Joe-Server-Now': value.receivedAt } });
+    let reply;
+    self.postMessage = (data, transfer) => { reply = structuredClone(data, { transfer }); };
+    await handler({ data: 'results' });
+    assert.equal(reply?.kind, 'results');
+    assert.ok(reply.index, 'the worker must return an accepted index');
+    const feed = createFeed(() => {});
+    try {
       await feed.refreshResults();
       assert.equal(feed.usesWorker(), false);
       const cell = feed.select().states.results;
       assert.equal(cell.state, 'fresh');
       return [reply.index, cell.value.index];
-    },
-    restore() {
-      globalThis.Worker = saved.Worker; globalThis.fetch = saved.fetch;
-      if (saved.self === undefined) delete globalThis.self;
-      else globalThis.self = saved.self;
-    },
+    } finally { feed.stop(); }
   };
 }
 
@@ -366,7 +344,7 @@ test('JOED-168 year zero: leap arithmetic, preceding BC day, periods and route r
   assert.equal(M.firstStep('0000-02-29'), '0000-02-01');
 });
 
-test('JOED-168 year zero and rollover: closes, percentage base, partial count and trades agree in both read paths', async () => {
+test('JOED-168 year zero and rollover: closes, percentage base, partial count and trades agree in both read paths', async t => {
   const value = record([
     closeDay('0000-01-01', '5001'), closeDay('0000-02-29', '5003'), closeDay('0001-01-01', '4999'),
     { ...closeDay('9999-12-31', '5100'), coverage: 'partial', partialReasons: ['history_gap'] },
@@ -376,26 +354,24 @@ test('JOED-168 year zero and rollover: closes, percentage base, partial count an
     tradeOf('rt-modern', 'joe', '2026-10-13T10:00:00.000Z', '-1'),
     tradeOf('rt-rollover', 'j', '9999-12-31T23:00:00.000Z', '2'),
   ], '0000-01-01');
-  const expected = exactReference.reference(value), paths = await resultReadPaths('zero-and-rollover');
+  const expected = exactReference.reference(value), read = await resultReadPaths(t, 'zero-and-rollover');
   const ctx = ctxOf([E('5100'), E('5000'), E('5000')], { today: '10000-01-02', nowMs: null });
-  try {
-    for (const ix of await paths.read(value)) {
-      assertExactIndex(ix, expected, 'zero and rollover');
-      assert.equal(M.closeUnits(ix, 0, '-0001-12-31'), E('5000'));
-      assert.equal(M.closeUnits(ix, 0, '0000-01-01'), E('5001'));
-      assert.equal(M.closeUnits(ix, 0, '0000-02-29'), E('5003'));
-      assert.equal(M.closeUnits(ix, 0, '0001-01-01'), E('4999'));
-      assert.equal(M.closeUnits(ix, 0, '10000-01-01'), E('5100'));
-      for (const date of ['0000-01-01', '0000-02-29', '0001-01-01', '10000-01-01']) for (const p of ['day', 'week', 'month', 'ytd', 'all']) {
-        const per = M.periodOf(p, date, ctx.today, value.trackingStart);
-        assert.deepEqual(M.rollup(ix, per, ALL, ctx), expected.rollup(per, ALL, ctx));
-      }
-      const per = M.periodOf('day', '10000-01-01', ctx.today, value.trackingStart);
-      assert.equal(M.periodBase(ix, ctx, per, ALL), E('15100'));
-      assert.equal(M.countPartialDays(ix, { start: '9999-12-31', end: '10000-01-02' }, ctx.today), 1);
-      assert.equal(M.curve(ix, per, ALL, ctx).day, true, 'the rollover day has a usable chart');
+  for (const ix of await read(value)) {
+    assertExactIndex(ix, expected, 'zero and rollover');
+    assert.equal(M.closeUnits(ix, 0, '-0001-12-31'), E('5000'));
+    assert.equal(M.closeUnits(ix, 0, '0000-01-01'), E('5001'));
+    assert.equal(M.closeUnits(ix, 0, '0000-02-29'), E('5003'));
+    assert.equal(M.closeUnits(ix, 0, '0001-01-01'), E('4999'));
+    assert.equal(M.closeUnits(ix, 0, '10000-01-01'), E('5100'));
+    for (const date of ['0000-01-01', '0000-02-29', '0001-01-01', '10000-01-01']) for (const p of ['day', 'week', 'month', 'ytd', 'all']) {
+      const per = M.periodOf(p, date, ctx.today, value.trackingStart);
+      assert.deepEqual(M.rollup(ix, per, ALL, ctx), expected.rollup(per, ALL, ctx));
     }
-  } finally { paths.restore(); }
+    const per = M.periodOf('day', '10000-01-01', ctx.today, value.trackingStart);
+    assert.equal(M.periodBase(ix, ctx, per, ALL), E('15100'));
+    assert.equal(M.countPartialDays(ix, { start: '9999-12-31', end: '10000-01-02' }, ctx.today), 1);
+    assert.equal(M.curve(ix, per, ALL, ctx).day, true, 'the rollover day has a usable chart');
+  }
 });
 
 for (const [name, instant, expectedKey] of [
@@ -403,28 +379,26 @@ for (const [name, instant, expectedKey] of [
   ['Codex year-999 mixed with a modern trade', '0999-06-15T10:00:00.000Z', '0999-06-15'],
   ['Codex astronomical year zero', '0000-01-01T00:00:00.000Z', '0000-01-01'],
   ['Codex 1890 LMT after midnight inside a UTC hour', '1890-06-15T22:55:00.000Z', '1890-06-16'],
-]) test(`JOED-168 exact reproducer: ${name}`, async () => {
+]) test(`JOED-168 exact reproducer: ${name}`, async t => {
   const value = record(['0000-01-01', '0001-01-01', '1000-01-01', '1890-06-15', '1890-06-16', '2026-10-13', '9999-12-31'].map(date => closeDay(date, '5000')),
     [tradeOf('rt-extreme1', 'j', instant, '0.01'), tradeOf('rt-modern', 'joe', '2026-10-13T10:00:00.000Z', '-1')], '1000-01-01');
-  const expected = exactReference.reference(value), paths = await resultReadPaths(name);
+  const expected = exactReference.reference(value), read = await resultReadPaths(t, name);
   assert.equal(M.viennaDate(Date.parse(instant)), expectedKey);
-  try {
-    for (const ix of await paths.read(value)) {
-      assertExactIndex(ix, expected, name);
-      assert.equal(M.tradesOn(ix, '2026-10-13', ALL)[0].id, 'rt-modern', 'mixed ordering keeps the modern trade visible');
-      for (const date of [...new Set([...expected.dates, '0000-01-01', '0001-01-01', '10000-01-01'])]) {
-        assert.deepEqual(M.dayResult(ix, date, ALL), expected.dayResult(date, ALL));
-        assert.deepEqual(M.tradesOn(ix, date, ALL), expected.tradesOn(date, ALL));
-        for (const p of ['day', 'week', 'month', 'all']) {
-          const per = M.periodOf(p, date, today, value.trackingStart);
-          assert.deepEqual(M.rollup(ix, per, ALL, ctxOf()), expected.rollup(per, ALL, ctxOf()));
-        }
+  for (const ix of await read(value)) {
+    assertExactIndex(ix, expected, name);
+    assert.equal(M.tradesOn(ix, '2026-10-13', ALL)[0].id, 'rt-modern', 'mixed ordering keeps the modern trade visible');
+    for (const date of [...new Set([...expected.dates, '0000-01-01', '0001-01-01', '10000-01-01'])]) {
+      assert.deepEqual(M.dayResult(ix, date, ALL), expected.dayResult(date, ALL));
+      assert.deepEqual(M.tradesOn(ix, date, ALL), expected.tradesOn(date, ALL));
+      for (const p of ['day', 'week', 'month', 'all']) {
+        const per = M.periodOf(p, date, today, value.trackingStart);
+        assert.deepEqual(M.rollup(ix, per, ALL, ctxOf()), expected.rollup(per, ALL, ctxOf()));
       }
-      assert.equal(roll(ix, 'week', '1001-01-01').trades, 0, 'year 10000 never enters week 1000-12-29..1001-01-04');
-      const future = ctxOf(null, { today: '10000-01-02', nowMs: null });
-      assert.deepEqual(roll(ix, 'week', expectedKey, ALL, future), expected.rollup(M.periodOf('week', expectedKey, future.today, value.trackingStart), ALL, future));
     }
-  } finally { paths.restore(); }
+    assert.equal(roll(ix, 'week', '1001-01-01').trades, 0, 'year 10000 never enters week 1000-12-29..1001-01-04');
+    const future = ctxOf(null, { today: '10000-01-02', nowMs: null });
+    assert.deepEqual(roll(ix, 'week', expectedKey, ALL, future), expected.rollup(M.periodOf('week', expectedKey, future.today, value.trackingStart), ALL, future));
+  }
 });
 
 test('JOED-166 modern window: Vienna bounds exclude both adjacent instants and cache only 1950–2199 closes', () => {
@@ -466,7 +440,10 @@ test('JOED-166 modern switches: curves consume transferred coordinates and spars
 
 const DIFFERENTIAL_SEED = 0x166f3003;
 const DIFFERENTIAL_CASES = 2000;
-test('JOED-166/168 differential property: 2000 seeded payloads use frozen modern and exact extreme references in worker and fallback', { timeout: 120000 }, async () => {
+test('JOED-166/168 differential property: 2000 seeded payloads use frozen modern and exact extreme references in worker and fallback', { timeout: 120000 }, async t => {
+  // Compare both indexes at the fixture receipt. A host pause between
+  // refreshResults and select would otherwise age the fallback past 60 s.
+  t.mock.method(performance, 'now', () => 0);
   let state = DIFFERENTIAL_SEED;
   const random = () => { state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return (state >>> 0) / 4294967296; };
   const pick = values => values[Math.floor(random() * values.length)];
@@ -480,84 +457,93 @@ test('JOED-166/168 differential property: 2000 seeded payloads use frozen modern
     '2026-03-29T00:59:59.999Z', '2026-03-29T01:00:00.000Z', '2026-10-25T01:00:00.000Z',
     '2199-12-31T22:59:59.999Z', '2199-12-31T23:00:00.000Z',
     '9999-12-31T23:00:00.000Z', '9999-12-31T23:59:59.999Z'];
-  const paths = await resultReadPaths('property');
-  try {
-    for (let c = 0; c < DIFFERENTIAL_CASES; c++) {
-      // Every fourth case is modern-only; others mix a required edge, an
-      // arbitrary instant anywhere in the schema, and modern trades. Extra
-      // early-year sampling covers 0–999 densely, including Date.UTC's 0–99.
-      const modern = () => instant(Date.parse('1949-12-31T23:00:00.000Z'), Date.parse('2199-12-31T22:59:59.999Z'));
-      const times = c % 4 === 0 ? [modern(), modern()] : [edges[c % edges.length], instant(min, max), modern(),
-        instant(min, Date.parse('0999-12-31T23:59:59.999Z'))];
-      for (let n = Math.floor(random() * 5); n > 0; n--) times.push(c % 4 === 0 ? modern() : instant(min, max));
-      const trades = times.map((at, i) => tradeOf(`rt-${c}-${i}`, pick(ALL), at,
-        pick(['0', '0.0049', '-0.0049', '0.005', '-0.005', '0.01', '-1.23456789', '999999999999.12345678']), pick(['0', '0.1'])));
-      // Shuffle input order independently of close time and preserve ties.
-      if (c % 7 === 0) trades.push({ ...structuredClone(trades[0]), id: `rt-${c}-tie` });
-      for (let i = trades.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [trades[i], trades[j]] = [trades[j], trades[i]]; }
-      const dates = [...new Set(['2026-10-13', ...times.filter(() => random() < 0.6).map(at => at.slice(0, 10))])];
-      const days = dates.map(date => {
-        if (random() < 0.25) return { date, desks: {}, coverage: 'partial', partialReasons: ['history_gap'] };
-        const d = closeDay(date, pick(['5000', '4999.995', '5001.23456789', null]), pick(['5000', null]), pick(['5000', null]));
-        if (random() < 0.3) { d.coverage = 'partial'; d.partialReasons = ['history_gap']; }
-        return d;
-      });
-      const value = record(days, trades, pick(dates));
-      value.seq = c + 1;
-      if (c % 3 === 0) value.missingDays = [pick(dates)];
-      assert.ok(validateContract('results', value).ok, `seed ${DIFFERENTIAL_SEED}, case ${c}: contract-valid`);
-      const modernOnly = c % 4 === 0;
-      const expected = modernOnly ? prior.indexResults(value) : exactReference.reference(value);
-      const indexes = await paths.read(value);
-      indexes.push(structuredClone(M.indexResults(value), { transfer: [] }));
-      assert.deepEqual(indexes[0], indexes[1], `case ${c}: worker and main-thread index agree`);
-      assert.deepEqual(indexes[0], indexes[2], `case ${c}: direct index agrees`);
-      if (modernOnly) for (const ix of indexes) assertPriorIndex(ix, expected, `case ${c}`);
-      else assertExactIndex(indexes[0], expected, `case ${c}`);
-      const queries = [...new Set([...expected.dates, ...dates, ...dates.flatMap(k => [exactReference.addDays(k, -1), exactReference.addDays(k, 1)])])];
-      // Short windows exercise lazy historical chart coordinates, without
-      // drawing thousands of years between unrelated trades.
-      for (const anchor of ['2026-10-13', dates[dates.length - 1]]) {
-        const per = M.periodOf('week', anchor, today, value.trackingStart);
-        const actual = M.curve(indexes[0], per, ALL, ctxOf());
-        assert.deepEqual(actual, M.curve(indexes[1], per, ALL, ctxOf()), `case ${c}: worker/fallback curve`);
-        if (modernOnly) assert.deepEqual(actual, prior.curve(expected, per, ALL, ctxOf()), `case ${c}: frozen modern curve`);
-        else for (const pt of actual.pts) if (pt.k && !pt.edge && !pt.now) {
-          const next = exactReference.addDays(pt.k, 1);
-          // The modern chart path, including its 1980 midnight-gap policy,
-          // remains frozen by the brief; exact conversion covers extremes.
-          const wanted = M.isModernResultsDate(next) ? prior.viennaMidnight(next) : exactReference.midnight(next);
-          assert.equal(pt.x, wanted, `case ${c}: close coordinate ${pt.k}`);
-        }
+  const read = await resultReadPaths(t, 'property');
+  for (let c = 0; c < DIFFERENTIAL_CASES; c++) {
+    // Every fourth case is modern-only; others mix a required edge, an
+    // arbitrary instant anywhere in the schema, and modern trades. Extra
+    // early-year sampling covers 0–999 densely, including Date.UTC's 0–99.
+    const modern = () => instant(Date.parse('1949-12-31T23:00:00.000Z'), Date.parse('2199-12-31T22:59:59.999Z'));
+    const times = c % 4 === 0 ? [modern(), modern()] : [edges[c % edges.length], instant(min, max), modern(),
+      instant(min, Date.parse('0999-12-31T23:59:59.999Z'))];
+    for (let n = Math.floor(random() * 5); n > 0; n--) times.push(c % 4 === 0 ? modern() : instant(min, max));
+    const trades = times.map((at, i) => tradeOf(`rt-${c}-${i}`, pick(ALL), at,
+      pick(['0', '0.0049', '-0.0049', '0.005', '-0.005', '0.01', '-1.23456789', '999999999999.12345678']), pick(['0', '0.1'])));
+    // Shuffle input order independently of close time and preserve ties.
+    if (c % 7 === 0) trades.push({ ...trades[0], id: `rt-${c}-tie` });
+    for (let i = trades.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [trades[i], trades[j]] = [trades[j], trades[i]]; }
+    const dates = [...new Set(['2026-10-13', ...times.filter(() => random() < 0.6).map(at => at.slice(0, 10))])];
+    const days = dates.map(date => {
+      if (random() < 0.25) return { date, desks: {}, coverage: 'partial', partialReasons: ['history_gap'] };
+      const d = closeDay(date, pick(['5000', '4999.995', '5001.23456789', null]), pick(['5000', null]), pick(['5000', null]));
+      if (random() < 0.3) { d.coverage = 'partial'; d.partialReasons = ['history_gap']; }
+      return d;
+    });
+    const value = record(days, trades, pick(dates));
+    value.seq = c + 1;
+    if (c % 3 === 0) value.missingDays = [pick(dates)];
+    assert.ok(validateContract('results', value).ok, `seed ${DIFFERENTIAL_SEED}, case ${c}: contract-valid`);
+    const modernOnly = c % 4 === 0;
+    const expected = modernOnly ? prior.indexResults(value) : exactReference.reference(value);
+    const indexes = await read(value);
+    indexes.push(M.indexResults(value));
+    assert.deepEqual(indexes[0], indexes[1], `case ${c}: worker and main-thread index agree`);
+    assert.deepEqual(indexes[0], indexes[2], `case ${c}: direct index agrees`);
+    if (modernOnly) for (const ix of indexes) assertPriorIndex(ix, expected, `case ${c}`);
+    else assertExactIndex(indexes[0], expected, `case ${c}`);
+    const queries = [...new Set([...expected.dates, ...dates, ...dates.flatMap(k => [exactReference.addDays(k, -1), exactReference.addDays(k, 1)])])];
+    // Short windows exercise lazy historical chart coordinates, without
+    // drawing thousands of years between unrelated trades.
+    for (const anchor of ['2026-10-13', dates[dates.length - 1]]) {
+      const per = M.periodOf('week', anchor, today, value.trackingStart);
+      const actual = M.curve(indexes[0], per, ALL, ctxOf());
+      assert.deepEqual(actual, M.curve(indexes[1], per, ALL, ctxOf()), `case ${c}: worker/fallback curve`);
+      if (modernOnly) assert.deepEqual(actual, prior.curve(expected, per, ALL, ctxOf()), `case ${c}: frozen modern curve`);
+      else for (const pt of actual.pts) if (pt.k && !pt.edge && !pt.now) {
+        const next = exactReference.addDays(pt.k, 1);
+        // The modern chart path, including its 1980 midnight-gap policy,
+        // remains frozen by the brief; exact conversion covers extremes.
+        const wanted = M.isModernResultsDate(next) ? prior.viennaMidnight(next) : exactReference.midnight(next);
+        assert.equal(pt.x, wanted, `case ${c}: close coordinate ${pt.k}`);
       }
-      const contexts = [ctxOf(), ctxOf([E('5001'), null, E('4999')], { today: pick(expected.dates), nowMs: null }),
-        ctxOf([E('5000'), E('5000'), E('5000')], { today: '10000-01-02', nowMs: null })];
-      const desks = [ALL, [pick(ALL)], c % 2 ? ['j', 'joe'] : ['joe', 'joel']];
-      for (const ctx of contexts) for (const selected of desks) {
-        const periods = new Map();
-        for (const date of queries) {
-          const wantedDay = modernOnly ? prior.dayResult(expected, date, selected) : expected.dayResult(date, selected);
-          const wantedTrades = modernOnly ? prior.tradesOn(expected, date, selected) : expected.tradesOn(date, selected);
-          assert.deepEqual(M.dayResult(indexes[0], date, selected), wantedDay, `case ${c}: day ${date}`);
-          assert.deepEqual(M.tradesOn(indexes[0], date, selected), wantedTrades, `case ${c}: tradesOn ${date}`);
-          for (const p of ['day', 'week', 'month', 'ytd', 'all']) {
-            const per = M.periodOf(p, date, ctx.today, value.trackingStart);
-            // The frozen oracle covers modern-only contexts; the independent
-            // civil reference covers overflow contexts even for modern trades.
-            if (modernOnly && ctx.today.length === 10) assert.deepEqual(per, prior.periodOf(p, date, ctx.today, value.trackingStart));
-            else assert.deepEqual({ start: per.start, end: per.end }, exactReference.span(p, date, ctx.today, value.trackingStart));
-            periods.set(`${p}:${per.start}:${per.end}`, per);
-          }
-        }
-        const oracle = modernOnly && ctx.today.length !== 10 ? exactReference.reference(value) : expected;
-        for (const per of periods.values()) {
-          const wanted = modernOnly && ctx.today.length === 10 ? prior.rollup(expected, per, selected, ctx) : oracle.rollup(per, selected, ctx);
-          assert.deepEqual(M.rollup(indexes[0], per, selected, ctx), wanted,
-            `seed ${DIFFERENTIAL_SEED}, case ${c}: ${per.p} ${per.start}..${per.end}`);
+    }
+    const contexts = [ctxOf(), ctxOf([E('5001'), null, E('4999')], { today: pick(expected.dates), nowMs: null }),
+      ctxOf([E('5000'), E('5000'), E('5000')], { today: '10000-01-02', nowMs: null })];
+    const desks = [ALL, [pick(ALL)], c % 2 ? ['j', 'joe'] : ['joe', 'joel']];
+    // Day reads have no board clock. Period boundaries have no desk filter.
+    // Only the rollups need the full product of both sets of inputs.
+    for (const selected of desks) for (const date of queries) {
+      const wantedDay = modernOnly ? prior.dayResult(expected, date, selected) : expected.dayResult(date, selected);
+      const wantedTrades = modernOnly ? prior.tradesOn(expected, date, selected) : expected.tradesOn(date, selected);
+      assert.deepEqual(M.dayResult(indexes[0], date, selected), wantedDay, `case ${c}: day ${date}`);
+      assert.deepEqual(M.tradesOn(indexes[0], date, selected), wantedTrades, `case ${c}: tradesOn ${date}`);
+    }
+    // The independent civil reference also covers overflow contexts for modern trades.
+    const civil = modernOnly ? exactReference.reference(value) : expected;
+    const past = new Map();
+    for (const ctx of contexts) {
+      const frozen = modernOnly && ctx.today.length === 10;
+      const periods = new Map();
+      for (const date of queries) for (const p of ['day', 'week', 'month', 'ytd', 'all']) {
+        const per = M.periodOf(p, date, ctx.today, value.trackingStart);
+        if (frozen) assert.deepEqual(per, prior.periodOf(p, date, ctx.today, value.trackingStart));
+        else assert.deepEqual({ start: per.start, end: per.end }, exactReference.span(p, date, ctx.today, value.trackingStart));
+        periods.set(`${p}:${per.start}:${per.end}`, per);
+      }
+      const todayOrdinal = exactReference.ordinal(ctx.today);
+      for (const [key, per] of periods) {
+        // A completed period uses only recorded closes (no intraday inputs
+        // here). Reuse its raw-record scan, never the production rollup.
+        const closed = !frozen && exactReference.ordinal(per.end) < todayOrdinal;
+        const wanted = (closed && past.get(key)) || desks.map(selected => frozen
+          ? prior.rollup(expected, per, selected, ctx) : civil.rollup(per, selected, ctx));
+        if (closed) past.set(key, wanted);
+        for (const [i, selected] of desks.entries()) {
+          assert.deepEqual(M.rollup(indexes[0], per, selected, ctx), wanted[i],
+            `seed ${DIFFERENTIAL_SEED}, case ${c}: ${key} ${selected} as of ${ctx.today}`);
         }
       }
     }
-  } finally { paths.restore(); }
+  }
 });
 
 test('JOED-30 results: partial dates, empty desks and nullable summaries validate and survive worker transfer', () => {
@@ -579,8 +565,8 @@ test('fixtures: every results fixture is a valid served v2 contract', () => {
     const r = validateContract('results', fixture(name));
     assert.ok(r.ok, `${name}: ${JSON.stringify(r.errors)}`);
   }
-  const design = designResults();
-  assert.ok(validateContract('results', design).ok, JSON.stringify(validateContract('results', design).errors));
+  const checked = validateContract('results', designFixture());
+  assert.ok(checked.ok, JSON.stringify(checked.errors));
 });
 
 test('decimal: exact multiplication, division and half-away rounding; no binary floating point', () => {
@@ -602,7 +588,7 @@ test('fx: each trade’s gross is its quantity times the price move at the close
   for (const name of ['scratches', 'no-losers', 'drawdown', 'dst-weeks', 'exact-decimals']) {
     for (const t of fixture(name).trades) assert.equal(M.grossFromFx(t), decimalUnits(t.grossEur.amount), `${name} ${t.id}`);
   }
-  for (const t of designResults().trades) assert.equal(M.grossFromFx(t), decimalUnits(t.grossEur.amount), `design ${t.id}`);
+  for (const t of designFixture().trades) assert.equal(M.grossFromFx(t), decimalUnits(t.grossEur.amount), `design ${t.id}`);
   // A short gains when the price falls.
   const short = fixture('no-losers').trades.find(t => t.side === 'short');
   assert.ok(M.grossFromFx(short) > 0n);
@@ -625,6 +611,81 @@ test('win rate with scratches: ±€ 0,005 decides; ±€ 0,0049 and € 0 are f
   assert.equal(R.units.fees, E('2.8')); assert.equal(R.units.gross, E('4.795'));
   assert.equal(R.units.gross - R.units.fees, R.units.realised, 'gross − fees = realised');
   assert.equal(R.bestDay.date, '2026-10-13'); assert.equal(R.worstDay.date, '2026-10-13');
+});
+
+test('Results keeps sparse closes, genuine zeros and tied trades distinct over three years', () => {
+  const first = '2023-01-03', last = '2026-01-05', at = last + 'T13:00:00.000Z';
+  const opening = closeDay(first, '5010', '0', '4990'), closing = closeDay(last, '5030');
+  delete closing.desks.joe;
+  delete closing.desks.joel;
+  const gap = { date: '2024-02-29', desks: {}, coverage: 'partial', partialReasons: ['history_gap'] };
+  const value = record([closing, gap, opening], [
+    tradeOf('rt-b', 'j', at, '1.00000001'), tradeOf('rt-a', 'j', at, '1.00000001'),
+    tradeOf('rt-early', 'joel', first + 'T15:00:00.000Z', '2.00000002'),
+  ], first);
+  const original = structuredClone(value), ix = M.indexResults(value);
+  const per = M.periodOf('month', last, today, first), desks = Object.freeze(['joel', 'joe', 'j']);
+  const before = structuredClone(ix);
+  assert.equal(M.periodBase(ix, ctxOf(), per, desks), E('10000'));
+  const result = M.rollup(ix, per, desks, ctxOf());
+  assert.deepEqual([result.units.net, result.units.realised, result.trades, result.days, result.best.id],
+    [E('20'), E('2.00000002'), 2, 1, 'rt-a']);
+  const all = { p: 'all', start: first, end: last };
+  const profile = M.tradeProfile(ix, all, desks, today);
+  assert.deepEqual([profile.incomplete, profile.cadence.days, profile.cadence.best.date, profile.cadence.worst.date],
+    [true, 2, first, last]);
+  assert.deepEqual(profile.byDesk.map(row => row.desk), ['j', 'joel']);
+  assert.deepEqual(M.tradeProfile(M.indexResults({ ...value, trades: value.trades.toReversed() }), all, ALL, today), profile);
+  assert.equal(M.curve(ix, all, desks, ctxOf()).pts.filter(p => p.gap).length, 1);
+  assert.equal(M.dayResult(ix, gap.date, desks).count, 0);
+  assert.equal(roll(ix, 'all', today, ALL, ctxOf([E('5030'), 0n])).net, null, 'no carried value for a missing live desk');
+  assert.deepEqual(ix, before);
+  assert.deepEqual(value, original);
+  gap.partialReasons.push('fx_missing');
+  assert.deepEqual(ix.partialDetails.get(gap.date).partialReasons, ['history_gap'], 'the index owns its coverage evidence');
+});
+
+test('Results rejects retired, empty and duplicate selections consistently across money and trade reports', () => {
+  const k = '2026-10-13', per = M.periodOf('day', k, today);
+  const ix = M.indexResults(record([closeDay(k, '5001'), closeDay(today, '6000')], [tradeOf('rt-one', 'j', k + 'T14:00:00.000Z', '1')]));
+  const cols = hm.toColumns([histRow(k + 'T14:00:00.000Z', { j: ['5001', 'j.a'] })]);
+  for (const ids of [[], ['j', 'j'], ['j', 'retired'], ['constructor'], Array(1), null]) {
+    const ctx = M.moneyContext(ix, { ...ctxOf(), cols }, per, ids);
+    const result = M.rollup(ix, per, ids, ctx);
+    assert.deepEqual([result.net, result.dd, result.trades, result.empty], [null, null, 0, false]);
+    assert.equal(M.periodBase(ix, ctx, per, ids), null);
+    assert.deepEqual(M.curve(ix, per, ids, ctx).pts, []);
+    assert.deepEqual(M.intraday(cols, k, ids), { pts: [], cut: null });
+    assert.deepEqual(M.tradesOn(ix, k, ids), []);
+    assert.deepEqual(M.dayResult(ix, k, ids), { count: 0, units: 0n, net: 0 });
+    assert.equal(M.maxAbsDay(ix, ids), 0n);
+    assert.equal(M.tradeProfile(ix, per, ids, today).count, 0);
+    assert.deepEqual(M.feesBySymbol(ix, per, ids, today).rows, []);
+  }
+  assert.equal(M.closeUnits(ix, 3, k), null, 'an invalid column must not alias the next day');
+});
+
+test('Results averages and win rates require exact units and nonnegative integer counts', () => {
+  for (const bad of [null, undefined, -1, 0.5, '2', NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(M.meanTrade(1n, bad), null);
+    assert.equal(M.winRate(bad, 1), null);
+    assert.equal(M.winRate(1, bad), null);
+  }
+  for (const bad of [null, undefined, 0, NaN, Infinity]) assert.equal(M.meanTrade(bad, 1), null);
+  assert.equal(M.meanTrade(-1n, 2), 0n);
+  assert.equal(M.meanTrade(E('-0.01'), 2), E('-0.01'));
+  assert.equal(M.winRate(-0, 0), null);
+  assert.equal(M.winRate(0, 2), 0);
+  assert.equal(M.winRate(1, 7), 13);
+});
+
+test('Results retains the exact euro dip but requires a positive peak for its percentage', () => {
+  for (const peak of ['0', '-1', '0.00000001']) {
+    const ix = M.indexResults(record([closeDay('2026-10-13', peak)]));
+    const r = roll(ix, 'day', today, ['j'], ctxOf([E(peak) - E('1')]));
+    assert.equal(r.units.dd, E('-1'));
+    assert.equal(r.ddPct, E(peak) > 0n ? -10000000000 : null);
+  }
 });
 
 test('profit factor with no losers: none, and no average loss; winners still count', () => {
@@ -755,7 +816,7 @@ test('Results distinguishes the two Vienna 02:30 close times on the fallback day
 });
 
 test('calendar: a day is Σ net of its trades; tints are quarters of the largest day; a day lists exactly its trades', () => {
-  const ix = M.indexResults(designResults());
+  const ix = M.indexResults(designFixture());
   const max = M.maxAbsDay(ix, ALL);
   assert.ok(max > 0n);
   let seen = 0;
@@ -778,7 +839,7 @@ test('calendar: a day is Σ net of its trades; tints are quarters of the largest
 });
 
 test('by desk: J, Joe and Joel add up to the total for every number that adds', () => {
-  const ix = M.indexResults(designResults());
+  const ix = M.indexResults(designFixture());
   const now = [E('4987.42'), E('4983.46'), E('5026.30')];
   for (const p of ['day', 'week', 'month', 'ytd', 'all']) {
     const ctx = ctxOf(now);
@@ -808,12 +869,12 @@ test('periods: plain labels, Monday weeks, the stepper between 1 Aug and today',
 });
 
 test('kept holdings: a record that trades a symbol on the kept list is held back', () => {
-  const ix = M.indexResults(designResults());
+  const ix = M.indexResults(designFixture());
   assert.deepEqual(M.keptInRecord(ix, ['SXR8', 'TSLA']), [], 'the record never trades the safety floor');
   const symbol = ix.symbols[0];
   assert.deepEqual(M.keptInRecord(ix, ['SXR8', 'TSLA', symbol]), [symbol], 'a symbol later added to the kept list');
   // The contract itself rejects the two mandatory kept symbols.
-  const bad = structuredClone(fixture('no-losers'));
+  const bad = fixture('no-losers');
   bad.trades[0].symbol = 'TSLA';
   assert.equal(validateContract('results', bad).ok, false);
 });
@@ -835,6 +896,10 @@ test('hero chart: the result so far from € 0, one point per session close, tod
   assert.deepEqual(day.pts.map(p => [new Date(p.x).toISOString().slice(11, 16), p.v]), [['13:30', 0], ['14:00', 2], ['17:00', 1], ['17:42', 3]], 'from the open (flat before it), each point, then now');
   const late = M.curve(ix, M.periodOf('day', today, today, ix.meta.trackingStart), ['j'], ctxOf([E('5004'), null, null], { intraday: [...quiet, moved('11:00', '5000.5')].sort((a, b) => a.t - b.t) }));
   assert.equal(new Date(late.pts[0].x).toISOString().slice(11, 16), '06:00', 'a change before the open widens the window');
+  const tiny = M.curve(ix, M.periodOf('day', today, today), ['j'], ctxOf([E('5003')], {
+    intraday: [flat('06:00'), moved('11:00', '5000.00000001'), ...quiet.slice(2)],
+  }));
+  assert.deepEqual(tiny.pts.slice(0, 2).map(p => p.u), [0n, 1n], 'a pre-open move survives even when both chart values round to zero');
   const blind = M.curve(ix, M.periodOf('day', today, today, ix.meta.trackingStart), ['j'], ctxOf([null, null, null]));
   assert.deepEqual(blind.pts, [], 'no money now and no intraday: nothing drawn, nothing invented');
 });
@@ -861,11 +926,11 @@ test('Results Day chart: keep intraday points and add only a distinct, exact clo
 });
 
 test('the worker’s index arrives intact by transfer', () => {
-  const ix = M.indexResults(designResults());
+  const ix = M.indexResults(designFixture());
   const copy = structuredClone(ix, { transfer: M.transferables(ix) });
   const R = roll(copy, 'all', today, ALL, ctxOf([E('4987.42'), E('4983.46'), E('5026.30')]));
   assert.ok(R.trades > 20);
-  assert.equal(M.trade(copy, 0).id, designResults().trades.slice().sort((a, b) => Date.parse(a.closedAt) - Date.parse(b.closedAt) || (a.id < b.id ? -1 : 1))[0].id);
+  assert.equal(M.trade(copy, 0).id, designFixture().trades.slice().sort((a, b) => Date.parse(a.closedAt) - Date.parse(b.closedAt) || (a.id < b.id ? -1 : 1))[0].id);
 });
 
 test('read: results keeps last good on a failed refresh and says no data before the first push', () => {
@@ -959,6 +1024,63 @@ test('basis: a change of bookkeeping basis is shown as such, never as a result, 
   assert.deepEqual(view('week', ['j'], today, moved).R.cut, { desks: ['j'], at: nowMs });
   assert.equal(view('week', ['j'], '2026-10-07', moved).R.cut, null, 'last week ended before it');
   assert.deepEqual(M.basisCuts(cols, { ...snap('j.c'), j: null }, nowMs), inputs.cuts, 'no money now: no basis now to compare');
+});
+
+test('Results basis and intraday reads tolerate a missing desk column and reject damaged observations', () => {
+  const times = ['13:00', '14:00', '15:00'].map(h => today + 'T' + h + ':00.000Z');
+  const cols = hm.toColumns(times.map((t, i) => histRow(t, { j: [String(i), 'j.a'], joe: ['10', 'joe.a'] })));
+  delete cols.desks.joel;
+  assert.deepEqual(M.basisCuts(cols), []);
+  assert.deepEqual(M.intraday(cols, today, ALL), { pts: [], cut: null });
+  const read = () => M.intraday(cols, today, ['joe', 'j']).pts.map(p => p.units);
+  assert.deepEqual(read(), [E('10'), E('11'), E('12')]);
+  for (const bad of [NaN, Infinity, -Infinity, undefined]) {
+    cols.desks.j.equityUnits[1] = bad;
+    assert.deepEqual(read(), [E('10'), E('12')]);
+  }
+  cols.desks.j.equityUnits[1] = E('1');
+  cols.desks.j.equity[1] = Infinity;
+  assert.deepEqual(read(), [E('10'), E('12')]);
+});
+
+test('Results cuts and intraday observations stop at the board clock, including fractional milliseconds', () => {
+  const at = Date.parse(today + 'T14:00:00.000Z');
+  const cols = hm.toColumns(['5000', '5002', '1'].map((value, i) =>
+    histRow(new Date(at + i).toISOString(), { j: [value, i < 2 ? 'j.a' : 'j.b'] })));
+  const ix = M.indexResults(record([])), per = M.periodOf('day', today, today), desks = ['j'];
+  const inputs = ctxOf([E('5002')], { nowMs: at + 1.5, cols, cuts: M.basisCuts(cols) });
+  const ctx = M.moneyContext(ix, inputs, per, desks);
+  assert.equal(ctx.cut, null);
+  assert.deepEqual(ctx.intraday.map(p => p.t), [at, at + 1]);
+  assert.equal(M.rollup(ix, per, desks, ctx).dd, 0);
+  assert.deepEqual(M.moneyContext(ix, { ...inputs, nowMs: at + 2 }, per, desks).cut, { desks, at: at + 2 });
+  inputs.cuts[0].at = 0;
+  assert.equal(M.basisCuts(cols)[0].at, at + 2, 'a previous caller cannot alter cached evidence');
+  assert.equal(M.basisCuts(cols, { j: { historyBasis: 'j.c' } }, NaN).length, 1);
+  const current = M.basisCuts(cols, { j: { historyBasis: 'j.b' } }, at + 1.5);
+  assert.deepEqual(current[0], { desk: 'j', from: at + 1, at: at + 1.5, now: true });
+  assert.deepEqual(M.moneyContext(ix, { ...inputs, cuts: current }, per, desks).cut, { desks, at: at + 1.5 });
+  assert.equal(M.moneyContext(ix, { ...inputs, nowMs: at + 1.25, cuts: current }, per, desks).cut, null);
+});
+
+test('Results finds the first of many basis changes without spreading the retained history into arguments', () => {
+  const ix = M.indexResults(record([])), per = M.periodOf('all', today, today, ix.meta.trackingStart);
+  const at = M.viennaMidnight(per.start);
+  const cuts = Array.from({ length: 150000 }, (_, i) => ({ desk: i % 2 ? 'j' : 'joel', at: at + i * 1000 })).reverse();
+  const ctx = M.moneyContext(ix, ctxOf(null, { cuts }), per, ['joel', 'j']);
+  assert.deepEqual(ctx.cut, { desks: ['j', 'joel'], at });
+});
+
+test('Results rejects inexact live equity and keeps chart coordinates finite without a clock', () => {
+  const ix = M.indexResults(record([])), per = M.periodOf('week', today, today);
+  for (const bad of [undefined, NaN, Infinity, -Infinity, 0, '0', null]) {
+    const ctx = ctxOf([E('5100'), bad, 0n], { nowMs: bad });
+    const r = M.rollup(ix, per, ALL, ctx);
+    assert.deepEqual([r.net, r.dd, r.ddPct, r.empty], [null, null, null, false]);
+    const c = M.curve(ix, per, ALL, ctx);
+    assert.ok(c.domain.every(Number.isFinite) && c.pts.every(p => Number.isFinite(p.x)));
+    assert.equal(c.pts.at(-1).v, null);
+  }
 });
 
 test('basis: an Open-result-only History row starts a basis; an all-null row does not', () => {
@@ -1110,12 +1232,9 @@ test('calendar amounts: exact, rounded once, and in their cell’s room at any s
 });
 
 test('JOED-29 calendar rendering: phone cells keep signs and tints without arrows; desktop and week arrows remain', t => {
-  const documentBefore = globalThis.document, stateBefore = { ...page.RS };
-  t.after(() => {
-    if (documentBefore === undefined) delete globalThis.document;
-    else globalThis.document = documentBefore;
-    Object.assign(page.RS, stateBefore);
-  });
+  restoreGlobalsAfter(t, 'document');
+  const stateBefore = { ...page.RS };
+  t.after(() => Object.assign(page.RS, stateBefore));
   // Capture the real calendar renderer's markup without starting a browser.
   const nodes = new Map(['calTitle', 'prevMonth', 'nextMonth', 'calSum', 'cal', 'calLegend', 'daypanel', 'daySheet']
     .map(id => [`#${id}`, markupNode()]));
@@ -1163,12 +1282,9 @@ test('JOED-29 calendar rendering: phone cells keep signs and tints without arrow
 // Real calendar, panel and already-open phone sheet renderers, captured under
 // Node. No browser is started; CI measures the same markup at phone widths.
 function calendarCapture(t) {
-  const before = globalThis.document, state = { ...page.RS };
-  t.after(() => {
-    if (before === undefined) delete globalThis.document;
-    else globalThis.document = before;
-    Object.assign(page.RS, state);
-  });
+  restoreGlobalsAfter(t, 'document');
+  const state = { ...page.RS };
+  t.after(() => Object.assign(page.RS, state));
   const nodes = new Map(['calTitle', 'prevMonth', 'nextMonth', 'calSum', 'cal', 'calLegend', 'daypanel', 'daySheet', 'sheetTitle', 'sheetBody']
     .map(id => [`#${id}`, markupNode()]));
   nodes.get('#daySheet').open = true;
@@ -1191,7 +1307,7 @@ test('JOED-140: a complete 99-trade sheet body participates in the production fo
   const selected = M.viennaDate(Date.parse(value.trades[0].closedAt));
   const rendered = render(value, value.receivedAt, selected);
   assert.equal(htmlDocument(rendered.sheet).querySelectorAll('.trow').length, 99);
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const doc = htmlDocument(shellMarkup);
   const sheet = doc.querySelector('#daySheet'), body = doc.querySelector('#sheetBody');
   const close = sheet.querySelector('[data-close]');
   body.innerHTML = rendered.sheet;
@@ -1208,8 +1324,7 @@ test('JOED-140: a complete 99-trade sheet body participates in the production fo
   const handlers = new Map();
   doc.querySelectorAll = () => [sheet];
   doc.addEventListener = (type, fn) => handlers.set(type, fn);
-  const beforeStyle = globalThis.getComputedStyle;
-  t.after(() => { globalThis.getComputedStyle = beforeStyle; });
+  restoreGlobalsAfter(t, 'getComputedStyle');
   globalThis.getComputedStyle = () => ({ visibility: 'visible' });
   globalThis.document = doc;
   const ui = await import(`../public/joe/ui.js?joed140-focus`);
@@ -1249,7 +1364,6 @@ test('JOED-140: trade fields have accessible names and list ownership in panel a
 
 // Source constraint probes, not pixel measurements: CI exercises the same
 // layouts in Chrome, including a 640 px window's 200% zoom equivalent.
-const resultsCss = () => readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 function maxWidthRules(css, width) {
   const blocks = [];
   for (const match of css.matchAll(new RegExp(`@media \\(max-width: ${width}px\\) \\{`, 'g'))) {
@@ -1263,7 +1377,7 @@ function maxWidthRules(css, width) {
   return blocks.join('\n');
 }
 test('JOED-140: the narrow period stepper releases its 210 px minimum and wraps text', () => {
-  const css = resultsCss();
+  const css = resultsCss;
   const narrow = maxWidthRules(css, 700);
   assert.match(narrow, /\.res-tools \.step-label\s*\{[^}]*min-width:\s*0\s*;/);
   assert.match(narrow, /\.res-tools \.step-label\s*\{[^}]*white-space:\s*normal\s*;/);
@@ -1274,7 +1388,7 @@ test('JOED-140: the narrow period stepper releases its 210 px minimum and wraps 
 test('JOED-140: calendar exposes a named button group without orphan grid roles', t => {
   const value = fixture('scratches'), selected = M.viennaDate(Date.parse(value.trades[0].closedAt));
   const r = calendarCapture(t)(value, value.receivedAt, selected);
-  const shell = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const shell = htmlDocument(shellMarkup);
   const cal = shell.querySelector('#cal');
   cal.innerHTML = r.html;
   assert.equal(cal.getAttribute('role'), 'group');
@@ -1297,7 +1411,7 @@ test('JOED-140: calendar exposes a named button group without orphan grid roles'
 });
 
 test('JOED-140: agenda ends at 382 px and seven-column targets fit from 383 px', () => {
-  const css = resultsCss(), narrow = maxWidthRules(css, 382);
+  const css = resultsCss, narrow = maxWidthRules(css, 382);
   const columns = narrow.match(/\.cal\s*\{[^}]*grid-template-columns:\s*repeat\((\d+),\s*minmax\(0,\s*1fr\)\)/);
   assert.ok(columns, 'narrow agenda declares its column count');
   assert.match(narrow, /\.cal \.cell\s*\{[^}]*min-height:\s*44px/);
@@ -1380,7 +1494,8 @@ test('JOED-83: individual desks, empty, cut, unknown and non-exact results omit 
     assert.equal(M.periodPercent(ix, inputs, per, desks, R), null);
   }
   for (const result of [null, { ...R, empty: true }, { ...R, cut: { desks: ['j'], at: 1 } },
-    { ...R, net: null }, { ...R, units: { ...R.units, net: null } }, { ...R, units: { ...R.units, net: 150 } }]) {
+    { ...R, net: null }, { ...R, net: NaN }, { ...R, net: Infinity },
+    { ...R, units: { ...R.units, net: null } }, { ...R, units: { ...R.units, net: 150 } }]) {
     assert.equal(M.periodPercent(ix, inputs, per, ALL, result), null);
   }
   const unknown = ctxOf([null, E('5000'), E('5000')]);
@@ -1430,12 +1545,14 @@ test('JOED-89: tracking-start boundaries, sparse gaps and desk sets keep old-rol
     const trades = [tradeOf('rt-pre-tracking', 'j', '2026-09-12T15:00:00.000Z', '999.12345678')];
     const ix = M.indexResults(record(days, trades, trackingStart));
     for (const anchor of ['2026-09-10', '2026-09-13', trackingStart, '2026-09-15', '2026-09-17', '2026-09-21', '2026-09-22']) {
-      for (const kind of ['day', 'week', 'month', 'ytd', 'all']) for (const desks of deskSets) {
+      for (const kind of ['day', 'week', 'month', 'ytd', 'all']) {
         const per = M.periodOf(kind, anchor, today, trackingStart);
-        const result = M.rollup(ix, per, desks, M.moneyContext(ix, inputs, per, desks));
-        const label = `${closes.join(',')} gap=${gap.join(',')} ${kind} ${anchor} ${desks.join(',')}`;
-        assert.equal(M.periodBase(ix, inputs, per, desks), priorRollupBase(ix, inputs, per, desks), label);
-        assert.equal(M.periodPercent(ix, inputs, per, desks, result), priorRollupPercent(ix, inputs, per, desks, result), label);
+        for (const desks of deskSets) {
+          const result = M.rollup(ix, per, desks, M.moneyContext(ix, inputs, per, desks));
+          const label = `${closes.join(',')} gap=${gap.join(',')} ${kind} ${anchor} ${desks.join(',')}`;
+          assert.equal(M.periodBase(ix, inputs, per, desks), priorRollupBase(ix, inputs, per, desks), label);
+          assert.equal(M.periodPercent(ix, inputs, per, desks, result), priorRollupPercent(ix, inputs, per, desks, result), label);
+        }
       }
     }
     const recovered = M.periodOf('day', '2026-09-22', today, trackingStart);
@@ -1448,15 +1565,20 @@ test('JOED-89: tracking-start boundaries, sparse gaps and desk sets keep old-rol
 });
 
 test('JOED-89: cached bases and percentages equal the old rollup for the large budget fixture and every desk set', () => {
-  const value = largeResults(), ix = M.indexResults(value);
+  const value = budgetResults(), ix = M.indexResults(value);
   assert.equal(value.trades.length, 14000);
   assert.equal(value.days.length, 288);
   const inputs = ctxOf([E('4987.42'), E('4983.46'), E('5026.30')]);
   const deskSets = Array.from({ length: 8 }, (_, mask) => ALL.filter((_, i) => mask & (1 << i)));
   deskSets.push([...ALL].reverse(), ['j', 'j', 'joe']);
   const anchors = [M.addDays(ix.meta.trackingStart, -1), ix.meta.trackingStart, ...ix.dates, today, M.addDays(today, 1)];
+  // Neighbouring anchors often select the same week, month or year.
+  const seen = new Set();
   for (const anchor of anchors) for (const kind of ['day', 'week', 'month', 'ytd', 'all']) {
     const per = M.periodOf(kind, anchor, today, ix.meta.trackingStart);
+    const key = JSON.stringify(per);
+    if (seen.has(key)) continue;
+    seen.add(key);
     for (const desks of deskSets) {
       const result = M.rollup(ix, per, desks, M.moneyContext(ix, inputs, per, desks));
       const label = `${kind} ${anchor} ${desks.join(',')}`;
@@ -1543,14 +1665,12 @@ test('JOED-83: the hero keeps Desk signs/tones and reads the percentage with its
 test('JOED-32 hero: only a sentence without a partial-day hint keeps its final full stop', t => {
   const render = heroCapture(t), now = '2026-10-16T12:00:00.000Z';
   const dates = ['2026-10-14', '2026-10-15'];
-  const { baseline: value } = periodHintResults(now);
+  const { baseline: value } = hintFixture();
   const baseline = render(value, now, 'month', '2026-10-16').sentence;
   assert.ok(baseline.endsWith('.'), 'the unhinted sentence keeps its full stop');
   for (const count of [0, 1, 2]) {
-    const covered = structuredClone(value);
-    for (const day of covered.days) if (dates.slice(0, count).includes(day.date)) {
-      day.coverage = 'partial'; day.partialReasons = ['history_gap'];
-    }
+    const covered = { ...value, days: value.days.map(day => dates.slice(0, count).includes(day.date)
+      ? { ...day, coverage: 'partial', partialReasons: ['history_gap'] } : day) };
     const { html, sentence } = render(covered, now, 'month', '2026-10-16');
     assert.ok(sentence.startsWith(count ? baseline.slice(0, -1) + ' ' : baseline), 'only the final full stop changes');
     assert.equal((sentence.match(/class="st warn"/g) ?? []).length, count ? 1 : 0);
@@ -1599,7 +1719,7 @@ test('JOED-32 hero: partial days with no closed trades keep the open-position ga
       assert.equal(plain, `${direction} ${amount} this month.`);
     }
   }
-  const { partial } = periodHintResults(now);
+  const { partial } = hintFixture();
   assert.doesNotMatch(textOf(render(partial, now, 'month', '2026-10-16').sentence), /No trades/,
     'traded periods keep their result sentence');
 });
@@ -1636,7 +1756,7 @@ test('daily desk closes: an actually missing close says what evidence is missing
 
 test('JOED-32 hero: basis-change explanations never carry a partial-day hint', t => {
   const render = heroCapture(t), now = '2026-10-16T12:00:00.000Z';
-  const { baseline, partial } = periodHintResults(now);
+  const { baseline, partial } = hintFixture();
   for (const desks of [ALL, ['j'], ['joe'], ['joel']]) {
     const cuts = desks.map(desk => ({ desk, at: Date.parse('2026-10-14T10:00:00.000Z') }));
     const sentences = [baseline, partial].map(value => textOf(render(value, now, 'month', '2026-10-16', desks, undefined, { cuts }).sentence));
@@ -1648,7 +1768,7 @@ test('JOED-32 hero: basis-change explanations never carry a partial-day hint', t
 
 test('JOED-32 hero: unavailable records never carry a partial-day hint', t => {
   const render = heroCapture(t), now = '2026-10-16T12:00:00.000Z';
-  const { baseline, partial } = periodHintResults(now);
+  const { baseline, partial } = hintFixture();
   const plain = render(null, now, 'month', '2026-10-16').sentence;
   assert.match(textOf(plain), /^Results are unavailable: .+\.$/);
   assert.doesNotMatch(plain, /incl\./);
@@ -1705,7 +1825,7 @@ test('JOED-32 hero: Vienna midnight closes partial dates across DST and the year
 });
 
 test('JOED-32 browser snapshots: valid ingress, two closed partial dates and real long-sentence paths', t => {
-  const { baseline, partial, empty, unknown } = periodHintResults();
+  const { baseline, partial, empty, unknown } = hintFixture();
   for (const value of [baseline, partial, empty, unknown]) {
     const checked = validateContract('results', value, { stage: 'ingress', receivedAt: value.generatedAt });
     assert.ok(checked.ok, JSON.stringify(checked.errors));
@@ -1731,7 +1851,7 @@ test('JOED-32 browser snapshots: valid ingress, two closed partial dates and rea
 });
 
 test('JOED-32 hero warning: the existing warn token exceeds 3:1 on both neutral theme surfaces', () => {
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  const css = resultsCss;
   const luminance = hex => hex.slice(1).match(/../g).map(c => parseInt(c, 16) / 255)
     .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((s, c, i) => s + c * [.2126, .7152, .0722][i], 0);
   for (const block of [css.match(/:root \{([^}]+)\}/)[1], css.match(/:root\[data-theme="dark"\] \{([^}]+)\}/)[1]]) {
@@ -2107,7 +2227,7 @@ test('JOED-30 month summary: every closed partial date counts, including escalat
 });
 
 test('JOED-30 partial icon: inherited tint ink and neutral warn are at least 3:1 in both theme token sets', t => {
-  const render = calendarCapture(t), css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+  const render = calendarCapture(t), css = resultsCss;
   const tokens = block => Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6})\b/gi)].map(m => [m[1], m[2]]));
   const light = tokens(css.match(/:root \{([^}]+)\}/)[1]);
   const dark = tokens(css.match(/:root\[data-theme="dark"\] \{([^}]+)\}/)[1]);
@@ -2479,8 +2599,7 @@ const { renderTiles: tilesOf, renderBreakdown: breakdownOf, renderCurve } =
   await (await import('./fixtures/preview-dom.mjs')).builders('results.js', ['renderTiles', 'renderBreakdown', 'renderCurve']);
 
 test('Results Day chart: the final tooltip agrees with the finished day’s headline when History ends lower', t => {
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
-  t.after(() => Object.assign(globalThis, saved));
+  restoreGlobalsAfter(t, 'document', 'matchMedia');
   globalThis.document = htmlDocument('<div id="rheroL"></div><div id="curveLegend"></div><div id="curve"><div class="ctip"></div></div>');
   globalThis.matchMedia = () => ({ matches: true });
   const chart = document.querySelector('#curve'), tip = chart.querySelector('.ctip');
@@ -2509,9 +2628,8 @@ function markupOf(render) {
 }
 
 test('Results: four headline tiles and four in More stats keep their values and explanations', t => {
-  const before = globalThis.document;
-  t.after(() => { if (before === undefined) delete globalThis.document; else globalThis.document = before; });
-  const doc = globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  restoreGlobalsAfter(t, 'document');
+  const doc = globalThis.document = htmlDocument(shellMarkup);
   const details = doc.querySelector('#tiles details');
   assert.equal(details.querySelector('summary').textContent, 'More stats');
   assert.ok(!details.hasAttribute('open'));
@@ -2573,7 +2691,7 @@ test('JOED-151 By desk: one card that ends in All desks, every bar coloured by i
   assert.match(total.querySelector('.track .b').getAttribute('style'), /background:var\(--gain\)/, 'the total is coloured by its sign too');
   assert.match(doc.querySelector('[data-row="joe"] .track .b').getAttribute('style'), /background:var\(--loss\)/);
   assert.match(doc.querySelector('[data-row="j"] .facts').textContent, /^1 trade · 100 % won · fees € 0,50$/);
-  const index = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+  const index = shellMarkup;
   assert.match(index, /<div class="card bdcard" id="breakdown"><\/div>/, 'By desk is one card');
 });
 
@@ -2649,7 +2767,7 @@ test('JOED-166 time marks: sparse traversal matches the daily reference across D
 });
 
 test('JOED-151 CSS: every Results-only rule lives in one delimited block', () => {
-  const css = resultsCss();
+  const css = resultsCss;
   const open = '/* ==================== Results (one block) ====================', close = '/* ==================== end of Results ==================== */';
   const start = css.indexOf(open), end = css.indexOf(close);
   assert.ok(start > 0 && end > start && css.indexOf(open, start + 1) < 0 && css.indexOf(close, end + 1) < 0, 'one block, opened and closed once');
@@ -2744,7 +2862,7 @@ test('JOED-151 r1 calendar: days still ahead are disabled, so they never change 
   assert.equal(days.length, 31);
   for (const button of days) assert.equal(button.getAttribute('disabled') !== null, button.dataset.day > '2026-10-14', button.dataset.day);
   assert.ok(days.filter(b => b.getAttribute('disabled') !== null).every(b => b.getAttribute('class').split(' ').includes('fut')), 'exactly the days still ahead');
-  const css = resultsCss();
+  const css = resultsCss;
   assert.match(css, /\.cell:disabled\s*\{\s*cursor:\s*default;\s*\}/);
   assert.match(css, /button\.cell:not\(:disabled\):hover/, 'a day still ahead shows no hover ring');
 });
@@ -2833,7 +2951,7 @@ test('JOED-151 r1 hero: a change of basis or an unknown result reserves its long
     ['unavailable', render(null, now, 'week', today)]]) assert.equal(sizer(shown.html), null, why);
   // The reserve shares the sentence's cell: the row grows to the taller of
   // the two, and the split follows in its own row.
-  const css = resultsCss();
+  const css = resultsCss;
   assert.match(css, /\.rhero-l\s*\{\s*display:\s*grid;\s*grid-template-rows:\s*20px 78px minmax\(67px, auto\) auto;/);
   assert.match(css, /\.rhero-l > \.say, \.rhero-l > \.say-size\s*\{\s*grid-row:\s*3;\s*grid-column:\s*1;\s*\}/);
   assert.match(css, /\.rhero-l > \.split\s*\{\s*grid-row:\s*4;\s*\}/);
@@ -2843,6 +2961,64 @@ test('JOED-151 r1 hero: a change of basis or an unknown result reserves its long
 
 test('JOED-151 r1 sheet: the phone day sheet ends above the home indicator', () => {
   // The bottom inset comes from JOED-152's one property (env(safe-area-inset-bottom, 0px)).
-  assert.match(maxWidthRules(resultsCss(), 700), /\.sheet \.dlg-b\s*\{\s*padding-bottom:\s*20px;\s*padding-bottom:\s*calc\(20px \+ var\(--safe-bottom\)\);\s*\}/);
-  assert.match(resultsCss(), /--safe-bottom:\s*env\(safe-area-inset-bottom, 0px\);/);
+  assert.match(maxWidthRules(resultsCss, 700), /\.sheet \.dlg-b\s*\{\s*padding-bottom:\s*20px;\s*padding-bottom:\s*calc\(20px \+ var\(--safe-bottom\)\);\s*\}/);
+  assert.match(resultsCss, /--safe-bottom:\s*env\(safe-area-inset-bottom, 0px\);/);
+});
+
+test('Sparse All-time charts keep both ends and bound the grid across the full date range', () => {
+  const start = '0000-01-01', end = '10000-01-01';
+  const x0 = M.viennaMidnight(start), x1 = M.viennaMidnight(end);
+  const marks = page.timeMarks(start, x0, x1);
+  assert.ok(marks.length <= 120 && marks.length > 1);
+  assert.ok(marks.every((x, i) => x > (marks[i - 1] ?? x0) && x < x1 && M.viennaDate(x).endsWith('-01-01')));
+  const ix = M.indexResults({ trackingStart: start, trades: [], days: [closeDay(start, '5001'), closeDay('9999-12-31', '5002')] });
+  const chart = M.curve(ix, { p: 'all', start, end }, ['j'], { today: end, todayUnits: [E('5003')], nowMs: x1 });
+  assert.deepEqual(chart.domain, [x0, x1]);
+  assert.deepEqual(chart.pts.map(p => p.v), [0, 1, null, 2, 3]);
+  const old = '1889-11-30';
+  assert.deepEqual(page.timeMarks(old, M.viennaMidnight(old), M.viennaMidnight('1890-05-01')),
+    ['1889-12-01', '1890-01-01', '1890-02-01', '1890-03-01', '1890-04-01'].map(M.viennaMidnight));
+});
+
+test('Range switches reuse ordered coverage and distinguish missing, closed partial and unflagged open days', () => {
+  const start = '1900-01-01';
+  const days = Array.from({ length: 10000 }, (_, i) => ({ date: M.addDays(start, i * 2), desks: {}, coverage: 'partial' }));
+  days.unshift({ date: today, desks: {}, coverage: 'partial' });
+  const ix = structuredClone(M.indexResults({ trackingStart: start, days, trades: [], missingDays: ['2026-10-12'] }));
+  const all = M.periodOf('all', today, today, start);
+  assert.equal(M.countPartialDays(ix, all, today), 10000);
+  assert.equal(M.feesBySymbol(ix, all, ALL, today).incomplete, true);
+  // A later desk or period switch must not iterate either whole set again.
+  for (const set of [ix.missingDays, ix.partialDays]) set[Symbol.iterator] = () => assert.fail('rescanned coverage');
+  for (const [k, count, incomplete] of [[start, 1, true], ['1900-01-02', 0, false], ['2026-10-12', 0, true], [today, 0, false]]) {
+    const per = M.periodOf('day', k, today);
+    assert.equal(M.countPartialDays(ix, per, today), count);
+    assert.equal(M.tradeProfile(ix, per, ['joe'], today).incomplete, incomplete);
+    assert.equal(M.symbolMovers(ix, per, ALL, today).incomplete, incomplete);
+  }
+  assert.equal(M.countPartialDays(ix, { start: today, end: start }, today), 0);
+  ix.partialDetails.get(today).partialReasons = ['history_gap'];
+  assert.equal(M.tradeProfile(ix, M.periodOf('day', today, today), ALL, today).incomplete, true);
+});
+
+test('Intraday chart attributes each tied close to its first visible observation exactly once', t => {
+  restoreGlobalsAfter(t, 'document', 'matchMedia');
+  globalThis.document = htmlDocument('<div id="curveLegend"></div><div id="curve"><div class="ctip"></div></div>');
+  globalThis.matchMedia = () => ({ matches: true });
+  const chart = document.querySelector('#curve'), tip = chart.querySelector('.ctip');
+  Object.assign(chart, { clientWidth: 600, clientHeight: 250 });
+  Object.assign(tip, { offsetWidth: 160, offsetHeight: 40 });
+  const time = minute => today + 'T14:0' + minute + ':00.000Z';
+  const trades = [['b', 0], ['a', 0], ['c', 1], ['d', 3]].map(([symbol, minute]) =>
+    ({ ...tradeOf('rt-' + symbol, 'j', time(minute), '1'), symbol: symbol.toUpperCase() }));
+  const ix = M.indexResults(record([closeDay(today, '5004')], trades));
+  const view = { ...ctxOf([E('5004')], { nowMs: Date.parse(time(4)) }), ix, trackingStart: ix.meta.trackingStart };
+  const per = M.periodOf('day', today, today);
+  const ctx = { ...view, intraday: [0, 2, 4].map(i => ({ t: Date.parse(time(i)), units: E(5000 + i) })) };
+  renderCurve(view, per, ['j'], M.rollup(ix, per, ['j'], ctx), ctx);
+  const right = Number(chart.querySelector('circle[r="4"]').getAttribute('cx'));
+  for (const [x, symbols] of [[right, 'D'], [300, 'C'], [60, 'A, B']]) {
+    chart.onpointermove({ clientX: x, target: { closest: () => null } });
+    assert.match(tip.textContent, new RegExp(' · ' + symbols + ' closed'));
+  }
 });

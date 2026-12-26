@@ -5,11 +5,11 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { writeFileSync } from 'node:fs';
 import { nativeAuthShapes, reasons, widths, screens, pageFixture, dirtyPreview, retainedDocument, assertSignedOutPage, blame } from '../../test/fixtures/signed-out-cases.mjs';
 import { nativeAuthPaths, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags, assertSignedOutTransportCoverage } from '../signed-out-plan.mjs';
-import { parallelWidths, runSignedOutWidths, runWidth, widthPlan } from './signed-out-widths.mjs';
+import { parallelWidths, runSignedOutWidths, runWidth, sharedBoardURL, widthPlan } from './signed-out-widths.mjs';
 import { runSignedOutShards } from './signed-out-shards.mjs';
 import { history as accountHistory } from '../../test/fixtures/account-fixtures.mjs';
 import { launch, openPage } from './cdp.mjs';
-import { configure, waitFor, functionalWaits } from './shots.mjs';
+import { configure, waitFor, functionalWaits, withCleanup } from './shots.mjs';
 import { startBoard, ACTOR } from './board.mjs';
 
 const nativeShapes = nativeAuthShapes;
@@ -17,35 +17,90 @@ const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'res
 const options = parseSignedOutOptions(process.argv.slice(2));
 const fullPlan = planSignedOutMatrix({ mode: options.mode, widths, shapes: nativeShapes, reasons, screens, endpoints });
 let plan = options.shard ? shardSignedOutPlan(fullPlan, options.shard.index, options.shard.count) : fullPlan;
-const f = pageFixture();
+const fanOut = !parentPort && parallelWidths(plan);
 if (options.parallel) process.exit(await runSignedOutShards({ count: options.parallel, plan: fullPlan, shapes: nativeShapes, endpoints }));
 if (parentPort) plan = widthPlan(plan, workerData.width, workerData.part);
+const f = pageFixture();
 console.log(`Signed-out matrix: ${plan.mode}${options.shard ? ` shard ${options.shard.index}/${options.shard.count}` : ''}; ${plan.caseCount} planned cases (${plan.matrixCases} matrix, ${plan.opaqueCases} opaque-only, ${plan.invariantCases} cross-shape DOM); full shapes: ${plan.views.map(view => `${view.width}px=${view.fullShape ?? 'all'}`).join(', ')}`);
-if (parallelWidths(plan)) {
+if (fanOut) {
   const started = performance.now();
-  const total = await runSignedOutWidths(plan, runWidth, availableParallelism());
+  // Only immutable assets and navigations reach the server. Each browser
+  // still intercepts its own feed reads, auth failures and writes.
+  const shared = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
+  const total = await withCleanup(async () => {
+    shared.setNow(f.data.receivedAt);
+    const run = (width, part) => runWidth(width, part, undefined, shared.port);
+    return runSignedOutWidths(plan, run, availableParallelism());
+  }, () => shared.close(), 'Signed-out width checks and board shutdown failed');
   console.log(`${total} signed-out browser cases passed across both widths in ${((performance.now() - started) / 1000).toFixed(1)} s; all native auth shapes exercised on every transport per width`);
   process.exit(0);
 }
+const sharedURL = parentPort && sharedBoardURL(workerData.port);
 // Account history is the largest fixed JSON response. Its status and reason
 // headers still come from the current case on every intercepted read.
-const account = JSON.stringify(accountHistory());
-const board = await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
-board.setNow(f.data.receivedAt);
+const accountBody = Buffer.from(JSON.stringify(accountHistory())).toString('base64');
+const board = sharedURL ? { url: sharedURL } : await startBoard({ fleetConfig: f['fleet-config'], history: f.history });
 let browser, checked = 0, stage = 'launch';
-const failures = [], visited = new Set(), tags = [];
+const failures = [], visited = new Set(), tags = [], errors = [];
 try {
+  if (!sharedURL) board.setNow(f.data.receivedAt);
   browser = await launch({ commandTimeout: 30000 });
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   functionalWaits(page);
-  let expired = false, fail503 = false, shape = '401', reason = null, only = null, fleetPaused = null, settingsPaused = null, nonAuthOnly = null;
+  let expired = false, fail503 = false, shape = '401', reason = null, only = null, nonAuthOnly = null;
   let settingsValue = { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null };
   const panels = () => Object.fromEntries(f.data.desks.flatMap(desk => ['equity', 'dayPnl', 'openPnl', 'totalPnl'].map(key =>
     [`desks.${desk.id}.${key}`, { value: desk.money[key], state: 'broken', reason, retained: false, ageSeconds: 125 }])));
-  // Every recovery still loads a new document and workers. Reuse just
-  // this fixture server's successful script and stylesheet responses,
-  // including their exact MIME and security headers, across reloads.
-  const assets = new Map();
+  // Every recovery still loads a new document and workers. Let Chrome
+  // reuse immutable modules, styles and their static JSON imports between
+  // documents instead of resending their bodies on every probe reload.
+  const assets = new Map(), boardOrigin = new URL(board.url).origin;
+  const encodedText = new Map();
+  const encode = payload => {
+    if (typeof payload !== 'string') return Buffer.from(JSON.stringify(payload)).toString('base64');
+    // The same HTML refusals, empty redirects and JSON errors recur across
+    // workers. Only share the bytes, never a request's status or headers.
+    if (!encodedText.has(payload)) encodedText.set(payload, Buffer.from(payload).toString('base64'));
+    return encodedText.get(payload);
+  };
+  // The state fixture changes only when the preamble advances its sequence
+  // or a new reason selects different panels. Never cache response headers.
+  const states = new Map();
+  let stateSeq;
+  const stateBody = () => {
+    if (stateSeq !== f.data.seq) {
+      stateSeq = f.data.seq;
+      states.clear();
+    }
+    if (!states.has(reason)) {
+      const value = { serverNow: f.data.receivedAt, feeds: { data: { value: f.data, reason } }, panels: reason ? panels() : {} };
+      states.set(reason, encode(value));
+    }
+    return states.get(reason);
+  };
+  // Arm before the click. Both writes must reach the interceptor, and a
+  // failed click or timeout must never authorize a later request.
+  let pendingPost = null;
+  const clickForPost = async (id, path) => {
+    if (pendingPost) throw new Error(`Another POST is pending while arming ${path}`);
+    const posted = Promise.withResolvers();
+    pendingPost = { path, resolve: posted.resolve };
+    let timer;
+    try {
+      // Bound the click acknowledgement too, even if the request arrived first.
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`POST ${path} did not reach interception or finish clicking`)), 10000);
+      });
+      const clicked = page.evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+      const [, reply] = await Promise.race([Promise.all([clicked, posted.promise]), deadline]);
+      return reply;
+    } finally {
+      clearTimeout(timer);
+      pendingPost = null;
+    }
+  };
+  const staticJSON = /^(?:v\/[^/]+\/)?(?:market-calendar|(?:contracts|vendor\/calver)\/[^/]+)\.json$/;
+  let reloadReads = null;
   async function serveAsset({ params, sessionId }) {
     const { requestId, request, responseStatusCode, responseHeaders, responseErrorReason } = params;
     if (responseStatusCode === undefined && !responseErrorReason) {
@@ -56,26 +111,27 @@ try {
     }
     if (responseStatusCode === 200 && !responseErrorReason) {
       const { body, base64Encoded } = await browser.send('Fetch.getResponseBody', { requestId }, sessionId);
-      assets.set(request.url, { responseCode: 200, responseHeaders,
+      assets.set(request.url, { responseCode: 200,
+        responseHeaders: responseHeaders.map(header => header.name.toLowerCase() === 'cache-control'
+          ? { ...header, value: 'private, max-age=3600, immutable' } : header),
         body: base64Encoded ? body : Buffer.from(body).toString('base64') });
     }
     return browser.send('Fetch.continueRequest', { requestId }, sessionId);
   }
   browser.on(async m => {
     if (m.method !== 'Fetch.requestPaused' || !page.owns(m.sessionId)) return;
-    const { requestId, request } = m.params, url = new URL(request.url);
-    const send = (code, payload, headers = []) => browser.send('Fetch.fulfillRequest', { requestId, responseCode: code,
+    const { requestId, request } = m.params;
+    const fulfill = (code, body, headers = []) => browser.send('Fetch.fulfillRequest', { requestId, responseCode: code,
       responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-Joe-Received-At', value: f.data.receivedAt },
-        ...(reason ? [{ name: 'X-Joe-Feed-Reason', value: reason }] : []), ...headers],
-      body: Buffer.from(typeof payload === 'string' ? payload : JSON.stringify(payload)).toString('base64') }, m.sessionId);
+        ...(reason ? [{ name: 'X-Joe-Feed-Reason', value: reason }] : []), ...headers], body }, m.sessionId);
+    const send = (code, payload, headers) => fulfill(code, encode(payload), headers);
     try {
-      const local = url.origin === new URL(board.url).origin;
-      if (local && request.method === 'POST' && url.pathname === '/joe/fleet-config/propagate' && fleetPaused) {
-        fleetPaused(send); fleetPaused = null; return;
-      }
-      if (local && request.method === 'POST' && url.pathname === '/joe/board-settings.json' && settingsPaused) {
-        settingsValue = { ...JSON.parse(request.postData), reason: null };
-        settingsPaused(send); settingsPaused = null; return;
+      const url = new URL(request.url);
+      const local = url.origin === boardOrigin;
+      if (local && request.method === 'POST' && url.pathname === pendingPost?.path) {
+        if (url.pathname === '/joe/board-settings.json') settingsValue = { ...JSON.parse(request.postData), reason: null };
+        pendingPost.path = null;
+        pendingPost.resolve(send); return;
       }
       if (!local || request.method !== 'GET') {
         failures.push('unexpected external request or write');
@@ -83,13 +139,24 @@ try {
       }
       const path = url.pathname.slice('/joe/'.length);
       if (!endpoints.includes(path)) {
-        if (/\.(?:m?js|css)$/.test(path)) await serveAsset(m);
+        if (/\.(?:m?js|css)$/.test(path) || staticJSON.test(path)) await serveAsset(m);
         else await browser.send('Fetch.continueRequest', { requestId }, m.sessionId);
         return;
       }
       if (path === nonAuthOnly) { await send(503, path === 'results.json' ? { reason: 'feed_not_received' } : {}); return; }
       if (fail503 && (!only || path !== only)) { await send(503, '{}'); return; }
       if (expired && (!only || only === path)) {
+        if (reloadReads) {
+          // Keep the worker reads paused until the page's 401 cancels them.
+          // Chrome invalidates their interception IDs as soon as they abort.
+          if (reloadReads.waiting.delete(path)) {
+            assert.ok(m.params.networkId, `${path}: missing network ID`);
+            reloadReads.pending.set(m.params.networkId, path);
+            if (!reloadReads.waiting.size) reloadReads.ready.resolve();
+            return;
+          }
+          await reloadReads.ready.promise;
+        }
         visited.add(`${shape}/${path}`);
         // Manual 302/303 redirects are native opaqueredirect responses on
         // both page and worker fetches, independently for each endpoint.
@@ -106,16 +173,26 @@ try {
         } else throw new Error(`Unclassified native auth shape: ${shape}`);
         return;
       }
-      const value = path === 'state.json' ? { serverNow: f.data.receivedAt, feeds: { data: { value: f.data, reason } }, panels: reason ? panels() : {} }
-        : path === 'history.json' ? f.history : path === 'results.json' ? f.results : path === 'fleet-config.json' ? f['fleet-config']
-        : path === 'board-settings.json' ? settingsValue
-        : path === 'account-history.json' ? account
-        : path === 'fleet-config/actions.json' ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] } : {};
-      await send(200, value);
-    } catch (error) { failures.push(`interception: ${error.message}`); }
+      if (path === 'account-history.json') { await fulfill(200, accountBody); return; }
+      if (path === 'state.json') { await fulfill(200, stateBody()); return; }
+      if (path === 'board-settings.json') { await send(200, settingsValue); return; }
+      // These successful fixture bodies are constant across all documents.
+      const bodies = f.encoded ??= new Map();
+      if (!bodies.has(path)) {
+        const value = path === 'history.json' ? f.history : path === 'results.json' ? f.results : path === 'fleet-config.json' ? f['fleet-config']
+          : path === 'fleet-config/actions.json' ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] } : {};
+        bodies.set(path, Buffer.from(JSON.stringify(value)).toString('base64'));
+      }
+      await fulfill(200, bodies.get(path));
+    } catch (error) {
+      failures.push(`interception: ${error.message}`);
+      // A failed body read can leave Chrome paused until navigation times out.
+      try { await browser.send('Fetch.failRequest', { requestId, errorReason: 'Failed' }, m.sessionId); }
+      catch { /* The target may already be gone. Keep the original error. */ }
+    }
   });
   await page.setFetch([{ urlPattern: '*' }], { strict: true });
-  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === ${JSON.stringify(new URL(board.url).origin)}) {
+  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.origin === ${JSON.stringify(boardOrigin)}) {
     // A controlled monotonic clock lets the real registered timer callbacks
     // cross minute boundaries without suspending native worker event loops.
     window.__pageGeneration = Number(sessionStorage.getItem('test-page-generation') ?? 0) + 1;
@@ -124,8 +201,25 @@ try {
     window.__probeTimers = new Map();
     const nativeTimeout = window.setTimeout.bind(window), nativeClear = window.clearTimeout.bind(window);
     let probeId = -1;
-    window.setTimeout = (fn, ms, ...args) => { if (ms >= 30000) { const id = probeId--; window.__probeTimers.set(id, () => { window.__probeTimers.delete(id); return fn(...args); }); return id; } return nativeTimeout(fn, ms, ...args); };
-    window.clearTimeout = id => { window.__probeTimers.delete(id); nativeClear(id); };
+    // Observe the actual confirmation/long-press timeout in its own document.
+    // Test cancellation directly, before a release or reload can clear it.
+    const pending = new Set();
+    let watched, scheduled = 0, fired = 0;
+    window.__watchTimeout = delay => { watched = delay; };
+    window.__timeoutState = () => ({ scheduled, pending: pending.size, fired });
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 30000) {
+        const id = probeId--;
+        window.__probeTimers.set(id, () => { window.__probeTimers.delete(id); return fn(...args); });
+        return id;
+      }
+      if (!watched || ms !== watched) return nativeTimeout(fn, ms, ...args);
+      scheduled++;
+      const id = nativeTimeout(() => { fired++; pending.delete(id); fn.apply(window, args); }, ms);
+      pending.add(id);
+      return id;
+    };
+    window.clearTimeout = id => { pending.delete(id); window.__probeTimers.delete(id); nativeClear(id); };
     window.__boardTime = 0; window.__boardIntervals = new Map();
     Object.defineProperty(performance, 'now', { value: () => window.__boardTime });
     let intervalId = 0;
@@ -133,8 +227,12 @@ try {
     window.clearInterval = id => window.__boardIntervals.delete(id);
     localStorage.clear(); localStorage.setItem('joe-fleet-config-preview-v1', ${JSON.stringify(dirtyPreview(f['fleet-config']))});
     localStorage.setItem('joe-board-observed-events-v1', JSON.stringify({ schema: 'inspr.joe.observed-events.v1', events: [{ deskId: 'j', kind: 'issues', summary: ${JSON.stringify(blame)}, snapshotAt: ${JSON.stringify(f.data.generatedAt)}, sourceLabel: ${JSON.stringify(blame)} }] })); }` });
-  const settle = () => page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-  const refresh = () => page.evaluate(`Promise.all([window.__joedesk.refresh(), import('/joe/board-settings.js').then(m => m.refreshBoardSettings()), import('/joe/account.js').then(m => m.refreshAccountHistory())])`);
+  const settle = (action = '') => page.evaluate(`(async () => {
+    ${action};
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  })()`);
+  const reads = `Promise.all([window.__joedesk.refresh(), import('/joe/board-settings.js').then(m => m.refreshBoardSettings()), import('/joe/account.js').then(m => m.refreshAccountHistory())])`;
+  const refresh = ({ paint = false } = {}) => paint ? settle(`await ${reads}`) : page.evaluate(reads);
   const frozenVisuals = async tag => {
     const view = await page.evaluate(`(() => {
       const app = document.getElementById('app');
@@ -182,7 +280,7 @@ try {
     const snapshot = ${retainedDocument.toString()};
     // Recovery needs only the mark and render count. Leave previous untouched
     // so the next full comparison still sends this document's first body.
-    window.__recoveryState = () => ({ marked: snapshot(document).marked, renders: window.__joedesk.renders });
+    window.__recoveryState = () => ({ marked: snapshot(document, { markOnly: true }).marked, renders: window.__joedesk.renders });
     let previous;
     window.__captureRetained = () => {
       const current = snapshot(document);
@@ -192,8 +290,10 @@ try {
     };
   })()` });
   let lastBody;
-  const capture = async () => {
-    const current = await page.evaluate('window.__captureRetained()');
+  const capture = async (action = '') => {
+    const current = await page.evaluate(action
+      ? `(async () => { ${action}; return window.__captureRetained(); })()`
+      : 'window.__captureRetained()');
     if (current.dom === null) current.dom = lastBody;
     else lastBody = current.dom;
     return current;
@@ -202,34 +302,45 @@ try {
     // Standalone regressions need their own baseline and a settled page for
     // the next interaction. Matrix cases already have the frozen snapshot.
     await probeReload(await capture());
-    await settle();
+    await refresh({ paint: true });
   };
   const probeReload = async before => {
     expired = fail503 = false;
     const generation = await page.evaluate('window.__pageGeneration');
-    await refresh(); await settle();
+    await refresh({ paint: true });
     assert.deepEqual(await capture(), before, 'all successful feed responses leave the old page frozen');
-    await page.evaluate(`setTimeout(() => { for (const tick of [...window.__probeTimers.values()]) tick(); }, 0)`);
-    await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
+    // Return before the timer can replace this execution context. Only
+    // synchronous readiness polls may span the document change.
+    await page.evaluate(`setTimeout(() => { for (const tick of [...window.__probeTimers.values()]) tick(); }, 0)`, { awaitPromise: false });
+    try {
+      await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
+    } catch (error) {
+      const last = await page.evaluate(`({ generation: window.__pageGeneration, ready: document.documentElement?.dataset.ready,
+        marked: document.getElementById('app')?.hasAttribute('data-last-known'), renders: window.__joedesk?.renders,
+        worker: window.__joedesk?.worker?.(), timings: window.__joedesk?.timings?.slice(-10).map(t => t.reason) })`).catch(() => null);
+      const diagnostics = { ...last, routingErrors: page.routing?.errors, pageErrors: page.errors?.slice(-3) };
+      throw new Error(`${error.message}; last page: ${JSON.stringify(diagnostics)}`, { cause: error });
+    }
     assert.equal(await page.evaluate('window.__pageGeneration'), generation + 1, 'validated probe causes exactly one fresh page load');
-    await refresh();
+    return generation + 1;
   };
   const go = async screen => {
-    await page.evaluate(`location.hash = '#${screen}'`);
+    await page.evaluate(`location.hash = '#${screen}'`, { awaitPromise: false });
     const target = screen === 'history' ? 'results' : screen;
-    await waitFor(page, `document.body.dataset.screen === ${JSON.stringify(target)}`);
-    if (target === 'results') await waitFor(page, `!document.getElementById('${screen === 'history' ? 'resultsCurve' : 'resultsSummary'}').hidden`);
-    if (screen === 'system') await page.evaluate("window.__joedesk.refresh('actions')");
+    const view = target === 'results' ? ` && !document.getElementById('${screen === 'history' ? 'resultsCurve' : 'resultsSummary'}').hidden` : '';
+    await waitFor(page, `document.body.dataset.screen === ${JSON.stringify(target)}${view}`);
     // Disclosures persist in the frozen document. The shared term tip closes.
-    if (screen === 'desk') await page.evaluate(`for (const button of document.querySelectorAll('[data-desk-disclosure][aria-expanded="false"]')) button.click();`);
-    if (screen === 'history') await page.evaluate("document.getElementById('howCounted').open = true");
+    if (screen === 'system') return settle("await window.__joedesk.refresh('actions')");
+    if (screen === 'desk') return settle(`for (const button of document.querySelectorAll('[data-desk-disclosure][aria-expanded="false"]')) button.click()`);
+    if (screen === 'history') return settle("document.getElementById('howCounted').open = true");
     await settle();
   };
-  const advance = async (ms = 125000) => {
-    await page.evaluate(`window.__boardTime += ${ms}; for (const tick of window.__boardIntervals.values()) tick();`);
-    await refresh(); await settle();
-  };
+  const advance = (ms = 125000) => settle(`
+    window.__boardTime += ${ms};
+    for (const tick of window.__boardIntervals.values()) tick();
+    await ${reads}`);
   const check = async (screen, tag, compareFrozen = () => {}) => {
+    stage = `${tag}: baseline`;
     await go(screen);
     // Clock time is stable until advance() invokes the real page timers.
     const before = await capture();
@@ -238,11 +349,10 @@ try {
     // not create a newer good render between the baseline and the failure.
     const endpoint = only ?? 'board-settings.json';
     const readName = { 'state.json': 'state', 'history.json': 'history', 'history-continuity.json': 'history', 'results.json': 'results', 'fleet-config.json': 'fleet', 'fleet-config/actions.json': 'actions' }[endpoint];
-    if (readName) await page.evaluate(`window.__joedesk.refresh(${JSON.stringify(readName)})`);
-    else if (endpoint === 'account-history.json') await page.evaluate('window.__joedesk.refreshAccount()');
-    else await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
-    await refresh();
-    const frozen = await capture();
+    const first = readName ? `window.__joedesk.refresh(${JSON.stringify(readName)})`
+      : endpoint === 'account-history.json' ? 'window.__joedesk.refreshAccount()'
+      : `import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`;
+    const frozen = await capture(`await ${first}; await ${reads}`);
     assertSignedOutPage(frozen, before, tag);
     compareFrozen(frozen);
     await frozenVisuals(tag);
@@ -258,11 +368,18 @@ try {
     // The timer inspection is read-only. Compare across it and the successful
     // reads, then verify the new document using the app's own render barrier:
     // __joedesk.refresh() waits for the scheduled render before it resolves.
-    await probeReload(paused);
-    const { marked, renders } = await page.evaluate('window.__recoveryState()');
-    assert.equal(marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
-    await refresh();
-    assert.ok(await page.evaluate(`window.__joedesk.renders > ${renders}`), `${tag}: recovery resumes renders`);
+    const generation = await probeReload(paused);
+    // The new document is already ready. Use its first explicit refresh to
+    // prove renders resume. Sample and start the reads in the same page task.
+    const recovery = await page.evaluate(`(async () => {
+      const { marked, renders } = window.__recoveryState();
+      await ${reads};
+      const after = window.__recoveryState();
+      return { marked: marked || after.marked, resumed: after.renders > renders, generation: window.__pageGeneration };
+    })()`);
+    assert.equal(recovery.generation, generation, `${tag}: recovery stayed on exactly one fresh page load`);
+    assert.equal(recovery.marked, false, `${tag}: authenticated responses recover even with the feed's own failure reason`);
+    assert.ok(recovery.resumed, `${tag}: recovery resumes renders`);
     assert.deepEqual(page.errors, [], `${tag}: no render errors`);
     assert.deepEqual(failures, [], 'no routing errors');
     checked++; tags.push(tag);
@@ -276,9 +393,11 @@ try {
     expired = fail503 = false; shape = '401'; reason = only = nonAuthOnly = null;
     await configure(page, { name: String(width), width, height: 1000, mobile: width === 390 }, 'light');
     stage = `${width}: initial navigation`;
-    await page.s('Page.navigate', { url: board.url });
-    await waitFor(page, "document.documentElement.dataset.ready === '1'");
-    await refresh(); await settle();
+    const generation = await page.evaluate('window.__pageGeneration ?? 0');
+    const navigation = await page.s('Page.navigate', { url: board.url });
+    if (navigation?.errorText) throw new Error(`Page.navigate failed: ${navigation.errorText}`);
+    await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1'`);
+    await refresh({ paint: true });
     await page.evaluate('document.fonts.ready.then(() => true)');
     // Matrix rows start with an explicit refresh. The comparisons worker
     // owns this width's standalone regressions when the subset is split.
@@ -294,7 +413,7 @@ try {
       only = null; expired = true;
       await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
       only = endpoint;
-      await refresh(); await settle();
+      await refresh({ paint: true });
       assert.equal((await capture()).marked, true, `${endpoint} still 401 must keep all frozen marks`);
       await frozenVisuals(stage);
       await recover(); only = null;
@@ -324,12 +443,12 @@ try {
     const expanded = await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded')`);
     await page.evaluate(`document.getElementById('acctDetailsBtn').click()`); await settle();
     assert.notEqual(await page.evaluate(`document.getElementById('acctDetailsBtn').getAttribute('aria-expanded')`), expanded, 'recovered controls respond to a real click');
-    await go('results'); await refresh(); await settle();
+    await go('results'); await refresh({ paint: true });
     const resultsFailure = await page.evaluate(`document.querySelector('#rheroL .say').textContent`);
     assert.equal(resultsFailure, 'Results are unavailable: no data received yet.');
     assert.doesNotMatch(resultsFailure, /sign.in/i);
     nonAuthOnly = only = null; f.data.seq++; f.data.brokerAccount.equity.amount = priorEquity;
-    await refresh(); await go('desk'); await settle();
+    await refresh(); await go('desk');
     console.log(`fix13: ${width}px probe reload shows 29001, restores interactions and explains cold Results 503`);
     console.log(`probe reload: ${width}px Results 503 checked; account-history and callback regressions next`);
     stage = `${width}: later non-auth account-history failure shows its honest reason`;
@@ -339,15 +458,18 @@ try {
     nonAuthOnly = 'account-history.json';
     await recover();
     assert.match(await page.evaluate(`document.getElementById('acctNote').textContent`), /could not|refresh|failed|update/i);
-    nonAuthOnly = only = null; await refresh(); await settle();
+    nonAuthOnly = only = null; await refresh({ paint: true });
     for (const pendingCopy of [false, true]) {
       stage = `${width}: version copy at freeze, pending=${pendingCopy}`;
-      await page.evaluate(`window.__clipboardBefore = Object.getOwnPropertyDescriptor(navigator, 'clipboard'); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => ${pendingCopy ? "new Promise((_, reject) => { window.__lateClipboard = reject; })" : "Promise.resolve()"} } }); document.querySelector('[data-product-version]').click();`);
-      await settle();
+      await settle(`window.__watchTimeout(2000);
+        window.__clipboardBefore = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => ${pendingCopy ? "new Promise((_, reject) => { window.__lateClipboard = reject; })" : "Promise.resolve()"} } });
+        document.querySelector('[data-product-version]').click()`);
+      assert.equal(await page.evaluate(`document.querySelector('[data-product-version]').dataset.copyState`), pendingCopy ? 'copying' : 'copied');
       expired = true; await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
       const copyFrozen = await capture();
-      if (pendingCopy) await page.evaluate(`window.__lateClipboard(new Error('clipboard failed after sign-out'))`);
-      await page.evaluate(`new Promise(done => setTimeout(done, 2100))`); await settle();
+      await settle(pendingCopy ? "window.__lateClipboard(new Error('clipboard failed after sign-out'))" : '');
+      assert.deepEqual(await page.evaluate('window.__timeoutState()'), { scheduled: pendingCopy ? 0 : 1, pending: 0, fired: 0 }, stage);
       assert.deepEqual(await capture(), copyFrozen, 'version confirmation timers and clipboard promises cannot mutate the freeze');
       assert.equal(await page.evaluate(`document.querySelector('[data-product-version]').hasAttribute('data-copy-state')`), false);
       await page.evaluate(`if (window.__clipboardBefore) Object.defineProperty(navigator, 'clipboard', window.__clipboardBefore); else delete navigator.clipboard; delete window.__clipboardBefore;`);
@@ -357,9 +479,7 @@ try {
     stage = `${width}: abandoned account-start save refetches before delayed POST`;
     await go('settings');
     await page.evaluate(`document.getElementById('accountStartEdit').click(); document.getElementById('accountStartAmount').value = '200000'; document.getElementById('accountStartDate').value = '2026-01-01'; document.getElementById('accountStartReview').click(); document.getElementById('accountStartConfirmed').click();`);
-    const posted = new Promise(done => { settingsPaused = done; });
-    await page.evaluate(`document.getElementById('accountStartSave').click()`);
-    const completeSave = await Promise.race([posted, new Promise((_, reject) => { const timeout = setTimeout(() => reject(new Error('Account-start POST did not reach interception')), 10000); timeout.unref(); })]);
+    const completeSave = await clickForPost('accountStartSave', '/joe/board-settings.json');
     expired = true; await page.evaluate(`window.__joedesk.refresh('state')`);
     const frozenSave = await capture();
     await completeSave(200, { ok: true, ...settingsValue }); await settle();
@@ -367,16 +487,16 @@ try {
     await recover();
     assert.match(await page.evaluate(`document.getElementById('accountStartSummary').textContent`), /200[.]000/);
     settingsValue = { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null };
-    await refresh(); await settle();
+    await refresh({ paint: true });
     // Confirm the native modal/top-layer and long-press reproducers before
     // the matrix; snapshots after expiry retain every data/form property.
     if (width === 390) {
       stage = 'phone: pre-expiry account long press'; await go('desk');
-      const touch = await page.evaluate(`(() => { const chart = document.getElementById('acctChart'); chart.scrollIntoView({ block: 'center' }); const r = chart.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+      const touch = await page.evaluate(`(() => { window.__watchTimeout(350); const chart = document.getElementById('acctChart'); chart.scrollIntoView({ block: 'center' }); const r = chart.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
       await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...touch, id: 7 }] });
       expired = true; await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
       const pending = await capture();
-      await page.evaluate('new Promise(done => setTimeout(done, 450))');
+      assert.deepEqual(await page.evaluate('window.__timeoutState()'), { scheduled: 1, pending: 0, fired: 0 }, stage);
       await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       assert.deepEqual(await capture(), pending, 'pre-expiry touch timer and release cannot mutate the frozen chart');
       await recover();
@@ -402,7 +522,7 @@ try {
     await recover();
     assert.match(await page.evaluate(`document.getElementById('acctValue').textContent`), /29.001/);
     f.data.brokerAccount.equity.amount = amount; f.data.seq++;
-    await refresh(); await settle();
+    await refresh({ paint: true });
     stage = `${width}: latest frozen address`;
     expired = true; await page.evaluate(`import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`);
     await page.evaluate(`location.hash = '#history';`); await settle();
@@ -414,9 +534,7 @@ try {
       stage = `fleet submission/${auth}`; await go('settings');
       await page.evaluate(`document.getElementById('reviewBtn').click(); document.getElementById('diffReviewed').click(); document.getElementById('diffConfirm').click();`);
       assert.equal(await page.evaluate('document.getElementById("sendBtn").disabled'), false);
-      const paused = new Promise(done => { fleetPaused = done; });
-      await page.evaluate('document.getElementById("sendBtn").click()');
-      const send = await paused, sending = await capture();
+      const send = await clickForPost('sendBtn', '/joe/fleet-config/propagate'), sending = await capture();
       if (auth === '401') await send(401, '{}');
       else if (auth === 'HTML') await send(200, '<form>Sign in</form>');
       else await send(302, '', [{ name: 'Location', value: 'https://sso.example.invalid/sign_in' }]);
@@ -428,9 +546,31 @@ try {
     expired = true; only = null;
     await page.evaluate(`window.__joedesk.refresh('state')`);
     const manualGeneration = await page.evaluate('window.__pageGeneration');
-    await page.evaluate(`setTimeout(() => document.querySelector('[data-sign-in-reload]').click(), 0)`);
-    await waitFor(page, `window.__pageGeneration > ${manualGeneration} && document.documentElement.dataset.ready === '1' && document.getElementById('app').hasAttribute('data-last-known')`);
+    // On a cold, still-expired reload, make sign-out race all three worker
+    // reads deterministically. Require Chrome to confirm each cancellation.
+    const waiting = new Set(['history.json', 'history-continuity.json', 'results.json']);
+    const pending = new Map(), aborted = Promise.withResolvers();
+    reloadReads = { waiting, pending, ready: Promise.withResolvers() };
+    const onCancel = m => {
+      if (m.method !== 'Network.loadingFailed' || !page.owns(m.sessionId) || !m.params.canceled || m.params.errorText !== 'net::ERR_ABORTED') return;
+      if (pending.delete(m.params.requestId) && !waiting.size && !pending.size) aborted.resolve();
+    };
+    browser.on(onCancel);
+    let timeout;
+    try {
+      await page.evaluate(`setTimeout(() => document.querySelector('[data-sign-in-reload]').click(), 0)`, { awaitPromise: false });
+      await waitFor(page, `window.__pageGeneration > ${manualGeneration} && document.documentElement.dataset.ready === '1' && document.getElementById('app').hasAttribute('data-last-known')`);
+      assert.equal(await page.evaluate('window.__pageGeneration'), manualGeneration + 1, 'manual Reload causes exactly one fresh page load');
+      await Promise.race([aborted.promise, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`Worker reads not canceled: ${[...pending.values()]}`)), 5000);
+      })]);
+    } finally {
+      clearTimeout(timeout);
+      browser.off(onCancel);
+      reloadReads = null;
+    }
     await recover();
+    assert.deepEqual(failures, [], `${stage}: no routing errors`);
   };
   for (const view of plan.views) {
     const { width } = view;
@@ -456,7 +596,7 @@ try {
       const generation = await page.evaluate('window.__pageGeneration');
       await page.s('Page.reload');
       await waitFor(page, `window.__pageGeneration > ${generation} && document.documentElement.dataset.ready === '1'`);
-      await refresh(); await settle();
+      await refresh({ paint: true });
       await page.evaluate('document.fonts.ready.then(() => true)');
       await check(sample.screen, stage, frozen => {
         if (reference.has(sample.screen)) assert.deepEqual(frozen, reference.get(sample.screen), `${width}/${reason}/${sample.screen}: signed-out DOM must be identical across native auth shapes (${shape})`);
@@ -465,16 +605,23 @@ try {
     }
   }
   assert.equal(checked, plan.caseCount, `${plan.mode}: executed every planned signed-out case`);
+  assert.equal(page.routing.errors, 0, 'all page and worker request interception was installed');
   assert.deepEqual(tags, signedOutCaseTags(plan), `${plan.mode}: executed exactly the planned signed-out cases in order`);
   // A shard sees only its own auth shapes; the parallel runner checks the union.
   if (!options.shard) assertSignedOutTransportCoverage(visited, nativeShapes, endpoints);
-  console.log(`${checked} signed-out browser cases passed; ${options.shard ? `shard ${options.shard.index}/${options.shard.count}, transport coverage merged across shards` : 'all native auth shapes exercised on every transport'}`);
-  if (options.shard) writeFileSync(options.report, JSON.stringify({ schema: 'joedesk.signed-out-shard.v1',
-    shard: `${options.shard.index}/${options.shard.count}`, caseCount: checked, tags, visited: [...visited].sort() }), { mode: 0o600, flag: 'wx' });
 } catch (error) {
-  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}`); throw error;
+  console.error(`Failed at ${stage}${parentPort ? ` (${workerData.width}px ${workerData.part})` : ''}: ${error?.message ?? error}`);
+  if (failures.length) console.error('Signed-out interception errors:', failures);
+  errors.push(error);
 } finally {
-  try { if (browser) await browser.close(); } finally { await board.close(); }
-  console.log('Owned browser and synthetic fixture server closed');
+  for (const resource of [browser, sharedURL ? null : board]) {
+    try { await resource?.close(); } catch (error) { errors.push(error); }
+  }
 }
+if (errors.length === 1) throw errors[0];
+if (errors.length) throw new AggregateError(errors, `Signed-out browser failures at ${stage}`);
+console.log(sharedURL ? 'Owned browser closed' : 'Owned browser and synthetic fixture server closed');
+if (options.shard) writeFileSync(options.report, JSON.stringify({ schema: 'joedesk.signed-out-shard.v1',
+  shard: `${options.shard.index}/${options.shard.count}`, caseCount: checked, tags, visited: [...visited].sort() }), { mode: 0o600, flag: 'wx' });
+console.log(`${checked} signed-out browser cases passed; ${options.shard ? `shard ${options.shard.index}/${options.shard.count}, transport coverage merged across shards` : 'all native auth shapes exercised on every transport'}`);
 if (parentPort) parentPort.postMessage(tags);

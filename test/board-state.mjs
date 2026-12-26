@@ -15,7 +15,7 @@ import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
 const { sendOutcome } = await import('../public/joe/settings-model.js');
 const { boardStates, NOT_EXACT_REASONS, RETENTION_SECONDS, trustedCurrent, classifyDay, classifyDays, dayChannels } = await import('../public/joe/board-state.js');
 const { exactCell, rankDesks, todayPercent, sincePercent } = await import('../public/joe/performance.js');
-const { cellView, heroLeft, keptHtml, positionsHtml, compactDesk, healthPop } = await import('../public/joe/desk.js');
+const { cellView, heroLeft, keptHtml, positionsHtml, compactDesk, deskFacts, healthPop } = await import('../public/joe/desk.js');
 const { statePhrase } = await import('../public/joe/ui.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { resultsView } = await import('../public/joe/results.js');
@@ -32,6 +32,85 @@ const ctx = (data, seconds = 30, reason = null) => {
   const feeds = { data: { value: data, reason } }, now = at(seconds);
   return { feeds, now, states: boardStates(feeds, now, previous) };
 };
+
+test('missing desks withhold household figures without borrowing household reasons or losing siblings', () => {
+  const [, joe, joel] = exact.desks;
+  for (const desks of [undefined, null, {}, [], [null, joe, joel], [, joe, joel], [{ id: 'j' }, joe, joel]]) {
+    const data = { ...exact, desks, totals: { ...exact.totals, reasons: { equity: 'not_exact_yet' } } };
+    const feeds = { data: { value: data }, 'fleet-config': { value: {} } };
+    const states = boardStates(feeds, at(1), previous);
+    for (const field of MONEY_FIELDS) {
+      assert.equal(states[`desks.j.${field}`].value, null);
+      assert.equal(states[`today.${field}`].value, null);
+      if (desks?.length) assert.equal(states[`desks.joe.${field}`].state, 'fresh');
+    }
+    assert.equal(states['desks.j.equity'].reason, null);
+    assert.equal(classifyDays(states, data).j.kind, 'fault');
+    assert.equal(statusPresentation({ states, feeds, now: at(1) }).reason, 'equity_unavailable');
+    assert.ok(boardDiagnostics(states, feeds, at(1)).some(line => line.includes('Today')));
+  }
+});
+
+test('a missing middle desk renders as unreported even with prior values and reordered siblings', () => {
+  const [j, , joel] = exact.desks;
+  for (const desks of [[joel, j], [joel, null, j], [joel, , j]]) {
+    Object.freeze(desks);
+    const view = ctx({ ...exact, desks }, 1);
+    const hero = htmlDocument(heroLeft(view));
+    assert.equal(hero.querySelector('[data-cell="hero.day"] .bn').textContent, '—');
+    assert.equal(hero.querySelector('[data-cell="hero.day"] .primary-caption').textContent, 'Not reported for Joe');
+    assert.equal(hero.querySelector('.say').textContent, 'J +€ 50,00 · Joel +€ 5,00');
+    for (const [render, count] of [[deskCard, 3], [compactDesk, 2]]) {
+      const missing = htmlDocument(render(view, 'joe'));
+      const figures = missing.querySelectorAll('.bn');
+      assert.equal(figures.length, count);
+      assert.equal(figures[0].getAttribute('aria-label'), 'Today: not reported');
+      for (const figure of figures) {
+        assert.equal(figure.textContent, '—');
+        assert.match(figure.getAttribute('aria-label'), /: not reported$/);
+      }
+      for (const id of ['j', 'joel']) {
+        assert.equal(htmlDocument(render(view, id)).querySelector('.bn').textContent, FIGURE[id]);
+      }
+    }
+    assert.equal(view.feeds.data.value.desks, desks);
+  }
+});
+
+test('partial data does not turn missing safety or position evidence into healthy or empty reports', () => {
+  const data = { ...exact, safety: undefined, totals: undefined, positions: {} };
+  const feeds = { data: { value: data } }, now = at(1);
+  const states = boardStates(feeds, now);
+  assert.equal(states.gateway.reason, 'gateway_unconfirmed');
+  assert.equal(states.gateway.ageSeconds, 1);
+  assert.equal(states.positions.value, null);
+  assert.equal(states.kept.value, null);
+  assert.equal(statusPresentation({ states, feeds, now }).reason, 'equity_unavailable');
+  assert.match(boardDiagnostics(states, feeds, now).join(' '), /check-in time is unknown/);
+  assert.deepEqual(data.positions, {});
+});
+
+test('warm broker degradation, disconnection and recovery follow the current check', () => {
+  let prior = previous;
+  for (const [seconds, reason, tone, expected] of [
+    [20, 'gateway_degraded', 'yellow', 'gateway_degraded'],
+    [40, 'gateway_down', 'red', 'gateway_down'],
+    [60, null, 'green', 'board_ok'],
+  ]) {
+    const data = reason ? missing(reason) : structuredClone(exact);
+    data.seq += seconds;
+    data.generatedAt = data.receivedAt = data.safety.gateway.checkedAt = at(seconds);
+    if (reason) Object.assign(data.safety.gateway, { apiSessionReady: false, reason });
+    const feeds = { data: { value: data } }, now = at(seconds + 1);
+    const states = boardStates(feeds, now, prior);
+    const status = statusPresentation({ states, feeds, now });
+    assert.deepEqual([status.tone, status.reason], [tone, expected]);
+    assert.equal(states['desks.j.equity'].retained, Boolean(reason));
+    if (!reason) assert.deepEqual(boardDiagnostics(states, feeds, now), []);
+    prior = states;
+  }
+});
+
 function missing(reason) {
   const data = structuredClone(exact);
   data.generatedAt = data.receivedAt = at(20);
@@ -554,6 +633,7 @@ test('the actual feed adapter applies board policy on reads, failed refreshes, a
       return new Response(JSON.stringify(body), { status: stateRead && !rejected ? 200 : 503, headers: { 'X-Joe-Server-Now': now } });
     };
     const feed = createFeed(() => {});
+    t.after(feed.stop);
     await feed.refresh();
     assert.notEqual(feed.select().states['today.equity'].value, null);
     now = at(30); data = missing('not_exact_yet'); data.seq++;
@@ -816,11 +896,14 @@ test('JOED-96: cold and warm feed reads preserve the frozen clock through reject
         headers: { 'X-Joe-Server-Now': at(seconds) } });
     };
     const warm = createFeed(() => {});
+    t.after(warm.stop);
     await warm.refresh();
     assert.equal(warm.select().states['desks.j.equity'].ageSeconds, 3599);
     assert.notEqual(warm.select().states['desks.j.equity'].value, null);
     rejectedPush = true;
-    for (const feed of [warm, createFeed(() => {})]) {
+    const firstRead = createFeed(() => {});
+    t.after(firstRead.stop);
+    for (const feed of [warm, firstRead]) {
       await feed.refresh();
       const cell = feed.select().states['desks.j.equity'];
       assert.equal(cell.reason, 'contract_invalid');
@@ -832,6 +915,7 @@ test('JOED-96: cold and warm feed reads preserve the frozen clock through reject
     assert.equal(warm.select().states['desks.j.equity'].value, null, 'tick expiry uses the original receipt');
     seconds = 7200; elapsed = 2000;
     const cold = createFeed(() => {});
+    t.after(cold.stop);
     await cold.refresh();
     assert.equal(cold.select().states['desks.j.equity'].ageSeconds, 7200);
     assert.equal(cold.select().states['desks.j.equity'].value, null, 'an expired frozen generation cannot reappear on cold load');
@@ -863,6 +947,10 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
 });
 
 // Memory-only server acceptance/restart checks run in the existing CI unit file.
+function readStoredBytes(body, buffer, offset, length, position) {
+  return Buffer.from(body).copy(buffer, offset, position, position + length);
+}
+
 {
   const read = file => JSON.parse(fs.readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
   const fixture = read('valid.json').data, exact = read('phase-b.json').exact;
@@ -872,15 +960,16 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
   function harness(t) {
     const files = new Map(), fds = new Map();
     let seconds = 0, nextFd = 1000000;
-    for (const name of ['openSync', 'fstatSync', 'readFileSync', 'closeSync']) {
+    for (const name of ['openSync', 'fstatSync', 'readSync', 'readFileSync', 'closeSync']) {
       const original = fs[name];
       t.mock.method(fs, name, (key, ...args) => {
         if (name === 'readFileSync' && files.has(String(key))) return files.get(String(key));
         if (name === 'openSync' && files.has(String(key))) { const fd = nextFd++; fds.set(fd, String(key)); return fd; }
         if (fds.has(key)) {
           const body = files.get(fds.get(key));
-          if (name === 'fstatSync') return { size: Buffer.byteLength(body) };
-          if (name === 'readFileSync') return body;
+          if (name === 'fstatSync') return { size: Buffer.byteLength(body), isFile: () => true };
+          if (name === 'readSync') return readStoredBytes(body, ...args);
+          if (name === 'readFileSync') return args[0] === 'utf8' ? body : Buffer.from(body);
           if (name === 'closeSync') return fds.delete(key);
         }
         return original(key, ...args);
@@ -1086,15 +1175,14 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
       assert.equal(validateContract('data', candidate, { stage: 'ingress' }).ok, true);
       assert.equal(h.model.accept(candidate).status, 200);
       const saved = JSON.parse(h.stored('data'));
+      const states = h.cells(h.model), restarted = h.cells(h.restart());
       for (const name of ['desks.j.equity', 'paperAccount', 'paperCash']) {
         assert.equal(saved.cells[name].valueReceivedAt, seeded ? at(0) : null, name);
-        for (const model of [h.model, h.restart()]) {
-          const cell = h.cells(model)[name];
+        for (const cell of [states[name], restarted[name]]) {
           assert.equal(cell.value != null, seeded && seconds < 3600, name);
           if (seeded) assert.equal(cell.ageSeconds, seconds, name);
         }
       }
-      const states = h.cells(h.model);
       for (const name of ['today.equity', 'today.dayPnl', 'today.openPnl', 'today.totalPnl', 'desks.j.totalPnl'])
         assert.equal(states[name].value, null, name);
       assert.equal(h.model.view().data.desks[0].money.equity, null, 'served projection withholds reasoned current input');
@@ -1161,7 +1249,10 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
     const point = { at: candidate.generatedAt, realizedPnl: { amount: '0', currency: 'EUR',
       fx: { base: 'USD', quote: 'EUR', rate: '1', source: 'x'.repeat(80), observedAt: candidate.generatedAt } } };
     const servedBytes = () => bytes({ ...candidate, receivedAt: at(0) });
-    while (servedBytes() + bytes(point) + 1 <= limit) points.push(structuredClone(point));
+    // Each extra row costs one comma except the first. Measure the complete
+    // document again for the padding and the independent final byte check.
+    const count = Math.floor((limit - servedBytes() + 1) / (bytes(point) + 1));
+    for (let i = 0; i < count; i++) points.push(structuredClone(point));
     candidate.desks[0].action += 'x'.repeat(limit - servedBytes());
     assert.equal(servedBytes(), limit);
     assert.equal(validateContract('data', candidate, { stage: 'ingress' }).ok, true);
@@ -1201,7 +1292,7 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
     const faults = { receipt: false, finalize: false };
     const virtual = p => typeof p === 'string' && p.startsWith(`${root}/`);
     const missing = () => { throw Object.assign(new Error('synthetic missing'), { code: 'ENOENT' }); };
-    for (const name of ['existsSync', 'openSync', 'fstatSync', 'readFileSync', 'closeSync']) {
+    for (const name of ['existsSync', 'openSync', 'fstatSync', 'readSync', 'readFileSync', 'closeSync']) {
       const original = fs[name];
       t.mock.method(fs, name, (p, ...args) => {
         const key = fds.get(p) ?? p;
@@ -1209,7 +1300,8 @@ for (const seeded of [false, true]) test(`JOED-120 F2: legacy non-null retained_
         if (name === 'existsSync') return files.has(key);
         if (!files.has(key)) return missing();
         if (name === 'openSync') { const n = fd++; fds.set(n, key); return n; }
-        if (name === 'fstatSync') return { size: Buffer.byteLength(files.get(key)) };
+        if (name === 'fstatSync') return { size: Buffer.byteLength(files.get(key)), isFile: () => true };
+        if (name === 'readSync') return readStoredBytes(files.get(key), ...args);
         if (name === 'closeSync') return fds.delete(p);
         return args[0] === 'utf8' ? files.get(key) : Buffer.from(files.get(key));
       });
@@ -1845,11 +1937,24 @@ const dashNamed = (name, desk) => desk.word === 'not exact' ? name === 'Today: n
     : name === `Today: ${desk.reason}`;
 // The hero also renders Since start and the account panel; only its Today
 // cell and its sentence are parsed, to keep 4000 renders fast.
-function heroToday(html) {
+function heroToday(html, read) {
   const since = html.indexOf('<div class="primary since-primary"'), say = html.indexOf('<button type="button" class="say"');
   const account = html.indexOf('<div class="account-section"');
   assert.ok(since > 0 && say > since && account > say, 'the hero markup changed; update heroToday');
-  return htmlDocument(html.slice(0, since) + html.slice(say, account));
+  return read(html.slice(0, since) + html.slice(say, account));
+}
+function heroText(html) {
+  const hero = htmlDocument(html);
+  const day = hero.querySelector('[data-cell="hero.day"]'), figure = day.querySelector('.bn');
+  return { figure: figure.textContent, name: figure.getAttribute('aria-label'),
+    caption: day.querySelector('.primary-caption').textContent, sentence: hero.querySelector('.say').textContent,
+    primary: hero.querySelector('[data-cell="hero.day"] .primary-caption').textContent };
+}
+function detailsToday(html) {
+  const details = htmlDocument(html);
+  const lines = details.querySelectorAll('p').flatMap(p => p.textContent.split(/(?<=\.) (?=[A-Z])/));
+  const row = details.querySelectorAll('dd')[details.querySelectorAll('dt').findIndex(dt => dt.textContent === 'Today’s result')].textContent;
+  return { lines, row };
 }
 // A card's and a phone row's Today, read from their parsed markup. Cards and
 // rows repeat across cases, so each distinct markup is parsed and read once.
@@ -1867,10 +1972,19 @@ const phoneToday = doc => {
   const cell = doc.querySelector('[data-compact-value="dayPnl"] .bn');
   return { figure: cell.textContent, name: cell.getAttribute('aria-label'), line: doc.querySelector('.summary-text')?.textContent ?? null };
 };
-const readCards = new Map(), readRows = new Map(), readQuietRows = new Map();
-const readOnce = (seen, html, read) => seen.get(html) ?? seen.set(html, read(htmlDocument(html))).get(html);
+// Render every combination. Only reuse extracted text for identical HTML
+// within this test, never a document or the state that produced it.
+function readOnce(read) {
+  const seen = new Map();
+  return html => {
+    if (!seen.has(html)) seen.set(html, read(html));
+    return seen.get(html);
+  };
+}
+// Parse a fresh snapshot for every combination without cloning the object graph.
+const dayTemplate = JSON.stringify(exact);
 function dayCombination(desks, household) {
-  const data = structuredClone(exact), prior = {};
+  const data = JSON.parse(dayTemplate), prior = {};
   const withhold = (bag, source, moneyReason, sourceReason) => {
     bag.dayPnl = null;
     if (moneyReason) (bag.reasons ??= {}).dayPnl = moneyReason; else if (bag.reasons) delete bag.reasons.dayPnl;
@@ -1900,7 +2014,11 @@ function dayCombination(desks, household) {
   return { feeds, now, states };
 }
 // Every surface against the oracle; returns what is wrong, in words.
-function daySurfaces(view, desks, household, quiet) {
+function daySurfaces(view, desks, household, quiet, read) {
+  // Match a Desk render: compute session facts once per view. The quiet
+  // record changes Results, so it needs a separate view and facts.
+  const facts = deskFacts(view), quietView = withQuietRecord(view, quiet);
+  const quietFacts = deskFacts(quietView);
   const wrong = [], expect = (ok, what) => { if (!ok) wrong.push(what); };
   const own = desks.map((option, i) => ({ id: DESKS[i], name: NAMES[DESKS[i]], reason: null, ...DESK_TODAY[option] }));
   const fine = HOUSEHOLD_TODAY[household].fine && own.every(d => d.fine);
@@ -1912,7 +2030,7 @@ function daySurfaces(view, desks, household, quiet) {
   expect(health.tone === (fine ? 'green' : 'yellow') && health.reason === (fine ? 'board_ok' : 'day_pending'), `light: ${health.tone} ${health.reason}`);
   // Details: one line per desk that is not fine, the household's own line, and the Today row.
   // Details joins its problems into one paragraph, a sentence each.
-  const details = htmlDocument(healthPop(view, health)), lines = details.querySelectorAll('p').flatMap(p => p.textContent.split(/(?<=\.) (?=[A-Z])/));
+  const { lines, row } = read.details(healthPop(view, health));
   const deskLines = lines.filter(line => /^(?:J|Joe|Joel)’s Today is /.test(line));
   expect(JSON.stringify(deskLines) === JSON.stringify(own.filter(d => !d.fine).map(d => `${d.name}’s Today ${PROBLEM[d.word]}`)), `Details lines: ${deskLines.join(' ')}`);
   const householdLine = lines.some(line => line.startsWith('Today’s result is unavailable during New York regular hours: '));
@@ -1920,7 +2038,6 @@ function daySurfaces(view, desks, household, quiet) {
   else if (own.every(d => d.fine)) expect(!householdLine, 'Details: a household line beside a fine household Today');
   // JOED-157: a not-exact household takes on a desk's fault (fault wins), so Details names it too.
   if (household === 'notExact' && own.some(d => !d.fine)) expect(householdLine, 'Details: the household Today inherits the desk fault');
-  const row = details.querySelectorAll('dd')[details.querySelectorAll('dt').findIndex(dt => dt.textContent === 'Today’s result')].textContent;
   const rowNamed = namedIn(row);
   if (shown) expect(row === 'Counted from 06:00 (midnight in New York)', `Today row: ${row}`);
   else if (household === 'notExact' && exactDesks.length === 3) expect(row === 'Household not exact; each desk exact', `Today row: ${row}`);
@@ -1933,9 +2050,8 @@ function daySurfaces(view, desks, household, quiet) {
     }
   } else if (!shown && row !== 'Household not exact; each desk exact') expect(SOURCE_ROW.test(row), `Today row: ${row}`);
   // The hero: figure, caption and sentence.
-  const hero = heroToday(heroLeft(view)), day = hero.querySelector('[data-cell="hero.day"]'), figure = day.querySelector('.bn');
-  const caption = day.querySelector('.primary-caption').textContent, sentence = hero.querySelector('.say').textContent;
-  expect(figure.textContent === (shown ? '+€50,00' : '—'), `hero figure: ${figure.textContent}`);
+  const { figure, name, caption, sentence, primary } = heroToday(heroLeft(view, facts), read.hero);
+  expect(figure === (shown ? '+€50,00' : '—'), `hero figure: ${figure}`);
   // JOED-153: the sentence is the per-desk breakdown of the exact desks
   // ("J +€ 50,00 · Joe −€ 5,00 · Joel +€ 5,00"), with the open result when
   // the household Today is not shown; a shown Today needs no extra caption.
@@ -1958,43 +2074,45 @@ function daySurfaces(view, desks, household, quiet) {
     if (fine) {
       expect(/^Not exact/.test(caption) && !FAULT_WORDS.test(caption), `hero caption: ${caption}`);
       expect(named.length === (notExactDesks.length < 3 ? notExactDesks.length : 0), `hero caption names: ${caption}`);
-      expect(figure.getAttribute('aria-label') === 'Today: not exact', `hero dash: ${figure.getAttribute('aria-label')}`);
+      expect(name === 'Today: not exact', `hero dash: ${name}`);
     } else expect(FAULT_WORDS.test(caption) || FAULT_WORDS.test(sentence), `hero hides the fault: ${caption} / ${sentence}`);
   }
   // Each card's Today cell and line, and each phone row.
   for (const d of own) {
-    const card = readOnce(readCards, deskCard(view, d.id), cardToday);
+    const card = read.card(deskCard(view, d.id, facts));
     expect(card.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s card: ${card.figure}`);
     if (!d.value) expect(dashNamed(card.name, d), `${d.name}'s card dash: ${card.name}`);
     expect(JSON.stringify(card.lines) === JSON.stringify(d.card ? [d.card] : []), `${d.name}'s card lines: ${card.lines.join(' / ')}`);
     expect(card.caption === TODAY_CAPTION[d.word], `${d.name}'s card caption: ${card.caption}`);
     // One row (a record proving no trades): the same figure, caption and lines.
-    const row = readOnce(readQuietRows, deskCard(withQuietRecord(view, quiet), d.id), cardToday);
+    const row = read.card(deskCard(quietView, d.id, quietFacts));
     expect(row.row && row.figure === card.figure && row.caption === card.caption && JSON.stringify(row.lines) === JSON.stringify(card.lines),
       `${d.name}'s one-row card: ${row.row} ${row.figure} ${row.caption} ${row.lines.join(' / ')}`);
-    const phone = readOnce(readRows, compactDesk(view, d.id), phoneToday);
+    const phone = read.phone(compactDesk(view, d.id, facts));
     expect(phone.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s phone row: ${phone.figure}`);
     if (!d.value) expect(dashNamed(phone.name, d), `${d.name}'s phone dash: ${phone.name}`);
     expect(d.phone instanceof RegExp ? d.phone.test(phone.line ?? '') : phone.line === d.phone, `${d.name}'s phone line: ${phone.line}`);
   }
-  return wrong;
+  return { wrong, primary };
 }
 test('JOED-148: every desk and household Today combination matches the plain-words oracle on every surface (4000 cases)', async () => {
   let count = 0, green = 0;
+  const read = { hero: readOnce(heroText), details: readOnce(detailsToday),
+    card: readOnce(html => cardToday(htmlDocument(html))), phone: readOnce(html => phoneToday(htmlDocument(html))) };
   // JOED-153 merge gate: the cards' Today caption and the one-row card too.
   const now = at(30), quiet = await quietResults(now.slice(0, 10), now);
   for (const j of Object.keys(DESK_TODAY)) for (const joe of Object.keys(DESK_TODAY)) for (const joel of Object.keys(DESK_TODAY)) {
     for (const household of Object.keys(HOUSEHOLD_TODAY)) {
       const desks = [j, joe, joel], view = dayCombination(desks, household);
       const label = `household ${HOUSEHOLD_TODAY[household].says}; ${desks.map((option, i) => `${NAMES[DESKS[i]]} ${DESK_TODAY[option].says}`).join('; ')}`;
-      assert.deepEqual(daySurfaces(view, desks, household, quiet), [], label);
+      const { wrong, primary } = daySurfaces(view, desks, household, quiet, read);
+      assert.deepEqual(wrong, [], label);
       assert.equal(view.states['today.dayPnl'].value != null, household === 'current' && desks.every(option => option === 'exact'), `${label}: household shown`);
       // JOED-157: a faulty desk leads the household caption with its own state word,
       // even after a not-exact desk or beside an already not-exact household dash.
       if (desks.some(option => !DESK_TODAY[option].fine)) {
         assert.equal(view.states['today.dayPnl'].reason, 'source_unavailable', `${label}: fault wins household reason`);
-        const caption = heroToday(heroLeft(view)).querySelector('[data-cell="hero.day"] .primary-caption').textContent;
-        assert.match(caption.split('; ')[0], /^(Unavailable|Last good|Not reported) for /, `${label}: household caption leads with faults`);
+        assert.match(primary.split('; ')[0], /^(Unavailable|Last good|Not reported) for /, `${label}: household caption leads with faults`);
       }
       count++;
       if (HOUSEHOLD_TODAY[household].fine && desks.every(option => DESK_TODAY[option].fine)) green++;

@@ -63,20 +63,26 @@ export function renderedSnapshot(document, visible) {
 // Serialize the entire retained body, including hidden markup and every live
 // form value. Only explicit freeze attributes and suppressed motion classes normalize.
 // This has no wording or value allow-list and runs unchanged in the browser.
-export function retainedDocument(document) {
+export function retainedDocument(document, { markOnly = false } = {}) {
+  const app = document.getElementById('app');
+  const marked = app.hasAttribute('data-last-known') &&
+    document.getElementById('main').getAttribute('aria-describedby')?.split(/\s+/).includes('lastKnownLabel');
+  if (markOnly) return { marked };
+
   const serialize = node => {
     if (typeof node === 'string') return node;
     if (node.nodeType === 3 || node.nodeType === 8) return [node.nodeType, node.nodeValue];
     if (node.id === 'signedOutBanner') return null;
-    // Walk live collections once. Avoid several temporary arrays per node on
-    // every capture, preserving attribute order and the preview DOM fallback.
-    const attrs = node.attributes?.[Symbol.iterator] ? node.attributes : Object.entries(node.attributes ?? {}).map(([name, value]) => ({ name, value }));
+    // Read each native Attr once, in order, including namespaced attributes.
+    // The preview DOM stores attributes in a plain object.
+    const raw = node.attributes;
+    const attrs = raw?.[Symbol.iterator] ? raw : Object.entries(raw ?? {}).map(([name, value]) => ({ name, value }));
     const attributes = [];
-    for (let i = 0; i < attrs.length; i++) {
-      const { name } = attrs[i];
+    for (let i = 0, count = attrs.length; i < count; i++) {
+      const attr = attrs[i], name = attr.name;
       if (name === 'data-frozen' || name === 'data-frozen-motion' ||
           ((name === 'data-last-known' || name === 'inert') && node.id === 'app')) continue;
-      let value = attrs[i].value;
+      let value = attr.value;
       if (name === 'class') {
         const original = node.getAttribute('data-frozen-motion');
         if (original !== null && value === original.split(/\s+/).filter(c => !['dot-live', 'live-dot', 'draw-in', 'fade-in'].includes(c)).join(' ')) value = original;
@@ -87,18 +93,28 @@ export function retainedDocument(document) {
       }
       attributes.push([name, value]);
     }
-    const children = [], nodes = node.childNodes ?? node.children ?? [];
-    for (let i = 0; i < nodes.length; i++) {
-      const child = serialize(nodes[i]);
-      if (child !== null) children.push(child);
+    // Follow sibling links, including text and comments, without asking
+    // Chrome to create a live NodeList for every element of each new page.
+    const children = [];
+    const first = node.firstChild;
+    if (first !== undefined) {
+      for (let n = first; n; n = n.nextSibling) {
+        const child = serialize(n);
+        if (child !== null) children.push(child);
+      }
+    } else {
+      for (const n of node.childNodes ?? node.children ?? []) {
+        const child = serialize(n);
+        if (child !== null) children.push(child);
+      }
     }
     return [node.tagName, attributes, node.value, node.checked, node.selected, children];
   };
-  const app = document.getElementById('app'), banner = document.getElementById('signedOutBanner');
+  const banner = document.getElementById('signedOutBanner');
   return { dom: JSON.stringify(serialize(document.body)),
     headline: banner.querySelector('strong').textContent,
     reload: !banner.hidden && Boolean(banner.querySelector('[data-sign-in-reload]')),
-    marked: app.hasAttribute('data-last-known') && document.getElementById('main').getAttribute('aria-describedby')?.split(/\s+/).includes('lastKnownLabel'),
+    marked,
     label: document.getElementById('lastKnownLabel').textContent,
     inert: app.hasAttribute('inert'), bannerInert: Boolean(banner.closest('[inert]')), openDialogs: document.querySelectorAll('dialog[open]').length,
     motionClasses: document.querySelectorAll('#app .dot-live, #app .live-dot, #app .draw-in, #app .fade-in').length,

@@ -16,7 +16,8 @@ const render = (positions, now = valid.data.receivedAt, data = valid.data) => ht
   feeds: { data: { value: data } }, states: { positions }, now,
 }).html);
 const words = el => el.textContent.replace(/\s+/g, ' ').trim();
-const direction = cell => words(render(cell).querySelector('.position-summary [data-open-direction]'));
+const directionText = panel => words(panel.querySelector('.position-summary [data-open-direction]'));
+const direction = cell => directionText(render(cell));
 
 test('direction follows each position’s side across desks, independently of gross value and open results', () => {
   const cell = fresh({ ...row('AAA', 'long', '40'), openPnl: money('-3') },
@@ -30,8 +31,8 @@ test('direction follows each position’s side across desks, independently of gr
     unknown: 0, net: decimalUnits('-10'),
   });
   assert.equal(exposure.total, split.long.value + split.short.value);
-  assert.equal(direction(cell), 'Long (1) € 40,00 Short (2) € 50,00 Net exposure −€ 10,00');
-  const summary = render(cell).querySelector('.position-summary');
+  const panel = render(cell), summary = panel.querySelector('.position-summary');
+  assert.equal(directionText(panel), 'Long (1) € 40,00 Short (2) € 50,00 Net exposure −€ 10,00');
   assert.match(words(summary), /Gross value € 90,00.*Largest AAA € 55,00.*Best AAA \+€ 1,00 Worst AAA −€ 3,00/);
   assert.deepEqual(cell, before);
 });
@@ -62,8 +63,8 @@ test('an unknown side never defaults to short or borrows a sign from worth or qu
   for (const side of [undefined, null, 'unknown']) {
     const cell = fresh(row('A', 'long', '40'), { ...row('B', 'short', '-10'), side });
     assert.equal(openSummary(cell).direction.net, null);
-    assert.equal(direction(cell), 'Long (1) Short (0) 1 unknown side Net exposure unavailable');
     const panel = render(cell);
+    assert.equal(directionText(panel), 'Long (1) Short (0) 1 unknown side Net exposure unavailable');
     assert.match(words(panel.querySelector('[data-open-exposure]')), /Gross value € 50,00/);
     for (const selector of ['.position-mobile', '.side']) {
       assert.match(words(panel.querySelectorAll(selector)[1]), /Side unknown/);
@@ -76,7 +77,7 @@ test('unpriced, untrusted or mixed values preserve counts without partial amount
   for (const change of [{ marketValue: undefined, mark: money('20') },
     { mark: null, marketValue: null, reasons: { mark: 'position_stale', marketValue: 'position_stale' } },
     { reasons: { marketValue: 'position_stale' } }, { quantity: null, reasons: { quantity: 'not_exact_yet' } },
-    { marketValue: money('20', 'USD') }]) {
+    { marketValue: money('20', 'USD') }, { quantity: '0.000000001' }]) {
     const cell = fresh(a, { ...b, ...change });
     assert.deepEqual(openSummary(cell).direction, {
       long: { count: 1, value: null }, short: { count: 1, value: null }, unknown: 0, net: null,
@@ -86,9 +87,9 @@ test('unpriced, untrusted or mixed values preserve counts without partial amount
   for (const marketValue of [money('NaN'), { amount: '20' }, money('20', 'usd')]) {
     assert.equal(openSummary(fresh(a, { ...b, marketValue })).direction.net, null);
   }
-  const partial = fresh(a, { ...b, openPnl: null, reasons: { openPnl: 'open_pnl_unavailable' } });
-  assert.match(direction(partial), /Net exposure −€ 10,00$/);
-  assert.equal(render(partial).querySelector('[data-open-pnl]'), null);
+  const partial = render(fresh(a, { ...b, openPnl: null, reasons: { openPnl: 'open_pnl_unavailable' } }));
+  assert.match(directionText(partial), /Net exposure −€ 10,00$/);
+  assert.equal(partial.querySelector('[data-open-pnl]'), null);
 });
 
 test('no directional summary without current, open paper positions', () => {

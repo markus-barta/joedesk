@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { configure, load, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { ACTOR, NOW, at } from '../scripts/browser/board.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { openSettingsCases, readSettingsCases, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
+import { startSettingsTest } from '../scripts/browser/settings-run.mjs';
 
-async function readCard(page, theme) {
-  await page.evaluate("document.getElementById('deskStatusRows').closest('section').scrollIntoView({ block: 'center' })");
-  await settle(page);
-  const card = await page.evaluate(`(() => {
+async function readCard(page, theme, refresh = false) {
+  const card = await readAfterPaint(page, `
+    ${refresh ? "await window.__joedesk.refresh('state');" : ''}
+    document.getElementById('deskStatusRows').closest('section').scrollIntoView({ block: 'center' })`, `(() => {
     const list = document.getElementById('deskStatusRows'), section = list.closest('section');
     const text = node => node.textContent.replace(/\\s+/g, ' ').trim();
     const fits = node => {
@@ -37,23 +38,29 @@ async function readCard(page, theme) {
   return card;
 }
 
-test('Settings refreshes each paper desk and ages its check-in independently of the feed', async t => {
-  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
-  const board = await startBoard({ history });
-  t.after(() => board.close());
-  board.setNow(NOW);
+test('Settings refreshes each paper desk and ages its check-in independently of the feed', { concurrency: 4 }, async t => {
+  const { browser, board, snapshot } = await startSettingsTest(t);
   let seq = snapshot.seq;
   const push = value => board.push({ ...value, seq: seq++ });
-  const browser = await launch();
-  t.after(() => browser.close());
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
-  await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'window.elapsedMs = 0; performance.now = () => window.elapsedMs;' });
+  const quiet = structuredClone(snapshot);
+  for (const d of quiet.desks) delete d.heartbeatAt;
+  delete quiet.positions;
+  const mixed = structuredClone(snapshot);
+  mixed.desks[0].heartbeatAt = at(NOW, -59);
+  Object.assign(mixed.desks[1], { label: 'WWWWWWWWWWWWWWWW', heartbeatAt: at(NOW, -179) });
+  Object.assign(mixed.desks[2], { label: '<b>Joel</b>', state: 'stuck' });
+  delete mixed.desks[2].heartbeatAt;
 
-  for (const width of [1440, 390]) for (const theme of ['light', 'dark']) await t.test(`${width}px ${theme}`, async () => {
-    await configure(page, { width, height: width === 390 ? 844 : 1000, mobile: width === 390 }, theme);
-    await push(snapshot);
-    await load(page, board.url, 'settings');
-    const first = await readCard(page, theme);
+  await push(snapshot);
+  const cases = await openSettingsCases(browser, board.url, { 'x-auth-request-user': ACTOR }, [
+    { width: 1440, height: 1000, mobile: false }, { width: 390, height: 844, mobile: true },
+  ]);
+  const initial = await readSettingsCases(cases, ({ page, theme }) => readCard(page, theme));
+  await push(quiet);
+  const missing = await readSettingsCases(cases, ({ page, theme }) => readCard(page, theme, true));
+  await push(mixed);
+  await Promise.all(cases.map(({ page, theme, name }, i) => t.test(name, async () => {
+    const first = initial[i], absent = missing[i];
     assert.equal(first.summary, '3 of 3 checked in within the last minute.');
     assert.deepEqual(first.rows, [
       ['J · Working', 'Checked in 9 s ago · 1 open position'],
@@ -61,24 +68,11 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
       ['Joel · Working', 'Checked in 11 s ago · 1 open position'],
     ]);
 
-    const quiet = structuredClone(snapshot);
-    for (const d of quiet.desks) delete d.heartbeatAt;
-    delete quiet.positions;
-    await push(quiet);
-    await page.evaluate("window.__joedesk.refresh('state')");
-    const absent = await readCard(page, theme);
     assert.equal(absent.summary, 'Desk check-ins are not reported.');
     assert.deepEqual(absent.rows, first.rows.map(([label]) => [label, 'Positions not reported']));
     assert.deepEqual(absent.badges, ['ok', 'none', 'ok']);
 
-    const mixed = structuredClone(snapshot);
-    mixed.desks[0].heartbeatAt = at(NOW, -59);
-    Object.assign(mixed.desks[1], { label: 'WWWWWWWWWWWWWWWW', heartbeatAt: at(NOW, -179) });
-    Object.assign(mixed.desks[2], { label: '<b>Joel</b>', state: 'stuck' });
-    delete mixed.desks[2].heartbeatAt;
-    await push(mixed);
-    await page.evaluate("window.__joedesk.refresh('state')");
-    const partial = await readCard(page, theme);
+    const partial = await readCard(page, theme, true);
     assert.equal(partial.summary, '1 of 3 checked in within the last minute.');
     assert.deepEqual(partial.rows, [
       ['J · Working', 'Checked in 59 s ago · 1 open position'],
@@ -88,19 +82,17 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
     assert.deepEqual(partial.badges, ['ok', 'ok', 'none', 'warn', 'bad', 'bad']);
 
     // The real one-second tick crosses both bounds without a new snapshot.
-    await page.evaluate('window.elapsedMs = 1000');
-    await waitFor(page, "document.getElementById('deskStatusSummary').textContent.startsWith('0 of 3')");
+    await waitForSettingsTick(page, 1000, '#deskStatusSummary', '0 of 3 checked in within the last minute.');
     const later = await readCard(page, theme);
     assert.deepEqual(later.rows.map(([, value]) => value), [
       'Late check-in 1 min ago · 1 open position', 'Stale check-in 3 min ago · No open positions', 'Check-in missing · 1 open position',
     ]);
     assert.deepEqual(later.badges, ['ok', 'warn', 'none', 'bad', 'bad', 'bad']);
-    await page.evaluate('window.elapsedMs = 8280000');
-    await waitFor(page, "document.querySelector('#deskStatusRows .age').textContent.startsWith('2')");
+    await waitForSettingsTick(page, 8280000, '#deskStatusRows .age', '2 h 18 min ago');
     const stale = await readCard(page, theme);
     assert.equal(stale.rows[0][1], 'Stale check-in 2 h 18 min ago · Positions not current');
     assert.equal(stale.rows[2][1], 'Check-in missing · Positions not current');
     assert.deepEqual(page.errors, []);
-  });
-  assert.deepEqual(page.requests.filter(r => r.method !== 'GET' || new URL(r.url).pathname.endsWith('/healthz')), []);
+  })));
+  for (const { page } of cases) assert.deepEqual(page.requests.filter(r => r.method !== 'GET' || new URL(r.url).pathname.endsWith('/healthz')), []);
 });

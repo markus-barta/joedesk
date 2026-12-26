@@ -5,8 +5,9 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
-const M = await import('../public/joe/results-model.js');
-const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
+const [M, { tradeProfileHtml }] = await Promise.all([
+  import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),
+]);
 const today = '2026-10-14', week = M.periodOf('week', today, today), day = M.periodOf('day', today, today);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, side, net, { desk = 'j', closedAt = NOW, fees = '0' } = {}) {
@@ -20,7 +21,8 @@ function index(trades, other = {}) {
 const profile = (ix, desks = M.DESK_IDS, per = week) => M.tradeProfile(ix, per, desks, today);
 const doc = report => htmlDocument(tradeProfileHtml(report, 'All desks · this week'));
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
-const lines = report => doc(report).querySelectorAll('#sideSplit p').map(text);
+const panelLines = panel => panel.querySelectorAll('#sideSplit p').map(text);
+const lines = report => panelLines(doc(report));
 
 test('real paper closes keep their recorded sides, exact after-fee amounts and partial coverage', () => {
   const record = read('fixtures/results/real/2026-10-22-paper-proof.json');
@@ -31,8 +33,9 @@ test('real paper closes keep their recorded sides, exact after-fee amounts and p
     long: { count: 1, won: 0, lost: 1, flat: 0, net: units('-3.31807079') },
     short: { count: 1, won: 1, lost: 0, flat: 0, net: units('12.5517929') }, unknown: 0,
   });
-  assert.match(text(doc(report)), /Only recorded trades are shown/);
-  assert.deepEqual(lines(report), ['Long · 1 trade · −€ 3,32 net · 0 won · 1 lost', 'Short · 1 trade · +€ 12,55 net · 1 won · 0 lost']);
+  const panel = doc(report);
+  assert.match(text(panel), /Only recorded trades are shown/);
+  assert.deepEqual(panelLines(panel), ['Long · 1 trade · −€ 3,32 net · 0 won · 1 lost', 'Short · 1 trade · +€ 12,55 net · 1 won · 0 lost']);
 });
 
 test('classify each net at half a cent and include flats in each side’s exact sum before rounding', () => {
@@ -57,8 +60,9 @@ test('empty and single-side desk selections distinguish no trades from a flat tr
   assert.deepEqual(lines(joe), ['Long · No trades recorded', 'Short · 1 trade · −€ 2,00 net · 0 won · 1 lost']);
   for (const empty of [profile(index([])), profile(ix, ['joel'])]) {
     assert.equal(empty.sides, null);
-    assert.equal(doc(empty).querySelector('#sideSplit'), null);
-    assert.match(text(doc(empty)), /No closed trades recorded/);
+    const panel = doc(empty);
+    assert.equal(panel.querySelector('#sideSplit'), null);
+    assert.match(text(panel), /No closed trades recorded/);
   }
 });
 
@@ -71,6 +75,9 @@ test('missing and unrecognized sides count only in the overall profile, with no 
   const unknown = read(trades);
   assert.equal(unknown.sides, null);
   assert.equal(doc(unknown).querySelector('#sideSplit'), null);
+  const inherited = read([close(1, 'constructor', '7'), close(2, '__proto__', '1')]);
+  assert.equal(inherited.count, 2);
+  assert.equal(inherited.sides, null);
   const mixed = read([...trades, { ...close(4, 'short', '2'), company: 'A\u001flong\u001fB' }]);
   assert.deepEqual([mixed.count, mixed.sides.unknown, mixed.sides.long.count, mixed.sides.short.net], [4, 3, 0, units('2')]);
   assert.deepEqual(lines(mixed), ['Long · No trades recorded', 'Short · 1 trade · +€ 2,00 net · 1 won · 0 lost', 'Side unknown for 3 trades.']);

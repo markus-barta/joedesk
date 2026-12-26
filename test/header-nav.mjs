@@ -7,24 +7,14 @@
 // (scripts/browser/header-nav.mjs, the P3/P5 sweeps) owns pixels.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
-import { createContext, runInContext } from 'node:vm';
-import * as nodeModule from 'node:module';
+import { afterEach, test } from 'node:test';
+import { createContext, runInContext, Script } from 'node:vm';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { probeHeaderFits } from '../scripts/browser/header-nav.mjs';
 
-// results.js as the board serves it: time.mjs and contracts/ come from the
-// repo root (test/results-model.mjs maps them the same way).
-const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
-  (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
-  ? new URL(`../../${specifier.slice(2)}`, parentURL).href : specifier);
-if (nodeModule.registerHooks) {
-  nodeModule.registerHooks({ resolve: (specifier, context, next) => next(mapped(specifier, context.parentURL), context) });
-} else {
-  nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
-export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
-}
-const { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } = await import('../public/joe/route.js');
+// preview-dom already maps the browser time and contract URLs for Node.
+// Keep the simulated browser's address writer out of other UI tests.
+const { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, onRoute, applyRoute, onAddress, writeRoute, createPlaces } = await import('../public/joe/route.js?header-nav');
 const results = await import('../public/joe/results.js');
 const { HS, readHistoryRoute, historyQuery } = await import('../public/joe/history.js');
 const { moneyNoWrap } = await import('../public/joe/ui.js');
@@ -35,6 +25,9 @@ const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8
 const doc = htmlDocument(html);
 const elements = node => node.children.filter(child => typeof child !== 'string');
 const DESK = { screen: 'desk', anchor: null, query: '', known: false };
+
+// A simulated page installs a writer that closes over its whole VM and DOM.
+afterEach(() => onAddress(undefined));
 
 test('routes: a screen, an anchor to scroll to and the screen’s own query; anything else is Desk', () => {
   assert.deepEqual(SCREENS, ['desk', 'results', 'settings', 'system']);
@@ -50,6 +43,29 @@ test('routes: a screen, an anchor to scroll to and the screen’s own query; any
   for (const hash of ['', '#', '#nowhere', '#nowhere?period=day', '#Results', '#desk2', '#?period=day', null, undefined]) {
     assert.deepEqual(parseRoute(hash), DESK, String(hash));
   }
+});
+
+test('routes: decode bookmark anchors once and keep an unreadable anchor out of navigation', () => {
+  assert.deepEqual(parseRoute('#settings/set%2Dlog?from=a%26b'), parseRoute('#system/set-log?from=a%26b'));
+  assert.equal(parseRoute('#settings/set%252Dlog').anchor, 'set%2Dlog');
+  assert.deepEqual(parseRoute('#history/%E0%A4%A??range=week&desk=j%2Cjoe'), parseRoute('#history?range=week&desk=j%2Cjoe'));
+  assert.deepEqual(parseRoute('#results??period=day&note=why?'), parseRoute('#results?period=day&note=why?'));
+  for (const hash of [['#results'], Object.create(null), '#constructor?desk=j', '#unknown/set-log?desk=joe']) {
+    assert.deepEqual(parseRoute(hash), DESK);
+  }
+});
+
+test('routes: malformed desk filters leave Curve desks alone while the rest of the bookmark applies', t => {
+  const saved = { ...HS };
+  t.after(() => { Object.assign(HS, saved); onRoute('results', undefined); });
+  HS.desks = ['joel'];
+  onRoute('results', readHistoryRoute);
+  applyRoute(parseRoute('#history??range=day&desk=j,%FF&mode=money'));
+  assert.equal(historyQuery(), 'range=day&desk=joel&mode=money');
+  applyRoute(parseRoute('#results?view=curve&range=week&desk=constructor'));
+  assert.equal(historyQuery(), 'range=week&desk=joel&mode=money');
+  applyRoute(parseRoute('#history?desk=j%2Cjoe'));
+  assert.equal(historyQuery(), 'range=week&desk=j,joe&mode=money');
 });
 
 test('routes: the address keeps the screen and its query; an anchor only scrolls', () => {
@@ -138,9 +154,13 @@ function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   const max = () => Math.max(0, 110 + (rendered.has(visible) ? tall[visible] : 600) - 800);
   const hashOf = url => new URL(url, 'http://board.test/joe/').hash;
   const fire = type => { for (const fn of listeners.get(type) ?? []) fn({ type }); };
+  let firstRecent = 0, peak = 0;
   const spend = () => {
     calls.push(clock);
-    if (calls.filter(t => clock - t < 30000).length > 100) throw Object.assign(new Error('history used more than 100 times in 30 seconds'), { name: 'SecurityError' });
+    while (clock - calls[firstRecent] >= 30000) firstRecent++;
+    const recent = calls.length - firstRecent;
+    peak = Math.max(peak, recent);
+    if (recent > 100) throw Object.assign(new Error('history used more than 100 times in 30 seconds'), { name: 'SecurityError' });
   };
   class ResizeObserver { constructor(callback) { this.callback = callback; } observe() { observers.add(this); } disconnect() { observers.delete(this); } }
   const win = {
@@ -161,7 +181,7 @@ function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
   };
   return { win, entries, calls, get index() { return index; },
     // The most history calls the page made in any 30 s.
-    peak: () => Math.max(0, ...calls.map(t => calls.filter(u => u >= t && u - t < 30000).length)),
+    peak: () => peak,
     show: screen => { visible = screen; }, render: () => { if (data) rendered.add(visible); },
     // The shown screen's data arrives: it renders at its full height.
     load() { data = true; rendered.add(visible); for (const o of [...observers]) o.callback([]); },
@@ -182,11 +202,16 @@ function browser({ historyLimit = Infinity, previousEntries = 0 } = {}) {
 // app.js's own navigation (go, the one address path with its screen writer,
 // follow and the first load), run against that browser. Everything else go()
 // touches is a quiet stand-in; a test may put its own in (`extra`).
-const REGIONS = [/^  let shown = [\s\S]*?^  function go\(next[\s\S]*?^  \}$/m, /^  const follow = [\s\S]*?addEventListener\('hashchange', follow\);$/m,
+const REGIONS = [/^  let shown = [\s\S]*?^  function go\(next[\s\S]*?^  \}$/m, /^  const follow = [\s\S]*?addEventListener\('hashchange', follow, \{ signal \}\);$/m,
   /^  try \{ history\.scrollRestoration[\s\S]*?^  go\(first\.screen[^\n]*$/m];
-function boot(source, b, extra = {}) {
-  const code = REGIONS.map(re => { const m = re.exec(source); assert.ok(m, `app.js region ${re}`); return m[0]; }).join('\n');
+const navigation = new Script(REGIONS.map(re => {
+  const match = re.exec(app);
+  assert.ok(match, `app.js region ${re}`);
+  return match[0];
+}).join('\n') + '\ngo');
+function boot(b, extra = {}) {
   const ctx = { SCREENS, curveQuery, parseRoute, routeHash, sameRoute, historyStep, linkRoute, applyRoute, onAddress, createPlaces,
+    signal: new AbortController().signal, cancelAccountInteractions() {}, cancelHistoryInteractions() {},
     screen: 'desk', dirtyHistory: false, freeze: { frozen: () => false }, __joedesk: {}, tips: { hide() {} }, closePop() {}, forgetCharts() {}, forgetResults() {},
     feed: { refreshActions() {} }, guard: (_name, fn) => fn(), render: () => b.render(), SETTINGS_SECTIONS: [], showSection() {},
     $: selector => ({ classList: { toggle: (_name, on) => { if (on) b.show(selector.slice('#scr-'.length)); } } }), $$: () => [],
@@ -194,14 +219,14 @@ function boot(source, b, extra = {}) {
   Object.defineProperties(ctx, Object.getOwnPropertyDescriptors(b.win));
   ctx.window = ctx;
   createContext(ctx);
-  runInContext(code, ctx);
-  if (extra.onRoute) runInContext(source.match(/^  onRoute\('results',[\s\S]*?^  \$\('#resultsViews'\)[\s\S]*?^  \}\);/m)[0], ctx);
-  return runInContext('go', ctx);
+  const go = navigation.runInContext(ctx);
+  if (extra.onRoute) runInContext(app.match(/^  onRoute\('results',[\s\S]*?^  \$\('#resultsViews'\)[\s\S]*?^  \}, \{ signal \}\);/m)[0], ctx);
+  return go;
 }
 
 test('the Desk limits shortcut opens the same Settings section as its list link', () => {
   const b = browser(), focused = [];
-  boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'settings', id: 'set-desks' }], showSection: id => focused.push(id) });
+  boot(b, { SETTINGS_SECTIONS: [{ screen: 'settings', id: 'set-desks' }], showSection: id => focused.push(id) });
   b.typed('#desk-limits');
   assert.equal(b.win.location.hash, '#settings');
   assert.deepEqual(focused, ['set-desks']);
@@ -210,7 +235,7 @@ test('the Desk limits shortcut opens the same Settings section as its list link'
 
 test('the gear links to System and a legacy Settings link opens the moved heading in one history step', () => {
   const b = browser(), focused = [];
-  const go = boot(app, b, { SETTINGS_SECTIONS: [{ screen: 'system', id: 'set-log' }], showSection: id => focused.push(id) });
+  const go = boot(b, { SETTINGS_SECTIONS: [{ screen: 'system', id: 'set-log' }], showSection: id => focused.push(id) });
   assert.equal(doc.querySelector('#scr-settings .set-head a').getAttribute('href'), '#system');
   assert.equal(doc.querySelector('#scr-system .set-head a').getAttribute('href'), '#settings');
   go('settings', { push: true });
@@ -226,7 +251,7 @@ test('the gear links to System and a legacy Settings link opens the moved headin
 });
 
 test('routes: a full 50-entry browser history still pushes one place per arrival, canonical corrections replace it, and the active gear adds none', () => {
-  const b = browser({ historyLimit: 50, previousEntries: 49 }), go = boot(app, b);
+  const b = browser({ historyLimit: 50, previousEntries: 49 }), go = boot(b);
   const home = '#results?period=week&date=2026-10-14&desk=all';
   const linked = '#results?view=curve&range=week&desk=all&mode=money';
   const deep = '#results?period=day&date=2026-10-28&desk=j';
@@ -259,11 +284,16 @@ function headerProbePage({ failAudit = false } = {}) {
   const context = {
     document: {
       createElement: tag => { assert.equal(tag, 'style'); return style; },
-      getElementById: id => { assert.equal(id, 'modeLabel'); return { getBoundingClientRect: () => ({ width: 80 }) }; },
+      getElementById: id => {
+        if (id === 'hdrHealth') return buttons[0];
+        assert.equal(id, 'modeLabel');
+        return { getBoundingClientRect: () => ({ width: 80 }) };
+      },
       head: { append: node => { assert.equal(node, style); attached = true; } },
       querySelector: selector => { assert.equal(selector, '.top-in'); return header; },
       querySelectorAll: selector => { assert.equal(selector, '.top-in button'); return buttons; },
     },
+    getComputedStyle: () => ({ marginLeft: '0px', flexShrink: '0', minWidth: 'auto' }),
     requestAnimationFrame: done => queueMicrotask(() => {
       if (pending !== null) { header.dataset.fit = pending; pending = null; }
       // 18 px padding, unchanged by width-based growth. Padding-only growth
@@ -305,7 +335,7 @@ test('header probe: an audit failure still removes temporary growth', async () =
 });
 
 test('places: the place is read before the page changes, so a screen taller than the next one comes back where it was left', () => {
-  const b = browser(), go = boot(app, b);
+  const b = browser(), go = boot(b);
   b.scroll(2000);
   go('results', { push: true });
   assert.equal(b.win.scrollY, 0, 'Results opens at its top');
@@ -316,7 +346,7 @@ test('places: the place is read before the page changes, so a screen taller than
 
 test('places: Back and Forward return to the place the browser left (Desk, Results, scroll, Back, Forward)', () => {
   for (const wait of [0, 1000]) {
-    const b = browser(), go = boot(app, b);
+    const b = browser(), go = boot(b);
     go('results', { push: true });
     b.scroll(1500);
     b.tick(wait);
@@ -331,7 +361,7 @@ test('places: Back and Forward return to the place the browser left (Desk, Resul
 });
 
 test('places: a browser-made entry gets no save from the screen before it, opens at its top, and Back returns', () => {
-  const b = browser(), go = boot(app, b);
+  const b = browser(), go = boot(b);
   go('results', { push: true });
   b.scroll(1500);
   // The pending save runs after the browser made the entry, before the board takes it up.
@@ -343,6 +373,28 @@ test('places: a browser-made entry gets no save from the screen before it, opens
   assert.equal(b.win.scrollY, 1500, 'Back returns to Results where it was left');
 });
 
+test('places: malformed history state cannot break restoration or turn the second event into a new step', () => {
+  for (const joeScrollY of [-1, NaN, Infinity, '1500', 2n]) {
+    const b = browser(), places = createPlaces(b.win);
+    b.entries[0].state = { joeEntry: {}, joeScrollY, other: 42 };
+    assert.equal(places.step(), true);
+    assert.equal(places.step(), false);
+    assert.equal(places.saved(), 0);
+    assert.equal(b.entries[0].state.other, 42);
+  }
+});
+
+test('the simulated history budget expires calls at exactly 30 seconds and retains the peak', () => {
+  const b = browser();
+  const replace = () => b.win.history.replaceState(null, '');
+  for (let i = 0; i < 100; i++) replace();
+  b.tick(29999);
+  assert.throws(replace, { name: 'SecurityError' });
+  b.tick(1);
+  replace();
+  assert.equal(b.peak(), 101);
+});
+
 test('places: one saver writes at most every 500 ms; a flush skips the spacing, never the 60-call budget; navigation always goes through', () => {
   const b = browser(), places = createPlaces(b.win);
   b.render();
@@ -350,7 +402,7 @@ test('places: one saver writes at most every 500 ms; a flush skips the spacing, 
   assert.equal(places.step(), false, 'the same entry again is no step');
   const id = b.entries[0].state.joeEntry;
   assert.ok(id);
-  let start = b.calls.length;
+  const start = b.calls.length;
   for (let t = 0; t < 2000; t += 16) { b.scroll(t); places.scrolled(); b.tick(16); }
   b.tick(600);
   assert.ok(b.calls.length - start <= 5, `${b.calls.length - start} writes for 2 s of scrolling`);
@@ -358,7 +410,6 @@ test('places: one saver writes at most every 500 ms; a flush skips the spacing, 
   b.scroll(1200); places.flush();
   assert.equal(b.entries[0].state.joeScrollY, 1200, 'a flush writes at once');
   // Flushes as fast as they come: the saves stop at 60 calls in 30 s.
-  start = b.calls.length;
   for (let i = 0; i < 100; i++) { b.scroll(100 + i * 10); places.flush(); b.tick(10); }
   assert.ok(b.peak() <= 60, `${b.peak()} history calls in 30 s`);
   assert.notEqual(b.entries[0].state.joeScrollY, b.win.scrollY, 'the budget held the last save back');
@@ -375,31 +426,31 @@ test('places: one saver writes at most every 500 ms; a flush skips the spacing, 
 });
 
 test('places: a reload returns to the entry’s place once the page has grown to it (through app.js’s own start)', () => {
-  const b = browser(), go = boot(app, b);
+  const b = browser(), go = boot(b);
   go('results', { push: true });
   b.scroll(1500);
   b.tick(1000);
   assert.equal(b.entries[b.index].state.joeScrollY, 1500, 'the place is in the entry for a reload');
   b.reload();
-  boot(app, b);
+  boot(b);
   assert.equal(b.win.location.hash, '#results');
   assert.ok(b.win.scrollY < 1500, 'the page is still short: its data is not in yet');
   b.load();
   assert.equal(b.win.scrollY, 1500, 'the reload returns to Results 1500 px down');
   // The reader's own scroll ends the wait; so does the 15 s limit.
   b.scroll(1200); b.tick(1000);
-  b.reload(); boot(app, b);
+  b.reload(); boot(b);
   b.fire('wheel'); b.scroll(0);
   b.load();
   assert.equal(b.win.scrollY, 0, 'the reader scrolled before the data came: the page stays where they are');
-  b.reload(); boot(app, b);
+  b.reload(); boot(b);
   b.tick(16000);
   b.load();
   assert.equal(b.win.scrollY, 0, 'after 15 s the page no longer jumps');
 });
 
 test('places: many short scrolls stay within the history budget, navigation goes through in the middle of them, and the last place is saved (through app.js)', () => {
-  const b = browser(), go = boot(app, b);
+  const b = browser(), go = boot(b);
   go('results', { push: true });
   let y = 0;
   // Four short scrolls a second, each ending in scrollend.
@@ -427,7 +478,7 @@ test('places: many short scrolls stay within the history budget, navigation goes
 });
 
 test('screen writer: the reader’s own change of a shown screen pushes one entry, a correction replaces, Back and Forward return to each view and place', () => {
-  const b = browser(), go = boot(app, b), reads = [];
+  const b = browser(), go = boot(b), reads = [];
   onRoute('results', (_params, route) => reads.push(route.query));
   try {
     go('results', { push: true });
@@ -451,7 +502,10 @@ test('screen writer: the reader’s own change of a shown screen pushes one entr
     b.traverse(1);
     assert.deepEqual([b.win.location.hash, reads.at(-1), b.win.scrollY], [`#results?${day}`, day, 300]);
     // A correction never overwrites an address that changed outside the page and still waits for follow().
-    b.typed('#results?desk=joe', () => assert.equal(writeRoute('results', day), false));
+    b.typed('#results?desk=joe', () => {
+      assert.equal(writeRoute('results', day), false);
+      assert.equal(writeRoute('results', day, { push: true }), false, 'a stale filter cannot overwrite pending navigation');
+    });
     assert.deepEqual([b.win.location.hash, reads.at(-1)], ['#results?desk=joe', 'desk=joe']);
     // app.js writes Results' address only through it: a change pushes, the render corrects.
     assert.match(app, /const commit = \(\) => writeRoute\('results', parseRoute\(resultsUrl\(view\(\)\)\)\.query, \{ push: true \}\);/);
@@ -463,7 +517,7 @@ test('screen writer: the reader’s own change of a shown screen pushes one entr
 });
 
 test('screen writer: fifty changes of the view in 30 s between scrolls stay within WebKit’s limit, each keeps its entry, and the last place is saved', () => {
-  const b = browser(), go = boot(app, b);
+  const b = browser(), go = boot(b);
   go('results', { push: true });
   const opened = b.entries.length;
   let y = 0;
@@ -482,7 +536,7 @@ test('screen writer: fifty changes of the view in 30 s between scrolls stay with
 
 test('active nav: the screen already shown adds no entry, whatever query it gave its address, and Back leaves it (Summary, Curve, Settings)', () => {
   for (const [name, own] of [['results', 'period=week&date=2026-10-14&desk=all'], ['results', 'view=curve&range=fit&desk=all&mode=change'], ['settings', null]]) {
-    const b = browser(), go = boot(app, b), reads = [];
+    const b = browser(), go = boot(b), reads = [];
     onRoute(name, (_params, route) => reads.push(route.query));
     try {
       go(name, { push: true });
@@ -515,7 +569,7 @@ test('active nav: the screen already shown adds no entry, whatever query it gave
 test('active nav: the screen already shown keeps its state; its reader does not run again for its own nav, the gear or an anchor (Results’ browsed month)', () => {
   // Results, through app.js's own reader and the real results.js.
   {
-    const b = browser(), go = boot(app, b), reads = [];
+    const b = browser(), go = boot(b), reads = [];
     const warm = { today: '2026-10-14', clock: true, ix: {}, trackingStart: '2026-09-10' };
     // What renderResults does with a waiting link, and the address app.js then corrects to.
     const shownQuery = () => { results.settleResultsRoute(warm); return parseRoute(results.resultsUrl(warm)).query; };
@@ -552,26 +606,35 @@ test('active nav: the screen already shown keeps its state; its reader does not 
 });
 
 test('Results switches views in one step and old History shortcuts reveal the requested Curve detail', t => {
-  const before = globalThis.document, saved = { ...HS }, b = browser();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'document'), saved = { ...HS }, b = browser();
   t.after(() => {
-    if (before === undefined) delete globalThis.document; else globalThis.document = before;
+    if (before) Object.defineProperty(globalThis, 'document', before); else delete globalThis.document;
     Object.assign(HS, saved);
     onRoute('results', undefined);
+    results.requestResultsRoute('');
   });
-  const page = globalThis.document = htmlDocument(html), $ = selector => page.querySelector(selector);
+  const page = htmlDocument(html);
+  // Both panels stay mounted. Index fixed IDs once, but look up changing
+  // selectors (current, pressed and open) against the live nodes each time.
+  const ids = new Map(page.querySelectorAll('[id]').map(el => [el.id, el]));
+  page.getElementById = id => ids.get(id) ?? null;
+  const $ = selector => /^#[\w-]+$/.test(selector) ? page.getElementById(selector.slice(1)) : page.querySelector(selector);
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
   page.body = $('body');
   let click, reads = 0, scrolled = false;
-  $('#resultsViews').addEventListener = (_, fn) => { click = fn; };
+  const cancelled = [];
+  const views = $('#resultsViews'), navs = [$('.nav'), $('.bottom-nav')];
+  views.addEventListener = (_, fn) => { click = fn; };
   $('#j-accounting').scrollIntoView = () => { scrolled = $('#howCounted').open; };
-  const go = boot(app, b, { $, $$: selector => page.querySelectorAll(selector), document: page,
+  const go = boot(b, { $, $$: selector => page.querySelectorAll(selector), document: page,
+    cancelAccountInteractions: () => cancelled.push('account'), cancelHistoryInteractions: () => cancelled.push('curve'),
     onRoute, showResultsView: results.showResultsView, requestResultsRoute: results.requestResultsRoute,
     readHistoryRoute: params => { reads++; readHistoryRoute(params); } });
-  const select = view => click({ target: $(`#resultsViews [data-view="${view}"]`) });
+  const select = view => click({ target: views.querySelector(`[data-view="${view}"]`) });
   const checkView = view => {
     assert.equal(page.body.dataset.screen, 'results');
-    assert.equal($('.nav [aria-current="page"]').dataset.go, 'results');
-    assert.equal($('.bottom-nav [aria-current="page"]').dataset.go, 'results');
-    assert.equal($('#resultsViews [aria-pressed="true"]').dataset.view, view);
+    for (const nav of navs) assert.deepEqual(nav.querySelectorAll('[aria-current="page"]').map(b => b.dataset.go), ['results']);
+    assert.deepEqual(views.querySelectorAll('[aria-pressed="true"]').map(b => b.dataset.view), [view]);
     assert.equal($('#resultsSummary').hidden, view === 'curve');
     assert.equal($('#resultsCurve').hidden, view === 'summary');
     assert.equal($('#histSub').hidden, view === 'summary');
@@ -591,9 +654,17 @@ test('Results switches views in one step and old History shortcuts reveal the re
   }
   select('curve');
   assert.equal(b.entries.length, 3);
+  assert.deepEqual(cancelled, ['account']);
+  $('#histCtl').setAttribute('aria-expanded', 'true');
+  $('#histControls').hidden = false;
+  $('#histChart').classList.add('panning');
   b.traverse(-1); checkView('summary');
+  assert.equal($('#histCtl').getAttribute('aria-expanded'), 'false');
+  assert.equal($('#histControls').hidden, true);
+  assert.equal($('#histChart').classList.contains('panning'), false);
   b.traverse(1); checkView('curve');
   select('summary'); checkView('summary');
+  assert.deepEqual(cancelled, ['account', 'curve', 'curve']);
   b.typed('#history?range=day&desk=j,joel&mode=money');
   checkView('curve');
   assert.equal(historyQuery(), 'range=day&desk=j,joel&mode=money');
@@ -617,7 +688,7 @@ test('Results switches views in one step and old History shortcuts reveal the re
 
 test('Results links through follow(): a link that arrives while Results is shown closes what is open, reaches Results before it renders, keeps its address while it waits, then applies once', () => {
   const b = browser(), seen = [], spies = { tips: 0, pop: 0, dialogs: 0 };
-  const go = boot(app, b, {
+  const go = boot(b, {
     tips: { hide: () => { spies.tips++; } }, closePop: () => { spies.pop++; },
     $$: selector => (selector === 'dialog[open]' ? [{ close: () => { spies.dialogs++; } }] : []),
     render: () => { seen.push(['render', results.resultsRoutePending()]); b.render(); },
@@ -726,14 +797,15 @@ function media(source) {
   }
   return blocks;
 }
-const outside = source => media(source).reverse().reduce((rest, b) => rest.slice(0, b.start) + rest.slice(b.end), source);
+const mediaBlocks = media(css);
+const topLevel = mediaBlocks.reduceRight((rest, b) => rest.slice(0, b.start) + rest.slice(b.end), css);
 const rule = (body, selector) => body.match(new RegExp(`(?:^|[}\\s])${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] ?? null;
 
 test('bar CSS: hidden by default, shown only up to 480 px with a solid surface, a hairline and the safe area; the page ends above it', () => {
-  const top = outside(css);
+  const top = topLevel;
   assert.ok(!top.includes('@media'));
   assert.match(rule(top, '.bottom-nav') ?? '', /^\s*display:\s*none;\s*$/);
-  const shows = media(css).filter(b => /\.bottom-nav\s*\{[^}]*display:\s*flex/.test(b.body));
+  const shows = mediaBlocks.filter(b => /\.bottom-nav\s*\{[^}]*display:\s*flex/.test(b.body));
   assert.deepEqual(shows.map(b => b.query), ['(max-width: 480px)']);
   const phone = shows[0].body, bar = rule(phone, '.bottom-nav');
   for (const part of [/position:\s*fixed/, /left:\s*0;/, /right:\s*0;/, /bottom:\s*0;/, /background:\s*var\(--surface\)/, /border-top:\s*1px solid var\(--line\)/,
@@ -751,7 +823,7 @@ test('bar CSS: hidden by default, shown only up to 480 px with a solid surface, 
   assert.equal(height, 56);
   assert.equal(Number(/--nav-h:\s*(\d+)px/.exec(css)[1]), 6 + height + 6 + 1);
   // Above 480 px the nav stays in the header: nothing else hides it.
-  for (const block of media(css)) {
+  for (const block of mediaBlocks) {
     if (block.query !== '(max-width: 480px)') assert.doesNotMatch(block.body, /(?:^|[}\s])(?:\.top )?\.nav\s*\{[^}]*display:\s*none/, block.query);
   }
 });
@@ -770,7 +842,7 @@ test('header CSS: every header control is a 44 px target, and each fitted step i
   assert.match(rule(css, '.gear[aria-current="page"]'), /background:\s*var\(--accent-tint\)/);
   // The light's width never follows its words: a fixed width or the row's free room.
   assert.match(rule(css, '.hdr-health'), /width:\s*clamp\(220px, 25vw, 350px\)/);
-  const tablet = media(css).find(b => b.query === '(max-width: 960px)' && /\.hdr-health\s*\{/.test(b.body));
+  const tablet = mediaBlocks.find(b => b.query === '(max-width: 960px)' && /\.hdr-health\s*\{/.test(b.body));
   assert.match(rule(tablet.body, '.hdr-health'), /flex:\s*1 1 0;\s*width:\s*auto;\s*min-width:\s*168px;\s*max-width:\s*280px;\s*height:\s*44px;/);
   // viewport-fit=cover: content keeps clear of a landscape notch.
   assert.match(rule(css, '.page'), /padding:\s*0 max\(var\(--gutter\), var\(--safe-right\)\) 0 max\(var\(--gutter\), var\(--safe-left\)\);/);
@@ -779,13 +851,13 @@ test('header CSS: every header control is a 44 px target, and each fitted step i
 // The value a property takes at one viewport width: the last declaration in
 // source order among the top-level rules and the simple width queries that
 // apply. A calc() is worked out for a given bottom inset.
-function declared(source, selector, property, width) {
+function declared(selector, property, width) {
   let value = null;
   const scan = body => { const r = rule(body, selector); const m = r && new RegExp(`(?:^|;)\\s*${property}:\\s*([^;]+)`).exec(r); if (m) value = m[1].trim(); };
   const applies = q => { const max = /^\(max-width: (\d+)px\)$/.exec(q), min = /^\(min-width: (\d+)px\)$/.exec(q); return max ? width <= Number(max[1]) : min ? width >= Number(min[1]) : false; };
   let at = 0;
-  for (const block of media(source)) { scan(source.slice(at, block.start)); if (applies(block.query)) scan(block.body); at = block.end; }
-  scan(source.slice(at));
+  for (const block of mediaBlocks) { scan(css.slice(at, block.start)); if (applies(block.query)) scan(block.body); at = block.end; }
+  scan(css.slice(at));
   return value;
 }
 const px = (value, { inset = 0, height = 844 } = {}) => Function(`return (${value.replace(/env\(safe-area-inset-bottom, 0px\)|var\(--safe-bottom\)/g, `${inset}px`)
@@ -794,37 +866,37 @@ const px = (value, { inset = 0, height = 844 } = {}) => Function(`return (${valu
 
 test('safe area: Details ends 8 px above the phone bar, whatever the bottom inset adds to it', () => {
   // The bar: 6 px above a 56 px button, its bottom padding (6 px and the inset), a 1 px hairline.
-  const button = parseFloat(declared(css, '.bottom-nav button', 'height', 390));
-  const below = /\s(calc\(6px \+ (?:var\(--safe-bottom\)|env\(safe-area-inset-bottom, 0px\))\))\s/.exec(` ${declared(css, '.bottom-nav', 'padding', 390)} `)[1];
+  const button = parseFloat(declared('.bottom-nav button', 'height', 390));
+  const below = /\s(calc\(6px \+ (?:var\(--safe-bottom\)|env\(safe-area-inset-bottom, 0px\))\))\s/.exec(` ${declared('.bottom-nav', 'padding', 390)} `)[1];
   for (const inset of [0, 21, 34]) {
     const bar = 6 + button + px(below, { inset }) + 1;
     // Details opens 4 px below the 54 px header.
-    const top = 54 + 4, tallest = top + px(declared(css, '.pop', 'max-height', 390), { inset });
+    const top = 54 + 4, tallest = top + px(declared('.pop', 'max-height', 390), { inset });
     assert.ok(tallest <= 844 - bar - 8, `inset ${inset}: Details may end at ${tallest} px, the bar starts at ${844 - bar} px`);
-    assert.equal(px(declared(css, '#main', 'padding-bottom', 390), { inset }), bar, `inset ${inset}: the page's reserve is the bar`);
+    assert.equal(px(declared('#main', 'padding-bottom', 390), { inset }), bar, `inset ${inset}: the page's reserve is the bar`);
   }
 });
 
 test('safe area: at tablet widths the Settings footer keeps 12 px above the floating edit bar, whatever the inset lifts it by', () => {
-  const height = Number(/(\d+)px/.exec(declared(css, '.editbar-in', 'height', 820))[1]);
+  const height = Number(/(\d+)px/.exec(declared('.editbar-in', 'height', 820))[1]);
   assert.equal(height, 100);
   for (const inset of [0, 21]) {
-    const bar = px(declared(css, '.editbar', 'bottom', 820), { inset }) + height;
-    const reserve = px(declared(css, 'body[data-screen="settings"]:has(.editbar:not([hidden])) .foot', 'margin-bottom', 820), { inset });
+    const bar = px(declared('.editbar', 'bottom', 820), { inset }) + height;
+    const reserve = px(declared('body[data-screen="settings"]:has(.editbar:not([hidden])) .foot', 'margin-bottom', 820), { inset });
     assert.ok(reserve - bar >= 12, `inset ${inset}: the footer's reserve ${reserve} px, the edit bar's top ${bar} px up`);
   }
 });
 
 test('hit regions: tight 36 px icon buttons keep their reach clear of each other, and the gear never shrinks', () => {
   // Above 960 px the icon buttons draw 36 px and reach 4 px past each side.
-  const reach = (44 - Number(/width:\s*(\d+)px/.exec(rule(outside(css), '.icon-btn'))[1])) / 2;
+  const reach = (44 - Number(/width:\s*(\d+)px/.exec(rule(topLevel, '.icon-btn'))[1])) / 2;
   assert.equal(reach, 4);
   const gap = Number(/gap:\s*(\d+)px/.exec(rule(css, '.top-in[data-fit~="tight"]'))[1]);
-  const margin = parseFloat(declared(css, '.top-in[data-fit~="tight"] .icon-btn', 'margin-left', 1024) ?? '0');
+  const margin = parseFloat(declared('.top-in[data-fit~="tight"] .icon-btn', 'margin-left', 1024) ?? '0');
   assert.ok(gap + margin > 2 * reach, `tight: ${gap + margin} px between icon buttons that reach ${reach} px each`);
   // At 960 px and below they draw 44 px and reach nowhere; the space goes back.
-  assert.equal(declared(css, '.top .icon-btn', 'width', 820), '44px');
-  assert.equal(declared(css, '.top-in[data-fit~="tight"] .icon-btn', 'margin-left', 820), '0');
+  assert.equal(declared('.top .icon-btn', 'width', 820), '44px');
+  assert.equal(declared('.top-in[data-fit~="tight"] .icon-btn', 'margin-left', 820), '0');
   // Neither header icon button takes part in shrinking the row: the fitted steps do.
   assert.match(rule(css, '.gear'), /flex:\s*none/);
   assert.match(rule(css, '.theme-btn'), /flex:\s*none/);

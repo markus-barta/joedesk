@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { valid } from '../scripts/browser/board.mjs';
+import { collapsedMoneySummariesOk, launchDeskBrowser, setDeskDisclosures } from '../scripts/browser/desk-disclosures.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 
 const { compactDesk, deskOpen, compactExposure } = await import('../public/joe/desk.js');
@@ -41,6 +44,7 @@ test('round the exact total once, including compact unit boundaries and large va
   const pair = fresh(row('j', '12000.004'), row('j', '449.99599999'));
   assert.equal(words(render(pair).textContent), '2 open · € 12,4k');
   assert.equal(words(compactExposure(decimalUnits('12450'), 'EUR')), '€ 12,5k');
+  assert.equal(words(compactExposure(decimalUnits('999949.99999999'), 'EUR')), '€ 999,9k');
   assert.equal(words(compactExposure(decimalUnits('999950'), 'EUR')), '€ 1M');
   const big = deskOpen(fresh(row('j', '9007199254740993.004'), row('j', '0.001')), 'j');
   assert.equal(big.total, decimalUnits('9007199254740993.005'));
@@ -51,8 +55,9 @@ test('missing, stale or mixed-currency worth cannot produce a partial total', ()
   for (const change of [{ marketValue: null }, { marketValue: { amount: 'invalid', currency: 'EUR' } },
     { reasons: { marketValue: 'position_stale' } }, row('j', '30', 'USD')]) {
     const cell = fresh(row('j', '100'), { ...row('j', '30'), ...change }, row('joe', '2000'));
-    assert.equal(words(render(cell).textContent), '2 open');
-    assert.equal(render(cell).getAttribute('title'), '2 open positions · Gross exposure unavailable');
+    const label = render(cell);
+    assert.equal(words(label.textContent), '2 open');
+    assert.equal(label.getAttribute('title'), '2 open positions · Gross exposure unavailable');
     assert.equal(words(render(cell, 'joe').textContent), '1 open · € 2k');
   }
 });
@@ -69,4 +74,59 @@ test('no readout for a flat desk, uncertain sizes, an untrusted panel or a missi
   assert.equal(words(render(states.positions).textContent), '1 open · $ 40,00');
   const empty = { ...states.positions, value: [] };
   assert.equal(render(empty), null, 'the raw snapshot cannot refill an empty panel');
+});
+
+test('a malformed disclosure cannot leave earlier desks partially expanded', async () => {
+  const clicked = [];
+  const document = { querySelectorAll: () => ['false', 'true', null].map((state, index) => ({
+    dataset: { deskDisclosure: ['j', 'joe', 'joel'][index] },
+    getAttribute: () => state, click: () => clicked.push(index),
+  })) };
+  const page = { evaluate: source => runInNewContext(source, { document }) };
+  await assert.rejects(setDeskDisclosures(page, true), /aria-expanded=null for joel/);
+  assert.deepEqual(clicked, []);
+});
+
+test('Desk browser isolates temporary downloads until exit and cleans up failed launches', async t => {
+  const { CI, TMPDIR } = process.env;
+  t.after(() => {
+    if (CI === undefined) delete process.env.CI;
+    else process.env.CI = CI;
+  });
+  process.env.CI = 'true';
+  for (const outcome of ['spawn failed', 'launch rejected', 'started']) {
+    let dir;
+    const pending = launchDeskBrowser(({ commandTimeout }) => {
+      dir = process.env.TMPDIR;
+      assert.notEqual(dir, TMPDIR);
+      assert.ok(existsSync(dir));
+      assert.ok(commandTimeout > 0);
+      if (outcome === 'spawn failed') throw Error(outcome);
+      if (outcome === 'launch rejected') return Promise.reject(Error(outcome));
+      return { async close() {
+        await Promise.resolve();
+        assert.ok(existsSync(dir), 'the running browser still owns its files');
+      } };
+    });
+    assert.equal(process.env.TMPDIR, TMPDIR, 'the parent environment is restored before yielding');
+    if (outcome === 'started') await (await pending).close();
+    else await assert.rejects(pending, { message: outcome });
+    assert.equal(existsSync(dir), false);
+  }
+});
+
+test('collapsed money checks fail closed on missing controls, visibility or viewport data', () => {
+  const controls = ['j', 'joe', 'joel', 'account'].map(key => {
+    const warning = key === 'account' ? 'Open result: not exact' : 'Today: not exact';
+    return { key, warning, detail: warning, accessible: warning, icon: '#i-info', hidden: true, visible: false, expanded: 'false' };
+  });
+  const horizontal = { inner: 390, scroll: 390 };
+  assert.equal(collapsedMoneySummariesOk({ controls, horizontal }, true), true);
+  for (const bad of [null, {}, { controls }, { controls, horizontal: { inner: Infinity, scroll: 390 } },
+    { controls, horizontal: { inner: '390', scroll: '390' } }]) {
+    assert.equal(collapsedMoneySummariesOk(bad, true), false);
+  }
+  for (const change of [{ detail: null }, { visible: undefined }, { hidden: 'false' }, { key: 'joe' }]) {
+    assert.equal(collapsedMoneySummariesOk({ controls: controls.with(0, { ...controls[0], ...change }), horizontal }, true), false);
+  }
 });

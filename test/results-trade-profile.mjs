@@ -5,8 +5,9 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
-const M = await import('../public/joe/results-model.js');
-const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
+const [M, { tradeProfileHtml }] = await Promise.all([
+  import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),
+]);
 const today = '2026-10-14', week = M.periodOf('week', today, today);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, net, { desk = 'j', time = at(NOW, n - 60), minutes = n, fees = '0' } = {}) {
@@ -21,7 +22,8 @@ function index(trades, other = {}) {
 const profile = (trades, other) => M.tradeProfile(index(trades, other), week, M.DESK_IDS, today);
 const doc = report => htmlDocument(tradeProfileHtml(report, 'All desks · this week'));
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
-const metrics = report => doc(report).querySelectorAll('dd').map(text);
+const metricText = panel => panel.querySelectorAll('dd').map(text);
+const metrics = report => metricText(doc(report));
 
 test('real producer closes agree with Results even across a change of equity basis', () => {
   const record = read('fixtures/results/real/2026-10-22-paper-proof.json');
@@ -43,8 +45,9 @@ test('closing time orders streaks. Zero and sub-half-cent flats neither break no
   assert.deepEqual([all.count, all.winStreak, all.lossStreak, all.small], [8, 2, 3, true]);
   assert.equal(all.factor, units('1.8'), '9 / 5 after fees, including a gross winner that lost after costs');
   assert.equal(all.medianHoldMs, 4.5 * 60000, 'flat trades still have real hold durations');
-  assert.deepEqual(metrics(all), ['1,80×', '5 min', '+€ 4,00 SYM3 (J)', '−€ 3,00 SYM4 (Joe)', '2', '3']);
-  assert.match(text(doc(all)), /Flat trades neither break nor extend a streak/);
+  const panel = doc(all);
+  assert.deepEqual(metricText(panel), ['1,80×', '5 min', '+€ 4,00 SYM3 (J)', '−€ 3,00 SYM4 (Joe)', '2', '3']);
+  assert.match(text(panel), /Flat trades neither break nor extend a streak/);
   const j = M.tradeProfile(ix, week, ['j'], today);
   assert.deepEqual([j.count, j.winStreak, j.lossStreak, j.worst.symbol], [7, 2, 2, 'SYM6']);
   assert.equal(j.factor, units('4.5'));
@@ -71,9 +74,10 @@ test('median uses elapsed time across midnight, ignores invalid times and distin
   ix.trades.openedAt[0] = ix.trades.closedAt[0] + 1;
   assert.equal(metrics(read())[1], '0 min');
   ix.trades.openedAt[2] = NaN;
-  assert.equal(read().medianHoldMs, null);
-  assert.equal(metrics(read())[1], '—');
-  assert.equal(read().winStreak, 2);
+  const unavailable = read();
+  assert.equal(unavailable.medianHoldMs, null);
+  assert.equal(metrics(unavailable)[1], '—');
+  assert.equal(unavailable.winStreak, 2);
 });
 
 test('one-sided and flat samples have no invented factor or opposite extreme. Only decided trades set the sample flag', () => {
@@ -81,9 +85,14 @@ test('one-sided and flat samples have no invented factor or opposite extreme. On
   assert.deepEqual(metrics(profile([close(1, '-1')])), ['No wins', '1 min', '—', '−€ 1,00 SYM1 (J)', '—', '1']);
   assert.deepEqual(metrics(profile([close(1, '0')])), ['—', '1 min', '—', '—', '—', '—']);
   const wins = Array.from({ length: M.SMALL_SAMPLE }, (_, i) => close(i + 1, '1'));
-  assert.doesNotMatch(text(doc(profile(wins))), /small sample/);
+  const full = profile(wins);
+  assert.equal(full.small, false);
+  assert.doesNotMatch(text(doc(full)), /small sample/);
   wins[0] = close(1, '0');
-  assert.match(text(doc(profile(wins))), /small sample/);
+  const below = profile(wins);
+  assert.equal(below.small, true);
+  assert.equal(below.count, full.count);
+  assert.match(text(doc(below)), /small sample/);
   const empty = doc(profile([]));
   assert.match(text(empty), /No closed trades recorded/);
   assert.equal(empty.querySelector('dl'), null);
@@ -111,6 +120,7 @@ test('a coverage gap qualifies recorded trades even without equity. An ordinary 
   const trades = [close(1, '10')];
   assert.equal(profile(trades, { days: [day] }).incomplete, false);
   const gap = profile(trades, { days: [{ ...day, partialReasons: ['history_gap'] }] });
-  assert.match(text(doc(gap)), /Only recorded trades are shown/);
-  assert.equal(metrics(gap)[2], '+€ 10,00 SYM1 (J)');
+  const panel = doc(gap);
+  assert.match(text(panel), /Only recorded trades are shown/);
+  assert.equal(metricText(panel)[2], '+€ 10,00 SYM1 (J)');
 });

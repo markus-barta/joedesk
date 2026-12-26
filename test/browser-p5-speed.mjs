@@ -1,10 +1,83 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { designSnapshot, NOW } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+
+function setupRun(context) {
+  const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
+  const start = source.indexOf('const runErrors', source.indexOf('const workers = startGroupWorkers('));
+  const run = source.slice(start, source.indexOf('const timePerGroup = workers.finish()')).replaceAll('import.meta.url', 'moduleUrl');
+  return runInNewContext(`(async () => { let browser, page, reference; ${run} })()`, {
+    cpus: () => [], process: {}, ACTOR: 'fixture', closeBoardRun, boards: [], ...context,
+  });
+}
+
+test('P5 joins its workers and closes Chrome even if page setup fails', async () => {
+  const events = [];
+  const browser = {
+    async send() { return { product: 'Chrome' }; },
+    async close() { await Promise.resolve(); events.push('closed'); },
+  };
+  await assert.rejects(setupRun({
+    workers: { async join() { events.push('joined'); } },
+    launch: async () => browser,
+    openPage: async () => { throw Error('page setup failed'); },
+    timing: { enter: name => events.push(name) },
+  }), /page setup failed/);
+  assert.deepEqual(events, ['cleanup', 'closed', 'joined']);
+});
+
+test('P5 reports the setup failure together with every independent cleanup failure', async () => {
+  const failures = ['setup', 'browser', 'store', 'worker'].map(name => Error(name));
+  await assert.rejects(setupRun({
+    launch: async () => ({ send() { throw failures[0]; }, close() { throw failures[1]; } }),
+    boards: [{ close() { throw failures[2]; } }],
+    workers: { join() { throw failures[3]; } }, timing: { enter() {} },
+  }), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, failures);
+    return true;
+  });
+});
+
+test('P5 drains routing and removes its listener even when both the check and Fetch cleanup fail', async () => {
+  const events = [], run = Error('check failed'), disable = Error('disable failed');
+  const handleRequest = () => {};
+  const browser = {
+    send: () => ({}), on(fn) { assert.equal(fn, handleRequest); events.push('on'); },
+    off(fn) { assert.equal(fn, handleRequest); events.push('off'); },
+    close() { events.push('close'); },
+  };
+  await assert.rejects(setupRun({
+    launch: () => browser, openPage: () => ({ s() {} }), functionalWaits, handleRequest,
+    AUDIT: '', route: {}, run() { throw run; },
+    async intercept(next) { assert.equal(next, null); events.push('disable'); throw disable; },
+    workers: { join() { events.push('join'); } }, timing: { enter() {} },
+  }), { errors: [run, disable] });
+  assert.deepEqual(events, ['on', 'disable', 'off', 'close', 'join']);
+});
+
+test('P5 propagates active fixture failures to the CDP listener with their route and cause', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('function handleRequest('), source.indexOf('const intercept ='));
+  const failure = Error('inbox unavailable');
+  let owned = true;
+  const handle = runInNewContext(code + 'handleRequest', {
+    page: { owns: () => owned }, route: { match: 'propagate', async answer() { throw failure; } },
+  });
+  const event = { method: 'Fetch.requestPaused', params: { request: { url: 'http://fixture/joe/fleet-config/propagate' } } };
+  assert.equal(handle({ method: 'Runtime.consoleAPICalled' }), undefined);
+  await assert.rejects(handle(event), { message: /propagate/, cause: failure });
+  const detached = handle(event);
+  owned = false;
+  await detached;
+  assert.equal(handle(event), undefined);
+});
 
 test('P5 configures each sweep and pointer change, then verifies the pointer twice at every width', async () => {
   const widths = [], themes = [], touch = [], reads = [];
@@ -18,11 +91,13 @@ test('P5 configures each sweep and pointer change, then verifies the pointer twi
         pointer = params.enabled ? TOUCH : MOUSE;
       }
     },
-    async evaluate() { reads.push(widths.at(-1)); return pointer; },
+    async evaluate(source) {
+      if (source.includes('matchMedia')) { reads.push(widths.at(-1)); return pointer; }
+    },
   };
   const sample = [390, 400, 700, 710, 720, 1440];
   for (const theme of ['light', 'dark']) {
-    const resize = createSettingsSweep(page, theme);
+    const resize = await createSettingsSweep(page, theme);
     for (const width of sample) assert.equal(await resize(width), width <= 700 ? TOUCH : MOUSE);
     pointer = TOUCH;
     await assert.rejects(resize(1430), /pointer/);
@@ -32,6 +107,60 @@ test('P5 configures each sweep and pointer change, then verifies the pointer twi
   assert.deepEqual(themes, ['light', 'light', 'dark', 'dark']);
   assert.deepEqual(touch, [true, false, true, false]);
   assert.deepEqual(reads, widths.flatMap(width => width === 1430 ? [width] : [width, width]));
+});
+
+test('P5 overlaps paint with pointer reads only when the width changes and the pointer stays the same', async () => {
+  const events = [];
+  let onResize, touch, deliver = true, holdTask = false, finish;
+  const context = {
+    window: { addEventListener(type, fn) { assert.equal(type, 'resize'); onResize = fn; } },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, delay) {
+      events.push(delay);
+      if (holdTask) finish = fn;
+      else fn();
+    },
+  };
+  const page = {
+    s(method, params) {
+      if (method === 'Emulation.setDeviceMetricsOverride') {
+        context.innerWidth = params.width;
+        context.innerHeight = params.height;
+        if (deliver) onResize();
+      }
+      if (method === 'Emulation.setTouchEmulationEnabled') touch = params.enabled;
+    },
+    evaluate(source) {
+      if (source.includes('matchMedia')) { events.push('read'); return touch ? TOUCH : MOUSE; }
+      return runInNewContext(source, context);
+    },
+  };
+  functionalWaits(page);
+  const resize = await createSettingsSweep(page, 'light');
+  const frames = ['frame', 'frame', 0], reads = ['read', 'read'];
+  await resize(390);
+  assert.deepEqual(events.splice(0), [...frames, ...reads, ...frames], 'initial touch and theme');
+  holdTask = true;
+  let done = false;
+  const pending = resize(400).then(() => { done = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(done, false, 'the audit still waits for the task after both frames');
+  assert.deepEqual(events.splice(0), [...frames, ...reads], 'no second wait for an observed resize');
+  finish();
+  await pending;
+  holdTask = false;
+  await resize(710);
+  assert.deepEqual(events.splice(0), [...frames, ...reads, ...frames], 'switch back to the mouse');
+  deliver = false;
+  await resize(720);
+  assert.deepEqual(events.splice(0), [...reads, ...frames], 'the last resize belongs to another width');
+  context.innerWidth = 730;
+  context.innerHeight = 800;
+  onResize();
+  await resize(730);
+  assert.deepEqual(events.splice(0), [...frames, ...reads, ...frames], 'a different height cannot satisfy the wait');
+  await resize(740);
+  assert.deepEqual(events.splice(0), [...reads, ...frames], 'no resize event yet');
 });
 
 test('P5 uses fast lossless PNGs for both the current viewport and unscrolled document crops', async () => {
@@ -89,7 +218,12 @@ test('P5 builds the default design once and isolates each board and mutable snap
   const builds = [];
   const fixtures = createSettingsFixtures((now, options) => {
     builds.push([now, options]);
-    return designSnapshot(now, options);
+    const design = designSnapshot(now, options);
+    // Two real points exercise the shared accounting record without
+    // serializing and deserializing a week for this isolation test.
+    const points = design.history.points;
+    design.history.points = [points[0], points.at(-1)];
+    return design;
   });
   assert.equal(builds.length, 0);
   const original = structuredClone(fixtures.snapshot());
@@ -103,6 +237,10 @@ test('P5 builds the default design once and isolates each board and mutable snap
   const second = fixtures.board();
   assert.deepEqual(second.snapshot, original);
   assert.deepEqual(second.history.points[0], firstPoint);
+  const accounting = second.history.points[0].desks.j.accounting;
+  assert.ok(accounting);
+  assert.equal(accounting, second.history.points[1].desks.j.accounting);
+  assert.notEqual(accounting, first.history.points[0].desks.j.accounting);
   assert.deepEqual(fixtures.snapshot(), original);
   assert.deepEqual(builds, [[NOW, undefined]]);
 

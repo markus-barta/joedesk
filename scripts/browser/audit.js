@@ -1,17 +1,26 @@
 // Injected into the page: measurements for the craft rules and the AC scans.
 // Returns plain data; the runner decides pass or fail.
 (() => {
-  const visible = el => {
-    if (!(el instanceof Element) || !el.isConnected) return false;
-    const r = el.getBoundingClientRect();
-    if (r.width < 0.5 || r.height < 0.5) return false;
-    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-      const cs = getComputedStyle(n);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
-      if (n.hidden) return false;
-    }
-    return true;
+  // Only share styles within a single synchronous, read-only scan. Keep the
+  // computed style for visible nodes so the scan needn't fetch it again.
+  // A zero-size ancestor can have visible children. Test its style separately.
+  function shown(el, styles) {
+    if (!el || el === document.documentElement) return true;
+    if (styles?.has(el)) return styles.get(el);
+    const cs = getComputedStyle(el);
+    const result = cs.display !== 'none' && cs.visibility !== 'hidden' && Number(cs.opacity) !== 0 &&
+      !el.hidden && shown(el.parentElement, styles) ? cs : null;
+    styles?.set(el, result);
+    return result;
+  }
+  const visibleBox = (el, styles, box) => {
+    if (!(el instanceof Element) || !el.isConnected) return null;
+    const r = box ?? el.getBoundingClientRect();
+    if (r.width < 0.5 || r.height < 0.5) return null;
+    return shown(el, styles) ? r : null;
   };
+  // Array.filter and Array.find pass the index and array instead of a style cache and box.
+  const visible = (el, styles, box) => Boolean(styles instanceof Map ? visibleBox(el, styles, box) : visibleBox(el));
   function parseColor(value) {
     const s = String(value).trim();
     let m = s.match(/^rgba?\(([^)]+)\)$/);
@@ -23,18 +32,23 @@
   }
   const over = (top, bottom) => ({ r: top.r * top.a + bottom.r * (1 - top.a), g: top.g * top.a + bottom.g * (1 - top.a), b: top.b * top.a + bottom.b * (1 - top.a), a: 1 });
   const lum = c => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(c.r) + 0.7152 * f(c.g) + 0.0722 * f(c.b); };
-  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-  function background(el) {
-    const layers = [];
-    for (let n = el; n; n = n.parentElement) {
-      const c = parseColor(getComputedStyle(n).backgroundColor);
-      if (c && c.a > 0) { layers.push(c); if (c.a >= 1) break; }
-    }
-    let bg = parseColor(getComputedStyle(document.body).backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 };
-    for (const layer of layers.reverse()) bg = over(layer, bg);
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  // Sibling labels and SVG text often share the same background stack.
+  // Composite each ancestor once per contrast scan, in paint order.
+  function background(el, cache, base, styles) {
+    if (!el) return base;
+    if (cache.has(el)) return cache.get(el);
+    const color = parseColor((styles.get(el) ?? getComputedStyle(el)).backgroundColor);
+    const below = color?.a >= 1 ? base : background(el.parentElement, cache, base, styles);
+    const bg = color?.a > 0 ? over(color, below) : below;
+    cache.set(el, bg);
     return bg;
   }
-  const ownText = el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join('').trim();
+  function ownText(el) {
+    let text = '';
+    for (const child of el.childNodes) if (child.nodeType === 3) text += child.nodeValue;
+    return text.trim();
+  }
   // One visual line. An ellipsis fragment sits inside the text's band; a
   // wrapped second line does not overlap it.
   function lineBands(rects) {
@@ -62,76 +76,92 @@
         el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
         label.top >= row.top && label.bottom <= row.bottom && label.left >= row.left && label.right <= row.right;
     },
-    // Shared by P3's full width/font sweep and P5's real-ingress checks.
     headerLayout() {
-      const row = document.querySelector('.top-in'), r = row.getBoundingClientRect(), css = getComputedStyle(row);
-      const selectors = ['.brand', '#modeLabel', '#hdrHealth', '#settingsBtn', '#themeBtn'];
-      if (visible(row.querySelector('.nav'))) selectors.push('.nav');
-      const items = selectors.map(selector => {
-        const e = row.querySelector(selector), box = e.getBoundingClientRect();
-        return { selector, visible: visible(e), left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height };
-      });
+      return { ...this.headerGeometry(), horizontal: this.horizontal() };
+    },
+    // The sweep has its own page-edge checks. Re-measure the header for
+    // every status label without walking the entire document each time.
+    headerGeometry() {
+      const styles = new Map(), row = document.querySelector('.top-in'), r = row.getBoundingClientRect();
+      const selectors = ['.brand', '#modeLabel', '#hdrHealth', '#settingsBtn', '#themeBtn', '.nav'];
+      const items = [];
+      for (const selector of selectors) {
+        const e = row.querySelector(selector);
+        if (!e && selector === '.nav') continue;
+        const box = e.getBoundingClientRect();
+        const shown = visible(e, styles, box);
+        if (shown || selector !== '.nav') items.push({ selector, visible: shown, left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height });
+      }
+      const css = styles.get(row) ?? getComputedStyle(row);
+      const left = r.left + parseFloat(css.paddingLeft) - 0.02, right = r.right - parseFloat(css.paddingRight) + 0.02;
       const overlaps = items.flatMap((a, i) => items.slice(i + 1).filter(b =>
         Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)).map(b => [a.selector, b.selector]));
-      const button = row.querySelector('#hdrHealth'), label = button.querySelector('.lbl'), word = [...label.querySelectorAll('b > span')].find(visible) ?? label.querySelector('b');
+      const button = row.querySelector('#hdrHealth'), label = button.querySelector('.lbl');
+      const word = [...label.querySelectorAll('b > span')].find(el => visible(el, styles)) ?? label.querySelector('b');
       const range = document.createRange(); range.selectNodeContents(word);
-      const symbol = button.querySelector(':scope > svg'), icon = symbol.getBoundingClientRect(), target = button.getBoundingClientRect(), text = label.getBoundingClientRect();
-      const iconInside = !visible(symbol) || (icon.left >= target.left && icon.right <= target.right && icon.top >= target.top && icon.bottom <= target.bottom);
-      const iconOverlap = visible(symbol) && Math.min(icon.right, text.right) > Math.max(icon.left, text.left) && Math.min(icon.bottom, text.bottom) > Math.max(icon.top, text.top);
-      const mark = row.querySelector('.brand .word'), brandText = mark.firstElementChild;
+      const symbol = button.querySelector(':scope > svg'), icon = visibleBox(symbol, styles), target = items.find(item => item.selector === '#hdrHealth');
+      const text = label.getBoundingClientRect(), labelStyle = styles.get(label) ?? getComputedStyle(label);
+      const iconInside = !icon || (icon.left >= target.left && icon.right <= target.right && icon.top >= target.top && icon.bottom <= target.bottom);
+      const iconOverlap = Boolean(icon) && Math.min(icon.right, text.right) > Math.max(icon.left, text.left) && Math.min(icon.bottom, text.bottom) > Math.max(icon.top, text.top);
+      const mark = row.querySelector('.brand .word'), wordmark = visibleBox(mark, styles);
       return { items, overlaps, paper: row.querySelector('#modeLabel').textContent.trim(),
-        inRow: items.every(b => b.visible && b.left >= r.left + parseFloat(css.paddingLeft) - 0.02 && b.right <= r.right - parseFloat(css.paddingRight) + 0.02 && b.top >= r.top && b.bottom <= r.bottom),
-        wordmarkClipped: visible(mark) && brandText.getBoundingClientRect().width > mark.getBoundingClientRect().width + 0.02,
-        status: { height: label.getBoundingClientRect().height, lineHeight: parseFloat(getComputedStyle(label).lineHeight),
+        inRow: items.every(b => b.visible && b.left >= left && b.right <= right && b.top >= r.top && b.bottom <= r.bottom),
+        wordmarkClipped: Boolean(wordmark) && mark.firstElementChild.getBoundingClientRect().width > wordmark.width + 0.02,
+        status: { height: text.height, lineHeight: parseFloat(labelStyle.lineHeight),
           // Chromium may return the clipped text and its ellipsis as two
           // rectangles. Rectangles that share a vertical band are one line.
-          lines: lineBands(range.getClientRects()), nowrap: getComputedStyle(label).whiteSpace, word: word.textContent,
-          iconInside, iconOverlap, tabular: getComputedStyle(button).fontVariantNumeric.includes('tabular-nums') },
-        overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth,
-        horizontal: this.horizontal() };
+          lines: lineBands(range.getClientRects()), nowrap: labelStyle.whiteSpace, word: word.textContent,
+          iconInside, iconOverlap, tabular: (styles.get(button) ?? getComputedStyle(button)).fontVariantNumeric.includes('tabular-nums') },
+        overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth };
     },
     contrast() {
+      const styles = new Map(), backgrounds = new Map();
+      const base = parseColor(getComputedStyle(document.body).backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 };
       const failures = [];
       for (const el of document.querySelectorAll('body *')) {
-        if (el.closest('svg') && el.tagName.toLowerCase() !== 'text') continue;
-        const text = el.tagName.toLowerCase() === 'text' ? el.textContent.trim() : ownText(el);
+        const svg = el.closest('svg'), svgText = el.tagName.toLowerCase() === 'text';
+        if (svg && !svgText) continue;
+        const text = svgText ? el.textContent.trim() : ownText(el);
         // Shared version separators are decorative (aria-hidden); the digits
         // and the canonical accessible name are covered by P6.
-        if (!text || !visible(el) || el.closest('.coordinate .separator')) continue;
-        const cs = getComputedStyle(el);
-        const fg = parseColor(el.tagName.toLowerCase() === 'text' ? cs.fill : cs.color);
+        if (!text || !visible(el, styles) || el.closest('.coordinate .separator')) continue;
+        const cs = styles.get(el);
+        const fg = parseColor(svgText ? cs.fill : cs.color);
         if (!fg) continue;
-        const host = el.closest('svg') ? el.closest('svg').parentElement : el;
-        const bg = background(host);
+        const bg = background(svg ? svg.parentElement : el, backgrounds, base, styles);
         const value = ratio(over(fg, bg), bg);
         if (value < 4.5) failures.push({ text: text.slice(0, 40), ratio: Number(value.toFixed(2)), cls: el.className?.baseVal ?? el.className });
       }
       return failures;
     },
     clipping() {
+      const styles = new Map();
       const failures = [];
       for (const el of document.querySelectorAll('body *')) {
         // The two clamped state lines (data-clamp) are measured by clamps().
-        if (el.closest('svg') || !visible(el) || el.closest('[data-clamp]')) continue;
+        if (el.closest('svg') || el.closest('[data-clamp]')) continue;
         // P6 Saved captions have an explicit one-line contract, checked by the
         // P6 browser suite (full title and the field control's description;
         // the Saved line itself never takes focus).
         if (el.matches('[data-saved]')) continue;
+        const box = el.getBoundingClientRect();
+        if (!visible(el, styles, box)) continue;
+        // A standalone visibility predicate may not populate the style cache.
+        const cs = styles.get(el) ?? getComputedStyle(el);
         // Household faults may name three independent desk reasons. The
         // capped caption retains its complete accessible text and hover title.
         if (el.matches('.primary-caption.day-caption')) {
-          const cs = getComputedStyle(el), lines = matchMedia('(max-width: 480px)').matches ? 3 : 2;
+          const lines = matchMedia('(max-width: 480px)').matches ? 3 : 2;
           const words = text => text.replace(/\u00a0/g, ' ');
           if (words(el.title) !== words(el.textContent) || el.getAttribute('aria-hidden') === 'true' ||
               cs.webkitLineClamp !== String(lines) || cs.overflowY !== 'hidden' ||
-              Math.abs(el.getBoundingClientRect().height - lines * parseFloat(cs.lineHeight)) > 0.5)
+              Math.abs(box.height - lines * parseFloat(cs.lineHeight)) > 0.5)
             failures.push({ el: 'household caption', why: 'missing full title or fixed-line clamp' });
           continue;
         }
         // Desk status may yield to a one-line check-in. Require the complete
         // native title and the actual ellipsis contract before accepting it.
         if (el.matches('.dcard .state > span[title]')) {
-          const cs = getComputedStyle(el);
           if (el.title !== el.textContent || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.overflowX !== 'hidden') failures.push({ el: 'desk status', why: 'missing full title or ellipsis' });
           continue;
         }
@@ -142,7 +172,6 @@
             if (!this.phoneSessionFits(el)) failures.push({ el: 'phone session label', why: 'incomplete date or title', text: el.textContent });
             continue;
           }
-          const cs = getComputedStyle(el);
           // The page joins units and, on a phone, separators in text (app.js
           // fixUnits), never in a title: the words shown must be the title's.
           if (el.title !== el.textContent || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.overflowX !== 'hidden') failures.push({ el: 'cut line', why: 'missing full title or ellipsis', text: el.textContent.trim().slice(0, 40),
@@ -152,13 +181,11 @@
         // Phone summaries reserve one line, with every reason in the native
         // title and accessible button text. The existing card is one tap away.
         if (el.matches('.disclosure-warning .summary-text')) {
-          const cs = getComputedStyle(el);
           const words = text => text.replace(/\u00a0/g, ' ');
           const full = el.parentElement.querySelector('.vh');
           if (!words(el.title).includes(words(el.textContent)) || words(full?.textContent ?? '') !== words(el.title) || cs.textOverflow !== 'ellipsis' || cs.whiteSpace !== 'nowrap' || cs.height !== '14px' || cs.overflowY !== 'hidden') failures.push({ el: 'phone summary', why: 'missing full reason or fixed-line ellipsis' });
           continue;
         }
-        const cs = getComputedStyle(el);
         if (cs.textOverflow === 'ellipsis' && el.textContent.trim()) failures.push({ el: el.className || el.tagName, why: 'ellipsis' });
         const clips = /(hidden|clip|auto|scroll)/.test(cs.overflowX) && !el.classList.contains('vh') && el.id !== 'tip';
         if (clips && el.scrollWidth > el.clientWidth + 1 && el.textContent.trim()) failures.push({ el: `${el.tagName}.${el.className}`, why: `scroll ${el.scrollWidth} > ${el.clientWidth}`, text: el.textContent.trim().slice(0, 40) });
@@ -167,7 +194,7 @@
         else if (!clips && cs.display !== 'inline' && el.clientWidth > 0 && ownText(el) && !el.closest('.ctip, #tip, .vh')) {
           const range = document.createRange();
           range.selectNodeContents(el);
-          const box = el.getBoundingClientRect(), text = range.getBoundingClientRect();
+          const text = range.getBoundingClientRect();
           const inner = { left: box.left + (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.borderLeftWidth) || 0) - 1, right: box.right - (parseFloat(cs.paddingRight) || 0) - (parseFloat(cs.borderRightWidth) || 0) + 1 };
           if (text.width > 0 && (text.left < inner.left || text.right > inner.right)) failures.push({ el: `${el.tagName}.${el.className}`, why: `text ${Math.round(text.left)}–${Math.round(text.right)} outside ${Math.round(inner.left)}–${Math.round(inner.right)}`, text: el.textContent.trim().slice(0, 40) });
         }
@@ -177,11 +204,13 @@
     // A clamped line shows only whole lines (none is cut through), ends in an
     // ellipsis when it is longer, and its full text is given elsewhere: the
     // title for one line, the explanation tip (data-say) for two.
-    clamps() {
-      return [...document.querySelectorAll('[data-clamp]')].filter(visible).map(el => {
-        const lines = Number(el.dataset.clamp), cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight);
-        const box = el.getBoundingClientRect(), shown = box.height / lh;
-        const range = document.createRange();
+    clamps(elements = document.querySelectorAll('[data-clamp]')) {
+      const styles = new Map(), range = document.createRange(), out = [];
+      for (const el of elements) {
+        const box = visibleBox(el, styles);
+        if (!box) continue;
+        const lines = Number(el.dataset.clamp), cs = styles.get(el), lh = parseFloat(cs.lineHeight);
+        const shown = box.height / lh;
         range.selectNodeContents(el);
         const cut = [...range.getClientRects()].filter(r => r.width > 0 && r.top < box.bottom - 0.5 && r.bottom > box.bottom + 0.5).length;
         const words = text => text?.replace(/\u00a0/g, ' ');
@@ -190,7 +219,8 @@
           const fits = cs.whiteSpace !== 'nowrap' && cs.webkitLineClamp === 'none' &&
             el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
             el.parentElement.scrollHeight <= el.parentElement.clientHeight;
-          return { ok: !cut && fits && words(el.parentElement.title) === words(el.textContent), text: el.textContent, shown, cut, truncated: !fits };
+          out.push({ ok: !cut && fits && words(el.parentElement.title) === words(el.textContent), text: el.textContent, shown, cut, truncated: !fits });
+          continue;
         }
         const whole = Math.abs(shown - Math.round(shown)) < 0.02 && Math.round(shown) >= 1 && Math.round(shown) <= lines;
         const ellipsis = lines === 1 ? cs.textOverflow === 'ellipsis' && cs.whiteSpace === 'nowrap' && cs.overflowX === 'hidden'
@@ -200,22 +230,26 @@
         const given = lines === 1 ? words(el.closest('[title]')?.title) === words(complete) : Boolean(el.closest('[data-say]'));
         // Header labels clip inside their own fixed grid track. The outer
         // clamp cannot report the hidden overflow of that visible child.
-        const text = [...el.querySelectorAll('.status-full, .status-compact')].find(visible) ?? el;
+        const text = [...el.querySelectorAll('.status-full, .status-compact')].find(e => visible(e, styles)) ?? el;
         const truncated = lines === 1 ? text.scrollWidth > text.clientWidth + 0.5 : el.scrollHeight > el.clientHeight + 0.5;
-        return { ok: !cut && whole && ellipsis && given, text: full.slice(0, 60), lines, shown: Number(shown.toFixed(3)), cut, ellipsis, given, truncated };
-      });
+        out.push({ ok: !cut && whole && ellipsis && given, text: full.slice(0, 60), lines, shown: Number(shown.toFixed(3)), cut, ellipsis, given, truncated });
+      }
+      return out;
     },
     horizontal() {
-      return { scroll: document.documentElement.scrollWidth, inner: innerWidth, client: document.documentElement.clientWidth,
-        gutter: parseFloat(getComputedStyle(document.querySelector('main.page')).paddingLeft),
-        wide: [...document.querySelectorAll('body *')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth + 1)
-          .map(e => `${e.tagName}.${e.className?.baseVal ?? e.className}#${e.id} ${Math.round(e.getBoundingClientRect().right)}`).slice(0, 8) };
+      const client = document.documentElement.clientWidth, wide = [];
+      for (const el of document.querySelectorAll('body *')) {
+        const { right } = el.getBoundingClientRect();
+        if (right > client + 1 && wide.length < 8) wide.push(`${el.tagName}.${el.className?.baseVal ?? el.className}#${el.id} ${Math.round(right)}`);
+      }
+      return { scroll: document.documentElement.scrollWidth, inner: innerWidth, client, wide,
+        gutter: parseFloat(getComputedStyle(document.querySelector('main.page')).paddingLeft) };
     },
     targets() {
-      const failures = [];
+      const failures = [], styles = new Map();
       for (const el of document.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])')) {
-        if (!visible(el)) continue;
-        const r = el.getBoundingClientRect();
+        const r = visibleBox(el, styles);
+        if (!r) continue;
         let w = r.width, h = r.height;
         const after = getComputedStyle(el, '::after');
         if (after.content && after.content !== 'none' && after.position === 'absolute') {
@@ -227,10 +261,11 @@
       return failures;
     },
     text() {
+      const styles = new Map();
       const parts = [];
       const walk = node => {
         for (const child of node.childNodes) {
-          if (child.nodeType === 3) { if (child.parentElement && visible(child.parentElement)) parts.push({ text: child.nodeValue,
+          if (child.nodeType === 3) { if (child.parentElement && visible(child.parentElement, styles)) parts.push({ text: child.nodeValue,
             term: Boolean(child.parentElement.closest('.term, .learn, code, .mono, #tip, [data-value]')),
             sourcePath: Boolean(child.parentElement.closest('#srcFacts dd .mono')?.textContent.startsWith('/')) }); }
           else if (child.nodeType === 1 && !['SCRIPT', 'STYLE'].includes(child.tagName)) walk(child);
@@ -240,13 +275,16 @@
       return parts;
     },
     gui27() {
+      const styles = new Map();
       const out = { italics: [], borders: [], pills: [], uppercase: [], cards: [], boxes: [] };
       // By desk is one of Results' primary objects in the approved design (JOED-151);
       // the whole account is Desk's first (JOED-156).
       const primary = ['hero', 'dcard', 'rhero', 'tile', 'bdcard', 'calcard', 'hcard', 'mode-panel', 'acct-hero'];
       for (const el of document.querySelectorAll('body *')) {
-        if (!visible(el) || el.closest('svg')) continue;
-        const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+        if (el.closest('svg')) continue;
+        const r = visibleBox(el, styles);
+        if (!r) continue;
+        const cs = styles.get(el);
         if (cs.fontStyle === 'italic' && ownText(el)) out.italics.push(el.className);
         const widths = ['Top', 'Right', 'Bottom', 'Left'].map(k => parseFloat(cs[`border${k}Width`]));
         if (widths.some(w => w >= 2) && new Set(widths).size > 1) out.borders.push(el.className);
@@ -261,8 +299,9 @@
       return out;
     },
     terms() {
-      return [...document.querySelectorAll('.term')].filter(visible).map(el => {
-        const cs = getComputedStyle(el);
+      const styles = new Map();
+      return [...document.querySelectorAll('.term')].filter(el => visible(el, styles)).map(el => {
+        const cs = styles.get(el);
         return { text: el.textContent.trim(), style: cs.textDecorationStyle, thickness: cs.textDecorationThickness, offset: cs.textUnderlineOffset, alpha: parseColor(cs.textDecorationColor)?.a };
       });
     },
@@ -272,11 +311,14 @@
     bars(selector) {
       return [...document.querySelectorAll(selector)].filter(el => el.isConnected && el.getBoundingClientRect().width > 0).map(el => ({ v: Number(el.dataset.v), cur: el.dataset.cur ?? 'EUR', w: el.getBoundingClientRect().width, track: el.parentElement.getBoundingClientRect().width }));
     },
-    rects(selectors) {
-      const out = [];
+    rects(selectors, styles = new Map()) {
+      // Overlapping selectors still produce their own ordered keys. Share
+      // the measurement only within this call, never across animation frames.
+      const out = [], boxes = new Map();
       for (const sel of selectors) document.querySelectorAll(sel).forEach((el, i) => {
-        if (!visible(el)) return;
-        const r = el.getBoundingClientRect();
+        if (!boxes.has(el)) boxes.set(el, visibleBox(el, styles));
+        const r = boxes.get(el);
+        if (!r) return;
         out.push({ key: `${sel}#${i}`, top: r.top + scrollY, left: r.left, height: r.height, width: r.width });
       });
       return out;
@@ -318,6 +360,77 @@
       }
       return faults;
     },
+    // Visit potential overlaps in vertical order. Once the next top is
+    // within 2 px of this bottom, no later box can overlap by more than 2 px.
+    // Report every matching pair in the original DOM order, including repeats.
+    textOverlaps(boxes) {
+      const order = boxes.map((_, i) => i).sort((a, b) => boxes[a].q.top - boxes[b].q.top);
+      const hits = [];
+      for (let i = 0; i < order.length; i++) {
+        const a = boxes[order[i]];
+        for (let j = i + 1; j < order.length; j++) {
+          const b = boxes[order[j]];
+          if (a.q.bottom - b.q.top <= 2) break;
+          if (a.layer !== b.layer || a.node === b.node) continue;
+          if (Math.min(a.q.right, b.q.right) - Math.max(a.q.left, b.q.left) > 1 &&
+              Math.min(a.q.bottom, b.q.bottom) - b.q.top > 2) {
+            hits.push([Math.min(order[i], order[j]), Math.max(order[i], order[j])]);
+          }
+        }
+      }
+      return hits.sort(([i, j], [k, l]) => i - k || j - l).map(([i, j]) => `${boxes[i].text} × ${boxes[j].text}`);
+    },
+    // Compare every long state and heartbeat against the same unmodified
+    // header. Batch writes across cards before each layout read, and restore
+    // the original nodes (including any nested terms) even on failure.
+    deskHeaders(cases) {
+      if (!cases.length) return [];
+      const failures = [];
+      const heads = [...document.querySelectorAll('.dcard header')].map(header => {
+        const status = header.querySelector('.state > span'), hb = header.querySelector('.hb');
+        return { header, card: header.closest('.dcard'), stateBox: header.querySelector('.state'), status, hb,
+          title: status.getAttribute('title'), stateNodes: [...status.childNodes], heartbeat: [...hb.childNodes],
+          height: header.getBoundingClientRect().height };
+      });
+      try {
+        for (const head of heads) {
+          head.hb.innerHTML = '<span class=term>Checked in</span> <span class=age></span>';
+          head.age = head.hb.querySelector('.age');
+        }
+        for (const [state, ago] of cases) {
+          for (const { status, age } of heads) {
+            status.textContent = state;
+            status.title = state;
+            age.textContent = ago;
+          }
+          for (const { header, card, stateBox, status, hb, height } of heads) {
+            const s = stateBox.getBoundingClientRect(), b = hb.getBoundingClientRect(), faults = [];
+            const edge = card.getBoundingClientRect().right - 17.5, current = header.getBoundingClientRect().height;
+            const css = getComputedStyle(status), beat = getComputedStyle(hb);
+            const lines = Math.round(b.height / parseFloat(beat.lineHeight));
+            if (Math.min(s.right, b.right) - Math.max(s.left, b.left) > 0.5 && Math.min(s.bottom, b.bottom) - Math.max(s.top, b.top) > 0.5) faults.push('state × heartbeat');
+            if (s.right > edge || b.right > edge) faults.push('leaves the card');
+            if (lines !== 1) faults.push(`${lines} heartbeat lines`);
+            if (status.title !== state || css.textOverflow !== 'ellipsis' || css.overflowX !== 'hidden' || css.whiteSpace !== 'nowrap') faults.push('status must retain its full title and ellipsis');
+            if (beat.gridColumnStart === '2') {
+              const t = document.createRange();
+              t.selectNodeContents(hb);
+              if (Math.abs(t.getBoundingClientRect().left - s.left) > 0.5) faults.push('heartbeat not under the state');
+            }
+            if (Math.abs(current - height) > 0.5) faults.push(`height ${height} → ${current}`);
+            if (faults.length) failures.push({ card: card.id, texts: `${state} · ${ago}`, faults });
+          }
+        }
+      } finally {
+        for (const { status, hb, title, stateNodes, heartbeat } of heads) {
+          status.replaceChildren(...stateNodes);
+          if (title === null) status.removeAttribute('title');
+          else status.title = title;
+          hb.replaceChildren(...heartbeat);
+        }
+      }
+      return failures;
+    },
     // One width of the width sweep: the page's right edge, the header's row,
     // the one nav (in the header above barMax px, the bottom bar up to it)
     // with Settings as the header's gear, 44 px targets and aligned icons,
@@ -326,20 +439,23 @@
       const box = el => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height }; };
       const name = el => el.id || String(el.className?.baseVal ?? el.className).split(' ')[0] || el.tagName.toLowerCase();
       const inFixed = el => { for (let n = el; n; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false; };
-      const edge = document.body.clientWidth + 0.5;
-      const past = [...document.querySelectorAll('body *')].filter(el => {
-        if (el.closest('svg') && el.tagName.toLowerCase() !== 'svg') return false;
+      const edge = document.body.clientWidth + 0.5, past = [], styles = new Map();
+      for (const el of document.querySelectorAll('body *')) {
         const r = el.getBoundingClientRect();
-        return r.width > 0 && r.right > edge && !el.closest('.vh, [data-clamp]') && visible(el) && !inFixed(el);
-      }).map(el => `${name(el)} ${Math.round(el.getBoundingClientRect().right)} > ${Math.round(edge)}`);
+        if (r.width <= 0 || r.right <= edge || el.closest('.vh, [data-clamp]')) continue;
+        if (el.closest('svg') && el.tagName.toLowerCase() !== 'svg') continue;
+        if (visible(el, styles, r) && !inFixed(el)) past.push(`${name(el)} ${Math.round(r.right)} > ${Math.round(edge)}`);
+      }
       const top = document.querySelector('.top-in'), cs = getComputedStyle(top), t = box(top);
       const row = { left: t.left + parseFloat(cs.paddingLeft) - 0.5, right: t.right - parseFloat(cs.paddingRight) + 0.5, top: t.top - 0.5, bottom: t.bottom + 0.5 };
-      const items = [...top.children].filter(visible);
+      const items = [...top.children].filter(el => visible(el, styles));
       const headerFaults = () => {
         const rs = items.map(el => ({ id: name(el), ...box(el) }));
-        const layout = this.headerLayout(), status = layout.status;
-        const faults = rs.filter(r => r.left < row.left || r.right > row.right || r.top < row.top || r.bottom > row.bottom).map(r => `${r.id} leaves the row`)
-          .concat(rs.slice(1).filter((r, i) => r.left < rs[i].right - 0.5).map((r, i) => `${r.id} overlaps ${rs[i].id}`));
+        const layout = this.headerGeometry(), status = layout.status;
+        const faults = rs.filter(r => r.left < row.left || r.right > row.right || r.top < row.top || r.bottom > row.bottom).map(r => `${r.id} leaves the row`);
+        for (let i = 1; i < rs.length; i++) {
+          if (rs[i].left < rs[i - 1].right - 0.5) faults.push(`${rs[i].id} overlaps ${rs[i - 1].id}`);
+        }
         if (!layout.inRow || layout.overlaps.length || layout.paper !== 'PAPER') faults.push('header containment or overlap');
         if (layout.wordmarkClipped) faults.push('partial wordmark');
         if (status.lines !== 1 || status.nowrap !== 'nowrap' || Math.abs(status.height - status.lineHeight) >= 0.02) faults.push('status is not exactly one line box');
@@ -387,68 +503,42 @@
       // Text on text: any two visible text boxes of the same layer (the page,
       // or the header and bottom bar above it) that overlap.
       const texts = () => {
-        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.nodeValue.trim() && !n.parentElement.closest('svg, .vh, #tip, .ctip, .pop') && visible(n.parentElement) ? 1 : 2) });
-        const boxes = [];
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, { acceptNode: n => (n.nodeValue.trim() && !n.parentElement.closest('svg, .vh, #tip, .ctip, .pop') && visible(n.parentElement, styles) ? 1 : 2) });
+        const boxes = [], range = document.createRange();
         for (let n; (n = walker.nextNode());) {
-          const range = document.createRange();
           range.selectNodeContents(n);
           // The page, or the fixed chrome above it (header, bottom bar, Settings' edit bar).
           const layer = Boolean(n.parentElement.closest('header.top, .bottom-nav, .editbar'));
+          const clamp = n.parentElement.closest('[data-clamp], .disclosure-warning .summary-text, .dcard .state > span[title], .cut-line[title], .primary-caption.day-caption[title]')?.getBoundingClientRect();
           for (const raw of range.getClientRects()) {
-            const clamp = n.parentElement.closest('[data-clamp], .disclosure-warning .summary-text, .dcard .state > span[title], .cut-line[title], .primary-caption.day-caption[title]')?.getBoundingClientRect();
             const q = clamp ? { left: Math.max(raw.left, clamp.left), right: Math.min(raw.right, clamp.right), top: Math.max(raw.top, clamp.top), bottom: Math.min(raw.bottom, clamp.bottom), width: Math.min(raw.right, clamp.right) - Math.max(raw.left, clamp.left), height: Math.min(raw.bottom, clamp.bottom) - Math.max(raw.top, clamp.top) } : raw;
             if (q.width > 0.5 && q.height > 0.5) boxes.push({ node: n, text: n.nodeValue.trim().slice(0, 30), layer, q });
           }
         }
-        const hits = [];
-        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
-          const a = boxes[i], c = boxes[j];
-          if (a.layer !== c.layer || a.node === c.node) continue;
-          if (Math.min(a.q.right, c.q.right) - Math.max(a.q.left, c.q.left) > 1 && Math.min(a.q.bottom, c.q.bottom) - Math.max(a.q.top, c.q.top) > 2) hits.push(`${a.text} × ${c.text}`);
-        }
-        return hits;
+        return this.textOverlaps(boxes);
       };
       const out = { scroll: document.documentElement.scrollWidth, inner: innerWidth, past, header: headerFaults(), nav: navOk, targets, icons, overlaps: texts(), labels: [], cards: [] };
       if (!light) return out;
-      // Each desk card's header with the longest state and heartbeat texts:
-      // no overlap, inside the card, one heartbeat line and one fixed height.
-      for (const [state, ago] of light.cards) {
-        const heads = [...document.querySelectorAll('.dcard header')];
-        const keep = heads.map(h => [h.querySelector('.state > span').textContent, h.querySelector('.hb').innerHTML, h.querySelector('.state > span').title]);
-        const before = heads.map(h => box(h).height);
-        heads.forEach(h => { h.querySelector('.state > span').textContent = state; h.querySelector('.state > span').title = state; h.querySelector('.hb').innerHTML = '<span class=term>Checked in</span> <span class=age></span>'; h.querySelector('.hb .age').textContent = ago; });
-        heads.forEach((h, i) => {
-          const card = box(h.closest('.dcard')), hb = h.querySelector('.hb'), lines = Math.round(box(hb).height / parseFloat(getComputedStyle(hb).lineHeight));
-          const s = box(h.querySelector('.state')), b = box(hb), faults = [];
-          if (Math.min(s.right, b.right) - Math.max(s.left, b.left) > 0.5 && Math.min(s.bottom, b.bottom) - Math.max(s.top, b.top) > 0.5) faults.push('state × heartbeat');
-          if (s.right > card.right - 17.5 || b.right > card.right - 17.5) faults.push('leaves the card');
-          if (lines !== 1) faults.push(`${lines} heartbeat lines`);
-          const status = h.querySelector('.state > span'), css = getComputedStyle(status);
-          if (status.title !== state || css.textOverflow !== 'ellipsis' || css.overflowX !== 'hidden' || css.whiteSpace !== 'nowrap') faults.push('status must retain its full title and ellipsis');
-          if (getComputedStyle(hb).gridColumnStart === '2') {
-            const t = document.createRange();
-            t.selectNodeContents(hb);
-            if (Math.abs(t.getBoundingClientRect().left - box(h.querySelector('.state')).left) > 0.5) faults.push('heartbeat not under the state');
-          }
-          if (Math.abs(box(h).height - before[i]) > 0.5) faults.push(`height ${before[i]} → ${box(h).height}`);
-          if (faults.length) out.cards.push({ card: h.closest('.dcard').id, texts: `${state} · ${ago}`, faults });
-        });
-        heads.forEach((h, i) => { h.querySelector('.state > span').textContent = keep[i][0]; h.querySelector('.hb').innerHTML = keep[i][1]; h.querySelector('.state > span').title = keep[i][2]; });
-      }
+      out.cards = this.deskHeaders(light.cards);
       const b = health.querySelector('b'), lbl = health.querySelector('.lbl');
       const spans = [...b.children], keep = spans.map(n => n.textContent), title = b.title;
       const main = document.getElementById('main'), header = document.querySelector('header.top');
       const still = () => [header, ...items, lbl, b, main].map(el => ({ id: name(el), ...box(el) }));
       const base = still();
-      for (const label of light.labels) {
-        spans.forEach(n => n.textContent = label); b.title = label;
-        const faults = headerFaults();
-        still().forEach((r, i) => { if (['left', 'top', 'width', 'height'].some(k => r[k] !== base[i][k])) faults.push(`${r.id} moved`); });
-        const clamp = this.clamps().find(c => c.text === b.innerText.trim().slice(0, 60));
-        if (!clamp?.ok) faults.push('status lacks a whole line, ellipsis or full title');
-        if (faults.length) out.labels.push({ light: label, faults });
+      try {
+        for (const label of light.labels) {
+          spans.forEach(n => n.textContent = label); b.title = label;
+          const faults = headerFaults();
+          still().forEach((r, i) => { if (['left', 'top', 'width', 'height'].some(k => r[k] !== base[i][k])) faults.push(`${r.id} moved`); });
+          // Check this exact label. A different clamp can have the same
+          // 60-character prefix, and the rest of the page hasn't changed.
+          const [clamp] = this.clamps([b]);
+          if (!clamp?.ok) faults.push('status lacks a whole line, ellipsis or full title');
+          if (faults.length) out.labels.push({ light: label, faults });
+        }
+      } finally {
+        spans.forEach((n, i) => n.textContent = keep[i]); b.title = title;
       }
-      spans.forEach((n, i) => n.textContent = keep[i]); b.title = title;
       return out;
     },
   };

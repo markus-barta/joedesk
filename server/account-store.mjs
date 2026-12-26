@@ -1,60 +1,103 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { validInstant } from '../contracts/schema-validator.mjs';
-import { atomicWrite, readJson } from './storage.mjs';
+import { atomicWrite, fileRevision, readJson, readPrefix } from './storage.mjs';
+
+export { fileRevision };
+
+// Model-owned JSON is shared with readers. Freeze each subtree only once,
+// so another read never copies years of observations or mutates a later write.
+const immutable = new WeakSet();
+export function immutableJson(value) {
+  if (value && typeof value === 'object' && !immutable.has(value)) {
+    for (const child of Object.values(value)) immutableJson(child);
+    Object.freeze(value);
+    immutable.add(value);
+  }
+  return value;
+}
+export const isImmutableJson = value => immutable.has(value);
+
+function readEnvelope(file, cap) {
+  try { return readJson(file, cap); }
+  catch (error) {
+    if (!(error instanceof SyntaxError) && error.message !== 'storage_size_limit') throw error;
+    // A future writer may have left a truncated, differently encoded or
+    // oversized body. Only inspect the leading format field in that case.
+    const header = readPrefix(file, 4096).toString('utf8');
+    const match = /^\s*\{\s*("(?:[^"\\]|\\.)*")\s*:\s*("(?:[^"\\]|\\.)*")/.exec(header);
+    try {
+      if (match && JSON.parse(match[1]) === 'format') return { format: JSON.parse(match[2]) };
+    } catch { /* Invalid string escape in the damaged header. */ }
+    return {};
+  }
+}
 
 // A separate journal closes the rename/new-file crash window. It contains only
 // a loss marker, never account values, and remains after successful recovery.
-export function openAccountStore({ file, format, cap, empty, validate, clock, write = atomicWrite }) {
+export function openAccountStore({ file, format, cap, empty, validate, clock, write = atomicWrite, alternate }) {
   const markerFile = `${file}.discontinuity.json`;
-  const validMarker = marker => marker && Object.keys(marker).length === 3 && validInstant(marker.at) &&
-    marker.reason === 'contract_invalid' && typeof marker.preservedAs === 'string' &&
-    marker.preservedAs.startsWith(`${path.basename(file)}.damaged-`) &&
-    path.basename(marker.preservedAs) === marker.preservedAs;
+  const damagedName = at => `${path.basename(file)}.damaged-${at}`;
+  function validMarker(marker) {
+    if (!marker || Object.keys(marker).length !== 3 || !validInstant(marker.at) ||
+        marker.reason !== 'contract_invalid' || typeof marker.preservedAs !== 'string') return false;
+    const base = damagedName(marker.at);
+    return marker.preservedAs.startsWith(base) && /^(?:-[1-9][0-9]*)?$/.test(marker.preservedAs.slice(base.length));
+  }
   let value = empty(), reason = null, discontinuity = null, damaged = false, readOnly = false;
-  let retryRead = false, preservationMarker = null;
+  let retryRead = false, preservationTime = null, revision, markerRevision;
+  function rememberFiles() {
+    revision = fileRevision(file);
+    markerRevision = fileRevision(markerFile);
+  }
+  const changed = () => revision !== fileRevision(file) || markerRevision !== fileRevision(markerFile);
+  const ambiguous = () => alternate && (fileRevision(alternate) || fileRevision(`${alternate}.discontinuity.json`));
   function load() {
-    value = empty(); reason = null; discontinuity = null; damaged = false; readOnly = false; retryRead = false;
+    value = immutableJson(empty()); reason = null; discontinuity = null; damaged = false; readOnly = false; retryRead = false;
+    try { rememberFiles(); }
+    catch { reason = 'history_write_failed'; retryRead = true; return; }
     try {
       discontinuity = readJson(markerFile, 4096);
       if (!validMarker(discontinuity)) throw new Error('contract_invalid');
     } catch (error) {
       discontinuity = null;
-      if (error.code !== 'ENOENT') {
-        retryRead = Boolean(error.code);
+      if (error.code !== 'ENOENT' || markerRevision) {
+        retryRead = !(error instanceof SyntaxError) && !['storage_size_limit', 'contract_invalid'].includes(error.message);
         reason = retryRead ? 'history_write_failed' : 'contract_invalid'; readOnly = true;
       }
     }
     try {
-      let stored;
-      try { stored = readJson(file, cap); }
-      catch (error) {
-        if (error.message !== 'storage_size_limit') throw error;
-        // Future envelopes may outgrow today's cap. Inspect only the bounded
-        // format header (the first field of our envelopes), never their payload.
-        const fd = fs.openSync(file, 'r'), header = Buffer.alloc(4096);
-        try {
-          const bytes = fs.readSync(fd, header, 0, header.length, 0);
-          const match = /^\s*\{\s*"format"\s*:\s*("[^"\\]*")/.exec(header.toString('utf8', 0, bytes));
-          stored = { format: match ? JSON.parse(match[1]) : null };
-        } finally { fs.closeSync(fd); }
-      }
+      const stored = readEnvelope(file, cap);
       // Recognized future formats are never quarantined or replaced by v1.
       const prefix = format.slice(0, format.lastIndexOf('v') + 1);
       if (typeof stored?.format === 'string' && stored.format.startsWith(prefix) &&
           /^[2-9][0-9]*$|^1[0-9]+$/.test(stored.format.slice(prefix.length))) {
         reason = 'store_version_unsupported'; readOnly = true;
       } else {
-        if (stored?.format !== format || (stored.discontinuity !== undefined && !validMarker(stored.discontinuity))) throw new Error('contract_invalid');
-        value = validate(stored.value);
-        discontinuity ??= stored.discontinuity ?? null;
+        if (stored?.format !== format) throw new Error('contract_invalid');
+        value = immutableJson(validate(stored.value));
+        // Do not silently discard unknown metadata or choose between two
+        // conflicting loss records. The validated observations remain usable.
+        const embedded = stored.discontinuity;
+        if (Object.keys(stored).some(key => !['format', 'value', 'discontinuity'].includes(key)) ||
+            (embedded !== undefined && (!validMarker(embedded) ||
+              (discontinuity && discontinuity.preservedAs !== embedded.preservedAs)))) {
+          reason ??= 'contract_invalid'; readOnly = true;
+        } else discontinuity ??= embedded ?? null;
       }
     } catch (error) {
-      const ioError = error.code && error.code !== 'ENOENT';
-      reason ??= ioError ? 'history_write_failed' : error.code === 'ENOENT' ? 'feed_not_received' : 'contract_invalid';
-      retryRead ||= Boolean(ioError);
-      damaged = !error.code;
+      // Only a known bad envelope justifies quarantine. A device or
+      // injected reader can fail without supplying an OS error code.
+      damaged = error.message === 'contract_invalid';
+      const missing = error.code === 'ENOENT' && !revision;
+      retryRead ||= !damaged && !missing;
+      reason ??= damaged ? 'contract_invalid' : missing ? 'feed_not_received' : 'history_write_failed';
     }
+    try {
+      if (ambiguous()) { reason = 'contract_invalid'; readOnly = true; }
+      if (changed()) { reason = 'history_write_failed'; retryRead = true; }
+    } catch { reason = 'history_write_failed'; retryRead = true; }
+    immutableJson(discontinuity);
   }
   load();
   const view = () => {
@@ -65,32 +108,62 @@ export function openAccountStore({ file, format, cap, empty, validate, clock, wr
   function append(update) {
     // An unreadable file is not evidence of corruption. Reload before using
     // empty memory so a temporary I/O failure cannot replace healthy history.
-    if (retryRead) { load(); if (retryRead) return; }
-    if (readOnly) return;
     try {
-      const next = update(value);
-      if (next === value) return;
+      // Disappearance after a successful open differs from first use. Keep
+      // serving the last good rows while a moved file is being restored.
+      if (revision && !fileRevision(file)) { reason = 'history_write_failed'; return; }
+      if (retryRead || changed()) {
+        load();
+        if (retryRead) return;
+      }
+      if (readOnly) return;
+      if (ambiguous()) { reason = 'contract_invalid'; return; }
+      const previous = value, next = update(previous);
+      if (previous !== value) throw new Error('storage_changed');
+      if (next === previous) return;
       validate(next);
+      immutableJson(next);
+      if (changed() || ambiguous()) throw new Error('storage_changed');
       if (damaged) {
-        // Persist the marker before moving the only damaged copy. In-process
-        // retries reuse it; a later corruption always gets a new loss instant.
-        if (!preservationMarker) {
-          const at = clock();
-          let preservedAs = `${path.basename(file)}.damaged-${at}`, suffix = 0;
-          while (fs.existsSync(path.join(path.dirname(file), preservedAs))) preservedAs = `${path.basename(file)}.damaged-${at}-${++suffix}`;
-          preservationMarker = { at, reason: 'contract_invalid', preservedAs };
-        }
-        discontinuity = preservationMarker;
-        write(markerFile, discontinuity, 4096);
-        fs.renameSync(file, path.join(path.dirname(file), discontinuity.preservedAs));
-        damaged = false;
-        const fd = fs.openSync(path.dirname(file), 'r');
-        try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+        // Retry at the original loss instant, checking for new collisions
+        // (including dangling links) before each journal write.
+        const at = preservationTime ??= clock();
+        if (!validInstant(at)) throw new Error('contract_invalid');
+        const base = damagedName(at), dir = path.dirname(file);
+        let preservedAs = base, suffix = 0;
+        while (fs.lstatSync(path.join(dir, preservedAs), { throwIfNoEntry: false })) preservedAs = `${base}-${++suffix}`;
+        const marker = immutableJson({ at, reason: 'contract_invalid', preservedAs });
+        write(markerFile, marker, 4096, 0o600, markerRevision);
+        markerRevision = fileRevision(markerFile);
+        if (changed() || ambiguous()) throw new Error('storage_changed');
+        // Unlike rename, link fails atomically if the chosen name became
+        // occupied while the journal was being flushed.
+        const preserved = path.join(dir, preservedAs);
+        fs.linkSync(file, preserved);
+        // Linking changes ctime. Both names must still refer to that
+        // post-link revision when the directory flush completes.
+        const linked = fileRevision(preserved);
+        const fd = fs.openSync(dir, 'r');
+        try {
+          fs.fsyncSync(fd);
+          if (!linked || linked !== fileRevision(file) || linked !== fileRevision(preserved) ||
+              markerRevision !== fileRevision(markerFile) || ambiguous()) throw new Error('storage_changed');
+          fs.unlinkSync(file);
+          discontinuity = marker;
+          damaged = false;
+          preservationTime = null;
+          revision = null;
+          fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
       }
       const envelope = { format, value: next, ...(discontinuity ? { discontinuity } : {}) };
-      try { write(file, envelope, cap); }
-      catch (error) { if (error.committed) value = next; throw error; }
-      value = next; reason = null;
+      if (changed() || ambiguous()) throw new Error('storage_changed');
+      try { write(file, envelope, cap, 0o600, revision); }
+      catch (error) {
+        if (error?.committed) { value = next; rememberFiles(); }
+        throw error;
+      }
+      value = next; rememberFiles(); reason = null;
     } catch { reason = 'history_write_failed'; }
   }
   return { view, append };
