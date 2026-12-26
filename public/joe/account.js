@@ -142,7 +142,7 @@ export function subParts(ctx, start = accountStart(), settings = boardSettingsSt
   const sep = '<span class="acct-sep" aria-hidden="true"></span>';
   const keptWide = kept.rows === 0 ? 'No kept holdings in this snapshot' : `Kept holdings ${kept.html}`;
   const keptDetail = kept.rows === 0 ? '<p>No kept holdings in this snapshot.</p>'
-    : `<p>Desk results exclude kept holdings. Each is shown in its own currency.</p> <p>${kept.html}</p>`;
+    : `<p>Desk results exclude kept holdings. Each holding is shown in its own currency.</p> <p>${kept.html}</p>`;
   return {
     wide: `<span class="acct-item">${since.wide}</span>${sep}<span class="acct-item">${cash}</span>${sep}<span class="acct-item">${keptWide}</span>`,
     narrow: `<span class="acct-item">${since.narrow}</span> · <span class="acct-item">${cash}</span>`,
@@ -1202,7 +1202,7 @@ export function accountSkeleton() {
     </div>
     <p class="vh" id="acctMiniHelp">Left and Right move the shown window by a tenth, Page Up and Page Down by its width, Home and End to the oldest and newest values; Shift with Left and Right makes it narrower or wider. On an edge, Left and Right move that edge.</p>
     <div class="acct-keys" id="acctWindow">${emptyWindow}</div>
-    <div class="acct-foot"><p class="acct-note" id="acctNote"></p><button type="button" class="acct-ctl" id="acctCtl" aria-expanded="false" aria-controls="acctPop">${icon('sliders')}Controls</button>
+    <div class="acct-foot"><p class="acct-note" id="acctNote" style="text-wrap:balance"></p><button type="button" class="acct-ctl" id="acctCtl" aria-expanded="false" aria-controls="acctPop">${icon('sliders')}Controls</button>
       <div class="acct-pop" id="acctPop" role="group" aria-label="Chart controls" hidden></div></div>`;
 }
 export function initAccount() {

@@ -322,7 +322,7 @@ export async function accountHeroChecks({ page, viewport, theme, check, rects, m
   })()`);
   check('JOED-156', `${tag}: Account details explains the base currency and lists each kept holding in its own currency`,
     details.expanded === 'true' && details.described === 'tip' && details.visible && details.keptActions === 0 &&
-    /^Base currency · EUR Desk results exclude kept holdings\. Each is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
+    /^Base currency · EUR Desk results exclude kept holdings\. Each holding is shown in its own currency\. SXR8 € 12\.248,00 · TSLA \$ 441,20/.test(details.text) && (!viewport.mobile || !s.stripOn), { details, stripOn: s.stripOn });
   const withDetails = await rects(controls);
   await press(page, 'Escape');
   const closedDetails = await readAfterPaint(page, '', `({
