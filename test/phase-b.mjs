@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { validateContract, CONTRACTS, REASONS } from '../contracts/index.mjs';
@@ -8,11 +8,16 @@ import { panelStates } from '../contracts/panel-state.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { atomicWrite } from '../server/storage.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
-import { switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import { cashSessionSnapshot, switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
+import { heroWordingFixtures, nextDeskFixture } from '../scripts/browser/hero-wording-fixtures.mjs';
 import { scenario, NOW, at, advance } from '../scripts/browser/board.mjs';
 import { deskRankingSnapshot, mixedHeaderOk, mixedDesksOk, DETAIL_MONEY_SELECTOR } from '../scripts/browser/phase-b.mjs';
+// Run the shared browser probes against their offline fixtures in CI.
 import './browser-phase-b-speed.mjs';
+import './browser-desk-sessions-speed.mjs';
+import './browser-p3-helpers-speed.mjs';
+import './browser-audit-scans.mjs';
 const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
 const { heroLeft, positionsHtml, keptHtml, positionSectionReason, cellView, compactDesk, headerHealth, healthPop } = await import('../public/joe/desk.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);
@@ -22,6 +27,7 @@ const { boardStates, NOT_EXACT_REASONS } = await import('../public/joe/board-sta
 
 const read = name => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url)));
 const { exact, mixed } = read('phase-b');
+const temporary = boardStoreFactory('joed-phase-b-');
 const fields = ['equity', 'dayPnl', 'openPnl', 'totalPnl'];
 const ingress = value => { const data = structuredClone(value); delete data.receivedAt; return data; };
 const release33Store = file => {
@@ -61,8 +67,9 @@ for (const reason of NOT_EXACT_REASONS) test(`JOED-103: ${reason} equity keeps t
   const health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
   assert.equal(health.tone, 'green');
   assert.match(headerHealth(ctx, health).html, /tone-ok/);
-  assert.match(healthPop(ctx, health), /Desk values are not exact(?! yet)/);
-  assert.doesNotMatch(healthPop(ctx, health), /money is unavailable/);
+  const details = healthPop(ctx, health);
+  assert.match(details, /Desk values are not exact(?! yet)/);
+  assert.doesNotMatch(details, /money is unavailable/);
 });
 
 test('JOED-103: the shipped mixed Phase B snapshot is not red; unexplained missing equity is still red', () => {
@@ -87,9 +94,8 @@ test('JOED-103: the shipped mixed Phase B snapshot is not red; unexplained missi
   assert.match(headerHealth(fault, red).html, /tone-bad/);
 });
 
-test('JOED-105: the browser refresh changes the real ranking while J’s term and phone row markup stay stable', async t => {
-  const dataDir = scratch('joed-105-ranking-');
-  t.after(() => discard(dataDir, 'JOED-105 ranking fixture'));
+test('JOED-105: the browser refresh changes the real ranking while J’s term and phone row markup stay stable', () => {
+  const dataDir = temporary();
   let now = exact.generatedAt;
   const model = createReadModel({ dataDir, clock: () => now, write: () => {} });
   const data = ingress(exact);
@@ -110,9 +116,8 @@ test('JOED-105: the browser refresh changes the real ranking while J’s term an
   assert.equal(compactDesk(after, 'j'), compactDesk(before, 'j'));
 });
 
-test('JOED-97 M1: replay the browser journey through the read model before asserting its Today wording', async t => {
-  const dataDir = scratch('joed-97-journey-');
-  t.after(() => discard(dataDir, 'JOED-97 journey replay'));
+test('JOED-97 M1: replay the browser journey through the read model before asserting its Today wording', () => {
+  const dataDir = temporary();
   let now = NOW;
   const model = createReadModel({ dataDir, clock: () => now, write: () => {} });
   const base = scenario(NOW).snapshot;
@@ -151,9 +156,8 @@ test('JOED-97 M1: replay the browser journey through the read model before asser
   assert.equal(brokenJourneyTotalsOk({ ...ui, say: 'No desk has an exact result for today: waiting on the start-of-day value.' }), false, 'Today must not repeat its caption’s reason');
 });
 
-test('JOED-97 L2: first load of a release-33 store drops kept day/equity once, including behind a later outage', async t => {
-  const dataDir = scratch('joed-97-upgrade-');
-  t.after(() => discard(dataDir, 'JOED-97 upgrade store'));
+test('JOED-97 L2: first load of a release-33 store drops kept day/equity once, including behind a later outage', () => {
+  const dataDir = temporary();
   let now = exact.receivedAt;
   let model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(ingress(exact)).status, 200);
@@ -166,28 +170,26 @@ test('JOED-97 L2: first load of a release-33 store drops kept day/equity once, i
     Object.assign(source, { status: 'unavailable', method: null, observedAt: null, reason: 'source_unavailable' });
   }
   assert.equal(model.accept(outage).status, 200);
-  const file = join(dataDir, 'data-state.json'), stored = JSON.parse(readFileSync(file));
-  // Release 33 wrote exactly these two keys: no reason or provenance exists
-  // with which to distinguish an uncertain last-good from an exact one.
-  for (const [name, cell] of Object.entries(stored.cells)) stored.cells[name] = {
-    value: cell.value, valueReceivedAt: cell.valueReceivedAt,
-  };
-  writeFileSync(file, JSON.stringify(stored));
+  // The release-33 shape has no provenance for distinguishing uncertain values.
+  const file = join(dataDir, 'data-state.json'), stored = release33Store(file);
   model = createReadModel({ dataDir, clock: () => now });
   const cleared = Object.keys(stored.cells).filter(name => /\.(?:dayPnl|equity)$/.test(name));
-  for (const name of cleared) assert.equal(model.panels()[name].value, null, name);
-  assert.notEqual(model.panels()['desks.j.openPnl'].value, null, 'unrelated last-good survives upgrade');
-  assert.notEqual(model.panels().paperAccount.value, null, 'account observation survives upgrade');
+  const initial = model.panels();
+  for (const name of cleared) assert.equal(initial[name].value, null, name);
+  assert.notEqual(initial['desks.j.openPnl'].value, null, 'unrelated last-good survives upgrade');
+  assert.notEqual(initial.paperAccount.value, null, 'account observation survives upgrade');
   const upgradedBytes = readFileSync(file, 'utf8'), upgraded = JSON.parse(upgradedBytes);
   assert.deepEqual(upgraded.feed, stored.feed, 'sequence and accepted snapshot are unchanged');
   for (const name of cleared) assert.equal(upgraded.cells[name].value, null, 'cleanup is persisted before another snapshot');
   model = createReadModel({ dataDir, clock: () => now });
   assert.equal(readFileSync(file, 'utf8'), upgradedBytes, 'second startup does not repeat the upgrade');
-  for (const name of cleared) assert.equal(model.panels()[name].value, null, 'restart cannot recover the old cells');
+  const restarted = model.panels();
+  for (const name of cleared) assert.equal(restarted[name].value, null, 'restart cannot recover the old cells');
   now = outage.generatedAt = outage.safety.gateway.checkedAt = at(exact.receivedAt, 1200); outage.seq++;
   assert.equal(model.accept(outage).status, 200);
   model = createReadModel({ dataDir, clock: () => now });
-  for (const name of cleared) assert.equal(model.panels()[name].value, null, 'cleanup survives subsequent retention and restart');
+  const retained = model.panels();
+  for (const name of cleared) assert.equal(retained[name].value, null, 'cleanup survives subsequent retention and restart');
   const recovery = ingress(exact); recovery.seq = outage.seq + 1;
   now = recovery.generatedAt = recovery.safety.gateway.checkedAt = at(exact.receivedAt, 1230);
   assert.equal(model.accept(recovery).status, 200);
@@ -196,14 +198,14 @@ test('JOED-97 L2: first load of a release-33 store drops kept day/equity once, i
   const recoveredBytes = readFileSync(file, 'utf8');
   model = createReadModel({ dataDir, clock: () => now });
   assert.equal(readFileSync(file, 'utf8'), recoveredBytes, 'release-34 provenance prevents another cleanup');
-  for (const name of cleared) assert.notEqual(model.panels()[name].value, null, 'new exact values retain normally after upgrade');
+  const recovered = model.panels();
+  for (const name of cleared) assert.notEqual(recovered[name].value, null, 'new exact values retain normally after upgrade');
 });
 
-for (const committed of [false, true]) for (const code of ['ENOSPC', 'EACCES', undefined, null]) test(`JOED-97 fix3 L1: upgrade write failure (committed=${committed}, code=${code}) keeps the cleaned store and accepts snapshots`, async t => {
-  const dataDir = scratch('joed-97-upgrade-write-');
-  t.after(() => discard(dataDir, 'JOED-97 upgrade write failure'));
+test('JOED-97: upgrade failures start from identical release-33 files', async t => {
+  const seed = temporary();
   let now = exact.receivedAt;
-  let model = createReadModel({ dataDir, clock: () => now });
+  const model = createReadModel({ dataDir: seed, clock: () => now });
   assert.equal(model.accept(ingress(exact)).status, 200);
   const outage = ingress(exact); outage.seq++;
   now = outage.generatedAt = outage.safety.gateway.checkedAt = at(now, 20);
@@ -215,12 +217,24 @@ for (const committed of [false, true]) for (const code of ['ENOSPC', 'EACCES', u
     Object.assign(sources.day, { status: 'unavailable', method: null, observedAt: null, reason: 'source_unavailable' });
   }
   assert.equal(model.accept(outage).status, 200);
-  const file = join(dataDir, 'data-state.json'), legacy = release33Store(file);
+  const legacy = release33Store(join(seed, 'data-state.json'));
+  for (const committed of [false, true]) for (const code of ['ENOSPC', 'EACCES', undefined, null]) {
+    await t.test(`JOED-97 fix3 L1: upgrade write failure (committed=${committed}, code=${code}) keeps the cleaned store and accepts snapshots`,
+      t => checkUpgradeFailure(t, seed, legacy, committed, code));
+  }
+});
+
+function checkUpgradeFailure(t, seed, legacy, committed, code) {
+  // Copy every store, including history, before injecting a real write failure.
+  const dataDir = temporary();
+  cpSync(seed, dataDir, { recursive: true });
+  const file = join(dataDir, 'data-state.json'), outage = ingress(legacy.feed.value);
+  let now = legacy.feed.value.receivedAt;
   const dropped = Object.keys(legacy.cells).filter(name => /\.(?:dayPnl|equity)$/.test(name));
   for (const name of dropped) assert.notEqual(legacy.cells[name].value, null, 'fixture has an older last-good');
   const logs = [], logger = t.mock.method(console, 'error', (...args) => logs.push(args));
   let writes = 0;
-  model = createReadModel({ dataDir, clock: () => now, write: (...args) => {
+  const model = createReadModel({ dataDir, clock: () => now, write: (...args) => {
     if (++writes === 1) {
       if (committed) atomicWrite(...args);
       if (code === null) throw null; // even a non-Error failure stays best effort
@@ -230,22 +244,24 @@ for (const committed of [false, true]) for (const code of ['ENOSPC', 'EACCES', u
   } });
   logger.mock.restore();
   assert.deepEqual(logs, [['read-model: upgrade_write_failed', code ?? 'unknown']], 'one value-free diagnostic with the error code, never the message or path');
-  assert.deepEqual(model.view().feeds.data.value, legacy.feed.value, 'valid snapshot stays loaded');
-  assert.equal(model.view().feeds.data.reason, null);
-  for (const name of dropped) assert.equal(model.panels()[name].value, null, 'cleaned memory survives the failure');
-  assert.deepEqual(model.panels()['desks.j.openPnl'].value, legacy.cells['desks.j.openPnl'].value);
+  const loaded = model.view();
+  assert.deepEqual(model.panels(), loaded.panels);
+  assert.deepEqual(loaded.feeds.data.value, legacy.feed.value, 'valid snapshot stays loaded');
+  assert.equal(loaded.feeds.data.reason, null);
+  for (const name of dropped) assert.equal(loaded.panels[name].value, null, 'cleaned memory survives the failure');
+  assert.deepEqual(loaded.panels['desks.j.openPnl'].value, legacy.cells['desks.j.openPnl'].value);
   now = outage.generatedAt = outage.safety.gateway.checkedAt = at(now, 20); outage.seq++;
   assert.equal(model.accept(outage).status, 200, 'upgrade failure does not block acceptance');
   const persisted = JSON.parse(readFileSync(file));
   for (const name of dropped) assert.equal(persisted.cells[name].value, null, 'next acceptance persists the cleaned cells');
-  model = createReadModel({ dataDir, clock: () => now });
-  assert.equal(model.view().feeds.data.value.seq, outage.seq);
-  for (const name of dropped) assert.equal(model.panels()[name].value, null, 'dropped cells stay gone after restart');
-});
+  const restarted = createReadModel({ dataDir, clock: () => now });
+  assert.equal(restarted.view().feeds.data.value.seq, outage.seq);
+  const panels = restarted.panels();
+  for (const name of dropped) assert.equal(panels[name].value, null, 'dropped cells stay gone after restart');
+}
 
-test('JOED-97 fix3 L2: legacy cleanup uses receipt identity independently of clock and gateway progress', async t => {
-  const dataDir = scratch('joed-97-upgrade-receipts-');
-  t.after(() => discard(dataDir, 'JOED-97 receipt cleanup'));
+test('JOED-97 fix3 L2: legacy cleanup uses receipt identity independently of clock and gateway progress', () => {
+  const dataDir = temporary();
   let now = exact.receivedAt;
   const model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(ingress(exact)).status, 200);
@@ -253,15 +269,17 @@ test('JOED-97 fix3 L2: legacy cleanup uses receipt identity independently of clo
   skewed.generatedAt = at(now, 1); // advancing producer, frozen gateway check
   now = at(now, 61);
   assert.equal(model.accept(skewed).status, 200);
-  assert.equal(model.panels()['today.dayPnl'].reason, 'gateway_unconfirmed');
-  assert.equal(model.panels()['today.dayPnl'].valueReceivedAt, exact.receivedAt);
+  const today = model.panels()['today.dayPnl'];
+  assert.equal(today.reason, 'gateway_unconfirmed');
+  assert.equal(today.valueReceivedAt, exact.receivedAt);
   const file = join(dataDir, 'data-state.json'), legacy = release33Store(file);
   // A current observation must survive even if the boot clock is regressed
   // or a session problem would make the live selector call it retained.
   const current = 'desks.j.equity';
   legacy.cells[current].valueReceivedAt = legacy.feed.value.receivedAt;
+  const bytes = JSON.stringify(legacy);
   for (const bootTime of [exact.receivedAt, now, at(now, 3600)]) {
-    writeFileSync(file, JSON.stringify(legacy));
+    writeFileSync(file, bytes);
     let clockCalls = 0;
     createReadModel({ dataDir, clock: () => { clockCalls++; return bootTime; } });
     assert.equal(clockCalls, 0, 'startup cleanup never consults the clock');
@@ -277,9 +295,8 @@ test('JOED-97 fix3 L2: legacy cleanup uses receipt identity independently of clo
   }
 });
 
-test('JOED-97 fix3 L2: upgrading a current legacy Today estimate preserves its source, date and next-outage mark', async t => {
-  const dataDir = scratch('joed-97-upgrade-estimate-');
-  t.after(() => discard(dataDir, 'JOED-97 legacy estimate'));
+test('JOED-97 fix3 L2: upgrading a current legacy Today estimate preserves its source, date and next-outage mark', () => {
+  const dataDir = temporary();
   const fixture = read('failures/b-session-open-estimate');
   let now = at(fixture.receivedAt, 5);
   let model = createReadModel({ dataDir, clock: () => now });
@@ -313,9 +330,8 @@ test('JOED-97 fix3 L2: upgrading a current legacy Today estimate preserves its s
   }
 });
 
-test('JOED-97 L4: retained estimates keep their original source and mark through outage and restart, until expiry or exact recovery', async t => {
-  const dataDir = scratch('joed-97-estimate-');
-  t.after(() => discard(dataDir, 'JOED-97 estimate store'));
+test('JOED-97 L4: retained estimates keep their original source and mark through outage and restart, until expiry or exact recovery', () => {
+  const dataDir = temporary();
   const fixture = read('failures/b-session-open-estimate');
   let now = fixture.receivedAt;
   let model = createReadModel({ dataDir, clock: () => now });
@@ -332,8 +348,8 @@ test('JOED-97 L4: retained estimates keep their original source and mark through
     const view = model.view();
     return { feeds: view.feeds, now, states: boardStates(view.feeds, now, view.panels) };
   };
+  const ctx = render();
   for (const id of ['j', 'joe', 'joel']) {
-    const ctx = render();
     assert.equal(ctx.states[`desks.${id}.dayPnl`].retained, true);
     assert.deepEqual(ctx.states[`desks.${id}.dayPnl`].valueSource, fixture.payload.pnlSources.day);
     for (const html of [deskCard(ctx, id), compactDesk(ctx, id)]) assert.equal(htmlDocument(html).querySelectorAll('.estimate-mark').length, 1);
@@ -343,13 +359,13 @@ test('JOED-97 L4: retained estimates keep their original source and mark through
   const recovery = ingress(exact); recovery.seq = outage.seq + 1;
   recovery.generatedAt = recovery.safety.gateway.checkedAt = now;
   assert.equal(model.accept(recovery).status, 200);
-  assert.equal(htmlDocument(compactDesk(render(), 'j')).querySelectorAll('.estimate-mark').length, 0, 'exact recovery clears the mark');
-  assert.notEqual(render().states['desks.j.dayPnl'].value, null);
+  const recovered = render();
+  assert.equal(htmlDocument(compactDesk(recovered, 'j')).querySelectorAll('.estimate-mark').length, 0, 'exact recovery clears the mark');
+  assert.notEqual(recovered.states['desks.j.dayPnl'].value, null);
 });
 
-for (const reason of NOT_EXACT_REASONS) test(`JOED-98 ${reason}: uncertain observations clear durable last-good, with and without an older exact value`, async t => {
-  const dataDir = scratch('joed-98-');
-  t.after(() => discard(dataDir, 'JOED-98 unit store'));
+for (const reason of NOT_EXACT_REASONS) test(`JOED-98 ${reason}: uncertain observations clear durable last-good, with and without an older exact value`, () => {
+  const dataDir = temporary();
   let now = exact.receivedAt, seq = exact.seq;
   let model = createReadModel({ dataDir, clock: () => now });
   const names = ['paperAccount', 'paperCash', ...fields.flatMap(field => [`today.${field}`, ...['j', 'joe', 'joel'].map(id => `desks.${id}.${field}`)])];
@@ -407,9 +423,8 @@ for (const reason of NOT_EXACT_REASONS) test(`JOED-98 ${reason}: uncertain obser
   }
 });
 
-test('JOED-94: durable Today observation dates survive later receipts, outages and restart across NY midnight', async t => {
-  const dataDir = scratch('joed-94-');
-  t.after(() => discard(dataDir, 'JOED-94 unit store'));
+test('JOED-94: durable Today observation dates survive later receipts, outages and restart across NY midnight', () => {
+  const dataDir = temporary();
   const before = '2026-10-15T03:59:50.000Z', after = '2026-10-15T04:00:10.000Z';
   let now = before;
   const model = createReadModel({ dataDir, clock: () => now });
@@ -441,9 +456,8 @@ test('JOED-94: durable Today observation dates survive later receipts, outages a
   }
 });
 
-test('JOED-98: scoped source exactness still clears last-good when a bag reason masks it', async t => {
-  const dataDir = scratch('joed-98-source-');
-  t.after(() => discard(dataDir, 'JOED-98 scoped source store'));
+test('JOED-98: scoped source exactness still clears last-good when a bag reason masks it', () => {
+  const dataDir = temporary();
   let now = exact.receivedAt;
   const model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(ingress(exact)).status, 200);
@@ -466,6 +480,70 @@ test('rev 10 is additive: rev 9 exact, null switch-set and reasoned-position pay
   for (const data of [read('valid').data, read('positions-null'), switchSetSnapshot()]) {
     assert.equal(validateContract('data', ingress(data), { stage: 'ingress' }).ok, true);
   }
+});
+
+test('switch-set snapshots keep the requested clock, masking and unmapped desk independently', () => {
+  const first = switchSetSnapshot();
+  assert.equal(first.generatedAt, '2026-10-14T21:05:00.000Z');
+  first.positions.rows.pop();
+  first.brokerAccount.cash.amount = '0';
+  const next = switchSetSnapshot(NOW);
+  assert.equal(next.generatedAt, NOW);
+  assert.equal(next.safety.gateway.checkedAt, at(NOW, -9));
+  assert.equal(next.brokerAccount.accountHint, 'DU…0597');
+  assert.equal(next.brokerAccount.cash.amount, '12345.67890123');
+  assert.equal(next.positions.rows.length, 4);
+  assert.deepEqual(next.positions.rows.map(row => row.desk), [null, 'joel', null, null]);
+  assert.equal(next.positions.rows[0].reasons.desk, 'desk_unmapped');
+  for (const bag of [next.totals, ...next.desks.map(d => d.money)]) for (const field of fields) {
+    assert.equal(bag[field], null);
+    assert.equal(bag.reasons[field], 'not_exact_yet');
+  }
+});
+
+test('derived Desk fixtures reject invalid clocks and sequence overflow before advancing', () => {
+  for (const receivedAt of [undefined, null, '2026-02-29T00:00:00.000Z', '2026-10-14', 'bad']) {
+    assert.throws(() => nextDeskFixture({ ...exact, receivedAt }), /receivedAt/);
+  }
+  for (const seq of [undefined, '1', 0, 1.5, Number.MAX_SAFE_INTEGER]) {
+    assert.throws(() => nextDeskFixture({ ...exact, seq }), /sequence/);
+  }
+  const last = nextDeskFixture({ ...exact, seq: Number.MAX_SAFE_INTEGER - 1, receivedAt: '9999-12-31T23:59:20.999Z' });
+  assert.equal(last.payload.seq, Number.MAX_SAFE_INTEGER);
+  assert.equal(last.now, '9999-12-31T23:59:59.999Z');
+  assert.throws(() => nextDeskFixture({ ...exact, receivedAt: '9999-12-31T23:59:21.000Z' }), /contract range/);
+  assert.throws(heroWordingFixtures({ ...exact, pnlSources: {} })['p3-not-exact-yet'], /day source/);
+});
+
+test('hero and cash outages clear scoped FX evidence without inventing missing overrides or mutating the source', () => {
+  const base = structuredClone(exact);
+  base.desks[0].pnlSources.day.fx = read('day-fx').fx;
+  delete base.desks[1].pnlSources.day;
+  delete base.desks[2].pnlSources.open;
+  assert.equal(validateContract('data', base).ok, true);
+  const original = structuredClone(base);
+  for (const make of Object.values(heroWordingFixtures(base))) {
+    const { payload, receivedAt } = make();
+    const accepted = acceptSnapshot('data', payload, null, receivedAt);
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.errors));
+    assert.equal(Object.hasOwn(payload.desks[0].pnlSources.day, 'fx'), false);
+    assert.equal(Object.hasOwn(payload.desks[1].pnlSources, 'day'), false);
+    assert.equal(Object.hasOwn(payload.desks[2].pnlSources, 'open'), false);
+  }
+  const outage = cashSessionSnapshot(base);
+  assert.equal(validateContract('data', outage).ok, true);
+  assert.equal(outage.brokerAccount.cash, null);
+  for (const scope of [outage, ...outage.desks]) for (const source of Object.values(scope.pnlSources)) {
+    assert.equal(source.status, 'unavailable');
+    assert.equal(source.reason, 'gateway_unconfirmed');
+    assert.equal(source.observedAt, null);
+    assert.equal(Object.hasOwn(source, 'fx'), false);
+  }
+  assert.deepEqual(base, original);
+  for (const name of ['brokerAccount', 'positions', 'pnlSources']) delete base[name];
+  const partial = cashSessionSnapshot(base);
+  for (const name of ['brokerAccount', 'positions', 'pnlSources']) assert.equal(Object.hasOwn(partial, name), false);
+  assert.equal(validateContract('data', partial).ok, true);
 });
 
 for (const [name, fixture] of Object.entries({ exact, mixed })) test(`Phase B ${name}: ingress and served acceptance preserve exact bytes, provenance and nulls`, () => {
@@ -506,7 +584,7 @@ test('scoped evidence permits independent exact desks without presenting a parti
   assert.equal(expired['desks.joe.dayPnl'].value, null, 'session expiry cannot restore a missing SOD result');
   for (const field of fields) {
     assert.equal(states[`today.${field}`].value, null);
-    const partial = structuredClone(mixed); partial.totals[field] = structuredClone(exact.totals[field]);
+    const partial = { ...mixed, totals: { ...mixed.totals, [field]: exact.totals[field] } };
     rejects(partial, `$.totals.${field}`, 'incompleteDeskSum');
   }
   const missing = structuredClone(mixed); delete missing.desks[2].pnlSources.day;
@@ -519,9 +597,8 @@ test('scoped evidence permits independent exact desks without presenting a parti
   }
 });
 
-test('new failures withhold older exact cells, including after durable restart; session expiry keeps scoped served evidence valid', async t => {
-  const dataDir = scratch('joed-phase-b-');
-  t.after(() => discard(dataDir, 'Phase B unit store'));
+test('new failures withhold older exact cells, including after durable restart; session expiry keeps scoped served evidence valid', () => {
+  const dataDir = temporary();
   let now = exact.receivedAt;
   const model = createReadModel({ dataDir, clock: () => now });
   assert.equal(model.accept(ingress(exact)).status, 200);
@@ -644,9 +721,10 @@ test('KEEP worth sums full precision per currency before rounding, including can
       for (const field of ['mark', 'marketValue']) row[field] = { amount: amounts[i], currency: 'EUR' };
     });
     assert.equal(validateContract('data', data).ok, true);
+    const ctx = context(data);
+    const kept = ctx.states.kept;
     for (const [state, reason] of [['fresh', null], ['stale', 'snapshot_stale'], ['broken', 'snapshot_stale'], ['broken', 'source_unavailable']]) {
-      const ctx = context(data);
-      Object.assign(ctx.states.kept, { state, reason, ageSeconds: 90 });
+      ctx.states.kept = { ...kept, state, reason, ageSeconds: 90 };
       const prefix = state === 'fresh' ? 'Worth' : 'worth';
       const worth = htmlDocument(keptHtml(ctx)).querySelector('.pstate').textContent;
       if (reason === 'snapshot_stale') {

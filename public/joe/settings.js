@@ -206,7 +206,8 @@ function renderAccountStart() {
   $('#accountStartRetry').disabled = accountBusy;
   $('#accountStartFields').disabled = accountBusy;
   $('#accountStartReview').disabled = accountBusy || !row.editable;
-  if (accountReview && (!row.editable || accountReview.base !== JSON.stringify(snapshot.accountStart))) {
+  if (accountReview && (!row.editable || accountReview.baseReason !== snapshot.reason ||
+      accountReview.base !== M.accountStartBase(snapshot.accountStart))) {
     accountReview = null;
     $('#accountStartReviewBox').hidden = true;
     $('#accountStartConfirmed').checked = false;
@@ -282,7 +283,8 @@ async function saveAccountStart(event) {
   }
   renderAccountStart();
   $('#accountStartMessage').textContent = result.ok ? 'Account start saved for this board.' : `Account start was not confirmed as saved: ${result.error} Refresh before retrying; your draft is kept.`;
-  (result.ok ? $('#accountStartEdit') : $('#accountStartRetry')).focus();
+  if (!document.body?.dataset.screen || document.body.dataset.screen === 'settings')
+    (result.ok ? $('#accountStartEdit') : $('#accountStartRetry')).focus();
   rerender('board-settings');
 }
 
@@ -418,11 +420,17 @@ const fieldLeft = f => {
   return `<div class="f-k"><div class="f-l">${lab}${learnBtn(`f:${f.key}`)}</div><p class="f-h">${esc(f.help)}</p>${keyCode(f.key)}${items}</div>`;
 };
 
+// A desk can first appear in any window. Keep saved IDs available even if
+// the draft removes their last assignment, so the operator can undo it.
+function windowDesks(ws) {
+  const saved = M.windowsOf(state.base['cadence.wakeWindows']) ?? [];
+  return [...new Set([...M.DESK_IDS, ...saved.flatMap(w => w.desks), ...ws.flatMap(w => w.desks)])];
+}
 function windowsHtml(f) {
   const left = fieldLeft(f);
   if (!loaded()) return `<div class="field ww" data-row="${f.key}">${left}<div class="f-in">${readOnly('Not available', '', 'ring')}</div></div>`;
   const ws = M.windowsOf(state.draft[f.key]) ?? [];
-  const desks = [...M.DESK_IDS, ...new Set(ws.flatMap(w => w.desks).filter(d => !M.DESK_IDS.includes(d)))];
+  const desks = windowDesks(ws);
   const rows = ws.map((w, i) => {
     const n = i + 1;
     return `<div class="wrow dsk" data-wrow="${i}">
@@ -433,7 +441,7 @@ function windowsHtml(f) {
           <input class="inp mono wt" data-ww="${i}" data-wk="until" value="${esc(w.until)}" aria-label="Wake window ${n} end, Vienna time" autocomplete="off" spellcheck="false">
         </div>
         <div class="togs" role="group" aria-label="Wake window ${n} days">${M.DAYS.map(d => `<button type="button" class="tog" data-wday="${i}" data-d="${d}" aria-pressed="${w.days.includes(d)}">${M.DAY_NAME[d]}</button>`).join('')}</div>
-        <div class="togs" role="group" aria-label="Wake window ${n} desks">${desks.map(d => `<button type="button" class="tog" data-wdesk="${i}" data-d="${esc(d)}" aria-pressed="${w.desks.includes(d)}">${esc(M.DESK_NAME[d] ?? d)}</button>`).join('')}</div>
+        <div class="togs" role="group" aria-label="Wake window ${n} desks">${desks.map(d => `<button type="button" class="tog" data-wdesk="${i}" data-d="${esc(d)}" aria-pressed="${w.desks.includes(d)}">${esc(M.deskName(d))}</button>`).join('')}</div>
       </div>
       <button type="button" class="btn quiet" data-wwdel="${i}" aria-label="Remove wake window ${n}">${icon('trash')}Remove</button>
     </div>`;
@@ -460,7 +468,7 @@ const routineHealth = () => `<div class="field" data-row="routine-health"><div c
 
 function windowsShape() {
   const ws = state.draft ? M.windowsOf(state.draft['cadence.wakeWindows']) : null;
-  return ws && [ws.length, [...new Set(ws.flatMap(w => w.desks))].sort().join()];
+  return ws && [ws.length, windowDesks(ws)];
 }
 function renderFields(force = false) {
   const config = state.config;
@@ -662,6 +670,11 @@ function logHtml(ctx) {
 // ---------- The edit bar ----------
 function renderBar(ctx) {
   const b = M.bar(state, { stored: draftStored() });
+  // Inputs must not accept keystrokes that the locked draft would ignore.
+  for (const group of M.GROUPS) {
+    const fields = $(`#grp-${group.id}`);
+    if (fields && fields.inert !== state.busy) fields.inert = state.busy;
+  }
   guardLeaving();
   const toneIcon = { ok: 'ok', warn: 'half', bad: 'stop', none: 'ring' }[b.tone];
   const lead = b.state === 'unavailable' ? `${term('fleet', 'Fleet settings')} unavailable` : esc(b.lead);
@@ -679,7 +692,20 @@ function renderBar(ctx) {
 }
 
 // ---------- The draft stored in this browser ----------
-const forgetDraft = () => { try { localStorage.removeItem(M.PREVIEW_KEY); } catch { /* nothing stored */ } };
+// Clear only the draft this tab restored or saved. A second tab may have
+// replaced it while we were editing or waiting for the server.
+let localDraft = null;
+function forgetDraft() {
+  try {
+    if (localDraft !== null && localStorage.getItem(M.PREVIEW_KEY) === localDraft) localStorage.removeItem(M.PREVIEW_KEY);
+    localDraft = null;
+  } catch { /* storage unavailable */ }
+}
+function writeDraft() {
+  const text = M.previewPayload(state);
+  localStorage.setItem(M.PREVIEW_KEY, text);
+  localDraft = text;
+}
 // Read from the storage itself each time: another tab may save or discard there.
 let storedSeen = {};
 function draftStored() {
@@ -712,6 +738,7 @@ function restoreDraft() {
   restored = true;
   let text = null;
   try { text = localStorage.getItem(M.PREVIEW_KEY); } catch { /* storage unavailable: no draft */ }
+  localDraft = text;
   const r = M.readPreview(text, state);
   state = r.s;
   if (r.dropped) {
@@ -720,7 +747,7 @@ function restoreDraft() {
   } else if (r.spent) forgetDraft();
   else if (r.migrate) {
     // The stored draft stays as it was if this browser refuses the write.
-    try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { /* kept as stored */ }
+    try { writeDraft(); } catch { /* kept as stored */ }
   } else if (r.movedFrom) toast(`Your saved draft was made on version ${M.vnum(r.movedFrom)}. Its changes are kept on version ${M.vnum(state.config.rev)}; review them before you send.`);
   else if (state.stranded && !stranded) toast(`Your saved draft is not shown: ${M.strandedWords(state)}. It is kept in this browser.`);
 }
@@ -814,6 +841,20 @@ function editWindows(fn) {
   update(M.edit(state, 'cadence.wakeWindows', JSON.stringify(ws)));
   renderFields();
 }
+function toggleWindow({ wday, wdesk, d }) {
+  const days = wday != null, i = Number(days ? wday : wdesk);
+  const ws = M.windowsOf(state.draft['cadence.wakeWindows']);
+  if (!ws?.[i]) return;
+  const list = days ? 'days' : 'desks', order = days ? M.DAYS : windowDesks(ws);
+  if (!order.includes(d)) return;
+  const current = ws[i][list];
+  if (!days && !current.includes(d) && current.length >= M.MAX_WINDOW_DESKS) {
+    toast(`A wake window can have at most ${M.MAX_WINDOW_DESKS} desks.`);
+    return;
+  }
+  ws[i][list] = current.includes(d) ? current.filter(x => x !== d) : order.filter(x => x === d || current.includes(x));
+  update(M.edit(state, 'cadence.wakeWindows', JSON.stringify(ws)));
+}
 
 function review(event) {
   if (!editing()) return;
@@ -847,7 +888,7 @@ function review(event) {
 function saveDraft() {
   if (!editing()) return;
   const replaced = state.stranded;
-  try { localStorage.setItem(M.PREVIEW_KEY, M.previewPayload(state)); } catch { toast('The draft could not be saved in this browser.'); return; }
+  try { writeDraft(); } catch { toast('The draft could not be saved in this browser.'); return; }
   if (replaced) state = { ...state, stranded: null };
   renderBar(lastCtx);
   toast(`Draft saved in this browser for version ${M.vnum(state.config.rev)}.${replaced ? ` It replaces the one made on version ${M.vnum(replaced.rev)}.` : ''}`);
@@ -883,6 +924,23 @@ function confirmReview() {
   toast(`Review confirmed for version ${M.vnum(state.config.rev)}.`);
 }
 
+// The server changes exactly the revision and update timestamp. Compare
+// JSON values by key so a reordered object cannot invalidate a receipt.
+function sameValue(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && sameValue(a[k], b[k]));
+}
+function fleetReceipt(answer, candidate, keys) {
+  const outcome = M.sendOutcome(answer.status, answer.body, keys);
+  const validRev = outcome.rev === M.nextRev(candidate.rev);
+  if ((outcome.stored && !validRev) || (outcome.ok && (!validRev || !validateContract('fleet-config', outcome.config).ok ||
+      !sameValue(outcome.config, { ...candidate, rev: outcome.rev, updatedAt: outcome.config.updatedAt })))) {
+    return { ok: false, keys, reason: 'the written settings could not be checked; reload before retrying' };
+  }
+  return outcome;
+}
 async function send() {
   if (!M.canSend(state) || isPhone()) return;
   const keys = M.changes(state), baseRev = state.config.rev;
@@ -890,11 +948,14 @@ async function send() {
   try { candidate = M.buildCandidate(state.config, state.base, state.draft); } catch (error) { toast(error.message); return; }
   state = M.start(state);
   renderBar(lastCtx);
-  const answer = await sendFleetDraft(baseRev, candidate);
-  if (boardSession.signedOut() || answer.abandoned) return;
-  let outcome = M.sendOutcome(answer.status, answer.body, keys);
-  if (outcome.ok && (!validateContract('fleet-config', outcome.config).ok || outcome.config.mode !== 'paper')) {
-    outcome = { ok: false, keys, reason: 'the written settings could not be checked; reload before retrying' };
+  let outcome;
+  try {
+    const answer = await sendFleetDraft(baseRev, candidate);
+    if (boardSession.signedOut() || answer.abandoned) return;
+    outcome = fleetReceipt(answer, candidate, keys);
+  } catch {
+    if (boardSession.signedOut()) return;
+    outcome = M.sendOutcome(0, null, keys);
   }
   state = M.finish(state, outcome);
   renderFields(true);
@@ -1012,15 +1073,7 @@ export function initSettings(options) {
     const sw = e.target.closest('[data-switch]');
     if (sw) { const f = M.FIELD[sw.dataset.switch]; update(M.edit(state, f.key, state.draft[f.key] === f.x.on ? f.x.off : f.x.on)); return; }
     const tog = e.target.closest('[data-wday], [data-wdesk]');
-    if (tog) {
-      const days = tog.dataset.wday != null, i = Number(days ? tog.dataset.wday : tog.dataset.wdesk), d = tog.dataset.d;
-      const ws = M.windowsOf(state.draft['cadence.wakeWindows']);
-      if (!ws?.[i]) return;
-      const list = days ? 'days' : 'desks', order = days ? M.DAYS : [...M.DESK_IDS, ...ws[i].desks.filter(x => !M.DESK_IDS.includes(x))];
-      ws[i][list] = ws[i][list].includes(d) ? ws[i][list].filter(x => x !== d) : order.filter(x => x === d || ws[i][list].includes(x));
-      update(M.edit(state, 'cadence.wakeWindows', JSON.stringify(ws)));
-      return;
-    }
+    if (tog) { toggleWindow(tog.dataset); return; }
     const del = e.target.closest('[data-wwdel]');
     if (del) { const i = Number(del.dataset.wwdel); editWindows(ws => ws.splice(i, 1)); $('#wwAdd')?.focus({ preventScroll: true }); return; }
     if (e.target.closest('#wwAdd')) {

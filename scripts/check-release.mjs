@@ -3,19 +3,19 @@
 // recomputed from candidate bytes to make a check pass.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { reserveVersion, compareReleases } from '../release/versioning.mjs';
 
-export const CLOSURE_SHA256 = 'beb7fa30fb97fabbeec23d2c7a986988274fa1a8b605c144ad4783b29abc8eda';
+export const CLOSURE_SHA256 = 'db9348ccb77d2f3c0453820dd99bf112a780c11670f2269b3eaee5f55388c209';
 export const PRESENTATION_PIN = Object.freeze({
   source_commit: '01b3080948c21899cbbacbfa3447da6799af1b56',
   config_sha256: 'bf6aa144cd73dc97dc941f0f0914138b04ae0a28fbead5123465b15b1f2a2fd9',
   manifest_sha256: 'd4dcb8c05d0fcad7d60183156166c5a30f21e6abc1ac0c274ee3e0791e5ea912',
 });
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
-const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const sha = bytes => hash('sha256', bytes);
 function filesBelow(dir, prefix = '') {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
     if (e.isSymbolicLink() || (!e.isDirectory() && !e.isFile())) throw new Error('closure_regular_files_required');
@@ -23,36 +23,61 @@ function filesBelow(dir, prefix = '') {
     return e.isDirectory() ? filesBelow(path.join(dir, e.name), name + '/') : [name];
   });
 }
-export function checkRelease({ root = repoRoot } = {}) {
-  const json = file => JSON.parse(fs.readFileSync(path.join(root, file)));
-  const bundleRoot = path.join(root, 'public/joe/vendor/calver');
-  const manifestBytes = fs.readFileSync(path.join(bundleRoot, 'manifest.json'));
-  if (sha(manifestBytes) !== PRESENTATION_PIN.manifest_sha256) throw new Error('presentation_manifest_pin_mismatch');
-  const manifest = JSON.parse(manifestBytes);
-  if (manifest.revision !== PRESENTATION_PIN.source_commit || manifest.expectedConfigSha256 !== PRESENTATION_PIN.config_sha256 || manifest.schema !== 'inspr.calver-display.v3') throw new Error('presentation_source_mismatch');
-  if (JSON.stringify(filesBelow(bundleRoot).sort()) !== JSON.stringify(['manifest.json', ...manifest.files.map(f => f.outputPath)].sort())) throw new Error('presentation_closure_mismatch');
-  for (const f of manifest.files) {
-    const file = path.join(bundleRoot, f.outputPath), stat = fs.lstatSync(file), bytes = fs.readFileSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || bytes.length !== f.size || sha(bytes) !== f.sha256) throw new Error('presentation_payload_mismatch');
+const bundle = 'public/joe/vendor/calver/';
+const metadata = new Set(['release.json', 'release/preparation.json', 'package.json', 'release/contracts.json', 'contracts/manifest.json']);
+const readFlags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+
+function inspectRelease(root) {
+  // Check the whole directory chain before opening either manifest. A regular
+  // leaf does not rule out a symlinked parent, including public/ itself.
+  const dirs = ['public/joe', 'contracts', 'server', 'release'];
+  for (const dir of ['public', ...dirs]) {
+    if (!fs.lstatSync(path.join(root, dir)).isDirectory()) throw new Error('closure_real_directory_required');
   }
-  const bytes = fs.readFileSync(path.join(root, 'release/closure.json'));
+  const actual = new Set(dirs.flatMap(dir => filesBelow(path.join(root, dir), dir + '/')));
+  if (!actual.delete('release/closure.json')) throw new Error('closure_manifest_missing');
+  const read = name => fs.readFileSync(path.join(root, name), { flag: readFlags });
+  const bytes = read('release/closure.json');
   if (sha(bytes) !== CLOSURE_SHA256) throw new Error('closure_manifest_pin_mismatch');
   const closure = JSON.parse(bytes);
   const names = closure.files.map(f => f.path);
   if (new Set(names).size !== names.length || names.some(n => !/^(?:public\/joe\/|contracts\/|server\/|release\/|[a-z-]+\.(?:mjs|json)$)/.test(n) || n.includes('..'))) throw new Error('closure_path_invalid');
+  for (const name of names) {
+    if (name.includes('/') && !actual.delete(name)) throw new Error('closure_extra_or_missing');
+  }
+  if (actual.size) throw new Error('closure_extra_or_missing');
+
+  // Hash each payload once. Both pins must agree with the same bytes, and
+  // all semantic checks below consume only metadata verified by this pass.
+  const documents = new Map(), presentation = new Map();
   for (const f of closure.files) {
-    const file = path.join(root, f.path), stat = fs.lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== f.size || sha(fs.readFileSync(file)) !== f.sha256) throw new Error('closure_payload_mismatch');
+    const stat = fs.lstatSync(path.join(root, f.path));
+    if (!stat.isFile() || stat.size !== f.size) throw new Error('closure_payload_mismatch');
+    const payload = read(f.path);
+    if (payload.length !== f.size || sha(payload) !== f.sha256) throw new Error('closure_payload_mismatch');
+    if (metadata.has(f.path) || f.path === bundle + 'manifest.json') documents.set(f.path, payload);
+    if (f.path.startsWith(bundle)) presentation.set(f.path.slice(bundle.length), f);
   }
-  // All browser, shared-contract and server payloads form one exact closure.
-  for (const dir of ['public/joe', 'contracts', 'server', 'release']) {
-    const actual = filesBelow(path.join(root, dir)).map(n => `${dir}/${n}`).filter(n => n !== 'release/closure.json').sort();
-    if (JSON.stringify(actual) !== JSON.stringify(names.filter(n => n.startsWith(`${dir}/`)).sort())) throw new Error('closure_extra_or_missing');
+  const json = name => {
+    if (!documents.has(name)) throw new Error('closure_metadata_missing');
+    return JSON.parse(documents.get(name));
+  };
+  if (presentation.get('manifest.json')?.sha256 !== PRESENTATION_PIN.manifest_sha256) throw new Error('presentation_manifest_pin_mismatch');
+  const manifest = json(bundle + 'manifest.json');
+  if (manifest.revision !== PRESENTATION_PIN.source_commit || manifest.expectedConfigSha256 !== PRESENTATION_PIN.config_sha256 || manifest.schema !== 'inspr.calver-display.v3') throw new Error('presentation_source_mismatch');
+  if (presentation.size !== manifest.files.length + 1) throw new Error('presentation_closure_mismatch');
+  for (const f of manifest.files) {
+    const entry = presentation.get(f.outputPath);
+    if (entry?.size !== f.size || entry.sha256 !== f.sha256) throw new Error('presentation_payload_mismatch');
   }
-  if (fs.existsSync(path.join(root, '.git'))) {
+  const marker = fs.lstatSync(path.join(root, '.git'), { throwIfNoEntry: false });
+  if (marker) {
     // Tarball/Docker/Nix builds carry the pinned closure; working-tree builds
     // additionally refuse untracked payloads even if their bytes match.
-    execFileSync('git', ['ls-files', '--error-unmatch', '--', 'release/closure.json', 'scripts/check-release.mjs', ...names], { cwd: root, stdio: 'pipe' });
+    if (!marker.isDirectory() && !marker.isFile()) throw new Error('closure_git_marker_invalid');
+    try {
+      execFileSync('git', ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', 'release/closure.json', 'scripts/check-release.mjs', ...names], { cwd: root, stdio: 'pipe' });
+    } catch { throw new Error('closure_tracking_check_failed'); }
   }
   const active = json('release.json'), prep = json('release/preparation.json'), pkg = json('package.json');
   if (closure.candidate_version !== active.version) throw new Error('closure_candidate_mismatch');
@@ -67,22 +92,25 @@ export function checkRelease({ root = repoRoot } = {}) {
       JSON.stringify(json('contracts/manifest.json').compatibility) !== JSON.stringify(contract.compatibility)) throw new Error('contract_set_mismatch');
   for (const key of Object.keys(PRESENTATION_PIN)) if (prep.presentation[key] !== PRESENTATION_PIN[key]) throw new Error('presentation_pin_mismatch');
   if (prep.presentation.status !== 'integrated' || prep.status !== 'candidate') throw new Error('presentation_inactive');
-  return { ok: true, candidate: reserved.version, contractSet: contract.contract_set_sha256, presentation: prep.presentation.status, authoritative: false };
+  const result = { ok: true, candidate: reserved.version, contractSet: contract.contract_set_sha256, presentation: prep.presentation.status, authoritative: false };
+  return { result, active, reservation: prep.reservation };
+}
+
+export function checkRelease({ root = repoRoot } = {}) {
+  return inspectRelease(root).result;
 }
 
 export async function checkAdoptedRelease({ root = repoRoot, releaseSet } = {}) {
-  const result = checkRelease({ root });
+  const { result, active, reservation } = inspectRelease(root);
   // The normal Docker COPY set intentionally contains only this checker.
   // Adoption tooling and records are checkout-only and loaded after all build checks.
   const { checkAdoption } = await import('./check-adoption.mjs');
-  const json = file => JSON.parse(fs.readFileSync(path.join(root, file)));
-  const record = checkAdoption({ root, active: json('release.json'),
-    reservation: json('release/preparation.json').reservation, contractSet: result.contractSet, releaseSet });
+  const record = checkAdoption({ root, active, reservation, contractSet: result.contractSet, releaseSet });
   return { ...result, adopted: record.version, authoritative: true };
 }
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    if (process.argv.includes('--require-adoption')) {
+    if (process.argv.length > 2) {
       const args = process.argv.slice(2), flags = args.filter(arg => arg === '--require-adoption');
       const rest = args.filter(arg => arg !== '--require-adoption');
       if (flags.length !== 1 || !(rest.length === 0 ||

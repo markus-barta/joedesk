@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import fs from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { checkRelease, checkAdoptedRelease } from '../scripts/check-release.mjs';
 import { validateAdoption } from '../scripts/check-adoption.mjs';
@@ -14,6 +14,8 @@ const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const json = name => JSON.parse(fs.readFileSync(join(repoRoot, name)));
 const active = json('release.json'), contracts = json('release/contracts.json');
 const closure = json('release/closure.json');
+const archiveFiles = [...closure.files.map(file => file.path), 'release/closure.json', 'scripts/check-release.mjs'];
+const archiveDirs = new Set(archiveFiles.map(dirname));
 const instant = '2026-10-19T16:00:00.000Z';
 const digest = char => `sha256:${char.repeat(64)}`;
 const git = (root, args, input) => execFileSync('git', args, { cwd: root, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
@@ -49,14 +51,11 @@ function writeRecord(root, record) {
   fs.writeFileSync(recordPath(root), JSON.stringify(record));
 }
 function temporary(t, { adoptionTools = true } = {}) {
-  const root = scratch('joed-adoption-');
+  const root = scratch('joed-adoption-', undefined, { removeOnDiscard: true });
   t.after(() => discard(root, 'adoption test'));
-  for (const name of [...closure.files.map(file => file.path), 'release/closure.json', 'scripts/check-release.mjs',
-    ...(adoptionTools ? ['scripts/check-adoption.mjs', 'scripts/verify-release-set.mjs'] : [])]) {
-    const target = join(root, name);
-    fs.mkdirSync(join(target, '..'), { recursive: true });
-    fs.copyFileSync(join(repoRoot, name), target);
-  }
+  for (const dir of archiveDirs) fs.mkdirSync(join(root, dir), { recursive: true });
+  const files = adoptionTools ? [...archiveFiles, 'scripts/check-adoption.mjs', 'scripts/verify-release-set.mjs'] : archiveFiles;
+  for (const name of files) fs.copyFileSync(join(repoRoot, name), join(root, name));
   return root;
 }
 function committed(t) {
@@ -88,30 +87,56 @@ function writeSet(root, record, manifest) {
   record.release_set_sha256 = sha256(bytes);
   writeRecord(root, record);
 }
-const cli = (root, args = []) => spawnSync(process.execPath, [join(root, 'scripts/check-release.mjs'), ...args], { cwd: root, encoding: 'utf8' });
+function cli(root, args = []) {
+  return new Promise(resolve => {
+    execFile(process.execPath, [join(root, 'scripts/check-release.mjs'), ...args], { cwd: root, timeout: 30000, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+      resolve({ status: error ? error.code : 0, stdout, stderr });
+    });
+  });
+}
 const rejects = (root, reason, options = {}) => assert.rejects(checkAdoptedRelease({ root, ...options }), { message: `adoption_${reason}` });
 
-test('adoption: missing active-version record fails after existing checks', async t => {
-  const root = temporary(t);
-  await rejects(root, 'record_missing');
-  const other = good(); other.version = '261019102826.0.0';
-  fs.mkdirSync(join(root, 'adoption'));
-  fs.writeFileSync(join(root, 'adoption', `${other.version}.json`), JSON.stringify(other));
-  await rejects(root, 'record_missing');
-  const result = cli(root, ['--require-adoption']);
-  assert.equal(result.status, 1); assert.equal(result.stderr, 'release-check: adoption_record_missing\n');
-  fs.appendFileSync(join(root, 'server.mjs'), '\n');
-  await assert.rejects(checkAdoptedRelease({ root }), { message: 'closure_payload_mismatch' });
-});
+describe('Independent archive checks', { concurrency: 3 }, () => {
+  test('adoption: non-flag CLI bytes stay unchanged with absent, valid or malformed records and no adoption tools', async t => {
+    const root = temporary(t, { adoptionTools: false });
+    const expected = JSON.stringify({ ok: true, candidate: active.version, contractSet: contracts.contract_set_sha256,
+      presentation: 'integrated', authoritative: false }) + '\n';
+    for (const record of [undefined, good(), '{']) {
+      if (record !== undefined) { writeRecord(root, record); if (record === '{') fs.writeFileSync(recordPath(root), record); }
+      const result = await cli(root);
+      assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, expected); assert.equal(result.stderr, '');
+    }
+  });
 
-for (const fixture of [good, delegated]) test(`adoption: valid ${fixture().markus_ui_look.status} synthetic archive record passes without Git and returns only fixed release metadata`, async t => {
-  const root = temporary(t), record = fixture(); writeRecord(root, record);
-  assert.equal(validateAdoption(record), record);
-  assert.deepEqual(await checkAdoptedRelease({ root }), { ...checkRelease({ root }), authoritative: true, adopted: active.version });
-  const result = cli(root, ['--require-adoption']);
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), await checkAdoptedRelease({ root }));
-  assert.equal(result.stderr, '');
+  // The Git and usage fixtures have private archives. Overlap their CLI
+  // waits with independent checks, keeping each archive's mutations serial.
+  test('adoption: release-set binds exact bytes, image, run, commit and committed metadata via the shared verifier', checkSetBinding);
+  test('adoption: Git accepts the source itself and descendants; rejects missing commits, non-commits, wrong trees and unrelated HEAD', checkSourceHistory);
+  test('adoption: release-set missing/invalid JSON and adoption CLI usage fail closed', checkSetUsage);
+
+  test('adoption: missing active-version record fails after existing checks', async t => {
+    const root = temporary(t);
+    await rejects(root, 'record_missing');
+    const other = good(); other.version = '261019102826.0.0';
+    fs.mkdirSync(join(root, 'adoption'));
+    fs.writeFileSync(join(root, 'adoption', `${other.version}.json`), JSON.stringify(other));
+    await rejects(root, 'record_missing');
+    const result = await cli(root, ['--require-adoption']);
+    assert.equal(result.status, 1); assert.equal(result.stderr, 'release-check: adoption_record_missing\n');
+    assert.equal(result.stdout, '');
+    fs.appendFileSync(join(root, 'server.mjs'), '\n');
+    await assert.rejects(checkAdoptedRelease({ root }), { message: 'closure_payload_mismatch' });
+  });
+
+  for (const fixture of [good, delegated]) test(`adoption: valid ${fixture().markus_ui_look.status} synthetic archive record passes without Git and returns only fixed release metadata`, async t => {
+    const root = temporary(t), record = fixture(); writeRecord(root, record);
+    assert.equal(validateAdoption(record), record);
+    assert.deepEqual(await checkAdoptedRelease({ root }), { ...checkRelease({ root }), authoritative: true, adopted: active.version });
+    const result = await cli(root, ['--require-adoption']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), await checkAdoptedRelease({ root }));
+    assert.equal(result.stderr, '');
+  });
 });
 
 for (const field of ['status', 'checked_at', 'performed_by', 'delegation']) {
@@ -161,17 +186,6 @@ test('adoption schema: delegated look requires the same real UTC instant as conf
   assert.equal(validateAdoption(record), record);
 });
 
-test('adoption: non-flag CLI bytes stay unchanged with absent, valid or malformed records and no adoption tools', t => {
-  const root = temporary(t, { adoptionTools: false });
-  const expected = JSON.stringify({ ok: true, candidate: active.version, contractSet: contracts.contract_set_sha256,
-    presentation: 'integrated', authoritative: false }) + '\n';
-  for (const record of [undefined, good(), '{']) {
-    if (record !== undefined) { writeRecord(root, record); if (record === '{') fs.writeFileSync(recordPath(root), record); }
-    const result = cli(root);
-    assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout, expected); assert.equal(result.stderr, '');
-  }
-});
-
 test('adoption: each active/reservation coordinate and contract mismatch has a distinct error', async t => {
   const root = temporary(t);
   for (const [field, value] of [['version', '261019102826.0.0'], ['version_scheme', 'inspr-calendar-v2'],
@@ -185,6 +199,56 @@ test('adoption: malformed JSON fails with a value-free error', async t => {
   const root = temporary(t); writeRecord(root, good());
   fs.writeFileSync(recordPath(root), '{"untrusted":');
   await rejects(root, 'record_invalid_json');
+});
+
+test('adoption rejects shadowed evidence fields without counting punctuation in strings', async t => {
+  const root = temporary(t), record = delegated();
+  record.markus_ui_look.delegation = 'Review: "approved": \\';
+  writeRecord(root, record);
+  assert.equal((await checkAdoptedRelease({ root })).adopted, active.version);
+  const bytes = JSON.stringify(record);
+  for (const body of [
+    '{"source":{},' + bytes.slice(1),
+    bytes.replace('"status":"pass"', '"st\\u0061tus":"fail","status":"pass"'),
+  ]) {
+    fs.writeFileSync(recordPath(root), body);
+    await rejects(root, 'record_invalid_json');
+  }
+  writeRecord(root, record);
+  fs.writeFileSync(join(root, 'set.json'), '{"jobs":[{"id":"private","id":"5"}]}');
+  await rejects(root, 'release_set_invalid_json', { releaseSet: 'set.json' });
+});
+
+test('adoption: a linked active record or release set fails before following its target', async t => {
+  const root = temporary(t), file = recordPath(root);
+  writeRecord(root, good());
+  fs.renameSync(file, file + '.original');
+  fs.symlinkSync(file + '.original', file);
+  await rejects(root, 'record_unreadable');
+  fs.renameSync(file + '.original', file);
+  fs.symlinkSync(file, join(root, 'linked.json'));
+  await rejects(root, 'release_set_unreadable', { releaseSet: 'linked.json' });
+  fs.symlinkSync(dirname(file), join(root, 'alias'));
+  await rejects(root, 'release_set_unreadable', { releaseSet: 'alias/' + active.version + '.json' });
+  fs.renameSync(dirname(file), join(root, 'real-records'));
+  fs.symlinkSync('real-records', dirname(file));
+  await rejects(root, 'record_unreadable');
+});
+
+test('adoption evidence requires own data fields and dense decision IDs independent of iteration', () => {
+  for (const change of [
+    ids => { Object.setPrototypeOf(ids, [ids.pop()]); ids.length = 1; },
+    ids => { ids[Symbol.iterator] = function* () {}; ids[0] = 'invalid'; },
+    ids => { Object.defineProperty(ids, '0', { enumerable: false }); },
+    ids => { ids.extra = 'unrecorded'; },
+  ]) {
+    const record = good();
+    change(record.decisions);
+    assert.throws(() => validateAdoption(record), { message: 'adoption_decisions_invalid' });
+  }
+  const record = good();
+  Object.defineProperty(record.markus_ui_look, 'status', { get() { throw new Error('private'); } });
+  assert.throws(() => validateAdoption(record), { message: 'adoption_markus_ui_look_keys' });
 });
 
 for (const field of ['', 'source', 'deployment', 'live_checks', ...Object.keys(good().live_checks).map(name => `live_checks.${name}`), 'markus_ui_look']) {
@@ -247,7 +311,7 @@ test('adoption: CLI fails for unknown keys, failed live checks and unconfirmed U
   await rejects(root, 'markus_ui_look_status_invalid');
 });
 
-test('adoption: Git accepts the source itself and descendants; rejects missing commits, non-commits, wrong trees and unrelated HEAD', async t => {
+async function checkSourceHistory(t) {
   const { root, record, makeCommit } = committed(t);
   assert.equal((await checkAdoptedRelease({ root })).adopted, active.version);
   git(root, ['update-ref', 'HEAD', makeCommit('JOED-51 synthetic adoption PR', record.source.commit)]);
@@ -261,15 +325,15 @@ test('adoption: Git accepts the source itself and descendants; rejects missing c
     const invalid = structuredClone(record); put(invalid, field, value); writeRecord(root, invalid);
     await rejects(root, reason);
   }
-});
+}
 
-test('adoption: release-set binds exact bytes, image, run, commit and committed metadata via the shared verifier', async t => {
+async function checkSetBinding(t) {
   const { root, record, makeCommit } = committed(t);
   const manifest = releaseSet(root, record);
   writeSet(root, record, manifest);
   const options = { releaseSet: 'release-set.json' };
   assert.equal((await checkAdoptedRelease({ root, ...options })).adopted, active.version);
-  const result = cli(root, ['--require-adoption', '--release-set', join(root, 'release-set.json')]);
+  const result = await cli(root, ['--require-adoption', '--release-set', join(root, 'release-set.json')]);
   assert.equal(result.status, 0, result.stderr); assert.equal(JSON.parse(result.stdout).adopted, active.version);
   for (const [field, value, reason] of [
     ['release_set_sha256', 'f'.repeat(64), 'release_set_sha256_mismatch'],
@@ -293,19 +357,22 @@ test('adoption: release-set binds exact bytes, image, run, commit and committed 
   git(root, ['update-ref', 'HEAD', record.source.commit]);
   writeRecord(root, record);
   await rejects(root, 'source_commit_mismatch', options);
-});
+}
 
-test('adoption: release-set missing/invalid JSON and adoption CLI usage fail closed', async t => {
+async function checkSetUsage(t) {
   const root = temporary(t); writeRecord(root, good());
   await rejects(root, 'release_set_missing', { releaseSet: 'absent.json' });
   fs.writeFileSync(join(root, 'release-set.json'), '{');
   await rejects(root, 'release_set_invalid_json', { releaseSet: 'release-set.json' });
-  for (const args of [['--require-adoption', '--release-set'], ['--require-adoption', '--unknown'],
-    ['--require-adoption', '--require-adoption'], ['--require-adoption', '--release-set', '--unknown']]) {
-    const result = cli(root, args);
+  // The four usage errors do not modify the archive. Join all children
+  // before making assertions so teardown never races another CLI.
+  const invalid = [['--require-adoption', '--release-set'], ['--require-adoption', '--unknown'],
+    ['--require-adoption', '--require-adoption'], ['--require-adoption', '--release-set', '--unknown']];
+  for (const result of await Promise.all(invalid.map(args => cli(root, args)))) {
     assert.equal(result.status, 1); assert.equal(result.stderr, 'release-check: adoption_usage\n');
+    assert.equal(result.stdout, '');
   }
-});
+}
 
 test('adoption: record directory is outside both the pinned closure and Docker COPY sources', t => {
   const root = temporary(t); writeRecord(root, good());

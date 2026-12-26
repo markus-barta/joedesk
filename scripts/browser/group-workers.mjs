@@ -4,45 +4,84 @@
 // original thread keeps all unassigned groups, including future additions.
 import { availableParallelism } from 'node:os';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
-import { groupTimingTable } from './group-timing.mjs';
+import { groupTimingTable, reportedGroups, validGroupName } from './group-timing.mjs';
+
+// These run independently in each browser, outside the selected groups.
+const shared = new Set(['setup', 'cleanup', 'network', 'host-timezone']);
 
 export function workerPlan(batches, cpus = availableParallelism()) {
-  const names = batches.flat();
-  if (new Set(names).size !== names.length || names.includes('budget')) throw new Error('Invalid functional browser groups');
   // Reserve two logical CPUs per browser and never exceed three browsers.
-  return batches.slice(0, Math.max(0, Math.min(3, Math.floor(cpus / 2)) - 1));
+  // A filtered-out batch should neither launch Chrome nor occupy a slot.
+  const slots = Number.isSafeInteger(cpus) ? Math.min(3, Math.floor(cpus / 2)) - 1 : 0;
+  const plan = [], names = new Set();
+  if (!Array.isArray(batches)) throw new Error('Invalid functional browser groups');
+  for (const batch of batches) {
+    if (!Array.isArray(batch)) throw new Error('Invalid functional browser groups');
+    for (const name of batch) {
+      if (!validGroupName(name) || names.has(name) || shared.has(name) || name === 'budget' || name === 'wait for workers') {
+        throw new Error('Invalid functional browser groups');
+      }
+      names.add(name);
+    }
+    // Validate the report against the same snapshot passed to the thread.
+    if (batch.length && plan.length < slots) plan.push(batch.slice());
+  }
+  return plan;
 }
 
-function runWorker(script, groups) {
-  return new Promise((resolve, reject) => {
+async function runWorker(script, groups) {
+  const report = await new Promise((resolve, reject) => {
     const child = new Worker(new URL(script), { argv: process.argv.slice(2), workerData: { groups } });
-    let report, failure;
-    child.once('message', data => { report = data; });
+    let message, failure, received = false;
+    child.on('message', data => {
+      if (received) failure = new Error(`Duplicate browser worker report: ${groups}`);
+      received = true;
+      message = data;
+    });
+    child.once('messageerror', error => { failure = error; });
     child.once('error', error => { failure = error; });
     child.once('exit', code => {
       if (failure) return reject(failure);
-      if (code || !report) return reject(new Error(`Browser groups ${groups} exited ${code} without a complete report`));
-      for (const name of groups) {
-        if (!report.timing.groups.some(row => row.name === name)) return reject(new Error(`Missing browser group: ${name}`));
-      }
-      resolve(report);
+      if (code || !message) return reject(new Error(`Browser groups ${groups} exited ${code} without a complete report`));
+      resolve(message);
     });
   });
+  // Validate outside the event callback. Bad messages reject join() after
+  // sibling teardown instead of throwing an uncaught exception on exit.
+  const names = reportedGroups(report);
+  for (const name of groups) if (!names.has(name)) throw new Error(`Missing browser group: ${name}`);
+  if (names.has('budget')) throw new Error('Browser worker ran an isolated budget');
+  for (const name of names) {
+    if (!shared.has(name) && !groups.includes(name)) throw new Error(`Unassigned browser group: ${name}`);
+  }
+  const { results, passedNames = [] } = report;
+  if (!Array.isArray(passedNames)) throw new Error('Invalid browser check names');
+  let passed = 0;
+  for (let i = 0; i < results.length; i++) {
+    const row = results[i];
+    if (typeof row === 'string' && typeof passedNames[passed] === 'string') {
+      results[i] = { ac: row, name: passedNames[passed++], ok: true };
+    } else if (typeof row?.ok !== 'boolean') throw new Error(`Invalid browser check: ${groups}`);
+  }
+  if (passed !== passedNames.length) throw new Error('Invalid browser check names');
+  delete report.passedNames;
+  return report;
 }
 
 export function startGroupWorkers(script, batches, { timing, results, shots, cpus }) {
   const assigned = workerData?.groups;
   const plan = assigned ? [] : workerPlan(batches, cpus);
-  const delegated = new Set(plan.flat());
+  const groups = new Set(assigned ?? plan.flat());
   const done = Promise.allSettled(plan.map(groups => runWorker(script, groups)));
-  let reports, joining;
+  let reports, joining, finished = false;
 
   // Join on both the normal path before measurements and the exceptional
   // path through finally. Even a failed worker must not leave a sibling
   // contending with the next gate or a calibrated measurement.
   async function collect() {
-    if (plan.length) timing.enter('wait for workers');
-    const outcomes = await done;
+    let outcomes;
+    try { if (plan.length) timing.enter('wait for workers'); }
+    finally { outcomes = await done; }
     const failure = outcomes.find(r => r.status === 'rejected');
     if (failure) throw failure.reason;
     reports = outcomes.map(r => r.value);
@@ -50,24 +89,42 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
 
   return {
     worker: Boolean(assigned),
-    owns: name => assigned ? assigned.includes(name) : !delegated.has(name),
+    owns: name => assigned ? groups.has(name) : !groups.has(name),
     join: () => joining ??= collect(),
     finish(extra, merge) {
+      if (!reports) throw new Error('Browser workers must join successfully before finish');
+      if (finished) throw new Error('Browser workers already finished');
+      finished = true;
       const local = timing.finish();
       if (assigned) {
-        parentPort.postMessage({ results: results.map(r => r.ok ? { ac: r.ac, name: r.name, ok: true } : r),
-          shots, timing: local, extra });
+        // Avoid cloning a separate object per passing sweep check. Send its
+        // AC in place and the names in order. Keep failed rows intact.
+        const passedNames = [];
+        for (let i = 0; i < results.length; i++) {
+          const r = results[i];
+          if (r.ok === true) {
+            if (typeof r.ac !== 'string' || typeof r.name !== 'string') throw new Error('Invalid browser check');
+            results[i] = r.ac;
+            passedNames.push(r.name);
+          }
+        }
+        parentPort.postMessage({ results, passedNames, shots, timing: local, extra });
         process.exit(0);
       }
+      reportedGroups({ timing: local, results, shots });
       const tables = [groupTimingTable(local)];
-      const files = new Set(shots.map(s => s.file));
-      for (const report of reports) {
-        for (const shot of report.shots) {
+      const files = new Set();
+      for (const captures of [shots, ...reports.map(r => r.shots)]) {
+        for (const shot of captures) {
+          if (typeof shot?.file !== 'string' || !shot.file) throw new Error('Missing browser screenshot name');
           if (files.has(shot.file)) throw new Error(`Duplicate browser screenshot: ${shot.file}`);
           files.add(shot.file);
         }
-        results.push(...report.results);
-        shots.push(...report.shots);
+      }
+      for (const report of reports) {
+        // Full sweeps can exceed the JS argument limit for push(...rows).
+        for (const result of report.results) results.push(result);
+        for (const shot of report.shots) shots.push(shot);
         merge?.(report.extra);
         tables.push(groupTimingTable(report.timing));
       }

@@ -2,34 +2,72 @@
 // terms, and read only once its own accessible tip is open and expanded.
 export async function focusTermTips(scope, heads) {
   const out = [];
-  const visible = () => [...document.querySelectorAll(`${scope} [data-term]`)].filter(__audit.visible);
-  const counts = new Map();
-  const terms = visible().map(t => {
-    const term = t.dataset.term, index = counts.get(term) ?? 0;
-    counts.set(term, index + 1);
-    return { term, index };
-  });
-  for (const { term, index } of terms) {
-    const until = Date.now() + 2000;
-    let seen, t;
-    do {
-      // A tick can replace a section between frames; never focus a stale node.
-      t = visible().filter(e => e.dataset.term === term)[index];
-      if (t && document.activeElement !== t) t.focus({ preventScroll: true });
-      const tip = document.getElementById('tip');
-      const describedBy = t?.getAttribute('aria-describedby') ?? '';
-      const conditions = { pageFocused: document.hasFocus(), connected: Boolean(t?.isConnected), focused: Boolean(t && document.activeElement === t),
-        tipOpen: Boolean(tip?.classList.contains('on')), ownHead: tip?.querySelector('b')?.textContent === heads[term],
-        ownTip: Boolean(tip && describedBy.split(/\s+/).includes(tip.id)), expanded: t?.getAttribute('aria-expanded') === 'true' };
-      seen = { term, index, head: tip?.querySelector('b')?.textContent ?? null, expectedHead: heads[term],
-        describedBy, expanded: t?.getAttribute('aria-expanded') ?? null, conditions, failed: Object.keys(conditions).filter(k => !conditions[k]) };
-      if (!seen.failed.length || Date.now() >= until) break;
-      // Observe the focus handler and any rebuild on the next painted frame;
-      // elapsed time never makes an unsettled tip pass.
-      await new Promise(requestAnimationFrame);
-    } while (true);
-    out.push(seen);
-    t?.blur();
+  const selector = `${scope} [data-term]`;
+  // The fixture can freeze performance.now and the document timeline
+  // can pause. Read the underlying monotonic clock when available.
+  const now = globalThis.Performance?.prototype.now?.bind(globalThis.performance) ??
+    (document.timeline?.currentTime != null ? () => document.timeline.currentTime : Date.now);
+  const groups = new Map(), terms = [];
+  // Share ancestor styles only inside a single synchronous visibility scan.
+  // Focus, blur and frame callbacks can all change the live ordinals.
+  const styles = new Map();
+  let first;
+  for (const node of document.querySelectorAll(selector)) {
+    if (!__audit.visible(node, styles)) continue;
+    first ??= node;
+    const term = node.dataset.term;
+    if (!groups.has(term)) groups.set(term, { term, count: 0, expectedHead: Object.hasOwn(heads, term) ? heads[term] : null });
+    const group = groups.get(term);
+    terms.push({ group, index: group.count++ });
+  }
+  function findTerm(group, index) {
+    const { term } = group;
+    // Reuse the escaped selector, never the live candidates or their styles.
+    group.selector ??= globalThis.CSS?.escape ? `${scope} [data-term="${CSS.escape(term)}"]` : selector;
+    const styles = new Map();
+    for (const node of document.querySelectorAll(group.selector)) {
+      if (node.dataset.term === term && __audit.visible(node, styles) && index-- === 0) return node;
+    }
+  }
+  for (const [i, { group, index }] of terms.entries()) {
+    const { term, expectedHead } = group;
+    const until = now() + 2000;
+    // Nothing has run between the initial scan and the very first focus.
+    // After any focus, blur or frame, look up the live ordinal again.
+    let focused, failure, t = i === 0 ? first : findTerm(group, index);
+    try {
+      for (;;) {
+        if (t) {
+          focused = t;
+          if (document.activeElement !== t) t.focus({ preventScroll: true });
+        }
+        const tip = document.getElementById('tip');
+        const describedBy = t?.getAttribute('aria-describedby') ?? '';
+        const head = tip?.querySelector('b')?.textContent, expanded = t?.getAttribute('aria-expanded');
+        const conditions = { pageFocused: document.hasFocus(), connected: Boolean(t?.isConnected), focused: Boolean(t && document.activeElement === t),
+          sameTerm: t?.dataset.term === term, tipOpen: Boolean(tip?.classList.contains('on')), ownHead: Boolean(head && head === expectedHead),
+          ownTip: Boolean(tip?.id && describedBy.split(/\s+/).includes(tip.id)), expanded: expanded === 'true' };
+        const time = now(), failed = [];
+        for (const key in conditions) if (!conditions[key]) failed.push(key);
+        if (time >= until || !failed.length) {
+          if (!failed.length && time > until) failed.push('deadline');
+          out.push({ term, index, head: head ?? null, expectedHead, describedBy, expanded: expanded ?? null, conditions, failed });
+          break;
+        }
+        // Elapsed time never makes an unsettled tip pass.
+        await new Promise(requestAnimationFrame);
+        t = findTerm(group, index);
+      }
+    } catch (error) {
+      failure = [error];
+      throw error;
+    } finally {
+      try { focused?.blur(); }
+      catch (error) {
+        if (failure) throw new AggregateError([...failure, error], 'Term focus and blur failed');
+        throw error;
+      }
+    }
   }
   return out;
 }

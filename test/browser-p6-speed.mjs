@@ -1,19 +1,74 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { createP6View, prepareP6Page, refreshP6Status, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
-import { MOUSE, screenshot, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { MOUSE, screenshot, screenshotBytes, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+
+test('P6 opens Details and measures the correct Results pane and layout after two frames in one call', async () => {
+  const script = readFileSync(new URL('../scripts/browser-p6.mjs', import.meta.url), 'utf8');
+  const source = script.slice(script.indexOf('      const expectedScreen ='), script.indexOf('      // Focus handlers'));
+  const events = [];
+  let expanded = false;
+  const button = {
+    focus() { events.push('focus'); },
+    click() { events.push('click'); queueMicrotask(() => { expanded = true; }); },
+    getAttribute(key) { assert.equal(key, 'aria-expanded'); return String(expanded); },
+  };
+  const page = { evaluate(expression, options) {
+    assert.equal(options.retrySafe, false);
+    events.push('evaluate');
+    return runInNewContext(expression, {
+      document: { body: { dataset: { screen: 'results' } }, getElementById(id) {
+        if (id === 'hdrHealth') return button;
+        if (id === 'healthPop') return { classList: { contains: name => name === 'on' && expanded } };
+        assert.equal(id, 'resultsCurve');
+        return { hidden: false };
+      } },
+      requestAnimationFrame(fn) { queueMicrotask(() => { events.push('frame'); fn(); }); },
+      setTimeout(fn, delay) { events.push(delay); fn(); },
+      measure() { events.push('layout'); return [1, 2]; },
+    });
+  } };
+  await runInNewContext(`(async () => { ${source} })()`, { page, readAfterPaint, screen: 'history', tag: 'phone',
+    before: [1, 2], rectangles: 'measure()', test(name, ok) { assert.equal(ok, true, name); events.push('checked'); } });
+  assert.deepEqual(events, ['evaluate', 'focus', 'click', 'frame', 'frame', 0, 'layout', 'checked']);
+});
+
+test('direct P4 crops and P6 viewport shots refuse empty bytes before recording a file', async () => {
+  for (const phase of ['p4', 'p6']) {
+    const script = readFileSync(new URL(`../scripts/browser-${phase}.mjs`, import.meta.url), 'utf8');
+    const source = phase === 'p4' ? script.slice(script.indexOf('const viewShot ='), script.indexOf('const key = async'))
+      : script.slice(script.indexOf('  const capture ='), script.indexOf('  const test ='));
+    const shots = [], files = [];
+    let data = '';
+    const page = { s(method, options) {
+      assert.equal(method, 'Page.captureScreenshot');
+      assert.equal(options.format, 'png');
+      assert.equal(options.optimizeForSpeed, true);
+      return { data };
+    } };
+    const capture = runInNewContext(`${source}\n${phase === 'p4' ? '() => viewShot(page, "test", "crop")' : '() => capture("test.png")'}`,
+      { page, shots, screenshotBytes, QA_DIR: '.', output: '.', join: (_, name) => name, writeFileSync: (...args) => files.push(args) });
+    await assert.rejects(capture(), /Empty screenshot/);
+    assert.deepEqual([files, shots], [[], []]);
+    data = 'AQID';
+    await capture();
+    assert.deepEqual(files, [['test.png', Buffer.from([1, 2, 3])]]);
+    assert.equal(shots.length, 1);
+  }
+});
 
 test('P6 resets the phone between themes and isolates desktop drafts and viewport changes', async () => {
   const [desktop, , phone] = VIEWPORTS;
   const url = 'http://fixture/joe/';
   const events = [];
-  let mobile, copies;
+  let mobile, width, height, copies, refreshes = 0, fail = false, missing = false;
   const page = {
     s(method, params) {
       if (method === 'Emulation.setDeviceMetricsOverride') {
-        mobile = params.mobile;
+        ({ mobile, width, height } = params);
         events.push(params.width);
       }
       if (method === 'Emulation.setEmulatedMedia') events.push(params.features[0].value);
@@ -22,9 +77,35 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
     },
     evaluate(source) {
       if (source.includes('(pointer:')) { events.push('pointer'); return mobile ? TOUCH : MOUSE; }
-      if (source.includes('refresh(')) return runInNewContext(source, {
-        window: { __copies: copies, scrollTo: (x, y) => events.push([x, y]), __joedesk: { refresh: kind => events.push(kind) } },
-      });
+      if (source.includes('refresh(')) {
+        refreshes++;
+        let frames = 0;
+        return runInNewContext(source, {
+          innerWidth: width, innerHeight: height, devicePixelRatio: 1,
+          window: { __copies: copies, scrollTo: (x, y) => events.push([x, y]), __joedesk: {
+            async refresh(kind) {
+              await Promise.resolve();
+              if (fail) throw new Error('render failed');
+              events.push(kind);
+            },
+          } },
+          document: {
+            fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
+            body: { dataset: { screen: 'settings' } },
+            querySelector(selector) {
+              assert.equal(selector, '#grp-amy [data-row]');
+              events.push('settings');
+              return !missing;
+            },
+          },
+          requestAnimationFrame(fn) { frames++; fn(); },
+          setTimeout(fn, delay) {
+            assert.deepEqual([frames, delay], [2, 0]);
+            events.push('settled'); fn();
+          },
+          matchMedia(query) { return { matches: query === '(prefers-color-scheme: dark)' }; },
+        });
+      }
       if (source.includes('document.fonts.ready')) events.push('fonts');
       if (source.includes('requestAnimationFrame')) events.push('settled');
       if (source.includes('#grp-amy [data-row]')) events.push('settings');
@@ -41,6 +122,28 @@ test('P6 resets the phone between themes and isolates desktop drafts and viewpor
       assert.deepEqual(copies, []);
       copies.push('previous version');
     }
+  }
+  assert.equal(refreshes, 1);
+  await show(phone, 'light');
+  events.length = 0;
+  missing = true;
+  await show(phone, 'dark');
+  assert.deepEqual(events.slice(-3), ['settled', 'settings', 'settings'], 'poll if the first painted read is early');
+  fail = true;
+  await assert.rejects(show(phone, 'dark'), /render failed/);
+  events.length = 0;
+  await show(phone, 'dark');
+  assert.deepEqual(events.slice(4, 6), ['about:blank', url + '#settings'], 'failed refresh invalidates reuse');
+  fail = missing = false;
+  const resized = { ...phone };
+  events.length = 0;
+  await show(resized, 'dark');
+  assert.ok(events.includes('state'), 'equal dimensions can reuse a fresh phone document');
+  for (const field of ['width', 'height']) {
+    events.length = 0;
+    resized[field]++;
+    await show(resized, 'dark');
+    assert.deepEqual(events.slice(4, 6), ['about:blank', url + '#settings'], `a changed ${field} requires a new document`);
   }
 });
 
@@ -91,16 +194,14 @@ function confirmation(t, remaining) {
   const frames = [];
   t.mock.method(performance, 'now', () => now);
   t.mock.method(globalThis, 'setTimeout', (fn, ms) => { now += ms; fn(); });
-  const page = {
-    s() {},
-    evaluate: source => runInNewContext(source, {
-      document: { getElementById: id => id === 'appVersion' && {
-        dataset: now < remaining ? { copyState: 'copied' } : {},
-      } },
-      requestAnimationFrame(fn) { frames.push(now); fn(); },
-      setTimeout(fn) { fn(); },
-    }),
-  };
+  const context = createContext({
+    document: { getElementById: id => id === 'appVersion' && {
+      dataset: now < remaining ? { copyState: 'copied' } : {},
+    } },
+    requestAnimationFrame(fn) { frames.push(now); fn(); },
+    setTimeout(fn) { fn(); },
+  });
+  const page = { s() {}, evaluate: source => runInContext(source, context) };
   return { page, frames, get elapsed() { return now; } };
 }
 

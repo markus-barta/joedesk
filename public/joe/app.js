@@ -33,6 +33,8 @@ if (!isCanonicalJoeHost(location.hostname)) {
 }
 
 function start() {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
   const freeze = createBoardFreeze(document, boardSession, { cancelInteractions: () => {
     explainResultsSignIn(context());
     cancelAccountInteractions(); cancelHistoryInteractions(); cancelBarInteractions(); tips.cancel();
@@ -44,7 +46,7 @@ function start() {
     event.preventDefault(); event.stopImmediatePropagation();
   };
   for (const type of ['click', 'beforeinput', 'paste', 'cut', 'drop', 'input', 'change', 'submit', 'pointerdown', 'pointerup', 'pointercancel', 'pointermove', 'pointerover', 'pointerout', 'pointerleave', 'focus', 'blur', 'focusin', 'focusout', 'wheel', 'gesturestart', 'gesturechange', 'gestureend', 'keydown', 'keyup'])
-    document.addEventListener(type, blockFrozenInput, true);
+    document.addEventListener(type, blockFrozenInput, { capture: true, signal });
   // The header keeps one row. While its last control, the theme button, does
   // not fit, add the next step (app.css: the wordmark goes, the nav drops its
   // icons, gaps tighten, the nav keeps only its icons, then the light may
@@ -55,7 +57,7 @@ function start() {
   const FIT = ['word', 'labels', 'tight', 'icons', 'squeeze'];
   const overflows = () => themeBtn.getBoundingClientRect().right > header.getBoundingClientRect().right - parseFloat(getComputedStyle(header).paddingRight) + 0.02;
   const fitHeader = () => {
-    if (freeze.frozen()) return;
+    if (signal.aborted || freeze.frozen()) return;
     let steps = 0;
     header.dataset.fit = '';
     while (steps < FIT.length && overflows()) header.dataset.fit = FIT.slice(0, ++steps).join(' ');
@@ -64,18 +66,27 @@ function start() {
   // Apply size changes in the next frame, outside ResizeObserver delivery.
   let headerFrame = 0;
   const queueHeaderFit = () => {
-    if (!headerFrame) headerFrame = requestAnimationFrame(() => { headerFrame = 0; fitHeader(); });
+    if (!signal.aborted && !headerFrame) headerFrame = requestAnimationFrame(() => { headerFrame = 0; fitHeader(); });
   };
   const headerFit = new ResizeObserver(queueHeaderFit);
   for (const el of [header, $('#modeLabel'), header.querySelector('.brand .word > span'), header.querySelector('.nav'), $('#hdrHealth')]) headerFit.observe(el);
-  document.fonts.addEventListener('loadingdone', queueHeaderFit);
+  document.fonts.addEventListener('loadingdone', queueHeaderFit, { signal });
   fitHeader();
-  trapDialogs();
+  const stopDialogs = trapDialogs();
   initAccount();
-  setInterval(pollAccountHistory, 15000);
+  const accountPoll = setInterval(pollAccountHistory, 15000);
   const events = createObservedEvents();
-  let lastData = null, frame = 0, pending = null, dirtyHistory = true;
+  const waiting = new Set();
+  let lastData = null, frame = 0, pending = null, dirtyHistory = true, resized = false;
+  function observe(data) {
+    if (!data || data === lastData) return;
+    events.observe(data);
+    lastData = data;
+  }
   const feed = createFeed(kind => {
+    if (signal.aborted) return;
+    // A background tab can receive several snapshots between paint frames.
+    if (kind === 'data' && feed.now()) guard('events', () => observe(feed.feeds.data?.value));
     if (kind === 'history') dirtyHistory = true;
     schedule(kind);
   }, (reason, ms) => { timings.push({ reason, ms, at: performance.now() }); if (timings.length > 200) timings.shift(); }, globalThis.JoeVersion.APP_VERSION,
@@ -84,11 +95,12 @@ function start() {
   initBarTaps();
   // Read-only refresh hooks; a named read also allows transport isolation.
   window.__joedesk.refresh = async kind => {
-    const read = { state: feed.refreshState, history: feed.refreshHistory, results: feed.refreshResults, fleet: feed.refreshFleet, actions: feed.refreshActions }[kind];
+    if (signal.aborted) return;
+    const read = { __proto__: null, state: feed.refreshState, history: feed.refreshHistory, results: feed.refreshResults, fleet: feed.refreshFleet, actions: feed.refreshActions }[kind];
     await (read ? read() : Promise.all([feed.refresh(), feed.refreshActions()]));
     // Feed acceptance schedules the visible state for the next frame. A
     // completed manual refresh must expose that state, not the prior render.
-    while (frame) await new Promise(resolve => requestAnimationFrame(resolve));
+    if (frame) await new Promise(resolve => waiting.add(resolve));
   };
   window.__joedesk.worker = () => feed.usesWorker();
 
@@ -134,14 +146,26 @@ function start() {
     }
   }
 
+  function clearFrame() {
+    if (frame) cancelAnimationFrame(frame);
+    frame = 0; pending = null;
+    // Awaiters resume after the synchronous render, even when navigation
+    // takes over the frame or the page goes away during a manual refresh.
+    for (const resolve of waiting) resolve();
+    waiting.clear();
+  }
   function render(reason) {
-    frame = 0;
+    clearFrame();
+    if (signal.aborted) return;
     if (freeze.sync()) { root.dataset.ready = '1'; return; }
+    if (resized) {
+      resized = false;
+      forgetCharts(); forgetResults(); dirtyHistory = true;
+    }
     renderFailed = false;
     const started = performance.now();
     const ctx = context();
-    const data = ctx.feeds.data?.value ?? null;
-    if (data && data !== lastData) { guard('events', () => events.observe(data)); lastData = data; }
+    guard('events', () => observe(ctx.feeds.data?.value));
     guard('header', () => renderHeader(ctx));
     // Desk's whole account (JOED-156) renders first, in the slot above the desk hero.
     if (screen === 'desk') { guard('account', () => renderAccount(ctx)); guard('desk', () => renderDesk(ctx)); }
@@ -167,9 +191,16 @@ function start() {
   }
 
   function schedule(reason = 'tick') {
-    if (frame) { if (reason !== 'tick') pending = reason; return; }
-    const why = reason;
-    frame = requestAnimationFrame(() => { const r = pending ?? why; pending = null; render(r); });
+    if (signal.aborted) return;
+    // A tick or Results reply must not swallow a pending Curve redraw.
+    if (frame && (reason === 'tick' || (reason === 'results' && pending !== 'tick'))) return;
+    pending = reason;
+    if (frame) return;
+    const id = frame = requestAnimationFrame(() => {
+      if (frame !== id) return;
+      frame = 0;
+      render(pending);
+    });
   }
   // Every way onto a screen ends here (route.js). The reader's own navigation
   // (push) adds a history entry; the first load, Back and Forward only
@@ -178,14 +209,14 @@ function start() {
   // and on every departure, restored on return and after a reload. The
   // address keeps the screen and its query, which the screen's route reader
   // gets before it renders; an anchor only scrolls.
-  let shown = { screen, query: '' }, curve = false;
+  let shown = { screen, query: '' }, curve = false, sheetFrom = null;
   window.__joedesk.route = () => ({ ...shown });
   const places = createPlaces(window);
-  addEventListener('scroll', places.scrolled, { passive: true });
-  addEventListener('scrollend', places.scrolled);
-  addEventListener('pagehide', places.flush);
+  addEventListener('scroll', places.scrolled, { passive: true, signal });
+  addEventListener('scrollend', places.scrolled, { signal });
+  addEventListener('pagehide', places.flush, { signal });
   // The reader's own scrolling ends a return still waiting for the page to grow.
-  for (const type of ['wheel', 'touchstart', 'keydown', 'mousedown']) addEventListener(type, places.abandon, { passive: true });
+  for (const type of ['wheel', 'touchstart', 'keydown', 'mousedown']) addEventListener(type, places.abandon, { passive: true, signal });
   // The one address path: go() and a shown screen writing its own query
   // (route.js writeRoute) take the same history step through the same places,
   // so every write counts against the one budget.
@@ -197,13 +228,23 @@ function start() {
     shown = target;
   }
   // A shown screen's own query: the reader's change pushes, a correction
-  // replaces, and a correction never overwrites an address that changed
+  // replaces. Neither overwrites an address that changed
   // outside the page and still waits for follow().
   onAddress((target, push) => {
-    if (target.screen !== screen || (!push && location.hash !== routeHash(shown))) return false;
+    if (freeze.frozen() || target.screen !== screen || location.hash !== routeHash(shown)) return false;
     address(target, push);
     return true;
   });
+  // Keyboard navigation and Back do not trigger the charts' outside presses.
+  function leaveChart(id) {
+    const control = document.getElementById(`${id}Ctl`);
+    const panel = control && document.getElementById(control.getAttribute('aria-controls'));
+    if (panel && !panel.hidden) {
+      panel.hidden = true;
+      control.setAttribute('aria-expanded', 'false');
+    }
+    document.getElementById(`${id}Chart`)?.classList.remove('panning');
+  }
   function go(next, { anchor = null, query = '', push = false, scroll = 0 } = {}) {
     if (freeze.frozen()) return;
     if (next === 'history') { next = 'results'; query = curveQuery(query); }
@@ -220,6 +261,15 @@ function start() {
     // The address first, while the page still shows the place being left:
     // hiding a screen, closing a dialog or rendering may move it.
     address(target, push);
+    if (screen === 'desk' && next !== 'desk') {
+      cancelAccountInteractions();
+      leaveChart('acct');
+    }
+    if (screen === 'results' && curve && !asIs) {
+      cancelHistoryInteractions();
+      leaveChart('hist');
+    }
+    sheetFrom = null;
     screen = next;
     tips.hide();
     for (const s of SCREENS) $(`#scr-${s}`).classList.toggle('on', s === next);
@@ -294,7 +344,7 @@ function start() {
     }
     if (pop.classList.contains('on') && !e.target.closest('#healthPop')) closePop();
     if (e.target.closest('#histRetry')) feed.refreshHistory();
-  });
+  }, { signal });
   document.addEventListener('keydown', e => {
     const pop = $('#healthPop');
     if (!pop.classList.contains('on')) return;
@@ -307,9 +357,9 @@ function start() {
     if (!pop.contains(active)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
     else if (e.shiftKey && (active === first || active === pop)) { e.preventDefault(); last.focus(); }
     else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
-  });
+  }, { signal });
 
-  $('#themeBtn').addEventListener('click', () => { toggleTheme(); schedule('theme'); });
+  $('#themeBtn').addEventListener('click', () => { toggleTheme(); schedule('theme'); }, { signal });
   window.__joedesk.setTheme = setTheme;
 
   // Summary's calendar and Curve's rolling window survive view switches.
@@ -322,7 +372,7 @@ function start() {
   $('#resultsViews').addEventListener('click', e => {
     const b = e.target.closest('[data-view]');
     if (b && b.getAttribute('aria-pressed') !== 'true') go('results', { query: `view=${b.dataset.view}`, push: true });
-  });
+  }, { signal });
 
   // Curve controls: desk filter, Change | Money, the window presets and
   // Follow; the chart and its overview strip take their own pointer, wheel
@@ -334,26 +384,26 @@ function start() {
     // click can still toggle individual lines for a Curve comparison.
     chooseHistoryDesk(b.dataset.hdesk, e.ctrlKey || e.metaKey || e.shiftKey);
     dirtyHistory = true; render('history-desks');
-  });
+  }, { signal });
   $('#histRange').addEventListener('click', e => {
     const b = e.target.closest('[data-range]');
     if (!b) return;
     historyPreset(b.dataset.range); dirtyHistory = true; render('history-range');
-  });
+  }, { signal });
   // Change | Money: what the lines measure (the window and the desks stay).
   $('#histMeasure').addEventListener('click', e => {
     const b = e.target.closest('[data-measure]');
     if (!b || b.dataset.measure === HS.measure) return;
     HS.measure = b.dataset.measure; dirtyHistory = true; render('history-measure');
-  });
+  }, { signal });
   // Follow and its phone copy (index.html) are one toggle.
-  for (const b of $$('[data-follow]')) b.addEventListener('click', () => { toggleFollow(); dirtyHistory = true; render('history-follow'); });
+  for (const b of $$('[data-follow]')) b.addEventListener('click', () => { toggleFollow(); dirtyHistory = true; render('history-follow'); }, { signal });
   initHistoryInput({ schedule });
   initHistoryControls({ schedule });
 
   // Results: the period and desk switches, the stepper, the month arrows and
   // a day drive every number; on a phone a day opens its trades in a sheet.
-  for (const root of [$('#daypanel'), $('#daySheet')]) root.addEventListener('copy', copyDayText);
+  for (const root of [$('#daypanel'), $('#daySheet')]) root.addEventListener('copy', copyDayText, { signal });
   const view = () => resultsView(context());
   // Results reads its link before it renders (route.js onRoute); a link that
   // waits for the record keeps its address until Results applies it once
@@ -365,17 +415,16 @@ function start() {
     choosePeriod(b.dataset.period, view());
     commit();
     render('results-period');
-  });
-  $('#deskSeg').addEventListener('click', e => { const b = e.target.closest('[data-desk]'); if (b) { chooseDesk(b.dataset.desk); commit(); render('results-desk'); } });
-  $('#prevPer').addEventListener('click', () => { stepPeriod(-1, view()); commit(); render('results-step'); });
-  $('#nextPer').addEventListener('click', () => { stepPeriod(1, view()); commit(); render('results-step'); });
-  $('#symbolFees').addEventListener('toggle', () => render('results-fees'));
-  $('#prevFees').addEventListener('click', () => stepFeePage(-1));
-  $('#nextFees').addEventListener('click', () => stepFeePage(1));
+  }, { signal });
+  $('#deskSeg').addEventListener('click', e => { const b = e.target.closest('[data-desk]'); if (b) { chooseDesk(b.dataset.desk); commit(); render('results-desk'); } }, { signal });
+  $('#prevPer').addEventListener('click', () => { stepPeriod(-1, view()); commit(); render('results-step'); }, { signal });
+  $('#nextPer').addEventListener('click', () => { stepPeriod(1, view()); commit(); render('results-step'); }, { signal });
+  $('#symbolFees').addEventListener('toggle', () => { if (screen === 'results' && !curve) schedule('results-fees'); }, { signal });
+  $('#prevFees').addEventListener('click', () => stepFeePage(-1), { signal });
+  $('#nextFees').addEventListener('click', () => stepFeePage(1), { signal });
   // The month on show is not part of the link: a day selects, a month only browses.
-  $('#prevMonth').addEventListener('click', () => { showMonth(-1); render('results-month'); });
-  $('#nextMonth').addEventListener('click', () => { showMonth(1); render('results-month'); });
-  let sheetFrom = null;
+  $('#prevMonth').addEventListener('click', () => { showMonth(-1); render('results-month'); }, { signal });
+  $('#nextMonth').addEventListener('click', () => { showMonth(1); render('results-month'); }, { signal });
   $('#cal').addEventListener('click', e => {
     const c = e.target.closest('[data-day]');
     if (!c || c.disabled) return;
@@ -384,15 +433,19 @@ function start() {
     commit();
     render('results-day');
     if (isPhone()) { sheetFrom = RS.sel; openDaySheet(v, RS.sel, { pointer: fromPointer(e) }); }
-  });
+  }, { signal });
   // The sheet closes with its × button, Escape or a tap outside; focus goes back to the day.
   const sheet = $('#daySheet');
   sheet.addEventListener('click', e => {
     const more = e.target.closest('.dp-reasons-more');
     if (more) toggleDayReasons(more);
     if (e.target.closest('[data-close]') || e.target === sheet) sheet.close();
-  });
-  sheet.addEventListener('close', () => { if (sheetFrom) document.querySelector(`#cal [data-day="${sheetFrom}"]`)?.focus({ preventScroll: true }); sheetFrom = null; });
+  }, { signal });
+  sheet.addEventListener('close', () => {
+    if (sheet.open || freeze.frozen() || !sheetFrom) return;
+    document.querySelector(`#cal [data-day="${sheetFrom}"]`)?.focus({ preventScroll: true });
+    sheetFrom = null;
+  }, { signal });
 
   // Back, Forward, a typed address or a link the browser followed itself:
   // the entry left keeps the place the page still shows; show what the
@@ -404,12 +457,11 @@ function start() {
     if (!moved && next.known && !next.anchor && sameRoute(next, shown)) return;
     go(next.screen, { anchor: next.anchor, query: next.query, scroll: places.saved() });
   };
-  addEventListener('popstate', follow);
-  addEventListener('hashchange', follow);
-  let resize = 0;
-  addEventListener('resize', () => { cancelAnimationFrame(resize); resize = requestAnimationFrame(() => { forgetCharts(); forgetResults(); dirtyHistory = true; render('resize'); }); });
+  addEventListener('popstate', follow, { signal });
+  addEventListener('hashchange', follow, { signal });
+  addEventListener('resize', () => { resized = true; schedule('resize'); }, { signal });
   // With System chosen the page follows the OS live (CSS); the header button's words follow too.
-  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (!boardSession.signedOut()) { syncThemeButton(); schedule('theme'); } });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { if (!boardSession.signedOut()) { syncThemeButton(); schedule('theme'); } }, { signal });
 
   // Numbers never part from their units, in static and rendered text alike.
   const fixUnits = (node, phone) => {
@@ -425,13 +477,20 @@ function start() {
     for (let t = walker.nextNode(); t; t = walker.nextNode()) fixUnits(t, phone);
   };
   // A synchronous delivery has one viewport, including a large positions patch.
-  new MutationObserver(list => { const phone = isPhone(); for (const m of list) { if (m.type === 'characterData') fixUnits(m.target, phone); else m.addedNodes.forEach(node => fixUnits(node, phone)); } })
-    .observe(document.body, { childList: true, subtree: true, characterData: true });
+  const units = new MutationObserver(list => {
+    const phone = isPhone();
+    for (const m of list) {
+      if (m.target?.isConnected === false) continue;
+      if (m.type === 'characterData') fixUnits(m.target, phone);
+      else m.addedNodes.forEach(node => { if (node.isConnected !== false) fixUnits(node, phone); });
+    }
+  });
+  units.observe(document.body, { childList: true, subtree: true, characterData: true });
   fixUnits(document.body, isPhone());
 
   syncThemeButton();
   initSettings({ feed, tips, schedule });
-  initVersionDisplay();
+  const stopVersion = initVersionDisplay();
   $('#footShield').innerHTML = `${icon('shield')}Read-only paper board · nothing here can place a trade`;
   // go() puts each screen back where the reader left it; the browser need not.
   try { history.scrollRestoration = 'manual'; } catch { /* go() still scrolls */ }
@@ -440,7 +499,19 @@ function start() {
   const first = parseRoute(location.hash || '#desk');
   go(first.screen, { anchor: first.anchor, query: first.query, scroll: places.saved() });
   const stopProbe = startAuthProbe(boardSession);
-  addEventListener('pagehide', event => { if (event.persisted === true) stopProbe.pause(); else stopProbe(); });
-  addEventListener('pageshow', event => { if (event.persisted === true) stopProbe.resume(); });
+  addEventListener('pagehide', event => { if (event.persisted === true) stopProbe.pause(); else stopProbe(); }, { signal });
+  addEventListener('pageshow', event => { if (event.persisted === true) stopProbe.resume(); }, { signal });
   feed.start();
+  addEventListener('pagehide', event => {
+    if (event.persisted) return;
+    lifetime.abort();
+    clearFrame();
+    if (headerFrame) cancelAnimationFrame(headerFrame);
+    clearInterval(accountPoll);
+    headerFit.disconnect(); units.disconnect();
+    feed.stop(); freeze.stop(); stopVersion(); stopDialogs();
+    cancelAccountInteractions(); cancelHistoryInteractions(); cancelBarInteractions();
+    places.abandon(); tips.cancel(); events.dispose();
+    onRoute('results', null); onAddress(null);
+  }, { signal });
 }

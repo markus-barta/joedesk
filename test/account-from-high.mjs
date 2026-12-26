@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { decimalUnits as units } from '../contracts/decimal.mjs';
-import { body, close, iso, MIN, point, SNAP, words } from './fixtures/account-fixtures.mjs';
+import { body, close, DAY, iso, MIN, point, SNAP, words } from './fixtures/account-fixtures.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 const { acceptAccountHistory, windowFigures, withLive } = await import('../public/joe/account-model.js');
@@ -10,6 +10,21 @@ const full = [-Infinity, Infinity];
 const snapshots = (...amounts) => acceptAccountHistory(body(amounts.map((amount, i) => point(SNAP + i * MIN, amount)), [])).short;
 const figure = (s, shown = full) => htmlDocument(windowHtml(s, shown, s)).querySelector('#acctFromHigh');
 const fields = item => ['.ink2', '.acct-fig', '.muted'].map(selector => words(item.querySelector(selector).textContent));
+
+test('an open edge keeps the first retained high until the window moves one millisecond past it', () => {
+  const oldest = SNAP - 4000 * DAY;
+  const { short } = acceptAccountHistory(body([point(oldest, '200'), point(oldest + MIN, '150'),
+    point(SNAP - MIN, '120'), point(SNAP, null)], []));
+  const retained = { t: SNAP - MIN, highAt: oldest, change: units('-80'), pct: -4000n };
+  for (const shown of [full, [-Infinity, SNAP - MIN], [oldest, Infinity]]) {
+    assert.deepEqual(windowFigures(short, shown).fromHigh, retained);
+    assert.deepEqual(fields(figure(short, shown)), ['From high', '−€ 80,00', '−40,00 %']);
+  }
+  assert.deepEqual(windowFigures(short, [oldest + 1, Infinity]).fromHigh,
+    { t: SNAP - MIN, highAt: oldest + MIN, change: units('-30'), pct: -2000n });
+  for (const shown of [[-Infinity, oldest + MIN - 1], [SNAP - MIN, Infinity], [SNAP, oldest], [NaN, Infinity]])
+    assert.equal(windowFigures(short, shown).fromHigh, null);
+});
 
 test('the last visible value uses the window high even when the biggest drop came earlier', () => {
   const s = snapshots('900', '100', '50', '320', '310', '1');

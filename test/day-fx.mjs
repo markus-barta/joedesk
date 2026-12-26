@@ -7,7 +7,8 @@ import { CONTRACTS, validateContract } from '../contracts/index.mjs';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { acceptRead } from '../contracts/read.mjs';
 import { createReadModel } from '../server/read-model.mjs';
-import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import { boardStoreFactory } from './board-http-fixture.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { nyDay, viennaDay, zonedInstant, NY } from '../time.mjs';
 const { boardStates, classifyDays } = await import('../public/joe/board-state.js');
@@ -28,9 +29,11 @@ const context = data => {
   return { feeds, now, states: boardStates(feeds, now) };
 };
 const details = ctx => htmlDocument(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
-const at = seconds => new Date(Date.parse(exact.receivedAt) + seconds * 1000).toISOString();
+const receipt = Date.parse(exact.receivedAt);
+const at = seconds => new Date(receipt + seconds * 1000).toISOString();
+const fleet = valid['fleet-config'];
 const keepConfig = () => {
-  const config = copy(read('fixtures/valid.json')['fleet-config']);
+  const config = copy(fleet);
   config.desks.keep.push('DEMO');
   return config;
 };
@@ -41,9 +44,9 @@ const withoutSourceFx = data => {
   return value;
 };
 
-async function modelFixture(t, data) {
-  const dataDir = scratch('joed-149-fx-');
-  t.after(() => discard(dataDir, 'JOED-149 FX unit store'));
+const newStore = boardStoreFactory('joed-149-fx-');
+function modelFixture(data) {
+  const dataDir = newStore();
   const time = { now: exact.receivedAt };
   const options = { dataDir, clock: () => time.now };
   const model = createReadModel(options);
@@ -51,9 +54,9 @@ async function modelFixture(t, data) {
   return { model, time, restart: () => createReadModel(options) };
 }
 
-test('rev 11 regression: a gateway check aging between accept and read drops the demoted Today fx pair', async t => {
+test('rev 11 regression: a gateway check aging between accept and read drops the demoted Today fx pair', () => {
   const data = withFx(); data.safety.gateway.checkedAt = at(-30);
-  const { model, time, restart } = await modelFixture(t, data);
+  const { model, time, restart } = modelFixture(data);
   time.now = at(30);
   for (const current of [model, restart()]) {
     const view = current.view();
@@ -65,8 +68,8 @@ test('rev 11 regression: a gateway check aging between accept and read drops the
   }
 });
 
-test('rev 11 regression: moving an accepted FX-bearing desk to KEEP drops only its demoted Today fx pair', async t => {
-  const { model, restart } = await modelFixture(t, withFx());
+test('rev 11 regression: moving an accepted FX-bearing desk to KEEP drops only its demoted Today fx pair', () => {
+  const { model, restart } = modelFixture(withFx());
   assert.equal(model.observeFleet(keepConfig()).ok, true);
   for (const current of [model, restart()]) {
     const view = current.view();
@@ -106,12 +109,13 @@ test('rev 11 parity: every read-model demotion path validates identically with a
         else (desk?.pnlSources ?? data.pnlSources)[period].reason = 'retained_values';
       },
     });
-  for (const scenario of cases) await t.test(scenario.name, async t => {
+  // Both warm-up and candidate ingress clone their input before any edits.
+  const allFx = copy(exact);
+  for (const desk of allFx.desks) desk.pnlSources.day.fx = copy(fixture.fx);
+  for (const scenario of cases) await t.test(scenario.name, () => {
     const served = [];
-    for (const fx of [false, true]) {
-      const data = copy(exact);
-      if (fx) for (const desk of data.desks) desk.pnlSources.day.fx = copy(fixture.fx);
-      const { model, time, restart } = await modelFixture(t, scenario.warm ? data : null);
+    for (const data of [exact, allFx]) {
+      const { model, time, restart } = modelFixture(scenario.warm ? data : null);
       const candidate = ingress(data);
       if (scenario.warm) candidate.seq++;
       scenario.prepare?.(candidate);
@@ -149,7 +153,7 @@ test('rev 11 parity: every read-model demotion path validates identically with a
   });
 });
 
-test('rev 11: KEEP desks never show FX-derived Details, including a retained prior Today', async t => {
+test('rev 11: KEEP desks never show FX-derived Details, including a retained prior Today', () => {
   for (const id of ['j', 'joe', 'joel']) {
     const data = copy(exact), config = keepConfig();
     data.desks.find(d => d.id === id).pnlSources.day.fx = copy(fixture.fx);
@@ -160,7 +164,7 @@ test('rev 11: KEEP desks never show FX-derived Details, including a retained pri
     const local = { feeds, now: prior.now, states: boardStates(feeds, prior.now, prior.states) };
     assert.equal(local.states[`desks.${id}.dayPnl`].value, null);
     assert.doesNotMatch(details(local).textContent, /Today conversion|converted at/);
-    const { model } = await modelFixture(t, data);
+    const { model } = modelFixture(data);
     assert.equal(model.observeFleet(config).ok, true);
     const view = model.view();
     for (const value of [view.data, view.feeds.data.value]) {
@@ -255,8 +259,9 @@ test('rev 11: an invalid pair retains last good values with an honest rejection;
   assert.equal(after.reason, 'contract_invalid');
   const ctx = context(exact); ctx.feeds.data = after; ctx.states = boardStates(ctx.feeds, ctx.now);
   assert.notEqual(classifyDays(ctx.states, exact).j.kind, 'exact');
-  assert.doesNotMatch(details(ctx).textContent, /converted at/);
-  assert.match(details(ctx).textContent, /last update was rejected/);
+  const text = details(ctx).textContent;
+  assert.doesNotMatch(text, /converted at/);
+  assert.match(text, /last update was rejected/);
 });
 
 // NY midnight moves independently of Vienna's date and DST. Both autumn

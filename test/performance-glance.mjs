@@ -5,27 +5,30 @@ import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
-const { boardStates } = await import('../public/joe/board-state.js');
+import valid from '../fixtures/valid.json' with { type: 'json' };
 import { copyText } from '../scripts/browser/shots.mjs';
+const { boardStates } = await import('../public/joe/board-state.js');
 const { joinUnits, eur } = await import('../public/joe/format.js');
-const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
-const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk, healthPop, desksEyebrow, deskScopeDetails, renderDesk } = await import('../public/joe/desk.js');
+const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayBase, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
+const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk,
+  healthPop, desksEyebrow, deskScopeDetails, renderDesk, deskFacts, deskCard } = await builders('desk.js', ['deskCard']);
 // JOED-156: the whole account (with Cash) has its own renderer.
 const { accountSkeleton, cashPart } = await import('../public/joe/account.js');
-const { cellReason } = await import('../public/joe/health.js');
-const { boardHealthPresentation } = await import('../public/joe/health.js');
-const { deskCard } = await builders('desk.js', ['deskCard']);
+const { cellReason, boardHealthPresentation } = await import('../public/joe/health.js');
 const { tile, two } = await builders('results.js', ['tile', 'two']);
 const { TERMS } = await import('../public/joe/terms.js');
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const money = amount => ({ amount, currency: 'EUR' });
 const cell = (amount, extra = {}) => ({ state: 'fresh', value: amount === null ? null : money(amount), retained: false, reason: null,
   valueReceivedAt: valid.data.receivedAt, ageSeconds: 9, ...extra });
-function context(seconds = 9) {
-  const feeds = { data: { value: structuredClone(valid.data) } };
+// Clone the entire selection so each case owns its edits while cells and
+// source amounts still refer to the same objects within a case.
+function selection(seconds) {
+  const feeds = { data: { value: valid.data } };
   const now = new Date(Date.parse(valid.data.receivedAt) + seconds * 1000).toISOString();
   return { feeds, now, states: panelStates(feeds, now) };
 }
+const fresh = selection(9), stale = selection(75);
+const context = (source = fresh) => structuredClone(source);
 
 for (const [result, base, expected] of [
   ['50', '1000', 500n], ['-50', '1000', -500n], ['0', '1000', 0n],
@@ -76,6 +79,40 @@ test('unknown, not-exact, retained, mismatched and estimated Today inputs omit %
   assert.equal(todayPercent(states, { method: 'session-open-estimate' }), null);
   const stale = Object.fromEntries(Object.entries(states).map(([k, c]) => [k, { ...c, state: 'stale', reason: 'snapshot_stale' }]));
   assert.equal(todayPercent(stale), null, 'a stopped feed keeps its state caption but cannot supply a percentage');
+});
+
+test('performance on a sparse snapshot preserves desk order and withholds unsupported percentages', () => {
+  const order = Object.freeze(['joel', 'j', 'joe']);
+  for (const states of [null, undefined, {}]) {
+    assert.equal(todayBase(states), null);
+    assert.equal(todayPercent(states), null);
+    assert.equal(sincePercent(states), null);
+    assert.deepEqual(rankDesks(states, order), order);
+  }
+  const states = Object.freeze({
+    'desks.joel.totalPnl': cell('9999', { valueSource: { status: 'unavailable' } }),
+    'desks.joe.totalPnl': cell('-0.00000001'),
+  });
+  assert.deepEqual(rankDesks(states, order), ['joe', 'joel', 'j']);
+  const desks = Object.freeze([null, { id: 'joe', accounting: { periodStart: 'invalid' } },
+    { id: 'j', accounting: { periodStart: '2026-09-11T03:59:59.999Z' } }]);
+  const start = sinceStarts({ data: { value: { desks } } });
+  assert.deepEqual(start.own, { j: SINCE_START, joe: null, joel: null });
+  assert.equal(start.common, SINCE_START);
+  const early = { id: 'j', accounting: { periodStart: '0999-01-01T04:30:00.000Z' } };
+  assert.equal(sinceStarts({ data: { value: { desks: [early] } } }).own.j, '0998-12-31');
+});
+
+test('performance checks source availability and estimates on both the day cell and feed', () => {
+  const states = { 'today.dayPnl': cell('1'), 'today.equity': cell('33') };
+  const exact = { status: 'available', method: 'ib-daily-pnl' };
+  assert.equal(todayPercent(states, exact), 313n);
+  for (const source of [{ status: 'unavailable' }, { ...exact, reason: 'sod_missing' }, { ...exact, method: 'session-open-estimate' }]) {
+    assert.equal(todayBase(states, source), null);
+    const derived = { ...states, 'today.dayPnl': cell('1', { valueSource: source }) };
+    assert.equal(todayPercent(derived), null);
+    assert.equal(todayPercent(derived, exact), null);
+  }
 });
 
 test('Since start retains established aggregate capital and suppresses unknown results', () => {
@@ -189,25 +226,27 @@ const positionCount = ctx => ctx.states.positions.value.filter(row => row.quanti
 test('AC-19 supporting captions and Cash explanation survive phone separator typography', () => {
   const ctx = context();
   delete ctx.states.paperCash;
+  const hero = htmlDocument(heroLeft(ctx)), cash = htmlDocument(cashPart(ctx.states.paperCash));
+  const labels = hero.querySelectorAll('.kpi').map(figure => figure.querySelector('.account-caption').children[0].textContent);
+  const cashText = cash.querySelector('[data-cash]').textContent;
   for (const joinDot of [false, true]) {
-    const hero = htmlDocument(heroLeft(ctx)), cash = htmlDocument(cashPart(ctx.states.paperCash));
-    const captions = [...hero.querySelectorAll('.kpi')].map(figure => joinUnits(figure.querySelector('.account-caption').children[0].textContent, { joinDot }));
+    const captions = labels.map(label => joinUnits(label, { joinDot }));
     // Cash's explanation, in the whole account's details (JOED-156).
-    const reason = joinUnits(cash.querySelector('[data-cash]').textContent.replace(/\s+/g, ' ').trim().replace(/^Cash — · /, ''), { joinDot });
+    const reason = joinUnits(cashText.replace(/\s+/g, ' ').trim().replace(/^Cash — · /, ''), { joinDot });
     assert.deepEqual(copyText(captions), [`${positionCount(ctx)}\u00a0position`, `started with ${eur(STARTING_MONEY, false, 0)} on 10\u00a0Sep`]);
     assert.equal(copyText(reason), 'no data received yet');
-    if (joinDot) assert.match(joinUnits(cash.querySelector('[data-cash]').textContent, { joinDot }), /—\u00a0·/);
+    if (joinDot) assert.match(joinUnits(cashText, { joinDot }), /—\u00a0·/);
   }
 });
 
 test('shared stale captions appear once, with local subtle state icons intact', () => {
-  const ctx = context(75), board = boardCaptionCell(ctx), doc = htmlDocument(heroLeft(ctx));
+  const ctx = context(stale), facts = deskFacts(ctx), board = boardCaptionCell(ctx), doc = htmlDocument(heroLeft(ctx, facts));
   assert.match(doc.querySelector('.board-caption').textContent, /As of 1 min ago · updates are late/);
   assert.doesNotMatch(doc.querySelector('.say').textContent, /updates are late/);
   assert.equal(doc.querySelector('[data-cell="hero.since"] .primary-caption').textContent, '');
   assert.equal(doc.querySelectorAll('.cell-state').length, 4);
   for (const id of ['j', 'joe', 'joel']) {
-    const c = htmlDocument(deskCard(ctx, id));
+    const c = htmlDocument(deskCard(ctx, id, facts));
     assert.equal(c.querySelectorAll('.cell-state').length, 3);
     assert.doesNotMatch(c.querySelector('.spark-h').textContent, /updates are late/);
     assert.equal(cardStatus(id, [['Today', ctx.states[`desks.${id}.dayPnl`]]], board), '');
@@ -215,7 +254,7 @@ test('shared stale captions appear once, with local subtle state icons intact', 
 });
 
 test('different reasons, ages, retained observations and missing values keep local captions', () => {
-  const ctx = context(75), board = boardCaptionCell(ctx), original = ctx.states['today.openPnl'];
+  const ctx = context(stale), board = boardCaptionCell(ctx), original = ctx.states['today.openPnl'];
   assert.equal(sharesBoardCaption(original, board), true);
   for (const extra of [{ ageSeconds: 74 }, { state: 'broken' }, { retained: true }, { value: null }, { reason: 'producer_frozen' }]) {
     const c = { ...original, ...extra };
@@ -247,21 +286,25 @@ test('per-desk base omission is explained and position open results retain nativ
   for (const id of ['j', 'joe', 'joel']) assert.doesNotMatch(deskCard(ctx, id), /performance-pct/);
   ctx.states.positions.value = [{ desk: 'j', symbol: 'ABC', side: 'long', quantity: '1', scope: 'stage0',
     mark: { amount: '10', currency: 'USD' }, marketValue: { amount: '10', currency: 'USD' }, openPnl: { amount: '2', currency: 'USD' } }];
-  assert.equal(positionsHtml(ctx).sub, '1 open');
+  const positions = positionsHtml(ctx);
+  assert.equal(positions.sub, '1 open');
   assert.match(TERMS.positionscope[1], /each in its own currency/);
-  assert.match(positionsHtml(ctx).html, /\$/);
+  assert.match(positions.html, /\$/);
 });
 
 test('Desk scope tips explain the figures outside phone toggles and read-only holdings', t => {
-  const { document, matchMedia } = globalThis;
-  t.after(() => Object.assign(globalThis, { document, matchMedia }));
+  for (const key of ['document', 'matchMedia']) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+  }
   const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
   globalThis.document = doc;
   globalThis.matchMedia = () => ({ matches: true });
   const grid = doc.querySelector('#desks');
   grid.children = grid.children.filter(n => typeof n !== 'string');
   doc.querySelector('#acctHero').innerHTML = accountSkeleton();
-  renderDesk(context());
+  const ctx = context();
+  renderDesk(ctx);
   for (const [section, key, meaning, label] of [
     ['#acctHero', 'paperacct', /practice account, including the kept holdings\. Not real money\./, 'Account details'],
     ['#desksEyebrow', 'deskscope', /J, Joe and Joel.*Kept holdings.*midnight in New York.*after fees.*open positions.*until they close/],
@@ -280,7 +323,7 @@ test('Desk scope tips explain the figures outside phone toggles and read-only ho
     assert.match(TERMS[key][1], meaning);
   }
   assert.equal(doc.querySelectorAll('#scr-desk .scope-info').length, 5);
-  assert.match(deskScopeDetails(context()), /session bars.*trade record.*exchange rates.*after the close/);
+  assert.match(deskScopeDetails(ctx), /session bars.*trade record.*exchange rates.*after the close/);
   assert.equal(doc.querySelector('[data-desk-disclosure] .scope-info'), null);
   assert.ok(doc.querySelector('[data-keep]'));
   assert.equal(doc.querySelector('[data-keep] button, [data-keep] a, [data-keep] [tabindex]'), null);
@@ -305,20 +348,20 @@ test('all eight metric info buttons preserve their original term and explanation
 // for all three desks; a desk's own accounting date wins for that desk.
 test('JOED-148 A4: Since start names its day and its basis from the configured starting money', () => {
   assert.equal(SINCE_START, '2026-09-10');
-  const ctx = context(), doc = htmlDocument(heroLeft(ctx));
+  const ctx = context(), facts = deskFacts(ctx), doc = htmlDocument(heroLeft(ctx, facts));
   for (const node of doc.querySelectorAll('.cash-sizing')) node.remove();
   const since = doc.querySelector('[data-cell="hero.since"]');
   assert.equal(since.querySelector('.term').textContent, 'Since 10 Sep');
   assert.equal(since.querySelector('.pct-slot').textContent, '−0,01 %');
-  assert.ok(deskScopeDetails(ctx).includes(`Since start uses ${eur(STARTING_MONEY, false, 0)}`));
+  assert.ok(deskScopeDetails(ctx, facts).includes(`Since start uses ${eur(STARTING_MONEY, false, 0)}`));
   assert.equal(since.querySelector('.primary-caption').textContent, '');
   assert.equal(since.querySelector('.phone-primary-note'), null);
   assert.match(TERMS.deskscope[1], /after fees.*Since start includes open positions/);
   assert.equal(doc.querySelector('[data-cell="hero.equity"] .account-caption').children[0].textContent, `started with ${eur(STARTING_MONEY, false, 0)} on 10 Sep`);
   for (const id of ['j', 'joe', 'joel']) {
-    const card = htmlDocument(deskCard(ctx, id));
+    const card = htmlDocument(deskCard(ctx, id, facts));
     assert.equal(card.querySelectorAll('.dnums .term')[2].textContent, 'Since 10 Sep', id);
-    assert.equal(htmlDocument(compactDesk(ctx, id)).querySelectorAll('.compact-label')[1].textContent, 'Since 10 Sep');
+    assert.equal(htmlDocument(compactDesk(ctx, id, facts)).querySelectorAll('.compact-label')[1].textContent, 'Since 10 Sep');
   }
   assert.equal(sinceStarts(ctx.feeds).common, SINCE_START);
 });
@@ -357,13 +400,15 @@ const accountingStart = (ctx, ids, periodStart) => {
   for (const desk of ctx.feeds.data.value.desks) if (ids.includes(desk.id)) desk.accounting = { periodStart, method: 'execution-fifo-net-current-fx' };
 };
 const sinceView = ctx => {
-  const hero = htmlDocument(heroLeft(ctx));
+  // Match renderDesk: all four labels describe the same selection.
+  const facts = deskFacts(ctx);
+  const hero = htmlDocument(heroLeft(ctx, facts));
   for (const node of hero.querySelectorAll('.cash-sizing')) node.remove();
   const details = htmlDocument(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
   return {
     hero: hero.querySelector('[data-cell="hero.since"] .term').textContent,
     money: hero.querySelector('[data-cell="hero.equity"] .account-caption').children[0].textContent,
-    cards: ['j', 'joe', 'joel'].map(id => htmlDocument(deskCard(ctx, id)).querySelectorAll('.dnums .term')[2].textContent),
+    cards: ['j', 'joe', 'joel'].map(id => htmlDocument(deskCard(ctx, id, facts)).querySelectorAll('.dnums .term')[2].textContent),
     warning: details.querySelectorAll('.st.warn').map(e => e.textContent).find(text => text.startsWith('Since start dates differ')) ?? null,
   };
 };

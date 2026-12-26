@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
+import { createLiveGateView } from '../scripts/browser/gate.mjs';
 
 function profileRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'joed-cdp-test-'));
@@ -43,6 +44,70 @@ function fakeChrome(t) {
 }
 
 const frame = message => JSON.stringify(message) + '\0';
+const attached = (parent, id, type = 'worker') => ({ method: 'Target.attachedToTarget', sessionId: parent,
+  params: { sessionId: id, targetInfo: { type, targetId: id + '-target' } } });
+const detach = (parent, id) => ({ method: 'Target.detachedFromTarget', sessionId: parent, params: { sessionId: id } });
+
+test('a failed LIVE gate setup invalidates the previously settled view', async () => {
+  const loads = [];
+  const show = createLiveGateView({ s: assert.fail }, async viewport => {
+    loads.push(viewport.name);
+    if (loads.length === 2) throw Error('navigation failed');
+  });
+  const wide = { name: '1440', mobile: false };
+  await show(wide, 'light');
+  await assert.rejects(show(wide, 'dark'), /navigation failed/);
+  await show({ name: '1024', mobile: false }, 'light');
+  assert.deepEqual(loads, ['1440', '1440', '1024']);
+});
+
+test('a collected evaluation retries with a new pipe id, but a detach in the error frame prevents replay', async t => {
+  const root = profileRoot(t), { proc, input, output, commands } = fakeChrome(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = await launch({ profileParent: root, commandTimeout: 1000 });
+  input.on('data', () => {
+    const { method, id } = commands.at(-1);
+    if (method === 'Runtime.evaluate') return;
+    const result = method === 'Target.createTarget' ? { targetId: 'target' }
+      : method === 'Target.attachToTarget' ? { sessionId: 'page' } : {};
+    output.write(frame({ id, result }));
+  });
+  const page = await openPage(browser);
+  const error = { code: -32000, message: 'Promise was collected' };
+  const reading = page.evaluate('document.title');
+  const first = commands.at(-1);
+  output.write(frame({ id: first.id, error }));
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  const retry = commands.at(-1);
+  assert.equal(retry.id, first.id + 1);
+  assert.equal(retry.sessionId, 'page');
+  const title = (id, value) => frame({ id, result: { result: { value } } });
+  output.write(title(first.id, 'late') + title(retry.id, 'current'));
+  assert.equal(await reading, 'current');
+
+  const lost = assert.rejects(page.evaluate('document.title'), /Runtime.evaluate: browser session detached/);
+  output.write(frame({ id: commands.at(-1).id, error }) + frame(detach(undefined, 'page')));
+  await lost;
+  t.mock.timers.tick(1000);
+  assert.equal(commands.filter(c => c.method === 'Runtime.evaluate').length, 3);
+  proc.exit();
+  await browser.close();
+});
+
+test('detach cancels only the lost subtree, even with no timeout and late replies in the same read', async t => {
+  const root = profileRoot(t), { proc, output } = fakeChrome(t);
+  const browser = await launch({ profileParent: root });
+  output.write(frame(attached('page', 'child')) + frame(attached('child', 'nested')) + frame(attached('page', 'sibling')));
+  const lost = ['child', 'nested'].map(id => assert.rejects(browser.send('Runtime.enable', {}, id), /Runtime.enable: browser session detached/));
+  const live = ['page', 'sibling', undefined].map(id => browser.send('Network.enable', {}, id));
+  output.write(frame(detach('page', 'child')) + [1, 2, 3, 4, 5].map(id => frame({ id, result: { id } })).join(''));
+  await Promise.all(lost);
+  assert.deepEqual(await Promise.all(live), [{ id: 3 }, { id: 4 }, { id: 5 }]);
+  proc.exit();
+  await browser.close();
+});
 
 test('pipe handles split UTF-8, multiple frames, out-of-order replies and a late timeout reply', async t => {
   const root = profileRoot(t), { proc, output, commands } = fakeChrome(t);
@@ -63,7 +128,9 @@ test('pipe handles split UTF-8, multiple frames, out-of-order replies and a late
   const split = reply.indexOf('🌐') + 1;
   for (let i = 0; i < split; i += 4096) output.write(reply.subarray(i, Math.min(i + 4096, split)));
   const event = { method: 'Page.loadEventFired', sessionId: 'page' };
-  output.write(Buffer.concat([reply.subarray(split), Buffer.from(frame(event) + frame({ id: 2, error: { message: 'denied' } }))]));
+  const rest = Buffer.from(frame(event) + frame({ id: 2, error: { message: 'denied' } }));
+  output.write(Buffer.concat([reply.subarray(split), rest.subarray(0, 7)]));
+  output.write(rest.subarray(7));
   assert.deepEqual(await large, { text });
   await failed;
   t.mock.timers.tick(19999);
@@ -88,6 +155,9 @@ test('pipe handles split UTF-8, multiple frames, out-of-order replies and a late
 
 test('spawn failure and a broken pipe reject promptly and release only the owned profile', async t => {
   const root = profileRoot(t);
+  for (const commandTimeout of [NaN, Infinity, -1, 0.1, '500', 2 ** 31]) {
+    await assert.rejects(launch({ profileParent: root, commandTimeout }), /Invalid browser command timeout/);
+  }
   await assert.rejects(launch({ profileParent: root }), { code: 'ENOENT' });
   assert.deepEqual(readdirSync(root), []);
   const { proc, input } = fakeChrome(t);
@@ -102,6 +172,67 @@ test('spawn failure and a broken pipe reject promptly and release only the owned
   await browser.close();
   assert.deepEqual(readdirSync(root), []);
 });
+
+for (const [fault, data] of [['input closed'], ['output closed'], ['malformed JSON', '{broken\0'],
+  ['invalid attachment', frame({ method: 'Target.attachedToTarget', params: { sessionId: 'child' } })],
+  ['missing detached session', frame({ method: 'Target.detachedFromTarget' })],
+  ['missing reply body', frame({ id: 1 })], ['null result', frame({ id: 1, result: null })],
+  ['invalid error', frame({ id: 1, error: {} })], ['ambiguous reply', frame({ id: 1, result: {}, error: { message: 'bad' } })],
+  ['mixed reply and event', frame({ id: 1, result: {}, method: 'Page.loadEventFired' })],
+  ['wrong session', frame({ id: 1, sessionId: 'other', result: {} })],
+  ['unissued id', frame({ id: 3, result: {} })],
+  ['broken network event', frame({ method: 'Network.requestWillBeSent', sessionId: 'page', params: {} })],
+  ['broken console event', frame({ method: 'Runtime.consoleAPICalled', params: { type: 'error', args: [null] } })],
+  ['missing envelope', frame(null)], ['invalid id', frame({ id: '1', result: {} })]]) {
+  test(`CDP ${fault} rejects all pending commands without waiting for a timeout or losing cleanup`, async t => {
+    const root = profileRoot(t), { proc, input, output } = fakeChrome(t);
+    const browser = await launch({ profileParent: root });
+    const events = [];
+    browser.on(event => events.push(event));
+    const reason = fault.endsWith('closed') ? /disconnected/ : /Invalid browser pipe message/;
+    const pending = ['Page.enable', 'Network.enable'].map(method => assert.rejects(browser.send(method), reason));
+    if (fault === 'input closed') input.destroy();
+    else if (fault === 'output closed') output.destroy();
+    else output.write(data + frame({ id: 1, result: {} }));
+    await Promise.all(pending);
+    assert.deepEqual(events, []);
+    await assert.rejects(browser.send('Runtime.enable'), reason);
+    assert.equal(readdirSync(root).length, 1);
+    proc.exit();
+    await browser.close();
+    assert.deepEqual(readdirSync(root), []);
+  });
+}
+
+for (const fault of ['invalid UTF-8', 'truncated frame', 'throwing listener', 'rejecting listener']) {
+  test(`CDP ${fault} stops the pipe but still asks Chrome to exit before discarding its profile`, async t => {
+    const root = profileRoot(t), { proc, input, output, commands } = fakeChrome(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const browser = await launch({ profileParent: root, commandTimeout: 20000 });
+    const failure = Error('listener failure');
+    const reason = fault.endsWith('listener') ? error => error.cause === failure : /Invalid browser pipe message/;
+    const pending = assert.rejects(browser.send('Runtime.evaluate'), reason);
+    if (fault === 'invalid UTF-8') {
+      output.write(Buffer.concat([Buffer.from('{"id":1,"result":{"text":"'), Buffer.from([0xf0, 0x9f])]));
+      output.write('"}}\0');
+    } else if (fault === 'truncated frame') {
+      output.end('{"id":1,"result":{}}'); // Missing NUL, even though the JSON is complete.
+    } else {
+      browser.on(() => {
+        if (fault === 'throwing listener') throw failure;
+        return Promise.reject(failure);
+      });
+      output.write(frame({ method: 'Page.loadEventFired' }));
+    }
+    await pending;
+    await assert.rejects(browser.send('Page.enable'), reason);
+    input.once('data', () => proc.exit());
+    await browser.close();
+    assert.deepEqual(commands.map(c => c.method), ['Runtime.evaluate', 'Browser.close']);
+    assert.deepEqual(readdirSync(root), []);
+    t.mock.timers.tick(20000);
+  });
+}
 
 test('a stuck process keeps its profile until exit even when close is retried', async t => {
   const root = profileRoot(t), { proc } = fakeChrome(t);
@@ -138,9 +269,10 @@ function fakeBrowser(handle) {
 }
 
 test('page setup overlaps independent commands and awaits headers and worker protection before use', async () => {
-  const enable = Promise.withResolvers(), resume = Promise.withResolvers();
+  const enable = Promise.withResolvers(), zone = Promise.withResolvers(), resume = Promise.withResolvers();
   const browser = fakeBrowser((method, session) => {
     if (method === 'Network.enable' && session === 'page') return enable.promise;
+    if (method === 'Emulation.setTimezoneOverride') return zone.promise;
     if (method === 'Target.setAutoAttach' && session === 'worker') return resume.promise;
   });
   const methods = session => browser.calls.filter(c => c.sessionId === session).map(c => c.method);
@@ -153,6 +285,9 @@ test('page setup overlaps independent commands and awaits headers and worker pro
   assert.deepEqual(methods('page'), ['Page.enable', 'Runtime.enable', 'Network.enable', 'Emulation.setTimezoneOverride']);
   await browser.emit({ method: 'Runtime.exceptionThrown', sessionId: 'page', params: { exceptionDetails: { text: 'early' } } });
   enable.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(methods('page').slice(4), ['Network.setExtraHTTPHeaders'], 'headers need only Network.enable, auto-attach waits for the zone');
+  zone.resolve();
   const page = await opening;
   assert.deepEqual(page.errors, ['early']);
   assert.deepEqual(methods('page').slice(4), ['Network.setExtraHTTPHeaders', 'Target.setAutoAttach']);
@@ -175,6 +310,22 @@ test('page setup overlaps independent commands and awaits headers and worker pro
   assert.equal(browser.listeners.size, 0);
 });
 
+test('parallel pages audit their own page and child requests exactly once', async () => {
+  let next = 0;
+  const browser = fakeBrowser(method => {
+    if (method === 'Target.attachToTarget') return { sessionId: 'page' + ++next };
+  });
+  const [a, b] = await Promise.all([openPage(browser), openPage(browser)]);
+  await browser.emit(attached('page1', 'first'));
+  await browser.emit(attached('page2', 'second'));
+  const request = id => ({ method: 'POST', url: 'http://fixture/' + id, postData: id });
+  for (const sessionId of ['page2', 'first', 'page1', 'second']) {
+    await browser.emit({ method: 'Network.requestWillBeSent', sessionId, params: { request: request(sessionId) } });
+  }
+  assert.deepEqual(a.requests, [{ ...request('first'), worker: true }, request('page1')]);
+  assert.deepEqual(b.requests, [request('page2'), { ...request('second'), worker: true }]);
+});
+
 test('a failed setup releases its listener and target, preserving the original error', async () => {
   for (const failed of ['Target.attachToTarget', 'Network.enable', 'Target.setAutoAttach']) {
     const browser = fakeBrowser(method => {
@@ -185,4 +336,102 @@ test('a failed setup releases its listener and target, preserving the original e
     assert.equal(browser.listeners.size, 0);
     assert.deepEqual(browser.calls.at(-1), { method: 'Target.closeTarget', params: { targetId: 'blank' }, sessionId: undefined });
   }
+});
+
+test('a detach in the attach reply read stops setup before any page commands', async t => {
+  const root = profileRoot(t), { proc, output, commands } = fakeChrome(t);
+  const browser = await launch({ profileParent: root });
+  const opening = assert.rejects(openPage(browser), /detached during page setup/);
+  output.write(frame({ id: 1, result: { targetId: 'target' } }));
+  await new Promise(resolve => setImmediate(resolve));
+  output.write(frame({ id: 2, result: { sessionId: 'page' } }) + frame(detach(undefined, 'page')));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(commands.map(c => c.method), ['Target.createTarget', 'Target.attachToTarget', 'Target.closeTarget']);
+  output.write(frame({ id: 3, result: {} }));
+  await opening;
+  proc.exit();
+  await browser.close();
+});
+
+test('worker zone observation overlaps resume but waits for both replies before reading', async () => {
+  const resume = Promise.withResolvers(), runtime = Promise.withResolvers();
+  const browser = fakeBrowser((method, session) => {
+    if (session !== 'child') return;
+    if (method === 'Runtime.runIfWaitingForDebugger') return resume.promise;
+    if (method === 'Runtime.enable') return runtime.promise;
+  });
+  const page = await openPage(browser, { timeZone: 'UTC' });
+  const opening = browser.emit(attached('page', 'child'));
+  await new Promise(resolve => setImmediate(resolve));
+  const methods = () => browser.calls.filter(c => c.sessionId === 'child').map(c => c.method);
+  assert.deepEqual(methods(), ['Network.enable', 'Runtime.runIfWaitingForDebugger', 'Runtime.enable']);
+  runtime.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(methods().includes('Runtime.evaluate'), false);
+  resume.resolve();
+  await opening;
+  assert.equal(methods().at(-1), 'Runtime.evaluate');
+  assert.deepEqual(page.workerTimeZones, ['UTC']);
+});
+
+test('strict worker protection overlaps both commands, but a failed runtime can never resume the target', async () => {
+  const runtime = Promise.withResolvers();
+  const browser = fakeBrowser((method, session) => {
+    if (method === 'Runtime.enable' && session === 'child') return runtime.promise;
+  });
+  const page = await openPage(browser);
+  await page.setFetch([{ urlPattern: '*' }], { strict: true });
+  const opening = browser.emit(attached('page', 'child'));
+  await new Promise(resolve => setImmediate(resolve));
+  const methods = () => browser.calls.filter(c => c.sessionId === 'child').map(c => c.method);
+  assert.deepEqual(methods(), ['Network.enable', 'Runtime.enable', 'Target.setAutoAttach']);
+  runtime.reject(Error('runtime failed'));
+  await opening;
+  assert.equal(page.routing.errors, 1);
+  assert.equal(methods().includes('Runtime.runIfWaitingForDebugger'), false);
+  assert.equal(browser.calls.at(-1).method, 'Target.closeTarget');
+});
+
+test('page and frame routes start together, skip dedicated workers and drain failures before reporting', async () => {
+  const pageRoute = Promise.withResolvers(), frameRoute = Promise.withResolvers();
+  const browser = fakeBrowser((method, session) => {
+    if (method === 'Fetch.enable') return (session === 'page' ? pageRoute : frameRoute).promise;
+  });
+  const page = await openPage(browser);
+  await browser.emit(attached('page', 'frame', 'iframe'));
+  await browser.emit(attached('page', 'worker'));
+  let finished = false;
+  const routing = assert.rejects(page.setFetch([{ urlPattern: '*' }], { strict: true }), /page failed/).then(() => { finished = true; });
+  assert.deepEqual(browser.calls.filter(c => c.method === 'Fetch.enable').map(c => c.sessionId), ['page', 'frame']);
+  pageRoute.reject(Error('page failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  frameRoute.reject(Error('frame failed'));
+  await routing;
+  assert.equal(page.routing.errors, 2);
+});
+
+test('losing an ancestor during attachment stops later setup, clears ownership and records the routing failure', async () => {
+  const network = Promise.withResolvers();
+  const browser = fakeBrowser((method, session) => {
+    if (method === 'Network.enable' && session === 'nested') return network.promise;
+  });
+  const page = await openPage(browser, { timeZone: 'UTC', headers: { actor: 'test' } });
+  await page.setFetch([{ urlPattern: '*' }], { strict: true });
+  await browser.emit(attached('page', 'frame', 'iframe'));
+  const opening = browser.emit(attached('frame', 'nested'));
+  assert.equal(page.owns('nested'), true);
+  await browser.emit(detach('page', 'frame'));
+  assert.equal(page.owns('nested'), false);
+  network.resolve();
+  await opening;
+  assert.deepEqual(browser.calls.filter(c => c.sessionId === 'nested').map(c => c.method), ['Network.enable']);
+  assert.equal(page.routing.errors, 1);
+  assert.equal(page.owns('page'), true);
+  await browser.emit(detach(undefined, 'page'));
+  assert.equal(page.owns('page'), false);
+  const count = browser.calls.length;
+  await assert.rejects(page.evaluate('1'), /session detached/);
+  assert.equal(browser.calls.length, count);
+  assert.equal(browser.listeners.size, 0);
 });

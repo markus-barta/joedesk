@@ -30,18 +30,23 @@ test('gross exposure combines symbols across desks, counts outcomes per row and 
     breadth: { up: 2, down: 1, flat: 1, unknown: 0 },
   });
   assert.deepEqual(cell, before);
-  assert.match(words(cell), /4 open across 3 symbols.*€ 100,00.*AAA € 40,00 \(40 %\).*2 up · 1 down · 1 flat/);
-  assert.doesNotMatch(words(cell), /CLOSED|SXR8|TSLA/);
+  const text = words(cell);
+  assert.match(text, /4 open across 3 symbols.*€ 100,00.*AAA € 40,00 \(40 %\).*2 up · 1 down · 1 flat/);
+  assert.doesNotMatch(text, /CLOSED|SXR8|TSLA/);
 });
 
 test('the 35% boundary uses exact units even when both shares display as 35%', () => {
   const cell = fresh(row('B', '35', '1'), row('A', '35', '-1'), row('C', '30', '0'));
-  assert.equal(openExposure(cell).largest.symbol, 'A', 'ties are independent of feed order');
+  const tied = openExposure(cell).largest;
+  assert.equal(tied.symbol, 'A', 'ties are independent of feed order');
+  assert.equal(tied.concentrated, false);
   assert.equal(render(cell).querySelector('.tone-warn'), null);
   cell.value[0].marketValue.amount = '35.00000001';
-  assert.equal(openExposure(cell).largest.symbol, 'B');
-  assert.match(words(cell), />35 %/);
-  assert.match(render(cell).querySelector('.tone-warn').textContent, /Concentrated/);
+  const above = openExposure(cell).largest, strip = render(cell);
+  assert.equal(above.symbol, 'B');
+  assert.equal(above.concentrated, true);
+  assert.match(strip.textContent.replace(/\s+/g, ' ').trim(), />35 %/);
+  assert.match(strip.querySelector('.tone-warn').textContent, /Concentrated/);
   assert.match(words(fresh(row('A', '100', '1'), row('B', '0.001', '1'))), />99,99 %/);
 });
 
@@ -49,10 +54,11 @@ test('values round once after addition, flat follows the row and a zero total ha
   const exact = fresh(row('AAA', '9007199254740993.004', '-0.00499999'), row('AAA', '0.001', '-0.005', 'joe'));
   assert.match(words(exact), /2 open across 1 symbol .*€ 9\.007\.199\.254\.740\.993,01.*100 %.*1 down · 1 flat/);
   const zero = fresh(row('ZERO', '0', '0'));
-  assert.equal(openExposure(zero).total, 0n);
-  assert.equal(openExposure(zero).largest, null);
-  assert.match(words(zero), /€ 0,00.*1 flat/);
-  assert.doesNotMatch(words(zero), /Largest|%|Concentrated/);
+  const summary = openExposure(zero), text = words(zero);
+  assert.equal(summary.total, 0n);
+  assert.equal(summary.largest, null);
+  assert.match(text, /€ 0,00.*1 flat/);
+  assert.doesNotMatch(text, /Largest|%|Concentrated/);
 });
 
 test('missing or untrusted values withhold the total and ranking independently of open results', () => {
@@ -60,10 +66,11 @@ test('missing or untrusted values withhold the total and ranking independently o
   for (const change of [{ marketValue: undefined }, { marketValue: null, reasons: { marketValue: 'position_stale' } },
     { reasons: { marketValue: 'retained_values' } }, { quantity: null, reasons: { quantity: 'not_exact_yet' } }]) {
     const cell = fresh(priced, { ...other, ...change });
-    assert.equal(openExposure(cell).total, null);
-    assert.equal(openExposure(cell).largest, null);
-    assert.match(words(cell), /Total unavailable.*1 up · 1 down/);
-    assert.doesNotMatch(words(cell), /Largest|€|%|Concentrated/);
+    const summary = openExposure(cell), text = words(cell);
+    assert.equal(summary.total, null);
+    assert.equal(summary.largest, null);
+    assert.match(text, /Total unavailable.*1 up · 1 down/);
+    assert.doesNotMatch(text, /Largest|€|%|Concentrated/);
   }
   const partial = { ...other, openPnl: null, reasons: { openPnl: 'open_pnl_unavailable' } };
   assert.match(words(fresh(priced, partial)), /€ 350,00.*1 up · 1 unknown/);
@@ -71,12 +78,25 @@ test('missing or untrusted values withhold the total and ranking independently o
 });
 
 test('malformed amounts and missing currencies cannot become money or flat results', () => {
-  for (const invalid of [money('NaN'), money(''), money(0), { amount: '20' }, { currency: 'EUR' }]) {
+  for (const invalid of [money('NaN'), money(''), money(0), money('1e3'), money('0.000000001'),
+    money('10', 'eur'), { amount: '20' }, { currency: 'EUR' }]) {
     const summary = openExposure(fresh(row('AAA', '10', '1'),
       { ...row('BBB', '20', '0'), marketValue: invalid, openPnl: invalid }));
     assert.equal(summary.total, null);
     assert.equal(summary.largest, null);
     assert.deepEqual(summary.breadth, { up: 1, down: 0, flat: 0, unknown: 1 });
+  }
+});
+
+test('malformed quantities never pass as closed rows or contribute a partial total', () => {
+  for (const quantity of [0, '', '0e0', '0.000000000']) {
+    const cell = fresh(row('AAA', '1', '1'), { ...row('BBB', '5', '-1'), quantity });
+    const summary = openExposure(cell);
+    assert.equal(summary.count, 2);
+    assert.equal(summary.issue, 'size');
+    assert.equal(summary.total, null);
+    assert.equal(summary.largest, null);
+    assert.equal(cell.value[1].quantity, quantity);
   }
 });
 

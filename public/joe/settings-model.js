@@ -5,11 +5,11 @@
 // function here can produce anything but mode "paper".
 import { age, digits, money, NB } from './format.js';
 import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
-import { observedInterval, toColumns } from './history-model.js';
-import { fmtDM, viennaDate } from './results-model.js';
+import { observedInterval, toColumns, validMillis } from './history-model.js';
+import { fmtDM, viennaDate, viennaMidnight } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
-import { validInstant } from './contracts/schema-validator.mjs';
-import { validateBoardSettings } from './board-settings-validation.js';
+import { validDate, validInstant } from './contracts/schema-validator.mjs';
+import { boardSettingsDiagnostics, validateBoardSettings } from './board-settings-validation.js';
 
 const FRESHNESS_LABELS = {
   data: 'Board data', history: 'History', results: 'Results', 'fleet-config': 'Fleet config', gateway: 'Broker check',
@@ -93,13 +93,14 @@ function coverageRange(from, to) {
 // Count Vienna dates with readings, including partial days. History already
 // knows which long intervals stayed continuous through compaction.
 export function historyCoverageSummary(historyState) {
+  if (historyState?.reason === 'auth_required' || historyState?.state === 'unavailable') return null;
   const { columns, points } = historyState?.value ?? {};
   const cols = columns ?? (Array.isArray(points) && points.every(p => validInstant(p?.t)) ? toColumns(points) : null);
-  if (!cols?.n || cols.t?.length !== cols.n) return null;
+  if (!Number.isSafeInteger(cols?.n) || cols.n <= 0 || cols.t?.length !== cols.n) return null;
 
   let days = 0, firstDate, lastDate, gapCount = 0;
   for (let i = 0; i < cols.n; i++) {
-    if (!Number.isFinite(cols.t[i])) return null;
+    if (!validMillis(cols.t[i]) || (i && cols.t[i] <= cols.t[i - 1])) return null;
     const date = viennaDate(cols.t[i]);
     firstDate ??= date;
     if (date !== lastDate) days++;
@@ -116,27 +117,38 @@ export function historyCoverageSummary(historyState) {
 // Daily equity readings can extend beyond the first and last trade.
 export function resultsCoverageSummary(resultsState) {
   if (resultsState?.reason === 'auth_required' || resultsState?.state === 'unavailable') return null;
-  const { trades, index } = resultsState?.value ?? resultsState ?? {};
+  const value = resultsState?.value ?? resultsState ?? {};
+  const { trades, index } = value;
   const cols = index?.trades;
   if (cols) {
-    if (!Number.isSafeInteger(cols.n) || cols.closedAt?.length !== cols.n || cols.desk?.length !== cols.n) return null;
+    if (!Number.isSafeInteger(cols.n) || cols.n < 0 || cols.closedAt?.length !== cols.n || cols.desk?.length !== cols.n) return null;
   } else if (!Array.isArray(trades)) return null;
 
+  // Match Results' inclusive report window. A bare trade list can omit either bound.
+  const { trackingStart, generatedAt, receivedAt } = index?.meta ?? value;
+  if ((trackingStart !== undefined && !validDate(trackingStart)) ||
+      [generatedAt, receivedAt].some(t => t !== undefined && !validInstant(t))) return null;
+  const start = trackingStart ? viennaMidnight(trackingStart) : -Infinity;
+  const cutoff = Math.min(generatedAt ? Date.parse(generatedAt) : Infinity, receivedAt ? Date.parse(receivedAt) : Infinity);
   const n = cols?.n ?? trades.length;
-  if (!n) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
   const desks = new Set();
-  let count = 0, first = Infinity, last = -Infinity;
+  let count = 0, first = Infinity, last = -Infinity, hasValidClose = false;
   for (let i = 0; i < n; i++) {
+    if (cols && !Number.isInteger(cols.desk[i])) return null;
     const desk = cols ? DESK_IDS[cols.desk[i]] : trades[i]?.desk;
+    if (cols && (!desk || !validMillis(cols.closedAt[i]))) return null;
     if (!DESK_IDS.includes(desk) || (!cols && !validInstant(trades[i].closedAt))) continue;
     const closed = cols ? cols.closedAt[i] : Date.parse(trades[i].closedAt);
     if (!Number.isFinite(closed)) continue;
+    hasValidClose = true;
+    if (closed < start || closed > cutoff) continue;
     count++;
     desks.add(desk);
     first = Math.min(first, closed);
     last = Math.max(last, closed);
   }
-  if (!count) return null;
+  if (n && !hasValidClose) return null;
+  if (!count) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
   const deskCount = desks.size, from = viennaDate(first), to = viennaDate(last);
   const total = `${digits(count, 0)}${NB}closed paper trade${count === 1 ? '' : 's'}`;
   const scope = deskCount === 1 ? `on 1${NB}desk` : `across ${deskCount}${NB}desks`;
@@ -212,24 +224,35 @@ export function accountStartRow(snapshot) {
 export function accountStartDraft(start) {
   return { amount: start ? String(start.amountEur) : '', date: start?.date ?? '', clear: false };
 }
+// A new read can reorder JSON fields without changing the saved value.
+export const accountStartBase = start => JSON.stringify(start && [start.amountEur, start.date]);
 export function reviewAccountStart(draft, snapshot) {
   if (!accountStartRow(snapshot).editable) return { error: 'Refresh the saved account start before reviewing.' };
   const amount = String(draft.amount ?? '').trim().replace(',', '.');
-  const errors = {};
-  if (!draft.clear) {
-    if (!/^\d+(?:\.\d{1,2})?$/.test(amount)) errors.amount = 'Enter a positive EUR amount with at most two decimal places; use a decimal point or comma, without grouping.';
-    else {
-      const error = validateBoardSettings({ accountStart: { amountEur: Number(amount), date: '2000-01-01' } });
-      if (error) errors.amount = error;
-    }
-    const error = validateBoardSettings({ accountStart: { amountEur: 1, date: draft.date } });
-    if (error) errors.date = error;
+  const amountEur = /^-?\d+(?:\.\d{1,2})?$/.test(amount) ? Number(amount) : null;
+  const value = { accountStart: draft.clear ? null : { amountEur, date: draft.date } };
+  const diagnostics = boardSettingsDiagnostics(value);
+  // Near the safe-cent limit, different decimal inputs can become the
+  // same Number. Require the exact cents to survive JSON serialization.
+  if (!draft.clear && !diagnostics.some(issue => issue.path === 'accountStart.amountEur')) {
+    if (canonicalDecimal(amount) !== String(amountEur)) diagnostics.unshift({ path: 'accountStart.amountEur',
+      reason: 'Enter a smaller EUR amount so the exact cents can be saved.' });
   }
-  if (Object.keys(errors).length) return { error: Object.values(errors)[0], errors };
-  const value = { accountStart: draft.clear ? null : { amountEur: Number(amount), date: draft.date } };
+  if (diagnostics.length) {
+    const errors = {};
+    for (const issue of diagnostics) {
+      const field = issue.path === 'accountStart.amountEur' ? 'amount' : 'date';
+      if (field === 'amount' && amountEur === null)
+        issue.reason = 'Enter a positive EUR amount with at most two decimal places. Use a decimal point or comma, without grouping.';
+      errors[field] = issue.reason;
+    }
+    return { error: diagnostics[0].reason, errors, diagnostics };
+  }
   const replacing = ['missing', 'invalid', 'unreadable'].includes(snapshot.reason);
-  if (!replacing && JSON.stringify(value.accountStart) === JSON.stringify(snapshot.accountStart)) return { error: 'Account start matches the saved value.' };
-  return { value, base: JSON.stringify(snapshot.accountStart),
+  const changedFields = replacing || Boolean(value.accountStart) !== Boolean(snapshot.accountStart) ? ['accountStart']
+    : ['amountEur', 'date'].filter(key => value.accountStart?.[key] !== snapshot.accountStart?.[key]).map(key => `accountStart.${key}`);
+  if (!changedFields.length) return { error: 'Account start matches the saved value.' };
+  return { value, base: accountStartBase(snapshot.accountStart), baseReason: snapshot.reason, changedFields,
     before: draft.clear && replacing ? `Replace the ${snapshot.reason} account start with 'not set'.` : accountStartRow(snapshot).text,
     after: accountStartRow({ ...value, reason: value.accountStart ? null : 'unset' }).text };
 }
@@ -238,6 +261,7 @@ export const PREVIEW_KEY = 'joe-fleet-config-preview-v1';
 // The two kept holdings the settings format requires; never removable.
 export const KEEP_FLOOR = Object.freeze(['SXR8', 'TSLA']);
 export const MAX_WINDOWS = 32;
+export const MAX_WINDOW_DESKS = 32;
 const ROUTINE_ID = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/;
 const SYMBOL = /^[A-Z0-9][A-Z0-9._-]{0,15}$/;
 const HHMM = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
@@ -246,6 +270,7 @@ export const DAYS = Object.freeze(['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'su
 export const DAY_NAME = Object.freeze({ mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun' });
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
 export const DESK_NAME = Object.freeze({ j: 'J', joe: 'Joe', joel: 'Joel' });
+export const deskName = id => Object.hasOwn(DESK_NAME, id) ? DESK_NAME[id] : id;
 export const POLICY = Object.freeze({ run_normally: 'Run normally', slow_nonessential: 'Slow down nonessential work', park_nonessential: 'Park nonessential work' });
 
 // Every group in the spec's order, with today's labels, help and editability
@@ -354,11 +379,16 @@ function set(o, path, value) {
   cursor[parts.at(-1)] = value;
 }
 export const vnum = rev => (typeof rev === 'string' && /^fc-\d{6}$/.test(rev) ? Number(rev.slice(3)) : null);
-export const nextRev = rev => (vnum(rev) === null ? null : `fc-${String(vnum(rev) + 1).padStart(6, '0')}`);
+export const nextRev = rev => (vnum(rev) === null || rev === 'fc-999999' ? null : `fc-${String(vnum(rev) + 1).padStart(6, '0')}`);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---------- Draft values: each editable field as the text its control holds ----------
 export const keepExtras = keep => (Array.isArray(keep) ? keep.filter(s => !KEEP_FLOOR.includes(s)) : []);
+function canonicalDecimal(text) {
+  const [whole, fraction = ''] = text.split('.');
+  const tail = fraction.replace(/0+$/, '');
+  return whole.replace(/^0+(?=\d)/, '') + (tail ? `.${tail}` : '');
+}
 // The complete normalized decimal for a cap, without exponent notation.
 function capDecimal(n) {
   const [coefficient, exponent = '0'] = String(n).split('e');
@@ -376,27 +406,73 @@ export function rawOf(field, config) {
 }
 export const valuesOf = config => Object.fromEntries(EDITABLE.map(key => [key, rawOf(FIELD[key], config)]));
 
-// Today's validation (parsedFleetFieldValue): a parsed value, or an Error
-// with the message its field shows. A wake window's Error also says which
-// window and which of its controls (`at`).
+// Diagnostics use zero-based paths into the candidate. Only pass known-safe
+// context here, never a raw draft, free text, unknown key or JSON parse error.
+function diagnostic(path, reason, value) {
+  return value === undefined ? { path, reason } : { path, reason, value };
+}
+function invalidField(diagnostics, at = null) {
+  return Object.assign(new Error(diagnostics[0].reason), { diagnostics, at });
+}
+const routineId = v => typeof v === 'string' && v.length <= 64 && ROUTINE_ID.test(v);
+const clockContext = v => typeof v === 'string' && /^\d{1,2}:\d{1,2}$/.test(v) ? v : undefined;
+const WINDOW_KEYS = Object.freeze(['id', 'days', 'from', 'until', 'desks']);
+
+function parseWindows(key, value) {
+  let windows;
+  try { windows = JSON.parse(value); } catch {
+    throw invalidField([diagnostic(key, 'The wake windows could not be read. Reload Settings and try again.')]);
+  }
+  if (!Array.isArray(windows)) throw invalidField([diagnostic(key, 'Wake windows must be a list.')]);
+  if (windows.length > MAX_WINDOWS) throw invalidField([diagnostic(key, `Use at most ${MAX_WINDOWS} wake windows.`, windows.length)]);
+
+  const diagnostics = [], ids = new Map();
+  let at = null;
+  windows.forEach((w, i) => {
+    const name = `Wake window ${i + 1}`, path = `${key}[${i}]`;
+    function report(part, reason, context, index) {
+      if (!diagnostics.length && part) at = { window: i, part };
+      const target = part ? `${path}.${part}` : path;
+      diagnostics.push(diagnostic(index === undefined ? target : `${target}[${index}]`, `${name} ${reason}`, context));
+    }
+    if (!w || typeof w !== 'object' || Array.isArray(w)) {
+      report(null, 'must be an object with a name, days, times and desks.');
+      return;
+    }
+    if (!routineId(w.id)) report('id', 'needs a lowercase name, for example us-session.');
+    else if (ids.has(w.id)) report('id', `has the same name as wake window ${ids.get(w.id) + 1}. Choose a unique name.`);
+    else ids.set(w.id, i);
+
+    function checkList(part, item, limit, valid, safeValues, hint) {
+      const entries = w[part];
+      if (!Array.isArray(entries)) return report(part, `needs a list of ${part}.`);
+      if (!entries.length) return report(part, `needs at least one ${item}.`);
+      if (entries.length > limit) return report(part, `can have at most ${limit} ${part}.`, entries.length);
+      const seen = new Map();
+      entries.forEach((entry, j) => {
+        if (!valid(entry)) report(part, `has an invalid ${item} at position ${j + 1}. ${hint}`, undefined, j);
+        else if (seen.has(entry)) report(part, `repeats the ${item} at position ${seen.get(entry) + 1}. Remove the duplicate at position ${j + 1}.`,
+          safeValues.includes(entry) ? entry : undefined, j);
+        else seen.set(entry, j);
+      });
+    }
+    checkList('days', 'day', DAYS.length, d => DAYS.includes(d), DAYS, 'Use mon, tue, wed, thu, fri, sat or sun.');
+    for (const part of ['from', 'until']) {
+      if (typeof w[part] !== 'string' || !HHMM.test(w[part])) report(part, 'times must use 24-hour time like 15:25.', clockContext(w[part]));
+    }
+    checkList('desks', 'desk', MAX_WINDOW_DESKS, routineId, DESK_IDS, 'Use a lowercase desk ID of up to 64 characters.');
+    if (Object.keys(w).some(k => !WINDOW_KEYS.includes(k))) report(null, 'accepts only id, days, from, until and desks.');
+  });
+  if (diagnostics.length) throw invalidField(diagnostics, at);
+  return windows.map(w => ({ id: w.id, days: DAYS.filter(d => w.days.includes(d)), from: w.from, until: w.until, desks: w.desks.slice() }));
+}
+
+// Preserve the first message and control for the editor. Review can also
+// show all the problems in one schedule without reparsing the draft.
 export function parseField(field, raw) {
   const value = String(raw ?? '').trim();
-  const fail = (message, at = null) => { throw Object.assign(new Error(message), { at }); };
-  if (field.type === 'windows') {
-    let windows;
-    try { windows = JSON.parse(value); } catch { fail('The wake windows could not be read. Reload Settings and try again.'); }
-    if (!Array.isArray(windows)) fail('The wake windows could not be read. Reload Settings and try again.');
-    if (windows.length > MAX_WINDOWS) fail(`Use at most ${MAX_WINDOWS} wake windows.`);
-    windows.forEach((w, i) => {
-      const name = `Wake window ${i + 1}`;
-      if (!w || typeof w !== 'object' || Array.isArray(w) || typeof w.id !== 'string' || w.id.length > 64 || !ROUTINE_ID.test(w.id)) fail(`${name} needs a lowercase name, for example us-session.`, { window: i, part: 'id' });
-      if (!Array.isArray(w.days) || !w.days.length || w.days.length > 7 || new Set(w.days).size !== w.days.length || w.days.some(d => !DAYS.includes(d))) fail(`${name} needs at least one day.`, { window: i, part: 'days' });
-      if (!HHMM.test(w.from ?? '') || !HHMM.test(w.until ?? '')) fail(`${name} times must use 24-hour time like 15:25.`, { window: i, part: HHMM.test(w.from ?? '') ? 'until' : 'from' });
-      if (!Array.isArray(w.desks) || !w.desks.length || w.desks.length > 32 || new Set(w.desks).size !== w.desks.length || w.desks.some(d => typeof d !== 'string' || d.length > 64 || !ROUTINE_ID.test(d))) fail(`${name} needs at least one desk.`, { window: i, part: 'desks' });
-      if (Object.keys(w).some(k => !['id', 'days', 'from', 'until', 'desks'].includes(k))) fail(`${name} could not be read. Reload Settings and try again.`);
-    });
-    return windows.map(w => ({ id: w.id, days: DAYS.filter(d => w.days.includes(d)), from: w.from, until: w.until, desks: w.desks.slice() }));
-  }
+  const fail = (reason, context, path = field.key) => { throw invalidField([diagnostic(path, reason, context)]); };
+  if (field.type === 'windows') return parseWindows(field.key, value);
   if (field.type === 'switch') {
     if (![field.x.on, field.x.off].includes(value)) fail(`${field.label} is invalid.`);
     return value;
@@ -404,24 +480,32 @@ export function parseField(field, raw) {
   if (field.type === 'int' || field.type === 'pct') {
     if (!/^-?[0-9]+$/.test(value)) fail(`${field.label} must be a whole number.`);
     const n = Number(value);
-    if (!Number.isSafeInteger(n) || n < field.x.min || n > field.x.max) fail(`${field.label} must be from ${field.x.min} to ${field.x.max}.`);
+    if (!Number.isSafeInteger(n) || n < field.x.min || n > field.x.max) fail(`${field.label} must be from ${field.x.min} to ${field.x.max}.`, Number.isSafeInteger(n) ? n : undefined);
     return n;
   }
   if (field.type === 'num') {
-    if (!/^(?:0|[1-9][0-9]*)(?:[.,][0-9]+)?$/.test(value)) fail(`${field.label} must be a number of euros, for example 250.`);
-    const n = Number(value.replace(',', '.'));
-    if (!Number.isFinite(n) || n < field.x.min || n > field.x.max) fail(`${field.label} must be from ${digits(field.x.min, 0)} to ${digits(field.x.max, 0)} euros.`);
+    if (!/^-?(?:0|[1-9][0-9]*)(?:[.,][0-9]+)?$/.test(value)) fail(`${field.label} must be a number of euros, for example 250.`);
+    const decimal = value.replace(',', '.'), n = Number(decimal);
+    if (!Number.isFinite(n) || value.startsWith('-') || n < field.x.min || n > field.x.max)
+      fail(`${field.label} must be from ${digits(field.x.min, 0)} to ${digits(field.x.max, 0)} euros.`, Number.isFinite(n) ? n : undefined);
+    if (canonicalDecimal(decimal) !== capDecimal(n)) fail(`${field.label} needs fewer significant digits to save it without rounding.`);
     return n;
   }
   if (field.type === 'symbols') {
     const extras = value.split(',').map(s => s.trim()).filter(Boolean);
-    if (extras.some(s => KEEP_FLOOR.includes(s))) fail(`SXR8 and TSLA are always kept; list only the other symbols.`);
-    if (extras.some(s => !SYMBOL.test(s)) || new Set(extras).size !== extras.length) fail(`${field.label} must be unique uppercase symbols separated by commas.`);
-    if (extras.length + KEEP_FLOOR.length > 64) fail(`${field.label} can hold at most 64 symbols.`);
+    const count = extras.length + KEEP_FLOOR.length;
+    if (count > 64) fail(`${field.label} can hold at most 64 symbols.`, count);
+    const seen = new Set();
+    extras.forEach((symbol, i) => {
+      const path = `${field.key}[${KEEP_FLOOR.length + i}]`;
+      if (KEEP_FLOOR.includes(symbol)) fail('SXR8 and TSLA are always kept; list only the other symbols.', symbol, path);
+      if (!SYMBOL.test(symbol) || seen.has(symbol)) fail(`${field.label} must be unique uppercase symbols separated by commas.`, undefined, path);
+      seen.add(symbol);
+    });
     return extras;
   }
-  if (field.type === 'time' && !HHMM.test(value)) fail(`${field.label} must use 24-hour time like 15:35.`);
-  if (field.type === 'routine' && (value.length > 64 || !ROUTINE_ID.test(value))) fail(`${field.label} must be a lowercase routine name, for example desk-watch.`);
+  if (field.type === 'time' && !HHMM.test(value)) fail(`${field.label} must use 24-hour time like 15:35.`, clockContext(value));
+  if (field.type === 'routine' && !routineId(value)) fail(`${field.label} must be a lowercase routine name, for example desk-watch.`);
   if (!value || value.length > 80 || !PRINTABLE.test(value)) fail(`${field.label} must be 1 to 80 plain characters.`);
   return value;
 }
@@ -465,7 +549,7 @@ export function display(field, raw) {
   if (field.type === 'windows') {
     try {
       const ws = JSON.parse(value);
-      return ws.length ? ws.map(w => `${w.id}: ${w.days.map(d => DAY_NAME[d] ?? d).join(', ')}, ${w.from} to ${w.until}, desks ${w.desks.map(d => DESK_NAME[d] ?? d).join(', ')}`).join('; ') : 'No wake windows';
+      return ws.length ? ws.map(w => `${w.id}: ${w.days.map(d => DAY_NAME[d] ?? d).join(', ')}, ${w.from} to ${w.until}, desks ${w.desks.map(deskName).join(', ')}`).join('; ') : 'No wake windows';
     } catch { return 'Unreadable wake windows'; }
   }
   if (field.type === 'num') {
@@ -495,7 +579,7 @@ export function savedText(field, raw) {
 }
 // A wake window as a phone shows it: its name and times, then its days and desks.
 export const windowLines = w => ({ id: w.id, times: `${w.from} to ${w.until}`,
-  rest: `${w.days.map(d => DAY_NAME[d] ?? d).join(', ')} · desks ${w.desks.map(d => DESK_NAME[d] ?? d).join(', ')}` });
+  rest: `${w.days.map(d => DAY_NAME[d] ?? d).join(', ')} · desks ${w.desks.map(deskName).join(', ')}` });
 
 // ---------- The edit flow ----------
 // state: { config: the saved settings the draft is based on, base, draft,
@@ -509,7 +593,7 @@ export const windowLines = w => ({ id: w.id, times: `${w.from} to ${w.until}`,
 export function editState(config = null) {
   const values = config ? valuesOf(config) : null;
   return { config, base: values, draft: values ? { ...values } : null, readAvailable: Boolean(config), readReason: null,
-    reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [], stranded: null, busy: false, outcome: null };
+    reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [], stranded: null, busy: false, outcome: null, requiredRev: null };
 }
 export const changes = s => (s.base ? changedKeys(s.base, s.draft) : []);
 export const isDirty = s => changes(s).length > 0;
@@ -518,7 +602,10 @@ export const isDirty = s => changes(s).length > 0;
 export const hasUnsentChanges = s => isDirty(s) || Boolean(s.stranded);
 const current = s => (s.base ? fingerprint(s.base, s.draft) : null);
 export const isConfirmed = s => isDirty(s) && s.confirmed !== null && s.confirmed === current(s);
-export const canSend = s => s.readAvailable && !s.latest && isConfirmed(s) && !s.busy;
+// A conflict or a stored write can name a newer version before its values
+// arrive. Editing away the outcome message must not lift that requirement.
+const awaitingRead = s => vnum(s.requiredRev) > vnum((s.latest ?? s.config)?.rev);
+export const canSend = s => s.readAvailable && !s.latest && !awaitingRead(s) && Boolean(nextRev(s.config?.rev)) && isConfirmed(s) && !s.busy;
 
 // A newer saved version replaces a clean draft. Under a draft in progress
 // nothing moves: the newer version waits as `latest`, an earlier review no
@@ -528,13 +615,15 @@ export function adopt(s, config, reason = null) {
   if (s.readAvailable !== available || s.readReason !== reason) {
     s = { ...s, readAvailable: available, readReason: reason, reviewed: null, confirmed: null };
   }
-  if (!config || s.busy || s.config === config) return s;
+  if (!config || s.config === config) return s;
+  if (s.requiredRev && vnum(config.rev) < vnum(s.requiredRev)) return s;
+  if (s.requiredRev) s = { ...s, requiredRev: null };
   if (s.config && isDirty(s)) {
     if (vnum(config.rev) <= vnum((s.latest ?? s.config).rev)) return s;
     return { ...s, latest: config, reviewed: null, confirmed: null };
   }
   // Just written: an older read in flight never replaces the version written.
-  if ((s.outcome?.ok || s.outcome?.stored) && vnum(config.rev) < vnum(s.outcome.rev)) return s;
+  if ((s.outcome?.ok || s.outcome?.stored) && vnum(config.rev) < vnum(s.config.rev)) return s;
   const values = valuesOf(config);
   return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, errors: {}, latest: null, overlap: [] };
 }
@@ -555,10 +644,86 @@ function rebase(s) {
   return { ...s, config: s.latest, base: values, draft: moved.draft, latest: null,
     overlap: [...new Set([...s.overlap, ...moved.overlap])], reviewed: null, confirmed: null, outcome: null };
 }
-// What is wrong with one draft value ({ message, at }), or null.
-function fieldError(key, raw) {
-  try { parseField(FIELD[key], raw); return null; }
-  catch (error) { return { message: error.message, at: error.at ?? null }; }
+function inspectField(key, raw) {
+  try { return { parsed: parseField(FIELD[key], raw) }; }
+  catch (error) {
+    if (!error.diagnostics) throw error;
+    return { error: { message: error.message, at: error.at }, diagnostics: error.diagnostics };
+  }
+}
+
+function membershipChanges(before, after) {
+  return {
+    added: after.filter(id => !before.includes(id)).sort(),
+    removed: before.filter(id => !after.includes(id)).sort(),
+  };
+}
+
+// Wake-window membership is the fleet format's per-desk schedule. Match by
+// ID so moving a window doesn't reassign any desk. Only a change of days or
+// times affects desks that stay in the same window.
+function scheduleChanges(before, after) {
+  const previous = new Map(before.map(w => [w.id, w]));
+  const current = new Map(after.map(w => [w.id, w]));
+  const changed = [];
+  for (const id of [...current.keys()].sort()) {
+    if (!previous.has(id)) continue;
+    const from = previous.get(id), to = current.get(id);
+    const fields = ['days', 'from', 'until', 'desks'].filter(part => Array.isArray(from[part])
+      ? from[part].length !== to[part].length || from[part].some(item => !to[part].includes(item))
+      : from[part] !== to[part]);
+    if (fields.length) changed.push({ id, fields });
+  }
+  const wakeWindows = { ...membershipChanges([...previous.keys()], [...current.keys()]), changed };
+  const deskOverrides = [];
+  const desks = new Set([...before, ...after].flatMap(w => w.desks));
+  const assigned = (windows, desk) => windows.filter(w => w.desks.includes(desk)).map(w => w.id);
+  for (const desk of [...desks].sort()) {
+    const oldIds = assigned(before, desk), newIds = assigned(after, desk);
+    const { added, removed } = membershipChanges(oldIds, newIds);
+    const updated = changed.filter(({ id, fields }) => oldIds.includes(id) && newIds.includes(id) && fields.some(f => f !== 'desks'));
+    if (added.length || removed.length || updated.length)
+      deskOverrides.push({ desk, added, removed, changed: updated.map(w => w.id) });
+  }
+  return { wakeWindows, deskOverrides };
+}
+
+// Review and the standalone summary share one validation and normalization
+// pass. Keep rejected controls as typed, but never copy them into the summary.
+function inspectChanges(base, raw) {
+  const draft = { ...raw }, errors = {}, diagnostics = [];
+  let keptSymbols = membershipChanges([], []);
+  let schedule = scheduleChanges([], []);
+  for (const key of changedKeys(base, raw)) {
+    const result = inspectField(key, raw[key]);
+    if (result.error) {
+      errors[key] = result.error;
+      diagnostics.push(...result.diagnostics);
+    } else draft[key] = rawFromParsed(FIELD[key], result.parsed);
+
+    const field = FIELD[key];
+    if (field.type !== 'windows' && field.type !== 'symbols') continue;
+    // Older saved schedules can contain duplicate IDs. Do not silently pick
+    // a winner, or prevent the operator from replacing an ambiguous list.
+    const saved = inspectField(key, base[key]);
+    if (saved.error) diagnostics.push(...saved.diagnostics.map(issue => ({ ...issue, source: 'base' })));
+    if (saved.error || result.error) {
+      if (field.type === 'symbols') keptSymbols = null;
+      else schedule = { wakeWindows: null, deskOverrides: null };
+    } else if (rawFromParsed(field, saved.parsed) === draft[key]) {
+      draft[key] = base[key]; // Same values, e.g. JSON properties in a different order.
+    } else if (field.type === 'symbols') keptSymbols = membershipChanges(saved.parsed, result.parsed);
+    else schedule = scheduleChanges(saved.parsed, result.parsed);
+  }
+  const summary = { changedFields: changedKeys(base, draft), keptSymbols, ...schedule, diagnostics };
+  return { draft, errors, summary };
+}
+
+// Inputs are the two editable value maps from editState. Field order follows
+// Settings, list differences use lexical ID order and exclude the kept floor.
+// A null list diff means a diagnostic prevented comparison on that field.
+export function summarizeChanges(base, draft) {
+  return inspectChanges(base, draft).summary;
 }
 // An edit never adds an error to a field Review changes has not refused; a
 // refused one keeps its error, in its current words, until its value is valid
@@ -568,7 +733,7 @@ export function edit(s, key, raw) {
   const draft = { ...s.draft, [key]: String(raw) };
   let errors = s.errors;
   if (errors[key]) {
-    const error = draft[key] === s.base[key] ? null : fieldError(key, draft[key]);
+    const error = draft[key] === s.base[key] ? null : inspectField(key, draft[key]).error;
     errors = Object.fromEntries(Object.entries({ ...errors, [key]: error }).filter(([, e]) => e));
   }
   return { ...s, draft, reviewed: null, confirmed: null, errors, outcome: null };
@@ -581,47 +746,55 @@ export function edit(s, key, raw) {
 export function review(s) {
   if (!s.base || s.busy) return { s, error: null, rows: [] };
   if (!s.readAvailable) return { s, error: 'The current fleet settings could not be checked. Reopen Settings to retry; your draft is kept.', rows: [] };
+  if (awaitingRead(s)) return { s, error: `Wait for version ${vnum(s.requiredRev)} before reviewing.`, rows: [] };
   s = rebase(s);
-  const draft = { ...s.draft }, errors = {};
-  for (const key of changedKeys(s.base, s.draft)) {
-    const error = fieldError(key, draft[key]);
-    if (error) errors[key] = error;
-    else draft[key] = rawFromParsed(FIELD[key], parseField(FIELD[key], draft[key]));
-  }
+  if (!nextRev(s.config.rev)) return { s, error: 'The fleet version limit has been reached.', rows: [] };
+  const { draft, errors, summary } = inspectChanges(s.base, s.draft);
   const [invalid] = Object.keys(errors);
-  if (invalid) return { s: { ...s, reviewed: null, confirmed: null, errors }, error: errors[invalid].message, invalid, rows: [] };
+  if (invalid) return { s: { ...s, reviewed: null, confirmed: null, errors }, error: errors[invalid].message, invalid, rows: [], summary };
   const next = { ...s, draft, confirmed: null, errors };
-  const keys = changedKeys(next.base, draft);
-  if (!keys.length) return { s: { ...next, reviewed: null }, error: 'Your draft matches the saved settings.', rows: [] };
-  return { s: { ...next, reviewed: fingerprint(next.base, draft) }, error: null,
+  const keys = summary.changedFields;
+  if (!keys.length) return { s: { ...next, reviewed: null }, error: 'Your draft matches the saved settings.', rows: [], summary };
+  return { s: { ...next, reviewed: fingerprint(next.base, draft) }, error: null, summary,
     rows: keys.map(key => ({ key, label: FIELD[key].label, before: display(FIELD[key], next.base[key]), after: display(FIELD[key], draft[key]), overlap: next.overlap.includes(key) })) };
 }
 export function confirm(s, ticked) {
-  if (!s.readAvailable || !ticked || !s.reviewed || s.reviewed !== current(s) || !isDirty(s)) return s;
+  if (s.busy || s.latest || awaitingRead(s) || !s.readAvailable || !ticked || !s.reviewed || s.reviewed !== current(s) || !isDirty(s)) return s;
   return { ...s, confirmed: s.reviewed };
 }
-export const start = s => ({ ...s, busy: true, outcome: null });
+export const start = s => canSend(s) ? { ...s, busy: true, outcome: null } : s;
 // After a send: success adopts the written settings (validated by the caller
 // against the shared contract); failure keeps the draft, unconfirmed. Stored
 // with an unfinished change-log entry: the reviewed draft is what the shared
 // file now holds, so it shows as saved until that version is read back.
 export function finish(s, result) {
+  // Reads received during the write were held beside the locked draft.
+  // Never replace a newer read with an earlier POST receipt.
+  const latest = s.latest;
   if (result.ok) {
-    const values = valuesOf(result.config);
-    return { ...s, config: result.config, base: values, draft: { ...values }, reviewed: null, confirmed: null, latest: null, overlap: [], busy: false,
+    const config = vnum(latest?.rev) > vnum(result.config.rev) ? latest : result.config;
+    const values = valuesOf(config);
+    return { ...s, config, base: values, draft: { ...values }, reviewed: null, confirmed: null, latest: null, overlap: [], busy: false,
       outcome: { ok: true, rev: result.config.rev, keys: result.keys } };
   }
   if (result.stored) {
-    return { ...s, base: { ...s.draft }, busy: false, reviewed: null, confirmed: null, latest: null, overlap: [],
+    const stored = { ...s, base: { ...s.draft }, busy: false, reviewed: null, confirmed: null, latest: null, overlap: [], requiredRev: result.rev,
       outcome: { ok: false, stored: true, rev: result.rev, keys: result.keys, reason: result.reason } };
+    return latest ? adopt(stored, latest, s.readReason) : stored;
   }
-  return { ...s, busy: false, reviewed: null, confirmed: null, outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason, currentRev: result.currentRev ?? null } };
+  return { ...s, busy: false, reviewed: null, confirmed: null, requiredRev: result.currentRev ?? null,
+    outcome: { ok: false, rev: s.config?.rev ?? null, keys: result.keys, reason: result.reason, currentRev: result.currentRev ?? null } };
 }
 // Discard throws away the changes on the page. A stranded stored draft is not
 // among them: it goes only when there is nothing else to discard. Right after a
 // send only it goes: the page keeps the version written, which may be unread.
 export function discard(s, config) {
+  if (s.busy) return s;
   if (!isDirty(s) && s.outcome) return { ...s, stranded: null };
+  const newest = s.latest ?? s.config;
+  if (vnum(newest?.rev) > vnum(config?.rev)) config = newest;
+  if (awaitingRead(s) && vnum(config?.rev) < vnum(s.requiredRev))
+    return { ...s, draft: { ...s.base }, errors: {}, reviewed: null, confirmed: null, overlap: [], outcome: null };
   const fresh = editState(config ?? s.config);
   return { ...fresh, readAvailable: s.readAvailable, readReason: s.readReason, stranded: isDirty(s) ? s.stranded : null, outcome: null };
 }
@@ -629,7 +802,8 @@ export function discard(s, config) {
 // What the server's answer means (status and body as received).
 export function sendOutcome(status, body, attemptedKeys) {
   if (status === 200 && body?.ok === true && body.config && typeof body.rev === 'string') {
-    const keys = Array.isArray(body.action?.changedKeys) && body.action.changedKeys.length ? body.action.changedKeys : attemptedKeys;
+    const changed = body.action?.changedKeys;
+    const keys = Array.isArray(changed) && changed.length && changed.every(key => typeof key === 'string') ? changed : attemptedKeys;
     return { ok: true, config: body.config, rev: body.rev, keys };
   }
   if (status === 0) return { ok: false, keys: attemptedKeys, reason: 'the board server did not answer' };
@@ -667,7 +841,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
   if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : 'editing starts once they arrive', buttons: off };
   if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: strandedNote(s), buttons: off };
   // A send refused for a newer version: Review waits until that one is read.
-  const newer = s.outcome?.currentRev ?? null, awaiting = newer !== null && vnum(newer) > vnum((s.latest ?? s.config).rev);
+  const newer = s.outcome?.currentRev ?? null, awaiting = awaitingRead(s);
   const buttons = { discard: n > 0 || Boolean(s.stranded), save: n > 0, review: n > 0 && !awaiting, send: canSend(s) };
   const noted = b => (s.stranded ? { ...b, rest: `${b.rest}${/[.!?]$/.test(b.rest) ? '' : '.'} ${strandedNote(s)}` } : b);
   const kept = rev => `${n === 1 ? 'your change is kept; review it' : `your ${n} changes are kept; review them`} against version ${vnum(rev)}`;
@@ -691,6 +865,7 @@ export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason
       buttons: { ...off, discard: buttons.discard, save: buttons.save } });
   }
   if (outcome) return noted(outcome);
+  if (awaiting) return noted({ tone: 'warn', state: 'outdated', lead: `Waiting for version ${vnum(s.requiredRev)}`, rest: 'Reopen Settings to retry.', buttons });
   if (!n && s.stranded) return { tone: 'warn', state: 'stranded', lead: 'Saved draft not shown', rest: `${strandedWords(s)}. Kept in this browser until you discard or replace it.`, buttons: { ...off, discard: true } };
   if (!n) return { tone: 'ok', state: 'clean', lead: 'No changes', rest: `version ${v} is current`, buttons };
   const errors = Object.values(s.errors);
@@ -709,14 +884,13 @@ export const previewPayload = s => JSON.stringify({ baseRev: s.config.rev, base:
 // the switch's two values, or a list of wake windows the editor can draw.
 // Review changes still validates the content.
 const LINE = /^[^\x00-\x1f\x7f]*$/;
-const WINDOW_KEYS = Object.freeze(['id', 'days', 'from', 'until', 'desks']);
 export function windowsOf(raw) {
   let ws;
   try { ws = JSON.parse(raw); } catch { return null; }
   const line = v => typeof v === 'string' && LINE.test(v);
   const shaped = w => w && typeof w === 'object' && !Array.isArray(w) && Object.keys(w).length === WINDOW_KEYS.length && WINDOW_KEYS.every(k => Object.hasOwn(w, k)) &&
     line(w.id) && line(w.from) && line(w.until) && Array.isArray(w.days) && w.days.length <= DAYS.length && w.days.every(d => DAYS.includes(d)) &&
-    Array.isArray(w.desks) && w.desks.length <= 32 && w.desks.every(line);
+    Array.isArray(w.desks) && w.desks.length <= MAX_WINDOW_DESKS && w.desks.every(line);
   return Array.isArray(ws) && ws.length <= MAX_WINDOWS && ws.every(shaped) ? ws : null;
 }
 function draftValueOk(field, v) {
@@ -775,12 +949,24 @@ const REASON_WORDS = Object.freeze({
   json_rejected: 'the request was malformed', envelope_rejected: 'the request was malformed', config_unavailable: 'the saved settings could not be read',
 });
 const ACTION_KEYS = ['id', 'at', 'actor', 'revBefore', 'revAfter', 'changedKeys', 'outcome', 'reason'];
+const actionKeys = new Set([...KEY_NAMES.keys()].filter(key => !/^(?:tools|secretSlots)\./.test(key))
+  .concat('tools.[read-only]', 'secretSlots.[redacted]'));
 export function acceptActions(payload) {
-  if (!payload || payload.schema !== 'inspr.joe.fleet-config.actions.v1' || !Array.isArray(payload.entries) || payload.entries.length > 200) return null;
-  const ok = e => e && typeof e === 'object' && ACTION_KEYS.every(k => Object.hasOwn(e, k)) && Number.isFinite(Date.parse(e.at)) &&
-    ['pending', 'success', 'failure'].includes(e.outcome) && Array.isArray(e.changedKeys) && e.changedKeys.every(k => typeof k === 'string' && /^[A-Za-z0-9.[\]-]{1,40}$/.test(k)) &&
+  if (payload?.schema !== 'inspr.joe.fleet-config.actions.v1' || Object.keys(payload).length !== 2 ||
+      !Object.hasOwn(payload, 'schema') || !Object.hasOwn(payload, 'entries') ||
+      !Array.isArray(payload.entries) || payload.entries.length > 200) return null;
+  const ok = e => e && typeof e === 'object' && Object.keys(e).length === ACTION_KEYS.length && ACTION_KEYS.every(k => Object.hasOwn(e, k)) &&
+    typeof e.id === 'string' && /^fa-\d+-[a-f0-9]{8}$/.test(e.id) && validInstant(e.at) &&
+    typeof e.reason === 'string' && Object.hasOwn(REASON_WORDS, e.reason) &&
+    e.outcome === (e.reason === 'write_started' ? 'pending' : e.reason === 'propagated' ? 'success' : 'failure') &&
+    Array.isArray(e.changedKeys) && e.changedKeys.length <= 24 && new Set(e.changedKeys).size === e.changedKeys.length &&
+    !e.changedKeys.includes(undefined) && e.changedKeys.every(k => actionKeys.has(k)) &&
     typeof e.actor === 'string' && /^[A-Za-z0-9][A-Za-z0-9@._+-]{0,159}$/.test(e.actor) && [e.revBefore, e.revAfter].every(r => r === null || vnum(r) !== null);
-  if (!payload.entries.every(ok)) return null;
+  const ids = new Set();
+  for (const entry of payload.entries) {
+    if (!ok(entry) || ids.has(entry.id)) return null;
+    ids.add(entry.id);
+  }
   return payload.entries.slice().reverse();
 }
 export function actionView(e) {

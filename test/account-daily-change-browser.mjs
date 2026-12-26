@@ -1,10 +1,12 @@
 // Run separately with node --test against the loopback paper board in Chrome.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { ACTOR, NOW, advance, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { THEMES, VIEWPORTS, configure, load, screenshot, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { THEMES, VIEWPORTS, configure, functionalWaits, load, screenshot, settle, waitFor } from '../scripts/browser/shots.mjs';
 import { emptyAccountCloses, emptyAccountHistory } from '../server/account-history.mjs';
 import { HOUR, close, point } from './fixtures/account-fixtures.mjs';
 
@@ -22,8 +24,32 @@ function recorded() {
   return { short, daily };
 }
 
-const read = (page, selector) => page.evaluate(`[...document.querySelectorAll('${selector}')].map(e => e.innerText.replace(/\\s+/g, ' ').trim())`);
-const changes = page => read(page, '#acctDaily > .account-line:first-child, #acctDaily p');
+// Share only Chrome and the input history. Keep each store, origin and tab
+// separate, and drain both boards after Chrome has stopped polling.
+const boards = [];
+let browser, fixture;
+after(() => closeBoardRun(browser, boards));
+async function openAccount(t, accountHistory, amount, timeZone) {
+  // Only the account series drives these checks. A single household point
+  // supplies the real inbox snapshot without seeding a second week of data.
+  fixture ??= scenario(NOW, { historyFrom: at(NOW, -30), outage: [] });
+  const snapshot = structuredClone(fixture.snapshot);
+  snapshot.brokerAccount.equity.amount = amount;
+  const board = await startBoard({ history: fixture.history, accountHistory });
+  boards.push(board);
+  board.setNow(NOW);
+  await board.push(snapshot);
+  browser ??= await launch({ commandTimeout: 30000 });
+  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone });
+  t.after(() => browser.send('Target.closeTarget', { targetId: page.targetId }));
+  functionalWaits(page);
+  return { page, board, snapshot };
+}
+
+const text = selector => `[...document.querySelectorAll('${selector}')].map(e => e.innerText.replace(/\\s+/g, ' ').trim())`;
+const read = (page, selector) => page.evaluate(text(selector));
+const dailyText = text('#acctDaily > .account-line:first-child, #acctDaily p');
+const changes = page => page.evaluate(dailyText);
 async function layout(page, view) {
   const problems = await page.evaluate(`[...document.querySelectorAll('#acctWindow, #acctWindow *')].filter(el => {
     if (el.tagName === 'BR') return false;
@@ -42,44 +68,42 @@ async function layout(page, view) {
 }
 
 test('Account daily changes follow the visible window and keep the hero height stable in both themes', async t => {
-  const { snapshot, history } = scenario();
-  snapshot.brokerAccount.equity.amount = '30900';
-  const board = await startBoard({ history, accountHistory: recorded() });
-  t.after(() => board.close());
-  board.setNow(NOW);
-  await board.push(snapshot);
-  const browser = await launch();
-  t.after(() => browser.close());
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR }, timeZone: 'America/New_York' });
-  const click = async range => {
-    await page.evaluate(`document.querySelector('[data-acct-range="${range}"]').click()`);
-    await settle(page);
-    return changes(page);
-  };
-  const key = async (name, shift = false) => {
-    await page.evaluate(`document.getElementById('acctChart').dispatchEvent(new KeyboardEvent('keydown', {key:"${name}", shiftKey:${shift}, bubbles:true}))`);
-    await settle(page);
-    return changes(page);
-  };
+  const { page, board, snapshot } = await openAccount(t, recorded(), '30900', 'America/New_York');
+  const click = range => readAfterPaint(page, `document.querySelector('[data-acct-range="${range}"]').click()`, dailyText);
+  const key = (name, shift = false) => readAfterPaint(page,
+    `document.getElementById('acctChart').dispatchEvent(new KeyboardEvent('keydown', {key:"${name}", shiftKey:${shift}, bubbles:true}))`, dailyText);
   const best = 'Best day · 9 Oct 2026 +€ 1.500,00 +5,00 %', worst = 'Worst day · 11 Oct 2026 −€ 1.260,00 −4,00 %';
   const counts = 'Daily changes · 3 up · 2 down · 2 flat';
   const reveal = async () => {
-    await page.evaluate(`document.getElementById('acctDaysToggle').click()`);
-    await settle(page);
-    assert.ok(await page.evaluate('document.getElementById("acctDays").open'));
+    assert.ok(await readAfterPaint(page, `document.getElementById('acctDaysToggle').click()`, 'document.getElementById("acctDays").open'));
   };
   const checkHeight = async (view, theme) => {
-    const height = () => page.evaluate('document.getElementById("acctHero").getBoundingClientRect().height');
-    const initial = await height();
-    for (const range of ['1D', '5D', '6M', 'YTD', '1Y', 'All', '1M']) {
-      await click(range);
-      assert.equal(await height(), initial, `${view.width} ${theme} ${range}`);
-    }
+    // Each reduced-motion click queues one draw. Read layout in that frame
+    // after the draw, before sending the next click.
+    const [initial, heights] = await page.evaluate(`(async () => {
+      const height = () => document.getElementById('acctHero').getBoundingClientRect().height;
+      const initial = height(), heights = [];
+      for (const range of ['1D', '5D', '6M', 'YTD', '1Y', 'All', '1M']) {
+        const button = document.querySelector('[data-acct-range="' + range + '"]');
+        button.click();
+        await new Promise(requestAnimationFrame);
+        if (button.getAttribute('aria-pressed') !== 'true') throw new Error('Account range did not render: ' + range);
+        heights.push([range, height()]);
+      }
+      return [initial, heights];
+    })()`);
+    for (const [range, height] of heights) assert.equal(height, initial, `${view.width} ${theme} ${range}`);
   };
   for (const view of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
     await configure(page, view, theme);
-    await load(page, board.url);
-    await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
+    if (theme === THEMES[0]) {
+      await load(page, board.url, 'desk', { direct: true });
+      await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
+    } else {
+      // The preceding walk ended on 1M with details open. Exercise a live
+      // theme change from the same compact starting state on the phone.
+      await settle(page, view.mobile ? "document.getElementById('acctDaysToggle').click()" : '');
+    }
     await waitFor(page, `document.querySelector('#acctDailyTitle')?.textContent === 'Daily changes'`);
     assert.equal(await page.evaluate('getComputedStyle(document.documentElement).colorScheme'), theme);
     if (view.mobile) {
@@ -123,20 +147,13 @@ test('Account daily changes follow the visible window and keep the hero height s
 });
 
 test('a missing Vienna day keeps the observed drop but gives no daily result or empty disclosure', async t => {
-  const { snapshot, history } = scenario(), short = emptyAccountHistory(), daily = emptyAccountCloses();
+  const short = emptyAccountHistory(), daily = emptyAccountCloses();
   short.generatedAt = short.receivedAt = '2026-10-12T20:00:00.000Z';
   short.points = [point(Date.parse(short.generatedAt), '32000')];
   daily.days = [close('2026-10-12', short.generatedAt, '32000')];
-  const board = await startBoard({ history, accountHistory: { short, daily } });
-  t.after(() => board.close());
-  board.setNow(NOW);
-  snapshot.brokerAccount.equity.amount = '31000';
-  await board.push(snapshot);
-  const browser = await launch();
-  t.after(() => browser.close());
-  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  const { page, board } = await openAccount(t, { short, daily }, '31000');
   await configure(page, VIEWPORTS.find(v => v.width === 390), 'light');
-  await load(page, board.url);
+  await load(page, board.url, 'desk', { direct: true });
   await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"]').click()`);
   await waitFor(page, `document.querySelector('#acctWindow')?.innerText.includes('2 daily values')`);
   assert.equal((await read(page, '#acctWindow .acct-item'))[2], 'Biggest drop −€ 1.000,00 −3,13 %');

@@ -33,22 +33,51 @@ function visible(node, width) {
   if (!node) return false;
   {
     const n = node;
-    const c = n.classList;
+    // The preview classList reparses the attribute on every contains().
+    const c = new Set((n.getAttribute('class') ?? '').match(/[^\t\n\f\r ]+/g));
     if (n.hidden || ['head', 'style', 'script', 'symbol', 'noscript'].includes(n.tagName) || n.tagName === 'dialog' && !n.hasAttribute('open')) return false;
-    if (c.contains('editbar') && n.closest('body').dataset.screen === 'system') return false;
-    if (c.contains('screen') && !c.contains('on') || c.contains('pop') && !c.contains('on')) return false;
-    if (c.contains('cash-sizing') || c.contains('rt-sizing') || c.contains('vh') || c.contains('f-saved') && !c.contains('on')) return false;
-    if (width <= 700 && c.contains('dsk') || width > 700 && c.contains('phone-only')) return false;
-    if (width <= 480 && (c.contains('c-px') || c.contains('market-suffix'))) return false;
-    if (width > 480 && c.contains('phone-primary-note')) return false;
-    if (width <= 480 && c.contains('primary-caption') && n.closest('.since-primary')) return false;
-    if (['say-size', 'cmp-size', 'bt', 'ctip', 'tip'].some(name => c.contains(name))) return false;
+    if (c.has('editbar') && n.closest('body').dataset.screen === 'system') return false;
+    if (c.has('screen') && !c.has('on') || c.has('pop') && !c.has('on')) return false;
+    if (c.has('cash-sizing') || c.has('rt-sizing') || c.has('vh') || c.has('f-saved') && !c.has('on')) return false;
+    if (width <= 700 && c.has('dsk') || width > 700 && c.has('phone-only')) return false;
+    if (width <= 480 && (c.has('c-px') || c.has('market-suffix'))) return false;
+    if (width > 480 && c.has('phone-primary-note')) return false;
+    if (width <= 480 && c.has('primary-caption') && n.closest('.since-primary')) return false;
+    if (['say-size', 'cmp-size', 'bt', 'ctip', 'tip'].some(name => c.has(name))) return false;
     if (n.hasAttribute('aria-hidden') && (n.parentElement?.classList.contains('step-label') || n.parentElement?.id === 'calTitle')) return false;
-    if (width <= 480 && c.contains('acct-wide') || width > 480 && c.contains('acct-narrow')) return false;
-    if (width > 1100 && c.contains('bottom-nav')) return false;
+    if (width <= 480 && c.has('acct-wide') || width > 480 && c.has('acct-narrow')) return false;
+    if (width > 1100 && c.has('bottom-nav')) return false;
   }
   return true;
 }
+// Build a short-lived index for one synchronous, read-only snapshot. The
+// preview DOM otherwise walks the whole tree once per ID and once per class
+// in each selector list. Rebuild after every interaction, even when frozen.
+function snapshotDocument(doc, elements = doc.querySelectorAll('*')) {
+  const ids = new Map(), classes = new Map();
+  for (const node of elements) {
+    const id = node.id;
+    if (id && !ids.has(id)) ids.set(id, node);
+    const names = node.getAttribute('class');
+    if (!names) continue;
+    for (const name of names.split(/\s+/)) {
+      if (!classes.has(name)) classes.set(name, []);
+      classes.get(name).push(node);
+    }
+  }
+  return {
+    body: doc.body,
+    getElementById: id => ids.get(id) ?? null,
+    querySelectorAll(selector) {
+      if (selector === '*') return elements;
+      // Preserve the preview DOM's selector-list order and deduplication.
+      if (!/^#app \.[\w-]+(?:, #app \.[\w-]+)*$/.test(selector)) return doc.querySelectorAll(selector);
+      const matches = selector.split(', ').flatMap(part => classes.get(part.slice('#app .'.length)) ?? []);
+      return [...new Set(matches)].filter(node => node.parentElement?.closest('#app'));
+    },
+  };
+}
+
 function snapshot(doc, width) {
   const visibility = new Map(), texts = new Map();
   const shown = n => { if (!visibility.has(n)) visibility.set(n, Boolean(n) && (!n.parentElement || shown(n.parentElement)) && visible(n, width)); return visibility.get(n); };
@@ -57,21 +86,78 @@ function snapshot(doc, width) {
     return texts.get(node);
   };
   text(doc);
-  for (const n of [doc, ...doc.querySelectorAll('*')]) Object.defineProperty(n, 'innerText', { configurable: true, get: () => text(n) });
-  return renderedSnapshot(doc, shown);
+  const elements = doc.querySelectorAll('*');
+  for (const n of elements) Object.defineProperty(n, 'innerText', { configurable: true, value: texts.get(n) ?? '' });
+  return renderedSnapshot(snapshotDocument(doc, elements), shown);
 }
 const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-let settings;
+const hashesURL = new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url);
+let settings, hashes;
+const expectedHashes = () => hashes ??= JSON.parse(readFileSync(hashesURL));
+
+// Each isolate has the same wire inputs throughout. Every read still gets a
+// new Response, and every preview owns its feed, event log and live document.
+const f = pageFixture(), history = accountHistory();
+const bodies = new Map(Object.entries({
+  'board-settings.json': { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null },
+  'state.json': { serverNow: f.data.receivedAt, feeds: { data: { value: f.data } }, panels: {} },
+  'fleet-config/actions.json': { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] },
+  'fleet-config.json': f['fleet-config'], 'account-history.json': history,
+  'history.json': f.history, 'history-continuity.json': f.history, 'results.json': f.results,
+}).map(([path, value]) => [path, JSON.stringify(value)]));
+const prior = structuredClone(f.data), observed = structuredClone(f.data);
+prior.generatedAt = new Date(Date.parse(f.data.generatedAt) - 1000).toISOString();
+for (const desk of prior.desks) { desk.action = 'Working'; desk.issues = []; desk.learning = null; }
+observed.desks[0].issues = [blame];
+
 async function preview(t, width, shape = '401', populated = true, { html = indexHtml } = {}) {
   // Thousands of in-memory page cases otherwise chain only microtasks. Give
   // the test runner's reporter and pipe backpressure a turn between cases.
   await nextTurn();
-  const restoreSession = freshPageSession();
+  const cleanup = [];
+  const close = () => {
+    const failures = [];
+    while (cleanup.length) {
+      try { cleanup.pop()(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, 'Signed-out preview cleanup failed');
+  };
+  t?.after(close);
+  try { return { ...await openPreview(width, shape, populated, html, cleanup), close }; }
+  catch (error) {
+    try { close(); }
+    catch (failure) { throw new AggregateError([error, failure], 'Signed-out preview setup and cleanup failed'); }
+    throw error;
+  }
+}
+
+// The preview DOM implements getElementById via querySelectorAll. While
+// rendering, stop at the first live match without caching detached controls.
+function findId(root, id) {
+  for (const child of root.children) {
+    if (!child?.children) continue;
+    if (child.id === id) return child;
+    const match = findId(child, id);
+    if (match) return match;
+  }
+  return null;
+}
+
+async function openPreview(width, shape, populated, html, cleanup) {
+  cleanup.push(freshPageSession());
   const controls = { ...R.RS };
+  cleanup.push(() => { Object.assign(R.RS, controls); R.forgetResults(); });
   Object.assign(R.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
   R.forgetResults();
   const old = Object.fromEntries(['document', 'matchMedia', 'localStorage', 'innerHeight', 'scrollY', 'CSS', 'window', 'navigator', 'fetch', 'addEventListener', 'removeEventListener'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  cleanup.push(() => {
+    for (const [key, descriptor] of Object.entries(old)) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  });
   const doc = htmlDocument(html);
+  doc.getElementById = id => findId(doc, String(id));
   if (!populated) {
     // The historical oracle includes the Mac chart hint (⌘ rather than Ctrl).
     // Fix its platform input too; every word remains in the exact comparison.
@@ -91,21 +177,17 @@ async function preview(t, width, shape = '401', populated = true, { html = index
   // Settings listens for the page being left while it holds a draft.
   globalThis.addEventListener = globalThis.removeEventListener = () => {};
   globalThis.matchMedia = query => ({ matches: /prefers-reduced-motion/.test(query) || [...query.matchAll(/max-width: (\d+)px/g)].some(m => width <= Number(m[1])) });
-  const f = pageFixture();
   globalThis.localStorage = { getItem: key => key.includes('preview') ? dirtyPreview(f['fleet-config']) : null, setItem() {}, removeItem() {} };
   globalThis.window = { localStorage: globalThis.localStorage };
-  forgetChartMemory();
+  forgetChartMemory(); cleanup.push(forgetChartMemory);
   let refused = false, failed503 = false, pendingPost = null;
   globalThis.fetch = async (url, init) => {
     if (init?.method === 'POST' && pendingPost) return pendingPost;
-    const path = String(url);
+    const path = String(url).replace(/^(?:\.\/|\/joe\/)/, '');
     if (failed503) return new Response('{}', { status: 503 });
     if (refused) return authResponse(shape);
-    const payload = path.includes('board-settings') ? { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null }
-      : path.endsWith('state.json') ? { serverNow: f.data.receivedAt, feeds: { data: { value: f.data } }, panels: {} }
-      : path.includes('actions') ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] }
-      : path.includes('fleet-config') ? f['fleet-config'] : path.includes('account-history') ? accountHistory() : path.includes('history') ? f.history : f.results;
-    return new Response(JSON.stringify(payload), { headers: { 'X-Joe-Received-At': f.data.receivedAt } });
+    if (!bodies.has(path)) throw new Error(`Unknown preview request: ${path}`);
+    return new Response(bodies.get(path), { headers: { 'X-Joe-Received-At': f.data.receivedAt } });
   };
   // Load Settings after the first document is installed. Reuse the same
   // module without rebuilding its data URL, resetting it for each document.
@@ -121,30 +203,30 @@ export function resetPreview() {
   S.buildSkeleton();
   doc.getElementById('acctHero').innerHTML = A.accountSkeleton();
   const feed = createFeed(() => {}, () => {}, '', { actionsWanted: () => true, session: boardSession });
+  cleanup.push(feed.stop);
   const freeze = createBoardFreeze(doc, boardSession);
+  cleanup.push(freeze.stop, () => { A.forgetAccountHistory(); A.store.next = Infinity; });
   A.forgetAccountHistory(); A.store.next = Infinity;
   Object.assign(A.AS, { range: '1M', view: null, follow: true, full: null, shown: null });
   Object.assign(A.last, { key: null, ctx: null, series: null, drawn: null });
   if (populated) {
-    A.useAccountHistory(accountHistory());
+    assert.ok(A.useAccountHistory(history));
     Object.assign(doc.getElementById('acctChart'), { clientWidth: width === 390 ? 330 : 900, clientHeight: 230 });
   }
   await feed.refresh(); await refreshBoardSettings();
   // Non-auth snapshots reuse this preview for every reason and screen. Keep
   // the initial selection so a slow run cannot age the feed past 60 seconds.
   const snapshotSelection = populated ? null : feed.select();
-  const events = createObservedEvents(null), prior = structuredClone(f.data);
-  prior.generatedAt = new Date(Date.parse(f.data.generatedAt) - 1000).toISOString();
-  for (const desk of prior.desks) { desk.action = 'Working'; desk.issues = []; desk.learning = null; }
-  events.observe(prior);
-  const observed = structuredClone(f.data); observed.desks[0].issues = [blame]; events.observe(observed);
+  const events = createObservedEvents(null);
+  events.observe(prior); events.observe(observed);
   // Positions start open. Include all the other disclosures at both widths.
-  for (const id of ['j', 'joe', 'joel', 'account', 'whole', 'kept', 'chart']) D.toggleDeskDisclosure(id);
+  for (const id of ['j', 'joe', 'joel', 'account', 'whole', 'kept', 'chart']) {
+    D.toggleDeskDisclosure(id);
+    cleanup.push(() => D.toggleDeskDisclosure(id));
+  }
   let renders = 0;
-  let currentScreen = 'desk';
   const render = (ctx, screen) => {
     if (freeze.sync()) return;
-    currentScreen = screen;
     renders++;
     const page = screen === 'history' ? 'results' : screen;
     for (const n of doc.querySelectorAll('.screen')) n.classList.toggle('on', n.id === `scr-${page}`);
@@ -176,22 +258,12 @@ export function resetPreview() {
     ctx.actions = { entries: [], reason };
     return ctx;
   };
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    feed.stop(); freeze.stop(); restoreSession();
-    A.forgetAccountHistory(); A.store.next = Infinity;
-    Object.assign(R.RS, controls); R.forgetResults();
-    for (const id of ['j', 'joe', 'joel', 'account', 'whole', 'kept', 'chart']) D.toggleDeskDisclosure(id);
-    for (const [key, descriptor] of Object.entries(old)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
-    forgetChartMemory();
-  };
-  t?.after(close);
-  return { doc, render, context, close, settings: S, deferPost() { let resolve; pendingPost = new Promise(done => { resolve = done; }); return resolve; }, capture: () => retainedDocument(doc), renders: () => renders,
+  return { doc, render, context, settings: S, renders: () => renders,
+    deferPost() { let resolve; pendingPost = new Promise(done => { resolve = done; }); return resolve; },
+    capture: () => retainedDocument(snapshotDocument(doc)),
     async signOut() { refused = true; await feed.refresh(); await refreshBoardSettings(); },
     async fail503() { failed503 = true; await feed.refresh(); await refreshBoardSettings(); },
-    async recover() { refused = failed503 = false; await feed.refresh(); await refreshBoardSettings(); }, f };
+    async recover() { refused = failed503 = false; await feed.refresh(); await refreshBoardSettings(); } };
 }
 
 async function runPageMatrix(width, shape, reasonCases = [null, ...reasons], pageScreens = screens, afterCase = () => {}) {
@@ -253,6 +325,31 @@ if (workerData?.pageMatrix) {
   const { width, shape } = workerData.pageMatrix;
   parentPort.postMessage(await runPageMatrix(width, shape));
 } else {
+  test('a failed preview setup restores the session, globals and Results selection immediately', async () => {
+    const session = boardSession.signedOut, selection = { ...R.RS };
+    const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    await assert.rejects(preview(null, 390, '401', false, { html: '<body></body>' }), /textContent/);
+    assert.equal(boardSession.signedOut, session);
+    assert.deepEqual(R.RS, selection);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, 'navigator'), navigator);
+  });
+
+  test('indexed preview captures agree with live queries across renders, expiry and replacement', async t => {
+    const p = await preview(t, 390);
+    const check = () => assert.deepEqual(p.capture(), retainedDocument(p.doc));
+    p.render(p.context(null), 'desk');
+    check();
+    await p.signOut();
+    check();
+    const host = p.doc.getElementById('acctHero');
+    host.innerHTML = '<div id="inserted" class="live-dot sec-head sec-h">late</div>';
+    const inserted = p.doc.getElementById('inserted');
+    check();
+    host.innerHTML = '<span id="inserted" class="sec-head sec-head">changed</span>';
+    assert.notEqual(p.doc.getElementById('inserted'), inserted);
+    check();
+  });
+
   test('JOED-181: signed-out matrix loop gives progress callbacks a turn for every case', async t => {
     // Execute a small slice of the actual exhaustive loop, including all of its
     // retained-document assertions. Check between cases, not just in preview().
@@ -367,17 +464,15 @@ if (workerData?.pageMatrix) {
   });
 
   test('JOED-173 fix11 snapshot: release coordinates are fixed inputs, with footer copy still compared', async t => {
-    const html = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
-    const version = htmlDocument(html).getElementById('appVersion').getAttribute('data-product-version');
+    const version = htmlDocument(indexHtml).getElementById('appVersion').getAttribute('data-product-version');
     const before = await preview(t, 390, '401', false);
     const expected = before.render(before.context('gateway_down'), 'desk');
     before.close();
-    const released = await preview(t, 390, '401', false, { html: html.replaceAll(version, '261031052151.0.0') });
+    const released = await preview(t, 390, '401', false, { html: indexHtml.replaceAll(version, '261031052151.0.0') });
     const actual = released.render(released.context('gateway_down'), 'desk');
     assert.deepEqual(actual, expected, 'a release coordinate cannot change the historical page oracle');
     assert.match(actual.copy, /Version 261030154842\.0\.0/);
-    const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
-    assert.equal(createHash('sha256').update(JSON.stringify(actual)).digest('hex'), hashes['390/gateway_down/desk']);
+    assert.equal(createHash('sha256').update(JSON.stringify(actual)).digest('hex'), expectedHashes()['390/gateway_down/desk']);
     released.doc.getElementById('versionMode').setAttribute('aria-label', 'Changed footer copy');
     assert.notDeepEqual(snapshot(released.doc, 390), expected, 'footer labels remain part of the exact comparison');
   });
@@ -385,14 +480,13 @@ if (workerData?.pageMatrix) {
   test('JOED-173 fix12 snapshot: host platform is a fixed input, with chart modifier copy still compared', async t => {
     const old = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     t.after(() => { if (old) Object.defineProperty(globalThis, 'navigator', old); else delete globalThis.navigator; });
-    const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
     for (const platform of ['Linux x86_64', 'MacIntel']) {
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
       const p = await preview(t, 390, '401', false);
       const rendered = p.render(p.context('gateway_down'), 'desk');
       assert.match(rendered.regions.acctHero, /⌘ -scroll/);
       const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-      assert.equal(hash(rendered), hashes['390/gateway_down/desk'], platform);
+      assert.equal(hash(rendered), expectedHashes()['390/gateway_down/desk'], platform);
       p.doc.querySelector('#acctNote .mod-key').textContent = 'Ctrl';
       assert.notEqual(hash(snapshot(p.doc, 390)), hash(rendered), 'the chart modifier remains part of the oracle');
       p.close();
@@ -406,8 +500,7 @@ if (workerData?.pageMatrix) {
     const p = await preview(t, 390, '401', false);
     elapsed = 60_000;
     const rendered = p.render(p.context('gateway_down'), 'desk');
-    const hashes = JSON.parse(readFileSync(new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url)));
-    assert.equal(createHash('sha256').update(JSON.stringify(rendered)).digest('hex'), hashes['390/gateway_down/desk']);
+    assert.equal(createHash('sha256').update(JSON.stringify(rendered)).digest('hex'), expectedHashes()['390/gateway_down/desk']);
   });
 
   test('JOED-173 fix3 snapshot: complete non-auth pages keep exact text, labels and titles', async t => {
@@ -420,8 +513,7 @@ if (workerData?.pageMatrix) {
       }
       p.close();
     }
-    const url = new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url);
-    if (process.argv.includes('--capture-pages-non-auth')) writeFileSync(url, JSON.stringify(output, null, 2) + '\n');
-    else assert.deepEqual(output, JSON.parse(readFileSync(url)), 'exact rendered pages including the Settings and System split');
+    if (process.argv.includes('--capture-pages-non-auth')) writeFileSync(hashesURL, JSON.stringify(output, null, 2) + '\n');
+    else assert.deepEqual(output, expectedHashes(), 'exact rendered pages including the Settings and System split');
   });
 }

@@ -1,15 +1,15 @@
 // Pure UI modules under Node: health ranking, history continuity, formatting,
-// the host gate and desk changes. The browser serves public/joe/time.mjs and
-// public/joe/contracts/* from the repo root; this hook mirrors that mapping.
+// the host gate and desk changes. The preview DOM installs the browser's
+// time and contract URL mappings for all of these imports.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as nodeModule from 'node:module';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { runInNewContext, Script } from 'node:vm';
+import { validateContract } from '../contracts/index.mjs';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { observeBudgetTasks, attributeBudgetTasks } from '../scripts/browser/budget-tasks.mjs';
 import { CI_GUARD, REFERENCE_BUDGET, TIMING_GUARDS, decideTaskGuard, runBudget, budgetTable } from '../scripts/browser/budget.mjs';
@@ -21,7 +21,9 @@ import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs'
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { createGate } from '../scripts/browser/gate.mjs';
 import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import './browser-settled.mjs';
+import './browser-budget-speed.mjs';
 import './browser-group-timing.mjs';
 import './browser-p6-viewports.mjs';
 import './browser-machine-load.mjs';
@@ -30,13 +32,15 @@ import './browser-ratio-guard.mjs';
 import './budget-quiet-host.mjs';
 import './theme-geometry.mjs';
 import './theme-copy.mjs';
+import './client-helpers.mjs';
 import './board-sweep-plan.mjs';
 import './signed-out-plan.mjs';
 import './feed-robust.mjs';
+import './history-worker.mjs';
 import './signed-out-presentation.mjs';
-import './signed-out-pages.mjs';
 import './position-claims.mjs';
 import './live-feed-shape.mjs';
+import './decision-timeline.mjs';
 import './history-view.mjs';
 import './header-nav.mjs';
 import './chart-axis.mjs';
@@ -47,15 +51,9 @@ import './account-worker.mjs';
 const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
   (specifier === './time.mjs' || specifier === './market-calendar.json' || specifier.startsWith('./contracts/'))
   ? new URL(`../../${specifier.slice(2)}`, parentURL).href : specifier);
-if (nodeModule.registerHooks) {
-  nodeModule.registerHooks({ resolve: (specifier, context, next) => next(mapped(specifier, context.parentURL), context) });
-} else {
-  nodeModule.register(`data:text/javascript,${encodeURIComponent(`const mapped = ${mapped.toString()};
-export async function resolve(specifier, context, next) { return next(mapped(specifier, context.parentURL), context); }`)}`, import.meta.url);
-}
 
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
-const { panelStates } = await import('../contracts/panel-state.mjs');
+const { panelStates, DATA_PANELS } = await import('../contracts/panel-state.mjs');
 const { boardStates, NOT_EXACT_REASONS } = await import('../public/joe/board-state.js');
 const { isRTH } = await import('../time.mjs');
 const format = await import('../public/joe/format.js');
@@ -64,17 +62,16 @@ const { measure, lineCount } = await import('./fixtures/text-width.mjs');
 const { isCanonicalJoeHost } = await import('../public/joe/host.js');
 const health = await import('../public/joe/health.js');
 const hm = await import('../public/joe/history-model.js');
+const resultsModel = await import('../public/joe/results-model.js');
+const settingsModel = await import('../public/joe/settings-model.js');
 const { HS, historyChart, downsample, historyPointDetails, initHistoryInput, initHistoryControls, historyPreset, historyAxis, historyQuery, readHistoryRoute } = await import('../public/joe/history.js');
 const { axis } = await import('../public/joe/chart.js');
 const { diffDesk, createObservedEvents, learningLine } = await import('../public/joe/events.js');
 const { cellView, cardStatus, headerHealth, healthPop, executorProblem, heroLeft, keptHtml, positionsHtml, sharedSectionReason, positionSectionReason, compactDesk, disclosureProblem, rowProblems } = await import('../public/joe/desk.js');
 // JOED-156: the whole-account block (the paper account and Cash) above the hero.
 const A = await import('../public/joe/account.js');
-const { builders, htmlDocument } = await import('./fixtures/preview-dom.mjs');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const { createFeed } = await import('../public/joe/feed.js');
-const { DATA_PANELS } = await import('../contracts/panel-state.mjs');
-const { readdirSync } = await import('node:fs');
 const { periodOf, resultsToday } = await import('../public/joe/results.js');
 const { TERMS } = await import('../public/joe/terms.js');
 const { singleMissingDesk, coupledUnavailable } = await import('../scripts/browser/board.mjs');
@@ -82,10 +79,25 @@ const { switchSetSnapshot, cashSessionSnapshot } = await import('../scripts/brow
 const { heroProblemCaption } = await import('../scripts/browser/desk-checks.mjs');
 const { heroWordingFixtures } = await import('../scripts/browser/hero-wording-fixtures.mjs');
 
-const read = file => JSON.parse(readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
+// Cache only source text. Each caller gets its own mutable fixture or DOM.
+const fixtureText = new Map();
+function read(file) {
+  if (!fixtureText.has(file)) fixtureText.set(file, readFileSync(new URL(`../fixtures/${file}`, import.meta.url), 'utf8'));
+  return JSON.parse(fixtureText.get(file));
+}
+const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
 const valid = read('valid.json');
 const ingress = value => { const copy = structuredClone(value); delete copy.receivedAt; return copy; };
 const at = (base, seconds) => new Date(Date.parse(base) + seconds * 1000).toISOString();
+// The warm starting document is identical across scenarios. Clone its
+// accepted representation so every test can still edit its own board.
+const warm = acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt);
+assert.equal(warm.status, 200);
+
+// Compile each simulated runner once. Every invocation still uses a new
+// VM context, page, trace and mock clock.
+const boardRunner = new Script(`(${runBudget.toString()})`);
+const resultsRunner = new Script(`(${runResultsBudget.toString()})`);
 
 // The browser's view of the server: the shared acceptance and selector, with
 // the previous accepted cells as retained last-good values.
@@ -94,7 +106,7 @@ function board(fixture, { cold = false, display = false } = {}) {
     results: { value: null, reason: 'feed_not_received' }, history: { value: structuredClone(valid.history) } };
   let previous = {};
   if (!cold) {
-    feeds.data = acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt);
+    feeds.data = structuredClone(warm);
     previous = panelStates(feeds, valid.data.receivedAt);
   }
   if (fixture.transportReason) feeds[fixture.feed] = { ...feeds[fixture.feed], reason: fixture.transportReason };
@@ -138,6 +150,143 @@ test('format: Austrian digits, true minus, joined units, zero without sign', () 
   assert.equal(format.dayDDM('2026-10-14T17:42:22.000Z'), 'Wed 14 Oct');
   assert.equal(format.timeHMS('2026-10-14T17:42:22.000Z'), '19:42:22');
   assert.equal(format.timeHM('2026-10-28T13:30:00.000Z'), '14:30');
+});
+
+test('format: group extreme numbers, round decimal ties once and never sign displayed zero', () => {
+  assert.equal(format.digits(1e21), '1.000.000.000.000.000.000.000,00');
+  assert.equal(format.pct(-1e24, 1, true), '−1.000.000.000.000.000.000.000.000,0 %');
+  assert.match(format.money(Number.MAX_VALUE), /^€ 179(?:\.\d{3}){102},00$/);
+  assert.equal(format.eur(-1.005, true), '−€ 1,01');
+  assert.equal(format.pct(1.005, 2, true), '+1,01 %');
+  for (const n of [-0.0000005, decimalUnits('-0.00000050')]) {
+    assert.equal(format.eur(n, true, 6), '−€ 0,000001');
+    assert.equal(format.eur(n, true, 5), '€ 0,00000');
+  }
+  for (const n of [-0, -Number.MIN_VALUE, -1n, 0n]) {
+    assert.equal(format.eur(n, true), '€ 0,00');
+    assert.equal(format.arrowOf(n), 'flat');
+    assert.equal(format.tone(n), '');
+  }
+  assert.equal(format.amountOf({ amount: '-0.00000000' }), 0);
+  assert.equal(format.quantity('-0.00000000'), '0,00000000');
+  assert.equal(format.quantity('-123456789012345678901.00000001'), '−123.456.789.012.345.678.901,00000001');
+});
+
+test('format: unavailable values cannot become zero, an arrow or a partial currency sum', () => {
+  for (const n of [null, undefined, NaN, Infinity, -Infinity, '']) {
+    assert.equal(format.digits(n), '—');
+    assert.equal(format.money(n), '—');
+    assert.equal(format.pct(n), '—');
+    assert.equal(format.isZero(n), false);
+    assert.equal(format.tone(n), '');
+    assert.equal(format.arrowOf(n), null);
+    assert.equal(format.quantity(n), '—');
+  }
+  const good = Object.freeze({ amount: '1.00000001', currency: 'EUR' });
+  for (const amount of [null, undefined, '', ' ', 'NaN', 'Infinity', '1e500', '0x10', '0.000000001']) {
+    const bad = { ...good, amount };
+    assert.equal(format.amountOf(bad), null);
+    assert.deepEqual(format.cashAmount(bad), { text: '—', title: 'Cash: —' });
+    assert.equal(format.sumByCurrency([good, bad]), null);
+  }
+  assert.equal(format.sumByCurrency([good, , good]), null);
+  assert.deepEqual(format.sumByCurrency(Object.freeze([good, { ...good, amount: '-1.00000001' }])), [{ currency: 'EUR', units: 0n }]);
+});
+
+test('malformed clocks and currency codes cannot borrow cached labels or appear as valid amounts', () => {
+  const stamp = valid.data.receivedAt;
+  assert.equal(format.viennaTimeHM(stamp), '19:42');
+  for (const bad of [null, '', NaN, [stamp], '2026-02-29T00:00:00.000Z', '2026-10-14']) {
+    for (const render of [format.timeHM, format.timeHMS, format.dayDM, format.dayDDM, format.dayFull,
+      format.dateTimeFull, format.viennaTimeHM, format.updatedShort]) assert.equal(render(bad), '—');
+    assert.equal(format.localDay(bad), null);
+    assert.equal(health.dataAge({ data: { value: valid.data } }, bad).receipt, null);
+  }
+  for (const currency of ['constructor', ' ', 'eur', ['EUR'], 123]) {
+    const bad = { currency, amount: '0' };
+    assert.equal(format.cashAmount(bad).text, '—');
+    assert.equal(format.sumByCurrency([bad]), null);
+  }
+  assert.equal(health.cellReason('constructor'), 'not available');
+  assert.equal(format.quantity(['1']), '—');
+  assert.equal(format.viennaTimeHM(stamp), '19:42');
+});
+
+test('History leaves invalid prices and undated rows out of both exact observations and drawings', () => {
+  const t = valid.data.receivedAt;
+  const row = (amount, instant = t) => {
+    const money = Object.fromEntries(hm.FIELDS.map(field => [field, { amount, currency: 'EUR' }]));
+    return { t: instant, totals: money, desks: { j: { money } } };
+  };
+  for (const bad of [null, NaN, Infinity, '0x10', '1e3', '00', ' ', '', '0.000000001']) {
+    const cols = hm.toColumns([row(bad)]);
+    for (const col of [cols.desks.j, cols.totals]) {
+      for (const field of hm.FIELDS) assert.ok(Number.isNaN(col[field][0]), field);
+      assert.equal(col.equityUnits[0], null);
+    }
+    assert.equal(hm.meaningful(cols, 'j', 0), false);
+  }
+  assert.equal(hm.toColumns(null).n, 0);
+  const damaged = hm.toColumns([null, , row('123', '2026-02-30T12:00:00.000Z')]);
+  assert.ok(damaged.t.every(Number.isNaN));
+  assert.deepEqual(hm.sessionCloses(damaged, 'j', 'totalPnl', 9), []);
+  assert.deepEqual(hm.dailyEquityCloses(damaged), []);
+  const good = hm.toColumns([row('-0.00000000'), row('1.00000001', at(t, 1))]);
+  assert.equal(good.desks.j.dayPnl[0], 0);
+  assert.deepEqual(good.totals.equityUnits, [0n, 100000001n]);
+  assert.deepEqual(hm.intraday(good, 'dayPnl', 'bad', at(t, 1)), []);
+  assert.deepEqual(hm.windowDrawdown(good, ['j', , 'joel'], [Date.parse(t), Date.parse(t) + 1000], Date.parse(t) + 1000),
+    { state: 'unselected' });
+  assert.equal(hm.observedInterval({ n: 2, t: [null, 1000] }, 1), false);
+  const outOfBounds = { ...good, t: [Number.MAX_VALUE, Infinity] };
+  assert.deepEqual(hm.sessionCloses(outOfBounds, 'j', 'totalPnl', 9), []);
+  assert.deepEqual(hm.dailyEquityCloses(outOfBounds), []);
+  assert.equal(hm.rangeSpanMs('ytd', Number.MAX_VALUE), null);
+  for (const now of [NaN, Infinity, '0']) {
+    assert.deepEqual(resultsModel.intraday(good, '2026-10-14', ['j'], now), { pts: [], cut: null });
+  }
+  assert.deepEqual(resultsModel.intraday(good, '2026-10-14', ['j'], Date.parse(t)).pts, [{ t: Date.parse(t), units: 0n }]);
+});
+
+test('Results and Settings reject incomplete columns, invalid metadata and out-of-range indices', () => {
+  const ix = resultsModel.indexResults(valid.results);
+  for (const k of [null, -1, 0.1, NaN, ix.trades.n]) assert.equal(resultsModel.trade(ix, k), null);
+  assert.equal(resultsModel.trade(ix, 0).id, valid.results.trades[0].id);
+  for (const partialReasons of [false, {}, 'history_gap', null]) assert.deepEqual(resultsModel.partialReasons({ partialReasons }), []);
+  for (const receivedAt of [null, '2026-02-29T00:00:00.000Z', '0']) {
+    assert.ok(Number.isNaN(resultsModel.reportCutoff({ meta: { ...ix.meta, receivedAt } })));
+  }
+  const good = Date.parse(valid.data.receivedAt);
+  for (const invalid of [-1e20, 1e20, good + 0.25, NaN]) {
+    assert.equal(settingsModel.historyCoverageSummary({ value: { columns: { n: 1, t: [invalid] } } }), null);
+    const trades = { n: 2, desk: [0, 1], closedAt: [good, invalid] };
+    assert.equal(settingsModel.resultsCoverageSummary({ index: { trades } }), null);
+  }
+  const entry = Object.freeze({ id: 'fa-1-aaaaaaaa', at: valid.data.receivedAt, actor: 'fixture',
+    revBefore: 'fc-000001', revAfter: 'fc-000002', changedKeys: ['desks.maxBusyDesks'], outcome: 'success', reason: 'propagated' });
+  const accept = entries => settingsModel.acceptActions({ schema: 'inspr.joe.fleet-config.actions.v1', entries });
+  for (const patch of [{ at: '2026-02-30T00:00:00.000Z' }, { at: [entry.at] }, { id: '' }, { reason: 'constructor' },
+    { changedKeys: Array(1) }, { changedKeys: ['mode', 'mode'] }, { changedKeys: ['unknown'] }, { outcome: 'failure' },
+    { extra: null }]) assert.equal(accept([{ ...entry, ...patch }]), null);
+  assert.equal(accept([entry, entry]), null);
+  assert.equal(accept(Array(1)), null);
+  assert.deepEqual(accept(Object.freeze([entry])), [entry]);
+});
+
+test('format: Vienna day labels handle year zero, padded years and the five-digit rollover', () => {
+  for (const [instant, key, label] of [
+    ['0000-02-29T11:00:00.000Z', '0000-02-29', 'Tue 29 Feb 0000'],
+    ['0999-06-15T10:00:00.000Z', '0999-06-15', 'Sat 15 Jun 0999'],
+    ['9999-12-31T23:30:00.000Z', '10000-01-01', 'Sat 1 Jan 10000'],
+  ]) {
+    assert.equal(format.localDay(instant), key);
+    assert.equal(resultsModel.viennaDate(Date.parse(instant)), key);
+    assert.equal(format.dayFull(instant), label);
+  }
+  const rollover = ['9999-12-31T23:00:00.000Z', '0000-02-29T01:00:00.000Z', '0999-12-31T23:59:00.000Z',
+    '0001-01-01T00:00:00.000Z', valid.data.receivedAt, '9999-12-31T22:59:59.999Z'];
+  assert.deepEqual(rollover.map(t => resultsModel.viennaDate(Date.parse(t))).sort(resultsModel.compareDates),
+    ['0000-02-29', '0001-01-01', '1000-01-01', '2026-10-14', '9999-12-31', '10000-01-01']);
 });
 
 for (const [instant, hm, hms] of [
@@ -682,20 +831,69 @@ test('header: capture leaves the header unchanged; ledger Needs fix carries its 
 function headerFrameHarness(onRender = () => {}) {
   const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
   const schedule = app.match(/^  function schedule\(reason = 'tick'\) \{[\s\S]*?^  \}/m)?.[0];
+  const clear = app.match(/^  function clearFrame\(\) \{[\s\S]*?^  \}/m)?.[0];
   assert.ok(schedule, 'use the production schedule(), not a rewritten copy');
   let next = 0;
-  const queued = [];
+  const queued = [], cancelled = [], lifetime = new AbortController();
   const board = runInNewContext(`(() => {
     let frame = 0, pending = null, renders = 0;
-    function render(reason) { frame = 0; renders++; onRender(reason); }
+    const waiting = new Set();
+    ${clear}
+    function render(reason) { clearFrame(); renders++; onRender(reason); }
     ${schedule}
-    return { schedule, state: () => ({ frame, renders }) };
-  })()`, { onRender, requestAnimationFrame: callback => { queued.push(callback); return ++next; } });
-  return { ...board, queued, due: (scriptsEnabled = true) => {
+    return { render, schedule, waiting, state: () => ({ frame, renders }) };
+  })()`, { signal: lifetime.signal, onRender, cancelAnimationFrame: id => cancelled.push(id),
+    requestAnimationFrame: callback => { queued.push(callback); return ++next; } });
+  return { ...board, queued, cancelled, lifetime, due: (scriptsEnabled = true) => {
     const callbacks = queued.splice(0);
     if (scriptsEnabled) for (const callback of callbacks) callback();
   } };
 }
+
+test('a background tab observes every accepted snapshot between frames and ignores late replies after teardown', () => {
+  const source = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8');
+  const setup = source.slice(source.indexOf('  const events = createObservedEvents();'), source.indexOf('  const tips = initTips('));
+  const events = createObservedEvents(null, null), lifetime = new AbortController();
+  const feed = { feeds: {}, now: () => '2026-10-14T17:42:22.000Z' };
+  let accept;
+  const reasons = [];
+  runInNewContext(setup, { createObservedEvents: () => events, createFeed(fn) { accept = fn; return feed; },
+    signal: lifetime.signal, JoeVersion: {}, boardSession: {}, schedule: reason => reasons.push(reason), guard: (_, fn) => fn() });
+  function snapshot(i) {
+    feed.feeds.data = { value: { generatedAt: new Date(Date.parse(feed.now()) + i * 1000).toISOString(),
+      desks: [{ id: 'j', state: 'working', action: `Change ${i}` }] } };
+    accept('data');
+  }
+  snapshot(0);
+  snapshot(1);
+  snapshot(2);
+  lifetime.abort();
+  snapshot(3);
+  assert.deepEqual(reasons, ['data', 'data', 'data']);
+  assert.deepEqual(events.recent().map(e => e.summary), ['Change 2', 'Change 1']);
+});
+
+test('a route render supersedes its frame and a late callback cannot consume a new Curve redraw', () => {
+  const reasons = [], board = headerFrameHarness(reason => reasons.push(reason));
+  board.schedule('history');
+  const stale = board.queued.shift();
+  let completed = 0;
+  board.waiting.add(() => completed++);
+  board.render('screen');
+  assert.deepEqual(board.cancelled, [1]);
+  assert.equal(completed, 1);
+  board.schedule('history-anim');
+  board.schedule('results');
+  board.schedule('tick');
+  stale();
+  assert.equal(board.state().frame, 2);
+  board.due();
+  assert.deepEqual(reasons, ['screen', 'history-anim']);
+  assert.equal(completed, 1);
+  board.lifetime.abort();
+  board.schedule('data');
+  assert.equal(board.queued.length, 0);
+});
 
 test('header crops: consuming a disabled rAF strands schedule(), deferring it preserves rendering', () => {
   const dropped = headerFrameHarness();
@@ -831,7 +1029,8 @@ test('health: every P1 fixture lands on today’s light, label and plain reason'
 
 test('health: one null keeps a yellow grace, a cold load or old carry is red, HALT and no data are red', () => {
   assert.equal(presentation('b-incomplete-family', { cold: true }).reason, 'equity_unavailable');
-  const late = { ...fixture('b-incomplete-family'), now: at(fixture('b-incomplete-family').receivedAt, 40) };
+  const late = fixture('b-incomplete-family');
+  late.now = at(late.receivedAt, 40);
   assert.equal(presentation('b-incomplete-family').tone, 'yellow');
   const b = board(late, { display: true });
   assert.equal(b.states['today.equity'].value, null);
@@ -847,7 +1046,7 @@ test('health: one null keeps a yellow grace, a cold load or old carry is red, HA
 });
 
 function unconfirmedBoard(checkAge = 100, receiptAge = 9) {
-  const payload = structuredClone(fixture('a-frozen-ready-gateway').payload);
+  const { payload } = fixture('a-frozen-ready-gateway');
   payload.safety.gateway.checkedAt = at(payload.generatedAt, receiptAge - checkAge);
   const b = board({ feed: 'data', payload, receivedAt: payload.generatedAt, now: at(payload.generatedAt, receiptAge) }, { cold: true });
   assert.equal(b.feeds.data.status, 200);
@@ -917,9 +1116,24 @@ test('health: invalid or absent real check timestamps cannot excuse null money e
   }
 });
 
+// The browser fixture builds and validates a week of history alongside the
+// snapshot. Reuse that build and shift just the live checks and heartbeats,
+// leaving the fixed bookkeeping dates and the original template untouched.
+let switchSet;
+function switchSetAt(generatedAt) {
+  const base = switchSet ??= switchSetSnapshot();
+  if (!generatedAt) return structuredClone(base);
+  const offset = Date.parse(generatedAt) - Date.parse(base.generatedAt);
+  const live = new Set([base.generatedAt, base.safety.gateway.checkedAt, ...base.desks.map(d => d.heartbeatAt)]);
+  const payload = JSON.parse(JSON.stringify(base), (_, value) =>
+    live.has(value) ? new Date(Date.parse(value) + offset).toISOString() : value);
+  assert.equal(validateContract('data', payload, { stage: 'ingress' }).ok, true);
+  return payload;
+}
+
 test('health: a 59-second OK broker with null unconfirmed money stays red in RTH and on Sunday', () => {
   for (const [generatedAt, rth] of [['2026-10-14T17:52:22.000Z', true], ['2026-10-18T17:52:22.000Z', false]]) {
-    const payload = switchSetSnapshot(generatedAt);
+    const payload = switchSetAt(generatedAt);
     payload.safety.gateway.checkedAt = at(generatedAt, -50);
     for (const bag of [payload.totals, ...payload.desks.map(desk => desk.money)]) {
       for (const field of ['equity', 'dayPnl', 'openPnl', 'totalPnl']) bag.reasons[field] = 'gateway_unconfirmed';
@@ -1025,9 +1239,8 @@ test('health: brief broker gaps preserve halt, ledger, gateway-down, stopped-fee
   }
 });
 
-let switchSet;
 function notExactBoard() {
-  const payload = structuredClone(switchSet ??= switchSetSnapshot());
+  const payload = switchSetAt();
   const b = board({ feed: 'data', payload, receivedAt: payload.generatedAt, now: at(payload.generatedAt, 9) }, { cold: true });
   assert.equal(b.feeds.data.status, 200);
   return b;
@@ -1112,7 +1325,7 @@ test('health: not-exact values still run gateway, stuck-desk, transport, feed an
     const b = notExactBoard(); change(b);
     assert.deepEqual(health.localBoardHealth(b.states, b.feeds, b.now), { tone, reason });
   }
-  const payload = switchSetSnapshot(valid.data.generatedAt);
+  const payload = switchSetAt(valid.data.generatedAt);
   const rth = board({ feed: 'data', payload, receivedAt: payload.generatedAt, now: at(payload.generatedAt, 9) }, { cold: true });
   // Amy's A3 excuses Today only; a not-exact Open still warns in regular hours.
   assert.equal(health.localBoardHealth(rth.states, rth.feeds, rth.now).reason, 'open_unavailable_rth');
@@ -1468,21 +1681,38 @@ test('broker down: hero, Cash and each desk explain the reason once and keep mix
   }
 });
 
-test('cold start: without the server clock every panel still shows its own state and reason', async () => {
+function testFeed(t) {
+  const feed = createFeed(() => {});
+  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  return feed;
+}
+
+function saveGlobals(...names) {
+  const old = names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  return () => {
+    for (const [name, descriptor] of old) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  };
+}
+
+test('cold start: without the server clock every panel still shows its own state and reason', async t => {
+  t.mock.method(performance, 'now', () => 0);
   const realFetch = globalThis.fetch;
   const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
   try {
     for (const [answer, reason] of [[() => json(401, { ok: false, reason: 'auth_required' }), 'auth_required'], [() => json(404, { ok: false, error: 'not found' }), 'route_not_found'],
       [() => json(503, { ok: false }), 'refresh_failed'], [() => { throw new TypeError('offline'); }, 'refresh_failed'], [() => new Response('<html>', { status: 200 }), 'auth_required']]) {
       globalThis.fetch = async () => answer();
-      const feed = createFeed(() => {});
+      const feed = testFeed(t);
       await feed.refresh();
       const s = feed.select();
       assert.equal(s.now, null, reason);
       if (reason === 'auth_required') {
         assert.equal(feed.signedOut(), true);
         assert.deepEqual(s.feeds, {}, 'auth failure leaves the initial board untouched');
-        feed.stop(); continue;
+        continue;
       }
       assert.ok(feed.settled());
       for (const name of DATA_PANELS) assert.deepEqual([s.states[name].state, s.states[name].reason, s.states[name].ageSeconds], ['broken', reason, null], `${reason} ${name}`);
@@ -1495,24 +1725,23 @@ test('cold start: without the server clock every panel still shows its own state
     globalThis.fetch = async url => (String(url).includes('history.json') ? json(200, valid.history, { 'X-Joe-Server-Now': stamp })
       : String(url).includes('fleet-config') ? json(200, valid['fleet-config'], { 'X-Joe-Server-Now': stamp, 'X-Joe-Received-At': valid.data.receivedAt, ETag: '"1"' })
         : json(404, { ok: false, error: 'not found' }));
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     await feed.refresh();
     const s = feed.select();
-    assert.ok(Math.abs(Date.parse(s.now) - Date.parse(stamp)) < 1000);
-    assert.deepEqual([s.states.history.state, Math.round(s.states.history.ageSeconds)], ['fresh', 7]);
+    assert.equal(s.now, stamp);
+    assert.deepEqual([s.states.history.state, s.states.history.ageSeconds], ['fresh', 7]);
     assert.deepEqual([s.states['today.equity'].state, s.states['today.equity'].reason], ['broken', 'route_not_found']);
     // Only the HTTP date: the clock is known to the second, still the server's.
     globalThis.fetch = async () => json(401, { ok: false, reason: 'auth_required' }, { Date: 'Wed, 14 Oct 2026 17:42:22 GMT' });
-    const dated = createFeed(() => {});
+    const dated = testFeed(t);
     await dated.refresh();
     assert.equal(dated.signedOut(), true);
     assert.equal(dated.select().now, null, 'auth response cannot move the board clock');
-    dated.stop();
   } finally { globalThis.fetch = realFetch; }
 });
 
-test('JOED-30 reads: the actual results worker and fallback both preserve partial coverage and exact trade money', async () => {
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch, realSelf = globalThis.self;
+test('JOED-30 reads: the actual results worker and fallback both preserve partial coverage and exact trade money', async t => {
+  const restore = saveGlobals('Worker', 'fetch', 'self');
   const value = structuredClone(valid.results);
   value.days[0].coverage = 'partial';
   for (const desk of Object.values(value.days[0].desks)) desk.realisedNet = desk.fees = null;
@@ -1531,21 +1760,18 @@ test('JOED-30 reads: the actual results worker and fallback both preserve partia
     assert.deepEqual(result.index.partialDays, expected.partialDays);
     assert.deepEqual(result.index.agg, expected.agg);
     globalThis.Worker = undefined;
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     await feed.refreshResults();
     assert.equal(feed.usesWorker(), false);
     const cell = feed.select().states.results;
     assert.equal(cell.state, 'fresh');
     assert.deepEqual(cell.value.index.partialDays, expected.partialDays);
     assert.deepEqual(cell.value.index.agg, expected.agg);
-  } finally {
-    globalThis.Worker = realWorker; globalThis.fetch = realFetch;
-    if (realSelf === undefined) delete globalThis.self;
-    else globalThis.self = realSelf;
-  }
+  } finally { restore(); }
 });
 
 for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identical polling ages the original receipt, retains failures and rejects regressions: ${mode}`, async t => {
+  t.mock.method(performance, 'now', () => 0);
   const { createBoardSession } = await import('../public/joe/transport.js');
   const { renderStatus } = await builders('results.js', ['renderStatus']);
   const original = structuredClone(valid.results);
@@ -1553,8 +1779,7 @@ for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identica
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(status === 200 ? payload : {}), {
     status, headers: { 'X-Joe-Server-Now': stamp },
   }));
-  const old = new Map(['Worker', 'self', 'document'].map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  t.after(() => { for (const [key, descriptor] of old) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; } });
+  t.after(saveGlobals('Worker', 'self', 'document'));
   if (mode === 'worker') {
     globalThis.self = { postMessage: (data, transfer) => worker.onmessage({ data: structuredClone(data, { transfer }) }) };
     await import('../public/joe/history-worker.js?fix12-identical');
@@ -1568,7 +1793,7 @@ for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identica
   await feed.refreshResults(); await feed.refreshResults();
   const stale = feed.select().states.results;
   assert.equal(stale.reason, 'snapshot_stale');
-  assert.equal(Math.floor(stale.ageSeconds), 300);
+  assert.equal(stale.ageSeconds, 300);
   assert.equal(feed.feeds.results.value.receivedAt, original.receivedAt);
   globalThis.document = htmlDocument('<div id="resStatus"></div>');
   renderStatus({ ix: true, cell: stale });
@@ -1587,8 +1812,8 @@ for (const mode of ['worker', 'fallback']) test(`JOED-173 fix12 Results identica
   assert.equal(feed.feeds.results.reason, null, 'an equal clean re-serve clears the rejection without refreshing its receipt');
 });
 
-test('refresh: await the worker before the next results push, including unchanged replies', async () => {
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch;
+test('refresh: await the worker before the next results push, including unchanged replies', async t => {
+  const restore = saveGlobals('Worker', 'fetch');
   const { indexResults } = await import('../public/joe/results-model.js');
   let worker, stamp = valid.results.receivedAt;
   const index = indexResults(valid.results);
@@ -1609,7 +1834,7 @@ test('refresh: await the worker before the next results push, including unchange
     globalThis.fetch = async () => new Response(JSON.stringify({ ok: false }), {
       status: 503, headers: { 'X-Joe-Server-Now': stamp },
     });
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     const turn = () => new Promise(resolve => setImmediate(resolve));
     for (const phase of ['live', 'stale', 'rejected', 'recovered']) {
       if (phase === 'stale') stamp = at(valid.results.receivedAt, 60);
@@ -1637,11 +1862,11 @@ test('refresh: await the worker before the next results push, including unchange
       assert.equal(cell.reason, phase === 'rejected' ? 'contract_invalid' : phase === 'live' ? null : 'snapshot_stale');
       assert.equal(cell.retained, phase === 'rejected');
     }
-  } finally { globalThis.Worker = realWorker; globalThis.fetch = realFetch; }
+  } finally { restore(); }
 });
 
-test('refresh: a worker failure completes pending callers after the fallback read', async () => {
-  const realWorker = globalThis.Worker, realFetch = globalThis.fetch;
+test('refresh: a worker failure completes pending callers after the fallback read', async t => {
+  const restore = saveGlobals('Worker', 'fetch');
   let worker, release;
   const held = new Promise(resolve => { release = resolve; });
   try {
@@ -1656,7 +1881,7 @@ test('refresh: a worker failure completes pending callers after the fallback rea
       }
       return new Response('{}', { status: 503 });
     };
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     let finished = false;
     const refreshed = feed.refresh().then(() => { finished = true; });
     worker.onerror();
@@ -1668,7 +1893,7 @@ test('refresh: a worker failure completes pending callers after the fallback rea
     assert.equal(feed.select().states.results.state, 'fresh');
     assert.equal(feed.feeds.results.value.seq, valid.results.seq);
     assert.equal(feed.feeds.results.value.receivedAt, valid.results.receivedAt);
-  } finally { release(); globalThis.Worker = realWorker; globalThis.fetch = realFetch; }
+  } finally { release(); restore(); }
 });
 
 const pt = (t, values, basis = {}) => ({ t, desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, {
@@ -1716,11 +1941,20 @@ test('history: long null gaps keep every marker without quadratic deduplication'
   assert.ok(visits <= n * 4, `marker deduplication visited ${visits} elements for ${n} rows`);
 });
 
+// A test can mount several charts. Save the original page only once so a
+// later cleanup cannot reinstall an intermediate chart or its state.
+const historyTests = new WeakSet();
+function saveHistoryEnvironment(t) {
+  if (historyTests.has(t)) return;
+  historyTests.add(t);
+  const restore = saveGlobals('document', 'matchMedia'), state = structuredClone(HS);
+  t.after(() => { restore(); Object.assign(HS, state); });
+}
+
 // Exercise the real SVG renderer and pointer handler without launching a browser.
 // The tests below read money values, so they draw Money (Change is History's default; its own tests follow).
 function historyPointer(t, points, { width = 300, range = '1d', zoom = null, end = Date.parse(points.at(-1)?.t ?? iso(10)), panning = () => false, thinned = null, measure = 'money' } = {}) {
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, state: { ...HS } };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; Object.assign(HS, saved.state); });
+  saveHistoryEnvironment(t);
   globalThis.document = htmlDocument('<div id="histChart"><div id="histStatus"></div><div class="ctip"></div></div><div id="histLive" aria-live="polite" aria-atomic="true"></div>');
   globalThis.matchMedia = () => ({ matches: true });
   Object.assign(HS, { desks: hm.DESK_IDS.slice(), preset: range, view: zoom, follow: !zoom, measure });
@@ -1808,7 +2042,7 @@ test('history: one focus stop inspects original points with arrows, ends and lar
   assert.equal(h.el.getAttribute('tabindex'), '0');
   assert.equal(h.el.getAttribute('role'), 'application', 'arrow inspection is scoped to the focused chart for screen readers');
   assert.equal(h.el.getAttribute('aria-describedby'), 'histStatus histInspectHelp');
-  const shell = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const shell = htmlDocument(indexHtml);
   assert.match(shell.querySelector('#histInspectHelp').textContent, /Left and Right.*Home and End.*Page Up and Page Down.*Escape.*Tab/);
   assert.equal(shell.querySelector('#histLive').getAttribute('aria-live'), 'polite');
   assert.equal(shell.querySelector('#histLive').getAttribute('aria-atomic'), 'true');
@@ -1979,7 +2213,7 @@ test('JOED-145 history: a now marker stands at the newest time; a window parked 
 });
 
 test('JOED-145 history: the chart says what it shows: all kept history, the last day, or a zoomed span', t => {
-  const points = Array.from({ length: 145 }, (_, i) => pt(iso(i * 30), { j: 10 + i, joe: 20, joel: 30 }));
+  const points = threeDays();
   const label = options => historyPointer(t, points, options).el.getAttribute('aria-label');
   assert.equal(label({ range: 'all' }), 'Each desk’s money, all kept history');
   assert.equal(label({ range: '1w' }), 'Each desk’s money, all kept history', 'a Week longer than three kept days shows all of them');
@@ -2035,9 +2269,8 @@ test('JOED-145 history: Shift with arrows, Home and End is left to the window ke
 });
 
 test('JOED-145 history: the overview strip shows everything kept and the shown window, in step with the chart', t => {
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, state: { ...HS } };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; Object.assign(HS, saved.state); });
-  globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  saveHistoryEnvironment(t);
+  globalThis.document = htmlDocument(indexHtml);
   globalThis.matchMedia = () => ({ matches: false });
   const chart = document.querySelector('#histChart'), mini = document.querySelector('#histMini'), track = document.querySelector('#histTrack');
   Object.assign(chart, { clientWidth: 800, clientHeight: 250, getBoundingClientRect: () => ({ left: 0 }) });
@@ -2045,7 +2278,7 @@ test('JOED-145 history: the overview strip shows everything kept and the shown w
   mini.removeAttribute = key => { delete mini.attributes[key]; };
   const [from, to] = mini.querySelectorAll('[data-edge]'), win = document.querySelector('#histWin');
   for (const edge of [from, to]) edge.firstElementChild = edge.querySelector('.grip');
-  const points = Array.from({ length: 145 }, (_, i) => pt(iso(i * 30), { j: 10 + i, joe: 20, joel: 30 }));
+  const points = threeDays();
   const columns = hm.toColumns(points), end = T0 + 72 * 3600e3, min = ms => String(Math.round(ms / 60e3));
   const draw = state => {
     Object.assign(HS, { desks: hm.DESK_IDS.slice(), preset: '1w', view: null, follow: true, ...state });
@@ -2090,9 +2323,8 @@ test('JOED-145 history: the overview strip shows everything kept and the shown w
 // their listeners, and a redraw waits for frame(), as for the next animation
 // frame, so several events can arrive between two drawings.
 function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state } = {}) {
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia, state: { ...HS } };
-  t.after(() => { globalThis.document = saved.document; globalThis.matchMedia = saved.matchMedia; Object.assign(HS, saved.state); });
-  globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  saveHistoryEnvironment(t);
+  globalThis.document = htmlDocument(indexHtml);
   globalThis.matchMedia = query => ({ matches: /reduce/.test(query) });
   const chart = document.querySelector('#histChart'), track = document.querySelector('#histTrack'), mini = document.querySelector('#histMini');
   const listen = node => { const on = {}; node.addEventListener = (type, fn) => { on[type] = fn; }; return on; };
@@ -2110,12 +2342,75 @@ function historyInput(t, points, { end = Date.parse(points.at(-1).t), ...state }
   Object.assign(HS, { desks: hm.DESK_IDS.slice(), preset: '1d', view: null, follow: true, measure: 'money', ...state });
   const frame = () => { pending = 0; historyChart(ctx); return [...HS.shown]; };
   const target = { closest: () => null };
-  return { chart, tip, frame, pending: () => pending,
+  return { chart, tip, track, strip: on.track, frame, pending: () => pending,
+    key(key, shiftKey = false) {
+      const event = { key, shiftKey, target: chart, preventDefault() {} };
+      on.chart.keydown(event);
+      chart.onkeydown(event);
+    },
     wheel(e, at) { const event = { deltaX: 0, deltaY: 0, deltaMode: 0, clientX: 464, timeStamp: at, target, prevented: false, preventDefault() { event.prevented = true; }, ...e }; on.chart.wheel(event); return event; },
     touch(type, id, x, at = 0, y = 120, hit = target) { on.chart[type]({ type, pointerId: id, pointerType: 'touch', clientX: x, clientY: y, button: 0, timeStamp: at, target: hit }); },
     hover(x) { chart.onpointermove({ clientX: x, target }); return tip.innerHTML; } };
 }
 const threeDays = () => Array.from({ length: 145 }, (_, i) => pt(iso(i * 30), { j: 10 + i, joe: 20, joel: 30 }));
+
+test('History cancels stale overview input on a route, preset or hidden strip', t => {
+  const h = historyInput(t, threeDays());
+  h.frame();
+  const event = { pointerId: 1, clientX: 600, target: h.track };
+  for (const change of [() => readHistoryRoute('range=day&desk=j'), () => historyPreset('1d')]) {
+    h.strip.pointerdown(event);
+    h.strip.pointermove({ ...event, clientX: 450 });
+    assert.ok(h.track.classList.contains('dragging'));
+    change();
+    assert.equal(h.track.classList.contains('dragging'), false);
+    h.strip.pointermove({ ...event, clientX: 200 });
+    assert.equal(HS.view, null);
+    h.frame();
+  }
+  h.strip.pointerdown(event);
+  h.track.clientWidth = 0;
+  h.strip.pointermove({ ...event, clientX: 200 });
+  h.strip.pointerup({ ...event, type: 'pointerup' });
+  assert.equal(HS.view, null);
+  assert.equal(h.pending(), 0);
+});
+
+test('JOED-145 input: redraws and hover preserve the keyboard window announcement until inspection resumes', t => {
+  const h = historyInput(t, threeDays()), live = document.querySelector('#histLive');
+  h.frame();
+  document.activeElement = h.chart;
+  h.key('Home');
+  assert.match(live.textContent, /observed/);
+  h.key('ArrowLeft', true);
+  h.frame();
+  const moved = live.textContent;
+  assert.match(moved, /^Showing .* Vienna time$/);
+  h.frame();
+  assert.equal(live.textContent, moved);
+  assert.equal(h.tip.classList.contains('on'), true, 'the focused crosshair still draws');
+  h.key('ArrowRight');
+  assert.match(live.textContent, /Vienna time\nJ €/);
+  assert.equal(live.textContent.replaceAll('\n', ''), h.tip.textContent);
+  assert.match(h.hover(464), /Vienna time/);
+  assert.equal(live.textContent, '', 'pointer inspection alone is silent');
+  h.key('+');
+  h.frame();
+  const zoomed = live.textContent;
+  assert.match(zoomed, /^Showing .* Vienna time$/);
+  assert.notEqual(zoomed, moved);
+  assert.match(h.hover(480), /Vienna time/);
+  assert.equal(live.textContent, zoomed);
+  h.frame();
+  assert.equal(live.textContent, zoomed, 'a window key also works with only pointer inspection active');
+  h.wheel({ deltaX: -20 }, 0);
+  h.frame();
+  assert.equal(live.textContent, '', 'a wheel pan retires the previous window');
+  h.key('0');
+  h.key('Escape');
+  h.frame();
+  assert.equal(live.textContent, '', 'Escape cancels an announcement before the next draw');
+});
 
 test('JOED-145 input: a sideways wheel of one pixel into the past turns Follow off; small moves before a frame add up', t => {
   const h = historyInput(t, threeDays());
@@ -2334,9 +2629,9 @@ test('JOED-154 history: the address names the preset, desks and measure; reading
 });
 
 test('JOED-154 fix 3: a corrected bound is valid again: invalid, corrected, then Enter leaves both fields valid, the focused one included', t => {
-  const saved = { document: globalThis.document, state: { ...HS, desks: HS.desks.slice() } };
-  t.after(() => { globalThis.document = saved.document; Object.assign(HS, saved.state); historyAxis('change').setAxisMode({ mode: 'auto' }); });
-  globalThis.document = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  saveHistoryEnvironment(t);
+  t.after(() => historyAxis('change').setAxisMode({ mode: 'auto' }));
+  globalThis.document = htmlDocument(indexHtml);
   const on = new Map(), listen = (node, name) => { node.addEventListener = (type, fn) => on.set(`${name}:${type}`, fn); };
   const [ctl, axisSeg, form, min, max] = ['#histCtl', '#histAxis', '#histAxisForm', '#histAxisMin', '#histAxisMax'].map(id => document.querySelector(id));
   listen(ctl, 'ctl'); listen(axisSeg, 'axis'); listen(form, 'form'); listen(document, 'document');
@@ -2370,7 +2665,7 @@ test('Results: Summary and Curve end with the range picker and keep visual order
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => /hist-tools|hist-view|hist-follow|histDesks|histFollow|histMeasure|histRange/.test(selector));
   assert.ok(rules.length > 4);
   assert.deepEqual(rules.filter(([, , body]) => /(^|[\s;])order\s*:/.test(body)).map(([selector]) => selector.trim()), [], 'no rule reorders them');
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const doc = htmlDocument(indexHtml);
   const groups = selector => doc.querySelector(selector).children.filter(child => child.tagName)
     .map(child => child.id || child.getAttribute('class'));
   assert.deepEqual(groups('.res-tools'), ['deskSeg', 'step', 'periodSeg']);
@@ -2616,7 +2911,7 @@ async function simulatedBudget({ cold = [{}], live = [{}], viewports = ['390'], 
         return { timings: reads === 2 ? [...timings('data', sample.pushes ?? 5, sample.patchMs ?? 10),
           ...timings('account-worker', sample.accountReads ?? sample.pushes ?? 5, 7), ...timings('account-accept', sample.mainThreadAccount ?? 0, 30)] : [], end: reads * 100 };
       }
-      if (source.includes("filter(t => t.reason === 'history').length")) return 0;
+      if (source.includes("filter(t => t.reason === 'history').length")) return { reads: 0, redraws: 0 };
       if (source.includes("filter(t => t.reason === 'account-worker').length")) return 0;
       assert.ok(source.includes('.click()') || source === 'window.__joedesk.refresh()' || source === 'window.__joedesk.refresh(); window.__joedesk.refreshAccount?.()', source);
     },
@@ -2654,7 +2949,7 @@ async function simulatedBudget({ cold = [{}], live = [{}], viewports = ['390'], 
     },
     fetch: async () => ({ json: async () => ({ points: Array(7209), sizeBytes: 6 * 1048576 }) }),
   };
-  const execute = runInNewContext(`(${runBudget.toString()})`, context);
+  const execute = boardRunner.runInNewContext(context);
   try {
     await execute({ page, limits, runSource, traces, ...(probe ? { probe } : {}), ...(calibration ? { calibration } : {}),
       ...(!useDefaultWait ? { waitForQuiet: async () => {
@@ -3024,7 +3319,7 @@ async function simulatedResultsBudget({ samples = { 390: [{}] }, limits = CI_GUA
       }
     },
   };
-  const execute = runInNewContext(`(${runResultsBudget.toString()})`, context);
+  const execute = resultsRunner.runInNewContext(context);
   let loadSamples = 0;
   try {
     await execute({ page, limits, runSource, traces, ...(probe ? { probe } : {}), ...(calibration ? { calibration } : {}),
@@ -3501,10 +3796,10 @@ test('browser budget: observer snapshots drain undelivered entries once, with at
 let captureRuntimeHtml;
 async function captureRuntime(ctx) {
   if (!captureRuntimeHtml) {
-    const saved = globalThis.document;
+    const restore = saveGlobals('document');
     globalThis.document = { documentElement: { dataset: {} } };
     try { ({ runtimeHtml: captureRuntimeHtml } = await builders('settings.js', ['runtimeHtml'])); }
-    finally { if (saved === undefined) delete globalThis.document; else globalThis.document = saved; }
+    finally { restore(); }
   }
   return captureRuntimeHtml(ctx);
 }
@@ -3516,11 +3811,10 @@ for (const [name, globalHalt, fields] of [
   ['broker unreachable', false, { gatewayReachable: false }],
   ['combined stop', true, { halt: true, brakes: true }],
 ]) test(`JOED-142 F2: capture copy stays factual during ${name}`, async () => {
-  const data = structuredClone(read('phase-b.json').exact);
+  const data = read('phase-b.json').exact;
   Object.assign(data.safety, { halt: globalHalt, haltReason: globalHalt ? 'halt_on' : null });
   Object.assign(data.safety.executor, { status: 'degraded', halt: false, brakes: false, gatewayReachable: true,
     reason: 'results_capture_failed', ...fields });
-  const { validateContract } = await import('../contracts/index.mjs');
   assert.equal(validateContract('data', data).ok, true);
   const feeds = { data: { value: data } }, now = data.receivedAt;
   const states = boardStates(feeds, now), ctx = { feeds, now, states };
@@ -3539,7 +3833,7 @@ test('JOED-142 F2: shared wire reason never asserts continued trading without sa
 });
 
 test('JOED-142 F2: unpaused capture failure keeps continued-trading copy in Desk and Settings', async () => {
-  const data = structuredClone(read('phase-b.json').exact);
+  const data = read('phase-b.json').exact;
   Object.assign(data.safety.executor, { status: 'degraded', halt: false, brakes: false, gatewayReachable: true, reason: 'results_capture_failed' });
   const feeds = { data: { value: data } }, now = data.receivedAt;
   const states = boardStates(feeds, now), ctx = { feeds, now, states };

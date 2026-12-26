@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { screenshot } from '../scripts/browser/shots.mjs';
 import { parseArgs, privateOutput, SECTIONS, inspectSections, serializeSummary, assertValueFree, passed, restrictOrigin, capture } from '../scripts/preview-capture.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
-import { designSnapshot, designFleet, designActions, NOW, at } from '../scripts/browser/settings-fixtures.mjs';
+import { scenario } from '../scripts/browser/board.mjs';
+import { designFleet, designActions, NOW, at } from '../scripts/browser/settings-fixtures.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import './preview-capture-ci.mjs';
 
@@ -31,7 +32,7 @@ const HEALTH = { version: activeRelease.version, schemaVersion: 'joedesk.contrac
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const opts = out => parseArgs(['--base-url', BASE, '--out', out]);
 function temporary(t) {
-  const dir = scratch('joed-preview-test-');
+  const dir = scratch('joed-preview-test-', undefined, { removeOnDiscard: true });
   fs.chmodSync(dir, 0o700);
   t.after(() => discard(dir, 'preview capture test'));
   return dir;
@@ -257,7 +258,10 @@ function renderedBoard(t) {
   const window = {};
   runInNewContext(fs.readFileSync(new URL('../public/joe/joe-version.js', import.meta.url), 'utf8'), { window });
   globalThis.JoeVersion = window.JoeVersion;
-  const { snapshot, history } = designSnapshot();
+  // Keep the full week, its outage and a masked account in the markup
+  // test. The browser smoke still renders the dense four-minute series.
+  const { snapshot, history } = scenario(NOW, { stepMinutes: 20 });
+  snapshot.brokerAccount.accountHint = 'DU…9981';
   const results = JSON.parse(fs.readFileSync(new URL('../fixtures/results/no-losers.json', import.meta.url)));
   const feeds = { data: { value: { ...snapshot, receivedAt: NOW } },
     history: { value: { ...history, columns: historyModel.toColumns(history.points) } },
@@ -278,9 +282,10 @@ function renderedBoard(t) {
   Object.assign(resultsUI.RS, { period: 'all', cal: resultsModel.ymOf(view.today), sel: view.today });
   const per = resultsModel.periodOf('all', view.today, view.today, view.trackingStart);
   const rollup = chosen => resultsModel.rollup(view.ix, per, chosen, resultsModel.moneyContext(view.ix, view, per, chosen));
-  resultsUI.renderHero(view, per, desks, rollup(desks));
-  resultsUI.renderTiles(rollup(desks));
-  resultsUI.renderBreakdown(view, per, desks, desks.map(id => rollup([id])).concat(rollup(desks)));
+  const total = rollup(desks);
+  resultsUI.renderHero(view, per, desks, total);
+  resultsUI.renderTiles(total);
+  resultsUI.renderBreakdown(view, per, desks, desks.map(id => rollup([id])).concat(total));
   resultsUI.renderCalendar(view, per, desks);
   ui.addTerms(settingsModel.FIELD_TERMS);
   settingsUI.buildSkeleton();
@@ -295,12 +300,12 @@ function renderedBoard(t) {
 test('preview sections: the real multi-section board markup passes the entire serialized selector table through capture', async t => {
   const document = renderedBoard(t), dir = temporary(t);
   const versions = document.querySelectorAll('[data-product-version]').map(e => e.dataset.productVersion);
-  assert.equal(versions.length, 56, 'P6 expects the footer and 55 calendar releases in rendered About');
+  assert.equal(versions.length, 67, 'P6 expects the footer and 66 calendar releases in rendered About');
   assert.equal(versions.filter(v => v === activeRelease.version).length, 2, 'current release appears in footer and About');
   const history = document.querySelectorAll('#set-about .ver .t').map(e => e.textContent);
-  assert.deepEqual(history.slice(0, 56), [activeRelease.version, '261220144810.0.0', '261220084908.0.0', '261219152704.0.0', '261219092917.0.0', '261219032050.0.0', '261218211634.0.0', '261218154345.0.0', '261218113405.0.0', '261218074104.0.0', '261218031828.0.0', '261217222823.0.0', '261217172825.0.0', '261217135658.0.0', '261217102040.0.0', '261217032824.0.0', '261216172247.0.0', '261216102805.0.0', '261216032215.0.0', '261215163345.0.0', '261215112047.0.0', '261214071025.0.0', '261213220421.0.0', '261213152118.0.0', '261213080134.0.0', '261212190328.0.0', '261212040337.0.0', '261211103635.0.0', '261210192410.0.0', '261209215452.0.0', '261209142652.0.0', '261209003050.0.0', '261208140953.0.0', '261119221928.0.0', '261111154448.0.0', '261109023132.0.0', '261104111323.0.0', '261101023838.0.0', '261031052151.0.0', '261030154842.0.0', '261030085000.0.0', '261029192345.0.0', '261029075623.0.0', '261028202622.0.0', '261028081016.0.0', '261027124551.0.0', '261026232616.0.0', '261026070713.0.0', '261025221940.0.0', '261025144826.0.0', '261023155418.0.0',
+  assert.deepEqual(history.slice(0, 67), [activeRelease.version, '261225074838.0.0', '261225052729.0.0', '261225011941.0.0', '261224111726.0.0', '261224070413.0.0', '261224002700.0.0', '261223205457.0.0', '261223102446.0.0', '261222092530.0.0', '261221211913.0.0', '261221022505.0.0', '261220144810.0.0', '261220084908.0.0', '261219152704.0.0', '261219092917.0.0', '261219032050.0.0', '261218211634.0.0', '261218154345.0.0', '261218113405.0.0', '261218074104.0.0', '261218031828.0.0', '261217222823.0.0', '261217172825.0.0', '261217135658.0.0', '261217102040.0.0', '261217032824.0.0', '261216172247.0.0', '261216102805.0.0', '261216032215.0.0', '261215163345.0.0', '261215112047.0.0', '261214071025.0.0', '261213220421.0.0', '261213152118.0.0', '261213080134.0.0', '261212190328.0.0', '261212040337.0.0', '261211103635.0.0', '261210192410.0.0', '261209215452.0.0', '261209142652.0.0', '261209003050.0.0', '261208140953.0.0', '261119221928.0.0', '261111154448.0.0', '261109023132.0.0', '261104111323.0.0', '261101023838.0.0', '261031052151.0.0', '261030154842.0.0', '261030085000.0.0', '261029192345.0.0', '261029075623.0.0', '261028202622.0.0', '261028081016.0.0', '261027124551.0.0', '261026232616.0.0', '261026070713.0.0', '261025221940.0.0', '261025144826.0.0', '261023155418.0.0',
     '261023100632.0.0', '261021113113.0.0', '261021083537.0.0', '261021015923.0.0', '26.09.21.12.00'],
-  'rendered About orders sequence 80, deployed sequences 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38, deployed sequences 37 through 26, then legacy history');
+  'rendered About orders sequence 91, deployed sequences 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38, deployed sequences 37 through 26, then legacy history');
   for (const version of ['261019102825.0.0', '261016151218.0.0']) assert.equal(history.includes(version), false);
   assert.ok(document.querySelector('#tiles [data-tile="pf"] .tval').textContent.trim() === '—');
   assert.match(document.querySelector('#tiles [data-tile="pf"] .tmean').textContent, /losing trade/);
@@ -312,6 +317,7 @@ test('preview sections: the real multi-section board markup passes the entire se
   const summary = JSON.parse(fs.readFileSync(join(dir, 'summary.json')));
   assertValueFree(summary);
   assert.equal(summary.checks.length, 20);
+  assert.doesNotMatch(JSON.stringify(summary), /DU…9981/);
   assert.ok(summary.checks.every(c => c.sections.every(s => s.nonEmpty && s.ok && !s.allowedEmpty)));
   document.querySelector('#kept').remove();
   assert.deepEqual(inspectSections(SECTIONS, false, document).filter(s => !s.present || !s.nonEmpty).map(s => s.id), ['kept']);
@@ -335,6 +341,7 @@ test('preview Results tiles: real values or each dash’s own explanation count;
 
 function fakeBrowser({ failFetch = null, failScreenshot = false, document = dom(), health = HEALTH } = {}) {
   const listeners = new Set(), calls = [];
+  const sections = createContext({ document });
   let mobile = false;
   const browser = {
     calls, on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
@@ -354,7 +361,7 @@ function fakeBrowser({ failFetch = null, failScreenshot = false, document = dom(
         let value = true;
         assert.equal(params.returnByValue, true);
         if (sessionId === 'page') assert.equal(params.awaitPromise, true);
-        if (e.includes('inspectSections(')) value = runInNewContext(e, { document });
+        if (e.includes('inspectSections(')) value = runInContext(e, sections);
         else if (e.includes('const response = await fetch')) value = health;
         else if (e === 'Intl.DateTimeFormat().resolvedOptions().timeZone') value = 'UTC';
         else if (e.includes("matchMedia('(hover: hover)')")) value = mobile ? 'no hover, coarse' : 'hover, fine';
@@ -489,4 +496,31 @@ test('preview shared screenshot: buffer capture restores the viewport after a ca
   await assert.rejects(screenshot(page, viewport));
   const metrics = browser.calls.filter(c => c.method === 'Emulation.setDeviceMetricsOverride');
   assert.equal(metrics.at(-1).params.height, 844);
+});
+
+test('invalid screenshot replies never write a partial file and a failed restore preserves both errors', async t => {
+  const file = join(temporary(t), 'invalid.png');
+  const viewport = { width: 390, height: 844, mobile: true };
+  const restore = Error('restore failed');
+  let data;
+  const page = {
+    evaluate: source => source.includes('scrollHeight') ? 1200 : undefined,
+    s(method, params) {
+      if (method === 'Page.captureScreenshot') return data === null ? Promise.reject(null) : { data };
+      if (params.height === 844 && data === null) throw restore;
+    },
+  };
+  for (data of ['AQID!', 'AQID!!!!', 'AQ==BAUG']) {
+    await assert.rejects(screenshot(page, viewport, file), /Invalid screenshot encoding/);
+  }
+  data = null;
+  await assert.rejects(screenshot(page, viewport, file), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [null, restore]);
+    return true;
+  });
+  for (const selector of ['', ' ', false]) {
+    await assert.rejects(screenshot({ evaluate: assert.fail }, viewport, file, { selector }), /Invalid screenshot selector/);
+  }
+  assert.equal(fs.existsSync(file), false);
 });

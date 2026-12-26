@@ -1,24 +1,41 @@
 import { renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { readJson } from './storage.mjs';
+import { fileRevision, readJson } from './storage.mjs';
 import { CONTINUITY_CAP, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
 
-// JOED-150's account-store helper is not on this base. Preserve damaged or
-// unsupported bytes beside the store under a unique name before any recovery
-// write. Optional provenance never makes opening the money/history stores fail.
-export function openHistoryContinuity(file) {
+// The unbound form represents an empty store. Claims need a History sequence.
+export const validStoredContinuity = value => validContinuity(value) &&
+  (value.historySeq !== null || !value.intervals.length);
+
+// Only known-invalid bytes may be moved aside for a recovery write.
+export function loadHistoryContinuity(file, retry = true) {
+  const unavailable = () => retry ? loadHistoryContinuity(file, false) : { value: emptyContinuity(), writable: false };
+  const absent = () => ({ value: emptyContinuity(), writable: true, revision: null });
+  let before;
   try {
+    before = fileRevision(file);
+    if (before === null) return absent();
     const value = readJson(file, CONTINUITY_CAP);
-    if (!validContinuity(value)) throw new Error('continuity_invalid');
-    return { value, writable: true };
-  } catch (error) {
-    if (error.code === 'ENOENT') return { value: emptyContinuity(), writable: true };
-    try {
-      renameSync(file, `${file}.damaged-${randomUUID()}`);
-      return { value: emptyContinuity(), writable: true };
-    } catch {
-      // Do not overwrite bytes we could not preserve.
-      return { value: emptyContinuity(), writable: false };
+    if (validStoredContinuity(value)) {
+      if (before !== fileRevision(file)) return unavailable();
+      return { value, writable: true, revision: before };
     }
+  } catch (error) {
+    // Unknown read failures, including exceptions without an OS error code,
+    // say nothing about the validity of the evidence.
+    if (!before || error.code || (!(error instanceof SyntaxError) && error.message !== 'storage_size_limit')) return unavailable();
   }
+  try {
+    // A replacement since the failed read has never been validated.
+    if (before !== fileRevision(file)) return unavailable();
+    renameSync(file, `${file}.damaged-${randomUUID()}`);
+    return absent();
+  } catch {
+    return { value: emptyContinuity(), writable: false };
+  }
+}
+
+export function openHistoryContinuity(file, retry = true) {
+  const { value, writable } = loadHistoryContinuity(file, retry);
+  return { value, writable };
 }

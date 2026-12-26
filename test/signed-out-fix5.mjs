@@ -13,8 +13,9 @@ const source = file => process.env.JOED_PRESENTATION_BASELINE
   ? execFileSync('git', ['show', `${process.env.JOED_PRESENTATION_BASELINE}:public/joe/${file}`], { encoding: 'utf8' })
   : readFileSync(new URL(`../public/joe/${file}`, import.meta.url), 'utf8');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+const shellHtml = source('index.html');
 function shell(t) {
-  const doc = htmlDocument(source('index.html'));
+  const doc = htmlDocument(shellHtml);
   const session = createBoardSession(), freeze = createBoardFreeze(doc, session);
   t.after(freeze.stop);
   return { doc, session, freeze, expire: () => session.observe('test', { auth: true }) };
@@ -48,13 +49,26 @@ test('JOED-173 fix5 every value section is explicitly marked stale', t => {
     assert.equal(p.doc.getElementById(id).hasAttribute('data-frozen'), true, id);
 });
 test('JOED-173 fix15 validated responses cannot remove stale marking or inert state', t => {
-  const p = shell(t); p.expire();
+  const p = shell(t);
+  const hero = p.doc.getElementById('acctHero');
+  hero.innerHTML = '<button aria-controls="details" aria-expanded="true">Details</button><div id="details" class="amount draw-in fade-in">€ 42</div>';
+  p.expire();
   const before = p.doc.getElementById('app').innerHTML;
+  const retained = () => {
+    const value = p.doc.getElementById('details');
+    assert.equal(value.textContent, '€ 42');
+    assert.equal(value.getAttribute('class'), 'amount');
+    assert.equal(value.getAttribute('data-frozen-motion'), 'amount draw-in fade-in');
+    assert.ok(value.closest('[data-frozen]'));
+    assert.equal(hero.querySelector('button').getAttribute('aria-expanded'), 'true');
+  };
+  retained();
   p.session.accept('/joe/state.json', { status: 200, payload: { feeds: { data: { value: valid.data } } } });
   p.freeze.rendered('2026-10-14T17:44:02.000Z');
   assert.equal(p.session.signedOut(), true);
   assert.equal(p.doc.getElementById('app').hasAttribute('inert'), true);
   assert.equal(p.doc.getElementById('app').innerHTML, before);
+  retained();
 });
 for (const file of ['account.js', 'history.js']) test(`JOED-173 fix5 pre-expiry touch/long-press timer is cancelled: ${file}`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

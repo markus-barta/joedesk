@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { runInNewContext, Script } from 'node:vm';
 import './fixtures/preview-dom.mjs';
 const { createBoardSession, startAuthProbe, readJSON, PROBE_RELOAD_KEY } = await import('../public/joe/transport.js');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
@@ -10,8 +10,10 @@ const app = readFileSync(new URL('../public/joe/app.js', import.meta.url), 'utf8
 const start = app.indexOf('  const stopProbe = startAuthProbe(boardSession);');
 const end = app.indexOf('  feed.start();', start);
 assert.ok(start >= 0 && end > start, 'execute the actual app probe lifecycle wiring');
+const lifecycle = new Script(app.slice(start, end), { filename: 'app.js', lineOffset: app.slice(0, start).split('\n').length - 1 });
 function harness(t, options = {}) {
-  const session = createBoardSession(), queue = new Map(), delays = [], listeners = new Map(), data = new Map();
+  const session = createBoardSession(), queue = new Map(), delays = [], data = new Map();
+  const events = new EventTarget(), lifetime = new AbortController();
   const store = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) };
   let serial = 0, reloads = 0;
   const stop = startAuthProbe(session, {
@@ -19,20 +21,14 @@ function harness(t, options = {}) {
     schedule(fn, ms) { const id = ++serial; queue.set(id, fn); delays.push(ms); return id; },
     cancel: id => queue.delete(id), ...options,
   });
-  t.after(stop);
-  runInNewContext(app.slice(start, end), {
-    boardSession: session, startAuthProbe: board => { assert.equal(board, session); return stop; },
-    addEventListener(type, fn, config) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push({ fn, once: config?.once });
-    },
+  t.after(() => { lifetime.abort(); stop(); assert.equal(queue.size, 0); });
+  lifecycle.runInNewContext({
+    signal: lifetime.signal, boardSession: session, startAuthProbe: board => { assert.equal(board, session); return stop; },
+    addEventListener: events.addEventListener.bind(events),
   });
   return { session, queue, delays, store, reloads: () => reloads,
     event(type, persisted) {
-      for (const entry of [...(listeners.get(type) ?? [])]) {
-        if (entry.once) listeners.set(type, listeners.get(type).filter(item => item !== entry));
-        entry.fn({ persisted });
-      }
+      events.dispatchEvent(Object.assign(new Event(type), { persisted }));
     },
     async tick() {
       const [id, fn] = queue.entries().next().value ?? [];
@@ -57,21 +53,21 @@ test('JOED-175 persisted pagehide, restore, then History 401 schedules exactly o
 });
 
 test('JOED-175 signed out before persisted pagehide re-arms and validated same-origin state.json 2xx reloads', async t => {
-  let reads = 0;
+  const reads = [];
   const h = harness(t, { read: () => readJSON('https://board/joe/state.json', {}, { fetcher: async (url, init) => {
-    reads++; assert.equal(url, 'https://board/joe/state.json');
-    assert.equal(init.redirect, 'manual'); assert.equal(init.credentials, 'same-origin'); assert.equal(init.cache, 'no-store');
+    reads.push({ url, redirect: init.redirect, credentials: init.credentials, cache: init.cache });
     return new Response(JSON.stringify(payload), { status: 200 });
   } }) });
   expire(h);
   for (let i = 0; i < 2; i++) {
-    pause(h); assert.equal(h.queue.size, 0); assert.equal(reads, 0);
+    pause(h); assert.equal(h.queue.size, 0); assert.equal(reads.length, 0);
     h.event('pageshow', false); assert.equal(h.queue.size, 0, 'only a persisted restore resumes');
     resume(h); assert.equal(h.queue.size, 1);
   }
   assert.deepEqual(h.delays, [30000, 30000, 30000]);
   await h.tick();
-  assert.equal(reads, 1); assert.equal(h.reloads(), 1); assert.equal(h.queue.size, 0);
+  assert.deepEqual(reads, [{ url: 'https://board/joe/state.json', redirect: 'manual', credentials: 'same-origin', cache: 'no-store' }]);
+  assert.equal(h.reloads(), 1); assert.equal(h.queue.size, 0);
   assert.equal(h.session.signedOut(), true, 'restore and successful probe never unfreeze the document');
   assert.equal(JSON.parse(h.store.getItem(PROBE_RELOAD_KEY)).length, 1);
 });
@@ -144,4 +140,30 @@ test('JOED-175 expiry while paused schedules nothing until persisted pageshow', 
   pause(h); expire(h);
   assert.equal(h.queue.size, 0); assert.equal(h.session.signedOut(), true);
   resume(h); assert.equal(h.queue.size, 1); assert.deepEqual(h.delays, [30000]);
+});
+
+test('the shell keeps its resources while cached and releases them once on permanent exit', () => {
+  const events = new EventTarget(), lifetime = new AbortController(), calls = [];
+  const track = name => () => calls.push(name);
+  runInNewContext(app.slice(end, app.lastIndexOf('\n}')), {
+    lifetime, signal: lifetime.signal, addEventListener: events.addEventListener.bind(events),
+    feed: { start: track('start'), stop: track('feed') }, freeze: { stop: track('freeze') },
+    headerFrame: 42, accountPoll: 17, clearFrame: track('render'),
+    cancelAnimationFrame: id => calls.push(id), clearInterval: id => calls.push(id),
+    headerFit: { disconnect: track('header') }, units: { disconnect: track('units') },
+    stopVersion: track('version'), stopDialogs: track('dialogs'), cancelAccountInteractions: track('account'),
+    cancelHistoryInteractions: track('history'), cancelBarInteractions: track('bar'), places: { abandon: track('scroll') },
+    tips: { cancel: track('tips') }, events: { dispose: track('filters') },
+    onRoute: (name, reader) => { assert.equal(name, 'results'); assert.equal(reader, null); },
+    onAddress: writer => assert.equal(writer, null),
+  });
+  const hide = persisted => events.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+  hide(true);
+  assert.deepEqual(calls, ['start']);
+  assert.equal(lifetime.signal.aborted, false);
+  hide(false);
+  hide(false);
+  assert.equal(lifetime.signal.aborted, true);
+  assert.deepEqual(calls, ['start', 'render', 42, 17, 'header', 'units', 'feed', 'freeze', 'version',
+    'dialogs', 'account', 'history', 'bar', 'scroll', 'tips', 'filters']);
 });

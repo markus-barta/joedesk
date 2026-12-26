@@ -2,19 +2,28 @@
 // outcomes in plain words and never calls the production classifier.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { availableParallelism } from 'node:os';
 import { test } from 'node:test';
+import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import { validateContract, REASONS } from '../contracts/index.mjs';
+// The same module runs a slice of the exhaustive renderer matrix in each
+// worker. Only the test runner registers the suite and checks the totals.
+function mainTest(name, body) {
+  if (!workerData?.openMatrix) test(name, body);
+}
 const board = await import('../public/joe/board-state.js');
 const { localBoardHealth, boardHealthPresentation, boardDiagnostics, statusPresentation } = await import('../public/joe/health.js');
-const { heroLeft, healthPop, compactDesk } = await import('../public/joe/desk.js');
+const { heroLeft, healthPop, compactDesk, deskFacts } = await import('../public/joe/desk.js');
 const { quietResults, withQuietRecord } = await import('./fixtures/quiet-record.mjs');
 const { heroProblemCaption } = await import('../scripts/browser/desk-checks.mjs');
 const { viennaDay } = await import('../time.mjs');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const exact = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).exact;
 const DESKS = ['j', 'joe', 'joel'], NAMES = ['J', 'Joe', 'Joel'];
+const deskNames = NAMES.map(name => new RegExp(`\\b${name}\\b`));
 const now = new Date(Date.parse(exact.receivedAt) + 30000).toISOString(); // regular hours
 const previous = panelStates({ data: { value: exact } }, exact.receivedAt);
 const viewOf = (data, prior = {}) => {
@@ -26,7 +35,7 @@ const detailsRow = (pop, name) => {
   return pop.querySelectorAll('dd')[keys.findIndex(node => node.textContent === name)]?.textContent;
 };
 
-test('JOED-157 fix3: cold boardStates preserves the browser first-load state and captions', () => {
+mainTest('JOED-157 fix3: cold boardStates preserves the browser first-load state and captions', () => {
   for (const feeds of [{}, { data: { value: null } }, { data: { value: null, reason: 'route_not_found' } }]) {
     const states = board.boardStates(feeds, now), hero = htmlDocument(heroLeft({ feeds, now, states }));
     const rejected = feeds.data?.reason === 'route_not_found';
@@ -48,7 +57,7 @@ test('JOED-157 fix3: cold boardStates preserves the browser first-load state and
   }
 });
 
-test('JOED-158: contract-valid absent P&L has no synthesized fault; supplied fault evidence still escalates', () => {
+mainTest('JOED-158: contract-valid absent P&L has no synthesized fault; supplied fault evidence still escalates', () => {
   for (const field of ['dayPnl', 'openPnl']) {
     const data = structuredClone(exact), period = field === 'dayPnl' ? 'day' : 'open';
     data.totals[field] = null;
@@ -149,7 +158,7 @@ function combination(desks, household) {
   return viewOf(data, prior);
 }
 
-test('JOED-157: household-current shape never exempts a desk open fault (contract valid)', () => {
+mainTest('JOED-157: household-current shape never exempts a desk open fault (contract valid)', () => {
   const view = combination(['exact', 'valueKeptFaultMoney', 'exact'], 'current');
   assert.equal(validateContract('data', view.feeds.data.value).ok, true);
   assert.deepEqual(localBoardHealth(view.states, view.feeds, now), { tone: 'yellow', reason: 'open_fault_rth' });
@@ -158,7 +167,7 @@ test('JOED-157: household-current shape never exempts a desk open fault (contrac
   assert.match(boardDiagnostics(view.states, view.feeds, now).join(' '), /Joe’s Open result is unavailable: not reported by the broker/);
 });
 
-test('JOED-157 fix2: household Open captions name faulty desks before not-exact desks', () => {
+mainTest('JOED-157 fix2: household Open captions name faulty desks before not-exact desks', () => {
   const view = combination(['notExactMoney', 'faultSource', 'exact'], 'notExact');
   const hero = htmlDocument(heroLeft(view));
   assert.equal(hero.querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent,
@@ -167,7 +176,7 @@ test('JOED-157 fix2: household Open captions name faulty desks before not-exact 
     'Open result: unavailable for Joe · not reported by the broker; not exact for J');
 });
 
-test('JOED-157 fix3: price waits and last-good desks keep their own words in fault-first headlines', () => {
+mainTest('JOED-157 fix3: price waits and last-good desks keep their own words in fault-first headlines', () => {
   for (const [desks, caption] of [
     [['waitMoney', 'faultSource', 'waitSource'], 'Unavailable for Joe · not reported by the broker; waiting on prices for J and Joel'],
     [['notExactMoney', 'lastGood', 'exact'], 'Last good for Joe · not reported by the broker; not exact for J'],
@@ -180,7 +189,7 @@ test('JOED-157 fix3: price waits and last-good desks keep their own words in fau
     desks.forEach((option, i) => {
       const word = DESK_OPEN[option].word;
       if (word === 'exact') return;
-      const group = row.split('; ').find(text => new RegExp(`\\b${NAMES[i]}\\b`).test(text));
+      const group = row.split('; ').find(text => deskNames[i].test(text));
       assert.ok(group?.includes(`: ${word}`), `${NAMES[i]} in ${row}`);
       const card = htmlDocument(deskCard(view, DESKS[i]));
       assert.match((card.querySelector('.card-status')?.textContent ?? ''), new RegExp(`Open result: ${word}`));
@@ -189,7 +198,7 @@ test('JOED-157 fix3: price waits and last-good desks keep their own words in fau
   }
 });
 
-test('JOED-157 fix2: a shared fault reason keeps the faulty desk named in Today and Open', () => {
+mainTest('JOED-157 fix2: a shared fault reason keeps the faulty desk named in Today and Open', () => {
   const data = combination(['exact', 'faultMoney', 'exact'], 'current').feeds.data.value;
   (data.desks[1].money.reasons ??= {}).dayPnl = 'source_unavailable';
   const hero = htmlDocument(heroLeft(viewOf(data)));
@@ -198,7 +207,7 @@ test('JOED-157 fix2: a shared fault reason keeps the faulty desk named in Today 
   assert.equal(hero.querySelector('[data-cell="hero.open"] .account-caption').children[0].textContent, 'Unavailable for Joe');
 });
 
-test('JOED-157: Details keeps the household own fault beside desk gaps', () => {
+mainTest('JOED-157: Details keeps the household own fault beside desk gaps', () => {
   const data = combination(['notExactMoney', 'exact', 'exact'], 'valueKeptFaultMoney').feeds.data.value;
   data.totals.reasons.openPnl = 'history_write_failed';
   const view = viewOf(data), row = detailsRow(htmlDocument(healthPop(view, boardHealthPresentation(view.states, view.feeds, now))), 'Open positions');
@@ -206,7 +215,7 @@ test('JOED-157: Details keeps the household own fault beside desk gaps', () => {
   assert.match(row, /J: not exact/);
 });
 
-test('JOED-157 fix2: open_pnl_unavailable is an Open-only broker-price wait on every channel', () => {
+mainTest('JOED-157 fix2: open_pnl_unavailable is an Open-only broker-price wait on every channel', () => {
   for (const scope of ['today', ...DESKS]) for (const channel of ['cell', 'money', 'source']) {
     const data = structuredClone(exact), desk = data.desks.find(desk => desk.id === scope);
     const money = desk ? desk.money : data.totals, source = desk ? desk.pnlSources.open : data.pnlSources.open;
@@ -251,7 +260,7 @@ test('JOED-157 fix2: open_pnl_unavailable is an Open-only broker-price wait on e
   }
 });
 
-test('JOED-157 fix2: not-exact household Open retains its Details problem line', () => {
+mainTest('JOED-157 fix2: not-exact household Open retains its Details problem line', () => {
   const view = combination(['exact', 'exact', 'exact'], 'notExact');
   const diagnostic = 'The open result is unavailable during New York regular hours: not exact.';
   assert.deepEqual(boardDiagnostics(view.states, view.feeds, now), [diagnostic]);
@@ -271,7 +280,16 @@ function readMarkup(read) {
   };
 }
 
-test('JOED-157: every desk and household Open combination matches the plain-words oracle through light and renderers (10368 cases)', async t => {
+const captionOf = word => word[0].toUpperCase() + word.slice(1);
+function recordFailures(mismatches, examples) {
+  return (ok, category, label) => {
+    if (ok) return;
+    mismatches[category] = (mismatches[category] ?? 0) + 1;
+    if (examples.length < 8) examples.push(`${category}: ${label}`);
+  };
+}
+
+async function runMatrix(jOptions) {
   const mismatches = {}, examples = [];
   // JOED-153 merge gate: the cards' Open caption and the one-row card. A
   // complete record without trades makes every desk one row.
@@ -292,15 +310,12 @@ test('JOED-157: every desk and household Open combination matches the plain-word
     line: doc.querySelector('.summary-text')?.textContent ?? '',
     today: doc.querySelector('[data-compact-value="dayPnl"] .bn').textContent,
   }));
-  const STATE_CAPTION = /^(Waiting on prices|Not exact|Unavailable|Not reported|Last good)$/, captionOf = word => word[0].toUpperCase() + word.slice(1);
+  const STATE_CAPTION = /^(Waiting on prices|Not exact|Unavailable|Not reported|Last good)$/;
   let count = 0, greens = 0, wrongGreens = 0, wrongGreensCurrent = 0;
-  const check = (ok, category, label) => {
-    if (ok) return;
-    mismatches[category] = (mismatches[category] ?? 0) + 1;
-    if (examples.length < 8) examples.push(`${category}: ${label}`);
-  };
-  for (const j of Object.keys(DESK_OPEN)) for (const joe of Object.keys(DESK_OPEN)) for (const joel of Object.keys(DESK_OPEN)) {
-    for (const household of Object.keys(HOUSEHOLD_OPEN)) {
+  const check = recordFailures(mismatches, examples);
+  const options = Object.keys(DESK_OPEN), households = Object.keys(HOUSEHOLD_OPEN);
+  for (const j of jOptions) for (const joe of options) for (const joel of options) {
+    for (const household of households) {
       const desks = [j, joe, joel], expected = oracle(desks, household), view = combination(desks, household);
       const label = `${household}: J ${j}; Joe ${joe}; Joel ${joel}`;
       const health = localBoardHealth(view.states, view.feeds, now);
@@ -311,7 +326,11 @@ test('JOED-157: every desk and household Open combination matches the plain-word
       if (expected.green) greens++;
       check((view.states['today.openPnl'].value != null) === expected.shown, 'household amount', label);
 
-      const { amount, summary, caption } = readHero(heroLeft(view));
+      // Match renderDesk: compute the facts once for this view and share
+      // them across the hero and all six desk renderings. The one-row
+      // variant has a different Results feed and needs its own facts.
+      const facts = deskFacts(view);
+      const { amount, summary, caption } = readHero(heroLeft(view, facts));
       check((amount !== '—') === expected.shown, 'hero amount', label);
       check(expected.word === 'exact' ? !summary.includes('Open result:') : summary.includes(`Open result: ${expected.word}`), 'hero summary', label);
       const deskFault = expected.inputs.some(input => !input.fine);
@@ -325,7 +344,7 @@ test('JOED-157: every desk and household Open combination matches the plain-word
           const faultPositions = [], waitPositions = [];
           expected.inputs.forEach((input, i) => {
             if (input.word === 'exact') return;
-            const group = groups.find(group => new RegExp(`\\b${NAMES[i]}\\b`).test(group));
+            const group = groups.find(group => deskNames[i].test(group));
             check(Boolean(group) && new RegExp(`^(?:Open result: )?${input.word} for `, 'i').test(group), 'caption agrees with desk word', `${label}: ${NAMES[i]}`);
             (input.fine ? waitPositions : faultPositions).push(groups.indexOf(group));
             if (input.reason && input.reason !== input.word && !input.fine) check(group?.includes(input.reason), 'fault caption desk reason', `${label}: ${NAMES[i]}`);
@@ -343,16 +362,17 @@ test('JOED-157: every desk and household Open combination matches the plain-word
         if (reason) check(row.includes(reason), 'household-only reason', label);
       }
       const groups = (row ?? '').split('; ').map(text => text.match(/^(.*?): (exact|not exact|waiting on prices|unavailable|last good|not reported)(?: · (.*))?$/i)).filter(Boolean);
+      const quietView = withQuietRecord(view, quiet), quietFacts = deskFacts(quietView);
       DESKS.forEach((id, i) => {
         const input = expected.inputs[i], name = NAMES[i];
         check(text.includes(`${name}’s Open result is`) === !input.fine, 'Details diagnostic', `${label}: ${name}`);
         if (groups.length) {
-          const group = groups.find(match => new RegExp(`\\b${name}\\b`).test(match[1]));
+          const group = groups.find(match => deskNames[i].test(match[1]));
           check(group?.[2].toLowerCase() === input.word, 'Details desk classification', `${label}: ${name}`);
           if (input.reason && input.reason !== input.word) check(group?.[3] === input.reason, 'Details desk reason', `${label}: ${name}`);
         } else check(expected.inputs.every(input => input.word === 'exact'), 'Details names desk gaps', label);
 
-        const card = readCard(deskCard(view, id));
+        const card = readCard(deskCard(view, id, facts));
         check((card.amount !== '—') === input.amount, 'card amount', `${label}: ${name}`);
         const cardLine = card.line;
         check(cardLine.includes('Open result:') === (input.word !== 'exact'), 'card status', `${label}: ${name}`);
@@ -362,13 +382,13 @@ test('JOED-157: every desk and household Open combination matches the plain-word
         const openCaption = card.caption;
         check(input.word === 'exact' ? !STATE_CAPTION.test(openCaption) : openCaption === captionOf(input.word), 'card Open caption', `${label}: ${name}: ${openCaption}`);
         // One row keeps the same lines: Open's state, age and reason.
-        const rowLine = readRow(deskCard(withQuietRecord(view, quiet), id));
+        const rowLine = readRow(deskCard(quietView, id, quietFacts));
         check(rowLine !== undefined, 'one row', `${label}: ${name}`);
         check((rowLine ?? '').includes('Open result:') === (input.word !== 'exact'), 'one-row status', `${label}: ${name}`);
         if (input.word !== 'exact') check((rowLine ?? '').includes(`Open result: ${input.word}`), 'one-row agrees with desk word', `${label}: ${name}`);
         if (input.reason) check((rowLine ?? '').includes(input.reason), 'one-row reason', `${label}: ${name}`);
 
-        const phone = readPhone(compactDesk(view, id));
+        const phone = readPhone(compactDesk(view, id, facts));
         const phoneLine = phone.line;
         check(input.word === 'exact' ? !phoneLine.includes('Open result:') : phoneLine.includes(`Open result: ${input.word}`), 'phone summary', `${label}: ${name}`);
         if (input.reason) check(phoneLine.includes(input.reason), 'phone reason', `${label}: ${name}`);
@@ -378,9 +398,50 @@ test('JOED-157: every desk and household Open combination matches the plain-word
       count++;
     }
   }
+  return { count, greens, wrongGreens, wrongGreensCurrent, mismatches, examples };
+}
+
+async function matrixPart(jOptions) {
+  const worker = new Worker(new URL(import.meta.url), { workerData: { openMatrix: jOptions } });
+  const reports = [];
+  worker.on('message', report => reports.push(report));
+  // once rejects on 'error', before the worker has necessarily exited.
+  const [code] = await once(worker, 'exit').catch(async error => {
+    await worker.terminate();
+    throw error;
+  });
+  assert.equal(code, 0, `Open matrix worker exited for J states ${jOptions}`);
+  assert.equal(reports.length, 1, `Expected one report for J states ${jOptions}`);
+  return reports[0];
+}
+
+if (workerData?.openMatrix) parentPort.postMessage(await runMatrix(workerData.openMatrix));
+
+mainTest('JOED-157: every desk and household Open combination matches the plain-words oracle through light and renderers (10368 cases)', async t => {
+  // Partition only J. Every part crosses all Joe, Joel and household states.
+  // Leave a CPU for the other UI file, and avoid workers on small machines.
+  const parts = Math.max(1, Math.min(4, availableParallelism() - 1));
+  const groups = Array.from({ length: parts }, () => []);
+  Object.keys(DESK_OPEN).forEach((key, index) => groups[index % parts].push(key));
+  const results = await Promise.allSettled(groups.map(parts === 1 ? runMatrix : matrixPart));
+  let count = 0, greens = 0, wrongGreens = 0, wrongGreensCurrent = 0;
+  const mismatches = {}, examples = [];
+  for (const [i, result] of results.entries()) {
+    if (result.status === 'rejected') throw new Error(`Open matrix failed for J states ${groups[i]}`, { cause: result.reason });
+    const report = result.value;
+    assert.equal(report.count, groups[i].length * 12 ** 2 * 6, `J states ${groups[i]}`);
+    count += report.count;
+    greens += report.greens;
+    wrongGreens += report.wrongGreens;
+    wrongGreensCurrent += report.wrongGreensCurrent;
+    for (const [key, total] of Object.entries(report.mismatches)) mismatches[key] = (mismatches[key] ?? 0) + total;
+    examples.push(...report.examples.slice(0, 8 - examples.length));
+  }
   // JOED-153 merge gate: Today withheld at once for the same reason as Open's
   // price wait (contract valid). Open keeps its own word, line and caption;
   // Today's same raw state, a fault in Today's words, keeps its own line.
+  const quiet = await quietResults(viennaDay(now), now);
+  const check = recordFailures(mismatches, examples);
   for (const [i, id] of DESKS.entries()) for (const option of ['waitMoney', 'waitSource']) {
     const data = combination(DESKS.map((_, k) => (k === i ? option : 'exact')), 'wait').feeds.data.value;
     for (const [bag, sources] of [[data.desks[i].money, data.desks[i].pnlSources], [data.totals, data.pnlSources]]) {
@@ -401,10 +462,12 @@ test('JOED-157: every desk and household Open combination matches the plain-word
   t.diagnostic(JSON.stringify({ count, greens, wrongGreens, wrongGreensCurrent, mismatches, examples }));
   assert.equal(count, 12 ** 3 * 6);
   assert.equal(greens, 1);
-  assert.deepEqual(mismatches, {});
+  assert.deepEqual(mismatches, {}, examples.join('\n'));
+  assert.equal(wrongGreens, 0);
+  assert.equal(wrongGreensCurrent, 0);
 });
 
-test('JOED-157: shared classifier and Open channels cover source fallback, status, and every not-exact reason', () => {
+mainTest('JOED-157: shared classifier and Open channels cover source fallback, status, and every not-exact reason', () => {
   const fresh = { state: 'fresh', value: { amount: '1', currency: 'EUR' }, retained: false, reason: null };
   const available = { status: 'available', method: 'owned-lots-current-mark-fx' };
   const data = structuredClone(exact);
@@ -450,7 +513,7 @@ test('JOED-157: shared classifier and Open channels cover source fallback, statu
 });
 
 
-test('JOED-158 Open: mixed waiting and not-exact blockers are all named regardless of wire desk order', () => {
+mainTest('JOED-158 Open: mixed waiting and not-exact blockers are all named regardless of wire desk order', () => {
   for (const options of [['waitMoney', 'notExactMoney', 'exact'], ['notExactMoney', 'waitMoney', 'exact']]) {
     for (const household of ['current', 'notExact', 'wait']) {
       const view = combination(options, household), data = view.feeds.data.value;

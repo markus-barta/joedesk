@@ -11,17 +11,11 @@ import { VIEWPORTS, configure, go, settle, waitFor } from './shots.mjs';
 import { loadBudget as load, observeBudgetTasks, attributeBudgetTasks } from './budget-tasks.mjs';
 import { captureMachineLoad, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine, assessBudgetCheck } from './machine-load.mjs';
 import { runReferenceProbe, captureReferenceProbe, probeCell } from './reference-probe.mjs';
-import { PROBE_CALIBRATION, validateCalibration, attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
+import { CI_GUARD, TIMING_GUARDS, worstTiming as max, PROBE_CALIBRATION, validateCalibration,
+  attemptGuard, applyAttemptGuard, calibrationSummary, ratioCells, calibrationEvidence } from './ratio-guard.mjs';
 
+export { REFERENCE_BUDGET, CI_GUARD, TIMING_GUARDS } from './ratio-guard.mjs';
 export const REFERENCE_DEVICES = Object.freeze(['mbp2606', 'mbp2607']);
-export const REFERENCE_BUDGET = Object.freeze({ name: 'reference budget', patchMs: 16, historyMs: 50, taskMs: 50, atMost: false });
-export const CI_GUARD = Object.freeze({ name: 'CI guard, 2.5 × the reference budget', patchMs: 2.5 * REFERENCE_BUDGET.patchMs,
-  historyMs: 2.5 * REFERENCE_BUDGET.historyMs, taskMs: 2.5 * REFERENCE_BUDGET.taskMs, atMost: true });
-
-const max = list => (list.length ? Math.max(...list) : NaN);
-// renderBudget is the cold History draw or a Results switch;
-// historyBudget is History's live update.
-export const TIMING_GUARDS = Object.freeze(['patchBudget', 'historyBudget', 'renderBudget', 'taskBudget']);
 
 // Only CI may repeat when every failed condition is a timing guard. The
 // second measurement is final, including any functional failure it finds;
@@ -36,32 +30,43 @@ export function decideTaskGuard(firstConditions, secondConditions, limits) {
 
 export async function runBudget({ page, newBoard, check, limits, sampleLoad = captureMachineLoad, waitForQuiet = waitForQuietHost, probe = runReferenceProbe, calibration = PROBE_CALIBRATION, runSource, traces = [] }) {
   validateCalibration(calibration);
+  const validDuration = ms => Number.isFinite(ms) && ms >= 0;
   const within = (ms, limit) => (limits.atMost ? ms <= limit : ms < limit);
   const displayMs = limit => Number.isInteger(limit) ? limit : limit.toFixed(1);
   const bound = limit => `${limits.atMost ? 'at most' : 'under'} ${displayMs(limit)} ms`;
-  const tooLong = (tasks, timing) => tasks.filter(ms => ms >= timing.taskMs);
+  const taskEvidence = (details, measured) => {
+    const longTaskDetails = [], setupTasks = [];
+    for (const task of details) (measured(task) ? longTaskDetails : setupTasks).push(task);
+    return { longTasks: longTaskDetails.map(t => t.duration), longTaskDetails, setupTasks };
+  };
   const observerSource = `(${observeBudgetTasks.toString()})()`;
   const loadObserved = async (url, screen, ready) => {
     const { identifier } = await page.s('Page.addScriptToEvaluateOnNewDocument', { source: observerSource });
+    const errors = [];
     try { await load(page, url, screen, ready); }
-    finally { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    catch (error) { errors.push(error); }
+    try { await page.s('Page.removeScriptToEvaluateOnNewDocument', { identifier }); }
+    catch (error) { errors.push(error); }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, 'Board load and observer cleanup failed');
   };
-  const verify = (name, conditions, row, attemptRows) => {
+  const verify = (name, conditions, rows, worstTasks) => {
+    const row = rows.at(-1);
     const { name: label, conditions: checkedConditions, failed, ok, ...judgment } = assessBudgetCheck(name, conditions, row, TIMING_GUARDS);
     // The gates aggregate !ok for their exit code; inconclusive timing counts
     // as not failed while the breached conditions remain in the evidence.
     check('budget', label, ok, { failed, conditions: checkedConditions,
       // Put both concise measurements before the potentially large task
       // attribution so the failure log's detail limit cannot hide either one.
-      measurements: (attemptRows ?? [row]).map(r => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
+      measurements: rows.map((r, i) => ({ attempt: r.attempt, k: r.k, limitMs: r.limitMs, hostTooSlowToJudge: r.hostTooSlowToJudge, ratioReason: r.ratioReason,
         patchMs: r.deskWorst ?? null, historyMs: r.historyWorst ?? r.renderWorst,
-        taskMs: r.longTasks.length ? max(r.longTasks) : null, load1: r.machineLoad?.loadavg?.[0] ?? null, probeMs: r.probeMs,
+        taskMs: worstTasks[i], load1: r.machineLoad?.loadavg?.[0] ?? null, probeMs: r.probeMs,
         ...(r.quietWait ? { quietWait: { waitedSeconds: r.quietWait.waitedSeconds, quiet: r.quietWait.quiet,
           threshold: r.quietWait.threshold, endLoad1: r.quietWait.endLoad1, skipped: r.quietWait.skipped, skipReason: r.quietWait.skipReason } } : {}),
         ...(r === row ? judgment : {}) })),
       calibration: row.calibration,
-      offendingTasks: row.longTaskDetails?.filter(t => t.duration >= row.limitMs.taskMs), ...row,
-      ...(attemptRows ? { attemptRows } : {}), ...judgment });
+      offendingTasks: row.offendingTasks, ...row,
+      ...(row.remeasured ? { attemptRows: rows } : {}), ...judgment });
   };
   const runViewport = async (viewport, measure) => {
     await configure(page, viewport, 'light');
@@ -75,7 +80,8 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       offendingTasks: first.row.longTaskDetails.filter(t => t.duration >= first.row.limitMs.taskMs) }];
     traces.push(rows[0]);
     console.log(budgetAttemptLine('Board', rows[0]));
-    let decision = decideTaskGuard(conditions(first), null, limits);
+    const firstConditions = conditions(first);
+    let decision = decideTaskGuard(firstConditions, null, limits);
     // Two explicit calls, never a retry loop: at most once per width/phase.
     const quietWait = decision.remeasure ? await waitForQuiet() : null;
     const secondLoad = decision.remeasure ? sampleLoad() : null;
@@ -89,13 +95,14 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       traces.push(rows[1]);
       console.log(budgetAttemptLine('Board', rows[1]));
     }
-    if (second) decision = decideTaskGuard(conditions(first), conditions(second), limits);
+    if (second) decision = decideTaskGuard(firstConditions, conditions(second), limits);
     for (const row of rows) Object.assign(row, { attempts: decision.attempts, remeasured: decision.remeasured });
     const result = decision.remeasured ? second : first;
+    const worstTasks = rows.map(r => r.longTasks.length ? max(r.longTasks) : null);
     for (const { name, conditions } of result.checks) {
       const label = decision.remeasured && Object.keys(conditions).some(key => TIMING_GUARDS.includes(key))
         ? name.replace(`(${limits.name})`, `(${limits.name}; re-measured once after a breach)`) : name;
-      verify(label, conditions, rows.at(-1), decision.remeasured ? rows : null);
+      verify(label, conditions, rows, worstTasks);
     }
   };
   const full = largeScenario(NOW);
@@ -110,17 +117,19 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     const work = trace.timings.filter(x => x.reason === 'history-worker');
     const renders = trace.timings.filter(x => ['history', 'history-range'].includes(x.reason)).map(x => x.ms);
     // Page start-up is not a poll; the tasks that count begin with History's arrival.
-    const arrived = work[0]?.at ?? Infinity;
+    const arrived = work[0]?.at;
+    if (!Number.isFinite(arrived) || arrived < 0) throw new Error('Missing or invalid History worker arrival time');
     const details = attributeBudgetTasks(trace.tasks, trace.timings, [{ name: 'cold history', start: arrived, end: Infinity }]);
+    const tasks = taskEvidence(details, t => t.phases.length);
     const row = { viewport: viewport.name, phase: `cold ${full.history.points.length} points`, workerRead: max(work.map(x => x.ms)), renders: renders.length, renderWorst: max(renders),
       mainThreadHistory: trace.timings.filter(x => x.reason === 'history-accept').length,
-      longTasks: details.filter(t => t.phases.length).map(t => t.duration), startup: details.filter(t => !t.phases.length).map(t => t.duration),
-      longTaskDetails: details.filter(t => t.phases.length), setupTasks: details.filter(t => !t.phases.length), frameAttributionSupported: trace.tasks.hasFrames };
+      longTasks: tasks.longTasks, startup: tasks.setupTasks.map(t => t.duration),
+      longTaskDetails: tasks.longTaskDetails, setupTasks: tasks.setupTasks, frameAttributionSupported: trace.tasks.hasFrames };
     return { row, checks: [
       { name: `${viewport.name}: the ${full.history.points.length}-point (8 MiB) history is read and validated in the worker and drawn`,
         conditions: { worker: trace.worker, historyRead: work.length >= 1, noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
       { name: `${viewport.name}: drawing the full 8 MiB history takes ${bound(timing.historyMs)} with no task on the page reaching ${displayMs(timing.taskMs)} ms (${limits.name})`,
-        conditions: { measured: renders.length > 0, finite: renders.every(Number.isFinite), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: !tooLong(row.longTasks, timing).length } },
+        conditions: { measured: renders.length > 0, finite: renders.every(validDuration), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
     ] };
   };
   for (const viewport of VIEWPORTS) await runViewport(viewport, measureCold);
@@ -151,17 +160,21 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     };
     const firstMark = `document.querySelector('#positions .prow[data-desk="j"] .c-px')?.textContent.replace(/\\s/g, '')`;
     await pushWide();
-    await loadObserved(b.url, 'desk', `document.querySelectorAll('#positions .prow:not(.hd)').length === 254`);
+    // Board readiness covers the main feeds, but not the independent
+    // account worker. A push must never join a still-pending startup read.
+    await loadObserved(b.url, 'desk', `document.querySelectorAll('#positions .prow:not(.hd)').length === 254 &&
+      window.__joedesk.timings.some(t => t.reason === 'history-worker') &&
+      window.__joedesk.timings.some(t => t.reason === 'account-worker')`);
     const deskSetup = await page.evaluate('({ timings: window.__joedesk.timings.splice(0), end: performance.now() })');
     const accountReads = `window.__joedesk.timings.filter(t => t.reason === 'account-worker').length`;
     for (let i = 0; i < pushes; i++) {
       const mark = await pushWide();
       // Sample and trigger in the same task so a scheduled poll can't slip
-      // between the counter read and the manual refresh.
+      // between the counter read and the manual refresh. Await both: the
+      // price and account can arrive while the history read is still busy.
       const reads = await page.evaluate(`(async () => {
         const before = ${accountReads};
-        window.__joedesk.refresh();
-        await window.__joedesk.refreshAccount?.();
+        await Promise.all([window.__joedesk.refresh(), window.__joedesk.refreshAccount?.()]);
         return before;
       })()`);
       await waitFor(page, `${firstMark} === ${JSON.stringify(mark)}`);
@@ -177,14 +190,19 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // only after both have settled. Never drop a task overlapping a push.
     const historySetup = await page.evaluate('({ timings: window.__joedesk.timings.splice(0), end: performance.now() })');
     const historyRenders = `window.__joedesk.timings.filter(t => t.reason === 'history').length`;
+    const historyReads = `window.__joedesk.timings.filter(t => t.reason === 'history-worker').length`;
     for (let i = 0; i < historyPushes; i++) {
       await pushWide();
-      const redraws = await page.evaluate(`(async () => {
-        const before = ${historyRenders};
-        await window.__joedesk.refresh();
+      // The app coalesces changes into one frame with the last feed's
+      // reason. Keep all five reads inside the measured window, but finish
+      // the other feeds' renders before asking for this History redraw.
+      const before = await page.evaluate(`(async () => {
+        await Promise.all(['fleet', 'state', 'results', 'actions'].map(kind => window.__joedesk.refresh(kind)));
+        const before = { reads: ${historyReads}, redraws: ${historyRenders} };
+        await window.__joedesk.refresh('history');
         return before;
       })()`);
-      await waitFor(page, `${historyRenders} > ${redraws}`, 30000);
+      await waitFor(page, `${historyReads} > ${before.reads} && ${historyRenders} > ${before.redraws}`, 30000);
       await settle(page);
     }
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.splice(0), end: performance.now(), tasks: window.__budgetTasks.snapshot(), worker: window.__joedesk.worker(),
@@ -199,29 +217,30 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // Reads and their worker time are not renders (P4 adds the closed-trade record's).
     const renders = list => list.filter(x => !/-(accept|worker)$/.test(x.reason)).map(x => x.ms);
     const deskRenders = renders(deskPhase), histRenders = renders(histPhase);
-    const work = [...deskPhase, ...histPhase].filter(x => x.reason === 'history-worker').map(x => x.ms);
-    const mainAccept = [...deskPhase, ...histPhase].filter(x => x.reason === 'history-accept').length;
+    const measuredTimings = [...deskPhase, ...histPhase];
+    const work = measuredTimings.filter(x => x.reason === 'history-worker').map(x => x.ms);
+    const mainAccept = measuredTimings.filter(x => x.reason === 'history-accept').length;
     const historyRedraws = histPhase.filter(x => x.reason === 'history').length;
     const accountWork = deskPhase.filter(x => x.reason === 'account-worker').map(x => x.ms);
-    const accountAccept = [...deskSetup.timings, ...deskPhase, ...histPhase].filter(x => x.reason === 'account-accept').length;
+    const accountAccept = [...deskSetup.timings, ...measuredTimings].filter(x => x.reason === 'account-accept').length;
+    const tasks = taskEvidence(details, measured);
     const row = { viewport: viewport.name, phase: 'live', deskRenders: deskRenders.length, deskWorst: max(deskRenders), historyRenders: histRenders.length, historyRedraws, historyWorst: max(histRenders),
       workerReads: work.length, workerWorst: max(work), mainThreadHistory: mainAccept,
       accountReads: accountWork.length, accountWorst: max(accountWork), mainThreadAccount: accountAccept,
       accountSnapshots: account.short.points.length, accountCloses: account.daily.days.length,
-      longTasks: details.filter(measured).map(t => t.duration), windows,
-      longTaskDetails: details.filter(measured), setupTasks: details.filter(t => !measured(t)), frameAttributionSupported: trace.tasks.hasFrames };
+      longTasks: tasks.longTasks, windows, longTaskDetails: tasks.longTaskDetails, setupTasks: tasks.setupTasks, frameAttributionSupported: trace.tasks.hasFrames };
     const kept = await (await fetch(`${b.url}history.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
     row.points = kept.points.length;
     row.sizeBytes = kept.sizeBytes;
     return { row, checks: [
       { name: `${viewport.name}: ${pushes} live pushes of 256 positions were each rendered and measured`,
-        conditions: { deskPushes: deskRenders.length >= pushes, historyPushes: histRenders.length >= 3, finite: [...deskRenders, ...histRenders].every(Number.isFinite) } },
+        conditions: { deskPushes: deskRenders.length >= pushes, historyPushes: histRenders.length >= 3, finite: deskRenders.every(validDuration) && histRenders.every(validDuration) } },
       { name: `${viewport.name}: a normal patch (Desk data update) takes ${bound(timing.patchMs)} (${limits.name})`,
         conditions: { measured: deskRenders.length > 0, patchBudget: within(row.deskWorst, timing.patchMs) } },
       { name: `${viewport.name}: a History update with the near-maximum series renders in ${bound(timing.historyMs)} (${limits.name})`,
         conditions: { redraws: historyRedraws >= 3, historyBudget: within(row.historyWorst, timing.historyMs) } },
       { name: `${viewport.name}: no task on the page reaches ${displayMs(timing.taskMs)} ms during these updates (${limits.name})`,
-        conditions: { taskBudget: !tooLong(row.longTasks, timing).length } },
+        conditions: { taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
       { name: `${viewport.name}: history is read and validated in the worker, never on the page`,
         conditions: { worker: trace.worker, historyReads: work.length >= 3, noMainThreadHistory: !mainAccept } },
       { name: `${viewport.name}: the whole account's largest history (${account.short.points.length} snapshots, ${account.daily.days.length} closes) is read and converted in its worker on every Desk update, never on the page; the task budget above covers its arrival`,

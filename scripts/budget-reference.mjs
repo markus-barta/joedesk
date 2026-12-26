@@ -9,6 +9,7 @@
 import { hostname, cpus } from 'node:os';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, ACTOR } from './browser/board.mjs';
+import { closeBoardRun } from './browser/board-run.mjs';
 import { runBudget, budgetTable, REFERENCE_BUDGET, REFERENCE_DEVICES } from './browser/budget.mjs';
 import { runResultsBudget, resultsBudgetTable, serveResults } from './browser/results-budget.mjs';
 
@@ -20,24 +21,25 @@ function check(ac, name, ok, detail) {
 }
 
 const browser = await launch();
-const engine = await browser.send('Browser.getVersion');
-const boards = [];
-let traces = null, resultsTraces = null;
+const boards = [], runErrors = [];
+let engine, traces, resultsTraces;
 try {
+  engine = await browser.send('Browser.getVersion');
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   const newBoard = async options => { const b = await startBoard(options); boards.push(b); return b; };
   // Shared runners probe before every reference attempt, just as CI does.
   traces = await runBudget({ page, newBoard, check, limits: REFERENCE_BUDGET });
   // P4: Results with the largest closed-trade record, on the same device.
   resultsTraces = await runResultsBudget({ page, newBoard, check, limits: REFERENCE_BUDGET, serve: (record, board) => serveResults(browser, page, board, record) });
+} catch (error) {
+  runErrors.push(error);
 } finally {
-  await browser.close();
-  for (const b of boards) await b.close();
+  await closeBoardRun(browser, boards, { runErrors });
 }
 
-const failed = results.filter(r => !r.ok);
+const failed = results.filter(r => !r.ok), cores = cpus();
 console.log(`Device: ${device}${REFERENCE_DEVICES.includes(device) ? ' (reference device)' : ` (not a reference device: ${REFERENCE_DEVICES.join(' or ')}; these figures do not count)`}
-Browser: ${engine.product} (headless, ${process.platform} ${process.arch}), ${cpus()[0]?.model ?? 'unknown CPU'}, ${cpus().length} cores, Node ${process.version}
+Browser: ${engine.product} (headless, ${process.platform} ${process.arch}), ${cores[0]?.model ?? 'unknown CPU'}, ${cores.length} cores, Node ${process.version}
 Measured: ${new Date().toISOString()}
 
 ${budgetTable(traces, REFERENCE_BUDGET)}
@@ -45,4 +47,5 @@ Results (P4):
 
 ${resultsBudgetTable(resultsTraces, REFERENCE_BUDGET)}
 ${results.length - failed.length}/${results.length} ${REFERENCE_BUDGET.name} checks passed`);
-process.exit(failed.length ? 1 : 0);
+// Let piped reports drain before the process exits.
+process.exitCode = failed.length ? 1 : 0;

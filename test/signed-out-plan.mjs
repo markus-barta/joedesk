@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { authShapes, nativeAuthShapes, authResponse, reasons, widths, screens, pageFixture } from './fixtures/signed-out-cases.mjs';
+import { authShapes, nativeAuthShapes, authResponse, reasons, widths, screens, pageFixture, retainedDocument } from './fixtures/signed-out-cases.mjs';
+import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { nativeAuthPaths, parseSignedOutArgs, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags,
   assertSignedOutTransportCoverage, mergeSignedOutShards } from '../scripts/signed-out-plan.mjs';
 import { acceptRead } from '../contracts/read.mjs';
@@ -10,6 +11,7 @@ import { freshPageSession } from './fixtures/board-session.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { runSignedOutShards } from '../scripts/browser/signed-out-shards.mjs';
+import { parallelWidths } from '../scripts/browser/signed-out-widths.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 const { readJSON, classifyResponse, createBoardSession, boardSession, readFailure, AUTH_FAILURE } = await import('../public/joe/transport.js');
 const { createFeed } = await import('../public/joe/feed.js');
@@ -19,17 +21,17 @@ const account = await import('../public/joe/account.js?joed179');
 const browser = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', import.meta.url), 'utf8');
 // Evaluate the browser's actual inputs/CLI wiring, stopping before any server
 // or browser starts. A new native shape must enter this plan and the invariant.
-const bootstrap = browser.slice(browser.indexOf('const nativeShapes ='), browser.indexOf('const f ='));
+const bootstrap = browser.slice(browser.indexOf('const nativeShapes ='), browser.indexOf('if (options.parallel)'));
 function plan(mode, extra = []) {
   const result = runInNewContext(`${bootstrap}\nplan`, { nativeAuthShapes, widths, reasons, screens,
-    parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan,
+    parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, parallelWidths, parentPort: null,
     process: { argv: ['node', 'signed-out-pages.mjs', ...(mode ? [`--${mode}`] : []), ...extra] }, console: { log() {} } });
   // The endpoint array originates in the VM; compare data, not realm prototypes.
   return JSON.parse(JSON.stringify(result));
 }
 
+const captureBlock = browser.slice(browser.indexOf('  // A case reads the whole body'), browser.indexOf('  const recover ='));
 test('signed-out capture reuses only an exact body in the same document, preserving current metadata', async () => {
-  const block = browser.slice(browser.indexOf('  // A case reads the whole body'), browser.indexOf('  const recover ='));
   let source, context;
   const wire = [];
   const page = {
@@ -40,7 +42,7 @@ test('signed-out capture reuses only an exact body in the same document, preserv
       return current;
     },
   };
-  const capture = await runInNewContext(`(async () => { ${block} return capture; })()`,
+  const capture = await runInNewContext(`(async () => { ${captureBlock} return capture; })()`,
     { page, retainedDocument: document => ({ ...document }) });
   const a = 'x'.repeat(200000) + '€', b = a + ' ';
   for (const body of [a, b]) {
@@ -53,6 +55,45 @@ test('signed-out capture reuses only an exact body in the same document, preserv
     assert.deepEqual(await capture(), { dom: b, marked: true });
   }
   assert.deepEqual(wire, [a, null, b, b, null, null]);
+});
+
+test('recovery reads the same live marker as a full capture without walking or caching the body', async () => {
+  const document = htmlDocument('<div id="signedOutBanner"><strong>Signed out</strong></div><div id="lastKnownLabel"></div><div id="app"><main id="main"></main></div>');
+  const app = document.getElementById('app'), main = document.getElementById('main');
+  let reads = 0;
+  Object.defineProperty(document, 'body', { get() { reads++; return app; } });
+  const window = { __joedesk: { renders: 7 } };
+  const page = { s: (_, { source }) => runInNewContext(source, { window, document }) };
+  await runInNewContext(`(async () => { ${captureBlock} })()`, { page, retainedDocument });
+  for (const [frozen, description, marked] of [[false, 'lastKnownLabel', false], [true, 'lastKnownLabelExtra', false],
+    [true, 'other  lastKnownLabel more', true], [false, 'other', false]]) {
+    app.toggleAttribute('data-last-known', frozen);
+    main.setAttribute('aria-describedby', description);
+    const before = reads;
+    assert.deepEqual(structuredClone(window.__recoveryState()), { marked, renders: 7 });
+    assert.equal(reads, before);
+    const full = window.__captureRetained();
+    assert.equal(reads, before + 1);
+    assert.equal(full.marked, marked);
+    if (!before) assert.equal(typeof full.dom, 'string');
+  }
+});
+
+test('native siblings retain hidden controls, live values, comments, text and attribute order exactly as childNodes', () => {
+  const document = htmlDocument('<div id="signedOutBanner"><strong>Signed out</strong></div><div id="lastKnownLabel"></div><div id="app"></div>');
+  const field = { tagName: 'INPUT', value: 'edited', checked: false, attributes: [
+    { name: 'value', value: 'initial' }, { name: 'hidden', value: '' }], firstChild: null };
+  const nodes = [{ nodeType: 3, nodeValue: '€' }, { id: 'signedOutBanner' }, field, { nodeType: 8, nodeValue: 'tail' }];
+  const body = document.body = { tagName: 'BODY', childNodes: nodes };
+  const expected = retainedDocument(document);
+  assert.deepEqual(JSON.parse(expected.dom).at(-1), [[3, '€'],
+    ['INPUT', [['value', 'initial'], ['hidden', '']], 'edited', false, null, []], [8, 'tail']]);
+  body.firstChild = nodes[0];
+  nodes.forEach((node, i) => { node.nextSibling = nodes[i + 1] ?? null; });
+  Object.defineProperty(body, 'childNodes', { get() { assert.fail('requested a live NodeList'); } });
+  assert.deepEqual(retainedDocument(document), expected);
+  field.checked = true;
+  assert.notEqual(retainedDocument(document).dom, expected.dom);
 });
 
 test('JOED-179 (a): full covers all 3,120 signed-out DOM cases including System', () => {
@@ -118,7 +159,7 @@ test('JOED-179 sampled reasons use distinct real health wording for transport an
 
 test('JOED-188: each width clears leaked fixture state and fix13 fails Results from the first read of its fresh generation', async () => {
   const setup = browser.slice(browser.indexOf('    const { width } = view;'), browser.indexOf('    stage = `${width}: every feed gates recovery`;'));
-  const interceptor = browser.slice(browser.indexOf('  browser.on(async m => {'), browser.indexOf('  await page.setFetch('));
+  const interceptor = browser.slice(browser.indexOf('  const assets ='), browser.indexOf('  await page.setFetch('));
   const recover = browser.slice(browser.indexOf('  const recover = async () => {'), browser.indexOf('  const go = async screen => {'));
   const cold = browser.slice(browser.indexOf("    nonAuthOnly = 'results.json';"), browser.indexOf('    assert.deepEqual(await page.evaluate(`({'));
   for (const width of widths) {
@@ -435,8 +476,52 @@ test('JOED-190 merge: rejects a missing, duplicated, reordered or foreign shard 
   assert.throws(() => mergeSignedOutShards(full, reports().slice(0, 3), options), /planned cases|exactly once|foreign report/, 'a lost shard fails the merge');
 });
 
+test('scratch removal stays inside the owned directory and can retry a replaced path', async t => {
+  const root = scratch('joed-shard-cleanup-', undefined, { removeOnDiscard: true });
+  t.after(() => discard(root, 'cleanup test'));
+  for (const prefix of ['', '.', '..', '../other-', 'a/b', 'a\\b', null]) {
+    assert.throws(() => scratch(prefix, root), /scratch directory prefix/);
+  }
+  const dir = scratch('reports-', root, { removeOnDiscard: true }), saved = join(root, 'saved');
+  const keep = join(root, 'keep');
+  writeFileSync(keep, 'unowned');
+  symlinkSync(keep, join(dir, 'link'));
+  renameSync(dir, saved);
+  symlinkSync(root, dir);
+  const cleanup = () => discard(dir, 'reports', { strict: true });
+  await assert.rejects(cleanup(), /directory changed/);
+  unlinkSync(dir);
+  renameSync(saved, dir);
+  await Promise.all([cleanup(), cleanup()]);
+  assert.deepEqual(readdirSync(root), ['keep']);
+  assert.equal(readFileSync(keep, 'utf8'), 'unowned');
+  mkdirSync(dir);
+  await cleanup();
+  assert.ok(existsSync(dir), 'ownership ends after successful cleanup');
+});
+
+test('a successful Trash exit with the profile still on disk fails strict cleanup and permits retry', async t => {
+  const root = scratch('joed-trash-', undefined, { removeOnDiscard: true });
+  t.after(() => discard(root, 'cleanup test'));
+  const dir = scratch('profile-', root), cleanup = () => discard(dir, 'profile', { strict: true });
+  writeFileSync(join(root, 'trash'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const { CI, PATH } = process.env;
+  try {
+    process.env.CI = 'false';
+    process.env.PATH = root;
+    await assert.rejects(cleanup(), /profile cleanup failed/);
+    assert.ok(existsSync(dir));
+    process.env.CI = 'true';
+    await cleanup();
+    assert.equal(existsSync(dir), false);
+  } finally {
+    if (CI === undefined) delete process.env.CI; else process.env.CI = CI;
+    if (PATH === undefined) delete process.env.PATH; else process.env.PATH = PATH;
+  }
+});
+
 test('JOED-190 runner: spawns every shard, merges their reports, and on failure or cancellation leaves no shard or browser process', { timeout: 60000 }, async t => {
-  const dir = scratch('joed190-shards-');
+  const dir = scratch('joed190-shards-', undefined, { removeOnDiscard: true });
   // JOED-191: one cleanup that also runs on failure or timeout: stop every
   // polling interval, kill every recorded shard group (shard + "browser") and
   // the SIGTERM case's runner process, then discard the scratch directory.
@@ -460,13 +545,14 @@ test('JOED-190 runner: spawns every shard, merges their reports, and on failure 
       }
     }
     await discard(dir, 'JOED-190 shard runner test');
+    assert.equal(existsSync(dir), false);
   });
   // Bounded barrier: resolves when ready() holds, fails clearly after ms.
   const waitFor = (ready, what, ms = 20000) => new Promise((resolve, reject) => {
-    const end = Date.now() + ms;
+    const end = performance.now() + ms;
     const poll = setInterval(() => {
       if (ready()) { clearInterval(poll); timers.delete(poll); resolve(); }
-      else if (Date.now() >= end) { clearInterval(poll); timers.delete(poll); reject(new Error(`barrier timed out after ${ms} ms: ${what}`)); }
+      else if (performance.now() >= end) { clearInterval(poll); timers.delete(poll); reject(new Error(`barrier timed out after ${ms} ms: ${what}`)); }
     }, 10);
     timers.add(poll);
   });
@@ -478,12 +564,19 @@ test('JOED-190 runner: spawns every shard, merges their reports, and on failure 
   // ignores SIGTERM, then hangs. Barrier: the grandchild writes browser-K only
   // after its SIGTERM handler is installed; the shard writes shard-K after that.
   const fake = join(dir, 'fake-shard.mjs');
-  writeFileSync(fake, `import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+  writeFileSync(fake, `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { shardSignedOutPlan, signedOutCaseTags } from ${JSON.stringify(new URL('../scripts/signed-out-plan.mjs', import.meta.url).href)};
 const args = process.argv.slice(2);
 if (args[0] !== '--full' || args[1] !== '--shard' || args[3] !== '--report' || args.length !== 5) process.exit(9);
 const [index, count] = args[2].split('/').map(Number);
+if (tmpdir() !== dirname(args[4]) || dirname(tmpdir()) !== process.env.RUNNER_TEMP) process.exit(10);
+// Deliberately leave a profile that only the parent can remove.
+const profile = join(tmpdir(), 'profile-' + index);
+mkdirSync(profile);
+writeFileSync(join(profile, 'lock'), 'open');
 const full = JSON.parse(readFileSync(${JSON.stringify(join(dir, 'plan.json'))}, 'utf8'));
 const tags = signedOutCaseTags(shardSignedOutPlan(full, index, count));
 const mode = process.env.JOED190_FAKE ?? '', pids = process.env.JOED190_PIDS;
@@ -502,13 +595,20 @@ if (mode === 'hang') {
 `);
   let scenario = 0;
   const pidDir = () => { const d = join(dir, `pids-${++scenario}`); mkdirSync(d); return d; };
-  const env = (variant, pids) => ({ JOED190_FAKE: variant, JOED190_PIDS: pids, RUNNER_TEMP: dir });
+  const env = (variant, pids) => ({ JOED190_FAKE: variant, JOED190_PIDS: pids, RUNNER_TEMP: dir, CI: 'true' });
+  const clean = what => assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('joedesk-signed-out-shards-') ||
+    name.startsWith('jd-')), [], `${what}: reports and orphan profiles removed`);
+  const listeners = () => ['SIGINT', 'SIGTERM'].map(name => process.listenerCount(name));
   const run = async (variant, { signal, spawnShard, pids = pidDir() } = {}) => {
-    const keys = ['JOED190_FAKE', 'JOED190_PIDS', 'RUNNER_TEMP'], prior = keys.map(key => process.env[key]);
-    Object.assign(process.env, env(variant, pids));
+    const vars = env(variant, pids), keys = Object.keys(vars), prior = keys.map(key => process.env[key]);
+    const before = listeners();
+    Object.assign(process.env, vars);
     try {
-      return await runSignedOutShards({ count: 4, plan: full, shapes: nativeAuthShapes, endpoints, script: fake, signal, killAfterMs: 300,
+      const code = await runSignedOutShards({ count: 4, plan: full, shapes: nativeAuthShapes, endpoints, script: fake, signal, killAfterMs: 300,
         ...(spawnShard ? { spawnShard } : {}) });
+      clean(variant);
+      assert.deepEqual(listeners(), before, 'restored process signal listeners');
+      return code;
     } finally { keys.forEach((key, n) => { if (prior[n] === undefined) delete process.env[key]; else process.env[key] = prior[n]; }); }
   };
   // Every recorded shard and browser pid must be gone when the runner returns.
@@ -518,7 +618,7 @@ if (mode === 'hang') {
       assert.throws(() => process.kill(Number(readFileSync(join(pids, file), 'utf8')), 0), { code: 'ESRCH' }, `${what}: ${file} still running`);
       unlinkSync(join(pids, file)); // retired: confirmed gone, never signalled again
     }
-    assert.deepEqual(readdirSync(dir).filter(name => name.startsWith('joedesk-signed-out-shards-')), [], `${what}: reports directory removed`);
+    clean(what);
     return files;
   };
   const allStarted = pids => [1, 2, 3, 4].every(i => existsSync(join(pids, `shard-${i}`)));
@@ -535,7 +635,12 @@ if (mode === 'hang') {
   assert.equal(code, 1, 'a cancelled phase fails');
   assert.equal(noSurvivors(aborted, 'abort').length, 8, 'four shards and four browsers were running at the abort');
 
-  assert.equal(await run('', { signal: AbortSignal.abort() }), 1, 'an already-aborted runner starts no shard');
+  let started = 0;
+  const unexpected = () => { started++; throw new Error('unexpected shard'); };
+  assert.equal(await run('', { signal: AbortSignal.abort(), spawnShard: unexpected }), 1, 'an already-aborted runner starts no shard');
+  const broken = { addEventListener() { throw new Error('cannot listen'); }, removeEventListener() {} };
+  assert.equal(await run('', { signal: broken, spawnShard: unexpected }), 1, 'failed cancellation setup cleans up before starting');
+  assert.equal(started, 0);
 
   // A shard that cannot start stops and awaits the shards already running.
   const failedStart = pidDir();
@@ -558,4 +663,20 @@ process.exit(await runSignedOutShards({ count: 4, plan: full, shapes: ${JSON.str
   child.kill('SIGTERM');
   assert.deepEqual(await exited, { code: 143, signal: null }, 'SIGTERM fails the phase with 143 after every group is empty');
   assert.equal(noSurvivors(terminated, 'SIGTERM').length, 8);
+});
+
+test('shard merge compares tags directly, requires transport reports and checks the declared full count', () => {
+  const full = plan('full'), endpoints = [...new Set(full.views[0].opaque.map(c => c.endpoint))];
+  const options = { shapes: nativeAuthShapes, endpoints };
+  const reports = [1, 2].map(index => {
+    const tags = signedOutCaseTags(shardSignedOutPlan(full, index, 2));
+    return { schema: 'joedesk.signed-out-shard.v1', shard: `${index}/2`, caseCount: tags.length, tags,
+      visited: nativeAuthShapes.flatMap(shape => endpoints.map(endpoint => `${shape}/${endpoint}`)) };
+  });
+  for (const { tags } of reports) tags.toJSON = () => assert.fail('must not encode the tag arrays');
+  assert.equal(mergeSignedOutShards(full, reports, options), 3120);
+  assert.throws(() => mergeSignedOutShards({ ...full, caseCount: 3119 }, reports, options), /exactly once/);
+  assert.throws(() => mergeSignedOutShards(full, [reports[0], { ...reports[1], visited: null }], options), /transport visits/);
+  delete reports[1].tags[0];
+  assert.throws(() => mergeSignedOutShards(full, reports, options), /planned cases/);
 });

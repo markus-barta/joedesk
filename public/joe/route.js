@@ -18,12 +18,14 @@ export const settingsScreen = id => systemSections.has(id) ? 'system' : 'setting
 // "#results?period=day" gives { screen: 'results', anchor: null, query: 'period=day', known: true }.
 // An unknown or empty route is Desk, without the query it brought.
 export function parseRoute(hash) {
-  const raw = String(hash ?? '').replace(/^#/, '');
+  const raw = typeof hash === 'string' ? hash.replace(/^#/, '') : '';
   const mark = raw.indexOf('?');
   const path = mark < 0 ? raw : raw.slice(0, mark);
   const [name, ...rest] = (path === 'desk-limits' ? 'settings/set-desks' : path).split('/');
-  const anchor = rest.join('/') || null;
-  const query = mark < 0 ? '' : raw.slice(mark + 1);
+  // Only the anchor is a DOM id. Leave query escapes for each screen's reader.
+  let anchor = null;
+  try { anchor = decodeURIComponent(rest.join('/')) || null; } catch { /* malformed anchor: open the screen at the top */ }
+  const query = mark < 0 ? '' : raw.slice(mark + 1).replace(/^\?+/, '');
   if (name === 'history') return { screen: 'results', anchor, query: curveQuery(query), known: true };
   if (!SCREENS.includes(name)) return { screen: 'desk', anchor: null, query: '', known: false };
   return { screen: name === 'settings' ? settingsScreen(anchor) : name, anchor, query, known: true };
@@ -76,7 +78,10 @@ export function createPlaces(win, { every = 500, budget = 60, wait = 15000 } = {
   const now = () => win.performance.now();
   const recent = () => { while (calls.length && now() - calls[0] >= 30000) calls.shift(); return calls.length; };
   const call = (method, ...args) => { recent(); calls.push(now()); try { win.history[method](...args); return true; } catch { return false; } };
-  const current = () => win.history.state?.joeEntry ?? null;
+  const current = () => {
+    const id = win.history.state?.joeEntry;
+    return typeof id === 'string' && id ? id : null;
+  };
   const place = () => pending ?? win.scrollY;
   const cancel = () => { win.clearTimeout(timer); timer = 0; };
   const request = (delay = Math.max(0, every - (now() - last))) => { if (!timer) timer = win.setTimeout(() => { timer = 0; save(false); }, delay); };
@@ -131,7 +136,10 @@ export function createPlaces(win, { every = 500, budget = 60, wait = 15000 } = {
       expiry = win.setTimeout(finish, wait);
     },
     abandon: finish,
-    saved: () => kept.get(entry) ?? win.history.state?.joeScrollY ?? 0,
+    saved() {
+      const y = kept.get(entry) ?? win.history.state?.joeScrollY;
+      return Number.isFinite(y) && y > 0 ? y : 0;
+    },
   };
 }
 

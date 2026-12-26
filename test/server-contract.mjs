@@ -1,13 +1,18 @@
 // HTTP tests run only in the disposable tmpfs enforced by the runner.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import http from 'node:http';
 import { test } from 'node:test';
 import { readFileSync, readdirSync, mkdtempSync, lstatSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { link, mkdir, readFile, readdir, rename, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
+import { listenFixture } from '../scripts/run-server-contract.mjs';
 import { createJoeServer, resolveInboxToken } from '../server.mjs';
 import { viennaDay } from '../time.mjs';
 import { createReadModel } from '../server/read-model.mjs';
+import { immutableJson } from '../server/account-store.mjs';
+import { ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, emptyAccountHistory } from '../server/account-history.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import { historyEnvelope, appendHistory, boundHistory, compactPoints, measureHistory, HISTORY_CAP, HISTORY_WARNING, storedHistory } from '../server/history.mjs';
 import { validateContract, CONTRACTS } from '../contracts/index.mjs';
@@ -59,21 +64,33 @@ async function setupRollover(t, generatedAt = '2026-10-17T21:59:55.000Z', receiv
   s.time.ms = Date.parse(receivedAt) - BASE_TIME; writes.length = 0;
   return { ...s, writes, original, candidate: rolloverSnapshot(102, generatedAt) };
 }
+const activeStores = new Map();
 async function setup(t, options = {}) {
   const dataDir = options.dataDir ?? mkdtempSync(join(ROOT, 'p2-'));
+  // A restart keeps the files, never a second listener on the same store.
+  await activeStores.get(dataDir)?.();
   const time = { ms: 0 };
   const server = createJoeServer({ dataDir, clock: () => at(time.ms), inboxToken: TOKEN, ...options });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const { base, close } = await listenFixture(server);
+  activeStores.set(dataDir, close);
+  t.after(async () => {
+    try { await close(); }
+    finally { if (activeStores.get(dataDir) === close) activeStores.delete(dataDir); }
+  });
   const request = async (route, init = {}) => {
-    const response = await fetch(base + route, { ...init, redirect: 'manual', headers: { 'x-auth-request-user': FLEET_ACTOR, ...init.headers } });
-    const text = await response.text();
-    return { status: response.status, body: text ? JSON.parse(text) : null, headers: response.headers };
+    let response;
+    try {
+      response = await fetch(base + route, { signal: t.signal, ...init, redirect: 'manual',
+        headers: { 'x-auth-request-user': FLEET_ACTOR, ...init.headers } });
+      const text = await response.text();
+      return { status: response.status, body: text ? JSON.parse(text) : null, headers: response.headers };
+    } catch (cause) {
+      const code = cause.cause?.code ?? cause.code ?? cause.name;
+      throw new Error(`${init.method ?? 'GET'} ${route} failed (${response?.status ?? 'no response'}, ${code})`, { cause });
+    }
   };
   const push = value => request('/joe/inbox', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(value) });
   const pushResults = value => request('/joe/inbox/results', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify(value) });
-  const close = () => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); });
   return { dataDir, base, request, push, pushResults, close, time, model: server.readModel, server };
 }
 
@@ -158,8 +175,9 @@ test('#184 inbox rejects malformed UTF-8 without replacing last-good data or res
 });
 
 test('P2 inbox auth: missing and wrong bearer return 401; unconfigured token returns 503 before writes', async t => {
+  const configured = await setup(t);
   for (const [inboxToken, authorization, expected] of [[TOKEN, '', 401], [TOKEN, 'Bearer wrong-fixture', 401], ['', `Bearer ${TOKEN}`, 503]]) {
-    const s = await setup(t, { inboxToken });
+    const s = inboxToken === TOKEN ? configured : await setup(t, { inboxToken });
     const result = await s.request('/joe/inbox', { method: 'POST', headers: { authorization }, body: '{' });
     assert.equal(result.status, expected); assert.equal(result.body.reason, 'auth_required');
     assert.deepEqual(readdirSync(s.dataDir), []);
@@ -312,74 +330,71 @@ test('P2 empty feeds: 503 is not reported with feed_not_received, never route_no
   assert.equal((await s.request('/joe/missing.json')).status, 404);
 });
 
+async function oversizedUpload(s, headers, timeout, send) {
+  const failed = new AbortController();
+  const signal = AbortSignal.any([failed.signal, AbortSignal.timeout(timeout)]);
+  const req = http.request(s.base + '/joe/inbox', {
+    method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, ...headers },
+  });
+  // Keep the client error handler through the last response byte. A reset
+  // after headers must fail this test without becoming an uncaught error.
+  req.on('error', error => failed.abort(error));
+  try {
+    const response = once(req, 'response', { signal });
+    send(req);
+    const [res] = await response;
+    res.resume();
+    await once(res, 'end', { signal });
+    assert.equal(res.statusCode, 413);
+    assert.equal(s.model.hasData(), false);
+    return req.writableEnded;
+  } finally { req.destroy(); }
+}
+
 test('P2 transport: chunked oversized input responds 413 without resetting the connection', async t => {
   const s = await setup(t);
-  const { default: http } = await import('node:http');
-  const status = await new Promise((resolve, reject) => {
-    const req = http.request(s.base + '/joe/inbox', { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } }, res => {
-      res.resume(); res.on('end', () => resolve(res.statusCode));
-    });
-    req.on('error', reject);
+  await oversizedUpload(s, {}, 10000, req => {
     for (let i = 0; i < 5; i++) req.write('x'.repeat(65536));
     req.end();
   });
-  assert.equal(status, 413); assert.equal(s.model.hasData(), false);
 });
 
 test('P2 transport: a declared oversized inbox body is rejected before the upload finishes', async t => {
   const s = await setup(t);
-  const { default: http } = await import('node:http');
-  const status = await new Promise((resolve, reject) => {
-    let settled = false;
-    const req = http.request(s.base + '/joe/inbox', {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${TOKEN}`,
-        'content-length': String(CONTRACTS.limits.data + 1),
-      },
-    }, res => {
-      res.resume();
-      res.on('end', () => finish(null, res.statusCode));
-      res.on('error', finish);
-    });
-    const timer = setTimeout(() => finish(new Error('server waited for the rest of a declared oversized body')), 1000);
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      req.destroy();
-      if (error) reject(error); else resolve(value);
-    };
-    req.on('error', finish);
+  const headers = { 'content-length': String(CONTRACTS.limits.data + 1) };
+  const ended = await oversizedUpload(s, headers, 1000, req => {
     req.flushHeaders();
     req.write(JSON.stringify(snapshot()));
   });
-  assert.equal(status, 413); assert.equal(s.model.hasData(), false);
+  assert.equal(ended, false, '413 must arrive while the upload is still open');
 });
 
 test('P2 transport: an aborted partial inbox upload does not poison the last-good feed', async t => {
   const s = await setup(t);
   assert.equal((await s.push(snapshot())).status, 200);
   const before = (await s.request('/joe/healthz')).body;
-  const { default: http } = await import('node:http');
-  let startedResolve, abortedResolve;
-  const started = new Promise(resolve => { startedResolve = resolve; });
-  const aborted = new Promise(resolve => { abortedResolve = resolve; });
-  s.server.once('request', req => {
-    req.once('aborted', abortedResolve);
-    startedResolve();
-  });
+  const failed = new AbortController();
+  const signal = AbortSignal.any([failed.signal, AbortSignal.timeout(10000)]);
   const req = http.request(s.base + '/joe/inbox', {
     method: 'POST',
     headers: { authorization: `Bearer ${TOKEN}`, 'content-length': '1024' },
   });
-  req.on('error', () => {});
-  req.flushHeaders();
-  await started;
-  req.write('{"schema":"inspr.joe.household.');
-  req.destroy();
-  await aborted;
-  await new Promise(resolve => setImmediate(resolve));
+  let aborting = false;
+  req.on('error', error => { if (!aborting) failed.abort(error); });
+  try {
+    const started = once(s.server, 'request', { signal });
+    req.flushHeaders();
+    const [incoming] = await started;
+    // Confirm that the server actually received a partial body before cutting
+    // the connection. A client-side write alone can be lost on destroy().
+    const received = once(incoming, 'data', { signal });
+    req.write('{"schema":"inspr.joe.household.');
+    await received;
+    const aborted = once(incoming, 'aborted', { signal });
+    aborting = true;
+    req.destroy();
+    await aborted;
+  } finally { req.destroy(); }
 
   const after = (await s.request('/joe/healthz')).body;
   assert.deepEqual(after.feeds.data, before.feeds.data);
@@ -1404,9 +1419,10 @@ test('JOED-36 results: duplicate rollover days are durable uniqueDay faults thro
 });
 
 test('JOED-27 results: same machine auth, missing/wrong bearer 401 and missing token 503 precede writes', async t => {
+  const configured = await setup(t);
   for (const [inboxToken, authorization, status] of [[TOKEN, '', 401], [TOKEN, 'Bearer wrong-fixture', 401],
     [TOKEN, `Basic ${TOKEN}`, 401], ['', `Bearer ${TOKEN}`, 503]]) {
-    const s = await setup(t, { inboxToken });
+    const s = inboxToken === TOKEN ? configured : await setup(t, { inboxToken });
     const result = await s.request('/joe/inbox/results', { method: 'POST', headers: { authorization }, body: '{' });
     assert.equal(result.status, status); assert.equal(result.body.reason, 'auth_required');
     assert.deepEqual(readdirSync(s.dataDir), []);
@@ -1902,6 +1918,90 @@ test('account history headers: use the account receipt and reason across indepen
   await check(at(90000), null);
 });
 
+test('storage refuses linked retry files before truncation and can reuse a regular interrupted write', async () => {
+  const dir = mkdtempSync(join(ROOT, 'retry-')), file = join(dir, 'history-state.json'), tmp = `${file}.next`;
+  atomicWrite(file, { seq: 1 }, 100, 0o644);
+  for (const create of [link, symlink]) {
+    await create(file, tmp);
+    assert.throws(() => atomicWrite(file, { seq: 2 }, 100));
+    assert.equal(await readFile(file, 'utf8'), '{"seq":1}');
+    assert.equal((await stat(file)).mode & 0o777, 0o644);
+    await unlink(tmp);
+  }
+  await writeFile(tmp, 'partial write with a longer tail');
+  atomicWrite(file, { seq: 2 }, 100);
+  assert.equal(await readFile(file, 'utf8'), '{"seq":2}');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.deepEqual(await readdir(dir), ['history-state.json']);
+});
+
+test('startup rejects invalid UTF-8 inside a stored JSON string without changing the bytes', async t => {
+  const s = await setup(t), value = snapshot();
+  value.source.label = 'fixture-label';
+  assert.equal((await s.push(value)).status, 200);
+  await s.close();
+  const file = join(s.dataDir, 'data-state.json'), bytes = await readFile(file);
+  const offset = bytes.indexOf(value.source.label);
+  assert.ok(offset > 0);
+  bytes[offset] = 0xff;
+  await writeFile(file, bytes);
+  const cold = await setup(t, { dataDir: s.dataDir });
+  const health = (await cold.request('/joe/healthz')).body;
+  assert.deepEqual(health.feeds.data, { state: 'broken', reason: 'contract_invalid', ageSeconds: null });
+  assert.equal(health.gateway.confirmed, false);
+  assert.equal(health.feeds.history.state, 'fresh');
+  assert.equal((await cold.push(snapshot(102, 1000))).status, 503);
+  assert.deepEqual(await readFile(file), bytes);
+});
+
+test('an unreadable continuity file reports the blocked history writer before the next snapshot', async t => {
+  const s = await setup(t);
+  assert.equal((await s.push(snapshot())).status, 200);
+  await s.close();
+  const file = join(s.dataDir, 'history-continuity.json');
+  await rename(file, `${file}.saved`);
+  await mkdir(file);
+  const cold = await setup(t, { dataDir: s.dataDir });
+  const health = (await cold.request('/joe/healthz')).body;
+  assert.deepEqual(health.feeds.history, { state: 'broken', reason: 'history_write_failed', ageSeconds: 0 });
+  assert.equal(health.feeds.data.state, 'fresh');
+  const history = await cold.request('/joe/history.json');
+  assert.equal(history.headers.get('x-joe-feed-reason'), 'history_write_failed');
+  assert.equal(history.body.points.length, 1);
+  cold.time.ms = 1000;
+  assert.equal((await cold.push(snapshot(102, 1000))).body.historyReason, 'history_write_failed');
+  assert.equal(cold.model.feeds().data.value.seq, 102);
+  assert.equal(cold.model.feeds().history.value.seq, 1);
+  assert.ok((await stat(file)).isDirectory());
+});
+
+test('a limited v2 view reports the same reason on history, state and health without shortening the store', async t => {
+  const dataDir = mkdtempSync(join(ROOT, 'limited-')), file = join(dataDir, 'history-state.json');
+  const points = Array.from({ length: 10001 }, (_, i) => ({
+    t: at((i - 10000) * 900000), totals: {},
+    desks: { [i % 2 ? 'joe' : 'j']: { money: { equity: { amount: '0', currency: 'EUR' } } } },
+  }));
+  const value = { ...historySeries(0), points };
+  measureHistory(value);
+  atomicWrite(file, historyEnvelope(value), HISTORY_CAP);
+  const s = await setup(t, { dataDir });
+  const history = await s.request('/joe/history.json');
+  assert.equal(history.body.points.length, 10000);
+  assert.equal(history.body.reason, 'history_size_limit');
+  assert.equal(history.headers.get('x-joe-feed-reason'), 'history_size_limit');
+  const state = (await s.request('/joe/state.json')).body;
+  assert.equal(state.feeds.history.reason, 'history_size_limit');
+  assert.equal(state.panels.history.reason, 'history_size_limit');
+  assert.deepEqual((await s.request('/joe/healthz')).body.feeds.history,
+    { state: 'broken', reason: 'history_size_limit', ageSeconds: 0 });
+  s.time.ms = 1000;
+  assert.equal(s.model.accept(snapshot(101, 1000)).ok, true);
+  const saved = JSON.parse(await readFile(file)).value;
+  assert.equal(saved.points.length, 10002);
+  assert.deepEqual(saved.points[0], points[0]);
+  assert.equal(saved.reason, undefined);
+});
+
 test('P2 storage: data and history write failures are explicit and preserve independent last-good', async t => {
   let failing = '';
   const s = await setup(t, { write: (file, ...args) => {
@@ -1954,14 +2054,22 @@ test('P2 durability: a post-rename sync failure cannot roll sequence back in mem
 });
 
 test('P2 corrupt history: snapshots advance while malformed, untrusted, invalid and oversized history stays untouched and broken', async t => {
-  for (const damage of ['json', 'contract', 'receipt-mismatch', 'bytes', 'oversize']) {
+  for (const damage of ['json', 'truncated', 'contract', 'receipt-mismatch', 'future-compaction', 'bytes', 'oversize']) {
     const s = await setup(t); await s.push(snapshot());
     s.time.ms = 1000; await s.push(snapshot(102, 1000));
     const file = join(s.dataDir, 'history-state.json');
     const invalidBytes = JSON.parse(readFileSync(file)); invalidBytes.value.sizeBytes++;
     let body;
     if (damage === 'json') body = '{';
+    else if (damage === 'truncated') body = readFileSync(file, 'utf8').slice(0, -1);
     else if (damage === 'contract') body = JSON.stringify({ format: 'joedesk.history-store.v2', value: { schema: 'old' } });
+    else if (damage === 'future-compaction') {
+      const stored = JSON.parse(readFileSync(file));
+      stored.value.compactedThrough = at(1001);
+      measureHistory(stored.value);
+      assert.equal(validateContract('history', stored.value).ok, true);
+      body = JSON.stringify(stored);
+    }
     else if (damage === 'receipt-mismatch') {
       const untrustedReceipt = JSON.parse(readFileSync(file));
       untrustedReceipt.value.receivedAt = at(0);
@@ -2003,18 +2111,28 @@ test('P2 corrupt history: snapshots advance while malformed, untrusted, invalid 
   }
 });
 
+// Only batch independent asset reads. Drain the whole batch before teardown,
+// including when an assertion fails, and bound the number of open sockets.
+async function checkAssets(names, check) {
+  for (let i = 0; i < names.length; i += 6) {
+    const batch = await Promise.allSettled(names.slice(i, i + 6).map(check));
+    const failure = batch.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+  }
+}
+
 test('P2 packaging: offline allowlist serves shared contracts and rejects arbitrary source paths', async t => {
   const s = await setup(t);
-  for (const file of readdirSync(new URL('../contracts/', import.meta.url))) {
+  await checkAssets(readdirSync(new URL('../contracts/', import.meta.url)), async file => {
     const response = await fetch(s.base + '/joe/contracts/' + file);
     assert.equal(response.status, 200, file);
     assert.equal(await response.text(), readFileSync(new URL('../contracts/' + file, import.meta.url), 'utf8'));
-  }
-  for (const name of ['time.mjs', 'market-calendar.json']) {
+  });
+  await checkAssets(['time.mjs', 'market-calendar.json'], async name => {
     const response = await fetch(s.base + '/joe/' + name);
     assert.equal(response.status, 200);
     assert.equal(await response.text(), readFileSync(new URL('../' + name, import.meta.url), 'utf8'));
-  }
+  });
   for (const route of ['/joe/contracts/server.mjs', '/joe/contracts/no-such-file.json', '/joe/server/read-model.mjs', '/joe/release.json']) {
     assert.equal((await s.request(route)).status, 404);
   }
@@ -2070,12 +2188,13 @@ test('JOED-141: shell, assets and settings responses deny framing', async t => {
 test('P3 UI: every shipped module is served, legacy layout assets are not, and the state poll carries no history points', async t => {
   const s = await setup(t);
   const shipped = readdirSync(new URL('../public/joe/', import.meta.url)).filter(name => /\.(js|css|html)$/.test(name));
-  for (const name of shipped) {
+  await checkAssets(shipped, async name => {
     const response = await fetch(s.base + '/joe/' + name + '?v=' + activeRelease.version);
+    await response.arrayBuffer();
     assert.equal(response.status, 200, name);
     assert.match(response.headers.get('content-type'), name.endsWith('.css') ? /text\/css/ : name.endsWith('.html') ? /text\/html/ : /text\/javascript/);
     assert.equal(response.headers.get('cache-control'), 'no-store');
-  }
+  });
   for (const route of ['/joe/joe.js', '/joe/joe.css', '/joe/vendor/gridstack-13.2.0-all.js', '/joe/vendor/chart-4.4.8.umd.js']) {
     assert.equal((await s.request(route)).status, 404, route);
   }
@@ -2091,23 +2210,24 @@ test('P3 UI: every shipped module is served, legacy layout assets are not, and t
   assert.equal(state.body.panels.history.state, 'fresh');
   assert.equal(state.body.feeds.data.value.seq, 102);
   assert.equal((await s.request('/joe/history.json')).body.points.length, 2);
-  assert.equal((await fetch(s.base + '/joe/state.json')).status, 401);
+  const anonymous = await fetch(s.base + '/joe/state.json');
+  await anonymous.text();
+  assert.equal(anonymous.status, 401);
 });
 
 test('P3 UI: the history worker graph is served only under this release path', async t => {
   const s = await setup(t);
-  const release = JSON.parse(readFileSync(new URL('../release.json', import.meta.url)));
-  const prefix = `/joe/v/${release.version}/`;
+  const prefix = `/joe/v/${activeRelease.version}/`;
   // The worker and every module it imports, resolved under the release path.
   const graph = ['history-worker.js', 'history-model.js', 'time.mjs', 'market-calendar.json', 'contracts/read.mjs', 'contracts/index.mjs',
     'contracts/schema-validator.mjs', 'contracts/semantics.mjs', 'contracts/vienna-date.mjs', 'contracts/decimal.mjs', 'contracts/gateway.mjs', 'contracts/data.schema.json',
     'contracts/history.schema.json', 'contracts/results.schema.json', 'contracts/fleet-config.schema.json', 'contracts/healthz.schema.json',
     'contracts/common.schema.json', 'contracts/reason.schema.json', 'contracts/manifest.json'];
-  for (const name of graph) {
+  await checkAssets(graph, async name => {
     const response = await fetch(s.base + prefix + name);
     assert.equal(response.status, 200, name);
     assert.equal(await response.text(), readFileSync(new URL(name.startsWith('contracts/') ? `../${name}` : ['time.mjs', 'market-calendar.json'].includes(name) ? `../${name}` : `../public/joe/${name}`, import.meta.url), 'utf8'), name);
-  }
+  });
   for (const route of ['/joe/v/00.00.00.00.00/history-worker.js', `${prefix}index.html`, prefix, `${prefix}state.json`, `${prefix}history.json`,
     `${prefix}app.css`, `${prefix}../server.mjs`, `${prefix}contracts/../../server.mjs`, `${prefix}fleet-config.example.json`]) {
     assert.equal((await s.request(route)).status, 404, route);
@@ -2158,13 +2278,13 @@ test('P2 daily closes: compaction retains every Vienna day final observed equity
 });
 
 function atCap(target, metadata = {}) {
-  const value = { ...historySeries(), ...metadata };
+  const value = { ...historySeries(0), ...metadata };
+  const base = immutableJson(structuredClone(samples.history.points[0]));
+  const accounting = { periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) };
+  const desks = Object.fromEntries(Object.entries(base.desks).map(([id, desk]) => [id, { ...desk, accounting }]));
   // Every point is a real basis boundary; compaction cannot drop it to fit.
-  value.points.forEach((p, i) => {
-    p.desks.j.historyBasis = `j.${i % 2}`;
-    for (const desk of Object.values(p.desks)) desk.accounting = {
-      periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '界'.repeat(240) };
-  });
+  value.points = Array.from({ length: 10000 }, (_, i) => ({ ...base, t: at(i * 1000),
+    desks: { ...desks, j: { ...desks.j, historyBasis: `j.${i % 2}` } } }));
   let delta = target - measureHistory(value);
   assert.ok(delta > 0);
   for (const p of value.points) {
@@ -2172,7 +2292,9 @@ function atCap(target, metadata = {}) {
     p.desks.j.historyBasis += 'x'.repeat(extra); delta -= extra;
     if (!delta) break;
   }
-  assert.equal(delta, 0); assert.equal(measureHistory(value), target);
+  assert.equal(delta, 0);
+  immutableJson(value.points);
+  assert.equal(measureHistory(value), target);
   return value;
 }
 
@@ -2185,7 +2307,10 @@ test('P2 hard cap: exact 32MiB complete envelope writes; +1 byte fails explicitl
   atomicWrite(join(s.dataDir, 'history-state.json'), historyEnvelope(exact), HISTORY_CAP);
   assert.equal((await stat(join(s.dataDir, 'history-state.json'))).size, HISTORY_CAP);
   const original = readFileSync(join(s.dataDir, 'history-state.json'));
-  const over = structuredClone(exact); over.points[0].desks.j.historyBasis += 'x';
+  const over = { ...exact, points: [...exact.points] };
+  over.points[0] = structuredClone(exact.points[0]);
+  over.points[0].desks.j.historyBasis += 'x';
+  assert.equal(measureHistory(over), HISTORY_CAP + 1);
   assert.throws(() => boundHistory(over), /history_size_limit/);
   assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original);
   assert.equal(storedHistory(historyEnvelope(exact)), exact);
@@ -2203,6 +2328,36 @@ test('P2 hard cap: exact 32MiB complete envelope writes; +1 byte fails explicitl
   recovery.time.ms += 15 * 86400000;
   assert.equal((await recovery.push(snapshot(103, recovery.time.ms))).body.historyReason, 'history_size_limit');
   assert.deepEqual(readFileSync(join(s.dataDir, 'history-state.json')), original, 'age cannot evict protected basis cuts');
+});
+
+test('a full 8 MiB account series keeps every sparse date when the next observation cannot fit', async t => {
+  const dataDir = mkdtempSync(join(ROOT, 'full-account-')), file = join(dataDir, 'account-history-state.json');
+  const value = { ...emptyAccountHistory(), generatedAt: at(-1), receivedAt: at(-1) };
+  const envelope = { format: ACCOUNT_HISTORY_FORMAT, value };
+  const row = (t, digits = 32) => ({ t, account: { observedAt: t,
+    equity: { amount: '1'.repeat(digits), currency: 'EUR' }, cash: { amount: '2'.repeat(32), currency: 'EUR' } } });
+  const available = ACCOUNT_HISTORY_CAP - Buffer.byteLength(JSON.stringify(envelope)) + 1;
+  const stride = Buffer.byteLength(JSON.stringify(row(at(0)))) + 1, count = Math.ceil(available / stride);
+  let excess = count * stride - available;
+  // Every row is a gap edge. Shorten a few amounts to fill the final byte.
+  for (let i = 0; i < count; i++) {
+    const trim = Math.min(31, excess);
+    value.points.push(row(at((i - count) * 86400000), 32 - trim));
+    excess -= trim;
+  }
+  atomicWrite(file, envelope, ACCOUNT_HISTORY_CAP);
+  const original = readFileSync(file);
+  assert.equal(original.length, ACCOUNT_HISTORY_CAP);
+  const s = await setup(t, { dataDir });
+  assert.equal(s.model.accountHistory().reason, null);
+  assert.equal(s.model.accountHistory().points.length, count);
+  assert.equal((await s.push(snapshot())).status, 200);
+  const retained = s.model.accountHistory();
+  assert.equal(retained.reason, 'history_write_failed');
+  assert.deepEqual(retained.points.map(p => p.t), value.points.map(p => p.t));
+  assert.deepEqual(readFileSync(file), original);
+  assert.equal(readdirSync(dataDir).some(name => name.includes('.damaged-') || name.endsWith('.next')), false);
+  assert.equal(s.model.feeds().history.reason, null);
 });
 
 test('P2 history metadata: compacted history stays fresh across restart and turns snapshot_stale at 60 seconds', async t => {
@@ -2246,17 +2401,20 @@ test('P2 history metadata: compacted history stays fresh across restart and turn
 
 test('P2 history cadence: 16 days of 30-second observations remain fresh through repeated compactions', () => {
   const cadence = 30000, batch = 240, duration = 16 * 86400000;
-  const point = samples.history.points[0];
+  const point = structuredClone(samples.history.points[0]);
   let history = null;
   const compactedRanges = new Set();
   // Replay the complete cadence in two-hour batches to bound test CPU cost.
-  // appendHistory owns compaction, metadata and each final receipt.
+  // Match the read model's immutable rows. appendHistory validates each new
+  // observation and can reuse the checked rows from all preceding batches.
   for (let start = 0; start < duration / cadence; start += batch) {
     const pending = history ? { ...history, points: [...history.points] } : historySeries(0);
-    for (let n = start; n < start + batch - 1; n++) pending.points.push({ ...point, t: at(n * cadence) });
+    for (let n = start; n < start + batch - 1; n++) pending.points.push(immutableJson({ ...point, t: at(n * cadence) }));
     const ms = (start + batch - 1) * cadence;
-    const accepted = { ...snapshot(start + batch, ms), receivedAt: at(ms) };
-    history = appendHistory(pending, accepted, panelStates({ data: { value: accepted } }, at(ms)), at(ms));
+    const now = at(ms);
+    const accepted = { ...snapshot(start + batch, ms), receivedAt: now };
+    history = immutableJson(appendHistory(pending, accepted, panelStates({ data: { value: accepted } }, now), now));
+    assert.equal(history.points.at(-1).t, now, `batch ending at observation ${start + batch}`);
     if (history.compactedThrough) compactedRanges.add(history.compactedThrough);
     assert.equal(history.reason, undefined);
     assert.ok(history.points.length <= 10000 && history.sizeBytes <= HISTORY_CAP);
@@ -2268,6 +2426,9 @@ test('P2 history cadence: 16 days of 30-second observations remain fresh through
   }
   assert.ok(compactedRanges.size >= 3, `Expected repeated compactions, got ${compactedRanges.size}`);
   assert.equal(history.points.at(-1).t, at(duration - cadence));
+  // Also check the persisted shape without any cached row measurements.
+  const cold = structuredClone(historyEnvelope(history));
+  assert.equal(storedHistory(cold), cold.value);
 });
 
 test('P2 history retention: slow producers retain observations on both sides of the former age limit', () => {

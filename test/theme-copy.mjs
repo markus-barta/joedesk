@@ -13,7 +13,7 @@ const { boardStates } = await import('../public/joe/board-state.js');
 const { boardHealthPresentation } = await import('../public/joe/health.js');
 const { pct } = await import('../public/joe/format.js');
 const { TERMS } = await import('../public/joe/terms.js');
-const exact = () => JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).exact;
+const { exact } = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
 
 const composite = (color, background) => color.slice(0, 3).map((v, i) => v * color[3] + background[i] * (1 - color[3]));
@@ -25,29 +25,44 @@ function rgba(value) {
 }
 const luminance = rgb => rgb.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4)
   .reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
-const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
+function contrast(a, b) {
+  const x = luminance(a), y = luminance(b);
+  return (Math.max(x, y) + .05) / (Math.min(x, y) + .05);
+}
 
-for (const [theme, pattern] of [
-  ['light', /:root \{([^}]+)\}/],
-  ['system dark', /:root:not\(\[data-theme="light"\]\) \{([^}]+)\}/],
-  ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/],
-]) test(`JOED-133 Settings boundaries: ${theme} composites meet 3:1`, t => {
+const themes = [
+  ['light', /:root \{([^}]+)\}/, '#7b51a8'],
+  ['system dark', /:root:not\(\[data-theme="light"\]\) \{([^}]+)\}/, '#c0a2e8'],
+  ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/, '#c0a2e8'],
+].map(([theme, pattern, plum]) => {
   const tokens = Object.fromEntries([...css.match(pattern)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2]]));
-  const color = name => rgba(tokens[name]);
+  const colors = new Map();
+  const color = name => {
+    if (!colors.has(name)) colors.set(name, rgba(tokens[name]));
+    return colors.get(name);
+  };
   const canvas = color('--canvas').slice(0, 3);
-  // Settings controls sit on the canvas, cards and sunken wake-window rows.
   const backdrops = { canvas, surface: color('--surface').slice(0, 3), card: composite(color('--card'), canvas),
     sunken: composite(color('--sunken'), canvas) };
-  for (const selector of ['inp', 'affix', 'stepper']) {
-    const rule = css.match(new RegExp(`\\.${selector} \\{([^}]+)\\}`))[1];
-    const boundary = rule.match(/box-shadow: inset 0 0 0 1px var\((--[\w-]+)\)/)?.[1];
+  return { theme, plum, tokens, color, backdrops };
+});
+const boundaries = ['inp', 'affix', 'stepper'].map(selector => {
+  const rule = css.match(new RegExp(`\\.${selector} \\{([^}]+)\\}`))[1];
+  return [selector, rule.match(/box-shadow: inset 0 0 0 1px var\((--[\w-]+)\)/)?.[1]];
+});
+
+for (const { theme, color, backdrops } of themes) test(`JOED-133 Settings boundaries: ${theme} composites meet 3:1`, t => {
+  const fields = Object.entries(backdrops).map(([name, backdrop]) => [name, backdrop, composite(color('--field-bg'), backdrop)]);
+  for (const [selector, boundary] of boundaries) {
     assert.ok(boundary, `${selector} has a token-based boundary`);
-    for (const [name, backdrop] of Object.entries(backdrops)) {
-      const field = composite(color('--field-bg'), backdrop), edge = composite(color(boundary), field);
+    const ratios = [];
+    for (const [name, backdrop, field] of fields) {
+      const edge = composite(color(boundary), field);
       const inside = contrast(edge, field), outside = contrast(edge, backdrop);
-      t.diagnostic(`${selector}/${name}: boundary/field ${inside.toFixed(2)}, boundary/background ${outside.toFixed(2)}`);
+      ratios.push(`${name} ${inside.toFixed(2)}/${outside.toFixed(2)}`);
       assert.ok(inside >= 3 && outside >= 3, `${selector}/${name}: ${inside.toFixed(2)} / ${outside.toFixed(2)} must be >= 3`);
     }
+    t.diagnostic(`${selector} contrast against field/background by surface — ${ratios.join(', ')}`);
   }
 });
 
@@ -61,20 +76,16 @@ const hue = ([r, g, b]) => {
   return (h * 60 + 360) % 360;
 };
 const hueGap = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
-for (const [theme, pattern, plum] of [
-  ['light', /:root \{([^}]+)\}/, '#7b51a8'],
-  ['system dark', /:root:not\(\[data-theme="light"\]\) \{([^}]+)\}/, '#c0a2e8'],
-  ['explicit dark', /:root\[data-theme="dark"\] \{([^}]+)\}/, '#c0a2e8'],
-]) test(`JOED-153 desk colours: ${theme} J is plum, keeps 3:1 and is never a gain or loss hue`, t => {
-  const tokens = Object.fromEntries([...css.match(pattern)[1].matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(m => [m[1], m[2]]));
-  const color = name => rgba(tokens[name]);
+for (const { theme, plum, tokens, color, backdrops } of themes) test(`JOED-153 desk colours: ${theme} J is plum, keeps 3:1 and is never a gain or loss hue`, t => {
   assert.equal(tokens['--desk-j'], plum);
-  const canvas = color('--canvas').slice(0, 3);
-  const backdrops = { canvas, surface: color('--surface').slice(0, 3), card: composite(color('--card'), canvas), sunken: composite(color('--sunken'), canvas) };
-  for (const id of ['j', 'joe', 'joel']) for (const [name, backdrop] of Object.entries(backdrops)) {
-    const ratio = contrast(color(`--desk-${id}`).slice(0, 3), backdrop);
-    t.diagnostic(`${id}/${name}: ${ratio.toFixed(2)}`);
-    assert.ok(ratio >= 3, `${id} on ${name}: ${ratio.toFixed(2)} must be >= 3`);
+  for (const id of ['j', 'joe', 'joel']) {
+    const desk = color(`--desk-${id}`).slice(0, 3), ratios = [];
+    for (const [name, backdrop] of Object.entries(backdrops)) {
+      const ratio = contrast(desk, backdrop);
+      ratios.push(`${name} ${ratio.toFixed(2)}`);
+      assert.ok(ratio >= 3, `${id} on ${name}: ${ratio.toFixed(2)} must be >= 3`);
+    }
+    t.diagnostic(`${id} contrast — ${ratios.join(', ')}`);
   }
   const j = hue(color('--desk-j').slice(0, 3));
   assert.ok(j >= 260 && j <= 300, `J's hue ${j.toFixed(0)} is plum`);
@@ -88,9 +99,10 @@ test('JOED-133 Settings boundaries: forced colors retain a real system-color bor
   assert.match(forced, /\.affix \.inp\s*\{[^}]*border: 0;/, 'affixed fields keep a single outside boundary');
 });
 
+const end = exact.generatedAt, start = new Date(Date.parse(end) - 60000).toISOString();
 function capturedData(amount, first = amount, last = amount) {
-  const data = exact(), desk = data.desks.find(d => d.id === 'j'), end = data.generatedAt;
-  const start = new Date(Date.parse(end) - 60000).toISOString();
+  const desk = structuredClone(exact.desks.find(d => d.id === 'j'));
+  const data = { ...exact, desks: exact.desks.map(d => d.id === 'j' ? desk : d) };
   const money = amount => ({ amount, currency: 'USD' });
   desk.backfill = { status: 'BEST_AVAILABLE', fullTotalAvailable: false,
     capturedSubtotal: { realizedPnl: amount === null ? null : money(amount), method: 'captured-fifo-matched-roundtrips',
@@ -144,7 +156,7 @@ test('JOED-133 percentages: zero at display precision has no sign', () => {
 });
 
 test('JOED-133 History comparison suppresses signed zero without changing model values', () => {
-  const start = Date.parse(exact().generatedAt), end = start + 300000;
+  const start = Date.parse(exact.generatedAt), end = start + 300000;
   const row = (ms, values) => ({ t: new Date(ms).toISOString(),
     desks: Object.fromEntries(['j', 'joe', 'joel'].map((id, i) => [id, { money: { equity: { amount: values[i], currency: 'EUR' } } }])), totals: {} });
   const cols = toColumns([row(start, ['1000', '1000', '1000']), row(end, ['999.9999', '1000.0001', '1000'])]);
@@ -157,7 +169,7 @@ test('JOED-133 History comparison suppresses signed zero without changing model 
 });
 
 test('JOED-133 Board light help: green allows explained not-exact dashes', () => {
-  const data = exact();
+  const data = structuredClone(exact);
   data.desks[0].money.equity = null;
   data.desks[0].money.reasons = { equity: 'not_exact_yet' };
   data.totals.equity = null;

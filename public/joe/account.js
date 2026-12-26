@@ -11,7 +11,7 @@ import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
 import { accountStart, boardSettingsState } from './board-settings.js';
-import { drawChart, chartAxis, chartDots, axis, eurAxis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, chartHintSeen, dismissChartHint, createAxisMode } from './chart.js';
+import { drawChart, chartAxis, chartDots, axis, finiteExtent, eurAxis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, chartHintSeen, dismissChartHint, createAxisMode } from './chart.js';
 import { panWindow, zoomWindow, placeWindow, endsAtNewest, atLiveEdge, easeOut, lerpWindow, toStrip, fromStrip } from './history-model.js';
 import { zonedInstant, VIENNA } from './time.mjs';
 import * as M from './account-model.js';
@@ -84,7 +84,7 @@ export function changeHtml(change, chip, chipTitle) {
 // Since start, against the account start in Settings. Until it is set the
 // board shows no figure and says where to set it.
 function sinceParts(cell, start, settings) {
-  const n = trustedCurrent(cell) ? units(cell.value) : null;
+  const n = trustedCurrent(cell) && cell.value.currency === 'EUR' ? units(cell.value) : null;
   if (!start) {
     const reason = settings?.reason;
     const words = reason === 'loading' ? 'Account start loading' : reason === 'refresh_failed' ? 'Account start could not be checked'
@@ -129,7 +129,7 @@ export function cashPart(cash, shared = null) {
 export function keptWorth(kept, shared) {
   const rows = kept?.value;
   const own = kept?.reason && kept.reason !== shared ? ` · ${esc(cellReason(kept.reason))}` : '';
-  if (!rows || outageValue(kept)) return { html: `<b>—</b>${own}`, rows: null };
+  if (!Array.isArray(rows) || rows.some(r => !r?.symbol || typeof r.symbol !== 'string') || outageValue(kept)) return { html: `<b>—</b>${own}`, rows: null };
   const list = [...rows].sort((a, b) => a.symbol.localeCompare(b.symbol)).map(r => {
     const n = units(r.marketValue);
     return `<b class="nowrap">${esc(r.symbol)} ${n === null ? '—' : esc(money(n, r.marketValue.currency))}</b>`;
@@ -171,10 +171,22 @@ export function useAccountHistory(body, at = performance.now()) {
     return true;
   } catch { store.reason = 'contract_invalid'; return false; }
 }
+// The worker validates the wire document. Check the transferred columns
+// before replacing either of the last good stores.
+function completeSeries(s, source) {
+  return s?.source === source && s.t instanceof Float64Array && s.v instanceof Float64Array &&
+    s.why instanceof Uint8Array && Array.isArray(s.u) && Array.isArray(s.reasons) &&
+    s.v.length === s.t.length && s.u.length === s.t.length && s.why.length === s.t.length &&
+    (source === 'short' ? s.day === null : Array.isArray(s.day) && s.day.length === s.t.length);
+}
 // A worker's or the page's reply; returns whether the history is current.
 function useReply(reply) {
   if (!boardSession.accept('/joe/account-history.json', reply)) return false;
   if (reply?.kind === 'account' && reply.value) {
+    if (!completeSeries(reply.value.short, 'short') || !completeSeries(reply.value.daily, 'daily')) {
+      store.reason = 'contract_invalid';
+      return false;
+    }
     Object.assign(store, { value: reply.value, key: reply.key ?? null, version: store.version + 1 });
   } else if (reply?.kind !== 'unchanged' || !store.value || reply.key !== store.key) {
     store.reason = reply?.reason ?? 'refresh_failed';
@@ -335,6 +347,22 @@ const motion = { from: null, start: 0 };
 const AXIS_MARGIN = 0.08;
 const eurK = (v, step) => (step >= 1000 ? `${v < 0 ? MINUS : ''}€${NB}${digits(Math.abs(v) / 1000, step >= 10000 ? 0 : 1)}k` : eurAxis(v, step));
 const padFor = () => (phone() ? { l: 50, r: 8, t: 12, b: 22 } : { l: 58, r: 14, t: 14, b: 24 });
+// All can outlive the monthly tick generator's 400-month horizon. Step
+// directly between Vienna New Years on such long windows.
+function accountTimeLabels(x0, x1, width, gap) {
+  const years = (x1 - x0) / (365 * 864e5);
+  if (years < 33) return M.timeLabels(x0, x1, width, gap);
+  const start = Number(localDay(new Date(x0).toISOString()).slice(0, 4));
+  const stride = Math.max(1, Math.ceil(years * gap / width));
+  const newYear = year => Date.parse(zonedInstant(`${String(year).padStart(4, '0')}-01-01`, '00:00:00', VIENNA));
+  const labels = [];
+  for (let year = newYear(start) < x0 ? start + 1 : start; year <= 9999; year += stride) {
+    const x = newYear(year);
+    if ((x1 - x) / (x1 - x0) * width < 40) break;
+    labels.push({ x, text: String(year), anchor: 'start', date: true });
+  }
+  return { labels, lines: labels.map(({ x }) => ({ x })) };
+}
 function glide() { if (AS.shown && !reducedMotion()) { motion.from = AS.shown.slice(); motion.start = performance.now(); } }
 function frameWindow(target) {
   if (!motion.from) return target;
@@ -400,12 +428,17 @@ function chartLabel(source, range, choice = { mode: 'auto' }) {
 function draw() {
   if (boardSession.signedOut()) return;
   const el = $('#acctChart'), size = el ? sizeOf(el) : null;
-  if (!el || !size.w) { syncWindowParts(); return; }
+  if (!el) return;
   const ctx = last.ctx, inspect = { description: 'acctInspectHelp', live: $('#acctLive'), points: [] }, pad = padFor();
   // What this drawing is for (again below, once the window's kind is known).
   last.drawn = null; last.key = drawKey(ctx);
-  const empty = text => { AS.full = null; AS.shown = null; last.scale = chartDraw(el, { size, series: [], xDomain: [0, 1], empty: true, emptyText: text, inspect, pad, label: `The whole paper account over time: ${text.toLowerCase()}` }); stripOff(); syncWindowParts(); };
-  if (!ctx?.now) { empty('Waiting for the board server’s clock'); return; }
+  const empty = text => {
+    resetInput();
+    AS.full = null; AS.shown = null;
+    last.scale = chartDraw(el, { size, series: [], xDomain: [0, 1], empty: true, emptyText: text, inspect, pad, label: `The whole paper account over time: ${text.toLowerCase()}` });
+    stripOff(); syncWindowParts();
+  };
+  if (!Number.isFinite(Date.parse(ctx?.now))) { empty('Waiting for the board server’s clock'); return; }
   const source = M.sourceOf(AS.range), live = M.liveObservation(ctx.states.paperAccount, ctx.feeds.data?.value);
   const series = seriesFor(source, live), now = Date.parse(ctx.now);
   last.series = series; last.live = live; last.moved = liveKey(live);
@@ -423,13 +456,16 @@ function draw() {
   AS.full = full;
   const [x0, x1] = frameWindow(target);
   AS.shown = [x0, x1];
+  // The change line stays visible with the chart collapsed. It must use
+  // the latest store and window even when there is no SVG to draw.
+  if (!size.w || !size.h) { last.scale = null; syncWindowParts(); return; }
   const buckets = Math.max(200, size.w);
   const { pts, bands, thinned } = M.chartPoints(series, [x0, x1], settled, buckets);
   const ext = M.extents(series, [x0, x1]);
   const first = pts.find(p => p.v !== null && p.x >= x0);
   const base = first?.v ?? ext.visible?.[0] ?? 0;
   const ticks = phone() ? 3 : 4;
-  const time = M.timeLabels(x0, x1, pw, phone() ? 50 : 56);
+  const time = accountTimeLabels(x0, x1, pw, phone() ? 50 : 56);
   const following = AS.follow && atLiveEdge(full, [x0, x1]);
   const range = M.windowRange(full, [x0, x1], source, AS.range);
   // The tip and the reading follow the live value as it moves (last.series).
@@ -456,7 +492,6 @@ function draw() {
     last.drawn = drawnLive(el, series, { source, x0, x1, buckets, thinned, following, choice, base, baseIsLive: Boolean(series.live) && first?.x === series.t.at(-1), ticks, points, notes });
   }
   el.classList.toggle('pannable', canPan());
-  if (input.announce && inspect.live) { inspect.live.textContent = input.announce; input.announce = null; }
   drawStrip(series, full, [x0, x1], settled);
   syncWindowParts();
 }
@@ -480,7 +515,7 @@ function stripSvg(series, full, width, height, settled) {
   const { pts, bands, thinned } = M.chartPoints(series, full, settled, buckets);
   const values = pts.filter(p => p.v !== null).map(p => p.v);
   if (!values.length) return { html: '', live: null };
-  const ax = axis(Math.min(...values), Math.max(...values), 2, values[0]);
+  const ax = axis(...finiteExtent(values), 2, values[0]);
   const X = x => toStrip(full, width, x).toFixed(1), Y = v => (4 + (ax.hi - v) / (ax.hi - ax.lo) * (height - 8)).toFixed(1);
   let g = bands.length ? '<defs><pattern id="ht-acctmini" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="5" stroke="var(--line-2)" stroke-width="1.2"/></pattern></defs>' : '';
   for (const [a, b] of bands) g += `<rect x="${X(a)}" y="0" width="${Math.max(1, toStrip(full, width, b) - toStrip(full, width, a)).toFixed(1)}" height="${height}" fill="url(#ht-acctmini)"/>`;
@@ -498,8 +533,9 @@ function stripSvg(series, full, width, height, settled) {
   const html = `<svg viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" aria-hidden="true" focusable="false">${g}</svg>`;
   if (!before || !tail.pts.every((q, i) => pts[cut + i].x === q.x && pts[cut + i].v === q.v)) return { html, live: null };
   const rest = values.slice(0, values.length - tail.pts.length);
+  const [lo, hi] = finiteExtent(rest) ?? [Infinity, -Infinity];
   return { html, live: { full, buckets, thinned, ax, X, Y, before, from: tail.from, length: series.t.length,
-    lo: Math.min(...rest), hi: Math.max(...rest), first: rest.length ? rest[0] : null } };
+    lo, hi, first: rest[0] ?? null } };
 }
 // Moves a new live value on the drawn strip; false when the strip must be
 // drawn again (its scale would change, or the line before it).
@@ -645,7 +681,7 @@ function syncWindowParts() {
   const ctx = last.ctx;
   if (!ctx) return;
   const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
-  const series = last.series ?? seriesFor(source, null), now = ctx.now ? Date.parse(ctx.now) : null;
+  const series = last.series ?? seriesFor(source, null), clock = Date.parse(ctx.now), now = Number.isFinite(clock) ? clock : null;
   const stats = AS.shown && M.windowFigures(series, AS.shown);
   // Keep the row's height even before there is a chart window to describe.
   $('#acctMaxDrawdown > span')?.toggleAttribute('hidden', !stats);
@@ -676,7 +712,7 @@ function syncWindowParts() {
     const chip = whole ? range : covered ? spanChip(covered, source, toNow) : AS.range;
     const title = whole ? M.RANGE_TITLE[range] : covered ? `Change from ${spanLabel(covered, source, toNow).replace(' – ', ' to ')}` : M.RANGE_TITLE[AS.range];
     patch(box, changeHtml(change, chip, title));
-    if (input.announceChange) {
+    if (input.announceChange && !motion.from) {
       input.announceChange = false;
       const region = $('#acctLive');
       if (region) region.textContent = change ? `${title}: ${money(change.change, 'EUR', true)}, ${M.pctText(change.pct)}` : `${title}: no change recorded yet`;
@@ -769,6 +805,7 @@ function moveLive() {
     const { ring, halo, beyond } = chartDots(d.scale).end(x, series.v[n], d.following);
     const nowAt = d.following && settled >= d.x0 && settled <= d.x1;
     if (ring !== Boolean(d.ring) || halo !== Boolean(d.halo) || beyond || nowAt !== Boolean(d.now)) return false;
+    d.scale.moveLastPoint?.(last.series.t[n], x);
     d.path.setAttribute('d', `M${[...d.before, ...tail.pts.map(p => vertex(d.scale, p))].join(' L')}`);
     for (const dot of [d.ring, d.halo]) if (dot) { dot.setAttribute('cx', X(x).toFixed(1)); dot.setAttribute('cy', cy.toFixed(1)); }
     if (d.now) {
@@ -788,13 +825,14 @@ function moveLive() {
 // History's model: a drag or a sideways wheel pans, ⌘ or Ctrl with the wheel
 // and a pinch zoom at the pointer, a plain vertical wheel scrolls the page,
 // double-click shows everything loaded; keys on the chart and the strip.
-const input = { drag: null, touch: null, pinned: false, lastTap: null, announce: null, announceChange: false };
+const input = { drag: null, touch: null, pinned: false, lastTap: null, announceChange: false };
 const canPan = () => Boolean(AS.full && AS.shown && AS.shown[1] - AS.shown[0] < (AS.full[1] - AS.full[0]) * 0.999);
 const current = () => (motion.from || !AS.full || !AS.shown ? AS.shown : M.accountWindow(AS.full, AS));
 function seen() { if (dismissChartHint()) syncWindowParts(); }
 function setView(next) {
   if (!AS.full) return;
   AS.view = next; AS.follow = endsAtNewest(AS.full, next);
+  last.scale?.setWindowAnnouncement(null);
   seen(); requestDraw();
 }
 // No window narrows below the source's floor (minutes of snapshots, days of
@@ -808,11 +846,18 @@ const resizeTo = (base, edge, to) => M.resizeWithin(AS.full, base, edge, to, flo
 function announceWindow() {
   if (!AS.full) return;
   const next = M.accountWindow(AS.full, AS);
-  input.announce = `Showing ${spanLabel(next, M.sourceOf(AS.range), AS.follow)} Vienna time`;
+  last.scale?.setWindowAnnouncement(`Showing ${spanLabel(next, M.sourceOf(AS.range), AS.follow)} Vienna time`);
 }
 export function chooseRange(range) {
   if (!M.RANGES.includes(range)) return;
-  if (M.sourceOf(range) === M.sourceOf(AS.range)) glide(); else motion.from = null;
+  resetInput();
+  last.key = null;
+  if (M.sourceOf(range) === M.sourceOf(AS.range)) glide();
+  else {
+    // Until the next draw, the old window belongs to a different store.
+    AS.full = AS.shown = null;
+    last.scale = last.drawn = null;
+  }
   Object.assign(AS, { range, view: null, follow: true });
   input.announceChange = true;
   requestDraw();
@@ -820,12 +865,18 @@ export function chooseRange(range) {
 function fitAll() { if (!AS.full) return; glide(); AS.view = AS.full.slice(); AS.follow = true; seen(); requestDraw(); }
 const unpin = () => { if (input.pinned) { input.pinned = false; last.scale?.release(); } };
 
-export function cancelInteractions() {
+function resetInput() {
   clearTimeout(input.touch?.timer);
-  if (last.frame) cancelAnimationFrame(last.frame);
-  last.frame = 0; motion.from = null;
+  motion.from = null;
+  input.announceChange = false;
+  last.scale?.setWindowAnnouncement(null);
   input.touch = input.drag = input.lastTap = null; input.pinned = false;
   input.cancelPointers?.();
+}
+export function cancelInteractions() {
+  if (last.frame) cancelAnimationFrame(last.frame);
+  last.frame = 0;
+  resetInput();
 }
 
 function bindChart(chart, track) {
@@ -849,11 +900,11 @@ function bindChart(chart, track) {
     else setView(panWindow(AS.full, base, (e.shiftKey && Math.abs(dy) > Math.abs(dx) ? dy : dx) * (base[1] - base[0]) / plotWidth()));
   };
   chart.addEventListener('wheel', e => wheel(e, chartTime), { passive: false });
-  track.addEventListener('wheel', e => wheel(e, stripTime), { passive: false });
+  track.addEventListener('wheel', e => { if (track.clientWidth) wheel(e, stripTime); }, { passive: false });
   // Safari reports a trackpad pinch as gesture events, not as a Ctrl wheel.
   const touches = new Map();
   let gesture = null;
-  input.cancelPointers = () => { touches.clear(); gesture = null; };
+  input.cancelPointers = () => { touches.clear(); gesture = null; chart.classList.remove('panning'); track.classList.remove('dragging'); };
   chart.addEventListener('gesturestart', e => { if (!AS.shown || touches.size) return; const start = current(); e.preventDefault(); stop(); gesture = { start, at: chartTime(e.clientX, start) }; });
   chart.addEventListener('gesturechange', e => { if (!gesture) return; e.preventDefault(); setView(zoomBy(gesture.start, 1 / Math.max(0.05, e.scale), gesture.at)); });
   chart.addEventListener('gestureend', () => { gesture = null; });
@@ -955,7 +1006,7 @@ function bindChart(chart, track) {
   // The strip: drag the window to pan, drag an edge to resize, click beside
   // the window to centre it there; its window and edges are sliders.
   track.addEventListener('pointerdown', e => {
-    if (!AS.full || !AS.shown || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (!AS.full || !AS.shown || !track.clientWidth || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const edge = e.target.closest('[data-edge]')?.dataset.edge ?? null, start = current();
     stop();
     input.drag = { strip: true, kind: edge ? 'edge' : e.target.closest('#acctWin') ? 'window' : 'strip', edge, id: e.pointerId, x: e.clientX, start, moved: false };
@@ -963,7 +1014,7 @@ function bindChart(chart, track) {
   });
   track.addEventListener('pointermove', e => {
     const d = input.drag;
-    if (!d?.strip || d.id !== e.pointerId) return;
+    if (!d?.strip || d.id !== e.pointerId || !track.clientWidth) return;
     const dx = e.clientX - d.x;
     if (!d.moved && Math.abs(dx) < 3) return;
     if (!d.moved) { d.moved = true; track.classList.add('dragging'); }
@@ -974,7 +1025,7 @@ function bindChart(chart, track) {
     const d = input.drag;
     if (!d?.strip || d.id !== e.pointerId) return;
     input.drag = null; track.classList.remove('dragging');
-    if (d.moved || d.kind !== 'strip' || e.type !== 'pointerup') return;
+    if (d.moved || d.kind !== 'strip' || e.type !== 'pointerup' || !track.clientWidth) return;
     glide();
     setView(placeWindow(AS.full, d.start[1] - d.start[0], stripTime(e.clientX), 0.5));
   };
