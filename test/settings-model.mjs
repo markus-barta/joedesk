@@ -117,7 +117,7 @@ test('Settings and System keep every section, with canonical links and working S
       'The paper account’s starting balance in EUR includes cash and kept holdings.');
     assert.equal(main.querySelector('#set-desks .sec-head p').textContent,
       'Limits for paper desks and protection for kept holdings.');
-    assert.equal(main.querySelector('#set-quota .sec-head p').textContent, 'Kept free for monitoring and recovery.');
+    assert.equal(main.querySelector('#set-quota .sec-head p').textContent, 'Capacity kept free for monitoring and recovery.');
     assert.equal(doc.querySelector('#set-tools .sec-head p').textContent, 'Runtime state shows availability.');
     assert.equal(doc.querySelector('#set-how .sec-head p').textContent,
       'Fleet settings apply only to paper desks and cannot place trades.');
@@ -125,6 +125,13 @@ test('Settings and System keep every section, with canonical links and working S
       'Each send lists the sender and setting names. Secret values are never logged.');
     assert.ok(main.querySelector('#set-mode .mode-opt.locked .mode-label.live'));
     assert.equal(doc.querySelectorAll('#systemMain .src-tbl tbody tr').length, Object.keys(M.SOURCES).length);
+    const notes = doc.querySelectorAll('#systemMain .src-tbl tbody td.ink2');
+    assert.deepEqual(notes.map(note => note.textContent), Object.values(M.SOURCES));
+    for (const note of notes) {
+      const path = note.textContent.startsWith('trading-team/CONFIG.md');
+      assert.equal(note.querySelectorAll('wbr').length, path ? 1 : 0);
+      if (path) assert.equal(note.children[0], 'trading-team/');
+    }
 
     // Render the real cold/unavailable fleet fields alongside the independent
     // account form. The old page-wide selector counted its four hidden inputs.

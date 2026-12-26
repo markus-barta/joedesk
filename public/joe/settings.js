@@ -336,7 +336,7 @@ function sourceSection() {
     <h3 class="src-h">One home per setting</h3>
     <p class="sub">Each setting comes from one key. The last column is for reference only.</p>
     <table class="tbl src-tbl"><thead><tr><th>Setting</th><th>Read from</th><th>Not an input</th></tr></thead><tbody>
-      ${Object.entries(M.SOURCES).map(([k, note]) => `<tr><td>${esc(M.FIELD[k].label)}</td><td><code>${breakable(`fleet-config.json#${k}`)}</code></td><td class="ink2">${esc(note)}</td></tr>`).join('')}
+      ${Object.entries(M.SOURCES).map(([k, note]) => `<tr><td>${esc(M.FIELD[k].label)}</td><td><code>${breakable(`fleet-config.json#${k}`)}</code></td><td class="ink2">${esc(note).replaceAll('/', '/<wbr>')}</td></tr>`).join('')}
     </tbody></table>
   </section>`;
 }
@@ -351,10 +351,12 @@ function logSection() {
 function appearanceSection() {
   return `<section class="set-sec" id="set-appearance" aria-labelledby="h-app">
     ${secHead('palette', 'h-app', 'Appearance', 'Saved in this browser only.')}
-    <div class="field"><div><div class="f-l">Theme</div><p class="f-h">The header also switches between light and dark.</p></div>
-      <div class="f-in"><div class="seg theme-seg" role="group" aria-label="Theme">
-        <button type="button" data-themeopt="light" aria-pressed="false">${icon('sun')}Light</button><button type="button" data-themeopt="dark" aria-pressed="false">${icon('moon')}Dark</button><button type="button" data-themeopt="system" aria-pressed="false">${icon('monitor')}System</button>
-      </div></div></div>
+    <div class="fields">
+      <div class="field"><div><div class="f-l">Theme</div><p class="f-h">The header also switches between light and dark.</p></div>
+        <div class="f-in"><div class="seg theme-seg" role="group" aria-label="Theme">
+          <button type="button" data-themeopt="light" aria-pressed="false">${icon('sun')}Light</button><button type="button" data-themeopt="dark" aria-pressed="false">${icon('moon')}Dark</button><button type="button" data-themeopt="system" aria-pressed="false">${icon('monitor')}System</button>
+        </div></div></div>
+    </div>
   </section>`;
 }
 
