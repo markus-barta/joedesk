@@ -113,12 +113,18 @@ test('Settings and System keep every section, with canonical links and working S
       }
     }
     assert.equal(doc.querySelectorAll('#setNav a')[1].textContent, 'Account start');
+    assert.equal(main.querySelector('#set-account .sec-head p').textContent,
+      'The paper account’s starting balance includes cash and kept holdings, all valued in EUR.');
+    assert.equal(doc.querySelector('#set-log .sec-head p').textContent,
+      'Each send lists the sender and setting names. Secret values are never logged.');
     assert.ok(main.querySelector('#set-mode .mode-opt.locked .mode-label.live'));
     assert.equal(doc.querySelectorAll('#systemMain .src-tbl tbody tr').length, Object.keys(M.SOURCES).length);
 
     // Render the real cold/unavailable fleet fields alongside the independent
     // account form. The old page-wide selector counted its four hidden inputs.
     page.renderFields(true);
+    assert.equal(main.querySelector('[data-row="cadence.usOpenArm"] .f-h').textContent, '24-hour Vienna time.');
+    assert.equal(main.querySelector('#set-amy .sec-head p').textContent, 'Check-in names don’t affect the schedule.');
     assert.equal(doc.querySelectorAll('#grp-quota .f-h').length, 0, 'capacity guidance appears once for the group');
     for (const field of M.FIELDS) {
       const row = doc.querySelector(`[data-row="${field.key}"]`);

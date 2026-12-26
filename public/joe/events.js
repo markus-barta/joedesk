@@ -169,9 +169,8 @@ function timelineView(list, select) {
   const { minHeight } = panel.style;
   list.style.whiteSpace = 'pre-line';
   list.style.overflowWrap = 'anywhere';
-  const heading = panel.querySelector('.sec-h h2');
   const subtitle = panel.querySelector('.sec-h .sub');
-  const title = heading?.textContent, titleWidth = heading?.style.minWidth, note = subtitle?.textContent;
+  const note = subtitle?.textContent;
   panel.insertAdjacentHTML('afterbegin', `<div hidden style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:8px">
     <select class="btn" aria-label="Filter events by desk" aria-controls="events">
       <option value="all">All desks</option><option value="j">J</option><option value="joe">Joe</option><option value="joel">Joel</option>
@@ -194,7 +193,6 @@ function timelineView(list, select) {
     const rows = select({ deskId: desk.value, kind: kind.value });
     patch(list, filteredRowsHtml(rows));
   };
-  let showingDecisions = false;
   function update(view) {
     // Keep the original Desk changes view until the log has a decision,
     // even one outside the visible 20. Once shown, filters stay available
@@ -202,18 +200,12 @@ function timelineView(list, select) {
     if (controls.hidden && !view.counts.decisions) return;
     if (controls.hidden) {
       controls.hidden = false;
-      // The desktop subtitle sits beside either heading.
-      if (heading) heading.style.minWidth = '9em';
       if (subtitle) subtitle.textContent = 'This browser · Vienna time · Newest first';
     }
     list.hidden = !view.rows.length;
     const [summary, detail] = summaryText(view, desk.value, kind.value);
     if (headline.textContent !== summary) headline.textContent = summary;
     if (description.textContent !== detail) description.textContent = detail;
-    const decisions = view.rows.slice(-SHOWN_EVENTS).some(row => row.decision);
-    if (decisions === showingDecisions) return;
-    showingDecisions = decisions;
-    if (heading) heading.textContent = decisions ? 'Decision timeline' : title;
   }
   function dispose() {
     if (timelineViews.get(list) !== api) return;
@@ -223,7 +215,6 @@ function timelineView(list, select) {
     panel.style.minHeight = minHeight;
     list.hidden = hidden;
     Object.assign(list.style, { whiteSpace, overflowWrap });
-    if (heading) { heading.textContent = title; heading.style.minWidth = titleWidth; }
     if (subtitle) subtitle.textContent = note;
   }
   const api = { update, dispose };
