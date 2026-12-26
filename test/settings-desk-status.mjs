@@ -24,7 +24,7 @@ test('Settings shows the snapshot desks in order, independently of whether they 
   feeds.data.value.desks = [joel, j, joe];
   const before = structuredClone(feeds);
   const { summary, rows } = select(feeds);
-  assert.equal(summary, '1 of 3 checked in within the last minute.');
+  assert.equal(summary, '1 of 3 checked in this past minute.');
   assert.deepEqual(rows.map(r => [r.key, r.label, r.state, r.tone, r.positions]), [
     ['joel', 'Joel East', 'Stuck', 'bad', 'No open positions'],
     ['j', 'J', 'Working', 'ok', '1 open position'],
@@ -48,7 +48,7 @@ test('Desk ages tick through the same minute and three-minute bounds as feed fre
   ]) {
     const { rows, summary } = select(feeds, at(now, seconds));
     assert.deepEqual(rows[0].checkIn, { state, tone, age });
-    assert.equal(summary, `${seconds < 60 ? 3 : 0} of 3 checked in within the last minute.`);
+    assert.equal(summary, `${seconds < 60 ? 3 : 0} of 3 checked in this past minute.`);
   }
 });
 
@@ -113,7 +113,7 @@ test('A snapshot without any check-ins explains the omission once and still list
   const feeds = sample();
   for (const desk of feeds.data.value.desks) delete desk.heartbeatAt;
   const { summary, rows } = select(feeds);
-  assert.equal(summary, 'Desk check-ins are not reported.');
+  assert.equal(summary, 'Check-ins not reported.');
   assert.equal(rows.length, 3);
   assert.ok(rows.every(r => r.checkIn === null));
   assert.equal(rows[0].state, 'Working');
@@ -134,7 +134,7 @@ test('Cold, missing, non-paper and partial desk data never invent desks, states 
   }
   data.desks = [null, { id: 'joe', label: ' ', heartbeatAt: now }, { id: 'j', state: 'constructor', heartbeatAt: null }];
   const { rows, summary } = deskStatusSummary({ feeds, now }, { joe: NaN });
-  assert.equal(summary, '1 of 2 checked in within the last minute.');
+  assert.equal(summary, '1 of 2 checked in this past minute.');
   assert.deepEqual(rows.map(r => [r.label, r.state, r.positions]), [
     ['Joe', 'Not reported', 'Positions not reported'], ['J', 'Not reported', 'Positions not reported'],
   ]);

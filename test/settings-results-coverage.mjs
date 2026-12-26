@@ -33,10 +33,10 @@ test('An empty record has no closed trades even when it includes daily readings'
 test('One close names one desk and one Vienna day', () => {
   assert.deepEqual(resultsCoverageSummary(indexed(valid.results)), {
     count: 1, deskCount: 1, from: '2026-10-14', to: '2026-10-14',
-    label: 'Results · 1 closed paper trade on 1 desk · 14 Oct 2026.',
+    label: 'Results · 1 closed paper trade\n1 desk · 14 Oct 2026',
   });
   const trades = [{ desk: 'joe', closedAt: '2026-10-13T22:00:00.000Z' }, { desk: 'joe', closedAt: now }];
-  assert.equal(resultsCoverageSummary({ trades }).label, 'Results · 2 closed paper trades on 1 desk · 14 Oct 2026.');
+  assert.equal(resultsCoverageSummary({ trades }).label, 'Results · 2 closed paper trades\n1 desk · 14 Oct 2026');
 });
 
 test('Unsorted closes span Vienna dates and count each desk once, independent of daily readings', () => {
@@ -48,7 +48,7 @@ test('Unsorted closes span Vienna dates and count each desk once, independent of
   const before = structuredClone(payload);
   const expected = {
     count: 3, deskCount: 2, from: '2025-12-31', to: '2026-01-01',
-    label: 'Results · 3 closed paper trades across 2 desks · 31 Dec 2025 to 1 Jan 2026.',
+    label: 'Results · 3 closed paper trades\n2 desks · 31 Dec 2025 – 1 Jan 2026',
   };
   for (const results of [payload, { value: payload }, indexed(payload), { trades: payload.trades.toReversed() }])
     assert.deepEqual(resultsCoverageSummary(results), expected);
@@ -62,7 +62,7 @@ test('Raw and indexed coverage runs from Vienna midnight through the earlier of 
   const trades = [after, close('rt-start', 'j', midnight), before, close('rt-end', 'j', now)];
   const expected = {
     count: 2, deskCount: 1, from: '2026-10-14', to: '2026-10-14',
-    label: 'Results · 2 closed paper trades on 1 desk · 14 Oct 2026.',
+    label: 'Results · 2 closed paper trades\n1 desk · 14 Oct 2026',
   };
   const later = at(now, 60);
   for (const [generatedAt, receivedAt] of [[now, later], [later, now]]) {
@@ -106,11 +106,11 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   });
   const { freshnessSection, renderFreshness, renderSettings } = await builders('settings.js', ['freshnessSection', 'renderFreshness'], 'results', 'feed = {};');
   doc.innerHTML = freshnessSection();
-  const line = doc.querySelector('.sec-head #resultsCoverage');
+  const line = doc.querySelector('#resultsCoverage');
   const feeds = { history: { value: valid.history } };
   const render = (time = now) => renderFreshness({ feeds, states: boardStates(feeds, time), now: time });
   render();
-  assert.equal(line.textContent, '');
+  assert.equal(line.querySelector('.st.none').textContent, 'Results\nTrade count unavailable');
   const accepted = indexed(valid.results);
   const { index } = accepted.value;
   const expectedLabel = resultsCoverageSummary(valid.results).label;
@@ -124,7 +124,7 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   for (const [seconds, state] of [[60, 'late'], [180, 'stopped']]) {
     render(at(now, seconds));
     assert.equal(doc.querySelector('#freshnessSummary').textContent,
-      `0 of 5 checks current · History ${state}, Results ${state}.`);
+      `0 of 5 checks current. History ${state}, Results ${state}.`);
     assert.equal(line.querySelector('.st.ok').textContent, expectedLabel);
   }
   assert.equal(reads, 1);
@@ -133,7 +133,7 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   assert.equal(line.querySelector('.st.none').textContent, 'Results · No closed paper trades yet.');
   feeds.results = { value: null, reason: 'feed_not_received' };
   render();
-  assert.equal(line.textContent, '');
+  assert.equal(line.querySelector('.st.none').textContent, 'Results\nTrade count unavailable');
   feeds.results = accepted;
   render();
   assert.ok(line.textContent);

@@ -18,14 +18,14 @@ test('Settings dates each feed independently and keeps the stored revision curre
     ['Board data', 'Fresh', '0 s ago', 'ok'],
     ['History', 'Late', '1 min ago', 'warn'],
     ['Results', 'Stopped', '3 min ago', 'bad'],
-    ['Fleet config', 'Current', '3 days ago', 'ok'],
+    ['Fleet settings', 'Current', '3 days ago', 'ok'],
     ['Broker check', 'OK', '19 s ago', 'ok'],
   ]);
   assert.deepEqual(feeds, before);
   for (const [seconds, state] of [[59, 'Fresh'], [60, 'Late'], [179, 'Late'], [180, 'Stopped']]) {
     const [board] = select(feeds, at(now, seconds));
     assert.equal(board.state, state);
-    assert.equal(Boolean(board.reason), state !== 'Fresh');
+    assert.equal(board.reason, '', 'the age and state already explain a late update');
   }
 });
 
@@ -41,7 +41,7 @@ test('A partial board ages a retained Results feed until a new observation arriv
     assert.deepEqual(rows.map(row => row.state), ['Not loaded', 'Not loaded', state, 'Current', 'Not loaded']);
     assert.equal(rows[2].age, age);
     assert.equal(rows[2].reason, 'update failed');
-    assert.deepEqual(freshnessSummary(rows), { summary: `1 of 5 checks current · Results ${state.toLowerCase()}.`, tone });
+    assert.deepEqual(freshnessSummary(rows), { summary: '1 of 5 checks current.', tone, issues: [`Results ${state.toLowerCase()}`] });
   }
   const receipt = at(now, 181);
   results.reason = null;

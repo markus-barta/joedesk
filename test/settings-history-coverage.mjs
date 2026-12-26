@@ -24,9 +24,9 @@ test('Missing, loading and empty History never claim coverage', () => {
 test('A single reading names one day without claiming a continuous interval', () => {
   assert.deepEqual(historyCoverageSummary(sample([now])), {
     days: 1, firstDate: '2026-10-14', lastDate: '2026-10-14', gapCount: 0,
-    label: 'History · 1 day kept · 14 Oct 2026 · one reading.',
+    label: 'History · 1 day · one reading\n14 Oct 2026',
   });
-  assert.equal(historyCoverageSummary({ value: valid.history }).label, 'History · 1 day kept · 14 Oct 2026 · continuous.');
+  assert.equal(historyCoverageSummary({ value: valid.history }).label, 'History · 1 day · no gaps\n14 Oct 2026');
 });
 
 test('Vienna midnight starts a new day even within one UTC date, and 20 minutes is continuous', () => {
@@ -34,7 +34,7 @@ test('Vienna midnight starts a new day even within one UTC date, and 20 minutes 
   const history = sample([first, at(first, 1200), at(first, 1500)]), before = structuredClone(history);
   assert.deepEqual(historyCoverageSummary(history), {
     days: 2, firstDate: '2025-12-31', lastDate: '2026-01-01', gapCount: 0,
-    label: 'History · 2 days kept · 31 Dec 2025 to 1 Jan 2026 · continuous.',
+    label: 'History · 2 days · no gaps\n31 Dec 2025 – 1 Jan 2026',
   });
   assert.deepEqual(history, before);
 });
@@ -43,7 +43,7 @@ test('Sparse years count only days kept, with gaps both within and between days'
   const history = sample(['2023-01-01T10:00:00.000Z', at(now, -1201), now]);
   assert.deepEqual(historyCoverageSummary(history), {
     days: 2, firstDate: '2023-01-01', lastDate: '2026-10-14', gapCount: 2,
-    label: 'History · 2 days kept · 1 Jan 2023 to 14 Oct 2026 · 2 gaps.',
+    label: 'History · 2 days · 2 gaps\n1 Jan 2023 – 14 Oct 2026',
   });
 });
 
@@ -54,7 +54,7 @@ test('Only a matching continuity claim bridges a long interval after compaction'
   for (const evidence of [null, { ...claims, historySeq: 6 }, { ...claims, intervals: [[at(now, -7201), now]] }]) {
     const history = sample(times, evidence);
     history.value.compactedThrough = now;
-    assert.equal(historyCoverageSummary(history).label, 'History · 1 day kept · 14 Oct 2026 · 1 gap.');
+    assert.equal(historyCoverageSummary(history).label, 'History · 1 day · 1 gap\n14 Oct 2026');
   }
 });
 
@@ -64,7 +64,7 @@ test('A claim spanning an inserted reading cannot hide either gap across the rep
   assert.equal(historyCoverageSummary(sample([times[0], times[2]], proof)).gapCount, 0);
   assert.deepEqual(historyCoverageSummary(sample(times, proof)), {
     days: 1, firstDate: '2025-10-26', lastDate: '2025-10-26', gapCount: 2,
-    label: 'History · 1 day kept · 26 Oct 2025 · 2 gaps.',
+    label: 'History · 1 day · 2 gaps\n26 Oct 2025',
   });
   const partial = { ...proof, intervals: [[times[1], times[2]]] };
   assert.equal(historyCoverageSummary(sample(times, partial)).gapCount, 1);
@@ -77,30 +77,30 @@ test('Settings updates coverage separately from the five freshness checks and cl
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
   const { freshnessSection, renderFreshness } = await builders('settings.js', ['freshnessSection', 'renderFreshness']);
   doc.innerHTML = freshnessSection();
-  const line = doc.querySelector('.sec-head #historyCoverage');
+  const line = doc.querySelector('#historyCoverage');
   const feeds = {};
   const render = () => renderFreshness({ feeds, states: boardStates(feeds, now), now });
   renderFreshness({});
-  assert.equal(line.textContent, '');
+  assert.equal(line.querySelector('.st.none').textContent, 'History\nDates unavailable');
   feeds.history = sample([at(now, -60), now]);
   render();
-  assert.equal(line.querySelector('.st.ok').textContent, 'History · 1 day kept · 14 Oct 2026 · continuous.');
+  assert.equal(line.querySelector('.st.ok').textContent, 'History · 1 day · no gaps\n14 Oct 2026');
   feeds.history = sample([at(now, -86400), now]);
   render();
-  assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · 1 gap.');
+  assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days · 1 gap\n13 Oct 2026 – 14 Oct 2026');
   assert.equal(doc.querySelectorAll('#freshnessRows dt').length, 5);
   assert.equal(doc.querySelector('#freshnessSummary').textContent, '1 of 5 checks current.');
   // The sequence and receipt are unchanged while the proof appears and expires.
   const pair = [at(now, -86400), now];
   feeds.history = sample(pair, { ...emptyContinuity(7), intervals: [pair] });
   render();
-  assert.equal(line.querySelector('.st.ok').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · continuous.');
+  assert.equal(line.querySelector('.st.ok').textContent, 'History · 2 days · no gaps\n13 Oct 2026 – 14 Oct 2026');
   feeds.history = sample(pair, { ...emptyContinuity(6), intervals: [pair] });
   render();
-  assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days kept · 13 Oct 2026 to 14 Oct 2026 · 1 gap.');
+  assert.equal(line.querySelector('.st.warn').textContent, 'History · 2 days · 1 gap\n13 Oct 2026 – 14 Oct 2026');
   feeds.history = sample([]);
   render();
-  assert.equal(line.textContent, '');
+  assert.equal(line.querySelector('.st.none').textContent, 'History\nDates unavailable');
   feeds.history = sample([at(now, -60), now]);
   render();
   assert.ok(line.textContent);
