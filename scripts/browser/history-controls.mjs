@@ -254,12 +254,13 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
     near(week.slider.from, Math.round(week.x0 / MIN), 1) && near(week.slider.to, Math.round(week.x1 / MIN), 1) && /Vienna time.*of .* kept/.test(week.slider.text) &&
     near(week.win.left - week.track.left, (week.x0 - week.k0) / kept * week.track.width, 2) && near(week.win.width, (week.x1 - week.x0) / kept * week.track.width, 2), week);
 
-  // No layout shift within a measure (JOED-154: Change and Money each keep
-  // their own heights): presets and desk switches move nothing around them.
+  // Both measures share the same space, including when a filter leaves
+  // just one desk or no desks to compare.
   const SHIFT = ['.hist-tools', '#histMeasure', '#histRange', '#histFollow', '.hcard', '#histChart', '#histCompare', '#histMini', '.hist-foot', '#histCtl', '.hist-help', '.hist-cols', 'footer.foot'];
+  const before = await rects(SHIFT);
   for (const measure of ['change', 'money']) {
     await clickAndPaint(page, `#histMeasure [data-measure="${measure}"]`);
-    const before = await rects(SHIFT), shifts = [];
+    const shifts = moves(before, await rects(SHIFT));
     const readings = await page.evaluate(`(${readHistorySwitches})(${JSON.stringify(SHIFT)})`);
     for (const { step, expected, shiftKey, desk, boxes } of readings) {
       if (expected) {
@@ -267,7 +268,7 @@ async function exerciseControls({ page, viewport, theme, check, settle, configur
       }
       shifts.push(...moves(before, boxes).map(m => ({ step, ...m })));
     }
-    check('no-shift', `${tag}: in ${measure === 'change' ? 'Change' : 'Money'}, switching presets and desks moves nothing`, !shifts.length, shifts.slice(0, 6));
+    check('no-shift', `${tag}: switching to ${measure}, presets and desks moves nothing`, !shifts.length, shifts.slice(0, 6));
   }
   await clickAndPaint(page, '#histMeasure [data-measure="change"]');
   // One desk, all, none and all again: the checks below draw every desk.
@@ -600,14 +601,14 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   let s = design;
   check('JOED-154', `${tag}: History opens in Change; every desk's line starts at 0 on the zero line at the left edge`, s.measure === 'change' && s.pressedMeasure.join() === 'change' && s.zero &&
     s.ylo <= 0 && s.yhi >= 0 && starts.zeroY !== null && starts.starts.length >= 3 && starts.starts.every(p => p.y !== null && Math.abs(p.y - starts.zeroY) <= 1) &&
-    /^Each desk’s change in € since the start of the view/.test(s.sub), { s, starts });
+    s.sub === 'Change from the start of the range · Paper desks in EUR · Excludes kept holdings', { s, starts });
   check('JOED-154', `${tag}: Change compares in signed euros and the address names the view`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(s.compare) && !s.arrows &&
     s.hash === '#results?view=curve&range=day&desk=all&mode=change', s);
   // Money: the money as observed, no zero line, the comparison from one amount to the next.
   s = await page.evaluate(`document.querySelector('#histMeasure [data-measure="money"]').click(); ${DESIGN}`);
   check('JOED-154', `${tag}: Money draws the money, compares start and end with an arrow, and the address follows`, s.measure === 'money' && s.pressedMeasure.join() === 'money' && !s.zero &&
     s.ylo > 1000 && /^(From|Last) .*: J €\s?[\d.]+,\d\d to €\s?[\d.]+,\d\d/.test(s.compare) && s.arrows >= 3 && s.hash === '#results?view=curve&range=day&desk=all&mode=money' &&
-    /^Each desk’s money as observed/.test(s.sub), s);
+    s.sub === 'Recorded balances · Paper desks in EUR · Excludes kept holdings', s);
   await click('#histMeasure [data-measure="change"]');
 
   // Labels keep at least 56 px apart on every axis, at this width, for every preset.

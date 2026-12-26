@@ -16,8 +16,8 @@ import { navigate, screenshot, setPointer, waitFor } from '../scripts/browser/sh
 const hm = await import('../public/joe/history-model.js');
 const { wheelIntent, createWheelLatch, wheelPixels, wheelZoomFactor, overviewTargets } = await import('../public/joe/chart.js');
 const { HS, historyChart, wallTicks, historyPointDetails } = await import('../public/joe/history.js');
-const { axisLabels, compareLine, overviewSvg, bookkeepingHtml } = await builders('history.js',
-  ['axisLabels', 'compareLine', 'overviewSvg', 'bookkeepingHtml']);
+const { axisLabels, chartScope, compareLine, overviewSvg, bookkeepingHtml, eventsHtml } = await builders('history.js',
+  ['axisLabels', 'chartScope', 'compareLine', 'overviewSvg', 'bookkeepingHtml', 'eventsHtml']);
 const { compactPoints, compactHistory, boundHistory, measureHistory, HISTORY_WARNING } = await import('../server/history.mjs');
 const { emptyContinuity, continuityClaims } = await import('../public/joe/history-continuity.js');
 const { CONTRACTS, validateContract } = await import('../contracts/index.mjs');
@@ -566,6 +566,22 @@ test('History tooltip distinguishes the repeated Vienna 02:30 instants from the 
   assert.notEqual(details[0].split('\n')[0], details[1].split('\n')[0], 'the reader can tell the two observations apart');
 });
 
+test('only a preset longer than the available record calls out the full span', () => {
+  const cols = hm.toColumns([{ t: new Date(K0).toISOString() }]);
+  const end = K0 + 3 * DAY, full = [K0, end];
+  assert.match(chartScope(cols, full, end, '1w'), /^Change over all 3.days · Paper desks in EUR · Excludes kept holdings$/);
+  assert.doesNotMatch(chartScope(cols, full, end, 'all'), /over all/);
+  assert.doesNotMatch(chartScope(cols, [end - DAY, end], end, '1d'), /over all/);
+  assert.doesNotMatch(chartScope(hm.toColumns([]), full, end, '1w'), /over all/);
+  assert.doesNotMatch(chartScope(), /over all/);
+});
+
+test('Desk changes distinguishes waiting for a first update from no changes since then', () => {
+  const message = baseline => htmlDocument(eventsHtml({ events: { recent: () => [], baseline: () => baseline } })).textContent;
+  assert.equal(message(false), 'Waiting for the first snapshot.');
+  assert.equal(message(true), 'Baseline recorded. No desk changes yet.');
+});
+
 test('History comparison distinguishes repeated Vienna endpoints', () => {
   const [start, end] = repeatedViennaTimes;
   const rows = [];
@@ -800,7 +816,7 @@ test('JOED-145 compare: never claims continuous data across a stretch without ro
   // The comparison is always the last stretch: one row after a gap is not one yet.
   const short = hm.toColumns(rows.slice(1, 4)), until = [K0, K0 + 4 * HOUR];
   assert.deepEqual(hm.sharedWindowCompare(short, hm.DESK_IDS, until, until[1]), { ok: false, reason: 'gap' });
-  for (const measure of ['change', 'money']) assert.equal(compareLine(short, until, until[1], measure).text, 'Comparing needs two moments with continuous data in this window.');
+  for (const measure of ['change', 'money']) assert.equal(compareLine(short, until, until[1], measure).text, 'Comparison needs two readings in a row after the gap.');
 });
 
 test('JOED-145 compaction: never across a gap, both ends of every run kept, every kept interval says what it is, pass after pass', () => {
@@ -935,12 +951,14 @@ test('a single new observation still shows the estimated baseline for an absent 
 
 test('incomplete bookkeeping keeps the independent result without drawing through missing money', () => {
   const render = desks => bookkeepingHtml({ feeds: { data: { value: { desks } } }, states: {} });
-  assert.match(render(undefined), /first valid snapshot/);
+  assert.match(render(undefined), /Waiting for J’s first update/);
   const realizedPnl = { amount: '1.23', currency: 'EUR' }, point = { at: new Date(K0).toISOString(), realizedPnl };
   for (const points of [undefined, [point, null, point], [{ ...point, realizedPnl: {} }], [{ ...point, at: 'bad' }],
     [{ ...point, realizedPnl: { ...realizedPnl, currency: 'USD' } }]]) {
     const html = render([null, { id: 'j', accounting: {}, backfill: { capturedSubtotal: { points, realizedPnl } } }]);
     assert.match(html, /\+€.1,23/);
+    assert.match(html, /In euros · Separate scale · Excluded from euro totals/);
+    assert.match(html, /data-term="bookkeeping"/);
     assert.doesNotMatch(html, /class="capt"|NaN|undefined|Infinity/);
     assert.match(html, /Record checked<\/dt><dd>Not reported/);
   }

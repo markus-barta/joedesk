@@ -94,7 +94,7 @@ test('Account daily changes follow the visible window and keep the hero height s
     })()`);
     for (const [range, height] of heights) assert.equal(height, initial, `${view.width} ${theme} ${range}`);
   };
-  for (const view of [...VIEWPORTS, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
+  for (const view of [...VIEWPORTS, { ...VIEWPORTS[2], name: '430', width: 430 }, { ...VIEWPORTS[2], name: '360', width: 360 }]) for (const theme of THEMES) {
     await configure(page, view, theme);
     if (theme === THEMES[0]) {
       await load(page, board.url, 'desk', { direct: true });
@@ -160,7 +160,8 @@ test('a missing Vienna day keeps the observed drop but gives no daily result or 
   assert.deepEqual(await read(page, '#acctDaily, #acctDaysToggle'), []);
   await page.evaluate(`document.querySelector('[data-acct-range="1D"]').click()`);
   await waitFor(page, `document.querySelector('#acctWindow')?.innerText.includes('1 snapshot')`);
-  assert.equal((await read(page, '#acctWindow .acct-item'))[2], 'Biggest drop — Need 2 points');
+  assert.equal((await read(page, '#acctWindow .acct-item'))[2], 'Biggest drop —');
+  assert.equal((await read(page, '#acctWindow'))[0].match(/Drops need 2 values/g)?.length, 1);
   assert.deepEqual(await read(page, '#acctDaily, #acctDaysToggle'), []);
   assert.deepEqual(page.errors, []);
 });

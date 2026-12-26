@@ -184,8 +184,11 @@ export function spanWords(ms) {
 const when = (ms, withTime) => { const at = new Date(ms).toISOString(); return withTime ? `${dayDM(at)}, ${viennaTimeHM(at)}` : dayDM(at); };
 export function recordingText(cov, source, now) {
   if (!cov.recorded || cov.complete) return '';
-  const so = source === 'daily' ? `${cov.days}${NB}day${cov.days === 1 ? '' : 's'}` : spanWords(now - cov.first);
-  return `Recording since ${when(cov.first, source === 'short')} · ${so} so far`;
+  // Count recorded dates for daily values. The snapshot span is elapsed
+  // time and can include gaps.
+  return source === 'daily'
+    ? `${cov.days}${NB}day${cov.days === 1 ? '' : 's'} recorded since ${when(cov.first, false)}`
+    : `History starts ${when(cov.first, true)}${now - cov.first >= MIN ? ` · ${spanWords(now - cov.first)} ago` : ''}`;
 }
 
 // ---------- The change over a window ----------
@@ -515,7 +518,7 @@ export function timeLabels(x0, x1, pw, gap = 56) {
 // One plain line about the stored history, or '' when there is nothing to
 // say. Every line stays short enough for two lines on a phone.
 export function storeNote(series) {
-  if (series.loss) return `Recording restarted ${dayDM(series.loss.at)} after the store was damaged`;
-  return ({ history_write_failed: 'The latest values could not be saved', store_version_unsupported: 'Stored in a newer format this version cannot read',
+  if (series.loss) return `Recording restarted ${dayDM(series.loss.at)} after history was damaged`;
+  return ({ history_write_failed: 'The latest values could not be saved', store_version_unsupported: 'This version can’t read the newer format',
     contract_invalid: 'The stored history could not be read' })[series.reason] ?? '';
 }

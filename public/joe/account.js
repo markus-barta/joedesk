@@ -88,7 +88,7 @@ function sinceParts(cell, start, settings) {
   if (!start) {
     const reason = settings?.reason;
     const words = reason === 'loading' ? 'Account start loading' : reason === 'refresh_failed' ? 'Account start could not be checked'
-      : ['invalid', 'unreadable'].includes(reason) ? 'Account start unreadable' : 'Account start not set';
+      : ['invalid', 'unreadable'].includes(reason) ? 'Account start unreadable' : 'No account start';
     const link = reason === 'loading' ? '' : ` · ${settingsLink(reason === 'refresh_failed' ? 'open Settings' : 'set in Settings')}`;
     return { wide: `${words}${link}`, narrow: `${words}${link}`, detail: '' };
   }
@@ -140,12 +140,13 @@ export function subParts(ctx, start = accountStart(), settings = boardSettingsSt
   const cell = ctx.states.paperAccount, shared = cell?.reason ?? null;
   const since = sinceParts(cell, start, settings), cash = cashPart(ctx.states.paperCash, shared), kept = keptWorth(ctx.states.kept, shared);
   const sep = '<span class="acct-sep" aria-hidden="true"></span>';
-  const keptWide = kept.rows === 0 ? 'no kept holdings in this snapshot' : `${kept.rows ? 'incl.' : 'Kept holdings'} ${kept.html}`;
-  const keptDetail = kept.rows === 0 ? 'No kept holdings in this snapshot.' : `Kept holdings count only in this total. Each is shown in its own currency. ${kept.html}`;
+  const keptWide = kept.rows === 0 ? 'No kept holdings in this snapshot' : `Kept holdings ${kept.html}`;
+  const keptDetail = kept.rows === 0 ? '<p>No kept holdings in this snapshot.</p>'
+    : `<p>Desk results exclude kept holdings. Each is shown in its own currency.</p> <p>${kept.html}</p>`;
   return {
     wide: `<span class="acct-item">${since.wide}</span>${sep}<span class="acct-item">${cash}</span>${sep}<span class="acct-item">${keptWide}</span>`,
     narrow: `<span class="acct-item">${since.narrow}</span> · <span class="acct-item">${cash}</span>`,
-    details: `<div class="acct-details"><p>EUR is the base currency of the whole Interactive Brokers paper account.</p><p>${keptDetail}</p>${since.detail ? `<p>${since.detail}</p>` : ''}</div>`,
+    details: `<div class="acct-details"><p>Base currency · EUR</p> ${keptDetail}${since.detail ? `<p>${since.detail}</p>` : ''}</div>`,
   };
 }
 
@@ -309,6 +310,7 @@ function noteText(series, source, now) {
   if (store.feedReason === 'history_write_failed') return `1D / 5D · ${cellReason(store.feedReason)}`;
   if (['contract_invalid', 'store_version_unsupported'].includes(store.feedReason) && !store.value.short.loss)
     return `1D / 5D · ${M.storeNote({ reason: store.feedReason })}`;
+  if (store.value && !AS.full) return source === 'daily' ? 'This range uses the last value of each Vienna day.' : '1D and 5D use snapshots throughout the day.';
   return M.recordingText(M.coverage(series, AS.range, now), source, now);
 }
 function emptyText(series) {
@@ -638,20 +640,25 @@ function windowHtml(series, shown, daily, narrow, stats = M.windowFigures(series
   const { summary: { count, high, low, drawdown }, fromHigh } = stats;
   const short = series.source === 'short';
   const observations = `${count} ${short ? 'snapshot' : 'daily value'}${count === 1 ? '' : 's'}`;
-  const item = (label, amount, detail, tone = '') => `<span class="ink2">${label}</span><br>${windowFigure(amount, tone)}<br><span class="muted">${esc(detail)}</span>`;
+  const item = (label, amount, detail, tone = '') => `<span class="ink2">${label}</span><br>${windowFigure(amount, tone)}${detail ? `<br><span class="muted">${esc(detail)}</span>` : ''}`;
   const extreme = (label, point) => {
     if (!point) return item(label, '—', '');
     const at = new Date(point.t).toISOString();
     const when = short ? `${dayDM(at)}, ${viennaTimeHM(at)}` : windowDate(at);
     return item(label, windowMoney(point.u), when);
   };
-  const fall = (label, point, flat) => !point ? item(label, '—', 'Need 2 points')
+  const fall = (label, point, flat) => !point ? item(label, '—', '')
     : point.change === 0n ? item(label, flat, `0${NB}%`)
     : item(label, windowMoney(point.change), windowPct(point), ' loss');
   const drop = '<span title="Largest fall in euros from a preceding high in this window">Biggest drop</span>';
   const distance = '<span title="The last value in this window compared with its high">From high</span>';
-  const title = `<b id="acctWindowTitle">Visible window</b> <span class="muted">· ${observations}${short ? ' · Vienna time' : ''}</span>`;
-  const style = 'flex:auto;overflow-wrap:anywhere';
+  // Both drop figures need a pair. Say so once and keep their third
+  // line reserved when panning through an empty stretch.
+  const clock = short ? ' · Vienna time' : '';
+  const title = count < 2
+    ? `<b id="acctWindowTitle" class="vh">Visible window</b><b>${observations}</b><span class="muted">${clock} · Drops need 2 values</span>`
+    : `<b id="acctWindowTitle">Visible window</b> <span class="muted">· ${observations}${clock}</span>`;
+  const style = 'flex:auto;min-height:3lh;overflow-wrap:anywhere';
   const extremes = [extreme('High', high), extreme('Low', low), fall(drop, drawdown, 'None')];
   const figures = `<span class="account-line" role="group" aria-labelledby="acctWindowTitle">
     ${extremes.map(html => `<span class="acct-item" style="${style}">${html}</span>`).join('')}
@@ -1086,9 +1093,9 @@ export function controlsHtml() {
 // once; Custom starts from the axis on screen, and its bottom and top apply
 // with Enter or Apply. A bound that cannot be read is refused with its reason.
 const AXIS_NOTE = {
-  auto: 'Fits the shown window and glides with every move.',
-  max: 'Holds everything loaded, so moving never rescales.',
-  custom: 'Your own bottom and top, in euros.',
+  auto: 'Fits the values in view as you move or zoom.',
+  max: 'One scale for all loaded values.',
+  custom: 'Set the lowest and highest values in euros.',
 };
 const typedBound = n => `${n < 0 ? MINUS : ''}${String(Math.abs(n)).replace('.', ',')}`;
 const axisShown = { key: null };
@@ -1181,7 +1188,7 @@ export function accountSkeleton() {
     <p id="acctMaxDrawdown" class="ink2" style="font-size:12px;line-height:18px;min-height:1lh;overflow-wrap:anywhere">
       <span hidden>${term('paperacct', 'Max drawdown')} <span id="acctDrawdownValue">${maxDrawdownHtml(null)}</span></span></p>
     <p class="acct-sub acct-wide" id="acctSub"></p>
-    <p class="acct-sub acct-narrow" id="acctSubN"></p>
+    <p class="acct-sub acct-narrow" id="acctSubN" style="text-wrap:balance"></p>
     <div class="seg acct-ranges" role="group" aria-label="Chart range" id="acctRanges" style="margin-top:0">${ranges}</div>
     <div class="chart acct-chart" id="acctChart" style="margin-top:0"><div class="ctip" id="acctTip" aria-hidden="true"></div></div>
     <p class="vh" id="acctInspectHelp">Use Left and Right to read the recorded values, Home and End for the ends, and Page Up and Page Down for larger steps. Shift with Left and Right moves the shown time, plus and minus zoom, and 0 shows everything loaded. Escape leaves the chart’s reading; Tab moves on.</p>
