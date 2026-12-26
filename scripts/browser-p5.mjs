@@ -470,7 +470,8 @@ try {
         about: [...document.querySelectorAll('#set-about .ver li')].map(l => l.textContent.replace(/\\s+/g, ' ').trim()), aboutRendered: document.getElementById('set-about').innerText,
         aboutDisclosure: (() => { const d = document.querySelector('#set-about .ver-more'), s = d?.querySelector('summary'); return d ? { open: d.open, summary: s.innerText.trim(), tag: d.tagName, tabIndex: s.tabIndex } : null; })(),
         aboutVersion: document.querySelector('#set-about [data-product-version]')?.dataset.canonical, aboutIntro: document.querySelector('#set-about .sec-head p').innerText.trim() })`);
-      check('AC-27', `${tag}: How fleet settings work has its five steps and closing line`, copy.how.length === 5 && /^1\s*Change a value/.test(copy.how[0]) && /Review changes/.test(copy.how[1]) && /Confirm review/.test(copy.how[2]) && /Send to the desks/.test(copy.how[3]) && /Save draft/.test(copy.how[4]) && /Passwords, tokens, broker access/.test(copy.howEnd), copy.how);
+      check('AC-27', `${tag}: How fleet settings work has its five steps and closing line`, copy.how.length === 5 && /^1\s*On larger screens, edits in Settings start a draft\./.test(copy.how[0]) &&
+        /Review changes/.test(copy.how[1]) && /checkbox enables Confirm review for this draft only/.test(copy.how[2]) && /Send to the desks/.test(copy.how[3]) && /Save draft/.test(copy.how[4]) && /Passwords, tokens, broker access/.test(copy.howEnd), copy.how);
       check('AC-27', `${tag}: Where this is defined lists the state, file, version and last send, and Sources has one home per setting`, J(Object.keys(copy.where)) === J(['State', 'Format', 'Format name', 'Saved version', 'Saved at', 'File the board reads', 'Last sent']) &&
         N(copy.where.State) === 'Current · stays current until replaced' && N(copy.where['Saved version']) === 'Version 12 · fc-000012 rev' && N(copy.where['Saved at']) === '9 Oct 2026, 20:12:44 Vienna updatedAt' && / · the shared file$/.test(N(copy.where['File the board reads'])) && N(copy.where['Last sent']) === 'Sent · 9 Oct, 20:12 Vienna · version 12' &&
         copy.sources.length === Object.keys(M.SOURCES).length && copy.sources.every(([, from], i) => from === `fleet-config.json#${Object.keys(M.SOURCES)[i]}`), { where: copy.where, sources: copy.sources.length });
@@ -1139,7 +1140,7 @@ try {
       const saved = await ev(`Object.fromEntries([...document.querySelectorAll('#setMain [data-saved]')].map(e => [e.dataset.saved, __audit.visible(e) ? e.textContent : '']))`);
       check('AC-24', `${tag}: six changes in the draft, not saved in this browser; review before you send`, dirty.bar && N(dirty.text) === '6 changes in your draft · not saved in this browser; review before you send' && J(dirty.buttons) === J([true, true, true, false]), dirty);
       check('AC-24', `${tag}: each changed setting shows its saved value; the reserve's meter follows the draft, and no caption repeats its %`,
-        N(saved['desks.maxBusyDesks']) === 'Saved: 5 desks' && N(saved['quota.codex.reservePct']) === 'Saved: 15 %' && N(saved['quota.behavior.amber']) === 'Saved: Slow down nonessential work' && N(saved['desks.keep']) === 'Saved: SXR8, TSLA' &&
+        N(saved['desks.maxBusyDesks']) === 'Saved: 5 desks' && N(saved['quota.codex.reservePct']) === 'Saved: 15 %' && N(saved['quota.behavior.amber']) === 'Saved: Nonessential work slows down' && N(saved['desks.keep']) === 'Saved: SXR8, TSLA' &&
         N(saved['cadence.usOpenArm']) === 'Saved: 15:35 Vienna time' && N(saved['cadence.wakeWindows']) === 'Saved: 2 wake windows' && saved['quota.grok.reservePct'] === '' &&
         !(await ev(`/of every 100/.test(document.getElementById('set-quota').innerText)`)) && (await ev(`document.querySelector('[data-meter="quota.codex.reservePct"]').style.width`)) === '20%', saved);
       // Review changes: the dialog with Before and After, the review tick, then Confirm.
@@ -1149,7 +1150,7 @@ try {
       const rowsWant = [['Busy desks at once', 'desks.maxBusyDesks', '5 desks', '6 desks'], ['Capital cap per desk'], ['Kept holdings', 'desks.keep', 'SXR8, TSLA', 'SXR8, TSLA, DEMO']];
       check('AC-24', `${tag}: Review changes opens "Check what will change" for version 12 with every Before and After; Confirm waits for the tick`, dlg.open && dlg.head === 'Check what will change' && dlg.base === 'Version 12' && dlg.rows.length === 6 &&
         N(dlg.rows[0]) === 'Busy desks at once desks.maxBusyDesks Before: 5 desks After: 6 desks' && dlg.rows.some(r => N(r) === 'Kept holdings desks.keep Before: SXR8, TSLA After: SXR8, TSLA, DEMO') &&
-        dlg.rows.some(r => N(r) === 'When capacity gets low quota.behavior.amber Before: Slow down nonessential work After: Park nonessential work') && dlg.confirm && !dlg.ticked && dlg.bgAlpha === 1, { dlg, rowsWant: rowsWant.length });
+        dlg.rows.some(r => N(r) === 'When capacity gets low quota.behavior.amber Before: Nonessential work slows down After: Nonessential work is parked') && dlg.confirm && !dlg.ticked && dlg.bgAlpha === 1, { dlg, rowsWant: rowsWant.length });
       check('AC-33', `${tag}: opened by the pointer, focus is in the dialog's heading without a ring`, dlg.active === 'diffTitle' && dlg.outline === 'none', dlg);
       await still('review dialog');
       if (viewport.name === '1440' && !font) await viewShot(`${viewport.name}-${theme}-settings-review`, 'Settings: Review changes, Before and After of six settings, the review tick');

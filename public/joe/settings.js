@@ -77,7 +77,7 @@ const LOCK_ART = `<svg viewBox="0 0 132 132" role="img" aria-label="Paper tradin
   <circle cx="66" cy="66" r="62" fill="var(--accent-tint)"/>
   <g transform="rotate(-6 50 60)"><rect x="24" y="26" width="58" height="72" rx="8" fill="var(--surface)" stroke="var(--line-2)" stroke-width="1.5"/><path d="M34 44h30M34 54h38M34 64h26M34 74h34" stroke="var(--line-2)" stroke-width="3" stroke-linecap="round"/><rect x="34" y="82" width="22" height="7" rx="3.5" fill="var(--paper-bg)"/></g>
   <rect x="62" y="64" width="44" height="36" rx="8" fill="var(--ink)"/><path d="M72 64v-9a12 12 0 0 1 24 0v9" fill="none" stroke="var(--ink)" stroke-width="6" stroke-linecap="round"/><circle cx="84" cy="80" r="4" fill="var(--canvas)"/><path d="M84 83v7" stroke="var(--canvas)" stroke-width="3" stroke-linecap="round"/></svg>`;
-const secHead = (ic, id, title, purpose) => `<div class="sec-head"><span class="ico-sq">${icon(ic)}</span><div><h2 id="${id}" tabindex="-1">${title}</h2><p>${purpose}</p></div></div>`;
+const secHead = (ic, id, title, purpose) => `<div class="sec-head"><span class="ico-sq">${icon(ic)}</span><div><h2 id="${id}" tabindex="-1">${title}</h2><p style="text-wrap:balance">${purpose}</p></div></div>`;
 
 function modeSection() {
   return `<section class="set-sec" id="set-mode" aria-labelledby="h-mode">
@@ -186,7 +186,7 @@ function runtimeSection() {
 
 function accountStartSection() {
   return `<section class="set-sec" id="set-account" aria-labelledby="h-account">
-    ${secHead('wallet', 'h-account', 'Account start', 'The paper account’s starting balance includes cash and kept holdings, all valued in EUR.')}
+    ${secHead('wallet', 'h-account', 'Account start', 'The paper account’s starting balance in EUR includes cash and kept holdings.')}
     <p id="accountStartSummary" class="account-start-summary" role="status" aria-live="polite"></p>
     <p id="accountStartReason" class="sub"></p>
     <div class="account-start-actions"><button type="button" class="btn" id="accountStartEdit" aria-expanded="false" aria-controls="accountStartForm">Edit account start</button>
@@ -317,15 +317,15 @@ function groupSection(g) {
 
 function howSection() {
   return `<section class="set-sec" id="set-how" aria-labelledby="h-how">
-    ${secHead('help', 'h-how', 'How fleet settings work', `Edit ${term('fleet', 'fleet settings')} in Settings. They apply to paper desks only and cannot place trades.`)}
+    ${secHead('help', 'h-how', 'How fleet settings work', `${term('fleet', 'Fleet settings')} apply only to paper desks and cannot place trades.`)}
     <ol class="how">
-      <li><span class="n">1</span><span><b>Change a value.</b> Learn shows where it applies.</span></li>
-      <li><span class="n">2</span><span><b>Review changes.</b> Compare each value before and after, then tick the box.</span></li>
-      <li><span class="n">3</span><span><b>Confirm review</b> applies only to this draft.</span></li>
+      <li><span class="n">1</span><span>On larger screens, edits in <b>Settings</b> start a draft. Learn explains each field.</span></li>
+      <li><span class="n">2</span><span><b>Review changes</b> shows each value before and after the edit.</span></li>
+      <li><span class="n">3</span><span>The checkbox enables <b>Confirm review</b> for this draft only.</span></li>
       <li><span class="n">4</span><span><b>${term('send')}</b> saves a new version. JoeDesk can’t confirm when Amy and the desks read it.</span></li>
       <li><span class="n">5</span><span><b>Save draft</b> keeps edits in this browser. <b>Discard</b> removes them. Your browser warns before you leave with unsaved edits.</span></li>
     </ol>
-    <p class="sub how-end">Passwords, tokens, broker access and the ${term('halt', 'emergency stop')} are managed outside JoeDesk. Colours stay in this browser.</p>
+    <p class="sub how-end">Passwords, tokens, broker access and the ${term('halt', 'emergency stop')} stay outside JoeDesk. Themes stay in this browser.</p>
   </section>`;
 }
 
