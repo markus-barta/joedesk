@@ -100,3 +100,77 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
   assert.doesNotMatch(line.text, /BAC/);
   assert.deepEqual(page.errors, []);
 });
+
+test('Desk help leads with fees, separates paragraphs and keeps holding details visible once', async t => {
+  const browser = await launchDeskBrowser();
+  let board;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
+  const { snapshot, history } = scenario();
+  for (const row of snapshot.positions.rows) {
+    row.dayPnl = null;
+    row.reasons = { dayPnl: 'not_exact_yet' };
+    row.openPnl ??= { amount: '1.2', currency: row.mark.currency };
+  }
+  board = await startBoard();
+  board.setNow(NOW);
+  await board.push(snapshot);
+  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
+  await configure(page, { width: 390, height: 844, mobile: true }, 'light');
+  await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
+
+  const button = 'document.querySelector("#desksEyebrow .scope-info")';
+  await settle(page, `${button}.focus(); ${button}.click()`);
+  assert.doesNotMatch(await page.evaluate('document.querySelector("#tip.on.pinned").innerText'), /flat trades/);
+  const record = designResults(NOW, { history });
+  delete record.receivedAt;
+  await board.pushResults(record);
+  await page.evaluate('window.__joedesk.refresh("results")');
+  assert.equal(await page.evaluate(`${button} === document.activeElement`), true);
+  assert.match(await page.evaluate('document.querySelector("#tip.on.pinned").innerText'), /flat trades/);
+  await settle(page, `${button}.click(); document.querySelector('[data-desk-disclosure="kept"]').click()`);
+
+  for (const width of [390, 430, 900, 901, 1440]) {
+    await configure(page, { width, height: width === 390 ? 844 : 932, mobile: width < 700 }, width === 430 ? 'dark' : 'light');
+    const { intro, text, gaps, fits, notes, kept, fields } = await readAfterPaint(page, 'window.scrollTo(0, 0)', `(() => {
+      const readTip = key => {
+        const info = document.querySelector('.scope-info[data-term="' + key + '"]');
+        info.click();
+        const tip = document.querySelector('#tip.on.pinned'), rect = tip.getBoundingClientRect();
+        const paragraphs = [...tip.querySelectorAll('p')];
+        const result = {
+          intro: paragraphs[0].innerText, text: tip.innerText, space: parseFloat(getComputedStyle(paragraphs[0]).marginBottom),
+          gaps: paragraphs.slice(1).map((p, i) => p.getBoundingClientRect().top - paragraphs[i].getBoundingClientRect().bottom),
+          fits: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight && tip.scrollWidth <= tip.clientWidth
+        };
+        info.click();
+        return result;
+      };
+      const fields = [...document.querySelectorAll('#positions .position-mobile > span')].filter(el => el.offsetWidth).map(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const box = el.parentElement.getBoundingClientRect(), text = range.getBoundingClientRect();
+        return text.left >= box.left && text.right <= box.right && range.getClientRects().length === 1;
+      });
+      return { ...readTip('deskscope'), notes: ['positionscope', 'keptscope'].map(readTip), fields,
+        kept: [...document.querySelectorAll('[data-keep]')].map(row => row.innerText.replace(/\\s+/g, ' ')) };
+    })()`);
+    assert.match(intro, /^Results are after fees\./);
+    assert.equal(text.match(/after fees/gi).length, 1);
+    assert.match(text, /J, Joe and Joel.*Kept holdings/);
+    assert.match(text, /midnight in New York.*estimate/);
+    assert.match(text, /open positions.*until they close/);
+    assert.ok(gaps.length >= 2 && gaps.every(gap => gap >= 6), JSON.stringify({ width, gaps }));
+    assert.ok(fits, String(width));
+    assert.deepEqual(fields, width < 700 ? [true, true, true, true] : [], 'price and worth each fit on one phone line');
+    for (const note of notes) {
+      assert.match(note.intro, /Today’s result is not exact/);
+      assert.ok(note.space >= 6);
+    }
+    assert.equal(kept.length, 2);
+    assert.equal(kept[0].match(/Long 20/g)?.length, 1);
+    assert.equal(kept[0].match(/€ 612,40/g)?.length, 1);
+    assert.match(kept[1], /TSLA.*Long 1.*\$ 441,20.*Kept/);
+  }
+  assert.deepEqual(page.errors, []);
+});

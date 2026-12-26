@@ -6,7 +6,7 @@ import { esc, amountOf, money, currencySymbol, eur, age, quantity, sumByCurrency
 import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
 import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
-import { termLabel } from './terms.js';
+import { TERMS, termLabel } from './terms.js';
 import { drawChart } from './chart.js';
 import { DESK_IDS as DESKS, intraday } from './history-model.js';
 import { learningLine, PUSHER_STATUS } from './events.js';
@@ -1011,21 +1011,35 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
     </dl></div></div>`;
 }
 
+// The board resets paragraph margins. Leave a gap before the next paragraph
+// or the glossary text that follows a shared position note.
+const scopeParagraph = text => `<p style="margin-bottom:8px;text-wrap:pretty">${esc(text)}</p>`;
+
 // The Desks disclosure covers the percentage bases and all three trade lists.
 export function deskScopeDetails(ctx, facts = deskFacts(ctx)) {
   const last = facts.label?.phase === 'last' ? facts.last.all : null;
   const source = ctx.feeds.data?.value?.pnlSources?.day;
   const base = last ? (last.units !== null && last.percent !== null ? last.base : null) : todayBase(ctx.states, source);
-  const day = base === null ? '' : ` ${last ? 'Last session uses the Results day base' : 'Today uses the start-of-day balance'} of ${eur(base)}.`;
-  const trades = facts.recent ? '<p>Trades are grouped by closing time in Vienna. The average includes flat trades. The win rate excludes them.</p>' : '';
-  return `<p>Since start uses ${eur(STARTING_MONEY, false, 0)} of practice capital.${day}</p><p>Past session bars come from the Results trade record. Prices and exchange rates can still move today’s result after the close.</p>${trades}`;
+  const day = base === null ? '' : `${last ? 'Last session uses the Results day base' : 'Today uses the start-of-day balance'} of ${eur(base)}. `;
+  const paragraphs = [
+    'Results are after fees. These euro figures cover J, Joe and Joel. Kept holdings count only in the paper account.',
+    'Today starts at midnight in New York unless marked as an estimate. Since start includes open positions, whose value can change until they close.',
+    `For percentages, ${day}Since start uses ${eur(STARTING_MONEY, false, 0)} of practice capital.`,
+    'Past session bars use the Results trade record. Prices and exchange rates can move today’s result after the close.',
+  ];
+  if (facts.recent) paragraphs.push('Trades are grouped by closing time in Vienna. The average includes flat trades. The win rate excludes them.');
+  return paragraphs.map(scopeParagraph).join('');
 }
 
-export function desksEyebrow(data) {
+export function desksEyebrow(data, details) {
   // Count each of the board's cards once, even if a newer feed also
   // carries desks this release cannot display.
   const working = DESKS.filter(id => deskFor(data, id)?.state === 'working').length;
-  return `${icon('desk')}<span>Desks</span>${scopeInfo('deskscope')}<span class="sub" id="desksSub">${Array.isArray(data?.desks) ? `${working} of ${DESKS.length} working` : 'Waiting for the first valid snapshot'}</span>`;
+  // data-say supplies the entire tip body, so the glossary doesn't append
+  // the fee sentence a second time. data-term keeps hover and focus support.
+  const info = details ? `<button type="button" class="learn scope-info" data-term="deskscope" data-say="deskscope"
+    data-learn="1" aria-expanded="false" aria-label="Learn about ${esc(termLabel('deskscope'))}">${icon('info')}<template data-clamp hidden>${details}<span class="t2">Term: ${esc(TERMS.deskscope[2])}</span></template></button>` : scopeInfo('deskscope');
+  return `${icon('desk')}<span>Desks</span>${info}<span class="sub" id="desksSub">${Array.isArray(data?.desks) ? `${working} of ${DESKS.length} working` : 'Waiting for the first valid snapshot'}</span>`;
 }
 
 // ---------- The desk cards (M5) and their last ten sessions (M4) ----------
@@ -1757,7 +1771,7 @@ function openSummaryHtml(summary, concentration) {
 function sharedDayNote(cell, rows) {
   return cell?.state === 'fresh' && rows?.length && rows.every(row =>
     row.dayPnl === null && row.reasons?.dayPnl === 'not_exact_yet' && PRICE_FIELDS.every(field => row[field] != null))
-    ? '<p>Today’s result is not exact for any holding in this list.</p>' : '';
+    ? scopeParagraph('Today’s result is not exact for any holding in this list.') : '';
 }
 
 const paperSummary = ctx => ctx.now && ctx.feeds.data?.value?.mode === 'PAPER' ? openSummary(ctx.states.positions) : null;
@@ -1831,12 +1845,14 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
     const side = r.side === 'long' ? 'Long' : r.side === 'short' ? 'Short' : null;
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
     const worth = value === null ? missingPositionValue(r, 'marketValue', cell) : money(value, r.marketValue.currency);
+    // Wrap the price and worth with their labels when the phone line breaks.
+    const mobile = `<span class="position-mobile">${side ?? 'Side unknown'} ${quantity} · <span style="display:inline-block">last price ${mark}</span> · <span style="display:inline-block">worth ${worth}</span></span>`;
     // Keep long symbols out of the neighbouring text in the 38 px badge.
     // The holding and its open result always use the full symbol.
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
       ${symBadge(badge, knownDesk ? r.desk : null)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span><span class="position-mobile">${side ?? 'Side unknown'} ${quantity} · last price ${mark} · worth ${worth}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${dayNote ? '' : positionReasons(r, cell, shared)}</div>
       <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
@@ -1874,12 +1890,19 @@ export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.state
     : sectionState(cell, 'kept', { fresh, held: 'last good values', missing: 'Kept holdings are unavailable', absent: 'Kept holdings are not present in this snapshot.' });
   if (!rows) return `${caption}${state}`;
   if (!rows.length) return `${caption}${state}<p class="empty-line">${icon('info')}<span>No kept holdings in this snapshot.</span></p>`;
-  return `${caption}${state}${[...rows].sort((a, b) => a.symbol.localeCompare(b.symbol)).map(r => {
+  // The kept grid hides Side and Last price at 900px. Name the columns
+  // once above that width and keep their values under each name below it.
+  const columns = globalThis.matchMedia?.('(max-width: 900px)').matches === false;
+  const header = columns ? '<div class="prow hd"><span></span><span class="sub">Holding</span><span class="sub">Side</span><span class="sub r">Last price</span><span class="sub">Worth</span></div>' : '';
+  return `${caption}${state}${header}${[...rows].sort((a, b) => a.symbol.localeCompare(b.symbol)).map(r => {
+    const side = r.side === 'long' ? 'Long' : 'Short';
+    const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
+    const summary = columns ? '' : `<span class="position-summary">${side} ${quantity} · last price ${mark}</span>`;
     return `<div class="prow" data-keep="${esc(r.symbol)}">
       ${symBadge(r.symbol)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span class="position-summary">${r.side === 'long' ? 'Long' : 'Short'} ${positionValue(r, 'quantity', cell)} · last price ${positionValue(r, 'mark', cell)}</span><span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
-      <div class="side c-side">${icon(r.side)}${r.side === 'long' ? 'Long' : 'Short'} ${positionValue(r, 'quantity', cell)}</div>
-      <div class="r c-px num">${positionValue(r, 'mark', cell)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
+      <div class="side c-side">${icon(r.side)}${side} ${quantity}</div>
+      <div class="r c-px num">${mark}</div>
       <div class="c-worth num">${positionValue(r, 'marketValue', cell)}</div>
       <div class="r"><span class="kept-label">${icon('keep')}<span>Kept</span><span class="vh"> · not traded by any desk</span></span></div>
     </div>`;
@@ -1995,8 +2018,7 @@ export function renderDesk(ctx) {
   const included = $('#acctIncludes'), symbols = accountIncludes(ctx.states.kept);
   if (included.textContent !== symbols) included.textContent = symbols;
   const eyebrow = $('#desksEyebrow');
-  patch(eyebrow, desksEyebrow(ctx.feeds.data?.value));
-  setTermDetails(eyebrow.querySelector('.scope-info'), deskScopeDetails(ctx, facts));
+  patch(eyebrow, desksEyebrow(ctx.feeds.data?.value, deskScopeDetails(ctx, facts)));
   const hero = $('#deskHero');
   if (hero && hero.dataset.phase !== phase) hero.dataset.phase = phase;
   patch($('#heroL'), heroLeft(ctx, facts));
