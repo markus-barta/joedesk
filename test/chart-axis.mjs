@@ -102,6 +102,17 @@ test('JOED-154 axis memory: without storage, or with storage that throws, a choi
   assert.deepEqual(createAxisMode('x').setAxisMode({ mode: 'custom', min: 1, max: 2 }).ok, true);
 });
 
+test('Account and Curve offer one zoom hint per pointer with the platform modifier', t => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => { if (saved) Object.defineProperty(globalThis, 'navigator', saved); else delete globalThis.navigator; });
+  for (const [platform, key] of [['Linux x86_64', 'Ctrl'], ['Win32', 'Ctrl'], ['MacIntel', '⌘'], ['iPad', '⌘']]) {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
+    const hint = htmlDocument(chart.chartHintHtml());
+    assert.deepEqual(hint.querySelectorAll('.hint-fine').map(el => el.textContent), [`${key} + scroll to zoom`], platform);
+    assert.deepEqual(hint.querySelectorAll('.hint-touch').map(el => el.textContent), ['Pinch to zoom'], platform);
+  }
+});
+
 test('JOED-154 first-visit hint: shown until the first gesture, then never again in this browser', t => {
   const store = withStorage(t);
   assert.equal(chartHintSeen(), false);

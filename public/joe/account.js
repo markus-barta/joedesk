@@ -11,7 +11,7 @@ import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
 import { accountStart, boardSettingsState } from './board-settings.js';
-import { drawChart, chartAxis, chartDots, axis, finiteExtent, eurAxis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, chartHintSeen, dismissChartHint, createAxisMode } from './chart.js';
+import { drawChart, chartAxis, chartDots, axis, finiteExtent, eurAxis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, chartZoomKey, chartHintHtml, chartHintSeen, dismissChartHint, createAxisMode } from './chart.js';
 import { panWindow, zoomWindow, placeWindow, endsAtNewest, atLiveEdge, easeOut, lerpWindow, toStrip, fromStrip } from './history-model.js';
 import { zonedInstant, VIENNA } from './time.mjs';
 import * as M from './account-model.js';
@@ -720,11 +720,9 @@ function syncWindowParts() {
   }
   const note = $('#acctNote'), text = now === null ? '' : noteText(series, source, now);
   const hint = !text && !chartHintSeen();
-  patch(note, text ? esc(text) : hint ? '<span class="hint-fine">Drag to move · <span class="mod-key">Ctrl</span>-scroll to zoom</span><span class="hint-touch">Swipe · pinch · double-tap</span>' : '');
-  if (hint && isMac()) for (const k of $$('#acctNote .mod-key')) if (k.textContent !== '⌘') k.textContent = '⌘';
+  patch(note, text ? esc(text) : hint ? chartHintHtml() : '');
   note?.setAttribute('data-kind', text ? 'note' : hint ? 'hint' : 'none');
 }
-const isMac = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '');
 
 // ---------- Rendering ----------
 export function renderAccount(ctx) {
@@ -1059,7 +1057,7 @@ function bindChart(chart, track) {
 export function controlsHtml() {
   return `<dl class="acct-keys hint-fine">
     <dt>Drag, or scroll sideways</dt><dd>move in time</dd>
-    <dt><kbd class="mod-key">Ctrl</kbd> + scroll, or pinch</dt><dd>zoom at the pointer</dd>
+    <dt><kbd class="mod-key">${chartZoomKey()}</kbd> + scroll, or pinch</dt><dd>zoom at the pointer</dd>
     <dt>Scroll up or down</dt><dd>moves the page, never the chart</dd>
     <dt>Double-click</dt><dd>show everything loaded</dd>
     <dt><kbd>Left</kbd> <kbd>Right</kbd></dt><dd>read value by value</dd>
@@ -1153,10 +1151,7 @@ function openControls(open) {
   if (boardSession.signedOut()) return;
   const pop = $('#acctPop'), button = $('#acctCtl');
   if (!pop || !button) return;
-  if (open && !pop.innerHTML) {
-    pop.innerHTML = controlsHtml();
-    if (isMac()) for (const k of $$('#acctPop .mod-key')) k.textContent = '⌘';
-  }
+  if (open && !pop.innerHTML) pop.innerHTML = controlsHtml();
   if (open) syncAxisControls(true);
   pop.hidden = !open;
   button.setAttribute('aria-expanded', String(open));

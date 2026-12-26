@@ -8,7 +8,7 @@ import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, d
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
-import { drawChart, eurAxis, changeAxis, axis, finiteExtent, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
+import { drawChart, eurAxis, changeAxis, axis, finiteExtent, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartZoomKey, chartHintHtml, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
 import { boardDesks } from './board-state.js';
 import { validDate, validInstant } from './contracts/schema-validator.mjs';
 import { DESK_IDS, FIELDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDaySummary, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
@@ -789,7 +789,7 @@ export function cancelInteractions() {
 export function initHistoryInput({ schedule }) {
   input.schedule = schedule;
   const chart = $('#histChart'), track = $('#histTrack');
-  if (/Mac|iPhone|iPad/.test(navigator.platform ?? '')) for (const n of $$('.mod-key')) n.textContent = '⌘';
+  setText($('#histControls .mod-key'), chartZoomKey());
   const plotWidth = () => lastScale?.pw ?? Math.max(1, chart.clientWidth - 78);
   const perPx = () => (HS.shown ? (HS.shown[1] - HS.shown[0]) / plotWidth() : 0);
   const chartTime = (clientX, [a, b] = current()) => {
@@ -1143,6 +1143,7 @@ export function renderHistory(ctx) {
   patch($('#histLegend'), `${DESK_IDS.map(id => `<span class="lg">${swatch(`var(--desk-${id})`, '', 2.4)}${LABEL[id]}</span>`).join('')}<span class="lg">${swatch('var(--est)', '5 4', 1.6)}${term('estimate')} (drawn, not measured)</span><span class="lg">${hatch}${term('nodata')}</span>`);
   patch($('#histCompareSize'), compareSizing(HS.measure));
   const hint = $('#histHint');
+  patch(hint, chartHintHtml());
   if (hint && chartHintSeen() && hint.getAttribute('data-seen') === null) hint.setAttribute('data-seen', '');
   syncAxisControls();
   const cell = ctx.states.history;

@@ -676,7 +676,7 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
     await load(page, base, 'history', { direct: true });
     s = await state();
     check('JOED-154', `${tag}: the vertical axis is remembered in this browser`, s.measure === 'change' && s.axis === 'custom' && s.ylo === -12 && s.yhi === 30.5, s);
-    const words = viewport.mobile ? /^Swipe · pinch · double-tap$/ : /^Drag or swipe to move · ⌘\/Ctrl-scroll or pinch to zoom$/;
+    const words = viewport.mobile ? /^Pinch to zoom$/ : /^(Ctrl|⌘) \+ scroll to zoom$/;
     check('JOED-154', `${tag}: the first visit shows the hint`, !s.hint.seen && s.hint.visibility === 'visible' && words.test(s.hint.text.replace(/\u00a0/g, ' ')), s.hint);
     const FOOT = ['.hist-foot', '#histCtl', '.hist-help', '.hist-cols'];
     await click('#histRange [data-range="1d"]');
