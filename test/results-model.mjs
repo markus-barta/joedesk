@@ -2261,7 +2261,9 @@ test('JOED-30 partial summary: 99 trades keep the exact large amount and so far 
     assert.match(textOf(html), /Partial · 99 trades · −€ 999\.999,99 so far/);
     assert.match(html, /<span class="dp-trades">99 trades · <\/span><span class="dp-amount">−€ 999\.999,99 so far<\/span>/);
   }
-  assert.match(htmlDocument(r.sheet).querySelector('p').textContent, /after fees/);
+  const [label, sum] = htmlDocument(r.sheet).querySelectorAll('p');
+  assert.equal(label.textContent, 'Total after fees');
+  assert.ok(sum.matches('.dp-sum'), 'the summary has its own line below the fee label');
   assert.doesNotMatch(r.cell(day), /so far/);
 });
 
@@ -2721,7 +2723,7 @@ test('Results phone sheet labels the total after fees only when the selected des
     assert.doesNotMatch(htmlDocument(panel).textContent, /after fees/i);
     const doc = htmlDocument(sheet);
     assert.equal(doc.textContent.match(/after fees/gi)?.length ?? 0, doc.querySelector('.trow') ? 1 : 0);
-    return doc.querySelector('p').textContent.replace(/\s+/g, ' ').trim();
+    return doc.querySelectorAll('p.sub, p.dp-sum').map(p => p.textContent).join(' ').replace(/\s+/g, ' ').trim();
   };
   assert.equal(summary(value, ALL), 'Total after fees 2 trades · € 0,00');
   assert.equal(summary(value, ['j']), 'Total after fees 1 trade · +€ 2,00');

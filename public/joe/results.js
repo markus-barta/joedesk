@@ -986,12 +986,9 @@ function dayContent(view, k, desks) {
 }
 
 function sheetContent(day) {
-  // The modal covers the page's fee scope. Give the sum the remaining width
-  // so the fitter can drop a partial day's count before its amount or warning.
-  const summary = day.hasTrades
-    ? `<p class="trade-head sub"><strong class="ink2">Total after fees</strong> <span class="dp-sum" style="flex:1;min-width:0;text-align:right">${day.sum}</span></p>`
-    : `<p class="dp-sum">${day.sum}</p>`;
-  return summary + day.body + dayNote(day, true);
+  // Keep the full sheet width for the warning and amount even after the count drops.
+  const label = day.hasTrades ? '<p class="sub"><strong class="ink2">Total after fees</strong></p>' : '';
+  return `${label}<p class="dp-sum">${day.sum}</p>${day.body}${dayNote(day, true)}`;
 }
 
 // The sheet already has room for every reason. Remove the one-way disclosure
