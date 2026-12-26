@@ -5,8 +5,9 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
-const M = await import('../public/joe/results-model.js');
-const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
+const [M, { tradeProfileHtml }] = await Promise.all([
+  import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),
+]);
 const today = '2026-10-14', week = M.periodOf('week', today, today), day = M.periodOf('day', today, today);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, desk, net, { closedAt = NOW, fees = '0' } = {}) {
@@ -20,7 +21,8 @@ function index(trades, other = {}) {
 const breakdown = (ix, desks = M.DESK_IDS, per = week) => M.deskBreakdown(ix, per, desks, today);
 const doc = report => htmlDocument(tradeProfileHtml(report, 'All desks · this week'));
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
-const lines = report => doc(report).querySelectorAll('#deskBreakdown p').map(text);
+const panelLines = panel => panel.querySelectorAll('#deskBreakdown p').map(text);
+const lines = report => panelLines(doc(report));
 
 test('real paper closes keep the profile’s coverage warning and show only desks with recorded trades', () => {
   const record = read('fixtures/results/real/2026-10-22-paper-proof.json');
@@ -28,8 +30,9 @@ test('real paper closes keep the profile’s coverage warning and show only desk
   const end = '2026-10-23', per = M.periodOf('week', end, end);
   const report = M.tradeProfile(ix, per, M.DESK_IDS, end);
   assert.deepEqual(report.byDesk, M.deskBreakdown(ix, per, M.DESK_IDS, end));
-  assert.match(text(doc(report)), /Only recorded trades are shown/);
-  assert.deepEqual(lines(report), ['J · 1 trade · 100 % won · +€ 12,55 net', 'Joe · 1 trade · 0 % won · −€ 3,32 net']);
+  const panel = doc(report);
+  assert.match(text(panel), /Only recorded trades are shown/);
+  assert.deepEqual(panelLines(panel), ['J · 1 trade · 100 % won · +€ 12,55 net', 'Joe · 1 trade · 0 % won · −€ 3,32 net']);
 });
 
 test('classify after fees at half a cent and include flats in count and net but not win rate', () => {
@@ -60,9 +63,12 @@ test('rank exact large totals before rounding and allow the amount to wrap betwe
 
 test('equal net totals put more trades first, then desk names in alphabetical order', () => {
   const trades = [close(1, 'joel', '-2'), close(2, 'j', '-1'), close(3, 'joe', '0'), close(4, 'joe', '-1'), close(5, 'joel', '1')];
-  const rows = breakdown(index(trades));
+  const ix = index(trades), rows = breakdown(ix);
   assert.deepEqual(rows.map(r => r.desk), ['joe', 'joel', 'j']);
-  assert.deepEqual(breakdown(index(trades.reverse()), ['joel', 'joe', 'j']), rows);
+  const reversed = index(trades.toReversed()), desks = ['joel', 'joe', 'j'];
+  assert.deepEqual(breakdown(reversed, desks), rows);
+  assert.deepEqual(lines(M.tradeProfile(reversed, week, desks, today)),
+    lines(M.tradeProfile(ix, week, M.DESK_IDS, today)));
 });
 
 test('no breakdown for empty, single-desk or single-active-desk selections', () => {

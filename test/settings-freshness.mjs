@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import './fixtures/preview-dom.mjs';
-import { at, valid } from '../scripts/browser/board.mjs';
+import { at, now, boardFeeds as sample } from './board-http-fixture.mjs';
 
-const { freshnessRows } = await import('../public/joe/settings-model.js');
+const { freshnessRows, freshnessSummary } = await import('../public/joe/settings-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 
-const now = valid.data.receivedAt;
-function sample() {
-  const feeds = Object.fromEntries(['data', 'history', 'results', 'fleet-config']
-    .map(key => [key, { value: structuredClone(valid[key]), reason: null }]));
-  feeds['fleet-config'].receivedAt = at(now, -3 * 86400);
-  return feeds;
-}
 const select = (feeds, time = now) => freshnessRows({ feeds, now: time, states: boardStates(feeds, time) });
 
 test('Settings dates each feed independently and keeps the stored revision current', () => {
@@ -34,6 +27,32 @@ test('Settings dates each feed independently and keeps the stored revision curre
     assert.equal(board.state, state);
     assert.equal(Boolean(board.reason), state !== 'Fresh');
   }
+});
+
+test('A partial board ages a retained Results feed until a new observation arrives', () => {
+  const { results, 'fleet-config': config } = sample();
+  const feeds = { results, 'fleet-config': config };
+  results.reason = 'refresh_failed';
+  for (const [seconds, state, tone, age] of [
+    [59.999, 'Degraded', 'warn', '59 s ago'], [60, 'Late', 'warn', '1 min ago'],
+    [179.999, 'Late', 'warn', '2 min ago'], [180, 'Stopped', 'bad', '3 min ago'],
+  ]) {
+    const rows = select(feeds, at(now, seconds));
+    assert.deepEqual(rows.map(row => row.state), ['Not loaded', 'Not loaded', state, 'Current', 'Not loaded']);
+    assert.equal(rows[2].age, age);
+    assert.equal(rows[2].reason, 'update failed');
+    assert.deepEqual(freshnessSummary(rows), { summary: `1 of 5 checks current · Results ${state.toLowerCase()}.`, tone });
+  }
+  const receipt = at(now, 181);
+  results.reason = null;
+  results.value.receivedAt = receipt;
+  results.generatedAdvancedAt = now;
+  const stalled = select(feeds, receipt)[2];
+  assert.deepEqual([stalled.state, stalled.reason, stalled.age], ['Stopped', 'updates are stuck', '3 min ago']);
+  results.value.generatedAt = results.generatedAdvancedAt = receipt;
+  const recovered = select(feeds, receipt);
+  assert.deepEqual(recovered[2], { key: 'results', label: 'Results', state: 'Fresh', tone: 'ok', age: '0 s ago', reason: '' });
+  assert.deepEqual(freshnessSummary(recovered), { summary: '2 of 5 checks current.', tone: 'none' });
 });
 
 test('A new receipt cannot freshen a stalled producer or replace a retained feed age', () => {

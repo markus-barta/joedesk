@@ -10,12 +10,13 @@ const { vectors } = JSON.parse(readFileSync(new URL('../fixtures/time-vectors.js
 
 // Test-only IANA oracle: verifies the hand-written vectors while the production
 // time module remains assigned to P2. Do not import this into the product.
+const formats = new Map();
 function wall(utc, timeZone) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
+  if (!formats.has(timeZone)) formats.set(timeZone, new Intl.DateTimeFormat('en-CA', {
     timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit',
     minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  });
-  const p = Object.fromEntries(formatter.formatToParts(new Date(utc)).map(p => [p.type, p.value]));
+  }));
+  const p = Object.fromEntries(formats.get(timeZone).formatToParts(new Date(utc)).map(p => [p.type, p.value]));
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
@@ -55,6 +56,25 @@ test('time: 2027 spring mismatch spans US 14 March through EU 28 March', () => {
     ['2027-03-28T01:00:00.000Z', '2027-03-27 21:00:00', '2027-03-28 03:00:00'],
     ['2027-03-29T13:30:00.000Z', '2027-03-29 09:30:00', '2027-03-29 15:30:00'],
   ]) { assert.equal(productionWall(utc, NY), ny); assert.equal(productionWall(utc, VIENNA), vienna); }
+});
+
+test('time: the next local midnight ends a 23- or 25-hour day in each zone', () => {
+  for (const [zone, day, next, hours, utcMidnight] of [
+    [NY, '2026-03-08', '2026-03-09', 23, '2026-03-08T05:00:00.000Z'],
+    [VIENNA, '2026-03-29', '2026-03-30', 23, '2026-03-28T23:00:00.000Z'],
+    [VIENNA, '2026-10-25', '2026-10-26', 25, '2026-10-24T22:00:00.000Z'],
+    [NY, '2026-11-01', '2026-11-02', 25, '2026-11-01T04:00:00.000Z'],
+  ]) {
+    const start = zonedInstant(day, '00:00:00', zone);
+    const end = zonedInstant(next, '00:00:00', zone);
+    assert.equal(start, utcMidnight, day);
+    assert.equal(feedAge({ receivedAt: start }, end), hours * 3600, day);
+    const last = new Date(Date.parse(end) - 1).toISOString();
+    assert.equal(productionWall(last, zone), `${day} 23:59:59`);
+    assert.equal(productionWall(end, zone), `${next} 00:00:00`);
+    const dateOf = zone === NY ? nyDay : viennaDay;
+    assert.deepEqual([dateOf(last), dateOf(end)], [day, next]);
+  }
 });
 
 test('time: Vienna midnight and ISO week are independent of NY accounting day', () => {

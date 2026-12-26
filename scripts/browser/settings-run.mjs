@@ -1,18 +1,66 @@
 import { availableParallelism } from 'node:os';
 import { deserialize, serialize } from 'node:v8';
-import { configure as configureSweep } from './board-run.mjs';
-import { pointerMedia, settle } from './shots.mjs';
+import { at, scenario, startBoard } from './board.mjs';
+import { closeBoardRun, configure as configureSweep } from './board-run.mjs';
+import { launch } from './cdp.mjs';
+import { pointerMedia, runBoth, screenshotBytes, settle } from './shots.mjs';
 import { designSnapshot, NOW } from './settings-fixtures.mjs';
+
+// Chrome can initialize while the short history is seeded. Register the
+// browser immediately so even a failed board setup gets full teardown.
+export async function startSettingsTest(t) {
+  const browser = await launch({ commandTimeout: 30000 });
+  let board;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
+  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -240) });
+  board = await startBoard({ history });
+  board.setNow(NOW);
+  return { browser, board, snapshot };
+}
+
+// Serialized into one sweep document. Chrome can start painting the new
+// width before the pointer checks return. Count both frames from resize,
+// including the header fit queued by ResizeObserver, then yield a task.
+function watchSweepResize() {
+  const afterPaint = () => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  });
+  let paint;
+  window.addEventListener('resize', () => {
+    paint = { width: innerWidth, height: innerHeight, ready: afterPaint() };
+  });
+  window.__settleSweep = (width, height) => {
+    const current = paint;
+    paint = undefined;
+    // If the event is still pending, wait both frames from here as usual.
+    return current?.width === width && current.height === height ? current.ready : afterPaint();
+  };
+}
 
 // Touch and theme persist across resizes of one document. Start fresh for
 // each screen/font/theme and keep the sweep's read after configure's guard.
-export function createSettingsSweep(page, theme) {
+export async function createSettingsSweep(page, theme) {
+  await page.evaluate(`(${watchSweepResize.toString()})()`);
   let previous;
   return async width => {
+    if (!Number.isSafeInteger(width) || width <= 0) throw new RangeError(`Invalid Settings sweep width: ${width}`);
     const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
-    await configureSweep(page, viewport, theme, { sweepFrom: previous });
+    // A failed configuration may already have changed touch or theme.
+    // Only reuse a viewport whose pointer and paint waits both completed.
+    const sweepFrom = previous;
+    previous = undefined;
+    await configureSweep(page, viewport, theme, { sweepFrom });
+    // Queue the sweep's independent pointer read first, but don't wait for
+    // its reply to start the paint wait. Touch/theme changes still need
+    // both frames after configuration.
+    const resizeOnly = sweepFrom?.mobile === viewport.mobile && sweepFrom.width !== width;
+    // Drain both calls even if one fails. A retry or teardown must not
+    // race an outstanding paint wait on the same document.
+    const [media] = await runBoth(
+      () => pointerMedia(page),
+      () => resizeOnly ? page.evaluate(`window.__settleSweep(${width}, ${viewport.height})`) : settle(page));
     previous = viewport;
-    return pointerMedia(page);
+    return media;
   };
 }
 
@@ -20,26 +68,59 @@ export function createSettingsSweep(page, theme) {
 // crop reads document coordinates in place, without scrolling the live page.
 export async function settingsPng(page, selector) {
   const options = { format: 'png', optimizeForSpeed: true };
-  if (selector) {
+  if (selector != null) {
+    if (typeof selector !== 'string' || !selector.trim()) throw new TypeError('Invalid Settings screenshot selector');
     options.captureBeyondViewport = true;
     options.clip = await page.evaluate(`(() => {
-      const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
-      return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
+      const selector = ${JSON.stringify(selector)};
+      const r = document.querySelector(selector)?.getBoundingClientRect();
+      if (!r || !(r.width > 0 && r.height > 0)) throw new Error('Settings screenshot section is missing or empty: ' + selector);
+      const clip = { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
+      if (!Object.values(clip).every(Number.isFinite)) throw new Error('Invalid Settings screenshot bounds: ' + selector);
+      return clip;
     })()`);
   }
   const { data } = await page.s('Page.captureScreenshot', options);
-  return Buffer.from(data, 'base64');
+  return screenshotBytes(data);
 }
 
-// Encode the validated week once per worker, only when a board needs it.
-// V8 preserves the money objects shared by the snapshot and last point
-// within each copy. No board gets a reference to the template or a sibling.
+// designSnapshot already gets an isolated copy of the encoded week from
+// board.mjs. Only independent builders need a second cache. Keep the small
+// snapshot separately so snapshot-only cases never copy the week again.
 export function createSettingsFixtures(build = designSnapshot) {
-  let template, encoded;
-  const design = () => template ??= build(NOW);
+  let pending, snapshot, encoded;
+  function takeDesign() {
+    // Drop the pending entry before reading a lazy property or cloning.
+    // Even a throwing getter must leave the next attempt free to rebuild.
+    const fixture = pending ?? build(NOW);
+    pending = undefined;
+    return fixture;
+  }
+  function checkedSnapshot(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Missing or malformed Settings snapshot');
+    return value;
+  }
   return {
-    board: options => options ? build(NOW, options) : deserialize(encoded ??= serialize(design())),
-    snapshot: () => structuredClone(design().snapshot),
+    board(options) {
+      if (!options && snapshot) return encoded ? deserialize(encoded) : designSnapshot(NOW);
+      const first = { ...(options ? build(NOW, options) : takeDesign()) };
+      checkedSnapshot(first.snapshot);
+      if (!Array.isArray(first.history?.points) || !first.history.points.length) {
+        throw new Error('Missing or empty Settings board history');
+      }
+      if (options) return first;
+      const copy = structuredClone(first.snapshot);
+      if (build !== designSnapshot) encoded = serialize(first);
+      snapshot = copy;
+      return first;
+    },
+    snapshot() {
+      if (snapshot) return structuredClone(snapshot);
+      const fixture = takeDesign();
+      const copy = structuredClone(checkedSnapshot(fixture?.snapshot));
+      pending = fixture;
+      return copy;
+    },
   };
 }
 
@@ -53,23 +134,32 @@ export function settingsBatches(cpus = availableParallelism()) {
 }
 
 export async function controlCentre(page, sel, scroll = true) {
-  const point = await page.evaluate(`(() => {
-    const e = document.querySelector(${JSON.stringify(sel)}), r = e.getBoundingClientRect();
-    const centre = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  return page.evaluate(`(async () => {
+    const selector = ${JSON.stringify(sel)};
+    const control = () => {
+      const node = document.querySelector(selector);
+      if (!node) throw new Error('Missing control: ' + selector);
+      return node;
+    };
+    const centre = r => {
+      if (![r.left, r.top, r.width, r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) {
+        throw new Error('Invalid control bounds: ' + selector);
+      }
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    };
+    const e = control(), r = e.getBoundingClientRect();
     if (${JSON.stringify(scroll)} && (r.top < 120 || r.bottom > innerHeight - 140)) {
       // Scrolling the page cannot centre a fixed bar or dialog button.
       // Keep the normal scroll for the dialog's scrollable review body.
       const panel = e.parentElement?.closest('#editbar, dialog[open]');
       if (panel && getComputedStyle(panel).position === 'fixed' && !e.closest('.dlg-b') &&
           r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth &&
-          e.contains(document.elementFromPoint(centre.x, centre.y))) return centre;
+          e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))) return centre(r);
       e.scrollIntoView({ block: 'center' });
-      return null;
+      // Re-query after both frames in case the scroll replaced the control.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
+      return centre(control().getBoundingClientRect());
     }
-    return centre;
+    return centre(r);
   })()`);
-  if (point) return point;
-  // Only a scroll needs another pair of frames and a fresh hit point.
-  await settle(page);
-  return controlCentre(page, sel, false);
 }

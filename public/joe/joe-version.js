@@ -2,10 +2,109 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261221022505.0.0",
+    APP_VERSION: "261225091454.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 80,
+    RELEASE_SEQUENCE: 91,
     VERSION_HISTORY: [
+      {
+        version: "261225091454.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-25",
+        title: "Release 91 · #437, #438, #439",
+        changes: [
+          "Release 91: Speed up board fixtures and UI checks and harden browser cleanup and offline writes (#437). Speed up History and Header-Nav CI checks and harden browser cleanup (#438). Speed up signed-out CI and cancel sibling shards on invalid reports (#439). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261225074838.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-25",
+        title: "Release 90 · #434, #435, #436",
+        changes: [
+          "Release 90: Speed up P3, P5 and Results browser checks and harden failure cleanup (#434). Speed up Desk sessions and Settings tests and harden browser cleanup (#435). Speed up Results and Desk tests and harden browser cleanup (#436). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261225052729.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-25",
+        title: "Release 89 · #425, #426, #427, #424, #431, #432",
+        changes: [
+          "Release 89: Speed up browser budget attribution and harden CI probe and quiet-host checks (#425). Speed up Results and static CI tests and harden offline input handling (#426). Speed up P4 and P6 browser checks and harden signed-out runners (#427). Harden release evidence and browser checks, speed up verification tests (#424). Speed up release and workflow checks and harden CI evidence handling (#431). Speed up account and History tests and harden browser cleanup (r132-b) (#432). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261225011941.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-25",
+        title: "Release 88 · #396, #400, #401, #402, #403, #404, #405, #406, #407, #410, #409, #411, #408, #412, #414, #415, #416, #417, #413, #419, #418, #422, #423, #420, #428, #429",
+        changes: [
+          "Release 88: Batch History and Phase B browser checks and harden Desk audits (#396). Speed up History and Settings suites and harden fleet and position checks (#400). Fix P3’s one-second fixture flake and batch Desk browser checks (#401). Speed up P5, History and Settings browser checks and harden teardown (#402). Recover collected CDP promises and harden browser CI (#403). Speed up board and account tests and harden UI and feed edge cases (#404). Speed up server contract and Open result tests and fix stale fixture sockets (#405). Speed up account history tests and harden retention, continuity and endpoint contracts (#406). Speed up board settings and feed tests and harden position claims and v1 validation (#407). Speed up history backfill and static checks and harden offline inputs (#410). Speed up browser budget tests and harden probe validation and quiet waits (#409). Speed up account and signed-out tests and cover retention and layout boundaries (#411). Speed up signed-out CI tests and harden browser sharding, scans and cleanup (#408). Speed up CI fixtures and harden release, preview and browser lock checks (#412). Speed up JoeDesk model and history tests and harden boundary cases (#414). Speed up Desk feed tests and harden board sweep, P6, and browser cleanup (#415). Speed up History and Settings browser checks and harden preview capture (#416). Speed up Results tests and harden fixture and gate validation (#417). Speed up P3/P5 browser fixtures and harden navigation, viewport checks, and cleanup (#413). Harden server history recovery and cut contract test runtime (#419). Harden board settings, fleet validation and gateway health while speeding up CI tests (#418). Speed up browser runner checks and harden CDP, worker reports and cleanup (#422). Speed up Desk and account tests and harden browser checks (r129-b) (#423). Harden JoeDesk contract validation and client feed recovery (#420). Fix shared tooltip teardown in CI and speed up feed and navigation checks (#428). Speed up board sweeps and harden browser preview capture (#429). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261224111726.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-24",
+        title: "Release 87 · #390, #391, #392, #393, #395",
+        changes: [
+          "Release 87: Protect retained history, harden offline writes and batch static checks (#390). Reduce browser CI round trips and harden CDP sessions and worker reports (#391). Overlap long UI and history checks and harden test teardown (#392). Speed up release-set verification and harden smoke checks, browser locks and board sweeps (#393). Speed up Settings, P6, header navigation and term-focus browser checks (r121-a) (#395). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261224070413.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-24",
+        title: "Release 86 · #387, #388",
+        changes: [
+          "Release 86: Speed up P3/P5 browser checks and harden board cleanup (#387). Speed up JoeDesk browser checks and harden reloads, fixtures and focus assertions (#388). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261224002700.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-24",
+        title: "Release 85 · #381, #382, #383, #385",
+        changes: [
+          "Release 85: Batch Chrome screen audits and harden browser CI helpers (#381). Speed up verification and smoke checks, stop cancelled browser lock waiters (#382). Speed up Results, History and P6 CI and tighten browser gate validation (#383). Speed up preview file checks and harden offline adoption and migration (#385). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261223205457.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-23",
+        title: "Release 84 · #364, #367, #365, #370, #371, #372, #376, #379, #378, #369, #368, #373, #374, #375, #377",
+        changes: [
+          "Release 84: Harden client routing, theme persistence, CalVer display, and sign-out handling (#364). Trim redundant frame waits in P4 and interactive browser checks (#367). Harden dashboard workers and keep gaps accurate across long histories (#365). Speed up P3 layout checks and stabilize browser orchestration (#370). Harden long-history recording, recovery and server read consistency (#371). Stabilize Board History timings and speed up P5 and P6 browser checks (#372). Trim redundant browser waits and navigations in Results, Settings and Desk (#376). Speed up Board fixtures, Phase B browser checks and PNG capture (#379). Speed up signed-out browser reloads, P3 navigation and preview CI (#378). Harden Desk and chart rendering for sparse histories and fast filter changes (#369). Preserve retained History through backup and harden release and Results tools (#368). Harden Results for long histories and Settings for concurrent saves (#373). Retain decision history and harden client navigation and fleet writes (#374). Harden fleet audits, atomic storage and replayable history backfills (#375). Harden offline data preparation and speed up release-set verification (#377). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261223102446.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-23",
+        title: "Release 83 · #350, #351, #349, #352, #353, #354, #355, #357, #356, #359, #358, #360, #362, #363, #361",
+        changes: [
+          "Release 83: Events: filter the decision timeline by desk and kind and count matching moments (#350). Speed up signed-out browser snapshots and recovery checks (#351). Stabilize history controls across state polls and delayed renders (#349). Preserve outage edges and desk provenance across history compaction (#352). Summarize pending settings changes and pinpoint validation errors (#353). Speed up browser width sweeps and rebalance P3 pull request workers (#354). Harden Account and History analytics across sparse and long windows (#355). Speed up the P5 Settings width sweep by overlapping resize frames and pointer checks (#357). Preserve backfill gap evidence and harden history storage and diagnostics (#356). Overlap CI preview negatives with the full browser captures (#359). Harden fleet normalization, audit diagnostics and board settings validation (#358). Harden Results, performance and formatting for long, sparse histories (#360). Protect account history during recovery and harden server request handling (#362). Speed up P6 phone checks and Results zone subsets (#363). Harden client polling, worker recovery and sparse board state (#361). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261222092530.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-22",
+        title: "Release 82 · #346, #347",
+        changes: [
+          "Release 82: CI speed: faster ci.yml (r105-a) (#346). Decision timeline in events view (r105-c) (#347). The contract set is unchanged.",
+        ],
+      },
+      {
+        version: "261221211913.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-21",
+        title: "Fix r78 review findings: USD average size, Results coverage window, and History streak",
+        changes: [
+          "Release 81: Fix r78 review findings: USD average size, Results coverage window, and History streak (#343). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261221022505.0.0",
         versionScheme: "inspr-calver-3",

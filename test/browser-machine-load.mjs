@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { captureMachineLoad, captureLoadOwners, assessBudgetCheck, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine } from '../scripts/browser/machine-load.mjs';
-import { TIMING_GUARDS } from '../scripts/browser/budget.mjs';
-import { reportCalibration, calibrationEvidence } from '../scripts/browser/ratio-guard.mjs';
+import { TIMING_GUARDS, reportCalibration, calibrationEvidence } from '../scripts/browser/ratio-guard.mjs';
 import { createGate } from '../scripts/browser/gate.mjs';
 
 test('JOED-197: load owners are the top five by CPU, with only executable names retained', () => {
@@ -18,6 +17,14 @@ test('JOED-197: load owners are the top five by CPU, with only executable names 
   } });
   assert.deepEqual(owners, ['chrome', 'rustc', 'nix', 'python3', 'node']);
   assert.doesNotMatch(owners.join(', '), /[/%=]|private|secret|usr|\d+\.\d+/);
+});
+
+test('load-owner ties at the cutoff use command name regardless of process order', () => {
+  const lines = ['zulu 0.3', 'node 0.1', '/usr/bin/node 0.2', 'beta 0.3', 'alpha 0.3', 'delta 0.3', 'chrome 9.0'];
+  for (const order of [lines, lines.toReversed()]) {
+    const ps = () => ({ status: 0, stdout: order.join('\n') });
+    assert.deepEqual(captureLoadOwners({ platform: 'linux', ps }), ['chrome', 'alpha', 'beta', 'delta', 'node']);
+  }
 });
 
 test('JOED-197: load-owner collection is best effort and unavailable outside Linux', () => {
@@ -157,8 +164,9 @@ test('budget host evidence counts browser executable names without requesting pr
 });
 
 test('budget host evidence distinguishes no browsers from unavailable process inspection', () => {
+  const sampleWith = result => captureMachineLoad({ ps: () => result, platform: 'darwin', cpuList: () => Array(2), load: () => [1, 2, 3] });
   for (const result of [{ status: 1, stdout: '' }, { status: 0, error: new Error('timeout'), stdout: 'chrome' }, { status: null }]) {
-    const sample = captureMachineLoad({ ps: () => result });
+    const sample = sampleWith(result);
     assert.equal(sample.browserProcesses, null);
     const table = machineLoadTable([{ viewport: '1024', phase: 'cold', machineLoad: sample }]);
     assert.match(table, /\| unavailable \|\n$/);
@@ -198,7 +206,8 @@ const fakeCPUFiles = cgroup => new Map([
   [`/sys/fs/cgroup${cgroup === '/' ? '' : cgroup}/cpu.max`, '800000 100000\n'],
 ]);
 const fakeCPUSample = (files, extra = {}) => captureMachineLoad({
-  platform: 'linux', parallelism: () => 4, ps: () => ({ status: 0, stdout: '' }),
+  platform: 'linux', parallelism: () => 4, cpuList: () => Array(8), load: () => [2, 1, 0],
+  ps: () => ({ status: 0, stdout: '' }),
   readFile: (file, encoding) => {
     assert.equal(encoding, 'utf8');
     if (!files.has(file)) throw new Error('unreadable');
@@ -209,6 +218,7 @@ const fakeCPUSample = (files, extra = {}) => captureMachineLoad({
 test('JOED-186 CPU evidence reads the process affinity and its own v2 cgroup quota', () => {
   for (const cgroup of ['/job/worker', '/']) {
     const sample = fakeCPUSample(fakeCPUFiles(cgroup));
+    assert.equal(sample.cpuCount, 8);
     assert.deepEqual(evidenceKeys.map(key => sample[key]), [4, '0-5', cgroup, '800000 100000']);
   }
 });
@@ -273,4 +283,73 @@ test('JOED-186 CPU evidence caps display strings without truncating the quota lo
   assert.equal(rows.length, 5);
   for (const row of rows) assert.equal(row.split('|').length - 2, 24, row);
   assert.match(rows[0], /availableParallelism \| cpusAllowed \| cgroup \| cpuMax/);
+});
+
+test('unavailable process and CPU evidence cannot abort a budget attempt or invent zero load', () => {
+  const unavailable = () => { throw new Error('resource unavailable'); };
+  const sample = captureMachineLoad({ ps: unavailable, cpuList: unavailable, load: unavailable,
+    platform: 'linux', parallelism: () => 4, readFile: unavailable });
+  assert.equal(sample.availableParallelism, 4);
+  assert.equal(sample.browserProcesses, null);
+  assert.equal(sample.cpuCount, null);
+  assert.equal(sample.loadavg, null);
+  assert.match(budgetAttemptLine('Results', { machineLoad: sample }), /load1=unavailable/);
+});
+
+test('missing clocks and empty or malformed load lists are unavailable, polling reads only load1', async () => {
+  for (const load of [() => [], () => '0', () => ({ length: 1, 0: 0 }), () => null]) {
+    const sample = fakeCPUSample(new Map(), { clock: () => new Date(NaN), load });
+    assert.equal(sample.sampledAt, null);
+    assert.equal(sample.loadavg, null);
+    assert.match(machineLoadTable([{ machineLoad: sample }]), /unavailable \| unavailable \| 8 \|/);
+  }
+  const load = () => [1, 2, 3, 4];
+  assert.deepEqual(fakeCPUSample(new Map(), { load }).loadavg, [1, 2, 3]);
+  const values = [1, 2, 3];
+  Object.defineProperty(values, 1, { get() { throw new Error('unneeded interval'); } });
+  const state = { remainingSeconds: 30, failed: false };
+  const wait = await waitForQuietHost({ load: () => values, parallelism: () => 2, now: () => 1,
+    sleep: assert.fail, budget: change => change(state, 'existing') });
+  assert.equal(wait.quiet, true);
+  assert.equal(wait.startLoad1, 1);
+  assert.equal(wait.budgetAfterSeconds, 30);
+  assert.match(quietWaitCells({ waitedSeconds: null, budgetBeforeSeconds: '30', budgetAfterSeconds: -1 }), /^ unavailable \| unavailable \| unavailable \| unavailable \| unavailable \| unavailable \|/);
+});
+
+test('invalid CPU counts cannot classify a busy sample as quiet or excuse a breach', async () => {
+  for (const count of [0, -1, 1.5, '8', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const cpuList = () => ({ length: count }), load = () => [10, 4, 2];
+    const sample = captureMachineLoad({ cpuList, load, platform: 'linux', parallelism: () => count,
+      readFile: () => '', ps: () => null });
+    assert.equal(sample.cpuCount, null);
+    assert.equal(sample.availableParallelism, 'unavailable');
+    for (const parallelism of [null, () => count]) {
+      const state = { remainingSeconds: 30, failed: false };
+      const wait = await waitForQuietHost({ load, cpuList, parallelism, now: () => 0, sleep: assert.fail,
+        budget: change => change(state, 'existing') });
+      assert.equal(wait.threshold, null);
+      assert.equal(wait.quiet, null);
+      assert.deepEqual(state, { remainingSeconds: 30, failed: false });
+      const row = { attempt: 2, attempts: 2, remeasured: true, quietWait: wait, machineLoad: sample };
+      assert.equal(assessBudgetCheck('Board', { taskBudget: false }, row, TIMING_GUARDS).ok, false);
+    }
+  }
+});
+
+test('missing host evidence ends polling, refunds unused time and never excuses a timing breach', async () => {
+  for (const missing of [() => [], () => [NaN], () => [Infinity], () => [-1], () => { throw new Error('load unavailable'); }]) {
+    const state = { remainingSeconds: 30, failed: false };
+    let elapsed = 0;
+    const wait = await waitForQuietHost({
+      load: () => elapsed ? missing() : [40], parallelism: () => 8,
+      budget: change => change(state, 'existing'), now: () => elapsed, sleep: async ms => { elapsed += ms; },
+    });
+    assert.equal(wait.quiet, null);
+    assert.equal(wait.endLoad1, null);
+    assert.deepEqual(state, { remainingSeconds: 25, failed: false });
+    assert.match(quietWaitCells(wait), /5\.0 \| unavailable \| 4/);
+    const row = { attempt: 2, attempts: 2, remeasured: true, quietWait: wait };
+    assert.match(budgetAttemptLine('Results', row), /quiet=unavailable/);
+    assert.equal(assessBudgetCheck('Results', { renderBudget: false }, row, TIMING_GUARDS).ok, false);
+  }
 });

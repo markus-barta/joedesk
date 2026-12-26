@@ -11,8 +11,7 @@ const root = new URL('../', import.meta.url);
 const moduleUrl = file => new URL(`public/joe/${file}`, root);
 function sourceModule(file, revision, modelUrl) {
   const url = moduleUrl(file);
-  const source = revision ? execFileSync('git', ['show', `${revision}:public/joe/${file}`], { cwd: root, encoding: 'utf8' })
-    : readFileSync(url, 'utf8');
+  const source = execFileSync('git', ['show', `${revision}:public/joe/${file}`], { cwd: root, encoding: 'utf8' });
   const absolute = source.replace(/from (['"])(\.[^'"]+)\1/g, (_match, _quote, specifier) => {
     const target = specifier === './results-model.js' && modelUrl ? modelUrl
       : new URL(specifier === './time.mjs' || specifier.startsWith('./contracts/') ? `../../${specifier.slice(2)}` : specifier, url).href;
@@ -21,19 +20,22 @@ function sourceModule(file, revision, modelUrl) {
   return `data:text/javascript,${encodeURIComponent(absolute)}`;
 }
 async function loadPage(revision) {
-  const modelUrl = sourceModule('results-model.js', revision);
-  return { page: await import(sourceModule('results.js', revision, modelUrl)), model: await import(modelUrl) };
+  // preview-dom resolves the shipped imports. Only a historical replay needs
+  // to rewrite sources and embed the model in the renderer's module URL.
+  const modelUrl = revision ? sourceModule('results-model.js', revision) : moduleUrl('results-model.js');
+  const pageUrl = revision ? sourceModule('results.js', revision, modelUrl) : moduleUrl('results.js');
+  return Promise.all([import(pageUrl), import(modelUrl)]);
 }
 const replay = process.env.RESULTS_PAGE_PARENT === '1';
-const { page, model: M } = await loadPage(replay ? 'd848cd0' : null);
+const [page, M] = await loadPage(replay ? 'd848cd0' : null);
 const ALL = ['j', 'joe', 'joel'];
 const rollover = '9999-12-31T23:30:00.000Z';
 const fixture = JSON.parse(readFileSync(new URL('fixtures/results/exact-decimals.json', root), 'utf8'));
 function record(date, closedAt, { partial = false, trackingStart = date, net = '7' } = {}) {
-  const trade = structuredClone(fixture.trades[0]);
-  Object.assign(trade, { id: 'rt-page-date', desk: 'j', symbol: 'KO', openedAt: closedAt, closedAt,
-    grossEur: { amount: net, currency: 'EUR' }, netEur: { amount: net, currency: 'EUR' }, feesEur: { amount: '0', currency: 'EUR' } });
-  trade.fx.observedAt = closedAt;
+  const template = fixture.trades[0];
+  const trade = { ...template, id: 'rt-page-date', desk: 'j', symbol: 'KO', openedAt: closedAt, closedAt,
+    fx: { ...template.fx, observedAt: closedAt }, grossEur: { amount: net, currency: 'EUR' },
+    netEur: { amount: net, currency: 'EUR' }, feesEur: { amount: '0', currency: 'EUR' } };
   const day = structuredClone(fixture.days[0]);
   Object.assign(day, { date, ...(partial ? { coverage: 'partial', partialReasons: ['capture_gap'] } : {}) });
   for (const id of ALL) Object.assign(day.desks[id], { trades: id === 'j' ? 1 : 0,
@@ -45,26 +47,34 @@ function context(value, now) {
   return { now, states: { results: { state: 'fresh', value: { index: ix } } }, feeds: {} };
 }
 function capture(t, target = page) {
-  const before = globalThis.document, state = { ...target.RS }, nodes = new Map();
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'document'), state = { ...target.RS }, nodes = new Map();
   const node = id => {
     if (!nodes.has(id)) nodes.set(id, { innerHTML: '', textContent: '', clientWidth: 0, clientHeight: 0,
       querySelector: () => null, querySelectorAll: () => [] });
     return nodes.get(id);
   };
-  globalThis.document = { querySelector: node, querySelectorAll: () => [], activeElement: null };
-  Object.assign(target.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
-  target.forgetResults();
   let restored = false;
   const restore = () => {
     if (restored) return;
     restored = true;
-    if (before === undefined) delete globalThis.document;
-    else globalThis.document = before;
+    if (before) Object.defineProperty(globalThis, 'document', before);
+    else delete globalThis.document;
     Object.assign(target.RS, state);
+    target.requestResultsRoute('');
     target.forgetResults();
   };
   t.after(restore);
-  const dom = id => htmlDocument(node(id).innerHTML);
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true,
+    value: { querySelector: node, querySelectorAll: () => [], activeElement: null } });
+  Object.assign(target.RS, { period: 'week', anchor: null, sel: null, desk: 'all', cal: null, moved: false });
+  target.forgetResults();
+  // The calendar is queried repeatedly between renders. Reparse only when
+  // the renderer has changed the markup of the panel under inspection.
+  const dom = id => {
+    const panel = node(id);
+    if (panel.parsed?.innerHTML !== panel.innerHTML) panel.parsed = htmlDocument(panel.innerHTML);
+    return panel.parsed;
+  };
   return { node, dom, restore, cell: date => dom('#cal').querySelector(`[data-day="${date}"]`) };
 }
 function select(date, period = 'week') {
@@ -192,6 +202,23 @@ test('JOED-168 page: emitted expanded-year URL restores its selected date', t =>
   assert.equal(page.RS.sel, '10000-01-01');
 });
 
+test('malformed routes cancel pending links without changing the selected day or desk', t => {
+  const c = capture(t), view = { today: '2026-03-01', trackingStart: '2026-01-01' };
+  select('2026-02-28', 'day');
+  page.chooseDesk('joe');
+  const url = '#results?period=day&date=2026-02-28&desk=joe';
+  for (const invalid of ['date=2026-02-29', 'date=2026-02-28%00', 'desk=constructor&period=__proto__']) {
+    assert.equal(page.requestResultsRoute('desk=j'), true);
+    assert.equal(page.requestResultsRoute(invalid), false);
+    assert.equal(page.settleResultsRoute({ ...view, clock: true, ix: {} }), false);
+    assert.equal(page.applyResultsRoute(invalid, view), false);
+    assert.equal(page.resultsUrl(view), url);
+  }
+  assert.equal(page.requestResultsRoute('period=week'), true);
+  c.restore();
+  assert.equal(page.resultsRoutePending(), false);
+});
+
 test('JOED-168 page: December 31 partial warning survives the expanded-year boundary', t => {
   const c = capture(t), ctx = context(record('9999-12-31', '9999-12-31T12:00:00.000Z', { partial: true }), rollover);
   select('9999-12-31');
@@ -214,11 +241,12 @@ test('JOED-168 page: modern output outside the regrouped stats remains byte-iden
     ytd: 'dececa71d0737e39b04851f61743bc2a2517f25c30f7528520d6cefef8f9ef2d',
     all: 'f9912b86fbaebbdca6cd54e44bbbccb262e8c979e972b14ffc4ce90e94669fc1',
   };
+  const value = record('2026-10-14', '2026-10-14T12:00:00.000Z', { trackingStart: '2026-10-01' });
+  const ctx = context(value, '2026-10-14T17:42:22.000Z');
   for (const period of ['day', 'week', 'month', 'ytd', 'all']) {
     const c = capture(t);
     select('2026-10-14', period);
-    const value = record('2026-10-14', '2026-10-14T12:00:00.000Z', { trackingStart: '2026-10-01' });
-    const url = page.renderResults(context(value, '2026-10-14T17:42:22.000Z'));
+    const url = page.renderResults(ctx);
     const output = { url, html: ['#rheroL', '#breakdown', '#cal', '#daypanel', '#curveLegend', '#perLabel', '#calSum'].map(id => c.node(id).innerHTML),
       disabled: ['#prevPer', '#nextPer', '#prevMonth', '#nextMonth'].map(id => c.node(id).disabled) };
     assert.equal(createHash('sha256').update(JSON.stringify(output)).digest('hex'), expected[period], period);
@@ -233,4 +261,52 @@ test('JOED-168 page: modern output outside the regrouped stats remains byte-iden
     }
     c.restore();
   }
+});
+
+test('Results retries an interrupted render and ignores obsolete desk clicks during route changes', t => {
+  const c = capture(t), date = '2026-10-14', now = date + 'T12:00:00.000Z';
+  const ctx = context(record(date, now), now);
+  ctx.feeds.data = { value: { desks: [null, { id: 'joe' }] } };
+  ctx.feeds['fleet-config'] = { value: {} };
+  ctx.states['desks.joe.equity'] = { state: 'fresh', value: { amount: '5000', currency: 'EUR' } };
+  page.requestResultsRoute('period=day&desk=joe');
+  page.chooseDesk('retired');
+  assert.equal(page.resultsRoutePending(), true);
+  const title = c.node('#bdTitle');
+  Object.defineProperty(title, 'textContent', { configurable: true, set() { throw new Error('interrupted'); } });
+  assert.throws(() => page.renderResults(ctx), /interrupted/);
+  delete title.textContent;
+  assert.equal(page.renderResults(ctx), '#results?period=day&date=2026-10-14&desk=joe');
+  assert.equal(title.textContent, 'By desk · today');
+  assert.match(c.dom('#daypanel').textContent, /No trades/);
+  const view = page.resultsView(ctx);
+  for (const [period, desk] of [['week', 'j'], ['all', 'joel'], ['month', 'joe'], ['day', 'j']]) {
+    page.choosePeriod(period, view);
+    page.chooseDesk(desk);
+    assert.equal(page.renderResults(ctx), `#results?period=${period}&date=${date}&desk=${desk}`);
+    assert.equal(c.dom('#daypanel').textContent.includes('KO'), desk === 'j');
+  }
+});
+
+test('Results redraws when the board clock reaches a retained observation without a new feed', async t => {
+  const c = capture(t), date = '2026-10-14', now = date + 'T12:00:00.000Z';
+  const ctx = context(record(date, now), now);
+  const { toColumns } = await import('../public/joe/history-model.js');
+  const row = (second, historyBasis) => ({ t: date + 'T12:00:0' + second + '.000Z',
+    desks: { j: { historyBasis, money: { equity: { amount: '5001', currency: 'EUR' } } } } });
+  ctx.feeds.history = { value: { columns: toColumns([row(0, 'old'), row(1, 'new')]) } };
+  page.chooseDesk('j');
+  page.renderResults(ctx);
+  assert.doesNotMatch(c.dom('#rheroL').querySelector('.say').textContent, /basis changed/);
+  ctx.now = date + 'T12:00:01.000Z';
+  page.renderResults(ctx);
+  assert.match(c.dom('#rheroL').querySelector('.say').textContent, /basis changed/);
+});
+
+test('A future close in the selected month cannot inflate the visible calendar total', t => {
+  const c = capture(t), now = '2026-10-14T12:00:00.000Z';
+  const ctx = context(record('2026-10-15', '2026-10-15T12:00:00.000Z', { trackingStart: '2026-10-01' }), now);
+  page.renderResults(ctx);
+  assert.match(c.dom('#calSum').textContent, /No trades this month/);
+  assert.equal(c.cell('2026-10-15').hasAttribute('disabled'), true);
 });

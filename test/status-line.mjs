@@ -5,21 +5,30 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
+import valid from '../fixtures/valid.json' with { type: 'json' };
 const { statusSentence, statusPresentation, boardHealthPresentation, REASON_COPY } = await import('../public/joe/health.js');
-const { headerHealth, healthPop } = await import('../public/joe/desk.js');
-const { fitStatusLine } = await import('../public/joe/ui.js');
+const { headerHealth, healthPop, deskCard } = await builders('desk.js', ['deskCard']);
+const { fitStatusLine, initTips } = await import('../public/joe/ui.js');
 const { joinUnits } = await import('../public/joe/format.js');
-const { deskCard } = await builders('desk.js', ['deskCard']);
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
 const { panelStates } = await import('../contracts/panel-state.mjs');
 const at = (iso, seconds) => new Date(Date.parse(iso) + seconds * 1000).toISOString();
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
+const tipRules = [...css.matchAll(/\.tip(\.[\w-]+)?\s*\{([^}]+)\}/g)]
+  .map(([, suffix, body]) => [suffix?.slice(1), body.match(/pointer-events:\s*(\w+)\s*;/)?.[1]])
+  .filter(([, value]) => value);
+const { receivedAt, ...payload } = valid.data;
+const accepted = acceptSnapshot('data', payload, null, receivedAt);
+assert.equal(accepted.status, 200);
+const selections = new Map();
 function context(seconds = 9) {
-  const payload = structuredClone(valid.data);
-  delete payload.receivedAt;
-  const feeds = { data: acceptSnapshot('data', payload, null, valid.data.receivedAt) };
-  const now = at(valid.data.receivedAt, seconds);
-  return { feeds, states: panelStates(feeds, now), now };
+  if (!selections.has(seconds)) {
+    const feeds = { data: accepted }, now = at(receivedAt, seconds);
+    selections.set(seconds, { feeds, states: panelStates(feeds, now), now });
+  }
+  // Keep the references between the selected cells and their feed within
+  // each case, without sharing executor or gateway edits across cases.
+  return structuredClone(selections.get(seconds));
 }
 const cases = [
   ['yellow', 'signed-out', 'Signed out — reload to sign in'],
@@ -145,8 +154,8 @@ test('red controls use a short label; the complete sentence stays in the alert, 
     assert.ok(view.label.includes(view.sentence));
     assert.ok(view.alert.startsWith(view.sentence));
     assert.ok(healthPop(ctx, health).includes(view.sentence));
-    assert.match(view.html, new RegExp(`class="status-full">${view.sentence}<`));
-    assert.match(view.html, new RegExp(`class="status-compact">${view.control}<`));
+    assert.ok(view.html.includes(`class="status-full">${view.sentence}<`), reason);
+    assert.ok(view.html.includes(`class="status-compact">${view.control}<`), reason);
   }
 });
 
@@ -203,7 +212,9 @@ test('term tips capture native focus, survive an unrelated Details close, and su
     setAttribute(name, value) { this.attributes[name] = value; }, removeAttribute(name) { delete this.attributes[name]; },
     focus() { if (doc.activeElement !== this) { doc.activeElement = this; emit('focus', this); } },
   });
-  const tips = initTips(), inside = anchor('broker'), outside = anchor('today');
+  const tips = initTips();
+  t.after(tips.cancel);
+  const inside = anchor('broker'), outside = anchor('today');
   assert.equal(captures.get('focus'), true, 'delegated native focus must be captured because it does not bubble');
   const pop = { contains: el => el === inside };
   inside.focus();
@@ -278,9 +289,9 @@ test('term tips capture native focus, survive an unrelated Details close, and su
   assert.deepEqual(TERMS.today, original);
 });
 
-test('JOED-130 Today explanation follows the board clock across DST and midnight with a wrong browser date', async t => {
+test('JOED-130 Today explanation follows the board clock across DST and midnight with a wrong browser date', t => {
   let now = null;
-  const { emit, anchor, tip } = await termTipFixture(t, { now: () => now });
+  const { emit, anchor, tip } = termTipFixture(t, { now: () => now });
   t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-24T12:00:00Z') });
   for (const [serverNow, expected] of [
     [null, '06:00'],
@@ -305,7 +316,7 @@ test('JOED-130 Today explanation follows the board clock across DST and midnight
 
 test('JOED-148 A4: Since start’s explanation states the configured basis and day, never a placeholder or the retired J sentence', async t => {
   let since = null;
-  const { emit, anchor, tip } = await termTipFixture(t, { since: () => since });
+  const { emit, anchor, tip } = termTipFixture(t, { since: () => since });
   const { TERMS } = await import('../public/joe/terms.js');
   const { STARTING_MONEY, SINCE_START } = await import('../public/joe/performance.js');
   const { eur } = await import('../public/joe/format.js');
@@ -334,8 +345,7 @@ test('JOED-148 A4: Since start’s explanation states the configured basis and d
   assert.deepEqual(TERMS.since, original, 'rendering never changes the frozen dictionary');
 });
 
-async function termTipFixture(t, options) {
-  const { initTips } = await import('../public/joe/ui.js');
+function termTipFixture(t, options) {
   const listeners = new Map(), classes = new Set(), frames = [];
   const body = { append(el) { el.parentElement = this; } };
   const tip = { style: {}, parentElement: body, offsetWidth: 200, offsetHeight: 80,
@@ -348,6 +358,11 @@ async function termTipFixture(t, options) {
   const doc = { body, activeElement: null, querySelector: () => tip, getElementById: () => null,
     addEventListener(type, fn) { listeners.set(type, [...listeners.get(type) ?? [], fn]); } };
   const descriptors = new Map();
+  t.after(() => {
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+    }
+  });
   for (const [key, value] of Object.entries({ document: doc, innerWidth: 1000, innerHeight: 800,
     requestAnimationFrame: fn => frames.push(fn),
     addEventListener: (type, fn) => doc.addEventListener(type, fn) })) {
@@ -363,14 +378,9 @@ async function termTipFixture(t, options) {
   };
   // Resolve the real stylesheet's tip hit-testing policy for an overlapping
   // box; Node has no layout engine. Pointer coordinates are supplied by tests.
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   const hit = underneath => {
     let events = 'auto';
-    for (const [, suffix, declarations] of css.matchAll(/\.tip(\.[\w-]+)?\s*\{([^}]+)\}/g)) {
-      if (suffix && !classes.has(suffix.slice(1))) continue;
-      const value = declarations.match(/pointer-events:\s*(\w+)\s*;/)?.[1];
-      if (value) events = value;
-    }
+    for (const [suffix, value] of tipRules) if (!suffix || classes.has(suffix)) events = value;
     return classes.has('on') && events !== 'none' ? tip : underneath;
   };
   const anchor = term => ({ dataset: { term }, attrs: {},
@@ -385,18 +395,13 @@ async function termTipFixture(t, options) {
       if (previous) emit('focusout', previous, { relatedTarget: this });
       emit('focus', this);
     } });
-  const api = initTips(options);
-  t.after(() => {
-    api.hide();
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
-    }
-  });
-  return { emit, anchor, tip, classes, doc, api, hit, frame: () => frames.splice(0).forEach(fn => fn()) };
+  const tips = initTips(options);
+  t.after(tips.cancel);
+  return { emit, anchor, tip, classes, doc, tips, hit, frame: () => frames.splice(0).forEach(fn => fn()) };
 }
 
-for (const width of [1024, 1440, 390]) test(`AC-39 at ${width}: focus survives its native scroll with the pointer at the hero click`, async t => {
-  const { emit, anchor, tip, classes, doc, frame } = await termTipFixture(t);
+for (const width of [1024, 1440, 390]) test(`AC-39 at ${width}: focus survives its native scroll with the pointer at the hero click`, t => {
+  const { emit, anchor, tip, classes, doc, frame } = termTipFixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   globalThis.innerWidth = width;
   globalThis.innerHeight = width === 1024 ? 768 : width === 1440 ? 1000 : 844;
@@ -446,8 +451,8 @@ for (const width of [1024, 1440, 390]) test(`AC-39 at ${width}: focus survives i
   assert.ok(!classes.has('on'), 'a later scroll still dismisses a moved anchor');
 });
 
-test('the initial focus frame yields to pointer movement, outside press and Escape', async t => {
-  const { emit, anchor, tip, classes, frame } = await termTipFixture(t);
+test('the initial focus frame yields to pointer movement, outside press and Escape', t => {
+  const { emit, anchor, tip, classes, frame } = termTipFixture(t);
   const today = anchor('today'), broker = anchor('broker');
   today.focus();
   emit('pointermove', broker, { clientX: 75, clientY: 90 });
@@ -466,8 +471,8 @@ test('the initial focus frame yields to pointer movement, outside press and Esca
   assert.ok(!classes.has('on'), 'an outside press cancels the focus handoff before the control action');
 });
 
-for (const same of [true, false]) test(`after pin and Escape, focusing ${same ? 'the same' : 'another'} term shows its explanation`, async t => {
-  const { emit, anchor, tip, classes, doc } = await termTipFixture(t);
+for (const same of [true, false]) test(`after pin and Escape, focusing ${same ? 'the same' : 'another'} term shows its explanation`, t => {
+  const { emit, anchor, tip, classes, doc } = termTipFixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const first = anchor('today'), next = same ? first : anchor('broker');
   const originalFocus = first.focus;
@@ -495,8 +500,8 @@ for (const same of [true, false]) test(`after pin and Escape, focusing ${same ? 
   }
 });
 
-test('hovering the next term under an unpinned tip immediately shows its own heading', async t => {
-  const { emit, anchor, tip, classes, hit } = await termTipFixture(t);
+test('hovering the next term under an unpinned tip immediately shows its own heading', t => {
+  const { emit, anchor, tip, classes, hit } = termTipFixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const broker = anchor('broker'), halt = anchor('halt'), datafrom = anchor('datafrom');
   halt.getBoundingClientRect = () => ({ left: 50, right: 100, top: 120, bottom: 140 });
@@ -520,8 +525,8 @@ test('hovering the next term under an unpinned tip immediately shows its own hea
   assert.ok(!classes.has('on'), 'moving away from the tip and gap dismisses immediately before dialog Escape');
 });
 
-test('an unpinned tip lets another control receive its press and action, then closes', async t => {
-  const { emit, anchor, tip, classes, doc, hit } = await termTipFixture(t);
+test('an unpinned tip lets another control receive its press and action, then closes', t => {
+  const { emit, anchor, tip, classes, doc, hit } = termTipFixture(t);
   const broker = anchor('broker'), control = { closest: () => null };
   let actions = 0;
   doc.addEventListener('click', event => { if (event.target === control && !event.defaultPrevented) actions++; });
@@ -544,8 +549,8 @@ test('an unpinned tip lets another control receive its press and action, then cl
   assert.equal(hit(control), tip, 'a deliberately pinned tip retains its own hit-testing');
 });
 
-test('an unpinned tip flipped upward leaves the header Details control clear', async t => {
-  const { emit, anchor, tip, doc } = await termTipFixture(t);
+test('an unpinned tip flipped upward leaves the header Details control clear', t => {
+  const { emit, anchor, tip, doc } = termTipFixture(t);
   globalThis.innerHeight = 190;
   const header = { left: 40, right: 300, top: 0, bottom: 58 };
   doc.getElementById = id => id === 'hdrHealth' ? { getBoundingClientRect: () => header } : null;
@@ -553,8 +558,8 @@ test('an unpinned tip flipped upward leaves the header Details control clear', a
   assert.ok(tip.getBoundingClientRect().top >= header.bottom + 8);
 });
 
-test('switching a pinned term clears its old ARIA description through dismissal', async t => {
-  const { emit, anchor, tip, classes, api } = await termTipFixture(t);
+test('switching a pinned term clears its old ARIA description through dismissal', t => {
+  const { emit, anchor, tip, classes, tips } = termTipFixture(t);
   const today = anchor('today'), broker = anchor('broker');
   emit('click', today);
   assert.equal(today.attrs['aria-describedby'], 'tip');
@@ -563,7 +568,7 @@ test('switching a pinned term clears its old ARIA description through dismissal'
   assert.equal(today.attrs['aria-describedby'], undefined, 'Today must not describe itself with Broker content');
   assert.equal(broker.attrs['aria-describedby'], 'tip');
   assert.ok(tip.innerHTML.startsWith('<b>Broker connection</b>'));
-  api.hide();
+  tips.hide();
   assert.ok(!classes.has('on'));
   for (const button of [today, broker]) {
     assert.equal(button.attrs['aria-expanded'], 'false');
@@ -571,8 +576,8 @@ test('switching a pinned term clears its old ARIA description through dismissal'
   }
 });
 
-test('hover tips stay open across the gap and over their content, then dismiss outside the region', async t => {
-  const { emit, anchor, tip, classes, doc } = await termTipFixture(t);
+test('hover tips stay open across the gap and over their content, then dismiss outside the region', t => {
+  const { emit, anchor, tip, classes, doc } = termTipFixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const today = anchor('today'), broker = anchor('broker');
   const text = { parentElement: tip, closest: selector => tip.closest(selector) };
@@ -642,7 +647,6 @@ test('hover tips stay open across the gap and over their content, then dismiss o
   emit('keydown', today, { key: 'Escape' });
   assert.ok(!classes.has('on'), 'Escape also closes a pinned tip');
 
-  const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
   assert.match(css, /\.tip\s*\{[^}]*pointer-events:\s*none\s*;/, 'unpinned tips must let underlying controls receive clicks');
   assert.doesNotMatch(css, /\.tip\.on\s*\{[^}]*pointer-events:\s*auto\s*;/);
   assert.match(css, /\.tip\.pinned\s*\{[^}]*pointer-events:\s*auto\s*;/);

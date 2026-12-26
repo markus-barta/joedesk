@@ -39,6 +39,15 @@ test('the latest recorded close uses that desk’s own net after fees, independe
   assert.equal(summary(ctx, 'joel'), 'No closed trades recorded. No open positions. Watch for new trades in Results.');
 });
 
+test('simultaneous closes use the same last trade in either input order, excluding a later unreported close', () => {
+  const first = { ...trade, closedAt: NOW, id: 'rt-a', symbol: 'FIRST' };
+  const last = { ...trade, closedAt: NOW, id: 'rt-z', symbol: 'LAST' };
+  const future = { ...trade, closedAt: at(NOW, 0.001), id: 'rt-future', symbol: 'FUTURE' };
+  for (const trades of [[first, last, future], [future, last, first]]) {
+    assert.equal(summary(context({ trades })), 'Last recorded trade · LAST closed on Wed 14 Oct 2026 (−€ 1,00). Next, check the open DEMO position.');
+  }
+});
+
 test('missing history, no closes, out-of-window closes and incomplete coverage stay distinct', () => {
   assert.equal(summary(context({ data: null, trades: null })), 'Trade history and positions are unavailable. Check for an update.');
   assert.equal(summary(context({ trades: null })), 'Trade history is unavailable. Next, check the open DEMO position.');

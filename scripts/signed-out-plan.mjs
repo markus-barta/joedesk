@@ -9,11 +9,14 @@ export const nativeAuthPaths = Object.freeze({
 
 const USAGE = 'Signed-out matrix: use --full or --subset, optionally --full --parallel N or --full --shard K/N --report FILE';
 const MAX_SHARDS = 16;
+const CONTROL = /[\x00-\x1f\x7f]/;
+const INVARIANT_SUFFIX = ': cross-shape DOM invariant';
 
 // JOED-190: --parallel N runs the full matrix as N shard processes; --shard K/N
 // is one such process. The subset stays in one process because its cross-shape
 // DOM invariant compares captures across shapes.
 export function parseSignedOutOptions(args) {
+  if (!Array.isArray(args)) throw new Error(USAGE);
   const options = { mode: null, parallel: null, shard: null, report: null };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -22,7 +25,7 @@ export function parseSignedOutOptions(args) {
       options.mode = arg.slice(2);
     } else if (arg === '--parallel' || arg === '--shard' || arg === '--report') {
       const key = arg.slice(2), value = args[++i];
-      if (value === undefined || value.startsWith('--') || options[key] !== null) throw new Error(USAGE);
+      if (typeof value !== 'string' || !value.trim() || CONTROL.test(value) || value.startsWith('--') || options[key] !== null) throw new Error(USAGE);
       options[key] = value;
     } else throw new Error(USAGE);
   }
@@ -48,10 +51,27 @@ export function parseSignedOutArgs(args) {
   return parseSignedOutOptions(args).mode;
 }
 
+// Tags are slash-delimited. Only endpoint paths may contain nested
+// segments. Reserve the warm reason, opaque branch and invariant suffix.
+function validDimension(name, value) {
+  if (name === 'widths') return Number.isSafeInteger(value) && value > 0;
+  if (typeof value !== 'string' || !value || value !== value.trim() || CONTROL.test(value)) return false;
+  if (name === 'endpoints') return !/[?#\\]/.test(value) && value.split('/').every(part => part && part !== '.' && part !== '..');
+  if (value.includes('/')) return false;
+  if (name === 'reasons') return value !== 'null';
+  if (name === 'screens') return !value.endsWith(INVARIANT_SUFFIX);
+  return value !== 'opaque-only';
+}
+
 export function planSignedOutMatrix({ mode = 'full', widths, shapes, reasons, screens, endpoints }) {
   if (!['full', 'subset'].includes(mode)) throw new Error(`Unknown signed-out matrix mode: ${mode}`);
   for (const [name, list] of Object.entries({ widths, shapes, reasons, screens, endpoints })) {
     if (!Array.isArray(list) || !list.length) throw new Error(`Signed-out matrix requires nonempty ${name}`);
+    const values = new Set();
+    for (const value of list) {
+      if (!validDimension(name, value) || values.has(value)) throw new Error(`Signed-out matrix requires distinct, valid ${name}`);
+      values.add(value);
+    }
   }
   const fullShapes = [];
   const sampledReasons = ['refresh_failed', 'feed_not_received'];
@@ -91,28 +111,45 @@ export function planSignedOutMatrix({ mode = 'full', widths, shapes, reasons, sc
 // One check() tag per planned case, in execution order. The browser records
 // the tags it actually checked; shard merges compare against this list.
 export function signedOutCaseTags(plan) {
-  return plan.views.flatMap(view => [
-    ...view.matrix.flatMap(({ shape, reasons }) => reasons.flatMap(reason => plan.screens.map(screen => `${view.width}/${shape}/${reason}/${screen}`))),
-    ...view.opaque.map(({ endpoint, screen }) => `${view.width}/opaque-only/${endpoint}/${screen}`),
-    ...view.invariant.map(({ shape, screen }) => `${view.width}/${shape}/${view.sampledReason}/${screen}: cross-shape DOM invariant`),
-  ]);
+  const tags = [];
+  for (const { width, matrix, opaque, invariant, sampledReason } of plan.views) {
+    for (const { shape, reasons } of matrix) for (const reason of reasons) {
+      const prefix = `${width}/${shape}/${reason}/`;
+      for (const screen of plan.screens) tags.push(prefix + screen);
+    }
+    for (const { endpoint, screen } of opaque) tags.push(`${width}/opaque-only/${endpoint}/${screen}`);
+    for (const { shape, screen } of invariant) tags.push(`${width}/${shape}/${sampledReason}/${screen}${INVARIANT_SUFFIX}`);
+  }
+  return tags;
 }
 
-// Contiguous, balanced split of the full matrix's (width, auth shape) blocks.
-// Every shard repeats its widths' preamble regressions (not counted as cases);
-// a width's opaque-only cases run in the shard that holds its last block, so
-// the shards concatenate to exactly the unsharded execution order.
+// Keep whole widths and the four CI shards' half-width auth blocks when
+// the opaque tail is at most half a shape per width. Otherwise even equal
+// numbers of shapes can be skewed. Balance complete screen sweeps instead.
 export function shardSignedOutPlan(plan, index, count) {
-  if (plan.mode !== 'full') throw new Error('Signed-out shards require the full matrix');
-  const units = plan.views.flatMap((view, v) => view.matrix.map((_, m) => ({ v, m })));
-  if (!Number.isInteger(count) || count < 2 || count > Math.min(MAX_SHARDS, units.length)) throw new Error(`Signed-out shard count must be 2..${Math.min(MAX_SHARDS, units.length)}`);
+  if (plan?.mode !== 'full' || plan.shard) throw new Error('Signed-out shards require the full matrix');
+  const blocks = plan.views.reduce((n, view) => n + view.matrix.length, 0);
+  const limit = Math.min(MAX_SHARDS, blocks);
+  if (!Number.isInteger(count) || count < 2 || count > limit) throw new Error(`Signed-out shard count must be 2..${limit}`);
   if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Signed-out shard index must be 1..${count}`);
-  const lo = Math.floor((index - 1) * units.length / count), hi = Math.floor(index * units.length / count);
-  const views = plan.views.flatMap((view, v) => {
-    const matrix = units.slice(lo, hi).filter(unit => unit.v === v).map(unit => view.matrix[unit.m]);
-    if (!matrix.length) return [];
-    const last = units.findLastIndex(unit => unit.v === v);
-    return [{ ...view, matrix, opaque: last >= lo && last < hi ? view.opaque : [], invariant: [] }];
+  const whole = plan.views.length % count === 0 ||
+    (count === 4 && plan.views.length === 2 && blocks % count === 0 && plan.opaqueCases <= plan.matrixCases / blocks);
+  const units = whole ? blocks : (plan.matrixCases + plan.opaqueCases) / plan.screens.length;
+  const lo = Math.floor((index - 1) * units / count), hi = Math.floor(index * units / count);
+  let end = 0;
+  function take(items, stride = 1) {
+    const start = end;
+    end += items.length / stride;
+    if (end <= lo || start >= hi) return [];
+    return items.slice(Math.max(0, lo - start) * stride, (hi - start) * stride);
+  }
+  const views = plan.views.flatMap(view => {
+    const matrix = whole ? take(view.matrix) : view.matrix.flatMap(entry => {
+      const reasons = take(entry.reasons);
+      return reasons.length ? [{ ...entry, reasons }] : [];
+    });
+    const opaque = whole ? (matrix.length && end <= hi ? view.opaque : []) : take(view.opaque, plan.screens.length);
+    return matrix.length || opaque.length ? [{ ...view, matrix, opaque, invariant: [] }] : [];
   });
   const matrixCases = views.reduce((n, view) => n + view.matrix.reduce((m, entry) => m + entry.reasons.length * plan.screens.length, 0), 0);
   const opaqueCases = views.reduce((n, view) => n + view.opaque.length, 0);
@@ -125,22 +162,66 @@ export function assertSignedOutTransportCoverage(visited, shapes, endpoints) {
   }
 }
 
-// Union of shard reports: each shard ran exactly its planned cases in order,
-// every case of the full plan ran exactly once, and every native auth shape
-// reached every protected transport somewhere.
-export function mergeSignedOutShards(plan, reports, { shapes, endpoints }) {
+// Shards are contiguous slices of the full order. Compute their boundaries
+// once so a bad report can stop siblings as soon as its process closes.
+export function prepareSignedOutMerge(plan, count, { shapes, endpoints }) {
+  const first = shardSignedOutPlan(plan, 1, count);
+  // Snapshot the requirements before launch. A caller dropping a shape or
+  // endpoint while the browsers run must not narrow the final coverage check.
+  const requiredShapes = new Set(plan.shapes), transports = new Set(plan.views[0].opaque.map(row => row.endpoint));
+  for (const [name, supplied, expected] of [['shapes', shapes, requiredShapes], ['endpoints', endpoints, transports]]) {
+    const actual = new Set(Array.isArray(supplied) ? supplied : []);
+    if (supplied?.length !== expected.size || [...expected].some(value => !actual.has(value))) {
+      throw new Error(`Signed-out transport ${name} differ from plan`);
+    }
+  }
+  const allowed = new Set(shapes.flatMap(shape => endpoints.map(endpoint => `${shape}/${endpoint}`)));
   const expected = signedOutCaseTags(plan);
   if (new Set(expected).size !== expected.length) throw new Error('Signed-out plan tags must be unique');
-  const seen = new Map();
-  reports.forEach((report, i) => {
-    const label = `${i + 1}/${reports.length}`;
-    if (report?.schema !== 'joedesk.signed-out-shard.v1' || report.shard !== label) throw new Error(`shard ${label}: missing or foreign report`);
-    const planned = signedOutCaseTags(shardSignedOutPlan(plan, i + 1, reports.length));
-    if (report.caseCount !== planned.length || JSON.stringify(report.tags) !== JSON.stringify(planned)) throw new Error(`shard ${label}: did not execute exactly its planned cases in order`);
-    for (const tag of report.tags) seen.set(tag, (seen.get(tag) ?? 0) + 1);
+  let position = 0;
+  const ranges = Array.from({ length: count }, (_, i) => {
+    const { caseCount } = i ? shardSignedOutPlan(plan, i + 1, count) : first;
+    const start = position;
+    position += caseCount;
+    return { start, caseCount };
   });
-  for (const tag of expected) if (seen.get(tag) !== 1) throw new Error(`${tag}: must run exactly once across shards (ran ${seen.get(tag) ?? 0})`);
-  if (seen.size !== expected.length) throw new Error('an unplanned signed-out case ran');
-  assertSignedOutTransportCoverage(new Set(reports.flatMap(report => report.visited)), shapes, endpoints);
-  return expected.length;
+  if (position !== expected.length || position !== plan.caseCount) throw new Error('every planned case must run exactly once across shards');
+  const visited = new Set(), received = new Set();
+  function accept(index, report) {
+    const label = `${index}/${count}`;
+    if (!Number.isInteger(index) || index < 1 || index > count || received.has(index) ||
+        report?.schema !== 'joedesk.signed-out-shard.v1' || report.shard !== label) {
+      throw new Error(`shard ${label}: missing or foreign report, or duplicate shard`);
+    }
+    const { start, caseCount } = ranges[index - 1];
+    if (report.caseCount !== caseCount || !Array.isArray(report.tags) || report.tags.length !== caseCount) {
+      throw new Error(`shard ${label}: expected ${caseCount} planned cases, received ${Array.isArray(report.tags) ? report.tags.length : 'no'} tags (declared ${report.caseCount})`);
+    }
+    for (let j = 0; j < caseCount; j++) {
+      if (report.tags[j] !== expected[start + j]) {
+        throw new Error(`shard ${label}: planned cases out of order at #${j + 1}, expected ${expected[start + j]}`);
+      }
+    }
+    if (!Array.isArray(report.visited)) throw new Error(`shard ${label}: missing transport visits`);
+    const local = new Set();
+    for (const visit of report.visited) {
+      if (!allowed.has(visit) || local.has(visit)) throw new Error(`shard ${label}: invalid or duplicate transport visit`);
+      local.add(visit);
+    }
+    for (const visit of local) visited.add(visit);
+    received.add(index);
+  }
+  function finish() {
+    if (received.size !== count) throw new Error('every planned case must run exactly once across shards');
+    assertSignedOutTransportCoverage(visited, requiredShapes, transports);
+    return expected.length;
+  }
+  return { accept, finish };
+}
+
+export function mergeSignedOutShards(plan, reports, options) {
+  if (!Array.isArray(reports) || reports.length < 2) throw new Error('Signed-out merge requires at least two shard reports');
+  const merge = prepareSignedOutMerge(plan, reports.length, options);
+  for (const [i, report] of reports.entries()) merge.accept(i + 1, report);
+  return merge.finish();
 }

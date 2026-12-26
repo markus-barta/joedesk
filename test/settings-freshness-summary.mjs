@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
-import { at, valid } from '../scripts/browser/board.mjs';
+import { at, now, boardFeeds as sample } from './board-http-fixture.mjs';
 
 const { freshnessRows, freshnessSummary } = await import('../public/joe/settings-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 
-const now = valid.data.receivedAt;
-function sample() {
-  const feeds = Object.fromEntries(['data', 'history', 'results', 'fleet-config']
-    .map(key => [key, { value: structuredClone(valid[key]), reason: null }]));
-  feeds['fleet-config'].receivedAt = at(now, -3 * 86400);
-  return feeds;
-}
 const context = feeds => ({ feeds, now, states: boardStates(feeds, now) });
 const select = feeds => freshnessSummary(freshnessRows(context(feeds)));
 
@@ -61,10 +54,13 @@ test('Sign-out suppresses cached counts and problems on either session or feed e
 });
 
 test('The freshness heading updates its text and tone with the five rows', async t => {
-  const previous = globalThis.document;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const doc = htmlDocument('');
   globalThis.document = doc;
-  t.after(() => { globalThis.document = previous; });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'document', previous);
+    else delete globalThis.document;
+  });
   const { freshnessSection, renderFreshness } = await builders('settings.js', ['freshnessSection', 'renderFreshness']);
   doc.innerHTML = freshnessSection();
   const summary = doc.querySelector('.sec-head #freshnessSummary');

@@ -1111,3 +1111,88 @@ test('JOED-158 caption audit: accept only a whole fixed reserve with complete ac
     el.getAttribute = () => 'true'; assert.equal(audit.clipping().length, 1, 'hidden accessible text fails');
   }
 });
+
+test('Desk counts supported cards once and keeps incomplete snapshots readable', () => {
+  const snapshot = snapshotAt(NOW), joe = { ...snapshot.desks[1], state: 'working', heartbeatAt: NOW };
+  const future = { id: 'later', state: 'working' };
+  const partial = { ...snapshot, desks: [null, joe, future, joe] };
+  delete partial.safety;
+  delete partial.source;
+  const ctx = context(NOW, { data: partial, results: false });
+  const doc = htmlDocument(desk.desksEyebrow(partial));
+  assert.equal(doc.querySelector('#desksSub').textContent, '1 of 3 working');
+  assert.equal(desk.carriesCheckIns(partial), true);
+  assert.match(desk.compactDesk(ctx, 'j'), /Not reported/);
+  assert.match(deskCard(ctx, 'j'), /Desk not reported in this snapshot/);
+  assert.match(deskCard(ctx, 'joe'), /Working/);
+  const health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
+  const details = desk.healthPop(ctx, health);
+  assert.match(details, /Emergency stop<\/dt><dd>Not reported/);
+  assert.doesNotMatch(details, /undefined|NaN/);
+  for (const desks of [undefined, {}, []]) {
+    const data = { ...snapshot, desks };
+    const board = context(NOW, { data, results: false });
+    assert.equal(desk.carriesCheckIns(data), false);
+    assert.match(desk.compactDesk(board, 'joe'), /Not reported/);
+    assert.match(deskCard(board, 'joe'), /Desk not reported/);
+    assert.doesNotMatch(desk.desksEyebrow(data), /undefined|NaN/);
+  }
+  assert.equal(partial.desks[0], null, 'the accepted snapshot was not rewritten');
+});
+
+test('Desk keeps undated snapshots and sparse desk lists readable', async () => {
+  const { healthFacts, dayMethodLabel } = await builders('desk.js', ['healthFacts', 'dayMethodLabel']);
+  const data = snapshotAt(NOW);
+  delete data.desks[0];
+  data.generatedAt = undefined;
+  data.positions.observedAt = 'invalid';
+  data.safety.gateway.checkedAt = 'invalid';
+  const ctx = context(NOW, { data, results: false });
+  const health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now);
+  assert.match(deskCard(ctx, 'joe'), /Joe/);
+  assert.match(healthFacts(ctx, health), /Data time unknown/);
+  const pop = desk.healthPop(ctx, health);
+  assert.match(pop, /Data time unknown/);
+  assert.match(pop, /no check reported/);
+  assert.doesNotMatch(desk.positionsHtml(ctx).html, /undefined|NaN/);
+  assert.equal(dayMethodLabel({ status: 'available', periodStart: 'invalid', method: 'sod-virtual-equity' }), 'Counted from the start of the day');
+});
+
+test('an incomplete position stays visible without a confirmed size or a fabricated desk result', () => {
+  const ctx = context();
+  ctx.feeds['fleet-config'] = { value: {} };
+  const bad = { desk: 'joe', scope: 'stage0', quantity: 'bad', marketValue: money(12) };
+  const good = { desk: 'joe', symbol: 'ABC', scope: 'stage0', quantity: '2', marketValue: money(40) };
+  const cell = ctx.states.positions = { state: 'fresh', value: [bad, good, { ...good, quantity: '0' }] };
+  const { sub, html } = desk.positionsHtml(ctx);
+  assert.equal(sub, '2 open');
+  assert.doesNotMatch(html, /undefined|NaN|>bad</);
+  assert.match(html, /aria-label="Quantity: [^"]+">—/);
+  assert.equal(desk.deskOpen(cell, 'joe'), null);
+  assert.deepEqual(desk.deskFacts(ctx).view.positions, [good]);
+  assert.equal(bad.quantity, 'bad');
+});
+
+test('unknown position desks have a neutral badge and incomplete money has a named dash', () => {
+  const ctx = context();
+  const extra = ['constructor', '__proto__', 'next<desk>', undefined].map((id, i) => ({
+    desk: id, symbol: 'ABC' + i, scope: 'stage0', side: 'long', quantity: '2',
+    updatedAt: 'bad date', mark: {}, openPnl: { amount: 'invalid', currency: 'EUR' }, marketValue: money(12),
+  }));
+  ctx.states.positions = { state: 'fresh', value: extra };
+  const { sub, html } = desk.positionsHtml(ctx);
+  assert.equal(sub, '4 open · 4 not matched to a desk');
+  assert.doesNotMatch(html, /var\(--desk-|undefined|NaN|<desk>|function Object/);
+  assert.match(html, /next&lt;desk&gt;/);
+  const doc = htmlDocument(html);
+  assert.equal(doc.querySelectorAll('.c-open .position-value').length, 4);
+  assert.match(doc.querySelector('.c-open .position-value').getAttribute('aria-label'), /Open result/);
+  assert.equal(doc.querySelectorAll('.c-px .position-value').length, 4);
+  assert.equal(desk.positionCounts(ctx.states).all, 0);
+  for (const value of [{}, { amount: 'invalid', currency: 'EUR' }, { amount: '12' }]) {
+    const cell = desk.cellView({ value }, 'day', { label: 'Today' });
+    assert.equal(cell.units, null);
+    assert.equal(cell.n, null);
+    assert.match(cell.html, /aria-label="Today: [^"]+">—/);
+  }
+});

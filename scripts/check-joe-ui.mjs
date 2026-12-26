@@ -3,19 +3,54 @@
 // be read from source, the read-only transport with its one paper write, and
 // the term dictionary. The browser gates (scripts/browser-p3/p4/p5.mjs) check
 // the rendered pages; P5 also proves the write at the network layer.
+import { isUtf8 } from "node:buffer";
+import { constants, realpathSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../public/joe/", import.meta.url));
-const names = (await readdir(root)).filter(name => /\.(js|css|html)$/.test(name) && name !== "joe-version.js");
-const sources = await Promise.all(names.map(async name => [name, await readFile(join(root, name), "utf8")]));
+// The package check has already listed the board, verified the assets and
+// read app.js and index.html. Standalone needs only this CLI and the board.
+const root = fileURLToPath(new URL("../public/joe", import.meta.url));
+const standalone = import.meta.main ?? (process.argv[1] && process.argv[1] !== '-' && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url));
+const shared = standalone ? null : (await import('./check-static.mjs')).staticCheck('check-joe-ui');
+function fail(message) {
+  console.error('check-joe-ui: ' + message);
+  process.exit(1);
+}
+async function boardEntries() {
+  if (shared) return shared.list('public/joe', { withFileTypes: true });
+  try {
+    if (realpathSync.native(root) !== root) fail('public/joe: real directory required');
+    return await readdir(root, { withFileTypes: true });
+  } catch { fail('public/joe: cannot list board files'); }
+}
+const listing = await boardEntries();
+const entries = listing.filter(({ name }) => /\.(js|css|html)$/.test(name) && name !== "joe-version.js")
+  .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+const names = entries.map(entry => entry.name);
+async function readSources() {
+  if (shared) return shared.read(names.map(name => 'public/joe/' + name));
+  const flag = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  for (const entry of entries) if (!entry.isFile()) fail(`${entry.name}: regular file required`);
+  const reads = await Promise.allSettled(names.map(name => readFile(join(root, name), { flag })));
+  return reads.map(({ status, value }, i) => {
+    if (status === 'rejected') fail(`${names[i]}: cannot read source`);
+    if (!isUtf8(value)) fail(`${names[i]}: invalid UTF-8`);
+    return value.toString('utf8');
+  });
+}
+const texts = await readSources();
+const sources = names.map((name, i) => [name, texts[i]]);
 const files = Object.fromEntries(sources);
+for (const name of ['app.css', 'index.html', 'terms.js', 'host.js'])
+  if (!files[name]?.trim()) fail(`${name}: nonempty source required`);
 const modules = sources.filter(([name]) => name.endsWith(".js"));
 const failures = [];
 const required = (ok, message) => { if (!ok) failures.push(message); };
 
 const GLYPHS = /[▲▼►◄✓✔✕✖★☆⚠ⓘ◷⏸⛔→←↑↓↗↘•›‹»«÷]/;
+const COPY_MARKER = /\b(TODO|FIXME|HOSTD-\d+|JOED-\d+|NIX-\d+|OPS-\d+)\b/;
 for (const [name, text] of sources) {
   const glyph = text.match(GLYPHS)?.[0];
   required(!glyph, `${name}: text glyph used as an icon (${glyph})`);
@@ -60,8 +95,9 @@ for (const [name, text] of modules) {
     './board-settings-validation.js': ['validateBoardSettings'],
     './board-settings-write.js': ['accountStart', 'boardSettingsState', 'refreshBoardSettings', 'onBoardSettingsChange'],
   };
-  required(readExports.length === 2 && readExports.every(([, names, path]) =>
-    expected[path] && JSON.stringify(names.split(',').map(name => name.trim()).sort()) === JSON.stringify([...expected[path]].sort())) &&
+  required(readExports.length === 2 && new Set(readExports.map(([, , path]) => path)).size === 2 &&
+    readExports.every(([, names, path]) => Object.hasOwn(expected, path) &&
+      JSON.stringify(names.split(',').map(name => name.trim()).sort()) === JSON.stringify([...expected[path]].sort())) &&
     facade.replace(/export\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]\s*;/g, '').trim() === '',
     'board-settings.js: only Settings may access saves; the page facade exports only the named read APIs and validation');
   const display = files[DISPLAY_WRITER] ?? '';
@@ -83,9 +119,15 @@ for (const [name, text] of modules) {
   for (const [, key] of text.matchAll(/localStorage\.(?:getItem|setItem|removeItem)\(([^)]+)\)/g)) {
     required(/THEME_KEY|OBSERVED_EVENTS_KEY|PREVIEW_KEY|joe-board-theme-v1/.test(key) || name === 'chart.js' && /^(CHART_AXES_KEY|CHART_HINT_KEY)\b/.test(key), `${name}: only theme, observed events, the fleet settings draft and the charts' vertical axis and first-visit hint use browser storage (${key})`);
   }
-  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  // Only block comments can join two halves of a marker. Line comments
+  // leave the line break, so most modules need no line or quote scan.
+  const joined = text.includes('/*') ? text.replace(/\/\*[\s\S]*?\*\//g, '') : text;
+  if (!COPY_MARKER.test(joined)) continue;
+  const code = joined.replace(/^\s*\/\/.*$/gm, '').replace(/\s\/\/ .*$/gm, '');
+  if (!COPY_MARKER.test(code)) continue;
   for (const [, quote, body] of code.matchAll(/(['"`])((?:(?!\1)[^\\]|\\.)*)\1/g)) {
-    required(!/\b(TODO|FIXME|HOSTD-\d+|JOED-\d+|NIX-\d+|OPS-\d+)\b/.test(body) || name === "terms.js" && /OPS-266/.test(body), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
+    const copy = name === "terms.js" ? body.replace(/\bOPS-266\b/g, '') : body;
+    required(!COPY_MARKER.test(copy), `${name}: implementer string in copy (${quote}${body.slice(0, 40)})`);
   }
 }
 // None of these markers can span the newline between files.
@@ -97,20 +139,39 @@ const model = files['settings-model.js'] ?? '';
 required(/PREVIEW_KEY = 'joe-fleet-config-preview-v1'/.test(model), "settings-model.js: the draft keeps today's browser key");
 required(/KEEP_FLOOR = Object\.freeze\(\['SXR8', 'TSLA'\]\)/.test(model) && /candidate\.mode = 'paper'/.test(model), "settings-model.js: the kept-holdings floor is SXR8 and TSLA, and a candidate is always paper");
 
-const { TERMS } = await import(pathToFileURL(join(root, "terms.js")).href);
+// Both modules are self-contained. Evaluate the checked bytes so a second
+// filesystem read cannot substitute a different dictionary or host gate.
+const modulesToLoad = ['terms.js', 'host.js'];
+const loaded = await Promise.allSettled(modulesToLoad.map(name =>
+  import('data:text/javascript;base64,' + Buffer.from(files[name]).toString('base64'))));
+for (const [i, result] of loaded.entries()) {
+  if (result.status === 'rejected') fail(`${modulesToLoad[i]}: invalid UI module`);
+}
+const [{ value: { TERMS } }, { value: { isCanonicalJoeHost } }] = loaded;
+if (!TERMS || typeof TERMS !== 'object' || Array.isArray(TERMS)) fail('terms.js: invalid term dictionary');
+if (typeof isCanonicalJoeHost !== 'function') fail('host.js: invalid host gate');
 const used = new Set();
 for (const [, text] of [...modules, ["index.html", files["index.html"]]]) {
   for (const [, key] of text.matchAll(/(?:term|learnBtn|scopeInfo)\('([a-z0-9]+)'/g)) used.add(key);
   for (const [, key] of text.matchAll(/data-term="([a-z0-9]+)"/g)) used.add(key);
 }
-for (const key of used) required(TERMS[key], `term "${key}" has no explanation`);
+for (const key of used) {
+  const term = Object.hasOwn(TERMS, key) && TERMS[key];
+  required(Array.isArray(term) && typeof term[1] === 'string' && term[1].trim(), `term "${key}" has no explanation`);
+}
 
-const { isCanonicalJoeHost } = await import(pathToFileURL(join(root, "host.js")).href);
-required(isCanonicalJoeHost("cs0.barta.cm") && isCanonicalJoeHost("hsb1.lan") && !isCanonicalJoeHost("example.com"), "host gate: the production host is canonical");
+try {
+  required(isCanonicalJoeHost("cs0.barta.cm") === true && isCanonicalJoeHost("hsb1.lan") === true &&
+    isCanonicalJoeHost("example.com") === false, "host gate: the production host is canonical");
+} catch { fail('host.js: invalid host gate'); }
 
-const kept = files["desk.js"].slice(files["desk.js"].indexOf("function keptHtml"), files["desk.js"].indexOf("const chartKeys"));
-const row = kept.slice(kept.indexOf("data-keep"));
-required(!/<button|<a |term\(|title=|href=|tabindex|role=/.test(row), "kept rows stay inert");
+const desk = files["desk.js"] ?? "";
+const kept = desk.indexOf("function keptHtml");
+const marker = desk.indexOf("data-keep", kept);
+const row = desk.lastIndexOf("<", marker);
+const end = desk.indexOf("const chartKeys", kept);
+required(kept >= 0 && row >= kept && marker > row && end > marker && desk.startsWith("data-keep=", marker) &&
+  !/<button|<a |term\(|title=|href=|tabindex|role=/.test(desk.slice(row, end)), "kept rows stay inert");
 
 if (failures.length) { console.error(failures.map(f => `check-joe-ui: ${f}`).join("\n")); process.exit(1); }
 console.log(JSON.stringify({ ok: true, files: names.length, terms: used.size }, null, 2));

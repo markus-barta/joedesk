@@ -9,12 +9,15 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { validateContract } from '../contracts/index.mjs';
-const { boardStates } = await import('../public/joe/board-state.js');
-const { cellReason } = await import('../public/joe/health.js');
-const { timeHMS } = await import('../public/joe/format.js');
-const { PUSHER_STATUS, diffDesk, createObservedEvents, withoutPusherStatus, OBSERVED_EVENTS_KEY } = await import('../public/joe/events.js');
-const { positionsHtml, keptHtml, positionSectionReason, disclosureProblem, rowProblems } = await import('../public/joe/desk.js');
-const { deskCard, sharedDayNote } = await builders('desk.js', ['deskCard', 'sharedDayNote']);
+import { PANELS } from '../contracts/panel-state.mjs';
+// Start the independent imports together after preview-dom installs its hooks.
+const [{ boardStates }, { cellReason }, { timeHMS },
+  { PUSHER_STATUS, diffDesk, createObservedEvents, withoutPusherStatus, OBSERVED_EVENTS_KEY },
+  { positionsHtml, keptHtml, positionSectionReason, disclosureProblem, rowProblems },
+  { deskCard, sharedDayNote }] = await Promise.all([
+  import('../public/joe/board-state.js'), import('../public/joe/health.js'), import('../public/joe/format.js'),
+  import('../public/joe/events.js'), import('../public/joe/desk.js'), builders('desk.js', ['deskCard', 'sharedDayNote']),
+]);
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).data;
 
 // The sentences the producer writes into `action` (v2-exact-values.mjs
@@ -31,12 +34,18 @@ function liveRow(symbol, desk, position, price, currency, scope = 'stage0') {
     mark: { amount: String(price), currency }, marketValue: { amount: (position * price).toFixed(2), currency },
     dayPnl: null, openPnl: { amount: (position * 0.31).toFixed(2), currency }, updatedAt: valid.receivedAt, reasons: { dayPnl: 'not_exact_yet' } };
 }
-function liveSnapshot(edit = null) {
+// Build the common producer shape once. Edits and validation still run on
+// independent, freshly parsed wire documents.
+const liveText = (() => {
   const data = structuredClone(valid);
   data.source.label = 'hsb0 joe-board-pusher (paper Gateway projection)';
   for (const desk of data.desks) { desk.action = SENTENCES[0]; delete desk.learning; delete desk.heartbeatAt; }
   data.positions.rows = [liveRow('NVDA', 'j', 5, 181.2, 'USD'), liveRow('AMD', 'joel', -12, 142.07, 'USD'), liveRow('KO', 'joel', 3, 70.12, 'USD'),
     liveRow('SXR8', null, 20, 612.4, 'EUR', 'keep'), liveRow('TSLA', null, 1, 441.2, 'USD', 'keep')];
+  return JSON.stringify(data);
+})();
+function liveSnapshot(edit = null) {
+  const data = JSON.parse(liveText);
   if (edit) edit(data);
   const check = validateContract('data', data);
   assert.ok(check.ok, JSON.stringify(check.errors?.slice(0, 3)));
@@ -52,6 +61,59 @@ const store = (events = null) => {
 };
 const at = seconds => new Date(Date.parse(valid.generatedAt) + seconds * 1000).toISOString();
 const snapshot = (seconds, desks) => ({ generatedAt: at(seconds), source: { label: 'paper' }, desks });
+
+test('partial snapshots and malformed retained panels cannot supply fresh money or empty position counts', () => {
+  const data = liveSnapshot(), now = data.receivedAt;
+  const key = 'desks.j.equity';
+  const partial = { ...data, desks: [{ ...data.desks[0], money: { equity: { amount: '', currency: 'EUR' } } }, null, data.desks[2]] };
+  const states = context(partial).states;
+  assert.equal(states[key].reason, 'contract_invalid');
+  assert.equal(states[key].value, null);
+  assert.equal(states['today.equity'].value, null);
+  assert.equal(states['desks.joel.equity'].state, 'fresh');
+  const unavailable = { ...data, safety: {} };
+  const prior = { [key]: { value: data.desks[0].money.equity, valueReceivedAt: { toString: null } } };
+  const untrusted = boardStates({ data: { value: unavailable } }, now, prior)[key];
+  assert.equal(untrusted.valueReceivedAt, null);
+  assert.equal(untrusted.ageSeconds, null);
+  assert.equal(untrusted.value, null);
+  for (const bad of [NaN, Infinity, {}, [null], Array(1), [{ symbol: '' }]]) {
+    const previous = { positions: { value: bad, valueReceivedAt: now }, [key]: { value: bad, valueReceivedAt: now } };
+    const selected = boardStates({ data: { value: unavailable } }, now, previous);
+    for (const name of [key, 'positions']) {
+      assert.equal(selected[name].value, null);
+      assert.equal(selected[name].reason, 'contract_invalid');
+    }
+  }
+  const empty = { ...data, positions: { ...data.positions, rows: [] } };
+  assert.deepEqual(context(empty).states.positions.value, []);
+  assert.equal(context({ ...data, positions: {} }).states.positions.value, null);
+  assert.equal(data.positions.rows.length, 5);
+});
+
+test('partial feeds and invalid receipts leave every board panel with a finite or unknown age', () => {
+  const now = valid.receivedAt;
+  for (const data of [null, {}, { desks: [null, { id: 'j' }], positions: { rows: [null] } }]) {
+    const states = boardStates({ data: { value: data }, 'fleet-config': { value: {} } }, now, null);
+    assert.deepEqual(Object.keys(states), PANELS);
+    for (const cell of Object.values(states)) assert.ok(cell.ageSeconds === null || Number.isFinite(cell.ageSeconds));
+    assert.equal(states.positions.value, null);
+    assert.equal(states['fleet-config'].state, 'broken');
+  }
+  for (const invalid of [NaN, '', null, '2026-02-30T00:00:00.000Z']) {
+    const previous = { halt: { value: false, valueReceivedAt: invalid } };
+    const retained = boardStates({ data: { reason: 'refresh_failed' } }, now, previous).halt;
+    assert.equal(retained.ageSeconds, null);
+    assert.equal(retained.valueReceivedAt, null);
+    const halt = context({ ...valid, receivedAt: invalid, safety: { halt: false } }, now).states.halt;
+    assert.equal(halt.state, 'broken');
+    assert.equal(halt.value, null);
+  }
+  for (const halt of [NaN, Infinity]) {
+    assert.equal(context({ ...valid, safety: { halt } }).states.halt.value, null);
+    assert.equal(boardStates({ data: { reason: 'refresh_failed' } }, now, { halt: { value: halt, valueReceivedAt: now } }).halt.value, null);
+  }
+});
 
 test('JOED-206 desk changes: the pusher’s valuation sentences are never a desk change', () => {
   assert.deepEqual([...PUSHER_STATUS], SENTENCES, 'the producer’s whole vocabulary, in one list');
@@ -137,7 +199,8 @@ test('JOED-206 positions: priced rows whose only null is Today’s result keep t
   assert.equal(ctx.states.positions.state, 'fresh');
   assert.equal(positionSectionReason(ctx.states.positions), null);
   assert.equal(positionSectionReason(ctx.states.kept), null);
-  const positions = htmlDocument(positionsHtml(ctx).html), kept = htmlDocument(keptHtml(ctx));
+  const { html, dayNote } = positionsHtml(ctx);
+  const positions = htmlDocument(html), kept = htmlDocument(keptHtml(ctx));
   assert.equal(words(positions.querySelector('.pstate')), `Up to date · prices from ${observed}`);
   assert.equal(words(kept.querySelector('.pstate')), 'Worth € 12.248,00 and $ 441,20 now.');
   for (const doc of [positions, kept]) {
@@ -145,7 +208,6 @@ test('JOED-206 positions: priced rows whose only null is Today’s result keep t
     assert.equal(doc.querySelector('.pstate').dataset.state, 'fresh');
     assert.equal(doc.querySelector('.pstate .st').getAttribute('class'), 'st ok', 'the panel’s own tick');
   }
-  const dayNote = positionsHtml(ctx).dayNote;
   assert.match(dayNote, /Today’s result is not exact for any holding in this list/);
   assert.equal(sharedDayNote(ctx.states.kept, ctx.states.kept.value), dayNote);
   const rows = [...positions.querySelectorAll('.prow[data-desk]'), ...kept.querySelectorAll('.prow[data-keep]')];
@@ -170,7 +232,10 @@ test('JOED-206 positions: a reason the prices share still leads the section; Tod
   const doc = htmlDocument(positionsHtml(stale).html);
   assert.equal(positionSectionReason(stale.states.positions), cellReason('position_stale'));
   assert.equal(words(doc.querySelector('.pstate')), 'Prices unavailable · position update is old');
-  for (const row of doc.querySelectorAll('.prow[data-desk]')) assert.equal(words(row.querySelector('.position-reasons')), 'Today’s result: not exact');
+  const rows = doc.querySelectorAll('.prow[data-desk]');
+  assert.deepEqual(rows.map(row => row.querySelector('.name b').textContent), ['NVDA', 'AMD', 'KO'],
+    'both stale callbacks and the priced holding are shown');
+  for (const row of rows) assert.equal(words(row.querySelector('.position-reasons')), 'Today’s result: not exact');
   // Every field withheld for one reason (an outage, or the feed before exact
   // values): the reason is the section's, and each row keeps "Today’s result: —".
   const withheld = context(liveSnapshot(data => {
@@ -265,16 +330,19 @@ test('JOED-207 positions: every desk row names its Open result figure; kept rows
   }));
   const doc = htmlDocument(positionsHtml(ctx).html);
   const rows = [...doc.querySelectorAll('.prow:not(.hd)')];
-  assert.deepEqual(rows.map(r => r.querySelector('.name b').textContent), ['NVDA', 'AMD', 'KO']);
-  for (const row of rows) {
+  const symbols = rows.map(r => r.querySelector('.name b').textContent);
+  assert.deepEqual(symbols, ['NVDA', 'AMD', 'KO']);
+  const open = new Map();
+  for (const [i, row] of rows.entries()) {
     const cells = row.querySelectorAll('.c-open');
-    assert.equal(cells.length, 1, 'one Open result cell per row');
+    assert.equal(cells.length, 1, `${symbols[i]} must have one Open result cell`);
+    open.set(symbols[i], cells[0]);
     const cap = cells[0].firstElementChild;
     assert.equal(cap.getAttribute('class'), 'open-cap', 'the label leads the cell');
     assert.equal(cap.textContent, 'Open result');
     assert.equal(cap.getAttribute('aria-hidden'), 'true', 'the figure or reasoned dash owns the accessible name');
   }
-  const cell = symbol => rows.find(r => r.querySelector('.name b').textContent === symbol).querySelector('.c-open');
+  const cell = symbol => open.get(symbol);
   const names = el => [el, ...el.querySelectorAll('[aria-label]')]
     .filter(node => node.getAttribute('aria-label')?.startsWith('Open result:'));
   assert.equal(cell('NVDA').getAttribute('role'), 'img');
@@ -295,8 +363,12 @@ test('JOED-207 positions: every desk row names its Open result figure; kept rows
   assert.ok(base, 'a base rule exists');
   assert.equal(base[1].trim(), 'display: none;', 'a desktop caption contributes no clipped layout box');
   const phoneStart = css.indexOf('/* ---------- Phone ---------- */\n@media (max-width: 700px) {');
-  const phone = css.slice(phoneStart).match(/\n  \.prow \.open-cap \{ ([^}]*) \}/);
-  assert.ok(phoneStart > 0 && phone, 'the caption rule sits in the 700 px block');
-  assert.ok(css.indexOf('  .prow.hd { display: none; }', phoneStart) < phoneStart + phone.index, 'beside the hidden header row');
+  const phoneEnd = css.indexOf('\n}', phoneStart);
+  assert.ok(phoneStart > 0 && phoneEnd > phoneStart, 'the 700 px phone block exists');
+  const block = css.slice(phoneStart, phoneEnd);
+  const phone = block.match(/\n  \.prow \.open-cap \{ ([^}]*) \}/);
+  assert.ok(phone, 'the caption rule sits in the 700 px block');
+  const hidden = block.indexOf('  .prow.hd { display: none; }');
+  assert.ok(hidden >= 0 && hidden < phone.index, 'the hidden header row precedes the caption');
   for (const decl of ['display: block;', 'color: var(--ink-3);', 'font-size: 12px;', 'white-space: nowrap;']) assert.ok(phone[1].includes(decl), decl);
 });

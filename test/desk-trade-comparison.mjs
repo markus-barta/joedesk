@@ -36,19 +36,31 @@ test('all closed trades count by desk, with flat outcomes excluded only from the
     close('sunday', '2026-10-11T21:59:59.999Z', '42'),
     close('other', NOW, '0.00499999', 'joe'),
   ] });
-  assert.deepEqual(rows(comparison(ctx)), [
+  const trades = card(ctx).querySelector('.desk-trades');
+  const j = trades.querySelector('.trade-comparison'), joel = comparison(ctx, 'joel');
+  assert.deepEqual(rows(j), [
     ['Today', '4', '50 % 1 of 2', '+€ 0,25'],
     ['This week', '5', '33 % 1 of 3', '€ 0,00'],
   ]);
-  const trades = card(ctx).querySelector('.desk-trades');
   assert.equal(words(trades.querySelectorAll('thead th').at(-1)), 'Avg per trade');
   assert.equal(words(trades).match(/Vienna/g)?.length, 1);
   assert.doesNotMatch(words(trades), /after fees|flat trades/i);
   assert.match(deskScopeDetails(ctx), /closing time in Vienna.*average includes flat trades.*win rate excludes them/);
   assert.deepEqual(rows(comparison(ctx, 'joe'))[0], ['Today', '1', 'All flat', '€ 0,00']);
-  assert.deepEqual(rows(comparison(ctx, 'joel')), [['Today', 'No trades recorded'], ['This week', 'No trades recorded']]);
-  assert.doesNotMatch(words(comparison(ctx, 'joel')), /€|%/);
-  assert.equal(comparison(ctx).querySelector('.trade-note'), null, 'the previous Sunday is outside this week');
+  assert.deepEqual(rows(joel), [['Today', 'No trades recorded'], ['This week', 'No trades recorded']]);
+  assert.doesNotMatch(words(joel), /€|%/);
+  assert.equal(j.querySelector('.trade-note'), null, 'the previous Sunday is outside this week');
+});
+
+test('a close exactly at receipt counts even with a later generation, one millisecond later does not', () => {
+  const trades = [close('loss', NOW, '-0.005'), close('gain', NOW, '0.015'), close('late', at(NOW, 0.001), '99')];
+  for (const order of [trades, trades.toReversed()]) {
+    const ctx = context({ trades: order, generatedAt: at(NOW, 1) });
+    assert.deepEqual(rows(comparison(ctx)), [
+      ['Today', '2', '50 % 1 of 2', '+€ 0,01'],
+      ['This week', '2', '50 % 1 of 2', '+€ 0,01'],
+    ]);
+  }
 });
 
 test('averages round once after fees and both windows respect the report cutoff and tracking start', () => {
@@ -70,9 +82,9 @@ test('incomplete days mark the affected windows regardless of the three most rec
   const old = close('yesterday', '2026-10-13T15:00:00.000Z', '1');
   assert.equal(comparison(context({ trades, days: [open] })).querySelector('.trade-note'), null);
   for (const args of [{ trades: [...trades, old], days: [open] }, { trades, days: [{ ...gap, date: '2026-10-13' }] }]) {
-    const ctx = context(args);
-    assert.equal(card(ctx).querySelector('.recent-trades .trade-note'), null);
-    assert.match(words(comparison(ctx).querySelector('.trade-note')), /^This week may be incomplete/);
+    const desk = card(context(args));
+    assert.equal(desk.querySelector('.recent-trades .trade-note'), null);
+    assert.match(words(desk.querySelector('.trade-comparison .trade-note')), /^This week may be incomplete/);
   }
   const el = comparison(context({ days: [gap] }));
   assert.match(words(el.querySelector('.trade-note')), /Today and this week may be incomplete/);
@@ -86,8 +98,9 @@ test('the anonymized producer sample has reported closes despite missing equity 
   assert.deepEqual(rows(comparison(ctx, 'joe')), [
     ['Today', 'No trades recorded'], ['This week', '1', '0 % 0 of 1', '−€ 3,32'],
   ]);
-  assert.deepEqual(rows(comparison(ctx))[1], ['This week', '1', '100 % 1 of 1', '+€ 12,55']);
-  assert.match(words(comparison(ctx)), /This week may be incomplete/);
+  const j = comparison(ctx);
+  assert.deepEqual(rows(j)[1], ['This week', '1', '100 % 1 of 1', '+€ 12,55']);
+  assert.match(words(j), /This week may be incomplete/);
 });
 
 test('a stale, rejected or untrusted record never presents current statistics, even from a cached index', () => {
@@ -99,7 +112,7 @@ test('a stale, rejected or untrusted record never presents current statistics, e
   assert.equal(comparison({ feeds: {}, states: boardStates({}, NOW), now: NOW }), null);
   Object.assign(ctx.states.results, { state: 'broken', retained: true, reason: 'refresh_failed' });
   assert.equal(comparison(ctx), null);
-  const midnight = context({ receivedAt: '2026-10-14T22:00:01.000Z', generatedAt: '2026-10-14T21:59:59.000Z' });
-  assert.match(words(comparison(midnight)), /Waiting for today/);
-  assert.equal(comparison(midnight).querySelector('table'), null);
+  const midnight = comparison(context({ receivedAt: '2026-10-14T22:00:01.000Z', generatedAt: '2026-10-14T21:59:59.000Z' }));
+  assert.match(words(midnight), /Waiting for today/);
+  assert.equal(midnight.querySelector('table'), null);
 });

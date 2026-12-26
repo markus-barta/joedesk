@@ -1,26 +1,59 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { on, once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { registerHooks } from 'node:module';
-import { Worker as NodeWorker } from 'node:worker_threads';
+import { MessageChannel, Worker as NodeWorker, parentPort, workerData } from 'node:worker_threads';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 // Replay the production modules under repair, without another checkout.
-if (process.env.JOED_FIX7_BASELINE) registerHooks({ load(url, context, next) {
-  const name = new URL(url).pathname.split('/').at(-1);
-  if (url.startsWith('file:') && url.includes('/public/joe/') && ['feed.js', 'history-worker.js', 'transport.js'].includes(name))
-    return { format: 'module', source: execFileSync('git', ['show', `${process.env.JOED_FIX7_BASELINE}:public/joe/${name}`], { encoding: 'utf8' }), shortCircuit: true };
-  return next(url, context);
-} });
+if (process.env.JOED_FIX7_BASELINE) {
+  const sources = new Map();
+  registerHooks({ load(url, context, next) {
+    const name = new URL(url).pathname.split('/').at(-1);
+    if (url.startsWith('file:') && url.includes('/public/joe/') && ['feed.js', 'history-worker.js', 'transport.js'].includes(name)) {
+      if (!sources.has(name)) sources.set(name, execFileSync('git', ['show', `${process.env.JOED_FIX7_BASELINE}:public/joe/${name}`], { encoding: 'utf8' }));
+      return { format: 'module', source: sources.get(name), shortCircuit: true };
+    }
+    return next(url, context);
+  } });
+}
 const { createFeed } = await import('../public/joe/feed.js');
 const { createBoardSession } = await import('../public/joe/transport.js');
 const { createBoardFreeze } = await import('../public/joe/presentation.js');
-const { boardStates } = await import('../public/joe/board-state.js');
+const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
+
+// Amortize thread startup and module dependencies over the serial cases.
+// A private port and a fresh worker module isolate each board's pending reads,
+// ordering floor and frozen latch. Finish closing the port before switching self.
+let thread;
+async function serveBoards() {
+  let instance = 0;
+  for await (const [port] of on(parentPort, 'message')) {
+    const closed = once(port, 'close'), requests = new Map();
+    let serial = 0;
+    globalThis.self = { postMessage: (data, transfer) => port.postMessage(data, transfer) };
+    globalThis.fetch = url => new Promise(resolve => {
+      const id = ++serial;
+      requests.set(id, resolve);
+      port.postMessage({ request: id, url: String(url) });
+    });
+    await import(`../public/joe/history-worker.js?board=${++instance}`);
+    port.on('message', data => {
+      if (data.response) {
+        requests.get(data.response)(new Response(data.body, { status: data.status, headers: data.headers }));
+        requests.delete(data.response);
+      } else self.onmessage({ data });
+    });
+    parentPort.postMessage('ready');
+    await closed;
+  }
+}
 
 async function board(t, kind, { cold = false, mode = 'worker' } = {}) {
   const path = `/joe/${kind}.json`, sidecar = '/joe/history-continuity.json';
-  const session = createBoardSession(), messages = [], workers = [];
+  const session = createBoardSession(), messages = [], ports = [];
   let transform = data => data, activeWorker;
   let response = { status: 200, payload: valid[kind] }, continuity = { status: 200, payload: { schema: 'joedesk.history-continuity.v1', historySeq: valid.history.seq, intervals: [] } };
   t.mock.method(globalThis, 'fetch', async url => {
@@ -35,34 +68,39 @@ async function board(t, kind, { cold = false, mode = 'worker' } = {}) {
     constructor() {
       if (mode === 'disabled') throw new Error('Module workers unavailable');
       activeWorker = this;
-      const boot = `import { parentPort } from 'node:worker_threads';
-        import ${JSON.stringify(import.meta.url)};
-        const requests = new Map(); let serial = 0;
-        globalThis.self = { postMessage: (data, transfer) => parentPort.postMessage(data, transfer) };
-        globalThis.fetch = url => new Promise(resolve => { const id = ++serial; requests.set(id, resolve); parentPort.postMessage({ request: id, url: String(url) }); });
-        const ready = import(${JSON.stringify(new URL('../public/joe/history-worker.js', import.meta.url).href)});
-        parentPort.on('message', async data => {
-          if (data.response) { requests.get(data.response)(new Response(data.body, { status: data.status, headers: data.headers })); requests.delete(data.response); }
-          else { await ready; self.onmessage({ data }); }
-        });`;
-      this.node = new NodeWorker(new URL(`data:text/javascript,${encodeURIComponent(boot)}`), { env: { ...process.env, JOED_FIX7_WORKER: '1' } }); workers.push(this.node);
-      this.node.on('message', data => {
+      thread ??= new NodeWorker(new URL(import.meta.url), { workerData: 'fix7' });
+      const { port1, port2 } = new MessageChannel();
+      this.ready = once(thread, 'message');
+      thread.postMessage(port2, [port2]);
+      this.port = port1;
+      ports.push(port1);
+      this.port.on('message', data => {
         if (data.request) {
           const r = data.url.endsWith('history-continuity.json') ? continuity : response;
-          this.node.postMessage({ response: data.request, status: r.status, body: r.body ?? JSON.stringify(r.payload), headers: { 'X-Joe-Server-Now': valid[kind].receivedAt, ...r.headers } });
+          this.port.postMessage({ response: data.request, status: r.status, body: r.body ?? JSON.stringify(r.payload), headers: { 'X-Joe-Server-Now': valid[kind].receivedAt, ...r.headers } });
         } else { messages.push(data); this.onmessage?.({ data: transform(data) }); }
       });
-      this.node.on('error', e => { throw e; });
+      this.port.on('messageerror', e => { throw e; });
     }
-    postMessage(data) { this.node.postMessage(data); }
-    terminate() { return this.node.terminate(); }
+    postMessage(data) { this.port.postMessage(data); }
+    terminate() { this.port.close(); }
   };
-  t.after(async () => { await Promise.all(workers.map(w => w.terminate())); if (old) Object.defineProperty(globalThis, 'Worker', old); else delete globalThis.Worker; });
+  t.after(() => {
+    for (const port of ports) port.close();
+    if (old) Object.defineProperty(globalThis, 'Worker', old);
+    else delete globalThis.Worker;
+  });
   const feed = createFeed(() => {}, () => {}, '', { session }); t.after(feed.stop);
-  const doc = htmlDocument(readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8'));
+  const doc = htmlDocument(indexHtml);
   const freeze = createBoardFreeze(doc, session); t.after(freeze.stop);
   const refresh = () => kind === 'history' ? feed.refreshHistory() : feed.refreshResults();
-  if (!cold) await refresh();
+  assert.equal(feed.usesWorker(), mode !== 'disabled');
+  // Even a cold crash must wait for the other end to observe port closure.
+  if (activeWorker) assert.deepEqual(await activeWorker.ready, ['ready']);
+  if (!cold) {
+    await refresh();
+    assert.equal(messages[0]?.kind, kind, 'the first worker read must publish a fresh document');
+  }
   feed.select(); freeze.rendered(valid[kind].receivedAt);
   return { feed, session, doc, messages, refresh, path,
     fallback: async () => { activeWorker.onerror(); await feed.whenIdle(); assert.equal(feed.usesWorker(), false); },
@@ -71,8 +109,10 @@ async function board(t, kind, { cold = false, mode = 'worker' } = {}) {
     expire: () => session.observe(path, { auth: true }),
   };
 }
-// Importing this module in the worker installs hooks only.
-if (!process.env.JOED_FIX7_WORKER) {
+if (workerData === 'fix7') {
+  await serveBoards();
+} else {
+  after(async () => { await thread?.terminate(); });
   for (const kind of ['history', 'results']) for (const mode of ['worker', 'fallback', 'disabled'])
   test(`JOED-173 fix9 ${kind} cold ${mode} retains validated rejected bodies and equal re-serves`, async t => {
     const b = await board(t, kind, { cold: true, mode });

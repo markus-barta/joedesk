@@ -1,14 +1,26 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readFileSync } from 'node:fs';
-import { test, beforeEach } from 'node:test';
+import { test } from 'node:test';
 import './fixtures/preview-dom.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
-beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
-const { createFeed } = await import('../public/joe/feed.js');
-const { statusPresentation } = await import('../public/joe/health.js');
-const { readJSON, createBoardSession, boardSession } = await import('../public/joe/transport.js');
-const { createBoardSettings } = await import('../public/joe/board-settings-write.js');
-const { history: accountHistory } = await import('./fixtures/account-fixtures.mjs');
+const [{ createFeed }, { statusPresentation }, { readJSON, createBoardSession, boardSession, serverClock, startAuthProbe, classifyResponse, acceptFeedRead },
+  { createBoardSettings }, { history: accountHistory }] = await Promise.all([
+  import('../public/joe/feed.js'), import('../public/joe/health.js'), import('../public/joe/transport.js'),
+  import('../public/joe/board-settings-write.js'), import('./fixtures/account-fixtures.mjs'),
+]);
+
+function testFeed(t, options = {}, onChange = () => {}) {
+  const feed = createFeed(onChange, undefined, '', options);
+  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  return feed;
+}
+
+// Wait for the actual fetch or body reader to start before acting on it.
+function heldRead() {
+  const started = Promise.withResolvers(), held = Promise.withResolvers();
+  return { started: started.promise, read() { started.resolve(); return held.promise; }, release: held.resolve };
+}
 
 function property(t, key, value) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -22,8 +34,10 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 const payloadFor = url => url.includes('state.json') ? { serverNow: stamp, feeds: { data: { value: fixture.data } }, panels: {} }
   : url.includes('actions.json') ? { schema: 'inspr.joe.fleet-config.actions.v1', entries: [] }
     : url.includes('fleet-config') ? fixture['fleet-config'] : url.includes('history.json') ? fixture.history : fixture.results;
-function reply(url, headers = { 'X-Joe-Server-Now': stamp }) {
-  return { status: 200, ok: true, headers: new Headers({ ...headers, 'X-Joe-Received-At': stamp, ETag: '"fixture"' }),
+const replyHeaders = headers => new Headers({ ...headers, 'X-Joe-Received-At': stamp, ETag: '"fixture"' });
+const standardHeaders = replyHeaders({ 'X-Joe-Server-Now': stamp });
+function reply(url, headers) {
+  return { status: 200, ok: true, headers: headers ? replyHeaders(headers) : standardHeaders,
     json: async () => payloadFor(String(url)) };
 }
 function scheduler(t) {
@@ -35,8 +49,334 @@ function scheduler(t) {
   t.mock.method(globalThis, 'setInterval', (fn, ms) => { const id = ++next; intervals.set(id, { fn, ms }); return id; });
   t.mock.method(globalThis, 'clearInterval', id => intervals.delete(id));
   return { deadlines, intervals, advance(ms) { perf += ms; },
-    expire() { for (const [id, { fn, ms }] of [...deadlines]) { assert.equal(ms, 15000); deadlines.delete(id); fn(); } } };
+    expire(delay = 15000) {
+      for (const [id, { fn, ms }] of [...deadlines]) {
+        if (ms > delay) continue;
+        assert.equal(ms, delay);
+        deadlines.delete(id); fn();
+      }
+    } };
 }
+
+test('caller cancellation covers fetch and body reads even when the reader ignores abort', async t => {
+  const clock = scheduler(t);
+  for (const phase of ['before', 'fetch', 'body']) {
+    const caller = new AbortController();
+    let signal;
+    const held = heldRead();
+    if (phase === 'before') caller.abort();
+    const pending = readJSON('./state.json', { signal: caller.signal }, { fetcher: async (_, init) => {
+      signal = init.signal;
+      return phase === 'fetch' ? held.read() : { ...reply('state.json'), json: held.read };
+    } });
+    if (phase !== 'before') await held.started;
+    caller.abort();
+    if (phase === 'before') assert.equal(signal, undefined);
+    else assert.equal(signal.aborted, true);
+    const result = await pending;
+    assert.equal(result.status, 0);
+    assert.equal(result.evidence, 'NO_EVIDENCE');
+    assert.equal(result.timedOut, undefined);
+    assert.equal(clock.deadlines.size, 0);
+    held.release(reply('state.json'));
+  }
+});
+
+test('a redirected response from another origin cannot supply a board clock', async () => {
+  const result = await readJSON('https://board.example/joe/state.json', {}, { fetcher: async () => ({
+    ...reply('state.json'), redirected: true, url: 'https://other.example/sign-in',
+  }) });
+  assert.equal(result.status, 0);
+  assert.equal(result.evidence, 'NO_EVIDENCE');
+  assert.equal(result.clock, null);
+});
+
+test('only canonical stamps or a real HTTP date can anchor the board clock', () => {
+  const date = 'Wed, 14 Oct 2026 17:42:22 GMT';
+  for (const bad of ['', '0', '2026-02-29T12:00:00.000Z', '2026-10-14', '2026-10-14T17:42:22Z']) {
+    const headers = new Headers({ 'X-Joe-Server-Now': bad, Date: 'Mon, 30 Feb 2026 17:42:22 GMT' });
+    assert.equal(serverClock(headers), null);
+    headers.set('Date', date);
+    assert.deepEqual(serverClock(headers), { at: stamp, precise: false });
+  }
+  assert.deepEqual(serverClock(new Headers({ 'X-Joe-Server-Now': stamp, Date: date })), { at: stamp, precise: true });
+  assert.equal(serverClock({}), null);
+  const payload = payloadFor('state.json');
+  const session = createBoardSession();
+  assert.equal(session.accept('state', null), true);
+  assert.equal(classifyResponse('./state.json', null), 'NO_EVIDENCE');
+  assert.equal(classifyResponse('./state.json', { status: '200', payload }), 'NO_EVIDENCE');
+  payload.feeds.data.generatedAdvancedAt = null;
+  assert.equal(classifyResponse('./state.json', { status: 200, payload }), 'NO_EVIDENCE');
+});
+
+test('invalid read metadata cannot replace the last receipt or prove sign-in', () => {
+  const previous = Object.freeze({ value: fixture.data, generatedAdvancedAt: stamp });
+  const later = new Date(Date.parse(stamp) + 1).toISOString();
+  const progress = { checkedAt: stamp, advancedAt: stamp, initialAgeMs: 0 };
+  const payload = { ...fixture.data, seq: fixture.data.seq + 1 };
+  for (const patch of [{ reason: '' }, { receivedAt: later }, { generatedAdvancedAt: later },
+    { generatedAdvancedAt: null }, { generatedAdvancedAt: '2026-02-30T00:00:00.000Z' },
+    ...[{ advancedAt: later }, { checkedAt: later }, { initialAgeMs: NaN }, { initialAgeMs: -1 },
+      { initialAgeMs: 0.5 }, { initialAgeMs: 1 }].map(change => ({ gatewayProgress: { ...progress, ...change } }))]) {
+    const read = acceptFeedRead('data', { status: 200, payload, ...patch }, previous);
+    assert.deepEqual(read, { ...previous, reason: 'contract_invalid' });
+    assert.equal(read.value, previous.value);
+    const body = { feeds: { data: { value: payload, ...patch } } };
+    assert.equal(classifyResponse('./state.json', { status: 200, payload: body }), 'NO_EVIDENCE');
+  }
+  assert.deepEqual(acceptFeedRead('data', null, previous), { ...previous, reason: 'refresh_failed' });
+  assert.equal(acceptFeedRead('data', { status: 401, reason: '' }, previous).reason, 'auth_required');
+  const clean = acceptFeedRead('data', { status: 200, payload, gatewayProgress: progress }, previous);
+  assert.equal(clean.reason, null);
+  assert.equal(clean.value, payload);
+});
+
+test('a bad progress header cannot advance the Results worker cache or the page fallback', async t => {
+  const messages = [];
+  property(t, 'Worker', undefined);
+  property(t, 'self', { postMessage(message) { messages.push(message); } });
+  let value = fixture.results, progress = stamp;
+  t.mock.method(globalThis, 'fetch', async () => Response.json(value, {
+    headers: { 'X-Joe-Generated-Advanced-At': progress, 'X-Joe-Server-Now': stamp },
+  }));
+  await import('../public/joe/history-worker.js?progress-header');
+  const feed = testFeed(t);
+  const poll = async () => {
+    await Promise.all([feed.refreshResults(), self.onmessage({ data: 'results' })]);
+    return messages.at(-1);
+  };
+  assert.equal((await poll()).kind, 'results');
+  const prior = feed.feeds.results.value;
+  value = { ...value, seq: value.seq + 1 };
+  progress = '2026-02-30T00:00:00.000Z';
+  const rejected = await poll();
+  assert.equal(rejected.kind, 'unchanged');
+  assert.equal(rejected.reason, 'contract_invalid');
+  assert.equal(rejected.status['/joe/results.json'].document.seq, prior.seq);
+  assert.equal(feed.feeds.results.reason, 'contract_invalid');
+  assert.equal(feed.feeds.results.value, prior);
+  progress = stamp;
+  assert.equal((await poll()).index.meta.seq, value.seq);
+  assert.equal(feed.feeds.results.value.seq, value.seq);
+  assert.equal(feed.feeds.results.reason, null);
+});
+
+test('failed reads detach the caller and deadline on every retry, including late JSON completion', async t => {
+  const clock = scheduler(t), caller = new AbortController();
+  const read = fetcher => readJSON('./data.json', { signal: caller.signal }, { fetcher, text: true });
+  const clean = () => {
+    assert.deepEqual(getEventListeners(caller.signal, 'abort'), []);
+    assert.equal(clock.deadlines.size, 0);
+  };
+  for (const fail of [() => { throw new Error('offline'); }, () => ({ status: 200, text: async () => '{' }),
+    () => ({ status: 200, json: async () => { throw new Error('body'); } })]) {
+    assert.equal((await read(fail)).status, 0);
+    clean();
+  }
+  const held = heldRead();
+  let serialized = false;
+  const pending = read(() => ({ status: 200, json: held.read }));
+  await held.started;
+  assert.equal(getEventListeners(caller.signal, 'abort').length, 1);
+  clock.expire();
+  assert.equal((await pending).timedOut, true);
+  clean();
+  held.release({ toJSON() { serialized = true; } });
+  assert.equal((await read(() => reply('results.json'))).status, 200);
+  clean();
+  assert.equal(serialized, false);
+});
+
+test('pausing a probe aborts the active request and a late success after resume cannot reload', async t => {
+  const clock = scheduler(t), session = createBoardSession(), held = heldRead();
+  let signal, reloads = 0;
+  const stop = startAuthProbe(session, { read: s => { signal = s; return held.read(); }, reload: () => { reloads++; } });
+  t.after(stop);
+  session.observe('state', { status: 401 });
+  clock.expire(30000);
+  await held.started;
+  stop.pause();
+  assert.equal(signal.aborted, true);
+  stop.resume();
+  held.release({ status: 200, payload: payloadFor('state.json') });
+  await turn();
+  assert.equal(reloads, 0);
+  assert.deepEqual([...clock.deadlines.values()].map(timer => timer.ms), [60000]);
+  stop(); stop.resume();
+  assert.equal(clock.deadlines.size, 0);
+});
+
+test('partial worker replies release overlapping reads even when worker teardown throws', async t => {
+  const { indexResults } = await import('../public/joe/results-model.js');
+  const clock = scheduler(t), calls = [];
+  let worker;
+  property(t, 'Worker', class {
+    constructor() { worker = this; }
+    postMessage() {}
+    terminate() { throw new Error('already terminated'); }
+  });
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return reply(url); });
+  const document = { seq: fixture.results.seq, receivedAt: stamp };
+  const truncated = indexResults(fixture.results);
+  delete truncated.trades.offsets;
+  for (const index of [{ meta: document }, truncated, {}]) {
+    calls.length = 0;
+    const feed = testFeed(t);
+    const pending = [feed.refreshResults(), feed.refreshHistory(), feed.refreshResults()];
+    const outcome = index.meta ? { state: 'ok', document } : { state: 'error', reason: 'refresh_failed', document: null };
+    worker.onmessage({ data: { kind: 'results', index, status: { '/joe/results.json': outcome } } });
+    await Promise.all(pending);
+    assert.equal(feed.usesWorker(), false);
+    assert.deepEqual(calls.sort(), ['./history-continuity.json', './history.json', './results.json']);
+    assert.equal(feed.feeds.results.value.index.trades.n, fixture.results.trades.length);
+    assert.equal(feed.feeds.history.value.columns.n, fixture.history.points.length);
+    assert.equal(clock.deadlines.size, 0);
+  }
+});
+
+test('bad metadata and missing fleet headers preserve the accepted records until a clean retry', async t => {
+  const clock = scheduler(t);
+  property(t, 'Worker', undefined);
+  let bad = false;
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (!bad) return reply(url);
+    if (url.includes('fleet')) return { ...reply(url), headers: undefined };
+    const payload = payloadFor(url);
+    payload.feeds.data.generatedAdvancedAt = '2026-02-30T00:00:00.000Z';
+    payload.serverNow = '2026-10-14T16:42:22.000Z';
+    return { ...reply(url), json: async () => payload };
+  });
+  const feed = testFeed(t);
+  const refresh = () => Promise.all([feed.refreshState(), feed.refreshFleet()]);
+  await refresh();
+  const prior = { ...feed.feeds };
+  for (const fail of [true, false]) {
+    bad = fail;
+    await refresh();
+    for (const name of ['data', 'fleet-config']) {
+      assert.equal(feed.feeds[name].value, prior[name].value);
+      assert.equal(feed.feeds[name].reason, bad ? 'contract_invalid' : null);
+    }
+    assert.equal(feed.now(), stamp);
+    assert.equal(clock.deadlines.size, 0);
+  }
+});
+
+test('a late auxiliary read cannot rewind a newer server clock before state arrives', async t => {
+  const clock = scheduler(t);
+  property(t, 'Worker', undefined);
+  const newer = new Date(Date.parse(stamp) + 90000).toISOString();
+  const held = heldRead();
+  t.mock.method(globalThis, 'fetch', async url => url.includes('fleet')
+    ? { ...reply(url), json: held.read }
+    : reply(url, { 'X-Joe-Server-Now': newer }));
+  const feed = testFeed(t);
+  const late = feed.refreshFleet();
+  await held.started;
+  clock.advance(1000);
+  await feed.refreshResults();
+  held.release(fixture['fleet-config']);
+  await late;
+  assert.equal(feed.now(), newer);
+  assert.equal(feed.select().states['fleet-config'].reason, 'snapshot_stale');
+});
+
+test('only a matching 304 clears a fleet read failure and the original receipt still ages', async t => {
+  const clock = scheduler(t), tags = [];
+  let response = reply('fleet-config.json');
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    tags.push(new Headers(init.headers).get('If-None-Match'));
+    return response;
+  });
+  const feed = testFeed(t);
+  await feed.refreshFleet();
+  const saved = feed.feeds['fleet-config'].value;
+  assert.equal(saved, fixture['fleet-config']);
+  clock.advance(59999);
+  assert.equal(feed.select().states['fleet-config'].state, 'fresh');
+  clock.advance(1);
+  for (const [status, tag, reason] of [[503, null, 'refresh_failed'], [304, '"other"', 'refresh_failed'], [304, '"fixture"', null]]) {
+    response = new Response(null, { status, headers: tag ? { ETag: tag } : {} });
+    await feed.refreshFleet();
+    const config = feed.feeds['fleet-config'];
+    assert.equal(config.value, saved);
+    assert.equal(config.receivedAt, stamp);
+    assert.equal(config.reason, reason);
+    const cell = feed.select().states['fleet-config'];
+    assert.deepEqual([cell.state, cell.reason, cell.ageSeconds], [reason ? 'broken' : 'stale', reason ?? 'snapshot_stale', 60]);
+    assert.equal(clock.deadlines.size, 0);
+  }
+  assert.deepEqual(tags, [null, '"fixture"', '"fixture"', '"fixture"']);
+});
+
+test('startup stays pending through the state read chained after fleet', async t => {
+  scheduler(t);
+  property(t, 'Worker', undefined);
+  const held = heldRead();
+  let idle = false;
+  t.mock.method(globalThis, 'fetch', async url => url.includes('state.json')
+    ? held.read() : reply(url));
+  const feed = testFeed(t);
+  feed.start();
+  const pending = feed.whenIdle().then(() => { idle = true; });
+  await held.started;
+  await turn(); // Give every unblocked startup read a chance to finish.
+  assert.equal(idle, false);
+  held.release(reply('state.json'));
+  await pending;
+  assert.ok(feed.settled());
+});
+
+test('stopping a feed releases page and worker reads and prevents chained startup reads', async t => {
+  const clock = scheduler(t), calls = [], changes = [];
+  let release;
+  property(t, 'Worker', class { postMessage() {} });
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    calls.push(init.signal);
+    return new Promise(resolve => { release = resolve; });
+  });
+  const feed = testFeed(t, {}, kind => changes.push(kind));
+  feed.start(); feed.start();
+  assert.equal(clock.intervals.size, 3);
+  const idle = feed.whenIdle();
+  feed.stop();
+  assert.equal(calls[0].aborted, true);
+  release(new Response(null, { status: 401 }));
+  await idle;
+  assert.equal(clock.intervals.size, 0);
+  assert.equal(clock.deadlines.size, 0);
+  assert.equal(calls.length, 1, 'stopped startup cannot launch state after fleet');
+  assert.equal(feed.signedOut(), false);
+  assert.deepEqual(changes, []);
+});
+
+for (const failure of ['error', 'messageerror', 'silent', 'dispatch']) test(`worker ${failure} falls back once and ignores late replies`, async t => {
+  const clock = scheduler(t), calls = [];
+  let worker;
+  property(t, 'Worker', class {
+    constructor() { worker = this; }
+    postMessage() { if (failure === 'dispatch') throw new Error('worker unavailable'); }
+  });
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return reply(url); });
+  const feed = testFeed(t);
+  const pending = feed.refreshResults(), overlap = feed.refreshResults();
+  if (failure === 'silent') clock.expire(30000);
+  else if (failure !== 'dispatch') worker[`on${failure}`]();
+  assert.equal(feed.usesWorker(), false);
+  await Promise.all([pending, overlap]);
+  assert.equal(calls.filter(url => url === './results.json').length, 1);
+  assert.equal(clock.deadlines.size, 0);
+  const accepted = feed.feeds.results;
+  assert.equal(accepted.value.seq, fixture.results.seq);
+  worker.onmessage({ data: { kind: 'results', index: null, status: {
+    '/joe/results.json': { state: 'error', reason: 'refresh_failed', document: null },
+  } } });
+  worker.onerror();
+  await feed.whenIdle();
+  assert.equal(feed.feeds.results, accepted);
+  assert.equal(calls.filter(url => url === './results.json').length, 1);
+});
 
 for (const route of ['state.json', 'history.json', 'results.json', 'fleet-config.json', 'fleet-config/actions.json']) {
   test(`JOED-130 header clock includes delayed ${route} body consumption`, async t => {
@@ -48,7 +388,7 @@ for (const route of ['state.json', 'history.json', 'results.json', 'fleet-config
       res.json = async () => { clock.advance(240000); return payloadFor(String(url)); };
       return res;
     });
-    const feed = createFeed(() => {});
+    const feed = testFeed(t);
     await (route.includes('actions') ? feed.refreshActions() : feed.refresh());
     assert.equal(feed.now(), new Date(Date.parse(stamp) + 240000).toISOString());
     if (route === 'state.json') {
@@ -70,9 +410,8 @@ for (const phase of ['fetch', 'body']) test(`JOED-130 page ${phase} deadlines re
     if (phase === 'fetch') return new Promise(() => {});
     return { ...reply(url), json: () => new Promise(() => {}) };
   });
-  const feed = createFeed(() => {}, () => {}, '', { actionsWanted: () => true });
+  const feed = testFeed(t, { actionsWanted: () => true });
   feed.start();
-  t.after(() => feed.stop());
   const actions = feed.refreshActions();
   await turn();
   let refreshed = false, actionsFinished = false;
@@ -121,7 +460,7 @@ for (const phase of ['fetch', 'body']) test(`JOED-130 actual worker ${phase} dea
     if (phase === 'fetch') return new Promise(() => {});
     return { ...reply(url), json: () => new Promise(() => {}) };
   });
-  const feed = createFeed(() => {});
+  const feed = testFeed(t);
   let finished = false;
   const pending = feed.refresh().then(() => { finished = true; });
   const overlap = feed.refresh();
@@ -149,24 +488,23 @@ test('JOED-130 a delayed state body never rewinds a warm clock or freshens its r
   const clock = scheduler(t);
   property(t, 'Worker', undefined);
   let delayed = false;
-  let release;
-  const body = new Promise(resolve => { release = resolve; });
+  const body = heldRead();
   t.mock.method(globalThis, 'fetch', async url => {
     const res = reply(url);
     if (String(url).includes('state.json') && delayed) {
       const serverNow = new Date(Date.parse(stamp) + 1000).toISOString();
-      res.json = async () => { clock.advance(240000); await body; return { ...payloadFor(String(url)), serverNow }; };
+      res.json = async () => { clock.advance(240000); await body.read(); return { ...payloadFor(String(url)), serverNow }; };
     }
     return res;
   });
-  const feed = createFeed(() => {});
+  const feed = testFeed(t);
   await feed.refresh();
   clock.advance(1000);
   delayed = true;
   const pending = feed.refresh();
-  await turn();
+  await body.started;
   const beforeAcceptance = feed.now();
-  release();
+  body.release();
   await pending;
   assert.equal(feed.now(), beforeAcceptance);
   assert.equal(feed.now(), new Date(Date.parse(stamp) + 241000).toISOString());
@@ -184,7 +522,7 @@ test('JOED-130 timeouts retain warm values and ignore late bodies before a clean
     if (hanging) res.json = () => new Promise(resolve => release.push(() => resolve(payloadFor(String(url)))));
     return res;
   });
-  const feed = createFeed(() => {});
+  const feed = testFeed(t);
   await feed.refresh();
   const previous = Object.fromEntries(Object.entries(feed.feeds).map(([key, value]) => [key, value.value]));
   hanging = true;
@@ -240,15 +578,66 @@ const authResponses = {
   'HTML fragment': () => new Response('<form action="/login">Sign in</form>'),
 };
 
-for (const [name, response] of Object.entries(authResponses)) test(`JOED-173 protected board settings freezes before store acceptance: ${name}`, async t => {
+test('explicit page refreshes still reach every feed after expiry without changing the frozen board', async t => {
+  property(t, 'Worker', undefined);
+  const changes = [], session = createBoardSession();
+  const fetcher = t.mock.method(globalThis, 'fetch', async url => reply(url));
+  const feed = testFeed(t, { session }, kind => changes.push(kind));
+  await feed.refresh();
+  const selected = feed.select();
+  session.observe('/joe/board-settings.json', { status: 401 });
+  const frozen = structuredClone(feed.feeds);
+  changes.length = 0;
+  for (const respond of [authResponses['302 to SSO'], reply]) {
+    fetcher.mock.resetCalls();
+    fetcher.mock.mockImplementation(async url => respond(url));
+    await Promise.all([feed.refresh(), feed.refreshActions()]);
+    const urls = fetcher.mock.calls.map(call => call.arguments[0]);
+    assert.deepEqual(urls.sort(), ['./fleet-config.json', './fleet-config/actions.json', './history-continuity.json',
+      './history.json', './results.json', './state.json']);
+    assert.equal(feed.signedOut(), true);
+    assert.equal(feed.select(), selected);
+    assert.deepEqual(feed.feeds, frozen);
+    assert.deepEqual(changes, []);
+  }
+});
+
+test('expiry during startup prevents the chained state read and worker crash retries', async t => {
+  const clock = scheduler(t), calls = [];
+  let worker;
+  property(t, 'Worker', class { constructor() { worker = this; } postMessage() {} });
+  t.mock.method(globalThis, 'fetch', async url => { calls.push(url); return authResponses['HTML fragment'](); });
+  const feed = testFeed(t);
+  feed.start();
+  await turn();
+  assert.equal(feed.signedOut(), true);
+  // Results is idle when the worker fails, History is still pending.
+  worker.onmessage({ data: { kind: 'blocked', feed: 'results' } });
+  await turn();
+  worker.onerror();
+  await feed.whenIdle();
+  assert.deepEqual(calls, ['./fleet-config.json']);
+  assert.equal(clock.deadlines.size, 0);
+});
+
+// Only settings and account reads need the singleton. Restore it before
+// any outer teardown hooks run when ui-modules imports this file.
+function pageSessionTest(name, run) {
+  test(name, async t => {
+    const restore = freshPageSession();
+    try { await run(t); } finally { restore(); }
+  });
+}
+
+for (const [name, response] of Object.entries(authResponses)) pageSessionTest(`JOED-173 protected board settings freezes before store acceptance: ${name}`, async t => {
   property(t, 'Worker', undefined);
   let refused = false, fail503 = false;
   const good = { accountStart: { amountEur: 100000, date: '2026-01-01' }, reason: null };
   t.mock.method(globalThis, 'fetch', async url => String(url).endsWith('board-settings.json')
     ? fail503 ? new Response('{}', { status: 503 }) : refused ? response() : new Response(JSON.stringify(good)) : reply(url));
-  const feed = createFeed(() => {}, () => {}, '', { session: boardSession });
+  const feed = testFeed(t, { session: boardSession });
   const settings = createBoardSettings();
-  t.after(() => { feed.stop(); boardSession.observe('/joe/board-settings.json', { evidence: 'AUTHENTICATED', auth: false }); });
+  t.after(settings.stop);
   await feed.refresh(); await settings.refresh(); const before = settings.snapshot(), selected = feed.select();
   refused = true; await settings.refresh();
   assert.equal(feed.signedOut(), true); assert.deepEqual(settings.snapshot(), before); assert.equal(feed.select(), selected);
@@ -273,8 +662,7 @@ test('JOED-173 fix1 Medium: HTTP 200 history_compacted metadata stays accepted i
   t.mock.method(globalThis, 'fetch', async url => String(url).endsWith('history.json') ? new Response(JSON.stringify(history)) : reply(url));
   for (const mode of ['worker', 'page']) {
     globalThis.Worker = mode === 'worker' ? workerClass : undefined;
-    const feed = createFeed(() => {});
-    t.after(feed.stop);
+    const feed = testFeed(t);
     await feed.refresh();
     assert.equal(feed.feeds.history.reason, null, `${mode}: successful metadata is not a feed failure`);
     assert.equal(feed.feeds.history.value.reason, 'history_compacted');
@@ -296,9 +684,12 @@ test('JOED-173 fix1 Medium: transport is registered in package modules and pinne
 });
 
 for (const route of ['state.json', 'history.json', 'results.json', 'account-history.json', 'healthz']) {
-  for (const [name, response] of Object.entries(authResponses)) test(`JOED-173 shared boundary: ${route}, ${name}`, async t => {
-    t.mock.method(globalThis, 'fetch', async (_url, init) => { assert.equal(init.redirect, 'manual'); return response(); });
-    const res = await readJSON(`https://board.example/joe/${route}`);
+  for (const [name, response] of Object.entries(authResponses)) test(`JOED-173 shared boundary: ${route}, ${name}`, async () => {
+    let redirect;
+    const res = await readJSON(`https://board.example/joe/${route}`, {}, {
+      fetcher: (_url, init) => { redirect = init.redirect; return response(); },
+    });
+    assert.equal(redirect, 'manual');
     assert.equal(res.auth, true);
     assert.equal(res.payload, undefined, 'sign-in responses never become documents');
   });
@@ -311,7 +702,7 @@ for (const route of ['state.json', 'history.json', 'history-continuity.json', 'r
     t.mock.method(globalThis, 'fetch', async url => fail503 ? new Response('{}', { status: 503 })
       : refused && String(url).endsWith(route) ? authResponses['401']() : reply(url));
     const session = createBoardSession();
-    const feed = createFeed(() => {}, () => {}, '', { session }); t.after(feed.stop);
+    const feed = testFeed(t, { session });
     await feed.refresh(); await feed.refreshActions();
     const selected = feed.select();
     const stores = structuredClone(feed.feeds);
@@ -355,8 +746,7 @@ for (const route of ['history.json', 'history-continuity.json', 'results.json'])
   const handle = self.onmessage;
   property(t, 'Worker', class { constructor() { worker = this; } postMessage(data) { handle({ data }); } });
   t.mock.method(globalThis, 'fetch', async url => refused && String(url).endsWith(route) ? authResponses['HTML body']() : reply(url));
-  const feed = createFeed(() => {});
-  t.after(feed.stop);
+  const feed = testFeed(t);
   await feed.refresh();
   refused = true; await feed.refresh();
   assert.equal(feed.signedOut(), true);
@@ -366,10 +756,11 @@ for (const route of ['history.json', 'history-continuity.json', 'results.json'])
   assert.equal(feed.signedOut(), true, 'unchanged worker replies never restore sign-in');
 });
 
-for (const mode of ['page', 'worker']) test(`JOED-173 account history ${mode} participates in the board session`, async t => {
+let accountBody;
+for (const mode of ['page', 'worker']) pageSessionTest(`JOED-173 account history ${mode} participates in the board session`, async t => {
   let handle, send, refused = false;
   property(t, 'Worker', undefined);
-  const { refreshAccountHistory, forgetAccountHistory } = await import(`../public/joe/account.js?joed173-${mode}`);
+  const { refreshAccountHistory, forgetAccountHistory, forgetAccountWorker } = await import(`../public/joe/account.js?joed173-${mode}`);
   if (mode === 'worker') {
     property(t, 'self', { postMessage(data) { handle.onmessage({ data }); } });
     await import('../public/joe/account-worker.js?joed173');
@@ -377,14 +768,15 @@ for (const mode of ['page', 'worker']) test(`JOED-173 account history ${mode} pa
     property(t, 'JoeVersion', { APP_VERSION: 'test' });
   }
   t.mock.method(globalThis, 'fetch', async url => {
-    if (String(url).endsWith('account-history.json')) return refused ? authResponses['HTML body']() : new Response(JSON.stringify(accountHistory()));
+    if (String(url).endsWith('account-history.json')) return refused ? authResponses['HTML body']() : new Response(accountBody ??= JSON.stringify(accountHistory()));
     return reply(url);
   });
   // Feed uses the application's shared session here; ordinary feeds have
   // independent sessions so a different board instance cannot contaminate it.
-  const feed = createFeed(() => {}, () => {}, '', { session: boardSession });
+  const feed = testFeed(t, { session: boardSession });
   if (mode === 'worker') globalThis.Worker = class { constructor() { handle = this; } postMessage(data) { send({ data }); } };
-  t.after(() => { feed.stop(); boardSession.observe('/joe/account-history.json', { evidence: 'AUTHENTICATED', auth: false }); forgetAccountHistory(); });
+  t.after(forgetAccountHistory);
+  t.after(forgetAccountWorker);
   await feed.refresh(); await refreshAccountHistory();
   refused = true; await refreshAccountHistory();
   assert.equal(feed.signedOut(), true);
@@ -404,8 +796,7 @@ for (const [name, response, expected] of [
   property(t, 'Worker', undefined);
   let fail = false;
   t.mock.method(globalThis, 'fetch', async url => fail && String(url).endsWith('state.json') ? response() : reply(url));
-  const feed = createFeed(() => {});
-  t.after(feed.stop);
+  const feed = testFeed(t);
   await feed.refresh(); fail = true; await feed.refresh();
   assert.equal(feed.feeds.data.reason, expected);
   assert.notEqual(statusPresentation(feed.select()).reason, 'signed-out');

@@ -4,8 +4,9 @@ import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
-const { DESK_IDS, toColumns, transferables, sharedWindowCompare, windowDeskBreakdown } = await import('../public/joe/history-model.js');
-const at = minute => Date.parse('2026-10-14T16:00:00Z') + minute * 60000;
+const { DESK_IDS, toColumns, transferables, sharedWindowCompare, windowDeskBreakdown, dailyEquityCloses, basisNotice } = await import('../public/joe/history-model.js');
+const start = Date.parse('2026-10-14T16:00:00Z');
+const at = minute => start + minute * 60000;
 const desk = amount => ({ money: { equity: amount === null ? null : { amount: String(amount), currency: 'EUR' } } });
 function point(minute, j, joe, joel = null) {
   return { t: new Date(at(minute)).toISOString(), desks: { j: desk(j), joe: desk(joe), joel: desk(joel) }, totals: { equity: null } };
@@ -85,8 +86,57 @@ test('a gap needs two later observations or an exact sequence-matched continuity
   assert.deepEqual(measure(7).desks, [change('j', '100', '-5'), change('joe', '50', '-15')]);
 });
 
-test('the breakdown shows signed euros, percentages and tone in rank order, with unavailable desks separate', async () => {
-  const { deskBreakdownHtml } = await builders('history.js', ['deskBreakdownHtml']);
+test('comparison and ranking end on the same exact stretch when a desk stops reporting', () => {
+  const rows = [point(0, 100, 50, 20), point(1, 120, 45, 99), point(2, 110, 48, 25)];
+  rows[1].desks.joel.money.reasons = { equity: 'retained_values' };
+  const cols = toColumns(rows), bounds = [at(0), at(2)];
+  const want = { desks: [change('j', '100', '10'), change('joe', '50', '-2')], skipped: ['joel'] };
+  const check = () => {
+    assert.deepEqual(windowDeskBreakdown(cols, DESK_IDS, bounds, at(2)), want);
+    assert.deepEqual(sharedWindowCompare(cols, DESK_IDS, bounds, at(2)), { ok: false, reason: 'incomplete-coverage' });
+  };
+  check();
+  cols.desks.joel.equityUnits[1] = units('99');
+  cols.desks.joel.equity[1] = Infinity;
+  check();
+  cols.desks.joel.equity[1] = 99;
+  cols.desks.joel.equityUnits[1] = undefined;
+  check();
+  delete cols.desks.joel;
+  check();
+  assert.deepEqual(Object.keys(dailyEquityCloses(cols)[0].desks), ['j', 'joe']);
+});
+
+test('malformed last amounts never erase a desk close or change the shared baseline of its siblings', () => {
+  for (const bad of ['NaN', 'Infinity', '-Infinity', '', '1e9', null]) {
+    const rows = [point(0, 10, 20, 30), point(1, 12, 19, 40)];
+    rows[1].desks.joel.money.equity.amount = bad;
+    const cols = toColumns(rows);
+    assert.ok(Number.isNaN(cols.desks.joel.equity[1]));
+    assert.equal(cols.desks.joel.equityUnits[1], null);
+    assert.equal(dailyEquityCloses(cols)[0].desks.joel.observedAt, rows[0].t);
+    assert.deepEqual(windowDeskBreakdown(cols, DESK_IDS, [at(0), at(1)], at(1)),
+      { desks: [change('j', '10', '2'), change('joe', '20', '-1')], skipped: ['joel'] });
+  }
+});
+
+test('fractional bounds and board time clip comparisons and basis notices before the next millisecond', () => {
+  const rows = [point(0, '10000000000.00000001', 0), point(1, '10000000000.00000002', 1), point(2, 0, 2)];
+  rows[2].desks.j.historyBasis = 'j.new';
+  const cols = toColumns(rows), ids = ['j', 'joe'], end = at(2) - 0.5;
+  const comparison = sharedWindowCompare(cols, ids, [at(0), at(2)], end);
+  assert.equal(comparison.endAt, rows[1].t);
+  assert.ok(comparison.desks[0].pct > 0, 'an exact unit is visible even at identical drawing coordinates');
+  assert.equal(comparison.desks[1].pct, null);
+  assert.deepEqual(basisNotice(cols, ids, [at(0), at(2)], end), []);
+  assert.deepEqual(basisNotice(cols, ids, [at(0), end], at(2)), ['j']);
+  assert.equal(sharedWindowCompare(cols, ids, [at(0), end], at(2)).reason, 'incompatible-basis');
+  assert.equal(sharedWindowCompare(cols, ids, [at(0), at(1) - 0.5], end).reason, 'insufficient-points');
+});
+
+const { HS, deskBreakdownHtml, renderWindowSummaries } = await builders('history.js', ['deskBreakdownHtml', 'renderWindowSummaries']);
+
+test('the breakdown shows signed euros, percentages and tone in rank order, with unavailable desks separate', () => {
   const render = (...rows) => htmlDocument(deskBreakdownHtml(read(rows)));
   const text = doc => doc.textContent.replace(/\s+/g, ' ').trim();
   assert.equal(deskBreakdownHtml(null), '');
@@ -105,12 +155,14 @@ test('the breakdown shows signed euros, percentages and tone in rank order, with
   assert.doesNotMatch(unavailable, /NaN|Infinity|undefined/);
 });
 
-test('the ranking follows daily moves or drawdown and clears on selection, clock and coverage changes', async t => {
-  const { HS, renderWindowSummaries } = await builders('history.js', ['renderWindowSummaries']);
+test('the ranking follows daily moves or drawdown and clears on selection, clock and coverage changes', t => {
   const doc = htmlDocument('<section><div id="histDrawdown"></div><p class="hist-help"></p></section>');
-  const prior = globalThis.document;
+  const prior = Object.getOwnPropertyDescriptor(globalThis, 'document'), desks = HS.desks;
+  t.after(() => {
+    HS.desks = desks;
+    if (prior) Object.defineProperty(globalThis, 'document', prior); else delete globalThis.document;
+  });
   globalThis.document = doc;
-  t.after(() => { if (prior) globalThis.document = prior; else delete globalThis.document; });
   const rows = [point(-1440, 90, 50), point(0, 100, 50), point(1, 120, 45)];
   const cell = { state: 'fresh', value: { columns: toColumns(rows) } };
   const show = (ids, from = -1440) => {

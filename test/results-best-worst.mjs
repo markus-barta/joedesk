@@ -5,8 +5,9 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
-const M = await import('../public/joe/results-model.js');
-const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
+const [M, { tradeProfileHtml }] = await Promise.all([
+  import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),
+]);
 const today = '2026-10-14', week = M.periodOf('week', today, today), day = M.periodOf('day', today, today);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(n, symbol, net, { desk = 'j', closedAt = NOW, fees = '0' } = {}) {
@@ -20,7 +21,8 @@ function index(trades, other = {}) {
 const profile = (ix, desks = M.DESK_IDS, per = week) => M.tradeProfile(ix, per, desks, today);
 const doc = report => htmlDocument(tradeProfileHtml(report, 'All desks · this week'));
 const text = el => el.textContent.replace(/\s+/g, ' ').trim();
-const lines = report => doc(report).querySelectorAll('#tradeExtremes p').map(text);
+const panelLines = panel => panel.querySelectorAll('#tradeExtremes p').map(text);
+const lines = report => panelLines(doc(report));
 
 test('rank individual closes after fees even when both extremes have the same symbol', () => {
   const report = profile(index([close(1, 'ABC', '5', { closedAt: at(NOW, -600) }),
@@ -47,17 +49,20 @@ test('compare exact net before rounding and allow long amounts to wrap', () => {
   const large = '123456789012345678901.125';
   const report = profile(index([close(1, 'MID', large), close(2, 'HIGH', large + '00001'), close(3, 'LOW', '123456789012345678901.12499999')]));
   assert.deepEqual([report.tradeExtremes.best.symbol, report.tradeExtremes.worst.symbol], ['HIGH', 'LOW']);
-  assert.deepEqual(doc(report).querySelectorAll('#tradeExtremes .gain').map(text),
+  const panel = doc(report);
+  assert.deepEqual(panel.querySelectorAll('#tradeExtremes .gain').map(text),
     ['+€ 123.456.789.012.345.678.901,13', '+€ 123.456.789.012.345.678.901,12']);
-  assert.ok(doc(report).querySelector('#tradeExtremes wbr'));
+  assert.ok(panel.querySelector('#tradeExtremes wbr'));
 });
 
 test('ties follow close time then ID, showing two distinct closes when every net is equal', () => {
   const trades = [close(3, 'C', '1'), close(2, 'B', '1', { closedAt: at(NOW, -60) }), close(1, 'A', '1')];
   const tied = profile(index(trades));
   assert.deepEqual([tied.tradeExtremes.best.symbol, tied.tradeExtremes.worst.symbol], ['B', 'C']);
-  assert.deepEqual(profile(index(trades.reverse())).tradeExtremes, tied.tradeExtremes);
-  const mixed = profile(index([...trades, close(5, 'E', '-1'), close(4, 'D', '-1')]));
+  const reversedTrades = trades.toReversed(), reversed = profile(index(reversedTrades));
+  assert.deepEqual(reversed.tradeExtremes, tied.tradeExtremes);
+  assert.equal(tradeProfileHtml(reversed, 'This week'), tradeProfileHtml(tied, 'This week'));
+  const mixed = profile(index([...reversedTrades, close(5, 'E', '-1'), close(4, 'D', '-1')]));
   assert.deepEqual([mixed.tradeExtremes.best.symbol, mixed.tradeExtremes.worst.symbol], ['B', 'D']);
 });
 
@@ -79,7 +84,8 @@ test('real paper closes keep the existing partial coverage warning and signed eu
   const record = read('fixtures/results/real/2026-10-22-paper-proof.json');
   const ix = M.indexResults(preflightSnapshot('results', ingress(record), null, record.receivedAt).value);
   const end = '2026-10-23', report = M.tradeProfile(ix, M.periodOf('week', end, end), M.DESK_IDS, end);
-  assert.match(text(doc(report)), /Only recorded trades are shown/);
-  assert.deepEqual(lines(report), ['Best trade · NVDA (J) · +€ 12,55 · 22 Oct 16:56',
+  const panel = doc(report);
+  assert.match(text(panel), /Only recorded trades are shown/);
+  assert.deepEqual(panelLines(panel), ['Best trade · NVDA (J) · +€ 12,55 · 22 Oct 16:56',
     'Worst trade · F (Joe) · −€ 3,32 · 22 Oct 16:46']);
 });

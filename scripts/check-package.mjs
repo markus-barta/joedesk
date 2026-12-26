@@ -2,12 +2,9 @@
 /**
  * Package layout + version sync checks (no runtime deps).
  */
-import { readFile, readdir, access } from "node:fs/promises";
-import { constants } from "node:fs";
-import { resolve, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { staticCheck } from "./check-static.mjs";
 
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const { fail, list, parseJSON, read, verify } = staticCheck("check-package");
 
 const UI_MODULES = ["app.js", "host.js", "route.js", "ui.js", "terms.js", "format.js", "health.js", "presentation.js", "feed.js", "transport.js", "board-state.js", "events.js",
   "desk.js", "account.js", "account-model.js", "account-worker.js", "performance.js", "history.js", "history-model.js", "history-worker.js", "history-continuity.js", "chart.js", "results.js", "results-model.js", "theme.js",
@@ -25,14 +22,10 @@ const REQUIRED = [
   "Dockerfile",
   "time.mjs",
   "market-calendar.json",
-  "public/joe/index.html",
-  "public/joe/app.css",
-  "public/joe/joe-version.js",
-  "public/joe/data.schema.json",
-  "public/joe/fleet-config.schema.json",
-  "public/joe/fleet-config-actions.schema.json",
-  "public/joe/fleet-config.example.json",
-  ...UI_MODULES.map(name => `public/joe/${name}`),
+  "release.json",
+  "release/preparation.json",
+  "default.nix",
+  ...CONTRACT_MODULES.map(name => `contracts/${name}`),
 ];
 
 const STATIC_ROUTES = [
@@ -47,90 +40,113 @@ const STATIC_ROUTES = [
   ...VENDOR_FILES,
 ];
 
-function fail(message) {
-  console.error(`check-package: ${message}`);
-  process.exit(1);
+// Check each asset once before evaluating any of the sources.
+const contractEntries = await list("contracts", { withFileTypes: true });
+const contractFiles = new Set(contractEntries.map(entry => entry.name));
+const contractSources = [...contractFiles].filter(name => name.endsWith(".mjs")).sort();
+await verify([...REQUIRED, ...STATIC_ROUTES.map(name => `public/joe/${name}`),
+  ...contractSources.map(name => `contracts/${name}`)]);
+for (const entry of contractEntries) {
+  if (!entry.isFile()) fail(`regular contract file required: contracts/${entry.name}`);
 }
 
-const pkg = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
-if (pkg.name !== "joedesk") fail(`package name must be joedesk, got ${pkg.name}`);
+async function publicTree() {
+  const files = [], dirs = [""];
+  for (const dir of dirs) {
+    const entries = await list(dir ? `public/${dir}` : "public", { withFileTypes: true });
+    for (const entry of entries) {
+      const name = dir ? `${dir}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) dirs.push(name);
+      else if (!entry.isFile()) fail(`unexpected file type under public: ${name}`);
+      files.push(name);
+    }
+  }
+  return files.sort();
+}
 
-const versionSource = await readFile(join(repoRoot, "public/joe/joe-version.js"), "utf8");
-const joeVersion = new Function("window", `${versionSource}; return window.JoeVersion;`)({});
+const [[packageText, versionSource, indexHtml, releaseText, prepText, docker, nix, server, app, ...sources],
+  examples, publicFiles] = await Promise.all([
+  read(["package.json", "public/joe/joe-version.js", "public/joe/index.html", "release.json",
+    "release/preparation.json", "Dockerfile", "default.nix", "server.mjs", "public/joe/app.js",
+    ...contractSources.map(name => `contracts/${name}`)]),
+  list("docs/examples"),
+  publicTree(),
+]);
+
+const pkg = parseJSON(packageText, "package.json");
+if (pkg?.name !== "joedesk") fail("package name must be joedesk");
+
+let joeVersion;
+try { joeVersion = new Function("window", `${versionSource}; return window.JoeVersion;`)({}); }
+catch { fail("public/joe/joe-version.js: invalid version module"); }
 if (!joeVersion?.APP_VERSION) fail("JoeVersion.APP_VERSION missing");
 if (pkg.version !== joeVersion.APP_VERSION) {
   fail(`package.json version ${pkg.version} != JoeVersion.APP_VERSION ${joeVersion.APP_VERSION}`);
 }
 
-const indexHtml = await readFile(join(repoRoot, "public/joe/index.html"), "utf8");
-const appVersionSpanRe = /<span[^>]*\bid\s*=\s*["']appVersion["'][^>]*>([^<]*)<\/span>/gi;
-const appVersionMatches = [...indexHtml.matchAll(appVersionSpanRe)];
-if (appVersionMatches.length === 0) {
+const markup = indexHtml.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+const appVersionSpanRe = /<span\b[^>]*\sid\s*=\s*(["'])(appVersion)\1[^>]*>([^<]*)<\/span>/gi;
+const appVersionMatches = [...markup.matchAll(appVersionSpanRe)];
+if (appVersionMatches.length === 0 || appVersionMatches[0][2] !== 'appVersion') {
   fail("index.html missing static #appVersion fallback span");
 }
 if (appVersionMatches.length > 1) {
   fail(`index.html has ${appVersionMatches.length} #appVersion spans, expected exactly 1`);
 }
-const htmlFallbackVersion = appVersionMatches[0][1].trim();
+const htmlFallbackVersion = appVersionMatches[0][3].trim();
 if (htmlFallbackVersion !== joeVersion.APP_VERSION || htmlFallbackVersion !== pkg.version) {
   fail(
     `index.html #appVersion fallback "${htmlFallbackVersion}" must match package.json (${pkg.version}) and JoeVersion.APP_VERSION (${joeVersion.APP_VERSION})`,
   );
 }
 
-const release = JSON.parse(await readFile(join(repoRoot, "release.json"), "utf8"));
-const prep = JSON.parse(await readFile(join(repoRoot, 'release/preparation.json'), 'utf8'));
-const docker = await readFile(join(repoRoot, 'Dockerfile'), 'utf8');
-if (!docker.includes(`FROM ${prep.runtime.image}\n`) || !docker.includes('RUN node scripts/check-release.mjs')) fail('Docker must verify the offline closure with the pinned runtime');
-const nix = await readFile(join(repoRoot, 'default.nix'), 'utf8');
+const release = parseJSON(releaseText, "release.json");
+const prep = parseJSON(prepText, "release/preparation.json");
+if (!["image", "nixpkgs_revision", "nixpkgs_nar_hash"].every(key => typeof prep?.runtime?.[key] === "string" && prep.runtime[key].trim())) {
+  fail("release/preparation.json must include runtime pins for Docker and Nix");
+}
+const dockerLines = docker.replace(/\\\r?\n/g, " ").split(/\r?\n/).map(line => line.trim());
+const lastStage = dockerLines.findLastIndex(line => /^FROM\s/i.test(line));
+if (dockerLines[lastStage] !== `FROM ${prep.runtime.image}` ||
+    !dockerLines.slice(lastStage + 1).some(line =>
+      /^RUN node scripts\/check-release\.mjs(?:$|\s+&&\s+)/.test(line) && !/[|;&]/.test(line.replaceAll('&&', ''))))
+  fail('Docker must verify the offline closure with the pinned runtime');
 if (!nix.includes(prep.runtime.nixpkgs_revision) || !nix.includes(prep.runtime.nixpkgs_nar_hash) || !nix.includes('node scripts/check-release.mjs') || nix.includes('<nixpkgs>')) fail('Nix must pin its default input and verify the offline closure');
-if (release.version !== joeVersion.APP_VERSION || release.version_scheme !== 'inspr-calver-3' || joeVersion.VERSION_SCHEME !== release.version_scheme) {
+if (release?.version !== joeVersion.APP_VERSION || release.version_scheme !== 'inspr-calver-3' || joeVersion.VERSION_SCHEME !== release.version_scheme) {
   fail("release metadata must match the CalVer3 candidate and UI version");
 }
 if (!/^[1-9]\d{11}\.0\.0$/.test(joeVersion.APP_VERSION)) {
   fail("JoeVersion.APP_VERSION must use canonical CalVer3");
 }
-if (!Number.isSafeInteger(release.release_sequence) || release.release_sequence < 1) {
-  fail("release metadata must have a positive integer release_sequence");
+if (!Number.isSafeInteger(release.release_sequence) || release.release_sequence < 1 || release.release_sequence !== joeVersion.RELEASE_SEQUENCE) {
+  fail("release metadata must have a positive integer release_sequence matching JoeVersion.RELEASE_SEQUENCE");
 }
-if (joeVersion.VERSION_HISTORY?.[0]?.version !== joeVersion.APP_VERSION) {
+if (!Array.isArray(joeVersion.VERSION_HISTORY) || joeVersion.VERSION_HISTORY[0]?.version !== joeVersion.APP_VERSION) {
   fail("latest VERSION_HISTORY entry must match JoeVersion.APP_VERSION");
 }
-for (const rel of REQUIRED) {
-  try {
-    await access(join(repoRoot, rel), constants.R_OK);
-  } catch {
-    fail(`missing required file: ${rel}`);
-  }
-}
-
-for (const rel of STATIC_ROUTES) {
-  try {
-    await access(join(repoRoot, "public/joe", rel), constants.R_OK);
-  } catch {
-    fail(`static route asset missing under public/joe/: ${rel}`);
-  }
-}
-
 // Versioned asset URLs: one release closure, every module mapped to this version.
 // Producers vendor contracts/ alone. Include ingress-only modules in this
 // boundary check too, even though the browser import map does not use them.
-for (const name of (await readdir(join(repoRoot, "contracts"))).filter(name => name.endsWith('.mjs'))) {
-  const source = await readFile(join(repoRoot, "contracts", name), "utf8");
+for (const [i, name] of contractSources.entries()) {
+  const source = sources[i];
   for (const match of source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?)(['"])([^'"]+)\1/g)) {
     const specifier = match[2];
     if (!specifier.startsWith('./') || specifier.split('/').includes('..')) {
       fail(`contracts/${name} must import only ./ paths: ${specifier}`);
     }
+    if (!contractFiles.has(specifier.slice(2))) fail(`contracts/${name}: missing local import ${specifier}`);
   }
 }
-const server = await readFile(join(repoRoot, "server.mjs"), "utf8");
-const serverModules = JSON.parse(server.match(/const UI_MODULES = (\[[^\]]+\]);/)[1]);
+const moduleList = server.match(/const UI_MODULES = (\[[^\]]+\]);/)?.[1];
+if (!moduleList) fail("server.mjs must declare UI_MODULES as a JSON array");
+const serverModules = parseJSON(moduleList, "server.mjs UI_MODULES");
 if (JSON.stringify([...serverModules].sort()) !== JSON.stringify([...UI_MODULES].sort())) fail("server UI_MODULES must list exactly the UI modules");
-const shipped = (await readdir(join(repoRoot, "public/joe"))).filter(name => /\.(m?js|css|html)$/.test(name));
+const shipped = publicFiles.filter(name => /^joe\/[^/]+\.(m?js|css|html)$/.test(name)).map(name => name.slice(4));
 const unlisted = shipped.filter(name => !STATIC_ROUTES.includes(name));
 if (unlisted.length) fail(`public/joe files without a route or check: ${unlisted.join(", ")}`);
-const importMap = JSON.parse(indexHtml.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? "null");
+const maps = [...markup.matchAll(/<script\b[^>]*\stype\s*=\s*(["'])importmap\1[^>]*>/gi)];
+if (maps.length !== 1) fail("index.html needs exactly one import map");
+const importMap = parseJSON(markup.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? "null", "index.html import map");
 if (!importMap?.imports) fail("index.html needs an import map");
 const versioned = [...UI_MODULES, ...VENDOR_FILES, "time.mjs", "market-calendar.json", ...CONTRACT_MODULES.map(name => `contracts/${name}`)];
 for (const name of versioned) {
@@ -138,14 +154,12 @@ for (const name of versioned) {
 }
 if (Object.keys(importMap.imports).length !== versioned.length) fail("import map lists an unknown module");
 for (const asset of ["app.css", "app.js"]) {
-  if (!indexHtml.includes(`./${asset}?v=${pkg.version}`)) fail(`index.html must load ./${asset}?v=${pkg.version}`);
+  if (!markup.includes(`./${asset}?v=${pkg.version}`)) fail(`index.html must load ./${asset}?v=${pkg.version}`);
 }
-if (/serviceWorker/.test(shipped.map(name => name).join(" ")) || /navigator\.serviceWorker/.test(await readFile(join(repoRoot, "public/joe/app.js"), "utf8"))) {
+if (/serviceWorker/.test(shipped.join(" ")) || /navigator\.serviceWorker/.test(app)) {
   fail("no service worker may ship");
 }
 // No sample data ships: docs/examples stays out of public/.
-const examples = await readdir(join(repoRoot, "docs/examples"));
-const publicFiles = await readdir(join(repoRoot, "public"), { recursive: true });
 const leaked = publicFiles.filter(name => examples.some(example => name.endsWith(example)) || /sample/i.test(name));
 if (leaked.length) fail(`sample data under public/: ${leaked.join(", ")}`);
 

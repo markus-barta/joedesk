@@ -90,7 +90,16 @@ const RFC3339_DATETIME =
 const MAX_OFFSET_MINUTES = 14 * 60;
 
 function isObj(v) {
-  return v !== null && typeof v === "object" && !Array.isArray(v);
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+// Sections without an exact key list still cannot supply prototype keys.
+function checkReservedKeys(value, path, errors) {
+  for (const key of ["__proto__", "prototype", "constructor"]) {
+    if (Object.hasOwn(value, key)) errors.push(`${path} forbidden key ${key}`);
+  }
 }
 
 function daysInMonth(year, month) {
@@ -273,8 +282,8 @@ function backfillPointsOk(captured, path, errors) {
     errors.push(`${path}.pointsTruncated must be boolean`);
   }
 
-  const from = Date.parse(captured.fromInclusive);
-  const through = Date.parse(captured.throughInclusive);
+  const from = validIsoTimestamp(captured.fromInclusive) ? Date.parse(captured.fromInclusive) : NaN;
+  const through = validIsoTimestamp(captured.throughInclusive) ? Date.parse(captured.throughInclusive) : NaN;
   let previous = null;
   captured.points.forEach((point, index) => {
     const pointPath = `${path}.points[${index}]`;
@@ -484,11 +493,12 @@ function positionsArrayOk(arr, path, expectedDesk, errors) {
 export function validateHouseholdSnapshot(raw) {
   const errors = [];
   if (!isObj(raw)) return { ok: false, errors: ["body must be a JSON object"] };
+  checkReservedKeys(raw, "body", errors);
 
   if (raw.schema !== "inspr.joe.household.v1") errors.push("schema must be inspr.joe.household.v1");
   if (raw.mode !== "PAPER") errors.push("mode must be PAPER");
   if (raw.currency !== "EUR") errors.push("currency must be EUR");
-  if (typeof raw.generatedAt !== "string" || !raw.generatedAt) errors.push("generatedAt required");
+  if (!validIsoTimestamp(raw.generatedAt)) errors.push("generatedAt must be a valid timestamp");
 
   const hasBoardHealth = Object.prototype.hasOwnProperty.call(raw, "boardHealth");
   const hasShortReason = Object.prototype.hasOwnProperty.call(raw, "shortReason");
@@ -504,20 +514,27 @@ export function validateHouseholdSnapshot(raw) {
 
   if (!isObj(raw.source) || typeof raw.source.label !== "string" || !raw.source.label) {
     errors.push("source.label required");
-  }
+  } else checkReservedKeys(raw.source, "source", errors);
 
   if (!isObj(raw.safety)) {
     errors.push("safety required");
   } else {
-    if (typeof raw.safety.halt !== "boolean") errors.push("safety.halt boolean");
+    checkReservedKeys(raw.safety, "safety", errors);
+    if (typeof raw.safety.halt !== "boolean") errors.push("safety.halt must be boolean");
     if (!(raw.safety.haltReason === null || typeof raw.safety.haltReason === "string")) {
       errors.push("safety.haltReason string|null");
     }
-    if (!Number.isInteger(raw.safety.staleAfterSeconds) || raw.safety.staleAfterSeconds < 1) {
-      errors.push("safety.staleAfterSeconds >= 1");
+    if (!Number.isSafeInteger(raw.safety.staleAfterSeconds) || raw.safety.staleAfterSeconds < 1) {
+      errors.push("safety.staleAfterSeconds must be a safe integer >= 1");
     }
     const gw = raw.safety.gateway;
-    if (!isObj(gw) || !GW.has(gw.status)) errors.push("safety.gateway.status invalid");
+    if (!isObj(gw)) errors.push("safety.gateway must be object");
+    else {
+      checkReservedKeys(gw, "safety.gateway", errors);
+      if (!GW.has(gw.status)) errors.push("safety.gateway.status invalid");
+      if (gw.detail !== null && typeof gw.detail !== "string") errors.push("safety.gateway.detail must be a string or null");
+      if (gw.lastSeenAt !== null && !validIsoTimestamp(gw.lastSeenAt)) errors.push("safety.gateway.lastSeenAt must be a valid timestamp or null");
+    }
   }
 
   if (Object.prototype.hasOwnProperty.call(raw, "positions")) {
@@ -530,10 +547,11 @@ export function validateHouseholdSnapshot(raw) {
     pnlSourcesOk(raw.pnlSources, "pnlSources", errors);
   }
 
-  if (!Array.isArray(raw.desks) || raw.desks.length !== 3) {
-    errors.push("desks must have length 3");
+  const seen = new Map();
+  if (!Array.isArray(raw.desks)) {
+    errors.push("desks must be an array");
   } else {
-    const seen = new Set();
+    if (raw.desks.length !== DESK_IDS.length) errors.push(`desks must have length ${DESK_IDS.length}`);
     for (let i = 0; i < raw.desks.length; i++) {
       const d = raw.desks[i];
       const p = `desks[${i}]`;
@@ -541,14 +559,24 @@ export function validateHouseholdSnapshot(raw) {
         errors.push(`${p} must be object`);
         continue;
       }
-      if (!DESK_IDS.includes(d.id)) errors.push(`${p}.id invalid`);
-      if (seen.has(d.id)) errors.push(`${p}.id duplicate`);
-      seen.add(d.id);
-      if (typeof d.label !== "string" || !d.label) errors.push(`${p}.label`);
-      if (!STATES.has(d.state)) errors.push(`${p}.state`);
-      if (!(d.stateSince === null || typeof d.stateSince === "string")) errors.push(`${p}.stateSince`);
-      if (typeof d.action !== "string" || !d.action) errors.push(`${p}.action`);
-      if (!isObj(d.learning) || !LEARNING.has(d.learning.status)) errors.push(`${p}.learning`);
+      checkReservedKeys(d, p, errors);
+      const id = Object.hasOwn(d, "id") ? d.id : undefined;
+      if (id === undefined) errors.push(`${p}.id required`);
+      else if (!DESK_IDS.includes(id)) errors.push(`${p}.id invalid (expected ${DESK_IDS.join(", ")})`);
+      else if (seen.has(id)) errors.push(`${p}.id duplicate of desks[${seen.get(id)}].id`);
+      else seen.set(id, i);
+      if (typeof d.label !== "string" || !d.label) errors.push(`${p}.label required`);
+      if (!STATES.has(d.state)) errors.push(`${p}.state invalid`);
+      if (d.stateSince !== null && !validIsoTimestamp(d.stateSince)) errors.push(`${p}.stateSince must be a valid timestamp or null`);
+      if (typeof d.action !== "string" || !d.action) errors.push(`${p}.action required`);
+      if (!isObj(d.learning)) errors.push(`${p}.learning must be object`);
+      else {
+        checkReservedKeys(d.learning, `${p}.learning`, errors);
+        if (!LEARNING.has(d.learning.status)) errors.push(`${p}.learning.status invalid`);
+        const iteration = d.learning.iteration;
+        if (iteration !== null && (!Number.isSafeInteger(iteration) || iteration < 0))
+          errors.push(`${p}.learning.iteration must be a non-negative safe integer or null`);
+      }
       moneyOk(d.money, `${p}.money`, errors);
       if (Object.prototype.hasOwnProperty.call(d, "moneyEvidence")) {
         moneyEvidenceOk(d.moneyEvidence, `${p}.moneyEvidence`, errors);
@@ -565,7 +593,7 @@ export function validateHouseholdSnapshot(raw) {
       }
       if (!Array.isArray(d.issues)) errors.push(`${p}.issues array`);
       if (Object.prototype.hasOwnProperty.call(d, "positions")) {
-        positionsArrayOk(d.positions, `${p}.positions`, d.id, errors);
+        positionsArrayOk(d.positions, `${p}.positions`, DESK_IDS.includes(id) ? id : null, errors);
       }
     }
     for (const id of DESK_IDS) {
@@ -574,10 +602,11 @@ export function validateHouseholdSnapshot(raw) {
   }
 
   moneyOk(raw.totals, "totals", errors);
-  pnlEvidenceValuesOk(raw, errors);
 
-  // Soft consistency: when all money fields are numbers, totals should match sums.
-  if (Array.isArray(raw.desks) && raw.desks.length === 3 && isObj(raw.totals)) {
+  // Only reconcile money for a complete roster. A duplicate or retired desk
+  // would otherwise produce misleading evidence and totals diagnostics.
+  if (seen.size === DESK_IDS.length && raw.desks.length === DESK_IDS.length && isObj(raw.totals)) {
+    pnlEvidenceValuesOk(raw, errors);
     for (const field of ["equity", "dayPnl", "totalPnl", "openPnl"]) {
       const parts = raw.desks.map((d) => d?.money?.[field]);
       if (parts.every((v) => typeof v === "number") && typeof raw.totals[field] === "number") {

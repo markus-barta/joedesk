@@ -4,8 +4,11 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ACTOR, NOW, advance, at, scenario, startBoard } from '../scripts/browser/board.mjs';
-import { launch, openPage } from '../scripts/browser/cdp.mjs';
-import { configure, load, settle, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
+import { openPage } from '../scripts/browser/cdp.mjs';
+import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
+import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { configure, functionalWaits, load, screenshotBytes, settle, THEMES, VIEWPORTS } from '../scripts/browser/shots.mjs';
 
 const eur = amount => ({ amount, currency: 'EUR' });
 const position = (desk, symbol, value, pnl) => ({
@@ -14,18 +17,23 @@ const position = (desk, symbol, value, pnl) => ({
 });
 
 test('open results follow the paper feed and fit desktop and 390px phone in both themes', async t => {
-  const { snapshot, history } = scenario();
+  const browser = await launchDeskBrowser();
+  let board;
+  t.after(() => closeBoardRun(browser, board ? [board] : []));
+  // Only live positions drive this panel. Seed one observation before the first push.
+  const { snapshot, history } = scenario(NOW, { historyFrom: at(NOW, -30), outage: [] });
   const kept = snapshot.positions.rows.filter(row => row.scope === 'keep');
-  const board = await startBoard({ history });
-  t.after(() => board.close());
+  board = await startBoard({ history });
   board.setNow(NOW);
-  const browser = await launch();
-  t.after(() => browser.close());
   const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
+  if (process.env.JOED_QA_DIR) mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
   const refresh = () => page.evaluate('window.__joedesk.refresh("state")');
-  const views = VIEWPORTS.filter(view => [390, 1440].includes(view.width));
+  const views = VIEWPORTS.filter(view => [390, 1440].includes(view.width)).sort((a, b) => b.width - a.width);
+  assert.deepEqual(views.map(v => [v.width, v.mobile]), [[1440, false], [390, true]]);
+  assert.deepEqual(THEMES.toSorted(), ['dark', 'light']);
   await configure(page, views[0], 'light');
-  await load(page, board.url);
+  await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
 
   async function update(seconds, rows) {
     const when = at(NOW, seconds);
@@ -39,11 +47,11 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
   async function check(name, count, breadth, movers) {
     for (const view of views) for (const theme of THEMES) {
       await configure(page, view, theme);
-      await settle(page);
-      await page.evaluate(`document.querySelector('#positions .position-summary, #positions .empty-line')
-        .scrollIntoView({ block: 'center', behavior: 'instant' })`);
-      await settle(page);
-      const layout = await page.evaluate(`(() => {
+      // A resize can move the scroll target. A theme-only change needs
+      // just the paint wait below, after centering the same row.
+      if (theme === THEMES[0]) await settle(page);
+      const layout = await readAfterPaint(page, `document.querySelector('#positions .position-summary, #positions .empty-line')
+        .scrollIntoView({ block: 'center', behavior: 'instant' })`, `(() => {
         const panel = document.querySelector('#positionsDetail #positions');
         const summary = panel.querySelector('.position-summary');
         const box = (summary ?? panel.querySelector('.empty-line')).getBoundingClientRect();
@@ -56,7 +64,7 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
             el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight || getComputedStyle(el).textOverflow === 'ellipsis';
         });
         const badges = [...panel.querySelectorAll('.prow .sym')];
-        return { width: innerWidth, theme: getComputedStyle(document.documentElement).colorScheme,
+        return { width: innerWidth, height: innerHeight, theme: getComputedStyle(document.documentElement).colorScheme,
           fits: box.height > 0 && box.top >= top && box.bottom <= (nav.height ? nav.top : innerHeight) &&
             box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth,
           overflowing: badges.filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent),
@@ -65,6 +73,7 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
           movers: text('[data-open-pnl]'), empty: text('.empty-line'), rows: panel.querySelectorAll('.prow:not(.hd)').length };
       })()`);
       assert.equal(layout.width, view.width);
+      assert.equal(layout.height, view.height);
       assert.equal(layout.theme, theme);
       assert.ok(layout.fits);
       assert.deepEqual(layout.clipped, []);
@@ -81,9 +90,8 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
         if (name === 'single') assert.equal(layout.holding, 'ABCDEFGHIJKLMNOP');
       }
       if (process.env.JOED_QA_DIR) {
-        const { data } = await page.s('Page.captureScreenshot', { format: 'png' });
-        mkdirSync(process.env.JOED_QA_DIR, { recursive: true });
-        writeFileSync(join(process.env.JOED_QA_DIR, `open-pnl-${name}-${view.width}-${theme}.png`), Buffer.from(data, 'base64'));
+        const { data } = await page.s('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true });
+        writeFileSync(join(process.env.JOED_QA_DIR, `open-pnl-${name}-${view.width}-${theme}.png`), screenshotBytes(data));
       }
     }
   }
@@ -96,6 +104,7 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
   await toggle();
   assert.ok(await page.evaluate('document.getElementById("positionsDetail").hidden'));
   await update(2, [{ ...rows[0], quantity: '0' }]);
+  assert.ok(await page.evaluate('document.getElementById("positionsDetail").hidden'), 'refresh keeps the disclosure closed');
   await toggle();
   await check('empty', 0, '', '');
   await update(3, [{ ...rows[0], openPnl: null, reasons: { openPnl: 'open_pnl_unavailable' } }, rows[1]]);
@@ -104,6 +113,7 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
   await check('single', 1, '1 down', 'ABCDEFGHIJKLMNOP −€ 1.234,56');
   board.setNow(at(NOW, 80));
   await refresh();
+  assert.equal(await page.evaluate('document.querySelector("#positions .pstate").dataset.state'), 'stale');
   assert.equal(await page.evaluate('document.querySelector("#positions [data-open-pnl]")'), null);
   assert.deepEqual(page.errors, []);
 });

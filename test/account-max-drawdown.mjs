@@ -16,8 +16,9 @@ test('max drawdown pairs the largest percentage fall with its own euros, even af
   assert.deepEqual(maxDrawdown, { change: units('-50'), pct: -5000n });
   assert.deepEqual(summary.drawdown, { change: units('-60'), pct: -2000n });
   assert.equal(fromHigh.change, units('-10'));
-  assert.equal(words(figure(s).textContent), '−50,00 % · −€ 50,00');
-  assert.equal(figure(s).querySelectorAll('.loss').length, 2);
+  const doc = figure(s);
+  assert.equal(words(doc.textContent), '−50,00 % · −€ 50,00');
+  assert.equal(doc.querySelectorAll('.loss').length, 2);
 });
 
 test('only exact observations inside both edges can supply the peak and later trough', () => {
@@ -40,6 +41,25 @@ test('rank before rounding, keeping the first of equal ratios and sub-cent losse
   assert.equal(words(figure(tiny).textContent), '<0,01 % · −€ 0,00000001');
 });
 
+test('half a basis point rounds away from zero and an absent amount cannot set the peak', () => {
+  const s = snapshots('200', '900', '199.99000001', '199.99');
+  delete s.u[1];
+  assert.deepEqual(drawdown(s, [s.t[0], s.t[3] - 1]), { change: units('-0.00999999'), pct: 0n });
+  assert.deepEqual(drawdown(s), { change: units('-0.01'), pct: -1n });
+  assert.equal(drawdown(s, [s.t[3], s.t[3]]), null);
+  assert.equal(words(figure(s).textContent), '−0,01 % · −€ 0,01');
+});
+
+test('invalid window edges cannot silently use the entire account history', () => {
+  const s = snapshots('100', '90', '0');
+  for (const shown of [[NaN, Infinity], [null, s.t[2]], [s.t[0], NaN], [s.t[1], s.t[0]], null]) {
+    assert.deepEqual(windowFigures(s, shown), {
+      summary: { count: 0, high: null, low: null, drawdown: null }, maxDrawdown: null, fromHigh: null,
+    });
+  }
+  assert.deepEqual(drawdown(s), { change: units('-100'), pct: -10000n });
+});
+
 test('a positive high needs a later observation, while flat and rising windows show zero', () => {
   for (const s of [snapshots(), snapshots('5', null), snapshots('0', '-1'), snapshots('-1', '10')]) {
     assert.equal(drawdown(s), null);
@@ -47,8 +67,9 @@ test('a positive high needs a later observation, while flat and rising windows s
   }
   for (const s of [snapshots('5', '5'), snapshots('1', '2', '3')]) {
     assert.deepEqual(drawdown(s), { change: 0n, pct: 0n });
-    assert.equal(words(figure(s).textContent), '0,00 % · € 0,00');
-    assert.equal(figure(s).querySelector('.loss'), null);
+    const doc = figure(s);
+    assert.equal(words(doc.textContent), '0,00 % · € 0,00');
+    assert.equal(doc.querySelector('.loss'), null);
   }
   assert.deepEqual(drawdown(snapshots('0', '-10', '2', '-1')), { change: units('-3'), pct: -15000n });
 });
@@ -56,10 +77,12 @@ test('a positive high needs a later observation, while flat and rising windows s
 test('the reserved hero line follows daily closes, snapshots and the live value without rereading history', async t => {
   const account = await import('../public/joe/account.js');
   const doc = htmlDocument(`<section id="acctHero">${account.accountSkeleton()}</section>`);
-  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
-  t.after(() => Object.assign(globalThis, saved));
-  globalThis.document = doc;
-  globalThis.matchMedia = query => ({ matches: /reduce|480px/.test(query) });
+  const matchMedia = query => ({ matches: /reduce|480px/.test(query) });
+  for (const [name, value] of Object.entries({ document: doc, matchMedia })) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    t.after(() => { if (saved) Object.defineProperty(globalThis, name, saved); else delete globalThis[name]; });
+  }
   Object.assign(doc.querySelector('#acctChart'), { clientWidth: 312, clientHeight: 120 });
   const history = body([point(SNAP - 30 * HOUR, '50000'), point(SNAP - MIN, '32000')], [
     close('2026-10-13', '2026-10-13T20:00:00.000Z', '35000'), close('2026-10-14', iso(SNAP - MIN), '60000'),

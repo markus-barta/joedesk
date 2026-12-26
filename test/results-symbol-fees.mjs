@@ -10,15 +10,15 @@ const { boardStates } = await import('../public/joe/board-state.js');
 const { resultsView, feeProblem, feeReportHtml } = await builders('results.js', ['feeProblem', 'feeReportHtml']);
 const words = el => el.textContent.replace(/\s+/g, ' ').trim();
 const cells = row => row.querySelectorAll('th, td').map(words);
-const day = date => ({ date, desks: structuredClone(valid.results.days[0].desks) });
+const base = ingress(valid.results);
 const eur = amount => ({ amount, currency: 'EUR' });
 function close(id, symbol, gross, fees, desk = 'j', closedAt = NOW) {
   return { ...valid.results.trades[0], id: `rt-${id}`, symbol, desk, closedAt, openedAt: at(closedAt, -60),
     grossEur: eur(gross), feesEur: eur(fees), netEur: eur(unitsDecimal(units(gross) - units(fees))) };
 }
-function context({ trades = [], days = [day('2026-10-14')], receivedAt = NOW, generatedAt = receivedAt,
+function context({ trades = [], days, receivedAt = NOW, generatedAt = receivedAt,
   trackingStart = valid.results.trackingStart, record } = {}) {
-  const payload = record ?? withTradeSummaries({ ...ingress(valid.results), days, trades, generatedAt, trackingStart });
+  const payload = record ?? withTradeSummaries({ ...base, days: days ?? structuredClone(base.days), trades, generatedAt, trackingStart });
   const index = M.indexResults(preflightSnapshot('results', payload, null, receivedAt).value);
   const feeds = { results: { value: { ...index.meta, index } } };
   return { feeds, now: receivedAt, states: boardStates(feeds, receivedAt) };
@@ -93,6 +93,17 @@ test('gaps include missing summaries and partial days with no fills, but an ordi
   assert.equal(fees(missing).incomplete, true);
   assert.equal(fees(missing, ['joe']).incomplete, true);
   assert.equal(fees(missing, ['j'], 'day').incomplete, false);
+});
+
+test('fees stay readable through 59,999 ms and go stale at exactly 60 seconds on either clock', () => {
+  const problem = (ctx, now) => feeProblem(resultsView({ ...ctx, now, states: boardStates(ctx.feeds, now) }));
+  const ctx = context();
+  assert.match(problem(ctx, at(NOW, -0.001)), /ahead of the board clock/);
+  assert.equal(problem(ctx, NOW), '');
+  assert.equal(problem(ctx, at(NOW, 59.999)), '');
+  assert.match(problem(ctx, at(NOW, 60)), /stale/);
+  assert.equal(problem(context({ generatedAt: at(NOW, -59.999) }), NOW), '');
+  assert.match(problem(context({ generatedAt: at(NOW, -60) }), NOW), /stale/);
 });
 
 test('no fee claims from missing, old, rejected or non-authoritative records or an unknown clock', () => {
