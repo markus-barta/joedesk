@@ -3139,3 +3139,20 @@ The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7
 - Release 91: Speed up board fixtures and UI checks and harden browser cleanup and offline writes (#437). Speed up History and Header-Nav CI checks and harden browser cleanup (#438). Speed up signed-out CI and cancel sibling shards on invalid reports (#439). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 92 candidate
+
+Reserved `261226111241.0.0` at `2026-12-26T11:12:41Z` using `inspr-calver-3`, stable sequence 92.
+The release ticket is `null`. The base is `da549df5707e776cd7d0b5b336ce693897e8fd3f`.
+
+- #340 Desk tab: less small print and clearer Today card (Tick F2/F5 follow-ups) (r104-a) (`025aa3bff08fc0f0a02b0a50bea2d8f563d7148b`)
+- #341 Charts: one short interaction hint instead of gesture small print (Tick F2) (r104-c) (`4efbcdc236b3744e794b4b63774870ac486a6b60`)
+- #342 Results tab: less small print, no duplicated hero figure (Tick F2 + #232 L1) (r104-b) (`44aab5a868ab0bae673d47da15c409eea1f37992`)
+- #442 Clarify Settings and System status rows and Events filters (r135-d) (`7202e1b71093929d1aaac41b8fbc07889d4cd502`)
+
+Sequence 91 (`261225091454.0.0`) was published on `main` at `7150d262c8b14f567d2a29ae01ce83921ee7f244` by PR #441 and live on csb0 since 2026-12-25 12:25 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 92: Desk tab: less small print and clearer Today card (Tick F2/F5 follow-ups) (r104-a) (#340). Charts: one short interaction hint instead of gesture small print (Tick F2) (r104-c) (#341). Results tab: less small print, no duplicated hero figure (Tick F2 + #232 L1) (r104-b) (#342). Clarify Settings and System status rows and Events filters (r135-d) (#442). The contract set is unchanged.
+
+Publication and deployment require separate approval.

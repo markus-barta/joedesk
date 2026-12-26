@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261225091454.0.0",
+    APP_VERSION: "261226111241.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 91,
+    RELEASE_SEQUENCE: 92,
     VERSION_HISTORY: [
+      {
+        version: "261226111241.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-26",
+        title: "Release 92 · #340, #341, #342, #442",
+        changes: [
+          "Release 92: Desk tab: less small print and clearer Today card (Tick F2/F5 follow-ups) (r104-a) (#340). Charts: one short interaction hint instead of gesture small print (Tick F2) (r104-c) (#341). Results tab: less small print, no duplicated hero figure (Tick F2 + #232 L1) (r104-b) (#342). Clarify Settings and System status rows and Events filters (r135-d) (#442). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261225091454.0.0",
         versionScheme: "inspr-calver-3",
