@@ -114,7 +114,13 @@ test('Settings and System keep every section, with canonical links and working S
     }
     assert.equal(doc.querySelectorAll('#setNav a')[1].textContent, 'Account start');
     assert.equal(main.querySelector('#set-account .sec-head p').textContent,
-      'The paper account’s starting balance includes cash and kept holdings, all valued in EUR.');
+      'The paper account’s starting balance in EUR includes cash and kept holdings.');
+    assert.equal(main.querySelector('#set-desks .sec-head p').textContent,
+      'Limits for paper desks and protection for kept holdings.');
+    assert.equal(main.querySelector('#set-quota .sec-head p').textContent, 'Kept free for monitoring and recovery.');
+    assert.equal(doc.querySelector('#set-tools .sec-head p').textContent, 'Runtime state shows availability.');
+    assert.equal(doc.querySelector('#set-how .sec-head p').textContent,
+      'Fleet settings apply only to paper desks and cannot place trades.');
     assert.equal(doc.querySelector('#set-log .sec-head p').textContent,
       'Each send lists the sender and setting names. Secret values are never logged.');
     assert.ok(main.querySelector('#set-mode .mode-opt.locked .mode-label.live'));
@@ -618,7 +624,8 @@ test('diff model: Before and After in plain words; the kept floor always shows',
   assert.equal(M.display(M.FIELD['desks.maxBusyDesks'], '6'), `6${NB}desks`);
   assert.equal(M.display(M.FIELD['desks.stage0.capEur'], '1250'), `€${NB}1.250`);
   assert.equal(M.display(M.FIELD['quota.codex.reservePct'], '15'), `15${NB}%`);
-  assert.equal(M.display(M.FIELD['quota.behavior.amber'], 'park_nonessential'), 'Park nonessential work');
+  assert.equal(M.display(M.FIELD['quota.behavior.amber'], 'slow_nonessential'), 'Nonessential work slows down');
+  assert.equal(M.display(M.FIELD['quota.behavior.amber'], 'park_nonessential'), 'Nonessential work is parked');
   assert.equal(M.display(M.FIELD['cadence.usOpenArm'], '15:35'), '15:35 Vienna time');
   assert.equal(M.display(M.FIELD['cadence.wakeWindows'], s.base['cadence.wakeWindows']),
     'us-session: Mon, Tue, Wed, Thu, Fri, 15:25 to 22:05, desks J, Joe, Joel; eu-morning: Mon, Tue, Wed, Thu, Fri, 08:55 to 11:30, desks Joel');
@@ -1059,7 +1066,7 @@ for (const [screen, nav, ids] of [['settings', 'setNav', SETTINGS_SECTION_IDS], 
 
 test('load states: loading and unavailable disable every button', () => {
   const none = M.editState();
-  assert.deepEqual(M.bar(none), { tone: 'none', state: 'loading', lead: 'Loading the fleet settings', rest: 'editing starts once they arrive', buttons: { discard: false, save: false, review: false, send: false } });
+  assert.deepEqual(M.bar(none), { tone: 'none', state: 'loading', lead: 'Loading the fleet settings', rest: '', buttons: { discard: false, save: false, review: false, send: false } });
   const failed = M.bar(none, { failed: true });
   assert.equal(failed.state, 'unavailable'); assert.equal(failed.rest, 'values are hidden and editing is disabled. Reopen Settings to retry.');
   assert.equal(M.edit(none, 'desks.maxBusyDesks', '6'), none, 'nothing to edit before the settings arrive');

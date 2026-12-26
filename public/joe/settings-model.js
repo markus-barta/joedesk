@@ -272,21 +272,25 @@ export const DAY_NAME = Object.freeze({ mon: 'Mon', tue: 'Tue', wed: 'Wed', thu:
 export const DESK_IDS = Object.freeze(['j', 'joe', 'joel']);
 export const DESK_NAME = Object.freeze({ j: 'J', joe: 'Joe', joel: 'Joel' });
 export const deskName = id => Object.hasOwn(DESK_NAME, id) ? DESK_NAME[id] : id;
-export const POLICY = Object.freeze({ run_normally: 'Run normally', slow_nonessential: 'Slow down nonessential work', park_nonessential: 'Park nonessential work' });
+export const POLICY = Object.freeze({
+  run_normally: 'Work runs normally',
+  slow_nonessential: 'Nonessential work slows down',
+  park_nonessential: 'Nonessential work is parked',
+});
 
 // Groups in spec §8.3 order. Leave the inline hint empty when the label,
 // value or group already explains it. Every field retains its Learn tip.
 // [key, label, hint, longer help, applies to, type, extra]
 export const GROUPS = Object.freeze([
-  { id: 'desks', icon: 'sliders', nav: 'Desk limits', title: 'Desk limits', purpose: 'Set limits for paper desks and protect kept holdings.', fields: [
+  { id: 'desks', icon: 'sliders', nav: 'Desk limits', title: 'Desk limits', purpose: 'Limits for paper desks and protection for kept holdings.', fields: [
     ['desks.maxBusyDesks', 'Busy desks at once', '', 'A whole number from 1 to 32. Limits how many learning desks may be busy together.', 'Paper learning-desk fleet', 'int', { min: 1, max: 32, unit: 'desks' }],
     ['desks.stage0.capEur', 'Capital cap per desk', 'Maximum for each first-stage desk.', 'In euros, from 0 to 1.000.000. A capital ceiling for first-stage paper work, not a daily loss limit.', 'First-stage paper desks', 'num', { min: 0, max: 1000000 }],
     ['desks.keep', 'Kept holdings', 'Desks can never trade these symbols.', 'SXR8 and TSLA always stay on the list. Other uppercase symbols are added with commas, for example DEMO,SPY. Kept holdings show on Desk and stay out of every result.', 'Holdings named in this list', 'symbols']] },
-  { id: 'quota', icon: 'gauge', nav: 'AI capacity', title: 'AI capacity', purpose: 'Reserve capacity for monitoring and recovery.', fields: [
+  { id: 'quota', icon: 'gauge', nav: 'AI capacity', title: 'AI capacity', purpose: 'Kept free for monitoring and recovery.', fields: [
     ['quota.grok.reservePct', 'Grok capacity kept free', '', 'From 0 to 100 %. 10 % means 10 of every 100 units stay free for watching and recovery.', 'Grok usage policy', 'pct', { min: 0, max: 100 }],
     ['quota.codex.reservePct', 'Codex capacity kept free', '', 'From 0 to 100 %. 15 % means 15 of every 100 units stay free for watching and recovery.', 'Codex usage policy', 'pct', { min: 0, max: 100 }],
     ['quota.behavior.green', 'When capacity is plentiful', '', 'Fixed by the settings format: plenty of capacity always means normal work.', 'Fleet usage policy', 'fixed', { dot: 'ok', policy: true }],
-    ['quota.behavior.amber', 'When capacity gets low', '', 'Choose whether nonessential work slows down or stops (parks) when capacity runs low.', 'Fleet usage policy', 'switch', { dot: 'warn', on: 'park_nonessential', off: 'slow_nonessential', text: 'Park nonessential work instead of slowing it' }],
+    ['quota.behavior.amber', 'When capacity gets low', '', 'When capacity runs low, nonessential work either slows down or stops (parks).', 'Fleet usage policy', 'switch', { dot: 'warn', on: 'park_nonessential', off: 'slow_nonessential', text: 'Park nonessential work instead of slowing it' }],
     ['quota.behavior.red', 'When capacity is too low', '', 'Fixed by the settings format: too little capacity always parks nonessential work.', 'Fleet usage policy', 'fixed', { dot: 'bad', policy: true }]] },
   { id: 'cadence', icon: 'alarm', nav: 'Wake times', title: 'Wake times', purpose: 'Schedules use Vienna time. Routine names don’t set run times.', fields: [
     ['cadence.timeZone', 'Time zone', '', 'Fixed by the settings format, including daylight-saving changes.', 'All schedules', 'fixed', {}],
@@ -299,7 +303,7 @@ export const GROUPS = Object.freeze([
     ['amy.routines.morning', 'Morning check-in', 'Today’s limits and priorities.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s morning routine', 'text'],
     ['amy.routines.review', 'Desk review', 'Lessons and safeguards to review.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s review routine', 'text'],
     ['amy.routines.close', 'Close of day', 'The day’s result.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s close routine', 'text']] },
-  { id: 'tools', icon: 'link', nav: 'Connections', title: 'Connections', purpose: 'Check Runtime state for current availability.', fields: [
+  { id: 'tools', icon: 'link', nav: 'Connections', title: 'Connections', purpose: 'Runtime state shows availability.', fields: [
     ['tools.statusSource', 'Where health comes from', '', 'Fixed by the settings format. A connection listed below may still be down; see Runtime state.', 'This board', 'fixed', {}],
     ['tools.entries', 'Expected connections', '', 'Declared names only; host connection settings and credentials stay in their host workflow.', 'Declared connections', 'entries']] },
   { id: 'secrets', icon: 'key', nav: 'Secret references', title: 'Secret references', purpose: 'Only names reach JoeDesk. Values stay hidden.', fields: [
@@ -343,7 +347,7 @@ export const SOURCES = Object.freeze({
   'desks.keep': 'desk journals are evidence only; they never change the kept list',
   'quota.grok.reservePct': 'quota-state.json only reports current capacity',
   'quota.codex.reservePct': 'quota-state.json only reports current capacity',
-  'quota.behavior.amber': 'quota-state.json reports capacity; the response is chosen here',
+  'quota.behavior.amber': 'quota-state.json only reports current capacity',
   'cadence.usOpenArm': 'schedulers must read this version; wiring is outside JoeDesk',
   'cadence.wakeWindows': 'schedulers must adopt these windows',
   'cadence.deskWatch': 'routine names in journals are history',
@@ -840,7 +844,7 @@ export const strandedWords = s => `made on version ${vnum(s.stranded.rev)} witho
 export function bar(s, { loaded = Boolean(s.base), failed = Boolean(s.readReason), stored = false } = {}) {
   const n = changes(s).length, v = vnum(s.config?.rev);
   const off = { discard: false, save: false, review: false, send: false };
-  if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : 'editing starts once they arrive', buttons: off };
+  if (!loaded) return { tone: failed ? 'bad' : 'none', state: failed ? 'unavailable' : 'loading', lead: failed ? 'Fleet settings unavailable' : 'Loading the fleet settings', rest: failed ? 'values are hidden and editing is disabled. Reopen Settings to retry.' : '', buttons: off };
   if (s.busy) return { tone: 'none', state: 'writing', lead: `Writing version ${v + 1}…`, rest: strandedNote(s), buttons: off };
   // A send refused for a newer version: Review waits until that one is read.
   const newer = s.outcome?.currentRev ?? null, awaiting = awaitingRead(s);
