@@ -186,7 +186,7 @@ function runtimeSection() {
 
 function accountStartSection() {
   return `<section class="set-sec" id="set-account" aria-labelledby="h-account">
-    ${secHead('wallet', 'h-account', 'Account start', 'This board’s starting balance in EUR includes cash and kept holdings in the paper account.')}
+    ${secHead('wallet', 'h-account', 'Account start', 'The paper account’s starting balance includes cash and kept holdings, all valued in EUR.')}
     <p id="accountStartSummary" class="account-start-summary" role="status" aria-live="polite"></p>
     <p id="accountStartReason" class="sub"></p>
     <div class="account-start-actions"><button type="button" class="btn" id="accountStartEdit" aria-expanded="false" aria-controls="accountStartForm">Edit account start</button>
@@ -343,7 +343,7 @@ function sourceSection() {
 
 function logSection() {
   return `<section class="set-sec" id="set-log" aria-labelledby="h-log">
-    ${secHead('log', 'h-log', 'Change log', 'Each send lists the sender and setting names. Your secret values are never logged.')}
+    ${secHead('log', 'h-log', 'Change log', 'Each send lists the sender and setting names. Secret values are never logged.')}
     <ul class="log" id="log"></ul>
   </section>`;
 }

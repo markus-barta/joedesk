@@ -137,7 +137,7 @@ test('decision timeline: filter before the cap, count all matches and keep Vienn
   assert.equal(page.title(), 'Desk changes');
   assert.equal(page.status(), '23 desk updates · Newest 20 entries shown\n2 decisions · 22 issues · 1 learning item');
   page.choose('j', 'decisions');
-  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(page.title(), 'Desk changes');
   assert.equal(page.status(), '2 desk updates\n2 decisions · 1 issue · 1 learning item');
   const [later, earlier] = page.list.querySelectorAll('li');
   assert.match(later.textContent, /Issue · Closed.*02:30 CET · J · state/);
@@ -145,9 +145,11 @@ test('decision timeline: filter before the cap, count all matches and keep Vienn
   assert.equal(page.list.querySelector('img, button'), null);
   assert.equal(page.events.recent(1)[0].snapshotAt, at(3600));
   page.choose('j', 'learning');
+  assert.equal(page.title(), 'Desk changes');
   assert.equal(page.status(), '1 desk update\n1 decision · 0 issues · 1 learning item');
   assert.equal(page.list.querySelector('div > div').textContent, 'Sold <button>DEMO</button>\nLearning · Review exit');
   page.choose('all', 'issues');
+  assert.equal(page.title(), 'Desk changes');
   assert.equal(page.status(), '22 desk updates · Newest 20 entries shown\n1 decision · 22 issues · 0 learning items');
   assert.equal(page.events.recent().at(-1).summary, 'Issue 19');
   page.choose('all', 'all');
@@ -173,6 +175,7 @@ test('decision timeline: distinguish no match from no observations and keep filt
   page.choose('all', 'learning');
   assert.equal(page.status(), 'No learning updates.\nTry All events.');
   page.choose('joel', 'issues');
+  assert.equal(page.title(), 'Desk changes');
   assert.deepEqual(page.events.recent(), []);
   assert.equal(page.status(), 'No issues for Joel.\nTry All desks or All events.');
   page.render();
@@ -186,7 +189,7 @@ test('decision timeline: distinguish no match from no observations and keep filt
   assert.match(page.list.textContent, /Market closed.*Joel/);
   page.choose('all', 'all');
   assert.equal(page.list.querySelectorAll('li').length, 3);
-  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(page.title(), 'Desk changes');
   assert.equal(storage.writes(), 2);
   assert.deepEqual(storage.records().map(e => e.kind), ['action', 'action', 'issues']);
 });
@@ -203,7 +206,7 @@ test('decision timeline: report and explanation stay together at the observed Vi
   const raw = storage.records();
   assert.deepEqual(raw.map(e => e.kind), ['action', 'learning', 'state', 'issues']);
   const [latest, trade, extra] = page.render();
-  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(page.title(), 'Desk changes');
   assert.equal(extra, undefined);
   assert.equal(latest.querySelector('div > div').textContent, 'Now sitting out: Spread too wide.\nIssue · Market closed');
   assert.match(latest.querySelector('.m').textContent, /Sun 25\sOct, 02:30 CET · J · state · Paper book/);
@@ -265,12 +268,12 @@ test('decision timeline: diagnostic echoes remain diagnostics and supplied text 
   assert.equal(page.list.querySelector('button, img, a, input'), null);
 });
 
-test('decision timeline: the heading follows visible decisions and returns to Desk changes for issues alone', () => {
+test('decision timeline: Desk changes stays the heading as issues push decisions out of view', () => {
   const page = view(), learning = { headline: 'Shorter hold', iteration: 1 };
   page.events.observe(snapshot(0, { ...desk, learning }));
   page.events.observe(snapshot(1, { ...desk, action: 'Watching the spread.' }));
   assert.equal(page.render()[0].querySelector('div > div').textContent, 'Watching the spread.\nLearning update not supplied');
-  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(page.title(), 'Desk changes');
   for (let i = 0; i < SHOWN_EVENTS; i++) {
     page.events.observe(snapshot(2 + i, { ...desk, action: 'Watching the spread.', issues: [i % 2 ? 'market_closed' : 'halt_on'] }));
   }
@@ -341,12 +344,12 @@ test('large sparse timeline keeps old matches across rapid switches and regroups
   assert.deepEqual(page.events.recent().map(e => e.summary), ['Latest']);
 });
 
-test('remounting the events panel retires its previous filters and restores the original heading', t => {
+test('remounting the events panel retires its previous filters and keeps the original heading', t => {
   const page = interactiveView(t, stored([]));
   page.events.observe(snapshot(0, desk));
   page.events.observe(snapshot(1, { ...desk, action: 'Waiting' }));
   page.render();
-  assert.equal(page.title(), 'Decision timeline');
+  assert.equal(page.title(), 'Desk changes');
   const next = createObservedEvents(null, page.list);
   assert.equal(page.title(), 'Desk changes');
   assert.equal(page.controls.onchange, null);
