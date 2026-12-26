@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
+import { ACTOR, NOW, at, fixture, ingress, scenario, startBoard, valid } from '../scripts/browser/board.mjs';
 import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { deskScopeText, launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
-import { configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
+import { THEMES, VIEWPORTS, configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 test('each expanded desk keeps the whole summary at 360px and on desktop through feed changes', async t => {
   const browser = await launchDeskBrowser();
@@ -98,6 +98,44 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
   assert.ok(line.wrapped, 'the full-length symbol wraps at 360px');
   assert.match(line.text, /ABCDEFGHIJKLMNOP closed.*Positions are stale/);
   assert.doesNotMatch(line.text, /BAC/);
+  assert.deepEqual(page.errors, []);
+});
+
+test('desktop kept rows stay the same height when broker-down notes appear', async t => {
+  const browser = await launchDeskBrowser();
+  const boards = [];
+  t.after(() => closeBoardRun(browser, boards));
+  const page = await openPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
+  functionalWaits(page);
+  // Measure the actual boxes before the P3 layout check subtracts explanatory lines.
+  const layout = () => readAfterPaint(page, '', `(() => {
+    const kept = document.querySelector('#kept').getBoundingClientRect();
+    const rows = [...document.querySelectorAll('#kept [data-keep]')].map(row => {
+      const box = row.getBoundingClientRect();
+      return { symbol: row.dataset.keep, top: box.top - kept.top, height: box.height };
+    });
+    return { rows, height: kept.height, footer: document.querySelector('footer.foot').getBoundingClientRect().top - kept.top,
+      fits: document.documentElement.scrollWidth <= innerWidth };
+  })()`);
+  for (const viewport of VIEWPORTS.filter(view => view.width > 900)) for (const theme of THEMES) {
+    const board = await startBoard(), down = fixture('a-gateway-up-but-dead');
+    boards.push(board);
+    board.setNow(valid.data.receivedAt);
+    await board.push(ingress(valid.data));
+    board.setNow(at(valid.data.receivedAt, 9));
+    await configure(page, viewport, theme);
+    await load(page, board.url, 'desk', { direct: true });
+    await settle(page, `document.querySelector('[data-desk-disclosure="kept"]').click()`);
+    const before = await layout();
+    assert.deepEqual(before.rows.map(row => row.symbol), ['SXR8', 'TSLA']);
+    assert.ok(before.fits && before.rows.every(row => row.height > 0));
+    board.setNow(down.receivedAt);
+    await board.push(down.payload);
+    board.setNow(down.now);
+    await page.evaluate('window.__joedesk.refresh()');
+    await waitFor(page, `document.querySelectorAll('#kept .position-day .position-value[aria-label="Today’s result: broker connection down"]').length === 2`);
+    assert.deepEqual(await layout(), before, `${viewport.width} ${theme}`);
+  }
   assert.deepEqual(page.errors, []);
 });
 

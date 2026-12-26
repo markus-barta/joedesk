@@ -1518,7 +1518,13 @@ function positionReasons(row, cell, sharedReason = null) {
   // while independent reasons keep their existing field list.
   const day = sharedReason && presentNull(row, 'dayPnl') && rowReason(row, 'dayPnl', cell) === sharedReason
     ? `<span class="position-day">Today’s result: ${positionValue(row, 'dayPnl', cell)}</span>` : '';
-  return `<span class="position-notes"${reasons || day ? '' : ' aria-hidden="true"'}>${day}${reasons}</span>`;
+  return day + reasons;
+}
+function positionNotes(row, cell, sharedReason, dayNote, reserveLine = false) {
+  if (dayNote && !reserveLine) return '';
+  const content = dayNote ? '' : positionReasons(row, cell, sharedReason);
+  const style = reserveLine ? ' style="display:block;min-height:1lh"' : '';
+  return `<span class="position-notes"${style}${content ? '' : ' aria-hidden="true"'}>${content}</span>`;
 }
 
 // JOED-207: up to 700 px the Positions header row is hidden and side, price
@@ -1852,7 +1858,7 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}">
       ${symBadge(badge, knownDesk ? r.desk : null)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${dayNote ? '' : positionReasons(r, cell, shared)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${positionNotes(r, cell, shared, dayNote)}</div>
       <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
@@ -1898,9 +1904,12 @@ export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.state
     const side = r.side === 'long' ? 'Long' : 'Short';
     const quantity = positionValue(r, 'quantity', cell), mark = positionValue(r, 'mark', cell);
     const summary = columns ? '' : `<span class="position-summary">${side} ${quantity} · last price ${mark}</span>`;
+    // Without the inline summary, reserve one line under the name for
+    // “Today’s result: —” so a broker outage can't resize the desktop row.
+    const notes = positionNotes(r, cell, shared, dayNote, columns);
     return `<div class="prow" data-keep="${esc(r.symbol)}">
       ${symBadge(r.symbol)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${dayNote ? '' : positionReasons(r, cell, shared)}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}${summary}<span class="position-mobile">Worth ${positionValue(r, 'marketValue', cell)}</span>${notes}</div>
       <div class="side c-side">${icon(r.side)}${side} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth num">${positionValue(r, 'marketValue', cell)}</div>
