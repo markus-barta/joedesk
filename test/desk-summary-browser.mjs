@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { ACTOR, NOW, at, scenario, startBoard } from '../scripts/browser/board.mjs';
 import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
-import { launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
+import { deskScopeText, launchDeskBrowser } from '../scripts/browser/desk-disclosures.mjs';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { designResults, withTradeSummaries } from '../scripts/browser/results.mjs';
 import { configure, functionalWaits, load, screenshotBytes, settle, waitFor } from '../scripts/browser/shots.mjs';
@@ -28,10 +28,11 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
   await withFixtureClock(page, () => load(page, board.url, 'desk', { direct: true }));
 
   async function checkLayout(view, theme, action = '') {
-    const { viewport, fits, expanded, lines } = await readAfterPaint(page, action, `({
+    const { viewport, fits, expanded, deskText, lines } = await readAfterPaint(page, action, `({
       viewport: [innerWidth, innerHeight, getComputedStyle(document.documentElement).colorScheme],
       fits: document.documentElement.scrollWidth <= innerWidth,
       expanded: [...document.querySelectorAll('.desk-row')].map(b => b.getAttribute('aria-expanded')),
+      deskText: document.querySelector('#desks').innerText,
       lines: [...document.querySelectorAll('#desks .desk-summary')].map(el => {
         const css = getComputedStyle(el), box = el.getBoundingClientRect();
         const range = document.createRange();
@@ -45,6 +46,7 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
     })`);
     assert.deepEqual(viewport, [view.width, view.height, theme]);
     assert.deepEqual(expanded, ['true', 'true', 'true']);
+    assert.doesNotMatch(deskText, /after fees/i);
     assert.deepEqual(lines.map(line => line.id).sort(), ['desk-j', 'desk-joe', 'desk-joel']);
     assert.ok(lines.every(line => line.fits && line.text), JSON.stringify(lines));
     assert.ok(fits);
@@ -65,7 +67,8 @@ test('each expanded desk keeps the whole summary at 360px and on desktop through
     assert.deepEqual(lines.filter(line => line.quiet).map(line => line.id), ['desk-joel']);
     assert.match(lines.find(line => line.quiet).text, /No closed trades recorded.*KO/);
     const j = lines.find(line => line.id === 'desk-j');
-    assert.match(j.text, /T closed.*after fees.*BAC/);
+    assert.match(j.text, /T closed.*\+€\s0,11.*BAC/);
+    assert.match(await deskScopeText(page), /Results are after fees/);
     assert.equal(j.wrapped, viewport.mobile);
     assert.match(lines.find(line => line.id === 'desk-joe').text, /NIO closed.*No open positions/);
     if (process.env.JOED_QA_DIR) {

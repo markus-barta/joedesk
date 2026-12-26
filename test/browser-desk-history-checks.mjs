@@ -124,7 +124,7 @@ test('missing Desk cells and malformed amounts fail the check without stopping t
   assert.ok(brokenJourneyTotalsOk(ui));
   for (const key of Object.keys(cells)) assert.equal(brokenJourneyTotalsOk({ ...ui, cells: { ...cells, [key]: null } }), false);
   for (const bad of [null, {}, { ...ui, account: null }]) assert.equal(brokenJourneyTotalsOk(bad), false);
-  const desk = { keptTerm: 'keptscope', keptCap: 'Read-only · paper account (€ 31.482,75)',
+  const desk = { keptTerm: 'keptscope', keptCap: 'Included in paper account (€ 31.482,75)',
     keptState: 'Worth € 12.248,00 and $ 441,20 now.', kpis: [{}, { value: '€ 14.997,18' }], account: { value: '€ 31.482,75' } };
   assert.ok(keptOnlyInAccount(desk));
   for (const change of [{ keptCap: [desk.keptCap] }, { keptState: [desk.keptState] }, { kpis: new Array(2) }, { kpis: { ...desk.kpis } },

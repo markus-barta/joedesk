@@ -6,6 +6,7 @@ import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
 
 const { boardStates } = await import('../public/joe/board-state.js');
+const { deskScopeDetails } = await import('../public/joe/desk.js');
 const { indexResults } = await import('../public/joe/results-model.js');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const words = el => el.textContent.replace(/\s+/g, ' ').trim();
@@ -35,12 +36,16 @@ test('all closed trades count by desk, with flat outcomes excluded only from the
     close('sunday', '2026-10-11T21:59:59.999Z', '42'),
     close('other', NOW, '0.00499999', 'joe'),
   ] });
-  const j = comparison(ctx), joel = comparison(ctx, 'joel');
+  const trades = card(ctx).querySelector('.desk-trades');
+  const j = trades.querySelector('.trade-comparison'), joel = comparison(ctx, 'joel');
   assert.deepEqual(rows(j), [
     ['Today', '4', '50 % 1 of 2', '+€ 0,25'],
     ['This week', '5', '33 % 1 of 3', '€ 0,00'],
   ]);
-  assert.match(words(j), /Win rate excludes flat trades/);
+  assert.equal(words(trades.querySelectorAll('thead th').at(-1)), 'Avg per trade');
+  assert.equal(words(trades).match(/Vienna/g)?.length, 1);
+  assert.doesNotMatch(words(trades), /after fees|flat trades/i);
+  assert.match(deskScopeDetails(ctx), /closing time in Vienna.*average includes flat trades.*win rate excludes them/);
   assert.deepEqual(rows(comparison(ctx, 'joe'))[0], ['Today', '1', 'All flat', '€ 0,00']);
   assert.deepEqual(rows(joel), [['Today', 'No trades recorded'], ['This week', 'No trades recorded']]);
   assert.doesNotMatch(words(joel), /€|%/);

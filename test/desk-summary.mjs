@@ -34,7 +34,7 @@ test('the latest recorded close uses that desk’s own net after fees, independe
   const ctx = context({ trades: [trade,
     { ...trade, id: 'rt-earlier', symbol: 'OLD', closedAt: '2026-10-14T16:00:00.000Z' },
     { ...trade, id: 'rt-other', symbol: 'OTHER', desk: 'joe', closedAt: '2026-10-14T17:41:00.000Z' }] });
-  assert.equal(summary(ctx), 'Last recorded trade · ACME closed on Wed 14 Oct 2026 (−€ 1,00 after fees). Next, check the open DEMO position.');
+  assert.equal(summary(ctx), 'Last recorded trade · ACME closed on Wed 14 Oct 2026 (−€ 1,00). Next, check the open DEMO position.');
   assert.match(summary(ctx, 'joe'), /OTHER closed.*No open positions\. Watch for new trades in Results\./);
   assert.equal(summary(ctx, 'joel'), 'No closed trades recorded. No open positions. Watch for new trades in Results.');
 });
@@ -44,7 +44,7 @@ test('simultaneous closes use the same last trade in either input order, excludi
   const last = { ...trade, closedAt: NOW, id: 'rt-z', symbol: 'LAST' };
   const future = { ...trade, closedAt: at(NOW, 0.001), id: 'rt-future', symbol: 'FUTURE' };
   for (const trades of [[first, last, future], [future, last, first]]) {
-    assert.equal(summary(context({ trades })), 'Last recorded trade · LAST closed on Wed 14 Oct 2026 (−€ 1,00 after fees). Next, check the open DEMO position.');
+    assert.equal(summary(context({ trades })), 'Last recorded trade · LAST closed on Wed 14 Oct 2026 (−€ 1,00). Next, check the open DEMO position.');
   }
 });
 
