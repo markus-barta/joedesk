@@ -22,6 +22,10 @@ async function readCard(page, theme, refresh = false) {
       theme: getComputedStyle(document.documentElement).colorScheme,
       heading: text(section.querySelector('h2')),
       summary: text(section.querySelector('p')),
+      layout: [...list.children].map(node => {
+        const box = node.getBoundingClientRect();
+        return [box.x, box.y + scrollY, box.width, box.height];
+      }),
       adjacent: !!section.previousElementSibling.querySelector('#freshnessRows'),
       rows: [...list.querySelectorAll('dt')].map(dt => [text(dt), text(dt.nextElementSibling)]),
       badges: [...list.querySelectorAll('.st')].map(node => node.classList[1]),
@@ -61,37 +65,39 @@ test('Settings refreshes each paper desk and ages its check-in independently of 
   await push(mixed);
   await Promise.all(cases.map(({ page, theme, name }, i) => t.test(name, async () => {
     const first = initial[i], absent = missing[i];
-    assert.equal(first.summary, '3 of 3 checked in within the last minute.');
+    assert.equal(first.summary, '3 of 3 checked in this past minute.');
     assert.deepEqual(first.rows, [
-      ['J · Working', 'Checked in 9 s ago · 1 open position'],
-      ['Joe · Sitting out', 'Checked in 9 s ago · No open positions'],
-      ['Joel · Working', 'Checked in 11 s ago · 1 open position'],
+      ['J Working', 'Checked in 9 s ago 1 open position'],
+      ['Joe Sitting out', 'Checked in 9 s ago No open positions'],
+      ['Joel Working', 'Checked in 11 s ago 1 open position'],
     ]);
 
-    assert.equal(absent.summary, 'Desk check-ins are not reported.');
+    assert.equal(absent.summary, 'Check-ins not reported.');
     assert.deepEqual(absent.rows, first.rows.map(([label]) => [label, 'Positions not reported']));
     assert.deepEqual(absent.badges, ['ok', 'none', 'ok']);
 
     const partial = await readCard(page, theme, true);
-    assert.equal(partial.summary, '1 of 3 checked in within the last minute.');
+    assert.equal(partial.summary, '1 of 3 checked in this past minute.');
     assert.deepEqual(partial.rows, [
-      ['J · Working', 'Checked in 59 s ago · 1 open position'],
-      ['WWWWWWWWWWWWWWWW · Sitting out', 'Late check-in 2 min ago · No open positions'],
-      ['<b>Joel</b> · Stuck', 'Check-in missing · 1 open position'],
+      ['J Working', 'Checked in 59 s ago 1 open position'],
+      ['WWWWWWWWWWWWWWWW Sitting out', 'Late check-in 2 min ago No open positions'],
+      ['<b>Joel</b> Stuck', 'Check-in missing 1 open position'],
     ]);
     assert.deepEqual(partial.badges, ['ok', 'ok', 'none', 'warn', 'bad', 'bad']);
 
     // The real one-second tick crosses both bounds without a new snapshot.
-    await waitForSettingsTick(page, 1000, '#deskStatusSummary', '0 of 3 checked in within the last minute.');
+    await waitForSettingsTick(page, 1000, '#deskStatusSummary', '0 of 3 checked in this past minute.');
     const later = await readCard(page, theme);
+    assert.deepEqual(later.layout, partial.layout);
     assert.deepEqual(later.rows.map(([, value]) => value), [
-      'Late check-in 1 min ago · 1 open position', 'Stale check-in 3 min ago · No open positions', 'Check-in missing · 1 open position',
+      'Late check-in 1 min ago 1 open position', 'Stale check-in 3 min ago No open positions', 'Check-in missing 1 open position',
     ]);
     assert.deepEqual(later.badges, ['ok', 'warn', 'none', 'bad', 'bad', 'bad']);
     await waitForSettingsTick(page, 8280000, '#deskStatusRows .age', '2 h 18 min ago');
     const stale = await readCard(page, theme);
-    assert.equal(stale.rows[0][1], 'Stale check-in 2 h 18 min ago · Positions not current');
-    assert.equal(stale.rows[2][1], 'Check-in missing · Positions not current');
+    assert.deepEqual(stale.layout, partial.layout);
+    assert.equal(stale.rows[0][1], 'Stale check-in 2 h 18 min ago Positions not current');
+    assert.equal(stale.rows[2][1], 'Check-in missing Positions not current');
     assert.deepEqual(page.errors, []);
   })));
   for (const { page } of cases) assert.deepEqual(page.requests.filter(r => r.method !== 'GET' || new URL(r.url).pathname.endsWith('/healthz')), []);

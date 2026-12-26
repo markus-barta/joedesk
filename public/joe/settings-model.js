@@ -12,7 +12,7 @@ import { validDate, validInstant } from './contracts/schema-validator.mjs';
 import { boardSettingsDiagnostics, validateBoardSettings } from './board-settings-validation.js';
 
 const FRESHNESS_LABELS = {
-  data: 'Board data', history: 'History', results: 'Results', 'fleet-config': 'Fleet config', gateway: 'Broker check',
+  data: 'Board data', history: 'History', results: 'Results', 'fleet-config': 'Fleet settings', gateway: 'Broker check',
 };
 
 function freshnessRow(key, state, tone, seconds, reason = '') {
@@ -37,7 +37,8 @@ function feedRow(key, feed, cell) {
 
   if (!config && seconds >= STALE_AFTER_S) {
     const stopped = seconds >= FEED_STOPPED_S;
-    const why = reason && reason !== 'snapshot_stale' ? cellReason(reason) : 'no recent update';
+    // Late/Stopped and the age already say when an update is overdue.
+    const why = reason && reason !== 'snapshot_stale' ? cellReason(reason) : '';
     return freshnessRow(key, stopped ? 'Stopped' : 'Late', stopped ? 'bad' : 'warn', seconds, why);
   }
   if (reason || cell.state !== 'fresh') return freshnessRow(key, 'Degraded', 'warn', seconds, cellReason(reason));
@@ -80,14 +81,14 @@ export function freshnessSummary(rows = []) {
   const count = `${current} of ${total} checks current`;
   for (const tone of ['bad', 'warn']) {
     const issues = rows.filter(row => row.tone === tone).map(row => `${row.label} ${row.state.toLowerCase()}`);
-    if (issues.length) return { summary: `${count} · ${issues.join(', ')}.`, tone };
+    if (issues.length) return { summary: `${count}.`, tone, issues };
   }
   return { summary: current ? `${count}.` : 'Not loaded.', tone: 'none' };
 }
 
 function coverageRange(from, to) {
   const when = date => `${fmtDM(date)}${NB}${date.slice(0, -6)}`;
-  return from === to ? when(from) : `${when(from)} to ${when(to)}`;
+  return from === to ? when(from) : `${when(from)} – ${when(to)}`;
 }
 
 // Count Vienna dates with readings, including partial days. History already
@@ -108,8 +109,8 @@ export function historyCoverageSummary(historyState) {
     if (i && !observedInterval(cols, i)) gapCount++;
   }
   const range = coverageRange(firstDate, lastDate);
-  const detail = cols.n === 1 ? 'one reading' : gapCount ? `${digits(gapCount, 0)}${NB}gap${gapCount === 1 ? '' : 's'}` : 'continuous';
-  const label = `History · ${digits(days, 0)}${NB}day${days === 1 ? '' : 's'} kept · ${range} · ${detail}.`;
+  const detail = cols.n === 1 ? 'one reading' : gapCount ? `${digits(gapCount, 0)}${NB}gap${gapCount === 1 ? '' : 's'}` : 'no gaps';
+  const label = `History · ${digits(days, 0)}${NB}day${days === 1 ? '' : 's'} · ${detail}\n${range}`;
   return { days, firstDate, lastDate, gapCount, label };
 }
 
@@ -151,8 +152,8 @@ export function resultsCoverageSummary(resultsState) {
   if (!count) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
   const deskCount = desks.size, from = viennaDate(first), to = viennaDate(last);
   const total = `${digits(count, 0)}${NB}closed paper trade${count === 1 ? '' : 's'}`;
-  const scope = deskCount === 1 ? `on 1${NB}desk` : `across ${deskCount}${NB}desks`;
-  const label = `Results · ${total} ${scope} · ${coverageRange(from, to)}.`;
+  const scope = `${deskCount}${NB}desk${deskCount === 1 ? '' : 's'}`;
+  const label = `Results · ${total}\n${scope} · ${coverageRange(from, to)}`;
   return { count, deskCount, from, to, label };
 }
 
@@ -203,7 +204,7 @@ export function deskStatusSummary({ feeds = {}, states = {}, now } = {}, counts)
       checkIn: checkIns ? deskCheckIn(d.heartbeatAt, data.generatedAt, elapsed) : null };
   });
   const recent = rows.filter(row => row.checkIn?.tone === 'ok').length;
-  const summary = checkIns ? `${recent} of ${rows.length} checked in within the last minute.` : 'Desk check-ins are not reported.';
+  const summary = checkIns ? `${recent} of ${rows.length} checked in this past minute.` : 'Check-ins not reported.';
   return { summary, rows };
 }
 
@@ -273,40 +274,41 @@ export const DESK_NAME = Object.freeze({ j: 'J', joe: 'Joe', joel: 'Joel' });
 export const deskName = id => Object.hasOwn(DESK_NAME, id) ? DESK_NAME[id] : id;
 export const POLICY = Object.freeze({ run_normally: 'Run normally', slow_nonessential: 'Slow down nonessential work', park_nonessential: 'Park nonessential work' });
 
-// Every group in the spec's order, with today's labels, help and editability
-// (spec §8.3, approved r3 words). [key, label, help, longer help, applies to, type, extra]
+// Groups in spec §8.3 order. Leave the inline hint empty when the label,
+// value or group already explains it. Every field retains its Learn tip.
+// [key, label, hint, longer help, applies to, type, extra]
 export const GROUPS = Object.freeze([
-  { id: 'desks', icon: 'sliders', nav: 'Desk limits', title: 'Desk limits', purpose: 'How much the paper desks may use, and what they must leave alone.', fields: [
-    ['desks.maxBusyDesks', 'Busy desks at once', 'How many learning desks may work at the same time.', 'A whole number from 1 to 32. Limits how many learning desks may be busy together.', 'Paper learning-desk fleet', 'int', { min: 1, max: 32, unit: 'desks' }],
-    ['desks.stage0.capEur', 'Capital cap per desk', 'The most a first-stage desk may use at a time.', 'In euros, from 0 to 1.000.000. A capital ceiling for first-stage paper work, not a daily loss limit.', 'First-stage paper desks', 'num', { min: 0, max: 1000000 }],
-    ['desks.keep', 'Kept holdings', 'Symbols no desk may ever trade.', 'SXR8 and TSLA always stay on the list. Other uppercase symbols are added with commas, for example DEMO,SPY. Kept holdings show on Desk and stay out of every result.', 'Holdings named in this list', 'symbols']] },
-  { id: 'quota', icon: 'gauge', nav: 'AI capacity', title: 'AI capacity', purpose: 'Keep some Grok and Codex capacity free for essential work.', fields: [
-    ['quota.grok.reservePct', 'Grok capacity kept free', 'Share of Grok capacity saved for essential work.', 'From 0 to 100 %. 10 % means 10 of every 100 units stay free for watching and recovery.', 'Grok usage policy', 'pct', { min: 0, max: 100 }],
-    ['quota.codex.reservePct', 'Codex capacity kept free', 'Share of Codex capacity saved for essential work.', 'From 0 to 100 %. 15 % means 15 of every 100 units stay free for watching and recovery.', 'Codex usage policy', 'pct', { min: 0, max: 100 }],
-    ['quota.behavior.green', 'When capacity is plentiful', 'Work runs normally.', 'Fixed by the settings format: plenty of capacity always means normal work.', 'Fleet usage policy', 'fixed', { dot: 'ok', policy: true }],
-    ['quota.behavior.amber', 'When capacity gets low', 'Slow down, or park, nonessential work.', 'Choose whether nonessential work slows down or stops (parks) when capacity runs low.', 'Fleet usage policy', 'switch', { dot: 'warn', on: 'park_nonessential', off: 'slow_nonessential', text: 'Park nonessential work instead of slowing it' }],
-    ['quota.behavior.red', 'When capacity is too low', 'Nonessential work parks.', 'Fixed by the settings format: too little capacity always parks nonessential work.', 'Fleet usage policy', 'fixed', { dot: 'bad', policy: true }]] },
-  { id: 'cadence', icon: 'alarm', nav: 'Wake times', title: 'Wake times', purpose: 'When the desks and their routines may run, in Vienna time.', fields: [
-    ['cadence.timeZone', 'Time zone', 'Every time on this page is Vienna time.', 'Fixed by the settings format, including daylight-saving changes.', 'All schedules', 'fixed', {}],
-    ['cadence.usOpenArm', 'Earliest US-open start', 'When the US-open routine may begin, Vienna time.', '24-hour time, for example 15:35. Settings say when a routine may run; they do not show whether it ran.', 'US-open paper routine', 'time'],
-    ['cadence.wakeWindows', 'When desks may wake', 'Days, times and desks for each wake window.', 'An empty list does not prove the desks are asleep; their scheduler may be set elsewhere.', 'Named paper desks, Vienna time', 'windows'],
-    ['cadence.deskWatch', 'Desk watcher routine', 'The name of the routine that checks the desks.', 'Lowercase routine name. This names the routine; it is not how often it runs.', 'Desk monitoring', 'routine'],
-    ['cadence.darwin', 'Learning review routine', 'The name of the routine that reviews what desks learned.', 'Lowercase routine name; not a repeat interval.', 'Learning review', 'routine'],
-    ['cadence.quotaGovernor', 'Capacity check routine', 'The name of the routine that applies the AI capacity rules.', 'Lowercase routine name; not a timer.', 'Capacity governor', 'routine']] },
-  { id: 'amy', icon: 'chat', nav: 'Amy’s check-ins', title: 'Amy’s check-ins', purpose: 'Names for Amy’s morning, review and close check-ins.', fields: [
-    ['amy.routines.morning', 'Morning check-in', 'Today’s limits and the work that matters.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s morning routine', 'text'],
-    ['amy.routines.review', 'Desk review', 'What each desk learned, and any guardrail that needs care.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s review routine', 'text'],
-    ['amy.routines.close', 'Close of day', 'The useful result, without a noisy activity feed.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s close routine', 'text']] },
-  { id: 'tools', icon: 'link', nav: 'Connections', title: 'Connections', purpose: 'Which connections the fleet expects. Read-only.', fields: [
-    ['tools.statusSource', 'Where health comes from', 'The board reads current health here.', 'Fixed by the settings format. A connection listed below may still be down; see Runtime state.', 'This board', 'fixed', {}],
-    ['tools.entries', 'Expected connections', 'Name and label of each expected connection.', 'Declared names only; host connection settings and credentials stay in their host workflow.', 'Declared connections', 'entries']] },
-  { id: 'secrets', icon: 'key', nav: 'Secret references', title: 'Secret references', purpose: 'Names of locked secrets. Their values never reach JoeDesk.', fields: [
-    ['secretSlots.agenix', 'Host secret store', 'Locked secrets on the host.', 'Reference names only. Rotation and injection stay in the host secret workflow.', 'Host secret store, read-only', 'refs'],
-    ['secretSlots.janus', 'Handed-out secrets', 'Locked secrets handed out by the secrets service.', 'Reference names only. Their values never enter this screen.', 'Secrets service, read-only', 'refs']] },
-  { id: 'mac', icon: 'folder', nav: 'Old Mac paths', title: 'Old Mac paths', purpose: 'Historical locations, kept visible so nobody edits a mirror.', fields: [
-    ['mac.shared.configPath', 'Old settings mirror', 'A former copy of the settings file.', 'JoeDesk never reads it. See the current file under Where this is defined.', 'Mac-side mirror', 'fixed', { why: 'Read-only · not used' }],
-    ['mac.shared.docsPath', 'Old documentation folder', 'A former documentation location.', 'Kept for reference; it does not control the board.', 'Mac-side documentation', 'fixed', { why: 'Read-only · not used' }],
-    ['mac.knobs.syncMode', 'How readers reload', 'Readers reload when the version changes.', 'Fixed by the settings format: Amy and the desks reread the file only when its version changes.', 'Amy and desk processes', 'fixed', {}]] },
+  { id: 'desks', icon: 'sliders', nav: 'Desk limits', title: 'Desk limits', purpose: 'Set limits for paper desks and protect kept holdings.', fields: [
+    ['desks.maxBusyDesks', 'Busy desks at once', '', 'A whole number from 1 to 32. Limits how many learning desks may be busy together.', 'Paper learning-desk fleet', 'int', { min: 1, max: 32, unit: 'desks' }],
+    ['desks.stage0.capEur', 'Capital cap per desk', 'Maximum for each first-stage desk.', 'In euros, from 0 to 1.000.000. A capital ceiling for first-stage paper work, not a daily loss limit.', 'First-stage paper desks', 'num', { min: 0, max: 1000000 }],
+    ['desks.keep', 'Kept holdings', 'Desks can never trade these symbols.', 'SXR8 and TSLA always stay on the list. Other uppercase symbols are added with commas, for example DEMO,SPY. Kept holdings show on Desk and stay out of every result.', 'Holdings named in this list', 'symbols']] },
+  { id: 'quota', icon: 'gauge', nav: 'AI capacity', title: 'AI capacity', purpose: 'Reserve capacity for monitoring and recovery.', fields: [
+    ['quota.grok.reservePct', 'Grok capacity kept free', '', 'From 0 to 100 %. 10 % means 10 of every 100 units stay free for watching and recovery.', 'Grok usage policy', 'pct', { min: 0, max: 100 }],
+    ['quota.codex.reservePct', 'Codex capacity kept free', '', 'From 0 to 100 %. 15 % means 15 of every 100 units stay free for watching and recovery.', 'Codex usage policy', 'pct', { min: 0, max: 100 }],
+    ['quota.behavior.green', 'When capacity is plentiful', '', 'Fixed by the settings format: plenty of capacity always means normal work.', 'Fleet usage policy', 'fixed', { dot: 'ok', policy: true }],
+    ['quota.behavior.amber', 'When capacity gets low', '', 'Choose whether nonessential work slows down or stops (parks) when capacity runs low.', 'Fleet usage policy', 'switch', { dot: 'warn', on: 'park_nonessential', off: 'slow_nonessential', text: 'Park nonessential work instead of slowing it' }],
+    ['quota.behavior.red', 'When capacity is too low', '', 'Fixed by the settings format: too little capacity always parks nonessential work.', 'Fleet usage policy', 'fixed', { dot: 'bad', policy: true }]] },
+  { id: 'cadence', icon: 'alarm', nav: 'Wake times', title: 'Wake times', purpose: 'Schedules use Vienna time. Routine names don’t set run times.', fields: [
+    ['cadence.timeZone', 'Time zone', '', 'Fixed by the settings format, including daylight-saving changes.', 'All schedules', 'fixed', {}],
+    ['cadence.usOpenArm', 'Earliest US-open start', 'Use 24-hour time.', '24-hour time, for example 15:35. Settings say when a routine may run; they do not show whether it ran.', 'US-open paper routine', 'time'],
+    ['cadence.wakeWindows', 'When desks may wake', '', 'An empty list does not prove the desks are asleep; their scheduler may be set elsewhere.', 'Named paper desks, Vienna time', 'windows'],
+    ['cadence.deskWatch', 'Desk watcher routine', '', 'Lowercase routine name. This names the routine; it is not how often it runs.', 'Desk monitoring', 'routine'],
+    ['cadence.darwin', 'Learning review routine', '', 'Lowercase routine name; not a repeat interval.', 'Learning review', 'routine'],
+    ['cadence.quotaGovernor', 'Capacity check routine', '', 'Lowercase routine name; not a timer.', 'Capacity governor', 'routine']] },
+  { id: 'amy', icon: 'chat', nav: 'Amy’s check-ins', title: 'Amy’s check-ins', purpose: 'Name each check-in. Timing stays the same.', fields: [
+    ['amy.routines.morning', 'Morning check-in', 'Today’s limits and priorities.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s morning routine', 'text'],
+    ['amy.routines.review', 'Desk review', 'Lessons and safeguards to review.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s review routine', 'text'],
+    ['amy.routines.close', 'Close of day', 'The day’s result.', 'A label up to 80 characters. It does not set a run time.', 'Amy’s close routine', 'text']] },
+  { id: 'tools', icon: 'link', nav: 'Connections', title: 'Connections', purpose: 'Check Runtime state for current availability.', fields: [
+    ['tools.statusSource', 'Where health comes from', '', 'Fixed by the settings format. A connection listed below may still be down; see Runtime state.', 'This board', 'fixed', {}],
+    ['tools.entries', 'Expected connections', '', 'Declared names only; host connection settings and credentials stay in their host workflow.', 'Declared connections', 'entries']] },
+  { id: 'secrets', icon: 'key', nav: 'Secret references', title: 'Secret references', purpose: 'Only names reach JoeDesk. Values stay hidden.', fields: [
+    ['secretSlots.agenix', 'Host secret store', '', 'Reference names only. Rotation and injection stay in the host secret workflow.', 'Host secret store, read-only', 'refs'],
+    ['secretSlots.janus', 'Handed-out secrets', '', 'Reference names only. Their values never enter this screen.', 'Secrets service, read-only', 'refs']] },
+  { id: 'mac', icon: 'folder', nav: 'Old Mac paths', title: 'Old Mac paths', purpose: 'These old paths are for reference only.', fields: [
+    ['mac.shared.configPath', 'Old settings mirror', '', 'JoeDesk never reads it. See the current file under Where this is defined.', 'Mac-side mirror', 'fixed', { why: 'Read-only · not used' }],
+    ['mac.shared.docsPath', 'Old documentation folder', '', 'Kept for reference; it does not control the board.', 'Mac-side documentation', 'fixed', { why: 'Read-only · not used' }],
+    ['mac.knobs.syncMode', 'How readers reload', 'Amy and the desks reload on a new version.', 'Fixed by the settings format: Amy and the desks reread the file only when its version changes.', 'Amy and desk processes', 'fixed', {}]] },
 ].map(g => Object.freeze({ ...g, fields: Object.freeze(g.fields.map(([key, label, help, long, scope, type, x = {}]) => Object.freeze({ key, label, help, long, scope, type, x: Object.freeze(x), group: g.id }))) })));
 
 export const FIELDS = Object.freeze(GROUPS.flatMap(g => g.fields));

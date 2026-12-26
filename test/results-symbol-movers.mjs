@@ -32,7 +32,7 @@ test('combine selected desks by symbol before ranking, counting offsetting and f
   assert.equal(all.symbols, 4);
   assert.deepEqual(all.best, fees.rows.find(r => r.symbol === 'DEF'));
   assert.deepEqual(all.worst, fees.rows.find(r => r.symbol === 'GHI'));
-  assert.deepEqual(lines(all), ['All desks · this week · 4 symbols Net after fees on closed paper trades',
+  assert.deepEqual(lines(all), ['All desks · this week · 4 symbols',
     'Best · DEF · +€ 3,13 · 3 trades', 'Worst · GHI · −€ 2,00 · 1 trade']);
   const j = movers(ix, ['j']);
   assert.deepEqual([j.symbols, j.best.symbol, j.best.count, j.best.net, j.worst.symbol], [3, 'ABC', 2, units('9'), 'JKL']);
@@ -71,7 +71,7 @@ test('empty, single-symbol and one-sided selections never invent an opposite res
   assert.doesNotMatch(text(panel), /€|Best|Worst/);
   const win = movers(index([close(1, 'ONE', '1')]));
   const winLines = lines(win);
-  assert.match(winLines[0], /1 symbol /);
+  assert.match(winLines[0], /1 symbol$/);
   assert.deepEqual(winLines.slice(1), ['Best · ONE · +€ 1,00 · 1 trade', 'No losing symbols.']);
   const wins = movers(index([close(1, 'A', '1'), close(2, 'B', '2')]));
   assert.deepEqual([wins.best.symbol, wins.worst], ['B', null]);
@@ -118,7 +118,7 @@ test('the open summary follows the controls and clears stale or KEEP-conflicting
     return text(panel);
   };
   assert.match(show(week, M.DESK_IDS), /This week.*ABC.*DEF/);
-  assert.match(show(day, ['joe']), /Joe · Today.*1 symbol .*No winning symbols.*DEF/);
+  assert.match(show(day, ['joe']), /Joe · Today.*1 symbol.*No winning symbols.*DEF/);
   assert.doesNotMatch(text(panel), /ABC/);
   assert.match(show(day, ['j']), /No closed trades recorded/);
   ctx.now = at(NOW, 60);

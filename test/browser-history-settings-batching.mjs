@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { readAfterPaint } from '../scripts/browser/gate.mjs';
+import { historySummaryControls } from '../scripts/browser/history-controls.mjs';
 import { openIsolatedPage, openSettingsCases, readSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
 
-const suite = name => readFileSync(new URL(`./${name}-browser.mjs`, import.meta.url), 'utf8');
-
 for (const [name, id] of [['history-daily-moves', 'histDailyMoves'], ['history-drawdown', 'histDrawdown']]) {
-  test(`${name} waits for both frames and the task before reading each dispatched action in one call`, async () => {
-    const source = suite(name), events = [];
+  test(`${name} reads clicks after the observer and slider keys after one frame in one call`, async () => {
+    const events = [];
     class Event {
       constructor(type, options) { Object.assign(this, { type }, options); }
     }
@@ -18,20 +15,21 @@ for (const [name, id] of [['history-daily-moves', 'histDailyMoves'], ['history-d
       return runInNewContext(script, {
         MouseEvent: Event, KeyboardEvent: Event,
         document: {
-          querySelector: selector => ({ dispatchEvent: e => events.push([selector, e.type, e.bubbles, e.shiftKey, e.key]) }),
+          querySelector: selector => ({ dispatchEvent(e) {
+            events.push([selector, e.type, e.bubbles, e.shiftKey, e.key]);
+            if (e.type === 'click') queueMicrotask(() => events.push('observer'));
+          } }),
           getElementById(node) { events.push(node); return { innerText: ' new\n value ' }; },
         },
         requestAnimationFrame(fn) { events.push('frame'); fn(); },
-        setTimeout(fn, ms) { events.push(ms); fn(); },
       });
     } };
-    const actions = source.slice(source.indexOf('  const clean ='), source.indexOf('  async function checkLayout'));
-    const { click, key } = runInNewContext(actions + '({ click, key })', { page, readAfterPaint });
+    const { click, key } = historySummaryControls(page, id);
     assert.equal(await click('[data-hdesk=joe]', true), 'new value');
     assert.equal(await key('#histWin', 'Home'), 'new value');
     assert.deepEqual(events, [
-      'evaluate', ['[data-hdesk=joe]', 'click', true, true, undefined], 'frame', 'frame', 0, id,
-      'evaluate', ['#histWin', 'keydown', true, undefined, 'Home'], 'frame', 'frame', 0, id,
+      'evaluate', ['[data-hdesk=joe]', 'click', true, true, undefined], 'observer', id,
+      'evaluate', ['#histWin', 'keydown', true, undefined, 'Home'], 'frame', id,
     ]);
   });
 }

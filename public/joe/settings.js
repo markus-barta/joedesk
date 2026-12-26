@@ -106,16 +106,19 @@ function modeSection() {
 
 // Only the live board has a feed driving the one-second updates.
 function freshnessSection() {
-  const summary = '<span class="res-state" id="freshnessSummary"></span>' +
-    '<span class="res-state" id="historyCoverage"></span><span class="res-state" id="resultsCoverage"></span>';
+  const columns = 'grid-template-columns:clamp(6.6em,25%,12em) minmax(0,1fr)';
   return `<section class="card hcard" aria-labelledby="h-freshness">
-    ${secHead('feed', 'h-freshness', 'Feed &amp; broker freshness', summary)}
-    <dl class="facts-dl src-dl" id="freshnessRows"></dl>
-    <p class="sub">Fleet config stays current until replaced.</p>
+    ${secHead('feed', 'h-freshness', 'Data &amp; broker checks', '<span class="res-state" id="freshnessSummary"></span>')}
+    <dl class="facts-dl src-dl" id="freshnessRows" style="${columns}"></dl>
+    <p class="sub">Fleet settings stay current until replaced.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21em),1fr));gap:8px;margin-top:12px">
+      <div class="res-state" id="historyCoverage"></div>
+      <div class="res-state" id="resultsCoverage"></div>
+    </div>
   </section>
   <section class="card hcard" aria-labelledby="h-desk-status">
     ${secHead('desk', 'h-desk-status', 'Paper desks', '<span id="deskStatusSummary"></span>')}
-    <dl class="facts-dl src-dl" id="deskStatusRows"></dl>
+    <dl class="facts-dl src-dl" id="deskStatusRows" style="${columns}"></dl>
   </section>`;
 }
 
@@ -128,19 +131,36 @@ function cachedCoverage(state, cache, summarize) {
   return cache.get(value);
 }
 
+// Keep coverage separate from the most recent check. A complete record can
+// still be late, and a fresh update can still contain gaps.
+function coverageHtml(tone, label) {
+  const [detail, range] = label.split('\n');
+  const dates = range ? `\n<span class="sub" style="display:block">${esc(range)}</span>` : '';
+  return `<div style="background:var(--sunken);border-radius:10px;padding:8px 10px;min-height:calc(2lh + 16px)">
+    ${st(tone, `<strong>${esc(detail)}</strong>${dates}`)}
+  </div>`;
+}
+
+// Keep the same two-column divider when the phone's default facts stack.
+const statusCell = 'display:flex;align-items:center;flex-wrap:wrap;gap:2px 8px;justify-content:space-between;border-top:1px solid var(--line);padding-top:9px;font-size:clamp(13px,3.55vw,14px)';
+
 function renderFreshness(ctx) {
   const rows = M.freshnessRows(ctx);
-  const { summary, tone } = M.freshnessSummary(rows);
-  patch($('#freshnessSummary'), st(tone, esc(summary)));
+  const { summary, tone, issues } = M.freshnessSummary(rows);
+  // The rows already name each problem. Keep the full spoken summary too.
+  const detail = issues ? `<span class="vh"> ${esc(issues.join(', '))}.</span>` : '';
+  patch($('#freshnessSummary'), st(tone, esc(summary)) + detail);
   const signedOut = M.signedOut(ctx.feeds, ctx.states);
   const history = signedOut ? null : cachedCoverage(ctx.states?.history ?? ctx.feeds?.history, historyCoverage, M.historyCoverageSummary);
   const results = signedOut ? null : cachedCoverage(ctx.states?.results ?? ctx.feeds?.results, resultsCoverage, M.resultsCoverageSummary);
-  patch($('#historyCoverage'), history ? `<br>${st(history.gapCount ? 'warn' : 'ok', esc(history.label))}` : '');
-  patch($('#resultsCoverage'), results ? `<br>${st(results.count ? 'ok' : 'none', esc(results.label))}` : '');
+  // Both slots keep their two lines while the independent reads arrive.
+  const historyTone = !history ? 'none' : history.gapCount ? 'warn' : 'ok';
+  patch($('#historyCoverage'), signedOut ? '' : coverageHtml(historyTone, history?.label ?? 'History\nDates unavailable'));
+  patch($('#resultsCoverage'), signedOut ? '' : coverageHtml(results?.count ? 'ok' : 'none', results?.label ?? 'Results\nTrade count unavailable'));
   patch($('#freshnessRows'), rows.map(row => {
     const when = ageSpan(`freshness.${row.key}`, row.age);
-    const why = row.reason ? ` · <span class="ink2">${esc(row.reason)}</span>` : '';
-    return `<dt>${esc(row.label)}</dt><dd>${st(row.tone, esc(row.state))} · ${when}${why}</dd>`;
+    const why = row.reason ? ` <span class="ink2" style="flex-basis:100%">${esc(row.reason)}</span>` : '';
+    return `<dt>${esc(row.label)}</dt><dd style="${statusCell}">${st(row.tone, esc(row.state))} ${when}${why}</dd>`;
   }).join(''));
 }
 
@@ -151,22 +171,22 @@ function renderDeskStatus(ctx) {
   patch($('#deskStatusRows'), rows.map(row => {
     const check = row.checkIn;
     const when = check?.age ? ` ${ageSpan(`checkIn.${row.key}`, check.age)}` : '';
-    const status = check ? `${st(check.tone, esc(check.state))}${when}${NB}· ` : '';
-    return `<dt style="overflow-wrap:anywhere"><strong class="ink2">${esc(row.label)}</strong>${NB}· ${st(row.tone, esc(row.state))}</dt>
-      <dd>${status}<span class="ink2 nowrap">${esc(row.positions)}</span></dd>`;
+    const status = check ? `<span style="display:flex;flex-wrap:wrap;align-items:center;gap:0 6px">${st(check.tone, esc(check.state))}${when}</span> ` : '';
+    return `<dt style="display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px;overflow-wrap:anywhere"><strong class="ink2" style="min-width:2.5em;font-size:14px">${esc(row.label)}</strong> ${st(row.tone, esc(row.state))}</dt>
+      <dd style="${statusCell}">${status}<span class="ink2">${esc(row.positions)}</span></dd>`;
   }).join(''));
 }
 
 function runtimeSection() {
   return `<section class="set-sec" id="set-runtime" aria-labelledby="h-rt">
-    ${secHead('gauge', 'h-rt', 'Runtime state', 'What the board sees right now. Read-only: nothing here can be changed, paused or restarted. Secrets, tokens and full account numbers are never shown.')}
+    ${secHead('gauge', 'h-rt', 'Runtime state', 'Read-only. Secrets, tokens and full account numbers stay hidden.')}
     <div class="rt" id="rtRows"></div>
   </section>`;
 }
 
 function accountStartSection() {
   return `<section class="set-sec" id="set-account" aria-labelledby="h-account">
-    ${secHead('wallet', 'h-account', 'Account start', 'The starting value of the whole paper account in EUR, including kept holdings and cash. Saved for this board.')}
+    ${secHead('wallet', 'h-account', 'Account start', 'This board’s starting balance in EUR includes cash and kept holdings in the paper account.')}
     <p id="accountStartSummary" class="account-start-summary" role="status" aria-live="polite"></p>
     <p id="accountStartReason" class="sub"></p>
     <div class="account-start-actions"><button type="button" class="btn" id="accountStartEdit" aria-expanded="false" aria-controls="accountStartForm">Edit account start</button>
@@ -174,7 +194,7 @@ function accountStartSection() {
     <form id="accountStartForm" class="account-start-form" hidden novalidate aria-label="Edit account start" aria-describedby="accountStartHelp accountStartMessage">
       <fieldset id="accountStartFields">
         <legend class="vh">Account start amount and date</legend>
-        <p id="accountStartHelp" class="sub">Enter the amount and calendar date you chose. Use a decimal point or comma, without grouping. Review both before saving.</p>
+        <p id="accountStartHelp" class="sub">Use a decimal point or comma, without thousands separators. Review the amount and date before saving.</p>
         <div class="account-start-inputs">
           <label for="accountStartAmount">Amount in EUR<input id="accountStartAmount" class="inp" inputmode="decimal" autocomplete="off" aria-invalid="false" aria-describedby="accountStartHelp accountStartAmountError" required><span id="accountStartAmountError" class="sub"></span></label>
           <label for="accountStartDate">Start date<input id="accountStartDate" class="inp" type="date" min="0001-01-01" max="9999-12-31" aria-invalid="false" aria-describedby="accountStartDateError" required><span id="accountStartDateError" class="sub"></span></label>
@@ -297,24 +317,24 @@ function groupSection(g) {
 
 function howSection() {
   return `<section class="set-sec" id="set-how" aria-labelledby="h-how">
-    ${secHead('help', 'h-how', 'How fleet settings work', `The ${term('fleet', 'fleet settings')} are the one place to change a board-controlled setting. Paper only: they cannot place a trade.`)}
+    ${secHead('help', 'h-how', 'How fleet settings work', `Edit ${term('fleet', 'fleet settings')} in Settings. They apply to paper desks only and cannot place trades.`)}
     <ol class="how">
-      <li><span class="n">1</span><span><b>Change a value</b> next to its explanation. Learn says where it applies.</span></li>
-      <li><span class="n">2</span><span><b>Review changes</b> shows every Before and After value; tick the box when you have read them.</span></li>
-      <li><span class="n">3</span><span><b>Confirm review</b> marks that exact version as reviewed.</span></li>
-      <li><span class="n">4</span><span><b>${term('send')}</b> writes the next version. Amy and the desks pick it up when they next read it; this board cannot confirm that.</span></li>
-      <li><span class="n">5</span><span><b>Save draft</b> keeps your changes in this browser only. <b>Discard</b> throws them away. Your browser asks before the page closes on changes you have not saved or sent.</span></li>
+      <li><span class="n">1</span><span><b>Change a value.</b> Learn shows where it applies.</span></li>
+      <li><span class="n">2</span><span><b>Review changes.</b> Compare each value before and after, then tick the box.</span></li>
+      <li><span class="n">3</span><span><b>Confirm review</b> applies only to this draft.</span></li>
+      <li><span class="n">4</span><span><b>${term('send')}</b> saves a new version. JoeDesk can’t confirm when Amy and the desks read it.</span></li>
+      <li><span class="n">5</span><span><b>Save draft</b> keeps edits in this browser. <b>Discard</b> removes them. Your browser warns before you leave with unsaved edits.</span></li>
     </ol>
-    <p class="sub how-end">Passwords, tokens, broker access and the ${term('halt', 'emergency stop')} stay in their own host and safety workflows. Board colours stay in this browser.</p>
+    <p class="sub how-end">Passwords, tokens, broker access and the ${term('halt', 'emergency stop')} are managed outside JoeDesk. Colours stay in this browser.</p>
   </section>`;
 }
 
 function sourceSection() {
   return `<section class="set-sec" id="set-source" aria-labelledby="h-src">
-    ${secHead('file', 'h-src', 'Where this is defined', 'The file the board reads, and where each setting comes from.')}
+    ${secHead('file', 'h-src', 'Where this is defined', 'The file and version JoeDesk reads.')}
     <dl class="facts-dl src-dl" id="srcFacts"></dl>
     <h3 class="src-h">One home per setting</h3>
-    <p class="sub">Each setting is read from one key in the file above. The places on the right are history or evidence, never inputs.</p>
+    <p class="sub">Each setting comes from one key. The last column is for reference only.</p>
     <table class="tbl src-tbl"><thead><tr><th>Setting</th><th>Read from</th><th>Not an input</th></tr></thead><tbody>
       ${Object.entries(M.SOURCES).map(([k, note]) => `<tr><td>${esc(M.FIELD[k].label)}</td><td><code>${breakable(`fleet-config.json#${k}`)}</code></td><td class="ink2">${esc(note)}</td></tr>`).join('')}
     </tbody></table>
@@ -323,7 +343,7 @@ function sourceSection() {
 
 function logSection() {
   return `<section class="set-sec" id="set-log" aria-labelledby="h-log">
-    ${secHead('log', 'h-log', 'Change log', 'Every send to the desks, with who sent it. Changed setting names only; secret values are never logged.')}
+    ${secHead('log', 'h-log', 'Change log', 'Each send lists the sender and setting names. Your secret values are never logged.')}
     <ul class="log" id="log"></ul>
   </section>`;
 }
@@ -331,7 +351,7 @@ function logSection() {
 function appearanceSection() {
   return `<section class="set-sec" id="set-appearance" aria-labelledby="h-app">
     ${secHead('palette', 'h-app', 'Appearance', 'Saved in this browser only.')}
-    <div class="field"><div><div class="f-l">Theme</div><p class="f-h">The round button in the header switches between light and dark.</p></div>
+    <div class="field"><div><div class="f-l">Theme</div><p class="f-h">The header also switches between light and dark.</p></div>
       <div class="f-in"><div class="seg theme-seg" role="group" aria-label="Theme">
         <button type="button" data-themeopt="light" aria-pressed="false">${icon('sun')}Light</button><button type="button" data-themeopt="dark" aria-pressed="false">${icon('moon')}Dark</button><button type="button" data-themeopt="system" aria-pressed="false">${icon('monitor')}System</button>
       </div></div></div>
@@ -417,7 +437,8 @@ function readOnlyControl(f, config) {
 const fieldLeft = f => {
   const lab = f.x.dot ? st(f.x.dot, esc(f.label)) : `<span>${esc(f.label)}</span>`;
   const items = f.type === 'windows' ? ` <span class="key-each">· each window: ${M.ITEM_KEYS[f.key].map(leafCode).join(' · ')}</span>` : '';
-  return `<div class="f-k"><div class="f-l">${lab}${learnBtn(`f:${f.key}`)}</div><p class="f-h">${esc(f.help)}</p>${keyCode(f.key)}${items}</div>`;
+  const hint = f.help ? `<p class="f-h">${esc(f.help)}</p>` : '';
+  return `<div class="f-k"><div class="f-l">${lab}${learnBtn(`f:${f.key}`)}</div>${hint}${keyCode(f.key)}${items}</div>`;
 };
 
 // A desk can first appear in any window. Keep saved IDs available even if
@@ -463,8 +484,8 @@ function fieldHtml(f, config) {
   const right = M.EDITABLE.includes(f.key) ? controlHtml(f) : readOnlyControl(f, config);
   return `<div class="field" data-row="${f.key}">${fieldLeft(f)}<div class="f-in">${right}</div></div>`;
 }
-const routineHealth = () => `<div class="field" data-row="routine-health"><div class="f-k"><div class="f-l"><span>Routine health</span></div><p class="f-h">Settings say when a routine should run; this would show what the scheduler saw.</p></div>
-  <div class="f-in">${readOnly('Not reported yet', 'No scheduler signal reaches the board', 'ring')}</div></div>`;
+const routineHealth = () => `<div class="field" data-row="routine-health"><div class="f-k"><div class="f-l"><span>Routine health</span></div></div>
+  <div class="f-in">${readOnly('Not reported yet', 'JoeDesk doesn’t receive run reports.', 'ring')}</div></div>`;
 
 function windowsShape() {
   const ws = state.draft ? M.windowsOf(state.draft['cadence.wakeWindows']) : null;
@@ -560,6 +581,8 @@ const rtRow = (ic, label, value, source) => `<div class="rt-row"><div class="lab
 // Reserve the complete health report at the current width and font. Hidden
 // text shares the visible cell, so changing health never moves later rows.
 const rtReserve = (html, sizing) => `<div class="rt-reserve">${html}<span class="rt-sizing" aria-hidden="true">${st('none', esc(sizing))}</span></div>`;
+// These short readings can each gain a line as seconds turn into hours.
+const timedValue = html => `<div style="display:grid;align-content:center;min-height:2lh">${html}</div>`;
 const EXECUTOR_SIZING = `Degraded · results capture failing — trading continues · ${ledgerSize({ ledgerBytes: 999900000000000, ledgerCapBytes: 999900000000000 }).text} · emergency stop on · broker not reachable · brakes off · checked 23:59:59`;
 const ACCOUNT_SIZING = 'Account number not reported · total not reported · last update had an unknown format · checked 999 days ago · last good total, 999 days ago · last update repeated an old one';
 // A value with its panel's own state: the fresh words, or the words plus the state.
@@ -577,9 +600,10 @@ function runtimeHtml(ctx) {
   rows.push(rtRow('paper', 'Trading mode', `<span class="st">${icon('paper')}<span>Paper · ${mode}</span></span>`, 'mode'));
   const notReported = (cell) => st('none', `Not reported${cell?.reason && cell.reason !== 'feed_not_received' ? ` · ${esc(cellReason(cell.reason))}` : ''}`);
   const halt = states.halt;
-  rows.push(rtRow('stop', term('halt'), halt?.value == null ? notReported(halt)
+  const stop = halt?.value == null ? notReported(halt)
     : halt.value ? st('bad', `On · ${esc(cellReason(data?.safety.haltReason ?? halt.reason ?? 'halt_on'))}`)
-      : withState(halt, 'rt.halt', 'ok', 'Off · paper trading is not paused'), 'safety.halt'));
+      : withState(halt, 'rt.halt', 'ok', 'Off · paper trading is not paused');
+  rows.push(rtRow('stop', term('halt'), timedValue(stop), 'safety.halt'));
   let broker;
   if (!data || !states.gateway?.value) broker = notReported(states.gateway);
   else {
@@ -589,7 +613,7 @@ function runtimeHtml(ctx) {
         : `Not confirmed · ${ago == null ? 'no check-in time' : `last checked ${ageSpan('rt.broker', `${age(ago)} ago`)}`}`;
     broker = st(b.tone, words);
   }
-  rows.push(rtRow('plug', term('broker'), broker, 'safety.gateway'));
+  rows.push(rtRow('plug', term('broker'), timedValue(broker), 'safety.gateway'));
   const exCell = states.executor, ex = exCell?.value;
   let executor;
   if (!ex) executor = notReported(exCell);
@@ -612,7 +636,7 @@ function runtimeHtml(ctx) {
     const tone = failed || stuck || receipt >= STALE_AFTER_S ? 'warn' : 'ok';
     board = st(tone, `Last numbers ${timeHMS(data.generatedAt)} · ${ageSpan('rt.data', receipt == null ? 'age unknown' : `${age(receipt)} old`)} · refreshes every 15${NB}s${stuck}${failed}`);
   }
-  rows.push(rtRow('feed', 'Board data', board, 'generatedAt'));
+  rows.push(rtRow('feed', 'Board data', timedValue(board), 'generatedAt'));
   const health = boardHealthPresentation(states, feeds, now);
   rows.push(rtRow('gauge', term('boardok', 'Board status'), rtReserve(st(health.statusTone, `${esc(health.label)} · ${esc(health.explanation)}`), 'Broker unsure · the broker connection has not checked in — reload; if still old, tell Amy'), 'boardHealth'));
   const acct = states.paperAccount, hint = data?.brokerAccount?.accountHint;

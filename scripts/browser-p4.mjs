@@ -244,7 +244,7 @@ const RES = `(() => {
           euroGlyphs.left >= euroBox.left - 0.5 && euroGlyphs.right <= euroBox.right + 0.5 && euroBox.bottom <= bounds.top + 0.5 };
     })(),
     split: [...document.querySelectorAll('#rheroL .split dd')].map(t),
-    periodResult: t(document.querySelector('#periodResult')),
+    periodResult: t(document.querySelector('#periodResult .result-status')),
     tiles: [...document.querySelectorAll('#tiles .tile')].map(el => ({ k: el.dataset.tile, val: t(el.querySelector('.tval')), mean: t(el.querySelector('.tmean')), head: t(el.querySelector('h3')) })),
     rows: [...document.querySelectorAll('#breakdown .brow')].map(el => ({ row: el.dataset.row, sel: el.classList.contains('sel'), bg: getComputedStyle(el).backgroundColor, val: t(el.querySelector('.val')), facts: el.querySelector('.facts').textContent, bar: el.querySelector('.track .b') ? Number(el.querySelector('.track .b').dataset.v) : null })),
     cal: { title: t(document.querySelector('#calTitle .cur')), sum: document.getElementById('calSum').textContent, slots: document.querySelectorAll('#cal .cell').length, weeks: document.querySelectorAll('#cal .wk').length,
@@ -295,7 +295,7 @@ function compare(tag, r, e, requirePercent = false) {
   want('fees', r.split[3], none ? '—' : fmt.eur(R.fees ? -R.fees : 0));
   const tile = k => r.tiles.find(x => x.k === k);
   want('result explanation in More stats', r.periodResult, none ? 'Result — · No change in this period'
-    : R.cut ? 'Result — · Bookkeeping basis changed' : R.net === null ? 'Result — · The desks’ money is not available' : 'Result · Open and closed, after fees');
+    : R.cut ? 'Result — · Bookkeeping basis changed' : R.net === null ? 'Result — · The desks’ money is not available' : 'Result includes changes in open positions.');
   want('trades', tile('trades').val, R.trades);
   want('trades split', tile('trades').mean, R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades');
   want('win rate', tile('won').val, R.winRate === null ? '—' : `${R.winRate}%`);
@@ -499,8 +499,8 @@ async function assertLongSheetKeyboard(page, day) {
 // layout at this width. The hero's chart sits beside its 300/280 px figure
 // column above 900 px and under it below; tiles take 4, 2 or 1 columns; By
 // desk is one card ending in All desks; the percentage and its base sit
-// under the euros; no benchmark row or tile footer remains; a listed day
-// explains its currencies.
+// under the euros; no benchmark row or tile footer remains; More stats
+// explains currencies once for the whole report.
 async function assertDesignLayout(page, viewport, tag) {
   const g = await page.evaluate(`(() => {
     const box = sel => document.querySelector(sel)?.getBoundingClientRect().toJSON() ?? null;
@@ -513,7 +513,7 @@ async function assertDesignLayout(page, viewport, tag) {
       eyebrow: document.querySelector('#rheroL .hero-k').innerText,
       below: Boolean(display && percent && percent.top >= display.bottom - 0.5),
       leftovers: document.querySelectorAll('#rheroL .bench, #tiles .tfoot, #tiles .ico-sq').length,
-      fx: document.querySelector('#daypanel .dp-fx')?.textContent ?? null,
+      scope: document.querySelector('.more-stats #periodResult').innerText,
       // The chart's quiet time marks: its vertical lines in the grid colour.
       marks: [...document.querySelectorAll('#curve > svg line[stroke="var(--line)"]')].filter(l => l.getAttribute('x1') === l.getAttribute('x2')).length };
   })()`);
@@ -527,7 +527,7 @@ async function assertDesignLayout(page, viewport, tag) {
   assert.equal(N(g.eyebrow), N('Result · All desks · this week'), `${tag}: the hero names result, desks and period`);
   assert.ok(g.below, `${tag}: the percentage sits under the euros`);
   assert.equal(g.leftovers, 0, `${tag}: no benchmark row, tile icon or tile footer`);
-  assert.ok(g.fx?.startsWith('Prices in USD, as traded. Fees and results in EUR at each trade’s Interactive Brokers rate (€ per $).'), `${tag}: the day explains its currencies`);
+  assert.match(g.scope, /trading currency.*Interactive Brokers exchange rate/, `${tag}: More stats explains prices and conversion`);
   // This week at the design clock (Wed 14 Oct, 19:42) marks Tue's and Wed's midnights.
   assert.equal(g.marks, 2, `${tag}: the week's chart marks each midnight so far`);
 }
@@ -799,11 +799,24 @@ try {
       await configure(page, viewport, theme);
       await load(page, board.url, 'results');
       await waitFor(page, `document.querySelector('#tiles .tile .tval .num')`);
-      const visibleTiles = () => page.evaluate(`[...document.querySelectorAll('#tiles .tile')].filter(__audit.visible).map(el => el.dataset.tile)`);
+      const visibleTiles = `[...document.querySelectorAll('#tiles .tile')].filter(__audit.visible).map(el => el.dataset.tile)`;
       const headlines = ['trades', 'won', 'avgtrade', 'dip'];
-      assert.deepEqual(await visibleTiles(), headlines, `${tag}: only headline stats start visible`);
+      // Capture tile visibility and layout together on each side of the disclosure.
+      const fixed = rectSource(['.res-tools', '#rhero', '#headlineTiles .tile', '.more-stats summary']);
+      const collapsed = await page.evaluate(`(() => {
+        const label = document.getElementById('summarySub'), range = document.createRange();
+        range.selectNodeContents(label);
+        return { tiles: ${visibleTiles}, layout: ${fixed}, text: label.innerText, height: range.getBoundingClientRect().height,
+          line: parseFloat(getComputedStyle(label).lineHeight), summary: document.getElementById('resultsSummary').innerText };
+      })()`);
+      assert.deepEqual(collapsed.tiles, headlines, `${tag}: only headline stats start visible`);
+      assert.equal(collapsed.text.replaceAll(NB, ' '), 'Paper · EUR after fees · Vienna time', `${tag}: scope covers mode, currency, fees and time zone`);
+      assert.ok(collapsed.height <= collapsed.line, `${tag}: scope fits a single line`);
+      assert.doesNotMatch(collapsed.summary, /after fees|each in its own currency|Interactive Brokers exchange rate/i, `${tag}: no repeated inline explanations`);
       await clickAndSettle(page, '#tiles summary');
-      assert.deepEqual(await visibleTiles(), [...headlines, 'pf', 'typical', 'besttrade', 'bestday'], `${tag}: More stats shows all eight`);
+      const expanded = await page.evaluate(`({ tiles: ${visibleTiles}, layout: ${fixed} })`);
+      assert.deepEqual(expanded.layout, collapsed.layout, `${tag}: More stats opens below the headline tiles without moving them`);
+      assert.deepEqual(expanded.tiles, [...headlines, 'pf', 'typical', 'besttrade', 'bestday'], `${tag}: More stats shows all eight`);
       await auditScreen(page, viewport, theme, 'results');
       if (viewport.mobile) await assertNarrowResults(page, viewport, theme);
       checkMetricGeometry(await page.evaluate(metrics), tag);
@@ -832,7 +845,7 @@ try {
       await page.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0)');
       await settle(page);
       await clickAndSettle(page, '#tiles summary');
-      assert.deepEqual(await visibleTiles(), headlines, `${tag}: More stats collapses again`);
+      assert.deepEqual(await page.evaluate(visibleTiles), headlines, `${tag}: More stats collapses again`);
       await shot(page, viewport, `${viewport.name}-${theme}-results`, 'Results, design record: this week, all desks');
       await clickAndSettle(page, '#tiles summary');
       const [base, baseSay] = await page.evaluate(designRects);
@@ -1401,6 +1414,10 @@ try {
     await serve(null);
     const { board } = await designBoard();
     const { date, record } = tradeAmountResults(board.clock());
+    // “Demonstration” fits beside the full amount in some system fonts.
+    // Exercise a real word break at 360 px even with those fonts.
+    const longWord = 'Microelectromechanical';
+    record.trades.find(t => t.id === 'rt-amount-million').company = `${longWord} Systems and Components`;
     if (!view('trade-amount', 'ingress')) throw new Error('Trade view needs ingress checks');
     const checked = validateContract('results', record, { stage: 'ingress' });
     check('trade-amount', 'large results and price pairs form a valid ingress record', checked.ok, checked.errors);
@@ -1433,7 +1450,7 @@ try {
         const panel = document.getElementById('daypanel').getBoundingClientRect();
         const words = ${tradeWordLines.toString()};
         const rows = [...root.querySelectorAll('.trow')].map(row => {
-          const net = row.querySelector('.net'), amount = net.querySelector('.pl'), px = row.querySelector('.px');
+          const net = row.querySelector('.trade-net'), amount = net.querySelector('.pl'), px = row.querySelector('.px');
           const name = row.querySelector('.name'), meta = name.querySelector('.meta');
           const nameBounds = name.getBoundingClientRect(), nameStyle = getComputedStyle(name);
           const nameContentWidth = nameBounds.width - parseFloat(nameStyle.paddingLeft) - parseFloat(nameStyle.paddingRight) -
@@ -1461,7 +1478,7 @@ try {
             priceColumn: getComputedStyle(px).gridColumn, right: n.right, amountInside: a.left >= n.left && a.right <= n.right,
             amountInPanel: a.left >= panel.left && a.right <= panel.right,
             rowInside: r.left >= bounds.left && r.right <= bounds.right && row.scrollWidth <= row.clientWidth,
-            pxTop: p.top, nameBottom: nameBounds.bottom, afterFees: getComputedStyle(net, '::after').content,
+            pxTop: p.top, nameBottom: nameBounds.bottom, netLabel: net.getAttribute('aria-label'), caption: getComputedStyle(net, '::after').content,
             pxFits: px.scrollWidth <= px.clientWidth && pieces.every(piece => piece.left >= p.left && piece.right <= p.right && piece.scroll <= piece.client), pieces };
         });
         const head = document.querySelector('#daypanel .dp-head'), summary = head.querySelector('.dp-sum');
@@ -1484,10 +1501,11 @@ try {
           ]), row);
       }
       // JOED-151 (hard assertions): each row is the design's two lines, the
-      // price line under the name, and the amount carries its own words.
+      // price line under the name, and an accessible name without a repeated caption.
       for (const row of detail.rows) {
         assert.ok(row.pxTop >= row.nameBottom - 0.5, `${tag} ${row.id}: the price line sits under the name`);
-        assert.equal(row.afterFees, '"after fees"', `${tag} ${row.id}: the amount reads after fees`);
+        assert.equal(row.netLabel, 'Net after fees', `${tag} ${row.id}: the net amount keeps its accessible name`);
+        assert.equal(row.caption, 'none', `${tag} ${row.id}: no repeated fee caption`);
       }
       check('trade-amount', `${tag}: no row overflows its detail surface and every amount shares the right edge`,
         detail.scroll <= detail.client && detail.rows.every(r => r.rowInside && r.right === detail.rows[0].right), detail);
@@ -1503,7 +1521,7 @@ try {
       if (viewport.name === '360' || viewport.name === '1440') {
         const copied = await page.evaluate(`(() => {
           const row = document.querySelector(${JSON.stringify(root)} + ' [data-trade="rt-amount-million"]');
-          const words = [...row.querySelectorAll('.name > span.word')], amount = row.querySelector('.net .pl');
+          const words = [...row.querySelectorAll('.name > span.word')], amount = row.querySelector('.trade-net .pl');
           const selection = document.getSelection();
           const copy = (range, target) => {
             const data = new DataTransfer();
@@ -1534,7 +1552,7 @@ try {
       check('trade-amount', `${tag}: each broken-word fragment ends in a drawn soft hyphen except the final fragment`,
         detail.rows.every(r => r.brokenWords.every(w => w.fragments.every((f, i) => i === w.fragments.length - 1 ?
           f.hyphenWidth === 0 && f.visibleText === f.text : f.hyphenWidth > 0 && f.visibleText.endsWith('-')))) &&
-        (viewport.name !== '360' || detail.rows.find(r => r.id === 'rt-amount-million')?.brokenWords.some(w => w.word === 'Demonstration')), detail.rows);
+        (viewport.name !== '360' || detail.rows.find(r => r.id === 'rt-amount-million')?.brokenWords.some(w => w.word === longWord)), detail.rows);
       check('trade-amount', `${tag}: no visible dot starts or ends a meta line, suffixes stay with the preceding unit, and new lines start flush`,
         cleanMetaLines(detail.rows), detail.rows.map(({ id, meta }) => ({ id, meta })));
       check('trade-amount', `${tag}: every price in the panel uses one size, with all rows at 11 px if any needs it`,
@@ -1907,7 +1925,7 @@ try {
       console.log(`INFO phone-calendar tap geometry: ${JSON.stringify(tap)}`);
       const sheet = await page.evaluate(`({ open: document.getElementById('daySheet').open,
         sum: document.querySelector('#sheetBody .dp-sum')?.textContent,
-        net: document.querySelector('#sheetBody .trow .net')?.textContent,
+        net: document.querySelector('#sheetBody .trow .trade-net')?.textContent,
         cell: (() => { const c = document.querySelector('#cal [data-day="2026-10-02"]'), v = c.querySelector('.v');
           return { day: c.dataset.day, text: v.innerText, scroll: v.scrollWidth, client: v.clientWidth }; })() })`);
       check('phone-calendar', `${tag}: the −1 day opens a sheet with the exact −€ 1,00`,

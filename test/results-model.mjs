@@ -2643,7 +2643,12 @@ test('Results: four headline tiles and four in More stats keep their values and 
     assert.deepEqual(doc.querySelectorAll('#headlineTiles h3').map(h => h.textContent), ['Trades', 'Trades won', 'Avg per trade', 'Biggest dip']);
     assert.deepEqual(details.querySelectorAll('.tile').map(t => t.dataset.tile), ['pf', 'typical', 'besttrade', 'bestday']);
     assert.equal(details.querySelector('[data-term="result"]').textContent, 'Result');
-    assert.equal(details.querySelector('#periodResult').textContent, value ? 'Result · Open and closed, after fees' : 'Result — · Unavailable');
+    assert.equal(details.querySelector('.result-status').textContent, value ? 'Result includes changes in open positions.' : 'Result — · Unavailable');
+    const scope = textOf(details.querySelector('#periodResult').textContent);
+    assert.doesNotMatch(scope, /€|after fees/i, 'More stats explains the result without repeating the hero amount or fee caption');
+    assert.match(scope, /calendar and trade reports count closed trades only.*Weeks start on Monday.*Kept holdings are excluded/);
+    assert.match(scope, /Prices stay in the trading currency.*Fees and results use each trade’s Interactive Brokers exchange rate/);
+    assert.doesNotMatch(doc.querySelector('#headlineTiles').textContent, /after fees|own currency/i);
     assert.doesNotMatch(details.textContent, /\d+ won · \d+ lost/, 'only the Trades headline shows the split');
     for (const tile of tiles) {
       const key = tile.dataset.tile, info = tile.querySelector('.metric-info');
@@ -2658,6 +2663,7 @@ test('Results: four headline tiles and four in More stats keep their values and 
   }
   const headline = key => doc.querySelector(`#headlineTiles [data-tile="${key}"]`).querySelectorAll('.tval, .tmean').map(el => el.textContent);
   assert.deepEqual(headline('trades'), ['2', '1 won · 1 lost']);
+  assert.deepEqual(headline('avgtrade'), ['+€0,50', 'Average gain']);
   const pair = details.querySelector('[data-tile="typical"] .tval');
   assert.equal(pair.querySelectorAll('.pair-value').length, 2, 'a pair keeps both values and each one’s own length');
   details.setAttribute('open', '');
@@ -2665,6 +2671,7 @@ test('Results: four headline tiles and four in More stats keep their values and 
   assert.deepEqual(headline('trades'), ['1', '1 won · 0 lost'], 'desk filter still works without current money');
   tilesOf(roll(ix, 'day', '2026-10-13'));
   assert.deepEqual(headline('trades'), ['1', '0 won · 1 lost'], 'only trades closed on the selected day');
+  assert.deepEqual(headline('avgtrade'), ['−€1,00', 'Average loss']);
   tilesOf(roll(ix, 'day', '2026-10-13', ['j']));
   assert.deepEqual(headline('trades'), ['0', 'No finished trades'], 'a different desk closed the trade');
   tilesOf(roll(M.indexResults(fixture('scratches')), 'day', '2026-10-13'));
@@ -2672,7 +2679,7 @@ test('Results: four headline tiles and four in More stats keep their values and 
   assert.deepEqual(headline('won'), ['60%', '3 of 5 · small sample']);
   tilesOf(roll(M.indexResults(fixture('empty')), 'week', '2026-10-07'));
   assert.deepEqual(headline('trades'), ['0', 'No finished trades']);
-  assert.equal(details.querySelector('#periodResult').textContent, 'Result — · No change in this period');
+  assert.equal(details.querySelector('.result-status').textContent, 'Result — · No change in this period');
   tilesOf(null);
   assert.equal(doc.querySelector('#tiles details[open]'), details, 'refresh keeps the open disclosure in place');
   assert.ok(doc.querySelectorAll('#tiles .tile').every(t => t.querySelector('.tval').textContent === '—' && t.querySelector('.tmean').textContent === 'Unavailable'));
@@ -2695,7 +2702,7 @@ test('JOED-151 By desk: one card that ends in All desks, every bar coloured by i
   assert.match(index, /<div class="card bdcard" id="breakdown"><\/div>/, 'By desk is one card');
 });
 
-test('JOED-151 trades: each row shows the trade’s own rate as recorded; a listed day explains its currencies', t => {
+test('JOED-151 trades: exact rates stay with the prices, with no repeated currency note in the panel or sheet', t => {
   const render = calendarCapture(t);
   const usd = tradeOf('rt-rate-usd', 'j', '2026-10-13T15:00:00.000Z', '1');
   const precise = { ...tradeOf('rt-rate-precise', 'joe', '2026-10-13T16:00:00.000Z', '1'), fx: { ...usd.fx, rate: '0.85861234' } };
@@ -2704,18 +2711,19 @@ test('JOED-151 trades: each row shows the trade’s own rate as recorded; a list
     const doc = htmlDocument(html), rates = doc.querySelectorAll('[aria-label]').filter(el => el.getAttribute('aria-label') === 'Exchange rate');
     assert.deepEqual(rates.map(el => el.textContent), ['at € 0,90 per $', 'at € 0,85861234 per $'], 'at least two decimals, all recorded ones');
     assert.ok(rates.every(el => el.parentElement.getAttribute('class') === 'ln'), 'the rate sits with the prices');
-    const note = doc.querySelector('.dp-fx');
-    assert.equal(textOf(note.children.at(-1).textContent), 'Prices in USD, as traded. Fees and results in EUR at each trade’s Interactive Brokers rate (€ per $). Kept holdings never appear here.');
-    // No control in the note: the phone sheet's focus order stays Close, then its body (JOED-140).
-    assert.equal(note.querySelectorAll('button').length + note.querySelectorAll('a').length + note.querySelectorAll('[tabindex]').length, 0);
-    assert.equal(doc.querySelectorAll('.dp-fx').length, 1);
+    assert.equal(doc.querySelectorAll('.dp-fx').length, 0);
+    assert.doesNotMatch(doc.textContent, /after fees|Prices in USD|Interactive Brokers|Kept holdings/i);
+    assert.equal(doc.querySelectorAll('.trade-net').length, 2);
+    assert.equal(doc.querySelectorAll('.fee').length, 2);
   }
   const euro = { ...tradeOf('rt-rate-eur', 'j', '2026-10-13T15:00:00.000Z', '1'), entryPrice: { amount: '70', currency: 'EUR' }, exitPrice: { amount: '71', currency: 'EUR' },
     fx: { ...usd.fx, base: 'EUR', rate: '1' } };
   const e = render(record([closeDay('2026-10-13', '5001')], [euro]), '2026-10-14T12:00:00.000Z', '2026-10-13');
   assert.equal(htmlDocument(e.panel).querySelectorAll('[aria-label]').filter(el => el.getAttribute('aria-label') === 'Exchange rate').length, 0, 'a euro price has no rate to show');
-  assert.equal(textOf(htmlDocument(e.panel).querySelector('.dp-fx').children.at(-1).textContent),
-    'Prices as traded, each in its own currency. Fees and results in EUR at each trade’s Interactive Brokers rate. Kept holdings never appear here.');
+  for (const html of [e.panel, e.sheet]) {
+    assert.deepEqual(htmlDocument(html).querySelector('.ln').children.map(price => price.textContent), ['€ 70,00', '€ 71,00']);
+    assert.doesNotMatch(html, /dp-fx|each in its own currency/);
+  }
   const none = render(record([closeDay('2026-10-13', '5000')], [usd]), '2026-10-14T12:00:00.000Z', '2026-10-12');
   assert.equal(htmlDocument(none.panel).querySelectorAll('.dp-fx').length, 0, 'a day without listed trades has no prices to explain');
 });

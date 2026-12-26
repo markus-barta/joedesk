@@ -233,8 +233,13 @@ export function createAxisMode(id) {
   };
 }
 
-// The first-visit hint under a chart: shown until the first drag, swipe,
-// zoom or key on any chart, then never again in this browser.
+// One zoom hint for the current pointer. Controls lists the other gestures.
+export const chartZoomKey = () => /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '') ? '⌘' : 'Ctrl';
+export function chartHintHtml() {
+  return `<span class="hint-fine"><span class="mod-key">${chartZoomKey()}</span> + scroll to zoom</span><span class="hint-touch">Pinch to zoom</span>`;
+}
+
+// The first drag, swipe, zoom or key on any chart retires the hint in this browser.
 export const CHART_HINT_KEY = 'joe-board-chart-hint-v1';
 let hintSeen = null;
 export function chartHintSeen() {

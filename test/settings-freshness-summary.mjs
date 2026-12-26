@@ -16,19 +16,19 @@ test('All five checks count as current even when the stored fleet config is old'
 test('Warnings name each affected check without repeating ages or reasons', () => {
   const feeds = sample();
   feeds.history.value.receivedAt = at(now, -60);
-  assert.deepEqual(select(feeds), { summary: '4 of 5 checks current · History late.', tone: 'warn' });
+  assert.deepEqual(select(feeds), { summary: '4 of 5 checks current.', tone: 'warn', issues: ['History late'] });
   Object.assign(feeds.data.value.safety.gateway, { apiSessionReady: false, reason: 'gateway_degraded' });
-  assert.deepEqual(select(feeds), { summary: '3 of 5 checks current · History late, Broker check unstable.', tone: 'warn' });
+  assert.deepEqual(select(feeds), { summary: '3 of 5 checks current.', tone: 'warn', issues: ['History late', 'Broker check unstable'] });
 });
 
 test('Failures take priority over warnings and keep the order of the rows', () => {
   const feeds = sample();
   feeds.data.generatedAdvancedAt = at(now, -180);
   Object.assign(feeds.data.value.safety.gateway, { apiSessionReady: false, reason: 'gateway_down' });
-  assert.deepEqual(select(feeds), { summary: '3 of 5 checks current · Board data stopped, Broker check down.', tone: 'bad' });
+  assert.deepEqual(select(feeds), { summary: '3 of 5 checks current.', tone: 'bad', issues: ['Board data stopped', 'Broker check down'] });
   feeds.history.value.receivedAt = at(now, -60);
   const rows = freshnessRows(context(feeds)), before = structuredClone(rows);
-  assert.deepEqual(freshnessSummary(rows), { summary: '2 of 5 checks current · Board data stopped, Broker check down.', tone: 'bad' });
+  assert.deepEqual(freshnessSummary(rows), { summary: '2 of 5 checks current.', tone: 'bad', issues: ['Board data stopped', 'Broker check down'] });
   assert.deepEqual(rows, before);
 });
 
@@ -41,7 +41,7 @@ test('Empty and partly loaded checks stay neutral unless a failure is reported',
   delete feeds.results;
   assert.deepEqual(select(feeds), { summary: '3 of 5 checks current.', tone: 'none' });
   assert.deepEqual(select({ data: { value: null, reason: 'feed_not_received' } }),
-    { summary: '0 of 5 checks current · Board data missing.', tone: 'bad' });
+    { summary: '0 of 5 checks current.', tone: 'bad', issues: ['Board data missing'] });
 });
 
 test('Sign-out suppresses cached counts and problems on either session or feed expiry', () => {
@@ -69,7 +69,9 @@ test('The freshness heading updates its text and tone with the five rows', async
   assert.equal(summary.querySelector('.st.ok').textContent, 'All 5 checks current.');
   feeds.history.value.receivedAt = at(now, -60);
   renderFreshness(context(feeds));
-  assert.equal(summary.querySelector('.st.warn').textContent, '4 of 5 checks current · History late.');
+  assert.equal(summary.querySelector('.st.warn').textContent, '4 of 5 checks current.');
+  assert.equal(summary.textContent, '4 of 5 checks current. History late.');
+  assert.equal(summary.querySelector('.vh').textContent.trim(), 'History late.');
   assert.equal(doc.querySelector('#freshnessRows .st.warn').textContent, 'Late');
   assert.equal(doc.querySelectorAll('#freshnessRows dt').length, 5);
 });

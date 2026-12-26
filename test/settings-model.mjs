@@ -119,6 +119,13 @@ test('Settings and System keep every section, with canonical links and working S
     // Render the real cold/unavailable fleet fields alongside the independent
     // account form. The old page-wide selector counted its four hidden inputs.
     page.renderFields(true);
+    assert.equal(doc.querySelectorAll('#grp-quota .f-h').length, 0, 'capacity guidance appears once for the group');
+    for (const field of M.FIELDS) {
+      const row = doc.querySelector(`[data-row="${field.key}"]`);
+      assert.equal(row.querySelector('.learn').dataset.term, `f:${field.key}`);
+      assert.ok(row.querySelector(`[data-key="${field.key}"]`));
+      assert.equal(row.querySelector('.f-h')?.textContent ?? '', field.help);
+    }
     assert.deepEqual(main.querySelectorAll('input').map(node => node.id), [
       'accountStartAmount', 'accountStartDate', 'accountStartClear', 'accountStartConfirmed',
     ]);
@@ -1893,9 +1900,9 @@ test('Settings ages partial feeds independently at the late and stopped boundari
     assert.equal(rows[1].age, '—');
     assert.equal(rows[4].reason, 'no check reported');
     assert.deepEqual(M.freshnessSummary(rows), {
-      summary: ms === 180000 ? '2 of 5 checks current · Board data stopped, History missing.'
-        : `${ms < 60000 ? 3 : 2} of 5 checks current · History missing.`,
+      summary: `${ms < 60000 ? 3 : 2} of 5 checks current.`,
       tone: 'bad',
+      issues: ms === 180000 ? ['Board data stopped', 'History missing'] : ['History missing'],
     });
   }
 });

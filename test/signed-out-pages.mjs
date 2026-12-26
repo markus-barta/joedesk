@@ -484,7 +484,7 @@ if (workerData?.pageMatrix) {
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { platform } });
       const p = await preview(t, 390, '401', false);
       const rendered = p.render(p.context('gateway_down'), 'desk');
-      assert.match(rendered.regions.acctHero, /⌘ -scroll/);
+      assert.match(rendered.regions.acctHero, /⌘ \+ scroll to zoom/);
       const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
       assert.equal(hash(rendered), expectedHashes()['390/gateway_down/desk'], platform);
       p.doc.querySelector('#acctNote .mod-key').textContent = 'Ctrl';
