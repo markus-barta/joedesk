@@ -3,7 +3,7 @@
 // hatched where no numbers arrived, an overview strip of all kept history
 // with the shown window, its Controls, J's bookkeeping with its captured
 // results, and the desk changes this browser saw.
-import { $, $$, icon, term, st, pl, deskPicker, swatch, ageSpan, patch, statePhrase, stateCaption } from './ui.js';
+import { $, $$, icon, term, st, pl, deskPicker, swatch, ageSpan, patch, statePhrase, stateCaption, isPhone } from './ui.js';
 import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, digits, isZero, tone, MINUS, NB } from './format.js';
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
@@ -103,6 +103,7 @@ const thinnedOf = cell => { const at = Date.parse(cell?.value?.compactedThrough 
 // from the stored decimals. { text, html }: the words, and the markup with
 // an arrow icon between the two ends (the words say "to").
 const plainLine = text => ({ text, html: esc(text) });
+const EQUAL_COLUMNS = 'minmax(0,1fr)';
 function compareLine(cols, bounds, endAt, measure = HS.measure) {
   if (!HS.desks.length) return plainLine('No desks selected. Choose All desks to compare.');
   if (HS.desks.length === 1) return plainLine(`Showing ${LABEL[HS.desks[0]]} only. Choose All desks to compare.`);
@@ -113,9 +114,9 @@ function compareLine(cols, bounds, endAt, measure = HS.measure) {
         : result.reason === 'incompatible-basis' ? 'Comparing needs two moments on every chosen desk’s current bookkeeping basis.'
           : result.reason === 'insufficient-points' ? 'Not enough history in this window to compare.' : 'Choose All desks to compare.');
   }
-  return compareWords(result, measure);
+  return compareWords(result, measure, globalThis.matchMedia && isPhone() ? EQUAL_COLUMNS : 'auto');
 }
-function compareWords(result, measure) {
+function compareWords(result, measure, columns) {
   const when = iso => `${dayDDM(iso)}, ${viennaTimeHM(iso)}`, change = measure === 'change';
   const value = html => `<span style="display:inline-block;max-width:100%;overflow-wrap:anywhere">${html}</span>`;
   const figures = result.desks.map(d => {
@@ -140,18 +141,18 @@ function compareWords(result, measure) {
     const stretch = `${run} ${result.after === 'incompatible-basis' ? 'on the current bookkeeping' : 'with continuous data'}, from ${when(result.startAt)}`;
     lead = change ? `Change in the last ${stretch}` : `Last ${stretch}`;
   } else lead = `${change ? 'Change from' : 'From'} ${when(result.startAt)} to ${when(result.endAt)}`;
-  const layout = change ? 'display:inline-block' : 'display:inline-grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);column-gap:12px';
+  const layout = change ? 'display:inline-block' : `display:inline-grid;grid-auto-flow:column;grid-auto-columns:${columns};column-gap:12px`;
   const values = figures.map(f => f.html).join(change ? ' · ' : '<span class="vh"> · </span>');
   return { text: `${lead}: ${figures.map(f => f.text).join(' · ')}`,
     html: `<span style="display:inline-block;max-width:100%;text-wrap:balance">${esc(lead)}:</span> <span style="${layout};max-width:100%;vertical-align:top">${values}</span>` };
 }
-// Both measures share the space for three start/end pairs, a wide date
-// and the longest stretch wording. Switching modes leaves the plot still.
+// Keep the hidden sizing row at three equal columns even on desktop, so
+// both measures reserve the same space regardless of the visible desks.
 const SIZING_AT = Date.parse('2025-05-28T21:59:00.000Z');
 let sizing;
 function compareSizing() {
   return (sizing ??= compareWords({ after: 'incompatible-basis', startAt: new Date(SIZING_AT - 86340e3).toISOString(), endAt: new Date(SIZING_AT).toISOString(),
-    desks: DESK_IDS.map(id => ({ id, start: 88888.88, end: 88888.88 })) }, 'money').html);
+    desks: DESK_IDS.map(id => ({ id, start: 88888.88, end: 88888.88 })) }, 'money', EQUAL_COLUMNS).html);
 }
 
 // Both chart modes describe the same observed equity. Change's shifted

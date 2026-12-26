@@ -72,11 +72,23 @@ async function checkTheme(board, browser, theme) {
     const before = await positions();
     assert.equal(await click('[data-measure=money]'), total);
     assert.deepEqual(await positions(), before, 'Money keeps the chart and controls in place');
-    assert.ok(await page.evaluate(`document.getElementById('histCompare').scrollWidth <= document.getElementById('histCompare').clientWidth`));
+    const money = await page.evaluate(`(() => {
+      const line = document.getElementById('histCompare');
+      const desks = [...line.querySelectorAll('.cmp-to')].map(arrow => arrow.parentElement.parentElement);
+      // Measure the visible amounts, not the gap between grid tracks.
+      const gaps = desks.slice(1).map((desk, i) =>
+        desk.firstElementChild.getBoundingClientRect().left - desks[i].lastElementChild.getBoundingClientRect().right);
+      return { fits: line.scrollWidth <= line.clientWidth, gaps, widths: desks.map(d => d.getBoundingClientRect().width) };
+    })()`);
+    assert.ok(money.fits);
+    assert.equal(money.widths.length, 3);
+    if (viewport.mobile) assert.ok(Math.max(...money.widths) - Math.min(...money.widths) < 0.1, 'equal phone columns');
+    else assert.deepEqual(money.gaps, [12, 12], 'one fixed gap between each desk’s amounts');
     assert.match(clean(await page.evaluate(text('histCompare'))), /J € 5\.300,00.*Joe € 4\.950,00/);
     assert.match(await click('[data-hdesk=j]'), /Daily moves · J .*Average daily move \+€ 75,00 .*Worst day · 12 Oct −€ 100,00 \(−1,89 %\)/);
     assert.equal(await page.evaluate(text('histCompare')), 'Showing J only. Choose All desks to compare.');
     assert.match(await click('[data-hdesk=joe]', true), /Daily moves · J \+ Joe .*Best day · 11 Oct \+€ 300,00 \(\+3,00 %\)/);
+    assert.deepEqual(await positions(), before, 'comparing two desks keeps the chart and controls in place');
     await click('[data-hdesk=joe]');
     const height = await page.evaluate("document.querySelector('.hcard').offsetHeight");
     assert.equal(await click('[data-hdesk=joe]', true), '');
@@ -85,6 +97,7 @@ async function checkTheme(board, browser, theme) {
     assert.equal(await page.evaluate("document.querySelector('.hcard').offsetHeight"), height);
     assert.equal(await click('[data-hdesk=all]'), total);
     const day = await click('#histRange [data-range="1d"]');
+    assert.deepEqual(await positions(), before, 'changing the range keeps the chart and controls in place');
     assert.equal(day, 'Daily moves · Total 1 up · 0 down Average daily move +€ 100,00 ' +
       'Best day · 14 Oct +€ 100,00 (+0,66 %) Worst day · 14 Oct +€ 100,00 (+0,66 %)');
     assert.equal(await key('#histTrack [data-edge=from]', 'End'), '', 'two points on one date');

@@ -222,6 +222,7 @@ test('JOED-156 hero: each range draws its own store; a range longer than the rec
   svg = p.svg();
   assert.equal(svg.dataset.range, '5D');
   assert.equal(p.text('#acctNote'), 'History starts 11 Oct, 19:42 · 3 days ago');
+  assert.match(p.$('#acctNote').getAttribute('style'), /text-wrap:\s*balance/);
   assert.equal(p.text('#acctChange .acct-rng'), 'since Sun 19:42', 'the change says what it covers, to the minute');
   assert.equal(words(p.$('#acctChange .acct-rng').getAttribute('title')), 'Change from 11 Oct, 19:42 to now');
   A.chooseRange('6M');
@@ -325,7 +326,7 @@ test('Account details uses the shared tip, updates kept values in place and retu
   assert.equal(button.getAttribute('aria-describedby'), 'tip');
   assert.match(p.text('#tip'), /IB paper account NAV/);
   assert.match(p.text('#tip .acct-details'), /^Base currency · EUR/);
-  assert.match(p.text('#tip .acct-details'), /Desk results exclude kept holdings\. Each is shown in its own currency\. SXR8 € 600,00 · TSLA \$ 200,00$/);
+  assert.match(p.text('#tip .acct-details'), /Desk results exclude kept holdings\. Each holding is shown in its own currency\. SXR8 € 600,00 · TSLA \$ 200,00$/);
   assert.equal(p.$('#tip .acct-details button, #tip .acct-details a'), null);
   ctx.states.kept.value = [];
   await p.render(ctx);
