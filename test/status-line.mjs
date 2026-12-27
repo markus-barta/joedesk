@@ -8,7 +8,9 @@ import { copyText } from '../scripts/browser/shots.mjs';
 import valid from '../fixtures/valid.json' with { type: 'json' };
 const { statusSentence, statusPresentation, boardHealthPresentation, REASON_COPY } = await import('../public/joe/health.js');
 const { headerHealth, healthPop, deskCard } = await builders('desk.js', ['deskCard']);
-const { fitStatusLine, initTips } = await import('../public/joe/ui.js');
+const { fitStatusLine, initTips, patch } = await import('../public/joe/ui.js');
+const { boardSession } = await import('../public/joe/transport.js');
+const { freshPageSession } = await import('./fixtures/board-session.mjs');
 const { joinUnits } = await import('../public/joe/format.js');
 const { acceptSnapshot } = await import('../contracts/accept.mjs');
 const { panelStates } = await import('../contracts/panel-state.mjs');
@@ -346,7 +348,8 @@ test('JOED-148 A4: Since start’s explanation states the configured basis and d
 });
 
 function termTipFixture(t, options) {
-  const listeners = new Map(), classes = new Set(), frames = [];
+  const listeners = new Map(), classes = new Set(), frames = new Map();
+  let frameId = 0;
   const body = { append(el) { el.parentElement = this; } };
   const tip = { style: {}, parentElement: body, offsetWidth: 200, offsetHeight: 80,
     getBoundingClientRect() { const left = parseFloat(this.style.left), top = parseFloat(this.style.top);
@@ -356,16 +359,19 @@ function termTipFixture(t, options) {
     classList: { add(...xs) { xs.forEach(x => classes.add(x)); }, remove(...xs) { xs.forEach(x => classes.delete(x)); },
       toggle(x, yes) { yes ? classes.add(x) : classes.delete(x); } } };
   const doc = { body, activeElement: null, querySelector: () => tip, getElementById: () => null,
-    addEventListener(type, fn) { listeners.set(type, [...listeners.get(type) ?? [], fn]); } };
+    addEventListener(type, fn) { listeners.set(type, [...listeners.get(type) ?? [], fn]); },
+    removeEventListener(type, fn) { listeners.set(type, listeners.get(type).filter(listener => listener !== fn)); } };
   const descriptors = new Map();
   t.after(() => {
     for (const [key, descriptor] of descriptors) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
     }
   });
-  for (const [key, value] of Object.entries({ document: doc, innerWidth: 1000, innerHeight: 800,
-    requestAnimationFrame: fn => frames.push(fn),
-    addEventListener: (type, fn) => doc.addEventListener(type, fn) })) {
+  for (const [key, value] of Object.entries({ document: doc, CSS: { escape: value => value }, innerWidth: 1000, innerHeight: 800,
+    requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; },
+    cancelAnimationFrame: id => frames.delete(id),
+    getComputedStyle: el => ({ visibility: el.visibility ?? 'visible' }),
+    addEventListener: doc.addEventListener, removeEventListener: doc.removeEventListener })) {
     descriptors.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   }
@@ -383,7 +389,7 @@ function termTipFixture(t, options) {
     for (const [suffix, value] of tipRules) if (!suffix || classes.has(suffix)) events = value;
     return classes.has('on') && events !== 'none' ? tip : underneath;
   };
-  const anchor = term => ({ dataset: { term }, attrs: {},
+  const anchor = term => ({ dataset: { term }, attrs: {}, isConnected: true,
     closest(selector) { return selector.includes('[data-term]') ? this : null; },
     contains(el) { return el === this || el?.parentElement === this; },
     getBoundingClientRect: () => ({ left: 50, right: 100, top: 80, bottom: 100 }),
@@ -395,10 +401,224 @@ function termTipFixture(t, options) {
       if (previous) emit('focusout', previous, { relatedTarget: this });
       emit('focus', this);
     } });
-  const tips = initTips(options);
-  t.after(tips.cancel);
-  return { emit, anchor, tip, classes, doc, tips, hit, frame: () => frames.splice(0).forEach(fn => fn()) };
+  function start() {
+    const tips = initTips(options);
+    t.after(tips.cancel);
+    return tips;
+  }
+  function frame() {
+    for (const [id, fn] of [...frames]) if (frames.delete(id)) fn();
+  }
+  return { emit, anchor, tip, classes, doc, tips: start(), hit, frame, frames, listeners, start };
 }
+
+test('rapid resizes measure the pinned term once in the final layout, then scroll can still dismiss it', t => {
+  const { emit, anchor, tip, classes, doc, frame, frames } = termTipFixture(t);
+  const button = anchor('paperacct');
+  button.dataset.learn = '1';
+  let box = { left: 850, right: 894, top: 400, bottom: 444 }, reads = 0;
+  button.getBoundingClientRect = () => { reads++; return box; };
+  const resize = () => emit('resize', globalThis);
+  resize();
+  assert.equal(frames.size, 0, 'a closed tip schedules nothing');
+  emit('click', button);
+  const text = tip.innerHTML;
+  assert.deepEqual(tip.style, { left: '694px', top: '452px' });
+  for (let i = 0; i < 10; i++) resize();
+  assert.equal(frames.size, 1);
+  frame(); // the board redraws on this frame
+  assert.equal(reads, 1, 'no intermediate measurements');
+  globalThis.innerWidth = 360;
+  globalThis.innerHeight = 190;
+  box = { left: 308, right: 352, top: 91, bottom: 135 };
+  tip.offsetWidth = 300;
+  doc.getElementById = id => id === 'hdrHealth' ? {
+    getBoundingClientRect: () => ({ left: 40, right: 300, top: 0, bottom: 50 }),
+  } : null;
+  resize();
+  emit('pointermove', doc, { clientX: 2, clientY: 2 });
+  frame(); frame();
+  assert.equal(frames.size, 0);
+  assert.equal(reads, 2);
+  assert.deepEqual(tip.style, { left: '50px', top: '58px' }, 'right margin and sticky Details clearance');
+  assert.equal(tip.innerHTML, text);
+  assert.equal(doc.activeElement, null, 'a pointer pin need not own focus');
+  assert.deepEqual(button.attrs, { 'aria-expanded': 'true', 'aria-describedby': 'tip' });
+  emit('scroll', doc);
+  assert.ok(classes.has('on') && classes.has('pinned'), 'scroll compares against the new position');
+  box.top -= 20;
+  emit('scroll', doc);
+  assert.ok(!classes.has('on'));
+  assert.deepEqual(button.attrs, { 'aria-expanded': 'false' });
+  resize();
+  assert.equal(frames.size, 0);
+});
+
+test('a resize during native focus follows the settled term without rendering it again', t => {
+  let renders = 0;
+  const { emit, anchor, tip, classes, doc, frame, frames } = termTipFixture(t, { now: () => { renders++; } });
+  const button = anchor('broker');
+  button.focus();
+  emit('resize', globalThis);
+  assert.equal(frames.size, 1);
+  frame();
+  button.getBoundingClientRect = () => ({ left: 8, right: 68, top: 690, bottom: 734 });
+  frame();
+  assert.deepEqual(tip.style, { left: '10px', top: '602px' });
+  assert.equal(renders, 1);
+  assert.equal(doc.activeElement, button);
+  assert.ok(classes.has('on') && !classes.has('pinned'));
+  assert.deepEqual(button.attrs, { 'aria-expanded': 'true', 'aria-describedby': 'tip' });
+  emit('focusout', button);
+  assert.ok(!classes.has('on'));
+});
+
+test('a stationary pointer retargeted before resize leaves keyboard focus and the foreground dialog alone', t => {
+  const { emit, anchor, tip, classes, doc, frame } = termTipFixture(t);
+  const button = anchor('broker'), background = { closest: () => null };
+  const dialog = { append(el) { el.parentElement = this; } };
+  const closest = button.closest.bind(button);
+  button.closest = selector => selector === 'dialog[open]' ? dialog : closest(selector);
+  button.focus();
+  frame();
+  globalThis.innerWidth = 390;
+  button.getBoundingClientRect = () => ({ left: 250, right: 310, top: 80, bottom: 100 });
+  const pointer = { clientX: 0, clientY: 0 };
+  emit('pointerout', button, { ...pointer, relatedTarget: background });
+  emit('pointerover', background, pointer);
+  emit('scroll', doc);
+  emit('resize', globalThis);
+  frame(); frame();
+  assert.equal(doc.activeElement, button);
+  assert.equal(tip.parentElement, dialog);
+  assert.equal(tip.style.left, '180px');
+  assert.ok(classes.has('on') && !classes.has('pinned'));
+  const escape = emit('keydown', button, { key: 'Escape' });
+  assert.ok(escape.defaultPrevented, 'the first Escape is for the explanation only');
+  assert.equal(tip.parentElement, doc.body);
+  assert.equal(doc.activeElement, button);
+  assert.deepEqual(button.attrs, { 'aria-expanded': 'false' });
+});
+
+test('a resize in flight follows a rebuilt sentence and keeps its updated text, pin and focus', t => {
+  const { emit, anchor, tip, classes, doc, frame } = termTipFixture(t);
+  const sentence = text => Object.assign(anchor(), {
+    id: 'sentence', dataset: { say: 'today' },
+    querySelector: selector => selector === '[data-clamp]' ? { innerHTML: text } : null,
+  });
+  const old = sentence('Flat today.');
+  let current = old;
+  const root = {
+    contains: el => el === current,
+    querySelectorAll: selector => selector === '#sentence' ? [current] : [],
+    set innerHTML(text) { current = sentence(text); },
+  };
+  old.focus();
+  emit('click', old);
+  emit('resize', globalThis);
+  frame();
+  old.getBoundingClientRect = () => assert.fail('the old trigger is gone');
+  patch(root, 'Up today.');
+  current.getBoundingClientRect = () => ({ left: 90, right: 190, top: 105, bottom: 149 });
+  frame();
+  assert.equal(doc.activeElement, current);
+  assert.deepEqual(old.attrs, { 'aria-expanded': 'false' });
+  assert.deepEqual(current.attrs, { 'aria-expanded': 'true', 'aria-describedby': 'tip' });
+  assert.ok(classes.has('on') && classes.has('pinned'));
+  assert.equal(tip.innerHTML, '<b>Today</b>Up today.');
+  assert.deepEqual(tip.style, { left: '90px', top: '157px' });
+});
+
+test('a missing, hidden or offscreen trigger releases the pinned tip and its description on resize', t => {
+  const { emit, anchor, tip, classes, doc, frame } = termTipFixture(t);
+  for (const change of [
+    { isConnected: false }, { visibility: 'hidden' }, { checkVisibility: () => false },
+    { getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0 }) },
+    { getBoundingClientRect: () => ({ left: 50, right: 100, top: 820, bottom: 864 }) },
+  ]) {
+    const button = anchor('today');
+    emit('click', button);
+    emit('resize', globalThis);
+    Object.assign(button, change);
+    frame(); frame();
+    assert.ok(!classes.has('on') && !classes.has('pinned'));
+    assert.deepEqual(button.attrs, { 'aria-expanded': 'false' });
+    assert.equal(tip.parentElement, doc.body);
+    assert.equal(doc.activeElement, null);
+  }
+});
+
+test('Escape, hide, replacement and repeated init/cancel retire resize frames and listeners', t => {
+  const { emit, anchor, tip, classes, doc, tips, frame, frames, listeners, start } = termTipFixture(t);
+  const first = anchor('today'), next = anchor('broker');
+  function queue() {
+    emit('click', first);
+    emit('resize', globalThis);
+    assert.equal(frames.size, 1);
+    return [...frames.values()][0];
+  }
+  const escaped = queue();
+  emit('keydown', first, { key: 'Escape' });
+  assert.equal(frames.size, 0);
+  escaped(); // even a callback already taken out of the browser queue must do nothing
+  assert.equal(frames.size, 0);
+  assert.equal(doc.activeElement, first);
+  assert.ok(!classes.has('on'));
+  queue();
+  tips.hide();
+  assert.equal(frames.size, 0);
+  queue();
+  frame();
+  const [replaced] = frames.values();
+  emit('click', next);
+  assert.equal(frames.size, 0);
+  assert.deepEqual(first.attrs, { 'aria-expanded': 'false' });
+  assert.deepEqual(next.attrs, { 'aria-expanded': 'true', 'aria-describedby': 'tip' });
+  next.getBoundingClientRect = () => assert.fail('a stale callback measured a replacement');
+  replaced();
+  assert.ok(tip.innerHTML.startsWith('<b>Broker connection</b>'));
+  let current = tips;
+  for (let i = 0; i < 3; i++) {
+    queue();
+    const again = start();
+    current.cancel();
+    assert.equal(frames.size, 0);
+    assert.ok([...listeners.values()].every(group => group.length === 1));
+    current = again;
+  }
+  queue();
+  frame();
+  current.cancel();
+  assert.equal(frames.size, 0);
+  assert.ok([...listeners.values()].every(group => !group.length));
+  assert.ok(!classes.has('on'));
+});
+
+test('sign-out cancels a pending resize and leaves the frozen tip and trigger untouched', t => {
+  t.after(freshPageSession());
+  const { emit, anchor, tip, classes, doc, frame, frames } = termTipFixture(t);
+  const button = anchor('today');
+  button.focus();
+  emit('click', button);
+  emit('resize', globalThis);
+  frame();
+  assert.equal(frames.size, 1);
+  const [late] = frames.values();
+  boardSession.observe('state', { status: 401 });
+  assert.equal(frames.size, 0);
+  assert.ok(!classes.has('on') && !classes.has('pinned'));
+  assert.deepEqual(button.attrs, { 'aria-expanded': 'false' });
+  const text = tip.innerHTML;
+  Object.freeze(tip.style);
+  Object.freeze(button.attrs);
+  button.getBoundingClientRect = () => assert.fail('measured after sign-out');
+  late();
+  emit('resize', globalThis);
+  frame();
+  assert.equal(frames.size, 0);
+  assert.equal(tip.innerHTML, text);
+  assert.equal(doc.activeElement, button);
+});
 
 for (const width of [1024, 1440, 390]) test(`AC-39 at ${width}: focus survives its native scroll with the pointer at the hero click`, t => {
   const { emit, anchor, tip, classes, doc, frame } = termTipFixture(t);
