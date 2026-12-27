@@ -33,7 +33,7 @@ test('combine selected desks by symbol before ranking, counting offsetting and f
   assert.deepEqual(all.best, fees.rows.find(r => r.symbol === 'DEF'));
   assert.deepEqual(all.worst, fees.rows.find(r => r.symbol === 'GHI'));
   assert.deepEqual(lines(all), ['All desks · this week · 4 symbols',
-    'Best · DEF · +€ 3,13 · 3 trades', 'Worst · GHI · −€ 2,00 · 1 trade']);
+    'Best · DEF +€ 3,13 · 3 trades', 'Worst · GHI −€ 2,00 · 1 trade']);
   const j = movers(ix, ['j']);
   assert.deepEqual([j.symbols, j.best.symbol, j.best.count, j.best.net, j.worst.symbol], [3, 'ABC', 2, units('9'), 'JKL']);
   assert.equal(movers(ix, ['j', 'joe']).best.net, units('2'));
@@ -55,12 +55,12 @@ test('rank exact large amounts before display rounding and resolve ties alphabet
 
 test('apply the half-cent threshold to the sum and keep flat symbols out of both extremes', () => {
   const report = movers(index([close(1, 'A', '0.0025'), close(2, 'A', '0.0025'), close(3, 'B', '-0.005')]));
-  assert.deepEqual(lines(report).slice(1), ['Best · A · +€ 0,01 · 2 trades', 'Worst · B · −€ 0,01 · 1 trade']);
+  assert.deepEqual(lines(report).slice(1), ['Best · A +€ 0,01 · 2 trades', 'Worst · B −€ 0,01 · 1 trade']);
   const flat = movers(index([close(1, 'A', '0.00499999'), close(2, 'B', '-0.00499999')]));
   assert.deepEqual([flat.symbols, flat.best, flat.worst], [2, null, null]);
   assert.equal(lines(flat).at(-1), 'All symbols were flat.');
   const one = movers(index([close(1, 'A', '1'), close(2, 'A', '-1')]));
-  assert.deepEqual(lines(one).slice(1), ['Flat · A · € 0,00 · 2 trades']);
+  assert.deepEqual(lines(one).slice(1), ['Flat · A € 0,00 · 2 trades']);
 });
 
 test('empty, single-symbol and one-sided selections never invent an opposite result', () => {
@@ -72,12 +72,12 @@ test('empty, single-symbol and one-sided selections never invent an opposite res
   const win = movers(index([close(1, 'ONE', '1')]));
   const winLines = lines(win);
   assert.match(winLines[0], /1 symbol$/);
-  assert.deepEqual(winLines.slice(1), ['Best · ONE · +€ 1,00 · 1 trade', 'No losing symbols.']);
+  assert.deepEqual(winLines.slice(1), ['Best · ONE +€ 1,00 · 1 trade', 'No losing symbols.']);
   const wins = movers(index([close(1, 'A', '1'), close(2, 'B', '2')]));
   assert.deepEqual([wins.best.symbol, wins.worst], ['B', null]);
   const losses = movers(index([close(1, 'A', '-1'), close(2, 'B', '-2')]));
   assert.deepEqual([losses.best, losses.worst.symbol], [null, 'B']);
-  assert.deepEqual(lines(losses).slice(1), ['No winning symbols.', 'Worst · B · −€ 2,00 · 1 trade']);
+  assert.deepEqual(lines(losses).slice(1), ['No winning symbols.', 'Worst · B −€ 2,00 · 1 trade']);
 });
 
 test('Vienna midnight, tracking start and the earlier of generation and receipt bound the selection', () => {
@@ -99,7 +99,7 @@ test('real paper closes show partial coverage even when equity is unavailable', 
   const end = '2026-10-23', report = M.symbolMovers(ix, M.periodOf('week', end, end), M.DESK_IDS, end);
   const panel = doc(report);
   assert.match(text(panel), /Only recorded trades are shown/);
-  assert.deepEqual(panelLines(panel).slice(-2), ['Best · NVDA · +€ 12,55 · 1 trade', 'Worst · F · −€ 3,32 · 1 trade']);
+  assert.deepEqual(panelLines(panel).slice(-2), ['Best · NVDA +€ 12,55 · 1 trade', 'Worst · F −€ 3,32 · 1 trade']);
 });
 
 test('the open summary follows the controls and clears stale or KEEP-conflicting results', t => {

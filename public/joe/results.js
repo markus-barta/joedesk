@@ -362,22 +362,36 @@ export function renderHero(view, per, desks, R) {
     </dl>`);
 }
 
-// The eight tiles: a title with its explanation behind the info control, one
-// value that steps its size down to the tile's width (never clips) and what
-// it means.
+// For amounts too wide even on their own line, allow breaks only after
+// thousands separators. Keep the sign and fractional digits attached.
+const profileAmount = net => `<span class="${tone(net)}">${eur(net, true).replaceAll('.', '.<wbr>')}</span>`;
+const wideAmount = net => absUnits(net) >= 1_000_000_000n * UNIT;
+const tileAmount = net => wideAmount(net) ? profileAmount(net) : bn(net);
 const size = html => Math.max(1, html.replace(/<[^>]*>/g, '').length);
-const tile = (k, val, mean) => `<article class="card tile" role="listitem" data-tile="${k}"><div class="tile-top"><h3>${TERMS[k][0]}</h3><button type="button" class="learn metric-info" data-term="${k}" data-learn="1" aria-expanded="false" aria-label="Learn about ${TERMS[k][0]}">${icon('info')}</button></div><div class="tval" style="--characters:${size(val)}">${val}</div><p class="tmean" style="text-wrap-style:balance">${mean}</p></article>`;
+// Span an extra auto row so a long caption can grow past the reserved lines
+// without widening the grid or painting over the next card.
+function tile(k, val, mean) {
+  const wrap = val.includes('<wbr>');
+  return `<article class="card tile" role="listitem" data-tile="${k}"${wrap ? ' style="grid-template-rows:auto auto auto"' : ''}>
+  <div class="tile-top"><h3 style="text-wrap:balance">${TERMS[k][0]}</h3><button type="button" class="learn metric-info" data-term="${k}" data-learn="1" aria-expanded="false" aria-label="Learn about ${TERMS[k][0]}">${icon('info')}</button></div>
+  <div class="tval" style="--characters:${size(val)}${wrap ? ';height:auto;white-space:normal;font-size:13px;line-height:18px;text-wrap:balance' : ''}">${val}</div>
+  <p class="tmean" style="grid-row:3 / span 2;min-width:0;white-space:normal;overflow-wrap:anywhere;text-wrap:balance">${mean}</p>
+</article>`;
+}
 // Two signed amounts share a tile: one line where there is room, else one
 // line each (phones). Each part carries its own length for that case.
-const two = (a, b) => `<span class="pair-value" style="--characters:${size(a)}">${a}</span><span class="pair-value" style="--characters:${size(b) + 1}"><span class="sl">/</span>${b}</span>`;
+function two(a, b) {
+  if (a.includes('<wbr>') || b.includes('<wbr>')) return `${a}<br><span class="sl">/</span>${b}`;
+  return `<span class="pair-value" style="--characters:${size(a)}">${a}</span><span class="pair-value" style="--characters:${size(b) + 1}"><span class="sl">/</span>${b}</span>`;
+}
 const tradeName = t => `${esc(t.symbol)} (${LABEL[t.desk]})`;
 
 // Best and worst day: one value and "only day" for a period with one trading
 // day; else both, with their dates (equal days are two days, never one).
 export function dayTile(R) {
   if (!R?.bestDay) return { val: D, mean: 'No trading day' };
-  if (R.days === 1) return { val: bn(R.bestDay.units), mean: `${M.fmtDDM(R.bestDay.date)} · only day` };
-  return { val: two(bn(R.bestDay.units), bn(R.worstDay.units)), mean: `${M.fmtDDM(R.bestDay.date)} · ${M.fmtDDM(R.worstDay.date)}` };
+  if (R.days === 1) return { val: tileAmount(R.bestDay.units), mean: `${M.fmtDDM(R.bestDay.date)} · only day` };
+  return { val: two(tileAmount(R.bestDay.units), tileAmount(R.worstDay.units)), mean: `${M.fmtDDM(R.bestDay.date)} · ${M.fmtDDM(R.worstDay.date)}` };
 }
 
 // Only patch the contents so More stats keeps its open state and focus.
@@ -390,25 +404,25 @@ function renderTiles(R) {
   const reason = !R ? 'Unavailable' : R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed'
     : R.net === null ? 'The desks’ money is not available' : null;
   const note = reason ? `<span class="num">${D}</span> · ${reason}` : 'includes changes in open positions.';
-  patch($('#periodResult'), `<span class="result-status">${term('result')} ${note}</span><br>
-    The calendar and trade reports count closed trades only. Weeks start on Monday. Kept holdings are excluded.
-    Prices stay in the trading currency. Fees and results use each trade’s Interactive Brokers exchange rate.`);
+  patch($('#periodResult'), `<span class="result-status">${term('result')} ${note}</span>
+    <span style="display:block;text-wrap:balance">Calendar and reports show closed trades only. Weeks start Monday. Kept holdings are excluded.</span>
+    <span style="display:block;text-wrap:balance">Prices stay in the trading currency. Fees and results use each trade’s Interactive Brokers exchange rate.</span>`);
 }
 
 function tileValues(R) {
   const decided = R.won + R.lost, u = R.units;
-  const typical = R.avgWin === null && R.avgLoss === null ? D : two(R.avgWin === null ? '—' : bn(u.avgWin), R.avgLoss === null ? '—' : bn(u.avgLoss));
-  const extremes = R.best || R.worst ? two(R.best ? bn(R.best.units.net) : '—', R.worst ? bn(R.worst.units.net) : '—') : D;
+  const typical = R.avgWin === null && R.avgLoss === null ? D : two(R.avgWin === null ? '—' : tileAmount(u.avgWin), R.avgLoss === null ? '—' : tileAmount(u.avgLoss));
+  const extremes = R.best || R.worst ? two(R.best ? tileAmount(R.best.units.net) : '—', R.worst ? tileAmount(R.worst.units.net) : '—') : D;
   const days = dayTile(R);
   return {
     // A valid record can have zero closes even when open positions moved.
     trades: [`<span class="num">${R.trades}</span>`,
       R.trades ? `${R.won} won · ${R.lost} lost${R.flat ? ` · ${R.flat} flat` : ''}` : 'No finished trades'],
     won: [R.winRate === null ? D : `<span class="num">${digits(R.winRate, 0)}</span><small>%</small>`, R.winRate === null ? 'Needs a win or loss' : `${R.won} of ${decided}${R.small ? ' · small sample' : ''}`],
-    avgtrade: [R.expectancy === null ? D : bn(u.expectancy), R.expectancy === null ? 'No finished trades'
+    avgtrade: [R.expectancy === null ? D : tileAmount(u.expectancy), R.expectancy === null ? 'No finished trades'
       : isZero(u.expectancy) ? 'Break-even' : u.expectancy > 0n ? 'Average gain' : 'Average loss'],
-    dip: [R.empty || R.dd === null ? D : bn(u.dd), R.empty ? 'No change in this period' : R.cut ? 'Bookkeeping basis changed' : R.dd === null ? 'The desks’ money is not available'
-      : R.dd === 0 ? 'Never below its high point' : `${pct(-R.ddPct, 2)} below the high point`],
+    dip: [R.empty || R.dd === null ? D : tileAmount(u.dd), R.empty ? 'No change' : R.cut ? 'Bookkeeping basis changed' : R.dd === null ? 'Desk value unavailable'
+      : R.dd === 0 ? 'No drop from peak' : `${pct(-R.ddPct, 2)} below the high point`],
     pf: [R.pf === null ? D : `<span class="num">${digits(R.pf)}</span>`, R.pf === null ? 'Needs a losing trade' : R.pf > 1 ? 'Gains exceed losses' : R.pf < 1 ? 'Losses exceed gains' : 'Roughly even'],
     typical: [typical, R.sizeRatio !== null ? `A win is ${digits(R.sizeRatio)} times a loss` : 'Needs a win and a loss'],
     besttrade: [extremes, R.best && R.worst ? `${tradeName(R.best)} · ${tradeName(R.worst)}` : R.best ? `${tradeName(R.best)} · no losing trade` : R.worst ? `No winning trade · ${tradeName(R.worst)}` : R.trades ? 'All trades were flat' : 'No finished trades'],
@@ -481,15 +495,13 @@ function drawTradeReport(panel, read, html) {
   patch(body, html(report, tradeScope(desks, per, report.start)));
 }
 
-// Let long amounts wrap between thousands groups, keeping the sign.
-const profileAmount = net => `<span class="${tone(net)}">${eur(net, true).replaceAll('.', '.<wbr>')}</span>`;
-
 function symbolMoversHtml({ symbols, best, worst, flat, incomplete }, scope) {
   const sample = symbols ? ` · ${plural(symbols, 'symbol')}` : '';
-  const header = `<p class="trade-head"><strong>${esc(scope)}${sample}</strong></p>
+  const header = `<p class="trade-head"><strong style="text-wrap:balance">${esc(scope)}${sample}</strong></p>
     ${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!symbols) return `${header}<p>No closed trades recorded.</p>`;
-  const row = (label, r) => `<p>${label} · <strong>${esc(r.symbol)}</strong> · ${profileAmount(r.net)} · ${plural(r.count, 'trade')}</p>`;
+  const row = (label, r) => `<p class="trade-head"><span>${label} · <strong>${esc(r.symbol)}</strong></span>
+    <span>${profileAmount(r.net)} · ${plural(r.count, 'trade')}</span></p>`;
   if (flat) return header + row('Flat', flat);
   if (!best && !worst) return `${header}<p>All symbols were flat.</p>`;
   return `${header}
@@ -813,12 +825,19 @@ function rate(t) {
   const shown = money(decimalUnits(t.fx.rate), 'EUR', false, Math.max(2, (t.fx.rate.split('.')[1] ?? '').length));
   return `<span role="group" aria-label="Exchange rate">at ${shown} per ${esc(currencySymbol(t.fx.base))}</span>`;
 }
+// The decorative badge has 38 px. The name beside it always carries the
+// full ticker. Give exceptional amounts a line of their own so the name
+// and closing time still have room on phones.
+function tradeNet(net) {
+  const wide = wideAmount(net);
+  return `<div class="trade-net${wide ? '' : ' nowrap'}" role="group" aria-label="Net after fees" style="align-self:start;text-align:right;font-weight:650${wide ? ';grid-column:1 / -1;grid-row:3' : ''}">${wide ? profileAmount(net) : pl(net)}</div>`;
+}
 function tradeRows(ts) {
   return `<div role="list" aria-label="Closed trades">${ts.map(t => `<div class="trow" data-trade="${esc(t.id)}" role="listitem">
-    ${symBadge(t.symbol, t.desk)}
+    ${symBadge(t.symbol.length > 4 ? t.symbol.slice(0, 2) + '…' : t.symbol, t.desk)}
     <div class="name" lang="en"><b class="word">${esc(t.symbol)}</b>${t.company ? ` · ${tradeWords(t.company)}` : ''}<span class="meta"><span class="meta-unit">${inlineMark(t.desk)} ${LABEL[t.desk]}${metaSuffix}</span> <span class="meta-unit">${icon(t.side === 'short' ? 'short' : 'long', 'i side')} ${t.side === 'short' ? 'Short' : 'Long'} ${esc(quantity(t.quantity))}${metaSuffix}</span> <span class="meta-unit">closed ${viennaTimeHM(new Date(t.closedAt).toISOString())}${metaSuffix}</span> <span class="meta-unit">${held(t)}</span></span></div>
     <div class="px"><span class="ln"><span role="group" aria-label="Entry price">${price(t.entry)}</span><span role="group" aria-label="Exit price">${icon('arrow')}${price(t.exit)}</span>${rate(t)}</span><span class="fee">fees ${eur(t.units.fees)}</span></div>
-    <div class="trade-net nowrap" role="group" aria-label="Net after fees" style="align-self:start;text-align:right;font-weight:650">${pl(t.units.net)}</div>
+    ${tradeNet(t.units.net)}
   </div>`).join('')}</div>`;
 }
 
@@ -1009,7 +1028,7 @@ function dayNote(day, sheet = false) {
     ? `<button type="button" class="dp-reasons-more" aria-expanded="false" aria-controls="dayReasonsExtra" aria-label="Show ${more} more reason${more === 1 ? '' : 's'}">+${more} more</button><span class="dp-reasons-extra" id="dayReasonsExtra" aria-live="polite" hidden>${reasons.slice(2).map(reason => line(reason, true)).join('')}</span>` : ''}` : '';
   const explanation = `${reasonLines}${note ? `<span>${esc(note)}</span>` : ''}${deskNote ? `<span class="dp-desk-note">${esc(deskNote)}</span>` : ''}`;
   const content = `${explanation ? `<p class="dp-note-lines">${explanation}</p>` : ''}${positionNote ? `<p class="dp-position-note">${esc(positionNote)}</p>` : ''}`;
-  return content ? `<div class="dp-note">${icon('info')}<div class="dp-note-copy">${content}</div></div>` : '';
+  return content ? `<div class="dp-note">${icon('info')}<div class="dp-note-copy" style="text-wrap:balance;overflow-wrap:anywhere">${content}</div></div>` : '';
 }
 
 // The typography MutationObserver joins units before this microtask, as in

@@ -2273,12 +2273,12 @@ test('JOED-30 rev 5 copy: every sentence, short label, count form, FX dedup and 
     ['capture_gap', 'Capture gap', 'Trade capture had a gap on this day.'],
     ['history_gap', 'History gap', 'The trade history has a gap that covers this day.'],
     ['broker_trade_count_mismatch', 'Broker trade count mismatch', "Our trade count differs from the broker's."],
-    ['broker_realised_pnl_mismatch', 'Broker result mismatch', "Our result differs from the broker's by more than €0.01."],
+    ['broker_realised_pnl_mismatch', 'Broker result mismatch', 'Our result and the broker’s differ by over €0.01.'],
     ['unattributed_activity', 'Unattributed activity', "Some trades couldn't be matched to a desk."],
     ['avg_cost_mismatch', 'Average-cost mismatch', "Our average cost differs from the broker's."],
     ['fx_disabled', 'FX sampling off', 'EUR conversion was switched off for this day.'],
     ['fx_missing', 'FX missing', 'No EUR exchange rate was recorded for this day.'],
-    ['broker_evidence_missing', 'Broker evidence missing', "The broker hasn't confirmed fees or results for some trades yet."],
+    ['broker_evidence_missing', 'Broker evidence missing', 'Some fees or results still need broker confirmation.'],
   ];
   for (const [code, label, text] of expected) {
     assert.deepEqual(M.partialReasons({ partialReasons: [code] }), [{ label, text }]);
@@ -2372,7 +2372,7 @@ test('JOED-30 today without explicit reasons: no reason note, with only an optio
       assert.ok(!textOf(html).includes(partialReason));
       assert.ok(!textOf(html).includes('Result may be incomplete.'));
       if (positions.length) {
-        assert.match(html, /<div class="dp-note-copy"><p class="dp-position-note">/);
+        assert.ok(htmlDocument(html).querySelector('.dp-note-copy').children[0].matches('p.dp-position-note'));
         assert.match(textOf(html), /Coca-Cola \(KO, Joe\), opened today at 11:15, is still open; it counts as Still open and on Desk\./);
       } else assert.doesNotMatch(html, /class="dp-note"|dp-position-note/, 'no explanatory note at all');
     }
@@ -2649,7 +2649,7 @@ test('Results: four headline tiles and four in More stats keep their values and 
     assert.equal(details.querySelector('.result-status').textContent, value ? 'Result includes changes in open positions.' : 'Result — · Unavailable');
     const scope = textOf(details.querySelector('#periodResult').textContent);
     assert.doesNotMatch(scope, /€|after fees/i, 'More stats explains the result without repeating the hero amount or fee caption');
-    assert.match(scope, /calendar and trade reports count closed trades only.*Weeks start on Monday.*Kept holdings are excluded/);
+    assert.match(scope, /Calendar and reports show closed trades only.*Weeks start Monday.*Kept holdings are excluded/);
     assert.match(scope, /Prices stay in the trading currency.*Fees and results use each trade’s Interactive Brokers exchange rate/);
     assert.doesNotMatch(doc.querySelector('#headlineTiles').textContent, /after fees|own currency/i);
     assert.doesNotMatch(details.textContent, /\d+ won · \d+ lost/, 'only the Trades headline shows the split');
