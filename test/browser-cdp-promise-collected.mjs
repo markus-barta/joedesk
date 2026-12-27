@@ -5,6 +5,8 @@ import { runInNewContext } from 'node:vm';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { clickAndPaint, readAfterPaint } from '../scripts/browser/gate.mjs';
 import { functionalWaits, settle, waitFor } from '../scripts/browser/shots.mjs';
+// Run the pipe and worker protection regressions through browser-group-timing too.
+import './browser-cdp-speed.mjs';
 
 const collected = 'Runtime.evaluate: Promise was collected';
 const value = data => ({ result: { value: data } });

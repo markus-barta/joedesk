@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { launch, openPage } from '../scripts/browser/cdp.mjs';
 import { createLiveGateView } from '../scripts/browser/gate.mjs';
+import { waitFor } from '../scripts/browser/shots.mjs';
 
 function profileRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'joed-cdp-test-'));
@@ -47,6 +49,55 @@ const frame = message => JSON.stringify(message) + '\0';
 const attached = (parent, id, type = 'worker') => ({ method: 'Target.attachedToTarget', sessionId: parent,
   params: { sessionId: id, targetInfo: { type, targetId: id + '-target' } } });
 const detach = (parent, id) => ({ method: 'Target.detachedFromTarget', sessionId: parent, params: { sessionId: id } });
+const turn = () => new Promise(resolve => setImmediate(resolve));
+
+async function strictPipe(t) {
+  const root = profileRoot(t), { proc, input, output, commands } = fakeChrome(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const browser = await launch({ profileParent: root, commandTimeout: 30000 });
+  const setup = () => {
+    const { method, id } = commands.at(-1);
+    const result = method === 'Target.createTarget' ? { targetId: 'target' }
+      : method === 'Target.attachToTarget' ? { sessionId: 'page' } : {};
+    output.write(frame({ id, result }));
+  };
+  input.on('data', setup);
+  const page = await openPage(browser, { headers: { actor: 'fixture' }, timeZone: 'UTC' });
+  await page.setFetch([{ urlPattern: '*' }], { strict: true });
+  input.off('data', setup);
+  commands.length = 0;
+  return { browser, page, commands, output, async close() {
+    proc.exit();
+    await browser.close();
+    assert.deepEqual(readdirSync(root), []);
+  } };
+}
+
+test('timeouts remain terminal and identify only known commands and monotonic elapsed time', async t => {
+  const { browser, page, commands, output, close } = await strictPipe(t);
+  let now = 40;
+  t.mock.method(performance, 'now', () => now);
+  const timeout = (call, method) => assert.rejects(call, error => {
+    assert.equal(error.message, 'Browser command timed out');
+    assert.deepEqual(error.cause, { method, elapsedMs: 30007 });
+    assert.doesNotMatch(inspect(error), /PRIVATE/);
+    return true;
+  });
+  const data = { url: 'https://PRIVATE.invalid/', headers: { actor: 'PRIVATE' }, requestId: 'PRIVATE' };
+  const checks = [
+    timeout(waitFor(page, 'PRIVATE()', 60000), 'Runtime.evaluate'),
+    timeout(browser.send('Fetch.fulfillRequest', data, 'PRIVATE'), 'Fetch.fulfillRequest'),
+    timeout(browser.send('Runtime.PRIVATE', data, 'PRIVATE'), 'unknown'),
+  ];
+  now += 30007;
+  t.mock.timers.tick(30000);
+  await Promise.all(checks);
+  assert.equal(commands.length, 3, 'no replay or new readiness poll');
+  const next = page.evaluate('true');
+  output.write(commands.map(({ id }) => frame({ id, result: { result: { value: id === commands.at(-1).id } } })).join(''));
+  assert.equal(await next, true);
+  await close();
+});
 
 test('a failed LIVE gate setup invalidates the previously settled view', async () => {
   const loads = [];
@@ -107,6 +158,47 @@ test('detach cancels only the lost subtree, even with no timeout and late replie
   assert.deepEqual(await Promise.all(live), [{ id: 3 }, { id: 4 }, { id: 5 }]);
   proc.exit();
   await browser.close();
+});
+
+test('a detached subtree cannot resume on late setup replies or interfere with a sibling worker', async t => {
+  const { page, commands, output, close } = await strictPipe(t);
+  const methods = session => commands.filter(c => c.sessionId === session).map(c => c.method);
+  const reply = (session, method, result = {}) => {
+    const { id } = commands.find(c => c.sessionId === session && c.method === method);
+    return frame({ id, sessionId: session, result });
+  };
+  const first = ['Network.enable', 'Runtime.enable', 'Target.setAutoAttach'];
+  const headers = 'Network.setExtraHTTPHeaders', resume = 'Runtime.runIfWaitingForDebugger';
+  output.write(frame(attached('page', 'parent')) + frame(attached('parent', 'nested')) + frame(attached('page', 'sibling')));
+  for (const child of ['parent', 'nested', 'sibling']) {
+    assert.equal(page.owns(child), true);
+    assert.deepEqual(methods(child), first, 'all independent commands precede the first reply');
+  }
+  const request = { url: 'http://fixture/', method: 'POST', postData: 'fixture' };
+  const event = sessionId => frame({ method: 'Network.requestWillBeSent', sessionId, params: { request } });
+  output.write(event('nested') + reply('parent', 'Network.enable') + first.map(m => reply('sibling', m)).join(''));
+  await turn();
+  assert.deepEqual(methods('parent'), [...first, headers]);
+  assert.deepEqual(methods('sibling'), [...first, headers]);
+  output.write(frame(detach('page', 'parent')) + event('parent') + event('nested') + event('page') + event('sibling') +
+    reply('parent', headers) + first.slice(1).map(m => reply('parent', m)).join('') +
+    first.map(m => reply('nested', m)).join('') + reply('sibling', headers));
+  await turn();
+  assert.deepEqual(page.requests, [{ ...request, worker: true }, request, { ...request, worker: true }]);
+  assert.deepEqual(['parent', 'nested', 'sibling'].map(page.owns), [false, false, true]);
+  assert.deepEqual(methods('parent'), [...first, headers]);
+  assert.deepEqual(methods('nested'), first);
+  assert.deepEqual(methods('sibling'), [...first, headers, resume]);
+  const cleanup = commands.filter(c => c.method === 'Target.closeTarget');
+  assert.deepEqual(cleanup.map(c => c.params.targetId).sort(), ['nested-target', 'parent-target']);
+  output.write(cleanup.map(({ id }) => frame({ id, error: { message: 'already gone' } })).join('') + reply('sibling', resume));
+  await turn();
+  output.write(reply('sibling', 'Runtime.evaluate', { result: { value: 'UTC' } }));
+  await turn();
+  assert.deepEqual(page.workerTimeZones, ['UTC']);
+  assert.equal(page.routing.errors, 2);
+  assert.equal(commands.some(c => c.method.startsWith('Fetch.')), false);
+  await close();
 });
 
 test('pipe handles split UTF-8, multiple frames, out-of-order replies and a late timeout reply', async t => {
@@ -270,9 +362,11 @@ function fakeBrowser(handle) {
 
 test('page setup overlaps independent commands and awaits headers and worker protection before use', async () => {
   const enable = Promise.withResolvers(), zone = Promise.withResolvers(), resume = Promise.withResolvers();
+  const network = Promise.withResolvers();
   const browser = fakeBrowser((method, session) => {
     if (method === 'Network.enable' && session === 'page') return enable.promise;
     if (method === 'Emulation.setTimezoneOverride') return zone.promise;
+    if (method === 'Network.enable' && session === 'worker') return network.promise;
     if (method === 'Target.setAutoAttach' && session === 'worker') return resume.promise;
   });
   const methods = session => browser.calls.filter(c => c.sessionId === session).map(c => c.method);
@@ -295,8 +389,11 @@ test('page setup overlaps independent commands and awaits headers and worker pro
   await page.setFetch([{ urlPattern: '*' }], { strict: true });
   const attaching = browser.emit({ method: 'Target.attachedToTarget', sessionId: 'page',
     params: { sessionId: 'worker', targetInfo: { type: 'worker', targetId: 'child' } } });
-  await new Promise(resolve => setImmediate(resolve));
-  const setup = ['Network.enable', 'Network.setExtraHTTPHeaders', 'Runtime.enable', 'Target.setAutoAttach'];
+  const first = ['Network.enable', 'Runtime.enable', 'Target.setAutoAttach'];
+  assert.deepEqual(methods('worker'), first);
+  network.resolve();
+  await turn();
+  const setup = [...first, 'Network.setExtraHTTPHeaders'];
   assert.deepEqual(methods('worker'), setup);
   assert.deepEqual(browser.calls.filter(c => c.method === 'Network.setExtraHTTPHeaders').map(c => c.params), [{ headers }, { headers }]);
   resume.resolve();
@@ -392,6 +489,45 @@ test('strict worker protection overlaps both commands, but a failed runtime can 
   assert.equal(browser.calls.at(-1).method, 'Target.closeTarget');
 });
 
+for (const [failure, delayed] of [
+  ['Network.enable', 'Target.setAutoAttach'],
+  ['Network.setExtraHTTPHeaders', 'Runtime.enable'],
+  ['Runtime.enable', 'Network.setExtraHTTPHeaders'],
+  ['Target.setAutoAttach', 'Network.enable'],
+]) {
+  test(`strict worker drains ${delayed} after ${failure} fails, even if closing fails too`, async () => {
+    const hold = Promise.withResolvers(), cleanup = Promise.withResolvers();
+    const browser = fakeBrowser((method, session) => {
+      if (method === 'Target.closeTarget') return cleanup.promise;
+      if (session !== 'child') return;
+      if (method === failure) throw Error('setup failed');
+      if (method === delayed) return hold.promise;
+    });
+    const page = await openPage(browser, { timeZone: 'UTC', headers: { actor: 'fixture' } });
+    await page.setFetch([{ urlPattern: '*' }], { strict: true });
+    let done = false;
+    const opening = browser.emit(attached('page', 'child')).then(() => { done = true; });
+    await turn();
+    const methods = () => browser.calls.filter(c => c.sessionId === 'child').map(c => c.method);
+    assert.ok(methods().includes(failure) && methods().includes(delayed));
+    assert.ok(!browser.calls.some(c => c.method === 'Target.closeTarget'));
+    assert.equal(done, false);
+    // Changing the page's routes cannot downgrade an in-flight strict attachment.
+    await page.setFetch(null);
+    hold.resolve();
+    await turn();
+    assert.equal(done, false);
+    assert.deepEqual(browser.calls.at(-1), { method: 'Target.closeTarget', params: { targetId: 'child-target' }, sessionId: undefined });
+    cleanup.reject(Error('already gone'));
+    await opening;
+    assert.equal(page.routing.errors, 1);
+    assert.deepEqual(page.workerTimeZones, []);
+    assert.equal(methods().includes('Network.setExtraHTTPHeaders'), failure !== 'Network.enable');
+    assert.equal(methods().includes('Runtime.runIfWaitingForDebugger'), false);
+    assert.equal(methods().some(m => m.startsWith('Fetch.')), false);
+  });
+}
+
 test('page and frame routes start together, skip dedicated workers and drain failures before reporting', async () => {
   const pageRoute = Promise.withResolvers(), frameRoute = Promise.withResolvers();
   const browser = fakeBrowser((method, session) => {
@@ -420,12 +556,14 @@ test('losing an ancestor during attachment stops later setup, clears ownership a
   await page.setFetch([{ urlPattern: '*' }], { strict: true });
   await browser.emit(attached('page', 'frame', 'iframe'));
   const opening = browser.emit(attached('frame', 'nested'));
+  const setup = ['Network.enable', 'Runtime.enable', 'Target.setAutoAttach'];
+  assert.deepEqual(browser.calls.filter(c => c.sessionId === 'nested').map(c => c.method), setup);
   assert.equal(page.owns('nested'), true);
   await browser.emit(detach('page', 'frame'));
   assert.equal(page.owns('nested'), false);
   network.resolve();
   await opening;
-  assert.deepEqual(browser.calls.filter(c => c.sessionId === 'nested').map(c => c.method), ['Network.enable']);
+  assert.deepEqual(browser.calls.filter(c => c.sessionId === 'nested').map(c => c.method), setup);
   assert.equal(page.routing.errors, 1);
   assert.equal(page.owns('page'), true);
   await browser.emit(detach(undefined, 'page'));

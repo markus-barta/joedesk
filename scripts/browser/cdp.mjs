@@ -6,7 +6,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { scratch, discard } from './scratch.mjs';
-import { withCleanup } from './shots.mjs';
+import { runBoth, withCleanup } from './shots.mjs';
 
 export function findBrowser() {
   if (process.env.BROWSER_PATH) return process.env.BROWSER_PATH;
@@ -64,6 +64,21 @@ function detach(parents, sessionId) {
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nonemptyString = value => typeof value === 'string' && value.length > 0;
+
+// send() accepts arbitrary input. Only fixed protocol names may appear in
+// timeout diagnostics, even if a caller supplies a plausible-looking method.
+const knownMethods = new Set([
+  'Accessibility.getFullAXTree', 'Accessibility.getPartialAXTree', 'Browser.close', 'Browser.getVersion', 'Browser.setDownloadBehavior',
+  'CSS.enable', 'CSS.getPlatformFontsForNode', 'DOM.enable', 'DOM.getDocument', 'DOM.querySelector',
+  'Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia', 'Emulation.setFocusEmulationEnabled',
+  'Emulation.setLocaleOverride', 'Emulation.setTimezoneOverride', 'Emulation.setTouchEmulationEnabled',
+  'Fetch.continueRequest', 'Fetch.disable', 'Fetch.enable', 'Fetch.failRequest', 'Fetch.fulfillRequest', 'Fetch.getResponseBody',
+  'Input.dispatchKeyEvent', 'Input.dispatchMouseEvent', 'Input.dispatchTouchEvent', 'Input.insertText', 'Input.synthesizePinchGesture',
+  'Network.enable', 'Network.setExtraHTTPHeaders', 'Page.addScriptToEvaluateOnNewDocument', 'Page.captureScreenshot',
+  'Page.enable', 'Page.handleJavaScriptDialog', 'Page.navigate', 'Page.reload', 'Page.removeScriptToEvaluateOnNewDocument', 'Page.resetNavigationHistory',
+  'Runtime.awaitPromise', 'Runtime.enable', 'Runtime.evaluate', 'Runtime.releaseObjectGroup', 'Runtime.runIfWaitingForDebugger',
+  'Target.attachToTarget', 'Target.closeTarget', 'Target.createBrowserContext', 'Target.createTarget', 'Target.disposeBrowserContext', 'Target.setAutoAttach',
+]);
 
 function validReply({ method, sessionId, result, error }, command) {
   if (method !== undefined || (sessionId !== undefined && sessionId !== command.sessionId)) return false;
@@ -202,9 +217,13 @@ export async function launch({ hostRules = '', profileParent, commandTimeout = 0
   const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
     if (stopped) { reject(stopped); return; }
     const n = ++id;
+    const started = commandTimeout && performance.now();
     const timer = commandTimeout ? setTimeout(() => {
       pending.delete(n);
-      reject(new Error('Browser command timed out'));
+      // waitFor treats this exact message as terminal. Keep details in the cause.
+      reject(new Error('Browser command timed out', {
+        cause: { method: knownMethods.has(method) ? method : 'unknown', elapsedMs: Math.round(performance.now() - started) },
+      }));
     }, commandTimeout) : null;
     pending.set(n, { resolve, reject, method, timer, sessionId });
     try { input.write(JSON.stringify({ id: n, method, params, sessionId }) + '\0'); }
@@ -286,26 +305,29 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
   let fetchPatterns = null;
   let strictFetch = false;
   const routing = { errors: 0 };
+  const monitorChild = child => runBoth(
+    () => send('Runtime.enable', {}, child),
+    () => send('Target.setAutoAttach', autoAttach, child));
   const attachChild = async ({ sessionId: child, targetInfo }, parent) => {
     children.set(child, parent);
     const worker = targetInfo.type === 'worker';
     if (worker) workers.add(child);
-    let runtimeEnabled = false;
+    let strict = strictFetch;
     try {
-      await enableNetwork(child);
-      // Dedicated workers have no Fetch domain. Worker fetches pause on the
-      // owning page/frame. Chrome can report a nested worker's bootstrap
-      // script only via Network, so keep that audit on every child too.
-      // Sending Fetch.enable to the worker used to strand it before resume,
-      // so the board never settled and every preview load timed out.
-      if (fetchPatterns && !worker) await send('Fetch.enable', { patterns: fetchPatterns }, child);
-      if (strictFetch) {
-        // Independent, but both protections must succeed before resume.
-        await Promise.all([send('Runtime.enable', {}, child), send('Target.setAutoAttach', autoAttach, child)]);
-        runtimeEnabled = true;
+      if (strict && worker) {
+        // Dedicated workers pause fetches on their owning page/frame. Start
+        // monitoring alongside their own Network audit and headers, draining
+        // both branches before either resuming or closing the paused worker.
+        await runBoth(() => enableNetwork(child), () => monitorChild(child));
+      } else {
+        await enableNetwork(child);
+        // Frames need their own Fetch protection before attaching descendants.
+        if (fetchPatterns && !worker) await send('Fetch.enable', { patterns: fetchPatterns }, child);
+        strict ||= strictFetch;
+        if (strict) await monitorChild(child);
       }
     } catch {
-      if (strictFetch) {
+      if (strict || strictFetch) {
         routing.errors++;
         // Never run a target whose request interception could not be installed.
         await browser.send('Target.closeTarget', { targetId: targetInfo.targetId }).catch(() => {});
@@ -315,7 +337,7 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     const resumed = send('Runtime.runIfWaitingForDebugger', {}, child).catch(() => {});
     if (timeZone && worker) {
       try {
-        if (runtimeEnabled) await resumed;
+        if (strict) await resumed;
         else await Promise.all([resumed, send('Runtime.enable', {}, child)]);
         const result = await send('Runtime.evaluate', {
           expression: 'Intl.DateTimeFormat().resolvedOptions().timeZone', returnByValue: true,
