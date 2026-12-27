@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { availableParallelism } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { readAfterPaint } from './gate.mjs';
+import { p6CheckPlan } from './p6-check-plan.mjs';
 import { configure, functionalWaits, load, settle, THEMES, VIEWPORTS, waitFor } from './shots.mjs';
 
 export async function prepareP6Page(page) {
@@ -84,11 +86,35 @@ export async function waitForTouchConfirmation(page, viewport) {
   }
 }
 
+function verifyBatch(report, assigned, offset) {
+  const tags = assigned.map(view => view.tag).join(', ');
+  assert.ok(isDeepStrictEqual(report.errors, []),
+    `invalid P6 page error report at offset ${offset} (expected no browser errors for ${tags})`);
+
+  // Compare in worker order. A globally complete list can still have a
+  // check or capture on the wrong side of a batch boundary.
+  let check = 0, shot = 0;
+  for (const { tag, checks, shots } of assigned) {
+    for (const expected of checks) {
+      const actual = report.checks[check++];
+      assert.ok(expected instanceof RegExp ? expected.test(actual) : actual === expected,
+        `missing P6 checks for ${tag} at position ${check} (offset ${offset})`);
+    }
+    for (const file of shots) {
+      const actual = report.shots[shot++];
+      assert.ok(actual === file, `missing P6 screenshots for ${tag} at position ${shot} (offset ${offset}, expected ${file})`);
+    }
+  }
+  assert.ok(report.checks.length === check, `surplus P6 checks at offset ${offset}`);
+  assert.ok(report.shots.length === shot, `surplus P6 screenshots at offset ${offset}`);
+}
+
 // Reserve two CPUs per browser. A third browser lets the two phone
 // themes wait for their real touch confirmations at the same time.
 export async function runP6Viewports(run, cpus = availableParallelism()) {
   const views = VIEWPORTS.filter(v => v.name !== '1024')
     .flatMap(viewport => THEMES.map(theme => ({ viewport, theme })));
+  const plan = views.map(p6CheckPlan);
   const split = THEMES.length;
   const starts = [0];
   if (cpus >= 4 && views.length > split) starts.push(split);
@@ -105,6 +131,7 @@ export async function runP6Viewports(run, cpus = availableParallelism()) {
   if (failures.length) throw new AggregateError(failures, 'P6 browsers failed');
 
   const reports = outcomes.map(r => r.value);
+  const seenShots = new Set();
   for (const [i, report] of reports.entries()) {
     for (const field of ['checks', 'shots']) {
       const entries = report?.[field];
@@ -112,27 +139,16 @@ export async function runP6Viewports(run, cpus = availableParallelism()) {
       assert.ok(Array.isArray(entries), message);
       for (const name of entries) assert.ok(typeof name === 'string' && name.trim(), message);
     }
+    for (const name of report.shots) {
+      assert.ok(!seenShots.has(name), `duplicate P6 screenshot at offset ${starts[i]}`);
+      seenShots.add(name);
+    }
+  }
+  for (const [i, report] of reports.entries()) {
+    verifyBatch(report, plan.slice(starts[i], starts[i + 1]), starts[i]);
   }
   const checks = reports.flatMap(r => r.checks);
   const shots = reports.flatMap(r => r.shots);
-  assert.equal(new Set(shots).size, shots.length, 'duplicate P6 screenshot');
-  // A worker can exit cleanly with a partial set of captures. Require each
-  // file from its own worker, even when both themes share that worker.
-  for (const [i, report] of reports.entries()) {
-    const assigned = views.slice(starts[i], starts[i + 1]);
-    const tags = assigned.map(({ viewport, theme }) => `${viewport.name}-${theme}`).join(', ');
-    assert.deepEqual(report.errors, [], `no browser errors for ${tags}: ${JSON.stringify(report.errors)}`);
-    const files = new Set(report.shots);
-    for (const { viewport, theme } of assigned) {
-      const tag = `${viewport.name}-${theme}`;
-      assert.ok(report.checks.some(name => name === tag || name.startsWith(tag + ' ') || name.startsWith(tag + ':')), `missing P6 checks for ${tag}`);
-      const specific = viewport.mobile ? ['phone-separators'] : ['saved-desks', 'saved-amy'];
-      for (const suffix of ['version', 'version-revealed', 'version-semver', ...specific]) {
-        const file = `${tag}-${suffix}.png`;
-        assert.ok(files.has(file), `missing P6 screenshots for ${tag}: ${file}`);
-      }
-    }
-  }
   checks.push('no browser errors');
   return { checks, shots, browsers: reports.length };
 }
