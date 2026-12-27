@@ -1544,10 +1544,11 @@ const openCaption = () => `<span class="open-cap" aria-hidden="true">${OPEN}</sp
 function openResultFigure(row, cell, fallbackCurrency) {
   const units = moneyUnits(row.openPnl);
   if (units === null && row.openPnl !== undefined)
-    return `<div class="r c-open">${openCaption()}${missingPositionValue(row, 'openPnl', cell)}</div>`;
+    return { html: `<div class="r c-open">${openCaption()}${missingPositionValue(row, 'openPnl', cell)}</div>` };
   const currency = row.openPnl?.currency ?? fallbackCurrency;
-  const label = `${OPEN}: ${money(units, currency, true)}`;
-  return `<div class="r c-open" role="img" aria-label="${esc(label)}">${openCaption()}${pl(units, currency)}</div>`;
+  const text = money(units, currency, true), label = `${OPEN}: ${text}`, figure = pl(units, currency);
+  return { text, label, figure, arrow: arrowOf(units),
+    html: `<div class="r c-open" role="img" aria-label="${esc(label)}">${openCaption()}${figure}</div>` };
 }
 
 // Unknown quantity remains unknown; only an exact, confirmed zero is flat.
@@ -1759,7 +1760,7 @@ function openConcentrationHtml({ stage, exposure }, concentration) {
   return { warning, detail: `${native} <span class="legend" data-open-concentration>${note.join(' ')}</span>` };
 }
 
-function openSummaryHtml(summary, concentration) {
+function openSummaryBody(summary, concentration) {
   if (!summary) return '';
   const { count, symbols, issue, total, currency, breadth } = summary.exposure;
   const across = count === 1 ? '' : ` across ${symbols} symbol${symbols === 1 ? '' : 's'}`;
@@ -1770,7 +1771,7 @@ function openSummaryHtml(summary, concentration) {
   const results = breadth.unknown === count ? 'unavailable' : Object.entries(breadth)
     .filter(([word, n]) => n || (bothSides && (word === 'up' || word === 'down')))
     .map(([word, n]) => `${n}${NB}${word}`).join(' · ');
-  return `<details id="positionBreakdown" class="position-summary desk-summary more-stats" style="min-height:0;padding-block:0">
+  return `
     <summary style="width:100%;font-weight:400">
       <span class="legend" data-open-exposure style="display:inline-flex;vertical-align:top;max-width:calc(100% - 20px)">
         <span>${value}</span> ${warning} <span><b>${OPEN}</b> ${results}</span>
@@ -1782,7 +1783,7 @@ function openSummaryHtml(summary, concentration) {
       ${openBreadthHtml(summary.desks)}
       ${openMoversHtml(summary.movers, count)}
     </div>
-  </details>`;
+  `;
 }
 
 // The v2 feed can withhold just the unlisted Today figure for every
@@ -1809,12 +1810,16 @@ function positionsFor(ctx) {
   const concentration = concentrationAt(summary?.stage, Date.parse(ctx.now));
   const duration = concentration?.oldest?.age;
   if (same && duration === positionsMemo.duration) return positionsMemo.value;
-  const value = positionsHtml(ctx, summary, concentration);
+  const value = positionPanel(ctx, summary, concentration, Boolean(summary));
   positionsMemo = { key, rows: cell.value.slice(), summary, duration, value };
   return value;
 }
 
 export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = concentrationAt(summary?.stage, Date.parse(ctx.now))) {
+  return positionPanel(ctx, summary, concentration, false);
+}
+
+function positionPanel(ctx, summary, concentration, track) {
   const { states } = ctx;
   const cell = states.positions;
   const rows = openPositionRows(cell);
@@ -1843,6 +1848,10 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
   // A snapshot commonly stamps every row at the same instant. Convert each
   // timestamp once per render; the next render still observes midnight.
   const openedLabels = new Map(), updatedLabels = new Map(), updatedNotes = new Map();
+  // Only current paper positions with plain quantities and prices, a bar
+  // and a same-session time can update in place. Dashes add extra elements
+  // to the phone copy. Keep the full HTML as the fallback.
+  const updates = track && !shared ? [] : null;
   const body = sorted.map(r => {
     const cur = r.mark?.currency ?? r.marketValue?.currency ?? 'USD';
     const value = moneyUnits(r.marketValue), max = maxByCurrency.get(r.marketValue?.currency) ?? 0n;
@@ -1853,7 +1862,7 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
     if (!updatedLabels.has(r.updatedAt) && validInstant(r.updatedAt)) {
       const full = `Updated ${dateTimeFull(r.updatedAt)} Vienna`;
       const short = updatedShort(r.updatedAt, today);
-      updatedLabels.set(r.updatedAt, `<time datetime="${esc(r.updatedAt)}" role="img" title="${esc(full)}" aria-label="${esc(full)}">${short}</time>`);
+      updatedLabels.set(r.updatedAt, { full, short, html: `<time datetime="${esc(r.updatedAt)}" role="img" title="${esc(full)}" aria-label="${esc(full)}">${short}</time>` });
       // Below 1181 px the Updated column is hidden. A row from another
       // session day then says so in its holding line; today's rows stay quiet.
       updatedNotes.set(r.updatedAt, today && localDay(r.updatedAt, NY) === today ? ''
@@ -1872,22 +1881,94 @@ export function positionsHtml(ctx, summary = paperSummary(ctx), concentration = 
     // Keep long symbols out of the neighbouring text in the 38 px badge.
     // The holding and its open result always use the full symbol.
     const badge = r.symbol.length > 5 ? `${r.symbol.slice(0, 3)}…` : r.symbol;
+    const updated = updatedLabels.get(r.updatedAt);
+    const result = openResultFigure(r, cell, cur);
+    const notes = positionNotes(r, cell, shared, dayNote).byName;
+    if (updates && knownDesk && r.scope === 'stage0' && r.quantity != null && width !== null && moneyUnits(r.mark) !== null &&
+        result.arrow && updated && !updatedNotes.get(r.updatedAt)) {
+      updates.push({ row: r, opened, notes, quantity, mark, worth, width, result, updated });
+    }
     return `<div class="prow" data-desk="${esc(r.desk ?? '')}" style="padding-inline:0">
       ${symBadge(badge, knownDesk ? r.desk : null)}
-      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${positionNotes(r, cell, shared, dayNote).byName}</div>
+      <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${notes}</div>
       <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
       <div class="r c-px num">${mark}</div>
       <div class="c-worth"><span class="num">${worth}</span><span class="vbar"${value == null ? ' style="visibility:hidden"' : ''}>${width !== null ? `<i data-v="${esc(r.marketValue.amount)}" data-cur="${esc(r.marketValue.currency)}" style="width:${width}%"></i>` : ''}</span></div>
-      ${openResultFigure(r, cell, cur)}
-      <div class="r c-opened num">${updatedLabels.get(r.updatedAt) ?? '—'}</div>
+      ${result.html}
+      <div class="r c-opened num">${updated?.html ?? '—'}</div>
     </div>`;
   }).join('');
   const unmatched = rows.filter(unmapped).length;
-  const note = openSummaryHtml(summary, concentration);
+  const breakdown = openSummaryBody(summary, concentration);
+  const note = breakdown ? `<details id="positionBreakdown" class="position-summary desk-summary more-stats" style="min-height:0;padding-block:0">${breakdown}</details>` : '';
   const currency = summary?.exposure.currency;
   const exposureNote = summary ? scopeParagraph('Gross value adds longs and shorts. Net exposure subtracts shorts. Concentrated means over 35% in one symbol.' +
     (currency && currency !== 'EUR' ? ' No euro conversion is available.' : '')) : '';
-  return { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${note}${header}${body}`, dayNote, exposureNote };
+  const panel = { sub: `${rows.length} open${unmatched ? ` · ${unmatched} not matched to a desk` : ''}`, html: `${state}${note}${header}${body}`, dayNote, exposureNote };
+  if (updates?.length === rows.length) panel.refresh = { state, breakdown, rows: updates };
+  return panel;
+}
+
+const mountedPositions = new WeakMap();
+function sameHolding(next, last) {
+  const a = next.row, b = last.row;
+  return a.desk === b.desk && a.symbol === b.symbol && a.company === b.company &&
+    a.side === b.side && next.quantity === last.quantity && next.opened === last.opened && next.notes === last.notes;
+}
+
+function patchPositions(root, panel) {
+  if (!root) return;
+  const next = panel.refresh, last = mountedPositions.get(root);
+  if (next && last === next) return;
+  const breakdown = root.querySelector('#positionBreakdown');
+  // Match every sorted row before writing anything. Only a stable structure
+  // bypasses the shared patch, which still owns full rebuilds, focus and tips.
+  const rows = next && last && breakdown?.nextElementSibling?.matches('.prow.hd') && root.querySelectorAll('.prow[data-desk]');
+  if (rows && rows.length === next.rows.length && last.rows.length === rows.length &&
+      next.rows.every((item, i) => sameHolding(item, last.rows[i]))) {
+    if (next.state !== last.state) root.firstElementChild.outerHTML = next.state;
+    if (next.breakdown !== last.breakdown) patch(breakdown, next.breakdown);
+    next.rows.forEach((item, i) => updatePosition(rows[i], item, last.rows[i]));
+  } else {
+    const open = breakdown?.open;
+    if (patch(root, panel.html) && open) {
+      const current = root.querySelector('#positionBreakdown');
+      if (current) current.open = true;
+    }
+  }
+  mountedPositions.set(root, next);
+}
+
+function updatePosition(row, next, last) {
+  if (next.mark !== last.mark || next.worth !== last.worth) {
+    const mobile = row.querySelector('.position-mobile');
+    if (next.mark !== last.mark) {
+      row.querySelector('.c-px').firstChild.data = next.mark;
+      mobile.firstElementChild.firstChild.data = `last price ${next.mark}`;
+    }
+    if (next.worth !== last.worth) {
+      row.querySelector('.c-worth .num').firstChild.data = next.worth;
+      mobile.lastElementChild.firstChild.data = `worth ${next.worth}`;
+    }
+  }
+  const bar = row.querySelector('.vbar i'), { amount, currency } = next.row.marketValue;
+  if (amount !== last.row.marketValue.amount) bar.setAttribute('data-v', amount);
+  if (currency !== last.row.marketValue.currency) bar.setAttribute('data-cur', currency);
+  if (next.width !== last.width) bar.setAttribute('style', `width:${next.width}%`);
+  if (next.result.label !== last.result.label) {
+    const result = row.querySelector('.c-open');
+    result.setAttribute('aria-label', next.result.label);
+    // Let pl() own changes of arrow, sign and tone, including a rounded zero.
+    if (next.result.arrow !== last.result.arrow) result.lastElementChild.outerHTML = next.result.figure;
+    else result.lastElementChild.lastChild.data = next.result.text;
+  }
+  if (next.row.updatedAt !== last.row.updatedAt) {
+    const time = row.querySelector('.c-opened time');
+    time.dateTime = next.row.updatedAt;
+    time.title = next.updated.full;
+    time.setAttribute('aria-label', next.updated.full);
+    if (next.updated.short !== last.updated.short) time.firstChild.data = next.updated.short;
+  }
 }
 
 // The heading already says Read-only. Keep the whole account separate from
@@ -2094,11 +2175,7 @@ export function renderDesk(ctx) {
   // update never forces a layout of the whole position list mid-render.
   const history = ctx.states.history?.value?.columns ? ctx.states.history.value : null;
   drawHeroChart(ctx, history, facts.label);
-  const breakdownOpen = $('#positionBreakdown')?.open;
-  if (patch($('#positions'), pos.html) && breakdownOpen) {
-    const breakdown = $('#positionBreakdown');
-    if (breakdown) breakdown.open = true;
-  }
+  patchPositions($('#positions'), pos);
   setTermDetails($('.positions-section .scope-info'), (pos.dayNote ?? '') + (pos.exposureNote ?? ''));
   const keptNote = sharedDayNote(ctx.states.kept, ctx.states.kept?.value);
   setTermDetails($('.kept-section .scope-info'), keptNote);
