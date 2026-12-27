@@ -50,7 +50,8 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
       // A resize can move the scroll target. A theme-only change needs
       // just the paint wait below, after centering the same row.
       if (theme === THEMES[0]) await settle(page);
-      const layout = await readAfterPaint(page, `document.querySelector('#positions .position-summary, #positions .empty-line')
+      const layout = await readAfterPaint(page, `document.querySelector('#positionBreakdown:not([open]) summary')?.click();
+        document.querySelector('#positions .position-summary, #positions .empty-line')
         .scrollIntoView({ block: 'center', behavior: 'instant' })`, `(() => {
         const panel = document.querySelector('#positionsDetail #positions');
         const summary = panel.querySelector('.position-summary');
@@ -70,7 +71,8 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
           overflowing: badges.filter(el => el.scrollWidth > el.clientWidth).map(el => el.textContent),
           holding: text('.prow .name b'), summary: Boolean(summary),
           clipped: clipped.map(el => el.outerHTML), exposure: text('[data-open-exposure]'),
-          movers: text('[data-open-pnl]'), empty: text('.empty-line'), rows: panel.querySelectorAll('.prow:not(.hd)').length };
+          composition: text('[data-open-composition]'), movers: text('[data-open-pnl]'),
+          empty: text('.empty-line'), rows: panel.querySelectorAll('.prow:not(.hd)').length };
       })()`);
       assert.equal(layout.width, view.width);
       assert.equal(layout.height, view.height);
@@ -86,7 +88,11 @@ test('open results follow the paper feed and fit desktop and 390px phone in both
         assert.equal(layout.empty, 'No open positions.');
       } else {
         assert.ok(layout.exposure.endsWith(`Open result ${breadth}`));
-        if (name === 'many') assert.match(layout.exposure, /Largest BAC € 400,00 \(40 %\) Concentrated/);
+        if (name === 'many') {
+          assert.match(layout.exposure, /Concentrated/);
+          assert.equal(layout.composition, '4 open across 3 symbols Largest BAC € 400,00 (40 %)');
+        }
+        if (name === 'partial') assert.equal(layout.composition, '2 open across 2 symbols Largest KO € 330,00 (62 %)');
         if (name === 'single') assert.equal(layout.holding, 'ABCDEFGHIJKLMNOP');
       }
       if (process.env.JOED_QA_DIR) {

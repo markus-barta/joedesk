@@ -27,7 +27,8 @@ test('counts and ranks open paper rows independently of worth, today, side and k
     { ...row('SXR8', '-7000', null), scope: 'keep' });
   const before = structuredClone(cell);
   const el = render(cell).querySelector('.position-summary');
-  assert.match(words(el), /4 open across 3 symbols.*Largest BIG.*Open result 2 up · 1 down · 1 flat/);
+  assert.match(words(el.querySelector('summary')), /Open result 2 up · 1 down · 1 flat/);
+  assert.match(words(el.querySelector('[data-open-composition]')), /4 open across 3 symbols.*Largest BIG/);
   const pnl = el.querySelector('[data-open-pnl]');
   assert.equal(words(pnl), 'Best AAA +€ 12,35 Worst AAA −€ 10,00');
   assert.equal(words(pnl.querySelector('.gain')), '+€ 12,35');
@@ -41,7 +42,7 @@ test('one position shows the symbol and signed result once, with flat matching t
     ['-0.00499999', 'flat', '€ 0,00'], ['0.00499999', 'flat', '€ 0,00'], ['0', 'flat', '€ 0,00']]) {
     const cell = fresh({ ...row('ONLY', amount), quantity: '0.00000001' });
     const panel = render(cell);
-    assert.ok(words(panel.querySelector('.position-summary')).endsWith(`Open result 1 ${outcome} ONLY ${text}`));
+    assert.ok(words(panel.querySelector('.position-summary summary')).endsWith(`Open result 1 ${outcome}`));
     assert.equal(words(panel.querySelector('[data-open-pnl]')), `ONLY ${text}`);
     assert.equal(words(panel.querySelector('.c-open .pl')), text);
   }
@@ -56,10 +57,10 @@ test('exact units decide close rankings, equal results break by symbol regardles
 });
 
 test('one-sided results still show both counts and a tie does not name artificial extremes', () => {
-  assert.match(summary(fresh(row('A', '1'), row('B', '3'))), /2 up · 0 down Best B \+€ 3,00 Worst A \+€ 1,00$/);
-  assert.match(summary(fresh(row('A', '-1'), row('B', '-3'))), /0 up · 2 down Best A −€ 1,00 Worst B −€ 3,00$/);
+  assert.match(summary(fresh(row('A', '1'), row('B', '3'))), /2 up · 0 down.*Best B \+€ 3,00 Worst A \+€ 1,00$/);
+  assert.match(summary(fresh(row('A', '-1'), row('B', '-3'))), /0 up · 2 down.*Best A −€ 1,00 Worst B −€ 3,00$/);
   assert.equal(words(movers(fresh(row('B', '1'), row('A', '1')))), 'Each +€ 1,00');
-  assert.match(summary(fresh(row('B', '-0.001'), row('A', '0'))), /2 flat Each € 0,00$/);
+  assert.match(summary(fresh(row('B', '-0.001'), row('A', '0'))), /2 flat.*Each € 0,00$/);
 });
 
 test('use the reported result currency and omit comparisons across currencies or unknown sizes', () => {
