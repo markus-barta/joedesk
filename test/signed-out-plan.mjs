@@ -444,8 +444,16 @@ test('JOED-190 shards: every full case lands in exactly one shard, in the unshar
     }
   }
   const four = Array.from({ length: 4 }, (_, i) => plan('full', ['--shard', `${i + 1}/4`, '--report', 'r']));
+  assert.deepEqual(four.map(shard => shard.caseCount), [780, 780, 780, 780]);
   assert.deepEqual(four.map(shard => shard.views.map(view => `${view.width}:${view.matrix.length}+${view.opaque.length}`)),
-    [['390:4+0'], ['390:4+40'], ['1440:4+0'], ['1440:4+40']], 'four shards: one width each, four auth shapes, opaque cases once per width');
+    [['390:5+0'], ['390:4+40'], ['1440:5+0'], ['1440:4+40']], 'one width per shard, opaque cases once per width');
+  for (const [i, view] of full.views.entries()) {
+    const [left, right] = four.slice(i * 2, i * 2 + 2).map(shard => shard.views[0].matrix);
+    assert.deepEqual(left.slice(0, 4), view.matrix.slice(0, 4));
+    assert.deepEqual(left[4], { shape: view.matrix[4].shape, reasons: view.matrix[4].reasons.slice(0, 4) });
+    assert.deepEqual(right[0], { shape: view.matrix[4].shape, reasons: view.matrix[4].reasons.slice(4) });
+    assert.deepEqual(right.slice(1), view.matrix.slice(5));
+  }
   assert.throws(() => shardSignedOutPlan(plan('subset'), 1, 2), /require the full matrix/);
   assert.throws(() => shardSignedOutPlan(full, 1, 17), /shard count/);
   assert.throws(() => shardSignedOutPlan(full, 3, 2), /shard index/);
@@ -551,8 +559,12 @@ test('JOED-190 runner: spawns every shard, merges their reports, and on failure 
   const waitFor = (ready, what, ms = 20000) => new Promise((resolve, reject) => {
     const end = performance.now() + ms;
     const poll = setInterval(() => {
-      if (ready()) { clearInterval(poll); timers.delete(poll); resolve(); }
-      else if (performance.now() >= end) { clearInterval(poll); timers.delete(poll); reject(new Error(`barrier timed out after ${ms} ms: ${what}`)); }
+      try {
+        if (ready()) resolve();
+        else if (performance.now() < end) return;
+        else reject(new Error(`barrier timed out after ${ms} ms: ${what}`));
+      } catch (error) { reject(error); }
+      clearInterval(poll); timers.delete(poll);
     }, 10);
     timers.add(poll);
   });
@@ -561,10 +573,12 @@ test('JOED-190 runner: spawns every shard, merges their reports, and on failure 
   // A stand-in for signed-out-pages.mjs --full --shard K/N --report FILE that
   // reports its planned tags; JOED190_FAKE selects a failing variant. In
   // 'hang' mode it starts a "browser" grandchild in its process group that
-  // ignores SIGTERM, then hangs. Barrier: the grandchild writes browser-K only
-  // after its SIGTERM handler is installed; the shard writes shard-K after that.
+  // ignores SIGTERM, then hangs. The grandchild reports its PID over IPC only
+  // after installing its handler. Publish shard-K atomically after both PID
+  // writes: cancelling between open and write used to leave an empty file
+  // and a kill(0, 0) check against the test's own process group.
   const fake = join(dir, 'fake-shard.mjs');
-  writeFileSync(fake, `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+  writeFileSync(fake, `import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -582,9 +596,16 @@ const tags = signedOutCaseTags(shardSignedOutPlan(full, index, count));
 const mode = process.env.JOED190_FAKE ?? '', pids = process.env.JOED190_PIDS;
 if (mode === 'exit' && index === 2) process.exit(3);
 if (mode === 'hang') {
-  const browserFile = pids + '/browser-' + index;
-  spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); require('fs').writeFileSync(" + JSON.stringify(browserFile) + ", String(process.pid)); setInterval(() => {}, 1000);"], { stdio: 'ignore' });
-  const ready = setInterval(() => { if (existsSync(browserFile)) { clearInterval(ready); writeFileSync(pids + '/shard-' + index, String(process.pid)); } }, 10);
+  const browser = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); process.send(process.pid); setInterval(() => {}, 1000);", pids],
+    { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  browser.once('message', pid => {
+    if (pid !== browser.pid) process.exit(11);
+    for (const [file, id] of [['browser-' + index, pid], ['shard-' + index, process.pid]]) {
+      const pending = join(tmpdir(), file);
+      writeFileSync(pending, String(id));
+      renameSync(pending, join(pids, file));
+    }
+  });
   setInterval(() => {}, 1000);
 } else {
   if (mode === 'drop' && index === 3) tags.pop();
@@ -611,17 +632,30 @@ if (mode === 'hang') {
       return code;
     } finally { keys.forEach((key, n) => { if (prior[n] === undefined) delete process.env[key]; else process.env[key] = prior[n]; }); }
   };
+  const readPid = (pids, file) => {
+    const pid = Number(readFileSync(join(pids, file), 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 1, `invalid pid for ${file}`);
+    return pid;
+  };
   // Every recorded shard and browser pid must be gone when the runner returns.
   const noSurvivors = (pids, what) => {
     const files = readdirSync(pids);
     for (const file of files) {
-      assert.throws(() => process.kill(Number(readFileSync(join(pids, file), 'utf8')), 0), { code: 'ESRCH' }, `${what}: ${file} still running`);
+      const pid = readPid(pids, file);
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `${what}: ${file} (${pid}) still running`);
       unlinkSync(join(pids, file)); // retired: confirmed gone, never signalled again
     }
     clean(what);
     return files;
   };
-  const allStarted = pids => [1, 2, 3, 4].every(i => existsSync(join(pids, `shard-${i}`)));
+  const allStarted = pids => {
+    const shards = [1, 2, 3, 4];
+    if (!shards.every(i => existsSync(join(pids, `shard-${i}`)))) return false;
+    const ids = shards.flatMap(i => [readPid(pids, `shard-${i}`), readPid(pids, `browser-${i}`)]);
+    assert.equal(new Set(ids).size, 8);
+    for (const pid of ids) process.kill(pid, 0);
+    return true;
+  };
 
   assert.equal(await run(''), 0, 'four complete shards merge');
   assert.equal(await run('exit'), 1, 'a failed shard fails the phase');
@@ -629,9 +663,10 @@ if (mode === 'hang') {
 
   // Abort after the barrier: every shard and its SIGTERM-ignoring browser runs.
   const aborted = pidDir(), controller = new AbortController();
-  const barrier = waitFor(() => allStarted(aborted), 'all four shards and browsers started (abort)').then(() => controller.abort());
-  const code = await run('hang', { signal: controller.signal, pids: aborted });
-  await barrier;
+  const hanging = run('hang', { signal: controller.signal, pids: aborted });
+  let code;
+  try { await waitFor(() => allStarted(aborted), 'all four shards and browsers started (abort)'); }
+  finally { controller.abort(); code = await hanging; }
   assert.equal(code, 1, 'a cancelled phase fails');
   assert.equal(noSurvivors(aborted, 'abort').length, 8, 'four shards and four browsers were running at the abort');
 

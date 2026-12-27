@@ -176,6 +176,42 @@ test('a remaining helper holding the output pipe is drained before close, with s
   assert.match(errors.join('\n'), /shard 1\/2: cannot read report \(ENOENT\)/);
 });
 
+test('a short TERM grace still waits for the host to reap a killed helper before merging', async t => {
+  const plan = planSignedOutMatrix({ widths, shapes: nativeAuthShapes, reasons, screens, endpoints });
+  const signals = [];
+  let now = 0, dir, reaped = false;
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid === -9000001 && now >= 900 && signal === 0) reaped = true;
+    if (pid !== -9000001 || reaped) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+    if (now === 600 && signal === 0) throw Object.assign(new Error('interrupted probe'), { code: 'EINTR' });
+    if (signal) signals.push([signal, now]);
+    return true;
+  });
+  const spawnShard = (_, args) => {
+    const shard = args[3], index = Number(shard.split('/')[0]);
+    const tags = signedOutCaseTags(shardSignedOutPlan(plan, index, 2));
+    dir = dirname(args.at(-1));
+    writeFileSync(args.at(-1), JSON.stringify({ schema: 'joedesk.signed-out-shard.v1', shard, caseCount: tags.length, tags,
+      visited: nativeAuthShapes.flatMap(shape => endpoints.map(endpoint => `${shape}/${endpoint}`)) }));
+    const child = Object.assign(new EventEmitter(), { pid: 9000000 + index });
+    queueMicrotask(() => { child.emit('exit', 0, null); child.emit('close', 0, null); });
+    return child;
+  };
+  const result = runSignedOutShards({ count: 2, plan, shapes: nativeAuthShapes, endpoints, spawnShard, killAfterMs: 300 });
+  await new Promise(resolve => setImmediate(resolve));
+  for (now = 300; now <= 900; now += 300) {
+    assert.ok(existsSync(dir), 'reports stay owned until the last helper is gone');
+    t.mock.timers.tick(300);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(await result, 0);
+  assert.ok(reaped, 'only ESRCH confirms the helper is gone');
+  assert.deepEqual(signals, [['SIGTERM', 0], ['SIGKILL', 300]]);
+  assert.equal(existsSync(dir), false);
+});
+
 test('empty and duplicate width reports fail even with a clean exit', async () => {
   const script = messages => new URL('data:text/javascript,' + encodeURIComponent(`
     import { parentPort } from 'node:worker_threads';

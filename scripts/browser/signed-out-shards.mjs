@@ -31,7 +31,7 @@ const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 };
 // helpers. A shard counts as finished only once its whole group is gone.
 const groupAlive = pgid => {
   if (!Number.isSafeInteger(pgid) || pgid <= 1) return false;
-  try { process.kill(-pgid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+  try { process.kill(-pgid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
 };
 const signalGroup = (pgid, signal) => {
   if (!Number.isSafeInteger(pgid) || pgid <= 1) return;
@@ -50,7 +50,9 @@ async function drainGroup(pgid, killAfterMs) {
   signalGroup(pgid, 'SIGTERM');
   if (await waitGroupGone(pgid, killAfterMs)) return true;
   signalGroup(pgid, 'SIGKILL');
-  return waitGroupGone(pgid, killAfterMs);
+  // A short TERM grace period should accelerate escalation, not assume the
+  // host can schedule and reap orphaned browser helpers just as quickly.
+  return waitGroupGone(pgid, Math.max(killAfterMs, KILL_AFTER_MS));
 }
 
 // A failed start or nonzero exit stops sibling browsers, including any

@@ -9,12 +9,17 @@ const script = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', i
 const waits = script.slice(script.indexOf('  const settle ='), script.indexOf('  const frozenVisuals ='));
 const driver = script.slice(script.indexOf('  // A case reads the whole body'), script.indexOf('  const prepareWidth ='));
 
-async function runCase(fault) {
+async function runCase(fault, crossShape = false) {
   const bodies = [], settlements = [], checks = [], tags = [], reads = [], paintedReads = [], expiry = [];
   let tab, refreshes = 0;
   function load(source, generation) {
+    let snapshots = 0;
     const document = {
       dom: `document ${generation}`, marked: false,
+      readBody() {
+        if (++snapshots === fault) this.dom += ' changed';
+        return this.dom;
+      },
       getElementById(id) { return id === 'app' ? { hasAttribute: () => document.marked } : null; },
       querySelectorAll() {
         if (fault === 'late mutation') document.dom += ' changed';
@@ -72,12 +77,18 @@ async function runCase(fault) {
   };
   const context = {
     assert, page, tags, only: 'state.json',
-    retainedDocument: document => ({ dom: document.dom, marked: document.marked }),
+    compareFrozen: crossShape ? frozen => assert.equal(frozen.dom, 'document 1') : undefined,
+    retainedDocument: document => ({ dom: document.readBody(), marked: document.marked }),
     waitFor(_, expression) {
       if (fault === 'reload timeout' && expression.includes('__pageGeneration')) throw new Error('reload stalled');
     },
     interact() {}, frozenVisuals() {},
     assertSignedOutPage(after, before, tag) {
+      if (after.dom !== before.dom) {
+        assert.equal(before.dom, 'document 1');
+        assert.equal(after.dom, 'document 1 changed');
+        assert.fail(`${tag}: both bodies available for the first differing byte`);
+      }
       assert.deepEqual(after, { ...before, marked: true });
       checks.push(tag);
     },
@@ -89,14 +100,14 @@ async function runCase(fault) {
     page.routing = { errors: 0 };
     ${waits}
     ${driver}
-    await check('settings', 'case');
+    await check('settings', 'case', compareFrozen);
     return capture;
   })()`, context);
   return { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry };
 }
 
-test('one case retains every frozen comparison and probe, without duplicate snapshots or post-render waits', async () => {
-  const { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry } = await runCase();
+for (const crossShape of [true, false]) test(`${crossShape ? 'cross-shape' : 'same-document'} case retains every frozen comparison and probe without duplicate snapshots or post-render waits`, async () => {
+  const { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry } = await runCase(null, crossShape);
   assert.deepEqual(expiry, ['state']);
   assert.deepEqual(tags, ['case']);
   assert.deepEqual(checks, ['case', 'case/interactions', 'case/503 and paused timers']);
@@ -104,12 +115,15 @@ test('one case retains every frozen comparison and probe, without duplicate snap
   assert.deepEqual(reads, Array(4).fill(['/joe/board-settings.js', '/joe/account.js']).flat());
   assert.deepEqual(paintedReads, [false, true, true, false], 'two paint waits share the refresh call');
   assert.deepEqual(settlements, [1, 1, 1, 1, 1, 1], 'two frames each for screen, paused timers and successful reads on the frozen page');
-  assert.deepEqual(bodies, ['document 1', null, null, null, null]);
+  assert.deepEqual(bodies, [crossShape ? 'document 1' : null, null, null, null, null]);
   assert.equal((await capture()).dom, 'document 2');
   assert.equal(bodies.at(-1), 'document 2', 'reading the recovery mark must not prime the next body comparison');
 });
 
 test('a late DOM change, extra reload, stale mark or stalled render still fails recovery', async () => {
+  for (const [i, tag] of ['case', 'case/interactions', 'case/503 and paused timers'].entries()) {
+    await assert.rejects(runCase(i + 2), { message: `${tag}: both bodies available for the first differing byte` });
+  }
   await assert.rejects(runCase('late mutation'), /leave the old page frozen/);
   await assert.rejects(runCase('double reload'), /exactly one fresh page load/);
   await assert.rejects(runCase('late reload'), /exactly one fresh page load/);

@@ -123,18 +123,15 @@ export function signedOutCaseTags(plan) {
   return tags;
 }
 
-// Keep whole widths and the four CI shards' half-width auth blocks when
-// the opaque tail is at most half a shape per width. Otherwise even equal
-// numbers of shapes can be skewed. Balance complete screen sweeps instead.
+// Balance contiguous screen sweeps, including each width's opaque tail.
+// Four CI shards get 156 sweeps each without crossing a width boundary.
 export function shardSignedOutPlan(plan, index, count) {
   if (plan?.mode !== 'full' || plan.shard) throw new Error('Signed-out shards require the full matrix');
   const blocks = plan.views.reduce((n, view) => n + view.matrix.length, 0);
   const limit = Math.min(MAX_SHARDS, blocks);
   if (!Number.isInteger(count) || count < 2 || count > limit) throw new Error(`Signed-out shard count must be 2..${limit}`);
   if (!Number.isInteger(index) || index < 1 || index > count) throw new Error(`Signed-out shard index must be 1..${count}`);
-  const whole = plan.views.length % count === 0 ||
-    (count === 4 && plan.views.length === 2 && blocks % count === 0 && plan.opaqueCases <= plan.matrixCases / blocks);
-  const units = whole ? blocks : (plan.matrixCases + plan.opaqueCases) / plan.screens.length;
+  const units = (plan.matrixCases + plan.opaqueCases) / plan.screens.length;
   const lo = Math.floor((index - 1) * units / count), hi = Math.floor(index * units / count);
   let end = 0;
   function take(items, stride = 1) {
@@ -144,11 +141,11 @@ export function shardSignedOutPlan(plan, index, count) {
     return items.slice(Math.max(0, lo - start) * stride, (hi - start) * stride);
   }
   const views = plan.views.flatMap(view => {
-    const matrix = whole ? take(view.matrix) : view.matrix.flatMap(entry => {
+    const matrix = view.matrix.flatMap(entry => {
       const reasons = take(entry.reasons);
       return reasons.length ? [{ ...entry, reasons }] : [];
     });
-    const opaque = whole ? (matrix.length && end <= hi ? view.opaque : []) : take(view.opaque, plan.screens.length);
+    const opaque = take(view.opaque, plan.screens.length);
     return matrix.length || opaque.length ? [{ ...view, matrix, opaque, invariant: [] }] : [];
   });
   const matrixCases = views.reduce((n, view) => n + view.matrix.reduce((m, entry) => m + entry.reasons.length * plan.screens.length, 0), 0);
