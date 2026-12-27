@@ -21,9 +21,12 @@ export function ordinal(k) {
   return era * 146097 + yo * 365 + Math.floor(yo / 4) - Math.floor(yo / 100)
     + Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1 - 719468;
 }
-export function addDays(k, n) {
-  const dt = new Date((ordinal(k) + n) * DAY);
+function dateFromOrdinal(day) {
+  const dt = new Date(day * DAY);
   return key(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+}
+export function addDays(k, n) {
+  return dateFromOrdinal(ordinal(k) + n);
 }
 export function span(p, anchor, today, trackingStart) {
   const [y, m] = parts(anchor), [ty] = parts(today);
@@ -56,12 +59,24 @@ const cents = u => Number(divRound(u, CENT)) / 100;
 const sum = (rows, field) => rows.reduce((v, t) => v + decimalUnits(t[field].amount), 0n);
 const sorted = value => value.trades.slice().sort((a, b) => Date.parse(a.closedAt) - Date.parse(b.closedAt) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 export function reference(value) {
+  // Keep only civil day numbers here. The seeded property used at most 112
+  // distinct strings per payload. Beyond the cap, parse new dates as usual.
+  const ordinals = new Map();
+  const dayNumber = date => {
+    if (typeof date !== 'string') return ordinal(date);
+    const known = ordinals.get(date);
+    if (known !== undefined) return known;
+    const day = ordinal(date);
+    if (ordinals.size < 128) ordinals.set(date, day);
+    return day;
+  };
   const trades = sorted(value).map((t, k) => ({ ...t, k, date: viennaDate(Date.parse(t.closedAt)) }));
-  const dates = [...new Set([...value.days.map(d => d.date), ...trades.map(t => t.date)])].sort((a, b) => ordinal(a) - ordinal(b));
+  const dates = [...new Set([...value.days.map(d => d.date), ...trades.map(t => t.date)])].sort((a, b) => dayNumber(a) - dayNumber(b));
   const close = (desk, date, ctx) => {
     if (date === ctx.today) return ctx.todayUnits?.[['j', 'joe', 'joel'].indexOf(desk)] ?? null;
-    if (ordinal(date) < ordinal(value.trackingStart)) return 5000n * UNIT;
-    const rows = value.days.filter(d => ordinal(d.date) <= ordinal(date) && d.desks[desk]).sort((a, b) => ordinal(b.date) - ordinal(a.date));
+    const through = dayNumber(date);
+    if (through < dayNumber(value.trackingStart)) return 5000n * UNIT;
+    const rows = value.days.filter(d => dayNumber(d.date) <= through && d.desks[desk]).sort((a, b) => dayNumber(b.date) - dayNumber(a.date));
     if (!rows.length) return 5000n * UNIT;
     return rows[0].desks[desk].equityClose ? decimalUnits(rows[0].desks[desk].equityClose.amount) : null;
   };
@@ -80,11 +95,17 @@ export function reference(value) {
     dayResult(date, desks) { const rows = on(date, desks), units = sum(rows, 'netEur'); return { count: rows.length, units, net: cents(units) }; },
     tradesOn(date, desks) { return on(date, desks).map(display); },
     rollup(per, desks, ctx) {
-      const end = ordinal(per.end) > ordinal(ctx.today) ? ctx.today : per.end;
-      const rows = trades.filter(t => desks.includes(t.desk) && ordinal(t.date) >= ordinal(per.start) && ordinal(t.date) <= ordinal(end));
+      const end = dayNumber(per.end) > dayNumber(ctx.today) ? ctx.today : per.end;
+      const startDay = dayNumber(per.start), endDay = dayNumber(end);
+      const inPeriod = date => {
+        const day = dayNumber(date);
+        return day >= startDay && day <= endDay;
+      };
+      const rows = trades.filter(t => desks.includes(t.desk) && inPeriod(t.date));
       const wins = rows.filter(t => decimalUnits(t.netEur.amount) >= SCRATCH), losses = rows.filter(t => decimalUnits(t.netEur.amount) <= -SCRATCH);
       const realised = sum(rows, 'netEur'), gross = sum(rows, 'grossEur'), fees = sum(rows, 'feesEur'), winSum = sum(wins, 'netEur'), lossSum = sum(losses, 'netEur');
-      const startE = equity(desks, addDays(per.start, -1), ctx), endE = ordinal(per.start) > ordinal(end) ? startE : equity(desks, end, ctx);
+      const startE = equity(desks, dateFromOrdinal(startDay - 1), ctx);
+      const endE = startDay > endDay ? startE : equity(desks, end, ctx);
       const net = startE === null || endE === null ? null : endE - startE;
       const tradedDays = dates.filter(d => rows.some(t => t.date === d));
       let bestDay = null, worstDay = null;
@@ -96,10 +117,10 @@ export function reference(value) {
       const path = [startE];
       if (per.p === 'day') path.push(...(ctx.intraday ?? []).map(p => p.units));
       else for (const date of dates) {
-        if (date !== ctx.today && ordinal(date) >= ordinal(per.start) && ordinal(date) <= ordinal(end)
+        if (date !== ctx.today && inPeriod(date)
           && value.days.some(d => d.date === date && desks.some(id => d.desks[id]))) path.push(equity(desks, date, ctx));
       }
-      if (ordinal(per.start) <= ordinal(end)) path.push(endE);
+      if (startDay <= endDay) path.push(endE);
       const drawn = net !== null && !path.includes(null) && path.length > 1;
       let peak = null, dd = 0n, ddPeak = null;
       if (drawn) for (const v of path) { if (peak === null || v > peak) peak = v; if (v - peak < dd) { dd = v - peak; ddPeak = peak; } }

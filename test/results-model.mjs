@@ -312,6 +312,68 @@ function assertExactIndex(ix, expected, label) {
   }
 }
 
+test('JOED-168 exact reference: repeated epoch dates keep records, desks and today balances separate', () => {
+  const date = '1970-01-01', at = '1969-12-31T23:00:00.000Z', per = { p: 'day', start: date, end: date };
+  assert.equal(exactReference.ordinal('1969-12-31'), -1);
+  assert.equal(exactReference.ordinal(date), 0);
+  const ref = exactReference.reference(record([closeDay('1969-12-31', '4998', '5002'), closeDay(date, '5003')], [
+    tradeOf('rt-z', 'j', at, '0.00500001'), tradeOf('rt-a', 'j', at, '0.00500001'), tradeOf('rt-b', 'joe', at, '-1'),
+  ], '1969-12-31'));
+  const ctx = { today: date, todayUnits: [E('5001'), E('4999'), null] };
+  const first = ref.rollup(per, ['j'], ctx);
+  assert.deepEqual(ref.tradesOn(date, ['j']).map(t => t.id), ['rt-a', 'rt-z']);
+  assert.equal(first.best.id, 'rt-a');
+  assert.equal(first.units.realised, E('0.01000002'));
+  assert.equal(first.units.net, E('3'));
+  assert.equal(ref.rollup(per, ['j', 'joe'], ctx).units.net, 0n);
+  assert.equal(ref.rollup(per, ALL, ctx).units.net, null);
+  const changed = { today: date, todayUnits: [E('5002'), null, null] };
+  assert.equal(ref.rollup(per, ['j'], changed).units.net, E('4'));
+
+  const other = exactReference.reference(record([closeDay('1969-12-31', '5010')], [], '1969-12-31'));
+  assert.equal(other.rollup(per, ['j'], ctx).units.net, E('-9'));
+  assert.equal(other.rollup(per, ['j'], ctx).trades, 0);
+  first.units.net = null;
+  assert.equal(ref.rollup(per, ['j'], ctx).units.net, E('3'));
+  assert.equal(ref.rollup(per, ['j'], { today: '1970-01-02' }).units.net, E('5'));
+});
+
+test('JOED-168 exact reference: leap days, Vienna local midnight and five-digit years stay in civil order', () => {
+  const cases = [
+    ['0000-01-01', '0000-01-01T00:00:00.000Z'],
+    ['0000-02-29', '0000-02-29T12:00:00.000Z'],
+    ['1890-06-15', '1890-06-15T22:54:38.999Z'],
+    ['1890-06-16', '1890-06-15T22:54:39.000Z'],
+    ['2000-02-29', '2000-02-29T12:00:00.000Z'],
+    ['9999-12-31', '9999-12-31T22:59:59.999Z'],
+    ['10000-01-01', '9999-12-31T23:00:00.000Z'],
+  ];
+  const trades = cases.map(([, at], i) => tradeOf(`rt-edge-${i}`, 'j', at, '1'));
+  const ref = exactReference.reference(record([], trades.reverse(), '0000-01-01'));
+  assert.deepEqual(ref.dates, cases.map(([date]) => date));
+  for (const [i, [date]] of cases.entries()) {
+    const result = ref.rollup({ p: 'day', start: date, end: date }, ['j'], { today: '10000-01-02' });
+    assert.equal(result.trades, 1, date);
+    assert.equal(result.best.id, `rt-edge-${i}`, date);
+    assert.equal(result.units.startE, E('5000'), date);
+    assert.equal(result.units.endE, E('5000'), date);
+  }
+});
+
+test('JOED-168 exact reference: absent closes carry forward, explicit nulls and malformed dates do not', () => {
+  const ref = exactReference.reference(record([
+    closeDay('1969-12-31', '5010'), { date: '1970-01-01', desks: {} }, closeDay('1970-01-03', null),
+  ], [], '1969-12-31'));
+  const close = date => ref.rollup({ p: 'day', start: date, end: date }, ['j'], { today: '1970-01-05' }).units.endE;
+  assert.equal(close('1970-01-01'), E('5010'));
+  assert.equal(close('1970-01-02'), E('5010'));
+  assert.equal(close('1970-01-03'), null);
+  assert.equal(close('1970-01-04'), null);
+  assert.throws(() => close('1970-01-01 '), TypeError);
+  assert.throws(() => close(undefined), TypeError);
+  assert.equal(close('1970-01-01'), E('5010'));
+});
+
 test('JOED-168 LMT: exact second and millisecond at midnight, independent of cache order', () => {
   const boundary = Date.parse('1890-06-15T22:54:39.000Z');
   for (const offsets of [[-1, 0, 1, 321000], [321000, 1, 0, -1]]) for (const n of offsets) {
