@@ -21,6 +21,7 @@ import { createGate, clickAndPaint, readAfterPaint, proportional, shifted, WIDE_
 import { phaseBChecks, deskRankingFocusChecks, showPhaseB } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
+import { checkBoardPrivacy, checkBoardRequests } from './browser/board-requests.mjs';
 import { boardBatches, closeBoardRun, configure, deskVisits, fixedBoardWidths, hoverTerm, probeStateLines, readBoardRefresh,
   readSweepLayout, reloadSignedOut, withDocumentScript, withFixtureClock, withPendingHistory } from './browser/board-run.mjs';
 import { historyControlChecks, historyFollowGrowthChecks, historyDesignChecks } from './browser/history-controls.mjs';
@@ -1866,17 +1867,15 @@ try {
   }
 
   if (run('design')) {
-  // 9 · Privacy stub on a non-canonical host: no data request at all.
-  {
-    const from = page.requests.length;
+    // 9 · Observe only the privacy navigation, through its capture.
     await configure(page, VIEWPORTS[2], 'light');
-    await navigate(page, `http://joedesk.example.test:${board.port}/joe/`);
+    const privacyUrl = `http://joedesk.example.test:${board.port}/joe/`;
+    const from = page.requests.length;
+    await navigate(page, privacyUrl);
     await waitFor(page, `document.documentElement.dataset.ready === 'private'`);
     const p = await page.evaluate(`({ gate: !document.getElementById('privateGate').hidden, app: document.getElementById('app').hidden, text: document.getElementById('privateGate').innerText })`);
-    const reads = page.requests.slice(from).filter(r => /(state|data|history|fleet-config)\.json/.test(r.url));
-    check('privacy', 'non-canonical host shows the privacy stub and reads no data', p.gate && p.app && !reads.length && /Joe lives at home\./.test(p.text), { p, reads });
     await shot(page, VIEWPORTS[2], '390-light-privacy', 'Privacy stub on a non-canonical host');
-  }
+    checkBoardPrivacy(check, page.requests.slice(from), privacyUrl, p);
   }
 
   await workers.join();
@@ -1898,19 +1897,15 @@ try {
 
 
   if (run('design')) {
-  // AC-5 and AC-34: the whole run sent nothing but reads, from the page and
-  // its worker alike, and no sample data is served.
-  const writes = page.requests.filter(r => r.method !== 'GET');
-  check('AC-5', `the board sent no request that could change anything (${page.requests.length} requests over the whole run)`, page.requests.length > 100 && !writes.length, writes);
-  for (const path of ['/joe/joe-data.sample.json', '/joe/docs/examples/joe-data.sample.json', '/joe/vendor/gridstack-13.2.0-all.js']) {
-    const r = await fetch(`http://127.0.0.1:${board.port}${path}`, { headers: { 'x-auth-request-user': ACTOR } });
-    check('AC-34', `${path} is not served`, r.status === 404, r.status);
-  }
-  } else if (budgetTrace || workers.worker) {
+    checkBoardRequests(check, page.requests, { design: true });
+    for (const path of ['/joe/joe-data.sample.json', '/joe/docs/examples/joe-data.sample.json', '/joe/vendor/gridstack-13.2.0-all.js']) {
+      const r = await fetch(`http://127.0.0.1:${board.port}${path}`, { headers: { 'x-auth-request-user': ACTOR } });
+      check('AC-34', `${path} is not served`, r.status === 404, r.status);
+    }
+  } else {
+    // Includes filtered parents, even when the budget is deferred.
     timing.enter('network');
-    // Every page outside the design audit must also be read-only.
-    const writes = page.requests.filter(r => r.method !== 'GET');
-    check('AC-5', budgetTrace ? 'the isolated render budget sent only reads' : 'the functional worker sent only reads', page.requests.length > 0 && !writes.length, writes);
+    checkBoardRequests(check, page.requests);
   }
   if (pendingGroups.size) throw new Error(`Unknown JOED_P3_ONLY groups: ${[...pendingGroups].join(', ')}`);
 } catch (error) {
