@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { createGate, createLiveGateView, proportional, shifted, tabThroughGate } from '../scripts/browser/gate.mjs';
@@ -25,6 +26,7 @@ function auditPage() {
     requestAnimationFrame(fn) { events.push('frame'); fn(); },
     setTimeout(fn, ms) { events.push(ms); fn(); },
     __audit: {
+      screenScan() { return this; },
       horizontal() { events.push(['measure', scroll]); return { scroll: 1440, inner: 1440 }; },
       visible: () => true, contrast: () => [], clipping: () => [], text: () => [], charts: () => [],
       gui27: () => ({ italics: [], borders: [], pills: [], uppercase: [], cards: [], boxes: [] }),
@@ -66,6 +68,61 @@ test('a failed screen audit releases its color probe and restores scroll after a
   await assert.rejects(audit(), /end measurement failed/);
   assert.deepEqual(events, [['label', 0], 'removed', ['scroll', 0, 2000], 'frame', 0, ['scroll', 0, 0], 'frame', 0]);
   assert.deepEqual(gate.results, []);
+});
+
+test('phone controls share one settled measurement and a thrown target read cannot taint the next audit', async t => {
+  t.mock.method(console, 'error', () => {});
+  const gate = createGate('unused'), page = auditPage(), { context, events } = page;
+  const audit = () => gate.auditScreen(page, VIEWPORTS[2], 'light', 'desk');
+  let width = 24, opacity = 1, fail = true;
+  const reads = [];
+  class Element {
+    isConnected = true;
+    className = 'term';
+    tagName = 'BUTTON';
+    textContent = 'Rate';
+    closest() { return null; }
+    matches() { return true; }
+    getAttribute() { return null; }
+    getBoundingClientRect() { reads.push('box'); return { width, height: 44 }; }
+  }
+  const button = new Element();
+  context.Element = Element;
+  context.document.querySelectorAll = selector => {
+    if (selector === 'body *') {
+      assert.deepEqual(events.slice(-3), [['scroll', 0, 0], 'frame', 0]);
+      reads.push('elements');
+      return [button];
+    }
+    return selector.startsWith('button') || selector === '.term, .learn' ? [button] : [];
+  };
+  const style = context.getComputedStyle;
+  context.getComputedStyle = (el, part) => {
+    if (el !== button) return style(el);
+    reads.push(part ?? 'style');
+    if (part && fail) throw Error('target read failed');
+    return { opacity, content: 'none' };
+  };
+  runInNewContext(readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8'), context);
+  const { screenScan, targets } = context.window.__audit;
+  Object.assign(context.__audit, { screenScan, targets, horizontal: () => ({ inner: 390, scroll: 390, gutter: 16 }) });
+  await assert.rejects(audit(), /target read failed/);
+  assert.deepEqual(gate.results, []);
+  assert.deepEqual(reads.splice(0), ['elements', 'box', 'style', '::after']);
+  fail = false;
+  width = 44;
+  await audit();
+  assert.deepEqual(reads.splice(0), ['elements', 'box', 'style', '::after']);
+  assert.deepEqual(gate.results.filter(r => !r.ok), []);
+  width = 43;
+  await audit();
+  assert.deepEqual(reads.splice(0), ['elements', 'box', 'style', '::after']);
+  assert.deepEqual(gate.results.splice(0).filter(r => !r.ok).map(r => r.ac), ['AC-30', 'AC-43']);
+  opacity = 0;
+  await audit();
+  assert.deepEqual(reads, ['elements', 'box', 'style']);
+  assert.deepEqual(gate.results.filter(r => !r.ok), []);
+  assert.match(gate.results.find(r => r.ac === 'AC-43').name, /0 term and Learn/);
 });
 
 test('screen controls share visibility checks while retaining separate icon and action exemptions', async t => {
