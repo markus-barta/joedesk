@@ -674,6 +674,66 @@ function renderBreakdown(view, per, desks, rows) {
 }
 
 // ---------- Calendar ----------
+const enabledDay = cell => cell?.matches('button[data-day]:not([disabled])');
+
+// Keep the cursor on the live buttons, separate from the selected date and
+// the HTML cached by patch. A new selection or month starts a new cursor.
+function patchCalendar(cal, html) {
+  const [previous] = $$('[data-day][tabindex="0"]', cal);
+  const [pressed] = $$('[data-day][aria-pressed="true"]', cal);
+  const hadFocus = previous && previous === document.activeElement;
+  if (!patch(cal, html)) return;
+  const days = $$('[data-day]', cal);
+  const enabled = days.filter(enabledDay);
+  const selected = enabled.find(day => day.dataset.day === RS.sel);
+  const saved = pressed?.dataset.day === selected?.dataset.day
+    ? enabled.find(day => day.dataset.day === previous?.dataset.day) : null;
+  const stop = saved ?? selected ?? enabled[0];
+  for (const day of days) day.tabIndex = day === stop ? 0 : -1;
+  // patch restores a surviving focused date by data-day. Follow the new
+  // stop only if focus was here and that date is no longer the stop.
+  if (hadFocus && stop && document.activeElement !== stop) stop.focus({ preventScroll: true });
+}
+
+export function initCalendarKeys(cal, signal) {
+  cal.addEventListener('focusin', ({ target, relatedTarget }) => {
+    // patch restores focus before tabIndex is applied. Leave the reader's
+    // scroll position alone on refresh, pointer input and dialog return.
+    if (!enabledDay(target) || !target.hasAttribute('tabindex')) return;
+    if (relatedTarget && !relatedTarget.closest('dialog') && target.matches(':focus-visible')) {
+      // Native focus scrolling can leave a row behind the sticky header
+      // or the phone navigation. Allow room for the outline and its offset.
+      const box = target.getBoundingClientRect();
+      if (box.top < $('header.top').getBoundingClientRect().bottom + 4 ||
+          box.bottom > innerHeight - $('.bottom-nav').offsetHeight - 4) target.scrollIntoView({ block: 'center' });
+    }
+    if (target.tabIndex === 0) return;
+    const previous = $('[data-day][tabindex="0"]', cal);
+    if (previous) previous.tabIndex = -1;
+    target.tabIndex = 0;
+  }, { signal });
+  cal.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        !enabledDay(e.target) || e.target !== document.activeElement) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    // Both layouts keep the blank .cell slots. Week totals and headings
+    // are separate, even where the wide layout shows an eighth column.
+    const cells = $$('.cell', cal), i = cells.indexOf(e.target);
+    const columns = matchMedia('(max-width: 382px)').matches ? 3 : 7;
+    let next;
+    if (e.key === 'Home' || e.key === 'End') {
+      const start = i - i % columns;
+      const row = cells.slice(start, start + columns);
+      next = e.key === 'Home' ? row.find(enabledDay) : row.findLast(enabledDay);
+    } else {
+      const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns, ArrowDown: columns };
+      next = cells[i + step[e.key]];
+    }
+    if (enabledDay(next) && next !== e.target) next.focus();
+  }, { signal });
+}
+
 const maxCache = new WeakMap();
 function maxDay(ix, desks) {
   const key = desks.join();
@@ -747,7 +807,7 @@ export function renderCalendar(view, per, desks) {
     const wkValue = ahead ? '<span class="v"></span>' : !ix ? '<span class="v muted">—</span>' : `<span class="v">${wkCount ? plain(wkUnits) : '—'}</span>`;
     html += inMonth ? `<div class="wk" role="group" aria-label="Week of ${M.fmtDay(wk)}"><span>${!ix || ahead ? '' : wkDays ? plural(wkDays, 'day') : 'no trades'}</span>${wkValue}</div>` : '<div class="wk" style="visibility:hidden" aria-hidden="true"></div>';
   }
-  patch($('#cal'), html);
+  patchCalendar($('#cal'), html);
   patch($('#calLegend'), `<span class="nowrap">Loss <span class="ramp"><i style="background:var(--l4)"></i><i style="background:var(--l3)"></i><i style="background:var(--l2)"></i><i style="background:var(--l1)"></i></span></span>
     <span class="nowrap"><span class="ramp"><i style="background:var(--flat)"></i></span> Flat</span>
     <span class="nowrap"><span class="ramp"><i style="background:var(--g1)"></i><i style="background:var(--g2)"></i><i style="background:var(--g3)"></i><i style="background:var(--g4)"></i></span> Gain</span>

@@ -11,7 +11,7 @@ import { createObservedEvents } from './events.js';
 import { renderDesk, headerHealth, healthPop, forgetCharts, toggleDeskDisclosure, initBarTaps, cancelBarInteractions } from './desk.js';
 import { initAccount, renderAccount, pollAccountHistory, cancelInteractions as cancelAccountInteractions } from './account.js';
 import { renderHistory, historyChart, HS, chooseHistoryDesk, historyPreset, toggleFollow, initHistoryInput, initHistoryControls, historyQuery, readHistoryRoute, cancelInteractions as cancelHistoryInteractions } from './history.js';
-import { renderResults, showResultsView, RS, stepPeriod, stepFeePage, choosePeriod, chooseDesk, selectDay, showMonth, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
+import { renderResults, showResultsView, RS, stepPeriod, stepFeePage, choosePeriod, chooseDesk, selectDay, showMonth, initCalendarKeys, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
 import { boardHealthPresentation } from './health.js';
 import { sinceStarts } from './performance.js';
 import { setTheme, toggleTheme, syncThemeButton } from './theme.js';
@@ -425,6 +425,7 @@ function start() {
   // The month on show is not part of the link: a day selects, a month only browses.
   $('#prevMonth').addEventListener('click', () => { showMonth(-1); render('results-month'); }, { signal });
   $('#nextMonth').addEventListener('click', () => { showMonth(1); render('results-month'); }, { signal });
+  initCalendarKeys($('#cal'), signal);
   $('#cal').addEventListener('click', e => {
     const c = e.target.closest('[data-day]');
     if (!c || c.disabled) return;
@@ -432,7 +433,10 @@ function start() {
     if (!selectDay(c.dataset.day, v)) return;
     commit();
     render('results-day');
-    if (isPhone()) { sheetFrom = RS.sel; openDaySheet(v, RS.sel, { pointer: fromPointer(e) }); }
+    if (isPhone()) {
+      sheetFrom = { day: RS.sel, opener: document.activeElement };
+      openDaySheet(v, RS.sel, { pointer: fromPointer(e) });
+    }
   }, { signal });
   // The sheet closes with its × button, Escape or a tap outside; focus goes back to the day.
   const sheet = $('#daySheet');
@@ -443,7 +447,13 @@ function start() {
   }, { signal });
   sheet.addEventListener('close', () => {
     if (sheet.open || freeze.frozen() || !sheetFrom) return;
-    document.querySelector(`#cal [data-day="${sheetFrom}"]`)?.focus({ preventScroll: true });
+    // Native focus return precedes the queued close event. An arrow or Tab
+    // may already have taken the reader elsewhere by the time it arrives.
+    // A refresh can also replace the opener, leaving focus in the closed sheet.
+    const active = document.activeElement;
+    if (active === document.body || active === sheetFrom.opener || sheet.contains(active)) {
+      document.querySelector(`#cal [data-day="${sheetFrom.day}"]:not([disabled])`)?.focus({ preventScroll: true });
+    }
     sheetFrom = null;
   }, { signal });
 
