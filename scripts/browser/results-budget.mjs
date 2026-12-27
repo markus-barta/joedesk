@@ -66,8 +66,19 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
   const byteLength = text => /[^\x00-\x7f]/.test(text) ? new TextEncoder().encode(text).length : text.length;
   const sizeBytes = byteLength(JSON.stringify(record));
   const unserve = await serve(record, board);
-  const clicks = ['#periodSeg [data-period="all"]', '#deskSeg [data-desk="j"]', '#periodSeg [data-period="ytd"]', '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]',
-    '#prevPer', '#periodSeg [data-period="day"]', '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
+  const clicks = [
+    ['#periodSeg [data-period="all"]', 'results-period'],
+    ['#deskSeg [data-desk="j"]', 'results-desk'],
+    ['#periodSeg [data-period="ytd"]', 'results-period'],
+    ['#deskSeg [data-desk="all"]', 'results-desk'],
+    ['#periodSeg [data-period="month"]', 'results-period'],
+    ['#prevPer', 'results-step'],
+    ['#periodSeg [data-period="day"]', 'results-period'],
+    ['#cal [data-day]:not(.fut)', 'results-day'],
+    ['#periodSeg [data-period="week"]', 'results-period'],
+    ['#deskSeg [data-desk="joel"]', 'results-desk'],
+    ['#deskSeg [data-desk="all"]', 'results-desk'],
+  ];
   // Drain queued tasks too, even if the last observer callback is still pending.
   const observerSource = `(() => {
     const tasks = [];
@@ -95,21 +106,30 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
     if (!Number.isFinite(start) || start < 0) throw new Error('Missing or invalid Results worker arrival time');
     // Discard initial renders, but a page-side acceptance during startup is
     // already a breach even if a later worker read succeeded.
+    const seen = new Set(timings);
     let retained = 0;
     for (const timing of timings) if (timing.reason === 'results-accept') timings[retained++] = timing;
     timings.length = retained;
-    for (const selector of ${JSON.stringify(clicks)}) {
-      const before = timings.length;
+    const clicks = ${JSON.stringify(clicks)};
+    const actions = new Set(clicks.map(([, reason]) => reason));
+    for (const [selector, expected] of clicks) {
       const control = document.querySelector(selector);
       if (!control) throw new Error('Missing Results control: ' + selector);
+      const before = timings.length;
       control.click();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 30))));
-      // An extra render on one click cannot compensate for a later no-op.
+      // Re-appending an old timing cannot prove a new action, even for
+      // consecutive desk clicks. Leave every render in the timing trace.
       let rendered = false;
       for (let i = before; i < timings.length; i++) {
-        if (/^results-(period|desk|step|day)$/.test(timings[i].reason)) { rendered = true; break; }
+        const timing = timings[i];
+        if (seen.has(timing)) continue;
+        seen.add(timing);
+        if (!actions.has(timing.reason)) continue;
+        if (timing.reason !== expected) throw new Error('Wrong Results render for ' + selector + ' (expected ' + expected + ')');
+        rendered = true;
       }
-      if (!rendered) throw new Error('Missing Results render for ' + selector);
+      if (!rendered) throw new Error('Missing Results render for ' + selector + ' (expected ' + expected + ')');
     }
     return start;
   })()`;

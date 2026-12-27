@@ -185,6 +185,7 @@ test('only the board Results route gets the budget payload, including worker que
 
 test('Results cannot hide a missed switch behind duplicate renders or retry malformed measurements', async () => {
   // Run the real page script and guard with a tiny record and synchronous frames.
+  const actions = { '#periodSeg': 'results-period', '#deskSeg': 'results-desk', '#prevPer': 'results-step', '#cal': 'results-day' };
   const run = runInNewContext(`(${runResultsBudget})`, {
     ...guards, decideTaskGuard, assessBudgetCheck, budgetAttemptLine, TextEncoder, console: { log() {} },
     NOW: '', at: () => '', scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }),
@@ -196,11 +197,12 @@ test('Results cannot hide a missed switch behind duplicate renders or retry malf
     let clicks = 0, stopped = false;
     const context = createContext({
       window: { __joedesk: { timings, worker: () => fault === 'worker' ? 'false' : true }, __longTasks: () => [] },
-      document: { querySelector: () => ({ click() {
+      document: { querySelector: selector => ({ click() {
         clicks++;
         if (fault === 'missed' && clicks === 2) return;
-        if (fault === 'missed' && clicks === 1) timings.push({ reason: 'results-period', ms: 1 });
-        timings.push({ reason: 'results-period', ms: fault === 'negative' && clicks === 1 ? -1 : 0 });
+        const reason = actions[selector.split(' ')[0]];
+        if (fault === 'missed' && clicks === 1) timings.push({ reason, ms: 1 });
+        timings.push({ reason, ms: fault === 'negative' && clicks === 1 ? -1 : 0 });
       } }) },
       requestAnimationFrame: done => done(), setTimeout: done => done(),
     });
