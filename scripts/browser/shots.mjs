@@ -56,9 +56,13 @@ export function setViewport(page, { width, height, mobile }, scale = 1) {
 }
 
 export async function configure(page, viewport, theme, { scale = 1 } = {}) {
-  await setViewport(page, viewport, scale);
+  // Validate before sending either override. They are independent, but the
+  // pointer reset can take a screenshot and needs both changes to be final.
+  const metrics = setViewport(page, viewport, scale);
+  await runBoth(() => metrics, () => page.s('Emulation.setEmulatedMedia', {
+    features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }],
+  }));
   await setPointer(page, viewport.mobile);
-  await page.s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'reduce' }] });
   await checkPointer(page, viewport, theme);
 }
 
@@ -109,7 +113,9 @@ export function functionalWaits(page, enabled = true) {
 
 const protocolFailures = new Set(['Browser disconnected', 'Invalid browser pipe message', 'Runtime.evaluate: browser session detached',
   'Browser event handler failed', 'Browser command timed out']);
-const terminalFailure = error => protocolFailures.has(error?.message) || /^evaluate: SyntaxError:/.test(error?.message);
+// A page exception (including a blocked replay) is never a false predicate.
+// Starting a fresh poll would discard the exception and the replay guard.
+const terminalFailure = error => protocolFailures.has(error?.message) || /^evaluate: /.test(error?.message);
 
 export async function waitFor(page, expression, timeout = 15000) {
   if (!Number.isFinite(timeout) || timeout < 0) throw new RangeError('Invalid browser wait timeout');
@@ -117,10 +123,14 @@ export async function waitFor(page, expression, timeout = 15000) {
   // during navigation must not consume (or extend) the timeout.
   const start = performance.now(), until = start + timeout;
   const fast = functional.has(page);
+  // A reload can already have its navigation entry while the parser has
+  // yet to create the signed-out banner. Wait for the DOM in the same
+  // evaluation as the predicate so navigation cannot split the two reads.
+  const predicate = `Boolean(globalThis.document?.readyState !== 'loading' && (${expression}))`;
   let delay = fast ? 10 : 100, lastError;
   for (;;) {
     try {
-      if (await page.evaluate(`Boolean(${expression})`)) return;
+      if (await page.evaluate(predicate)) return;
       lastError = undefined;
     }
     catch (error) {
@@ -242,9 +252,15 @@ export function screenshotBytes(data) {
   if (typeof data !== 'string' || !data.length) throw new Error('Empty screenshot');
   const bytes = Buffer.from(data, 'base64');
   if (!bytes.length) throw new Error('Empty screenshot');
-  // Buffer.from accepts base64url, discarded bits and misplaced padding.
-  // Chrome sends canonical base64. Reject partial data before writing it.
-  if (bytes.toString('base64') !== data) throw new Error('Invalid screenshot encoding');
+  // A skipped character or early '=' leaves too few bytes for the padded
+  // length. Exclude non-ASCII aliases and base64url too. Only the final
+  // padded quartet can discard bits, so re-encode at most two bytes.
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  if (data.length % 4 || data.length / 4 * 3 - padding !== bytes.length ||
+      Buffer.byteLength(data) !== data.length || data.includes('-') || data.includes('_') ||
+      (padding && !data.endsWith(bytes.subarray(padding - 3).toString('base64')))) {
+    throw new Error('Invalid screenshot encoding');
+  }
   return bytes;
 }
 

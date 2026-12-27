@@ -4,19 +4,19 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { clickAndPaint, readAfterPaint } from '../scripts/browser/gate.mjs';
-import { functionalWaits, settle } from '../scripts/browser/shots.mjs';
+import { functionalWaits, settle, waitFor } from '../scripts/browser/shots.mjs';
 
 const collected = 'Runtime.evaluate: Promise was collected';
 const value = data => ({ result: { value: data } });
 
-async function fixture(handle) {
+async function fixture(handle, other = () => {}) {
   const calls = [], listeners = new Set();
   const browser = {
     on: fn => listeners.add(fn), off: fn => listeners.delete(fn),
     async send(method, params, session) {
       if (method === 'Target.createTarget') return { targetId: 'target' };
       if (method === 'Target.attachToTarget') return { sessionId: 'page' };
-      if (method !== 'Runtime.evaluate') return;
+      if (method !== 'Runtime.evaluate') return other(method, params, session);
       assert.equal(session, 'page');
       calls.push(params);
       return handle(params, calls.length);
@@ -28,6 +28,132 @@ async function fixture(handle) {
   };
   return { page, calls, detach };
 }
+
+test('P3 refresh starts once and recovers a collected await on its own remote promise', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  const expression = 'window.__joedesk.refresh()';
+  const events = [];
+  const { page, calls } = await fixture(() => ({ result: { subtype: 'promise', objectId: 'original' } }),
+    (method, params, session) => {
+      if (!method.startsWith('Runtime.') || method === 'Runtime.enable') return;
+      events.push([method, params, session]);
+      if (events.length === 1) throw Error('Runtime.awaitPromise: Promise was collected');
+      return value({ rendered: true });
+    });
+  assert.deepEqual(await page.evaluate(expression), { rendered: true });
+  const { objectGroup } = calls[0];
+  assert.ok(objectGroup);
+  assert.deepEqual(calls, [{ expression, objectGroup, userGesture: true, awaitPromise: false, returnByValue: false }]);
+  const wait = ['Runtime.awaitPromise', { promiseObjectId: 'original', returnByValue: true }, 'page'];
+  assert.deepEqual(events, [wait, wait, ['Runtime.releaseObjectGroup', { objectGroup }, 'page']]);
+});
+
+test('refresh cannot restart after a lost dispatch, missing handle, page exception or failed await', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  for (const [failure, expected, waits] of [
+    ['dispatch', collected, 0],
+    ['missing', 'Missing browser refresh promise', 0],
+    ['throw', 'evaluate: Error: before render', 0],
+    ['reject', 'evaluate: Runtime.awaitPromise: Promise was collected', 1],
+    ['context', 'Runtime.awaitPromise: Execution context was destroyed', 1],
+    ['lost', 'Runtime.awaitPromise: Promise was collected after 3 attempts', 3],
+  ]) {
+    const released = [];
+    let attempts = 0;
+    const { page, calls } = await fixture(() => {
+      if (failure === 'dispatch') throw Error(collected);
+      if (failure === 'missing') return { result: { subtype: 'promise' } };
+      if (failure === 'throw') return { exceptionDetails: { exception: { description: 'Error: before render' } } };
+      return { result: { subtype: 'promise', objectId: 'original' } };
+    }, (method, params) => {
+      if (method === 'Runtime.releaseObjectGroup') released.push(params.objectGroup);
+      if (method !== 'Runtime.awaitPromise') return;
+      attempts++;
+      assert.equal(params.promiseObjectId, 'original');
+      if (failure === 'reject') return { exceptionDetails: { text: 'Runtime.awaitPromise: Promise was collected' } };
+      if (failure === 'context') throw Error(expected);
+      throw Error('Runtime.awaitPromise: Promise was collected');
+    });
+    await assert.rejects(page.evaluate("window.__joedesk.refresh('state')"), { message: expected });
+    assert.equal(calls.length, 1);
+    assert.equal(attempts, waits);
+    assert.deepEqual(released, [calls[0].objectGroup]);
+  }
+});
+
+test('concurrent refreshes release independently and preserve a rejection if cleanup fails too', async () => {
+  const pending = Promise.withResolvers(), released = [], cleanup = Error('release failed');
+  const { page, calls } = await fixture((params, n) => ({ result: { subtype: 'promise', objectId: String(n) } }),
+    (method, params) => {
+      if (method === 'Runtime.awaitPromise') return params.promiseObjectId === '1' ? pending.promise : value(false);
+      if (method === 'Runtime.releaseObjectGroup') {
+        released.push(params.objectGroup);
+        if (released.length === 2) throw cleanup;
+      }
+    });
+  const first = page.evaluate('window.__joedesk.refresh()');
+  assert.equal(await page.evaluate('window.__joedesk.refreshAccount()'), false);
+  assert.notEqual(calls[0].objectGroup, calls[1].objectGroup);
+  assert.deepEqual(released, [calls[1].objectGroup]);
+  pending.resolve({ exceptionDetails: { text: 'render failed' } });
+  await assert.rejects(first, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.equal(error.errors[0].message, 'evaluate: render failed');
+    assert.equal(error.errors[1], cleanup);
+    return true;
+  });
+  assert.deepEqual(released, [calls[1].objectGroup, calls[0].objectGroup]);
+});
+
+test('a detached refresh cannot await again or release into a different session', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const methods = [];
+  const { page, calls, detach } = await fixture(() => ({ result: { subtype: 'promise', objectId: 'original' } }),
+    method => {
+      if (method === 'Runtime.awaitPromise' || method === 'Runtime.releaseObjectGroup') {
+        methods.push(method);
+        throw Error('Runtime.awaitPromise: Promise was collected');
+      }
+    });
+  const pending = assert.rejects(page.evaluate('window.__joedesk.refresh("history")'), /browser session detached/);
+  await new Promise(resolve => setImmediate(resolve));
+  detach();
+  t.mock.timers.tick(10);
+  await pending;
+  assert.equal(calls.length, 1);
+  assert.deepEqual(methods, ['Runtime.awaitPromise']);
+});
+
+test('a reload can report its navigation before the parser has created the sign-out banner', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  const reads = [];
+  const { page, calls } = await fixture(({ expression }, attempt) => {
+    const readyState = attempt === 1 ? 'loading' : 'interactive';
+    const document = { readyState, getElementById(id) {
+      reads.push([readyState, id]);
+      return attempt === 1 ? null : { hidden: false };
+    } };
+    return value(runInNewContext(expression, { document, performance: { getEntriesByType: () => [{ type: 'reload' }] } }));
+  });
+  await waitFor(page, `performance.getEntriesByType('navigation')[0]?.type === 'reload' && !document.getElementById('signedOutBanner').hidden`);
+  assert.deepEqual(reads, [['interactive', 'signedOutBanner']]);
+  assert.equal(calls.length, 2);
+});
+
+test('a fresh readiness poll cannot hide a page exception or bypass the side-effect guard', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  for (const lost of [false, true]) {
+    const text = lost ? 'EvalError: Possible side-effect in debug-evaluate' : 'Error: Assertion failed';
+    const { page, calls } = await fixture((params, n) => {
+      if (lost && n === 1) throw Error(collected);
+      if (n === (lost ? 2 : 1)) return { exceptionDetails: { text } };
+      return value(true);
+    });
+    await assert.rejects(waitFor(page, 'probe()'), { message: 'evaluate: ' + text });
+    assert.equal(calls.length, lost ? 2 : 1);
+    if (lost) assert.equal(calls[1].throwOnSideEffect, true);
+  }
+});
 
 test('a collected promise and a missing navigation context recover on the same session with bounded backoff', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -63,6 +189,7 @@ test('font, frame, resize and post-paint reads can repeat the entire wait', asyn
     page => settle(page),
     page => settle(page, 'await document.fonts.ready'),
     page => settle(page, '', { width: 390, height: 844 }),
+    page => settle(page, 'await document.fonts.ready', { width: 390, height: 844 }),
     page => readAfterPaint(page, '', 'document.title'),
   ];
   for (const fast of [true, false]) for (const wait of waits) {
@@ -99,7 +226,8 @@ test('actions that could already have run cannot repeat without the V8 side-effe
   t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
   const click = 'document.querySelector("button").click()';
   for (const perform of [page => clickAndPaint(page, 'button'), page => readAfterPaint(page, click, 'true'),
-    page => settle(page, click), page => settle(page, click, { width: 390, height: 844 })]) {
+    page => settle(page, click), page => settle(page, click, { width: 390, height: 844 }),
+    page => settle(page, `await document.fonts.ready; ${click}`, { width: 390, height: 844 })]) {
     const { page, calls } = await fixture((params, attempt) => {
       if (attempt === 1) throw Error('Runtime.evaluate: Inspected target navigated or closed');
       assert.equal(params.throwOnSideEffect, true);
