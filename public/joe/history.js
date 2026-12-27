@@ -407,9 +407,9 @@ function firstAt(xs, x, after = false) {
   return lo;
 }
 
-function estimatedHit(left, right, x) {
+function estimatedHit(left, right, x, assumption) {
   const v = right.x === left.x ? right.y : left.y + (right.y - left.y) * ((x - left.x) / (right.x - left.x));
-  return { x, v, estimated: true };
+  return { x, v, estimated: true, assumption };
 }
 
 // Display-only hits use original observations, never the thinned SVG points.
@@ -422,12 +422,23 @@ function historyHit(observed, gaps, x, x0, x1) {
   const gap = gaps.find(g => g[0].x <= x && g[g.length - 1].x >= x);
   if (gap) {
     const k = pointAt(gap, x);
-    return estimatedHit(gap[Math.max(0, k - 1)], gap[k], x);
+    return estimatedHit(gap[Math.max(0, k - 1)], gap[k], x, gap[0].assumption);
   }
   const left = a?.x >= x0 ? a : null, right = b?.x <= x1 ? b : null;
-  if (!left && !right && a && b) return estimatedHit(a, b, x);
+  if (!left && !right && a && b) return estimatedHit(a, b, x, 'interpolated');
   const p = !left ? right : !right || x - left.x <= right.x - x ? left : right;
   return p && ((a && b) || Math.abs(p.x - x) <= OBSERVATION_INTERVAL_MS) ? { x: p.x, v: p.y } : null;
+}
+
+function readingLabel(point) {
+  if (!point.estimated) return 'observed';
+  switch (point.assumption) {
+    case 'interpolated': return 'estimated between readings';
+    case 'last-value-carry': return 'estimated (last reading carried forward)';
+    case 'assumed-baseline': return 'estimated (assumed start to first reading)';
+    case 'no-history-baseline': return 'estimated (assumed start, no readings)';
+    default: return 'estimated';
+  }
 }
 
 // One wording for the visible tooltip and the polite keyboard announcement.
@@ -441,7 +452,8 @@ export function historyPointDetails(near, x, desks, unknown = false, since = nul
   const at = new Date(Math.round(historyTipTime(near, x))).toISOString(), change = Number.isFinite(since);
   const lines = [`${dayDDM(at)}, ${viennaTimeHM(at)} Vienna time`, ...(change ? [`Change since ${when(since)}`] : []), ...desks.map((id, i) => {
     const p = near[i];
-    return `${LABEL[id]} ${p ? `${eur(p.v, change)} ${p.estimated ? 'estimated' : 'observed'}${change && estimatedStart[i] ? ', from an estimated start' : ''}` : 'no value here'}`;
+    if (!p) return `${LABEL[id]} no value here`;
+    return `${LABEL[id]} ${eur(p.v, change)} ${readingLabel(p)}${change && estimatedStart[i] ? ', from an estimated start' : ''}`;
   }), ...(unknown ? ['Thinned or not reported: coverage unknown'] : [])];
   return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b>${lines.slice(1).map(line => `<br>${esc(line)}`).join('')}` };
 }
@@ -568,6 +580,13 @@ export function historyChart(ctx) {
   }
   const cell = ctx.states.history;
   const cols = columnsOf(cell);
+  // Wrap longer explanations at the chart width regardless of the previous
+  // cursor position. With no history, leave the status and Retry visible.
+  const tip = $('#histTip');
+  if (tip) Object.assign(tip.style, {
+    width: 'max-content', maxWidth: '100%', whiteSpace: 'normal', textWrap: 'pretty', overflowWrap: 'anywhere',
+    marginTop: cols.n ? '' : `${top}px`, zIndex: '2',
+  });
   const endAt = Date.parse(ctx.now), thin = thinnedOf(cell);
   const m = historyModel(cols, endAt);
   const desks = m.models.map(d => d.id);

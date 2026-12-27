@@ -500,13 +500,24 @@ test('JOED-154 tooltip: in Change each value is the signed change since the wind
   assert.doesNotMatch(historyPointDetails([{ v: 4 }], x, ['j'], false, null, [true]).text, /estimated start/, 'Money has no start to name');
 });
 
-const zoomFixtures = new Map();
-function zoomedHistory(t, stepMinutes, measure, startMinute) {
-  if (!zoomFixtures.has(stepMinutes)) {
-    const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
-    zoomFixtures.set(stepMinutes, immutableJson(history));
-  }
-  const history = zoomFixtures.get(stepMinutes), saved = { ...HS };
+test('Curve explains only known estimates and keeps the Vienna offset and the Change baseline separate', () => {
+  const [since, x] = repeatedViennaTimes;
+  const details = historyPointDetails([
+    { v: -1.25, estimated: true, assumption: 'assumed-baseline' },
+    { v: 2, estimated: true, assumption: 'unknown' },
+    { v: 0, assumption: 'last-value-carry' },
+  ], x, hm.DESK_IDS, true, since, [true, false, true]);
+  assert.deepEqual(details.text.replaceAll('\u00a0', ' ').split('\n'), [
+    'Sun 25 Oct, 02:30 CET Vienna time', 'Change since Sun 25 Oct, 02:30 CEST',
+    'J −€ 1,25 estimated (assumed start to first reading), from an estimated start',
+    'Joe +€ 2,00 estimated', 'Joel € 0,00 observed, from an estimated start',
+    'Thinned or not reported: coverage unknown',
+  ]);
+  assert.equal(htmlDocument(details.html).textContent, details.text.replaceAll('\n', ''));
+});
+
+function historyInspection(t) {
+  const saved = { ...HS };
   t.after(() => { Object.assign(HS, saved); });
   for (const key of ['document', 'matchMedia']) {
     const prior = Object.getOwnPropertyDescriptor(globalThis, key);
@@ -516,14 +527,24 @@ function zoomedHistory(t, stepMinutes, measure, startMinute) {
   globalThis.matchMedia = () => ({ matches: true });
   const chart = document.querySelector('#histChart'), tip = chart.querySelector('.ctip'), live = document.querySelector('#histLive');
   Object.assign(chart, { clientWidth: 678, clientHeight: 250 });
-  const at = minute => Date.parse('2026-10-14T17:00:00.000Z') + minute * MIN;
-  Object.assign(HS, { desks: hm.DESK_IDS.slice(), view: [at(startMinute), at(39)], follow: false, measure });
-  const scale = historyChart({ now: history.generatedAt, states: { history: { value: { columns: hm.toColumns(history.points) } } } });
   const crosshair = () => Number(chart.querySelector('.xh').getAttribute('x1'));
-  return { at, scale, crosshair, tip, key(key) {
+  return { crosshair, tip, key(key) {
     chart.onkeydown({ key, target: chart, preventDefault() {} });
     return live.textContent;
   } };
+}
+
+const zoomFixtures = new Map();
+function zoomedHistory(t, stepMinutes, measure, startMinute) {
+  if (!zoomFixtures.has(stepMinutes)) {
+    const { history } = scenario('2026-10-14T17:42:22.000Z', { historyFrom: '2026-10-14T17:20:00.000Z', stepMinutes });
+    zoomFixtures.set(stepMinutes, immutableJson(history));
+  }
+  const history = zoomFixtures.get(stepMinutes), inspection = historyInspection(t);
+  const at = minute => Date.parse('2026-10-14T17:00:00.000Z') + minute * MIN;
+  Object.assign(HS, { desks: hm.DESK_IDS.slice(), view: [at(startMinute), at(39)], follow: false, measure });
+  const scale = historyChart({ now: history.generatedAt, states: { history: { value: { columns: hm.toColumns(history.points) } } } });
+  return { ...inspection, at, scale };
 }
 
 test('History zoom inspection snaps only to observations inside the shown window', t => {
@@ -678,6 +699,54 @@ test('JOED-145 bands: hatched only where every chosen desk lacks numbers for mor
 
 const row = (ms, values) => ({ t: new Date(ms).toISOString(), totals: {},
   desks: Object.fromEntries(hm.DESK_IDS.map(id => [id, { money: values[id] === undefined ? {} : { equity: values[id] === null ? null : { amount: String(values[id]), currency: 'EUR' } } }])) });
+
+test('Curve follows each original segment through equal amounts, exact boundaries and a first reading', t => {
+  const { key, tip, crosshair } = historyInspection(t);
+  const end = K0 + 40 * MIN, now = new Date(end).toISOString();
+  const points = [row(K0, { j: 5000, joe: 5000 }), row(end, { j: 5000 })];
+  Object.assign(HS, { desks: hm.DESK_IDS.slice(), measure: 'money', preset: 'all', follow: true, view: null });
+  const draw = () => historyChart({ now, states: { history: { value: { columns: hm.toColumns(points), compactedThrough: now } } } });
+  const scale = draw();
+  const lines = command => key(command).replaceAll('\u00a0', ' ').split('\n').slice(1);
+  const absent = 'Joel € 5.000,00 estimated (assumed start, no readings)';
+  const carried = 'Joe € 5.000,00 estimated (last reading carried forward)';
+  const warning = 'Thinned or not reported: coverage unknown';
+  assert.deepEqual(lines('Home'), ['J € 5.000,00 observed', 'Joe € 5.000,00 observed', absent]);
+  assert.equal(crosshair(), scale.X(K0));
+  assert.deepEqual(lines('ArrowRight'), ['J € 5.000,00 estimated between readings', carried, absent, warning]);
+  const middle = scale.X(K0 + 20 * MIN), keyboard = tip.innerHTML;
+  assert.equal(crosshair(), middle);
+  assert.ok(scale.inspectAt(middle));
+  assert.equal(tip.innerHTML, keyboard);
+  assert.deepEqual(lines('ArrowRight'), ['J € 5.000,00 observed', carried, absent]);
+  assert.equal(crosshair(), scale.X(end));
+
+  points[1] = row(end, { j: 4980, joel: 5050 });
+  HS.measure = 'change';
+  draw();
+  assert.deepEqual(lines('ArrowLeft').slice(1), ['J −€ 10,00 estimated between readings',
+    'Joe € 0,00 estimated (last reading carried forward)',
+    'Joel +€ 25,00 estimated (assumed start to first reading), from an estimated start', warning]);
+  assert.equal(crosshair(), middle);
+  assert.deepEqual(lines('End').slice(1), ['J −€ 20,00 observed', 'Joe € 0,00 estimated (last reading carried forward)',
+    'Joel +€ 50,00 observed, from an estimated start']);
+});
+
+test('Curve interpolates between continuous off-screen rows without claiming missing coverage', t => {
+  const { key, tip, crosshair } = historyInspection(t);
+  const points = [row(K0, { j: 5000 }), row(K0 + 40 * MIN, { j: 5040 })];
+  const continuity = { ...emptyContinuity(1), intervals: [points.map(p => p.t)] };
+  const now = points[1].t, columns = hm.toColumns(points, continuity);
+  Object.assign(HS, { desks: ['j'], measure: 'money', follow: false, view: [K0 + 10 * MIN, K0 + 30 * MIN] });
+  const scale = historyChart({ now, states: { history: { value: { columns, compactedThrough: now } } } });
+  assert.match(key('Home'), /J €.5\.010,00 estimated between readings$/);
+  assert.match(key('ArrowRight'), /J €.5\.030,00 estimated between readings$/);
+  assert.equal(crosshair(), scale.X(K0 + 30 * MIN));
+  const x = scale.X(K0 + 15 * MIN);
+  assert.ok(scale.inspectAt(x));
+  assert.match(tip.textContent, /J €.5\.015,00 estimated between readings$/);
+  assert.equal(crosshair(), x);
+});
 
 test('empty History shows only an estimate and never compares future rows', () => {
   for (const cols of [hm.toColumns([]), hm.toColumns([row(K0 + 1, { j: 0, joe: 1 })])]) {
