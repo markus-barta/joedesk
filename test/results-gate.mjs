@@ -394,12 +394,13 @@ test('Results index fails a child with a spawn error or signal even with a zero 
 });
 
 test('Results budget rejects page-side acceptance before worker arrival without counting startup renders', async () => {
+  const actions = { '#periodSeg': 'results-period', '#deskSeg': 'results-desk', '#prevPer': 'results-step', '#cal': 'results-day' };
   const timings = [{ reason: 'results-accept', ms: 1 }, { reason: 'results-worker', at: 100 }, { reason: 'results-period', ms: 99 }];
   const page = {
     s: async () => ({ identifier: 'observer' }),
     evaluate: source => runInNewContext(source, {
       window: { __joedesk: { timings, worker: () => true }, __longTasks: () => [] },
-      document: { querySelector: () => ({ click: () => timings.push({ reason: 'results-period', ms: 1 }) }) },
+      document: { querySelector: selector => ({ click: () => timings.push({ reason: actions[selector.split(' ')[0]], ms: 1 }) }) },
       requestAnimationFrame: fn => fn(), setTimeout: fn => fn(),
     }),
   };

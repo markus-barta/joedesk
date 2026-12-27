@@ -129,40 +129,57 @@ async function exercise(runner, page, overrides) {
   return traces;
 }
 
-test('Results batches all 11 switches per document with independent paints and the worker arrival boundary', async () => {
-  const clicks = ['#periodSeg [data-period="all"]', '#deskSeg [data-desk="j"]', '#periodSeg [data-period="ytd"]',
-    '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]', '#prevPer', '#periodSeg [data-period="day"]',
-    '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
-  const events = [], timings = [], window = { __joedesk: { timings, worker: () => true } };
+const resultsClicks = ['#periodSeg [data-period="all"]', '#deskSeg [data-desk="j"]', '#periodSeg [data-period="ytd"]',
+  '#deskSeg [data-desk="all"]', '#periodSeg [data-period="month"]', '#prevPer', '#periodSeg [data-period="day"]',
+  '#cal [data-day]:not(.fut)', '#periodSeg [data-period="week"]', '#deskSeg [data-desk="joel"]', '#deskSeg [data-desk="all"]'];
+const resultsReasons = ['period', 'desk', 'period', 'desk', 'period', 'step', 'period', 'day', 'period', 'desk', 'desk']
+  .map(action => 'results-' + action);
+const rendersFor = reasons => reasons.map((reason, i) => [{ reason, ms: i + 1 }]);
+const resultsRenders = rendersFor(resultsReasons);
+const measurementCalls = ['Page.addScriptToEvaluateOnNewDocument', 'Page.removeScriptToEvaluateOnNewDocument', 'switches'];
+
+// Each measurement gets a fresh document and its own list of timings per click.
+function measureSwitches(samples = [], { waitForQuiet = assert.fail, cleanup } = {}) {
+  const events = [], calls = [], timings = [], window = { __joedesk: { timings, worker: () => true } };
   let batches = 0, context;
   const page = {
     async s(method, params) {
+      calls.push(method);
       if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+        const renders = samples[batches] ?? resultsRenders;
+        let index = 0, afterPaint;
         context = createContext({
           window, PerformanceObserver: class {
             constructor(callback) { this.callback = callback; }
             observe() { this.callback({ getEntries: () => [{ startTime: 1, duration: 50 }] }); }
             takeRecords() { return [{ startTime: 40, duration: 60 }]; }
           },
-          document: { querySelector: selector => ({ click() {
-            events.push(selector);
-            timings.push({ reason: 'results-period', ms: timings.length + 1 });
-          } }) },
+          document: { querySelector(selector) {
+            const current = index;
+            return { click() {
+              assert.equal(current, index, 're-query the rebuilt control');
+              events.push(selector);
+              afterPaint = renders[index++];
+            } };
+          } },
           requestAnimationFrame(fn) { events.push('frame'); fn(); },
-          setTimeout(fn, ms) { events.push(ms); fn(); },
+          setTimeout(fn, ms) { events.push(ms); timings.push(...afterPaint); fn(); },
         });
         runInContext(params.source, context);
-      }
+      } else assert.equal(params.identifier, 'observer');
       return { identifier: 'observer' };
     },
     async evaluate(source) {
-      if (source.includes('.click()')) batches++;
+      if (source.includes('.click()')) { calls.push('switches'); batches++; }
       return runInContext(source, context);
     },
   };
-  const rows = await exercise(runResultsBudget, page, {
+  const pending = exercise(runResultsBudget, page, {
     scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }),
-    newBoard: async () => ({ setNow() {}, push: async () => ({ status: 200 }) }), serve: async () => () => {},
+    newBoard: async () => ({ setNow() {}, push: async () => ({ status: 200 }) }),
+    serve: () => () => { calls.push('unserve'); cleanup?.(); },
+    waitForQuiet() { calls.push('wait'); return waitForQuiet(); },
+    sampleLoad: () => ({ loadavg: [51] }),
     load: async (_, url, screen, ready, timeout) => {
       assert.equal(screen, 'results');
       assert.match(ready, /results-worker[\s\S]*#tiles \.tile \.tval \.num/);
@@ -170,9 +187,73 @@ test('Results batches all 11 switches per document with independent paints and t
       timings.splice(0, timings.length, { reason: 'results-worker', at: 100 }, { reason: 'results-period', ms: 99 });
     },
   });
-  assert.equal(batches, 3);
-  assert.deepEqual(events, VIEWPORTS.flatMap(() => clicks.flatMap(selector => [selector, 'frame', 'frame', 30])));
+  return { pending, events, calls };
+}
+
+test('Results budget batches all 11 switches per document with independent paints and the worker arrival boundary', async () => {
+  const sweep = measureSwitches();
+  const rows = await sweep.pending;
+  assert.equal(rows.length, 3);
+  assert.deepEqual(sweep.calls, [...VIEWPORTS.flatMap(() => measurementCalls), 'unserve']);
+  assert.deepEqual(sweep.events, VIEWPORTS.flatMap(() => resultsClicks.flatMap(selector => [selector, 'frame', 'frame', 30])));
   for (const row of rows) assert.deepEqual([row.switches, row.switchWorst, ...row.longTasks], [11, 11, 60]);
+});
+
+test('Results budget measures background Results renders without treating them as control actions', async () => {
+  const noisy = resultsRenders.with(1, [
+    { reason: 'history', ms: 99 }, { reason: 'results-refresh', ms: 24 },
+    ...resultsRenders[1], { reason: 'results-worker', at: 200, ms: 99 },
+  ]);
+  const [row] = await measureSwitches([noisy]).pending;
+  assert.deepEqual([row.switches, row.switchWorst, ...row.longTasks], [12, 24, 60]);
+});
+
+const swappedActions = (i, j) => rendersFor(resultsReasons.with(i, resultsReasons[j]).with(j, resultsReasons[i]));
+const oneClickEarly = i => resultsRenders.with(i - 1, [...resultsRenders[i - 1], ...resultsRenders[i]]).with(i, []);
+const allWrong = resultsReasons.map(reason => reason === 'results-period' ? 'results-desk' : 'results-period');
+for (const [fault, renders, index, error = 'Wrong'] of [
+  ['a period render on every click', rendersFor(Array(11).fill('results-period')), 1],
+  ['a desk render on every click', rendersFor(Array(11).fill('results-desk')), 0],
+  ['the wrong action on every click', rendersFor(allWrong), 0],
+  ['swapped period and desk', swappedActions(0, 1), 0],
+  ['swapped step and day', swappedActions(5, 7), 5],
+  ['a startup period followed by unrelated work', resultsRenders.with(0, [{ reason: 'results-refresh', ms: 1 }]), 0, 'Missing'],
+  ['an early day render', oneClickEarly(7), 6],
+  ['two desk renders followed by a no-op', oneClickEarly(10), 10, 'Missing'],
+  ['a replay of the preceding desk timing', resultsRenders.with(10, resultsRenders[9]), 10, 'Missing'],
+]) {
+  test('Results budget rejects ' + fault + ' at every width before any timing retry', async () => {
+    for (const [i, viewport] of VIEWPORTS.entries()) {
+      const samples = [...Array(i).fill(resultsRenders), renders];
+      const sweep = measureSwitches(samples);
+      const message = `${error} Results render for ${resultsClicks[index]} (expected ${resultsReasons[index]})`;
+      await assert.rejects(sweep.pending, { message }, viewport.name);
+      assert.deepEqual(sweep.calls, [...samples.flatMap(() => measurementCalls), 'unserve']);
+    }
+  });
+}
+
+test('Results budget keeps an action mismatch fatal under load and preserves cleanup errors', async () => {
+  const slow = resultsRenders.with(0, [{ reason: 'results-period', ms: 150 }]);
+  const wrong = slow.with(7, [{ reason: 'results-step', ms: 1 }]);
+  const message = 'Wrong Results render for #cal [data-day]:not(.fut) (expected results-day)';
+  const first = measureSwitches([wrong]);
+  await assert.rejects(first.pending, { message });
+  assert.deepEqual(first.calls, [...measurementCalls, 'unserve']);
+
+  const cleanup = new Error('interceptor failed');
+  const retry = measureSwitches([slow, wrong], {
+    waitForQuiet: () => ({ quiet: false, threshold: 3, endLoad1: 51 }),
+    cleanup() { throw cleanup; },
+  });
+  await assert.rejects(retry.pending, error => {
+    assert.equal(error.name, 'AggregateError');
+    assert.equal(error.errors.length, 2);
+    assert.equal(error.errors[0].message, message);
+    assert.equal(error.errors[1], cleanup);
+    return true;
+  });
+  assert.deepEqual(retry.calls, [...measurementCalls, 'wait', ...measurementCalls, 'unserve']);
 });
 
 test('Results rejects missing worker and damaged task timings and removes both hooks on failure', async () => {
