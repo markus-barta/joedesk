@@ -73,17 +73,30 @@ export function retainedDocument(document, { markOnly = false } = {}) {
     if (typeof node === 'string') return node;
     if (node.nodeType === 3 || node.nodeType === 8) return [node.nodeType, node.nodeValue];
     if (node.id === 'signedOutBanner') return null;
-    // Read each native Attr once, in order, including namespaced attributes.
-    // The preview DOM stores attributes in a plain object.
-    const raw = node.attributes;
-    const attrs = raw?.[Symbol.iterator] ? raw : Object.entries(raw ?? {}).map(([name, value]) => ({ name, value }));
-    const attributes = [];
+    // Chrome gives us a fresh ordered array. Reuse its consumed slots for
+    // the pairs and avoid creating a NamedNodeMap and Attrs on each page.
+    // Named controls can shadow a form's attribute methods. Keep the
+    // original positional reads there and the plain-object preview path.
+    const tag = node.tagName;
+    const names = tag === 'FORM' ? null : node.getAttributeNames?.();
+    let attrs = names;
+    if (!attrs) {
+      const raw = node.attributes;
+      attrs = raw?.[Symbol.iterator] ? raw : Object.entries(raw ?? {}).map(([name, value]) => ({ name, value }));
+    }
+    const attributes = names ?? [];
+    const motion = !names || names.includes('data-frozen-motion');
+    let written = 0;
     for (let i = 0, count = attrs.length; i < count; i++) {
-      const attr = attrs[i], name = attr.name;
+      // Different namespaces can share a qualified name. Switch to
+      // positional reads at the first collision, before overwriting it.
+      if (attrs === names && names.indexOf(names[i], i + 1) !== -1) attrs = node.attributes;
+      const attr = attrs[i], name = attrs === names ? attr : attr.name;
       if (name === 'data-frozen' || name === 'data-frozen-motion' ||
           ((name === 'data-last-known' || name === 'inert') && node.id === 'app')) continue;
-      let value = attr.value;
-      if (name === 'class') {
+      // A null-namespace lookup preserves case even on HTML elements.
+      let value = attrs === names ? node.getAttributeNS(null, name) ?? node.attributes[i].value : attr.value;
+      if (name === 'class' && motion) {
         const original = node.getAttribute('data-frozen-motion');
         if (original !== null && value === original.split(/\s+/).filter(c => !['dot-live', 'live-dot', 'draw-in', 'fade-in'].includes(c)).join(' ')) value = original;
       }
@@ -91,8 +104,9 @@ export function retainedDocument(document, { markOnly = false } = {}) {
         value = value.split(/\s+/).filter(v => v !== 'lastKnownLabel').join(' ');
         if (!value) continue;
       }
-      attributes.push([name, value]);
+      attributes[written++] = [name, value];
     }
+    if (written !== attributes.length) attributes.length = written;
     // Follow sibling links, including text and comments, without asking
     // Chrome to create a live NodeList for every element of each new page.
     const children = [];
@@ -108,7 +122,7 @@ export function retainedDocument(document, { markOnly = false } = {}) {
         if (child !== null) children.push(child);
       }
     }
-    return [node.tagName, attributes, node.value, node.checked, node.selected, children];
+    return [tag, attributes, node.value, node.checked, node.selected, children];
   };
   const banner = document.getElementById('signedOutBanner');
   return { dom: JSON.stringify(serialize(document.body)),
