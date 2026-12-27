@@ -159,13 +159,13 @@
     },
     {
       "path": "public/joe/desk.js",
-      "size": 146411,
-      "sha256": "5e02c0cbdf0c460ad1a772567a7e94a3585cdb5696869b22e5eb67e4397dc590"
+      "size": 150408,
+      "sha256": "8f911055f6c2ddb951b49ad4913b403384b4c5b86c0dfbb4386f60f4e79b0b63"
     },
     {
       "path": "public/joe/events.js",
-      "size": 15664,
-      "sha256": "df88202903b80004ca6c4d6137dab7110b9ae094d3823ec9eeb69d34fbd9dcb2"
+      "size": 18506,
+      "sha256": "a0af6f2f98917c8183a6eeb6dc353b07af0bca989a138506a63a49b9376f23a6"
     },
     {
       "path": "public/joe/feed.js",
