@@ -23,7 +23,7 @@ import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
 import { CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
 import { runResultsBudget, resultsBudgetTable } from './browser/results-budget.mjs';
-import { createResultsFixtures, createResultsView, designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } from './browser/results.mjs';
+import { createResultsFixtures, createResultsView, loadResultsView, designResults, withTradeSummaries, partialDaysResults, periodHintResults, tradeAmountResults, retainedPartialResults } from './browser/results.mjs';
 import { realResultsFixtures } from './results-fixtures.mjs';
 import { P4_SCENARIOS, createP4Views, createP4ViewRecorder, p4ViewKey, p4WorkerBatches, selectP4Views, summarizeP4Views } from './results-gate-plan.mjs';
 import { PROBE_CALIBRATION, reportCalibration } from './browser/ratio-guard.mjs';
@@ -374,6 +374,8 @@ function metricGeometry() {
 }
 const metrics = `(${metricGeometry})()`;
 const designRead = `({ result: ${RES}, geometry: ${metrics}, bars: __audit.bars('#breakdown .track .b'), rects: ${designRects} })`;
+// The selected day is the model anchor for this exact step and layout.
+const backRead = `({ result: ${RES}, anchor: document.querySelector('#cal [data-day].sel')?.dataset.day, layout: ${rectSource(SHIFT)} })`;
 function checkMetricGeometry(geometry, tag) {
   check('AC-36', `${tag}: both metric values fit inside their card and reserved rows without clipping or horizontal scroll`, geometry.length === 8 && geometry.every(g => g.ok), geometry.filter(g => !g.ok));
 }
@@ -411,7 +413,7 @@ async function assertNarrowResults(page, viewport, theme) {
       let baseline = null;
       for (const period of ['day', 'week', 'month', 'ytd', 'all']) {
         await click(page, `#periodSeg [data-period="${period}"]`);
-        const geometry = await page.evaluate(`(() => {
+        const { geometry, layout } = await page.evaluate(`({ geometry: (() => {
           const step = document.querySelector('.res-tools .step'), label = document.getElementById('perLabel');
           const controls = [...step.querySelectorAll('button')].map(el => el.getBoundingClientRect().toJSON());
           const days = [...document.querySelectorAll('#cal [data-day]')].map(el => el.getBoundingClientRect().toJSON());
@@ -424,7 +426,7 @@ async function assertNarrowResults(page, viewport, theme) {
             calRole: document.getElementById('cal').getAttribute('role'),
             orphanHeaders: document.querySelectorAll('#cal [role="columnheader"]').length,
             targetFailures: __audit.targets().filter(t => t.el.includes('cell')) };
-        })()`);
+        })(), layout: ${rectSource(['.res-tools', '.res-tools .step', '#prevPer', '#perLabel', '#nextPer', '.brow'])} })`);
         assert.equal(geometry.width, width);
         assert.ok(geometry.scrollWidth <= geometry.clientWidth, `${width} ${period}: no document overflow, excluding scrollbar`);
         assert.ok(geometry.step.left >= 0 && geometry.step.right <= geometry.clientWidth, `${width} ${period}: stepper fits`);
@@ -436,7 +438,6 @@ async function assertNarrowResults(page, viewport, theme) {
         assert.deepEqual(geometry.targetFailures, [], `${width}: existing calendar target audit`);
         assert.equal(geometry.calRole, 'group');
         assert.equal(geometry.orphanHeaders, 0);
-        const layout = await rects(page, ['.res-tools', '.res-tools .step', '#prevPer', '#perLabel', '#nextPer', '.brow']);
         if (baseline === null) baseline = layout;
         else assert.deepEqual(layout, baseline, `${width} ${period}: controls and desk rows shift exactly 0 px across all five periods`);
       }
@@ -883,10 +884,9 @@ try {
         await click(page, `#periodSeg [data-period="${period}"]`);
         for (let i = 0; i < steps; i++) {
           await click(page, '#prevPer');
-          const r = await page.evaluate(RES);
-          const anchor = await page.evaluate(`(() => { const s = [...document.querySelectorAll('#cal [data-day].sel')][0]; return s?.dataset.day; })()`);
+          const { result: r, anchor, layout } = await page.evaluate(backRead);
           compare(`${tag} ${period} back ${i + 1}`, r, expected(ix, inputs, period, anchor, 'all'));
-          moved = moved.concat(shifted(base, await rects(page, SHIFT), ['top', 'left', 'height']));
+          moved = moved.concat(shifted(base, layout, ['top', 'left', 'height']));
         }
         for (let i = 0; i < steps; i++) await click(page, '#nextPer');
         const r = await page.evaluate(RES);
@@ -1434,10 +1434,7 @@ try {
       if (!view('trade-amount', 'rows', viewport, theme)) continue;
       const tag = `${viewport.name} ${theme}`, root = viewport.mobile ? '#sheetBody' : '#daypanel .dp-list';
       const fallback = viewport.mobile && theme === 'dark';
-      const injection = fallback ? await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.Worker = undefined;' }) : null;
-      await configure(page, viewport, theme);
-      await load(page, board.url, 'results');
-      if (injection) await page.s('Page.removeScriptToEvaluateOnNewDocument', injection);
+      await loadResultsView(page, board.url, viewport, theme, { disableWorker: fallback });
       await waitFor(page, `document.querySelector('#cal [data-day="${date}"] .n')?.textContent === '4${NB}trades'`);
       const initialDay = await page.evaluate('document.querySelector("#cal .sel").dataset.day');
       const before = await rects(page, SHIFT);
@@ -1967,10 +1964,7 @@ try {
       const pushed = await board.pushResults(record);
       check('results-ingress', `${viewport.name} ${theme}: the real results inbox accepts v2`, pushed.status === 200, pushed);
       const fallback = viewport.mobile && theme === 'dark';
-      const injection = fallback ? await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.Worker = undefined;' }) : null;
-      await configure(page, viewport, theme);
-      await load(page, board.url, 'results');
-      if (injection) await page.s('Page.removeScriptToEvaluateOnNewDocument', injection);
+      await loadResultsView(page, board.url, viewport, theme, { disableWorker: fallback });
       const live = await page.evaluate(RES), before = await rects(page, SHIFT);
       check('results-ingress', `${viewport.name} ${theme}: accepted push renders live through ${fallback ? 'fallback' : 'worker'}`,
         live.display !== '—' && !live.status && (await page.evaluate('window.__joedesk.worker()')) === !fallback, live.status);
@@ -2203,7 +2197,12 @@ try {
     // Real ingress, worker and fallback. T+1 permits only yesterday to remain
     // Partial; the empty snapshot shows that same day without visible trades.
     await serve(null);
-    const { board } = await designBoard('2026-10-16T12:00:00.000Z', null, ({ snapshot }) => {
+    const partialNow = '2026-10-16T12:00:00.000Z';
+    let freshSnapshot;
+    const { board } = await designBoard(partialNow, null, ({ snapshot }) => {
+      // Both boards reach the same pre-session Friday. Save the original
+      // DATA before editing Joe's positions, without building another week.
+      freshSnapshot = structuredClone(snapshot);
       // Two paper positions under Joe: one opened yesterday, one today.
       snapshot.positions.rows.filter(p => p.scope === 'stage0').forEach((p, i) => {
         p.desk = 'joe'; p.openedAt = `2026-10-${i ? '16' : '15'}T09:15:00.000Z`;
@@ -2231,10 +2230,14 @@ try {
         record === missing ? 'Stale' : record.days.find(d => d.date === partialTrade)?.coverage === 'partial' ? 'Partial' :
           count + '\u00a0' + (count === 1 ? 'trade' : 'trades'))}`);
     };
-    const inspect = () => page.evaluate(`(${(() => {
+    function inspectCells(day) {
       const probe = document.createElement('span'); probe.style.color = 'var(--warn)'; document.body.append(probe);
-      const warn = getComputedStyle(probe).color; probe.remove();
-      return [...document.querySelectorAll('#cal [data-day]')].map(cell => {
+      let warn;
+      try { warn = getComputedStyle(probe).color; }
+      finally { probe.remove(); }
+      const cells = [...document.querySelectorAll('#cal [data-day]')];
+      const styles = new Map();
+      return cells.filter(cell => !day || cell.dataset.day === day).map(cell => {
         const markers = [...cell.querySelectorAll('.day-warning')], note = cell.querySelector('.n');
         const marker = markers[0], r = marker?.getBoundingClientRect(), c = cell.getBoundingClientRect();
         const css = getComputedStyle(cell), offset = marker && getComputedStyle(marker);
@@ -2243,12 +2246,12 @@ try {
           warn: tone === warn, ink: tone === css.color, noteInk: getComputedStyle(note).color === css.color,
           inside: r ? r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom : false,
           aligned: offset ? offset.top === css.paddingTop && offset.right === css.paddingRight : false,
-          note: note.textContent, noteVisible: __audit.visible(note), value: cell.querySelector('.v').innerText,
+          note: note.textContent, noteVisible: __audit.visible(note, styles), value: cell.querySelector('.v').innerText,
           muted: Boolean(cell.querySelector('.v .muted')), cls: cell.className, bg: css.backgroundColor, ring: css.boxShadow,
           aria: cell.getAttribute('aria-label'), clipped: [cell, cell.querySelector('.v'), marker].filter(Boolean).some(el => el.scrollWidth > el.clientWidth) };
       });
-    }).toString()})()`);
-    const monthProbe = () => page.evaluate(`(${(() => {
+    }
+    function inspectMonth() {
       const el = document.getElementById('calSum'), head = el.parentElement, st = el.querySelector('.st.warn');
       return { visible: __audit.visible(el), text: el.innerText, hint: st?.innerText, compact: el.classList.contains('compact'),
         noMiddleDot: !el.textContent.includes('·'),
@@ -2258,9 +2261,38 @@ try {
           getComputedStyle(el.querySelector('.month-long')).display === (el.classList.contains('compact') ? 'none' : 'inline') : true,
         clipped: el.scrollWidth > el.clientWidth || head.scrollWidth > head.clientWidth,
         height: el.getBoundingClientRect().height };
-    }).toString()})()`);
+    }
+    // One evaluation per settled calendar. Keep hidden grid slots in SHIFT
+    // and measure the three visible content rows separately on both sides.
     const contentSlots = ['#cal .cell .d', '#cal .cell .v', '#cal .cell .n'];
+    const calendarLayout = `outer: ${rectSource(SHIFT)}, content: ${rectSource(contentSlots)}`;
+    const baselineRead = `({ ${calendarLayout}, result: ${RES} })`;
+    const monthRead = `(${inspectMonth})()`;
+    const partialRead = `({ result: ${RES}, cells: (${inspectCells})(), ${calendarLayout},
+      month: ${monthRead}, worker: window.__joedesk.worker() })`;
+    const dayRead = `(${inspectCells})(${JSON.stringify(partialTrade)})[0]`;
+    const handoffRead = `({ ${calendarLayout}, cell: ${dayRead} })`;
     const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    // The first two reason lines are visible before either reveal. Sample
+    // them, the sheet and the outer page together on each side of the input.
+    const above = ['.dlg-h', '#sheetBody .dp-sum', '#sheetBody .trow', '#sheetBody .dp-note-lead',
+      '#sheetBody .dp-note-lines > .dp-reason:nth-child(2)', '#sheetBody .dp-note-lines > .dp-reason:nth-child(3)'];
+    const sheetRead = `(() => { const r = document.getElementById('daySheet').getBoundingClientRect(); return { top: r.top, height: r.height }; })()`;
+    const revealRead = `({ sheet: ${sheetRead}, fixed: ${rectSource(above)}, outer: ${rectSource(SHIFT)} })`;
+    const movedRects = (before, after) => {
+      const old = new Map(before.map(r => [r.key, r])), next = new Map(after.map(r => [r.key, r]));
+      return [...new Set([...old.keys(), ...next.keys()])].filter(key => !same(old.get(key), next.get(key))).map(key => {
+        const a = old.get(key), b = next.get(key);
+        return { key, before: a ?? null, after: b ?? null,
+          delta: a && b ? Object.fromEntries(['top', 'left', 'height', 'width'].map(k => [k, b[k] - a[k]])) : null };
+      });
+    };
+    const revealGeometry = (before, after) => ({
+      unchanged: same(before.sheet, after.sheet) && same(before.fixed, after.fixed) && same(before.outer, after.outer),
+      sheet: { before: before.sheet, after: after.sheet,
+        delta: { top: after.sheet.top - before.sheet.top, height: after.sheet.height - before.sheet.height } },
+      aboveMoved: movedRects(before.fixed, after.fixed), outerMoved: movedRects(before.outer, after.outer),
+    });
     const noteLayout = rootSelector => page.evaluate(`(() => {
       const root = document.querySelector(${JSON.stringify(rootSelector)}), reason = root.querySelector('.dp-note-lines'), position = root.querySelector('.dp-position-note');
       return { reason: reason?.innerText ?? '', lines: [...(reason?.children ?? [])].map(el => el.textContent.trim()),
@@ -2269,8 +2301,7 @@ try {
         gap: reason && position ? position.getBoundingClientRect().top - reason.getBoundingClientRect().bottom : null,
         cssGap: getComputedStyle(root.querySelector('.dp-note-copy')).rowGap };
     })()`);
-    const checkNoteGap = async (rootSelector, label) => {
-      const layout = await noteLayout(rootSelector);
+    const checkNoteGap = (layout, label) => {
       check('partial-days', `${label}: reason block and positions are separate paragraphs exactly 8 px apart`,
         layout.reasonTag === 'P' && layout.positionTag === 'P' && layout.siblings && layout.gap === 8 && layout.cssGap === '8px', layout);
       return layout;
@@ -2316,17 +2347,15 @@ try {
       if (calendarSelected) check('partial-days', `${tag}: full baseline accepts`, accepted.status === 200);
       else if (accepted.status !== 200) throw new Error(`${tag}: setup baseline rejected`);
       const fallback = viewport.mobile && theme === 'dark';
-      const injection = fallback ? await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.Worker = undefined;' }) : null;
-      await configure(page, viewport, theme);
-      await load(page, board.url, 'results');
-      if (injection) await page.s('Page.removeScriptToEvaluateOnNewDocument', injection);
+      await loadResultsView(page, board.url, viewport, theme, { disableWorker: fallback });
       await click(page, '#periodSeg [data-period="month"]');
       await click(page, `#cal [data-day="${partialTrade}"]`);
       if (viewport.mobile) await key(page, 'Escape');
-      const before = await rects(page, SHIFT), full = await page.evaluate(RES), contentRects = await rects(page, contentSlots);
+      const { outer: before, content: contentRects, result: full } = await page.evaluate(baselineRead);
       await replace(partial, tag, { setup: !calendarSelected });
       if (calendarSelected) {
-        const shown = await page.evaluate(RES), cells = await inspect(), cell = day => cells.find(c => c.day === day);
+        const { result: shown, cells, outer, content, month, worker } = await page.evaluate(partialRead);
+        const cell = day => cells.find(c => c.day === day);
         const trade = cell(partialTrade), old = cell(escalated), oldEmpty = cell(emptyEscalated);
         check('partial-days', `${tag}: Partial inherits tint ink, keeps its slot and accessible reason`,
           trade.markers === 1 && trade.half && trade.ink && trade.inside && trade.aligned && trade.note === 'Partial' &&
@@ -2343,15 +2372,13 @@ try {
           cell(today).markers === 0 && !cell(today).aria.includes('Partial') && /\btoday\b/.test(cell(today).cls) &&
           cell(normal).markers === 0 && cell(normal).note !== 'Partial', cells.filter(c => [stale, today, normal].includes(c.day)));
         check('partial-days', `${tag}: adding warnings and the month hint moves outer and cell slots exactly 0 px`,
-          same(before, await rects(page, SHIFT)) && same(contentRects, await rects(page, contentSlots)));
+          same(before, outer) && same(contentRects, content));
         check('partial-days', `${tag}: trade totals and the record status stay unchanged`,
           shown.display === full.display && same(shown.split, full.split) && shown.status === full.status && !shown.status);
-        const month = await monthProbe();
         check('partial-days', `${tag}: desktop month hint counts all 3 closed partial days, including 2 escalated, and never clips or wraps`,
           month.visible === !viewport.mobile && (viewport.mobile || (month.hint === 'incl. 3 partial days' && !month.clipped && month.height <= 20 && month.hintUnbroken)), month);
         check('partial-days', `${tag}: the month line has no middle dot and retains long-to-short wording`, month.noMiddleDot && month.wording, month);
-        check('partial-days', `${tag}: read uses the expected ${fallback ? 'fallback' : 'worker'}`,
-          await page.evaluate('window.__joedesk.worker()') === !fallback);
+        check('partial-days', `${tag}: read uses the expected ${fallback ? 'fallback' : 'worker'}`, worker === !fallback);
         // The general mobile audit requires the standard 390 px/44 px targets.
         // Like JOED-29, 360 keeps all focused checks without running that audit.
         if (viewport.name !== '360') await auditScreen(page, viewport, theme, 'results (partial coverage)');
@@ -2389,9 +2416,9 @@ try {
 
       for (const hasTrades of [true, false]) {
         if (!view('partial-days', hasTrades ? 'traded-detail' : 'empty-detail', viewport, theme)) continue;
-        if (!hasTrades) await replace(empty, `${tag} empty`);
-        const c = (await inspect()).find(c => c.day === partialTrade);
         if (!hasTrades) {
+          await replace(empty, `${tag} empty`);
+          const c = await page.evaluate(dayRead);
           check('partial-days', `${tag}: no-trade Partial is a neutral muted dash, warn icon and full-ink note`,
             c.markers === 1 && c.half && c.warn && c.noteInk && c.note === 'Partial' && c.value === '—' && c.muted &&
             /\bnone\b/.test(c.cls) && c.bg === 'rgba(0, 0, 0, 0)' && /inset/.test(c.ring) &&
@@ -2423,7 +2450,7 @@ try {
           detail.noteVisible && detail.info && !detail.clipped &&
           (hasTrades || !/€|no trades|sat out|so far/i.test(detail.text)), detail);
         const name = `${viewport.name}-${theme}-results-partial-${hasTrades ? 'trade' : 'empty'}-${viewport.mobile ? 'sheet' : 'panel'}`;
-        const layout = await checkNoteGap(viewport.mobile ? '#sheetBody' : '#daypanel', `${tag} ${hasTrades ? 'traded' : 'empty'} history gap`);
+        const layout = checkNoteGap(await noteLayout(viewport.mobile ? '#sheetBody' : '#daypanel'), `${tag} ${hasTrades ? 'traded' : 'empty'} history gap`);
         check('partial-days', `${tag}: history-gap positions paragraph retains its exact sentence`,
           layout.position === 'Bank of America (BAC, Joe), opened this day, is still open; it counts as Still open and on Desk.', layout);
         if (viewport.name === '1440' && !hasTrades) await cropNoteView('#daypanel', name + '-crop', 'Empty panel: separate position paragraph, exactly 8 px after the history-gap reason');
@@ -2436,14 +2463,13 @@ try {
 
       if (view('partial-days', 'missing-handoff', viewport, theme)) {
         await replace(missing, `${tag} missing handoff`);
-        const handoffBefore = await rects(page, SHIFT), handoffSlots = await rects(page, contentSlots);
-        const handoffStale = (await inspect()).find(c => c.day === partialTrade);
+        const { outer: handoffBefore, content: handoffSlots, cell: handoffStale } = await page.evaluate(handoffRead);
         await replace(partial, `${tag} partial handoff`);
-        const handoffPartial = (await inspect()).find(c => c.day === partialTrade);
+        const { outer, content, cell: handoffPartial } = await page.evaluate(handoffRead);
         check('partial-days', `${tag}: JOED-28 Stale swaps to JOED-30 Partial at exactly 0 px`,
           handoffStale.note === 'Stale' && handoffStale.aria.includes('daily summary missing') && handoffPartial.note === 'Partial' &&
           handoffPartial.markers === 1 && handoffStale.value === handoffPartial.value &&
-          same(handoffBefore, await rects(page, SHIFT)) && same(handoffSlots, await rects(page, contentSlots)));
+          same(handoffBefore, outer) && same(handoffSlots, content));
 
       }
 
@@ -2475,7 +2501,7 @@ try {
 
       if (view('partial-days', 'empty-month', viewport, theme)) {
         await replace(emptyMonth, `${tag} no trades this month`);
-        const emptyMonthProbe = await monthProbe();
+        const emptyMonthProbe = await page.evaluate(monthRead);
         check('partial-days', `${tag}: an empty month with Partial says No trades recorded this month; hint fits`,
           !viewport.mobile ? N(emptyMonthProbe.text) === N('No trades recorded this month incl. 3 partial days') && !emptyMonthProbe.clipped && emptyMonthProbe.height <= 20 && emptyMonthProbe.noMiddleDot && emptyMonthProbe.hintUnbroken
             : !emptyMonthProbe.visible, emptyMonthProbe);
@@ -2514,13 +2540,12 @@ try {
           detail.overflow.every(el => el.scrollWidth <= el.clientWidth), detail.overflow);
         return detail;
       };
-      const sheetGeometry = () => page.evaluate(`(() => { const r = document.getElementById('daySheet').getBoundingClientRect(); return { top: r.top, height: r.height }; })()`);
       let nineReasonHeight;
       if (view('partial-days', 'nine-reasons', viewport, theme)) {
         await replace(reasons, `${tag} nine reasons`);
         if (viewport.mobile) await click(page, `#cal [data-day="${partialTrade}"]`);
         let reasonDetail = await reasonProbe('nine reasons collapsed or panel');
-        await checkNoteGap(reasonRoot, `${tag} nine reasons collapsed`);
+        checkNoteGap(await noteLayout(reasonRoot), `${tag} nine reasons collapsed`);
         const expectedReasons = M.partialReasons(reasons.days.find(d => d.date === partialTrade)).map(r => r.text);
         check('partial-days', `${tag}: canonical reason sentences wrap cleanly; FX disabled suppresses missing`,
           reasonDetail.lead === 'Result may be incomplete.' && same(reasonDetail.lines.map(l => l.text), expectedReasons) &&
@@ -2530,24 +2555,8 @@ try {
         const reasonsName = `${viewport.name}-${theme}-results-partial-nine-reasons`;
         if (viewport.mobile) {
           await viewShot(page, reasonsName + '-collapsed', 'Nine codes: two visible reason lines and +6 more');
-          const above = ['.dlg-h', '#sheetBody .dp-sum', '#sheetBody .trow', '#sheetBody .dp-note-lead',
-            // Only the first two reason lines, visible before either reveal.
-            '#sheetBody .dp-note-lines > .dp-reason:nth-child(2)', '#sheetBody .dp-note-lines > .dp-reason:nth-child(3)'];
-          const fixedBefore = await rects(page, above), outerBefore = await rects(page, SHIFT), sheetBefore = await sheetGeometry();
-          const movedRects = (before, after) => {
-            const old = new Map(before.map(r => [r.key, r])), next = new Map(after.map(r => [r.key, r]));
-            return [...new Set([...old.keys(), ...next.keys()])].filter(key => !same(old.get(key), next.get(key))).map(key => {
-              const a = old.get(key), b = next.get(key);
-              return { key, before: a ?? null, after: b ?? null,
-                delta: a && b ? Object.fromEntries(['top', 'left', 'height', 'width'].map(k => [k, b[k] - a[k]])) : null };
-            });
-          };
-          const revealGeometry = async before => {
-            const after = await sheetGeometry(), fixedAfter = await rects(page, above), outerAfter = await rects(page, SHIFT);
-            return { unchanged: same(before, after) && same(fixedBefore, fixedAfter) && same(outerBefore, outerAfter),
-              sheet: { before, after, delta: { top: after.top - before.top, height: after.height - before.height } },
-              aboveMoved: movedRects(fixedBefore, fixedAfter), outerMoved: movedRects(outerBefore, outerAfter) };
-          };
+          const initial = await page.evaluate(revealRead);
+          const { sheet: sheetBefore, fixed: fixedBefore } = initial;
           nineReasonHeight = sheetBefore.height;
           check('partial-days', `${tag}: geometry tracks exactly the two reasons visible before expansion`,
             fixedBefore.filter(r => r.key.includes('.dp-reason:nth-child(')).length === 2, fixedBefore);
@@ -2556,17 +2565,17 @@ try {
           await key(page, 'Enter');
           await waitFor(page, '!document.querySelector("#sheetBody .dp-reasons-more") && !document.getElementById("dayReasonsExtra").hidden');
           reasonDetail = await reasonProbe('nine reasons keyboard-expanded');
-          let geometry = await revealGeometry(sheetBefore);
+          let geometry = revealGeometry(initial, await page.evaluate(revealRead));
           check('partial-days', `${tag}: keyboard reveal removes the button, focuses and politely announces all 8 reasons with 0 px sheet movement`,
             reasonDetail.lines.length === 8 && reasonDetail.lines.every(l => l.visible) && !reasonDetail.button && reasonDetail.focused && reasonDetail.live === 'polite' && !reasonDetail.clipped &&
             geometry.unchanged, { ...reasonDetail, geometry });
           check('partial-days', `${tag}: keyboard-expanded sheet holds all content without scrolling when below the 80vh cap`,
             reasonDetail.sheet.reservedHeight >= reasonDetail.sheet.cap || reasonDetail.sheet.scrollHeight <= reasonDetail.sheet.clientHeight, reasonDetail.sheet);
           await checkReasonFocusRing(`${tag} nine reasons keyboard-expanded`);
-          await checkNoteGap(reasonRoot, `${tag} nine reasons keyboard-expanded`);
+          checkNoteGap(await noteLayout(reasonRoot), `${tag} nine reasons keyboard-expanded`);
           await key(page, 'Escape');
           await click(page, `#cal [data-day="${partialTrade}"]`);
-          const reopened = await reasonProbe('nine reasons reopened'), pointerBefore = await sheetGeometry();
+          const reopened = await reasonProbe('nine reasons reopened'), pointerBefore = await page.evaluate(sheetRead);
           check('partial-days', `${tag}: reopening the sheet starts collapsed with the same full-content height`,
             reopened.button?.text === '+6 more' && reopened.lines.filter(l => l.visible).length === 2 && same(sheetBefore, pointerBefore), reopened);
           const target = await page.evaluate(`(() => { const r = document.querySelector('#sheetBody .dp-reasons-more').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
@@ -2575,13 +2584,13 @@ try {
           await settle(page);
           await waitFor(page, '!document.querySelector("#sheetBody .dp-reasons-more") && !document.getElementById("dayReasonsExtra").hidden');
           reasonDetail = await reasonProbe('nine reasons pointer-expanded');
-          geometry = await revealGeometry(pointerBefore);
+          geometry = revealGeometry({ ...initial, sheet: pointerBefore }, await page.evaluate(revealRead));
           check('partial-days', `${tag}: a real pointer tap reveals all reasons and keeps sheet top, height and prior content exactly 0 px`,
             reasonDetail.lines.length === 8 && reasonDetail.lines.every(l => l.visible) && !reasonDetail.button && reasonDetail.focused && !reasonDetail.clipped &&
             geometry.unchanged, { ...reasonDetail, geometry });
           check('partial-days', `${tag}: pointer-expanded sheet holds all content without scrolling when below the 80vh cap`,
             reasonDetail.sheet.reservedHeight >= reasonDetail.sheet.cap || reasonDetail.sheet.scrollHeight <= reasonDetail.sheet.clientHeight, reasonDetail.sheet);
-          await checkNoteGap(reasonRoot, `${tag} nine reasons pointer-expanded`);
+          checkNoteGap(await noteLayout(reasonRoot), `${tag} nine reasons pointer-expanded`);
           await viewShot(page, reasonsName + '-expanded', 'All eight reason sentences revealed in place');
           if (viewport.name === '360') await cropNoteView('#daySheet', reasonsName + '-expanded-crop', 'All eight reasons plus a separate position paragraph after an exact 8 px gap');
           await key(page, 'Escape');
@@ -2597,7 +2606,7 @@ try {
         const detail = await reasonProbe(suffix);
         check('partial-days', `${tag}: ${suffix} has exact copy without a disclosure`, detail.lines.length === 1 && detail.lines[0].text === sentence && !detail.button && !detail.clipped, detail);
         if (viewport.mobile && record === singleReason) {
-          const one = await sheetGeometry();
+          const one = await page.evaluate(sheetRead);
           check('partial-days', `${tag}: a one-reason day has a shorter sheet than the nine-code day`, one.height < nineReasonHeight && one.height < viewport.height * .8, { one, nineReasonHeight });
         }
         if (viewport.mobile) { await viewShot(page, `${viewport.name}-${theme}-results-partial-${suffix}`, sentence); await key(page, 'Escape'); }
@@ -2613,21 +2622,12 @@ try {
         if (viewport.mobile) {
           // Three reasons are the two visible lines plus +1 more: exercise the
           // below-cap reveal independently of the capped nine-reason sheet.
-          const above = ['.dlg-h', '#sheetBody .dp-sum', '#sheetBody .trow', '#sheetBody .dp-note-lead',
-            '#sheetBody .dp-note-lines > .dp-reason:nth-child(2)', '#sheetBody .dp-note-lines > .dp-reason:nth-child(3)'];
-          const movedRects = (before, after) => {
-            const old = new Map(before.map(r => [r.key, r])), next = new Map(after.map(r => [r.key, r]));
-            return [...new Set([...old.keys(), ...next.keys()])].filter(key => !same(old.get(key), next.get(key))).map(key => {
-              const a = old.get(key), b = next.get(key);
-              return { key, before: a ?? null, after: b ?? null,
-                delta: a && b ? Object.fromEntries(['top', 'left', 'height', 'width'].map(k => [k, b[k] - a[k]])) : null };
-            });
-          };
           const expected = M.partialReasons(threeReasons.days.find(d => d.date === partialTrade)).map(r => r.text);
           for (const input of ['keyboard', 'pointer']) {
             if (input === 'pointer') await click(page, `#cal [data-day="${partialTrade}"]`);
-            const collapsed = await reasonProbe(`three reasons ${input} collapsed`), sheetBefore = await sheetGeometry();
-            const fixedBefore = await rects(page, above), outerBefore = await rects(page, SHIFT);
+            const collapsed = await reasonProbe(`three reasons ${input} collapsed`);
+            const beforeReveal = await page.evaluate(revealRead);
+            const { sheet: sheetBefore, fixed: fixedBefore, outer: outerBefore } = beforeReveal;
             check('partial-days', `${tag}: ${input} three-reason sheet starts below the 80vh cap with two visible lines and +1 more`,
               collapsed.button?.text === '+1 more' && collapsed.button.name === 'Show 1 more reason' &&
               collapsed.lines.filter(l => l.visible).length === 2 &&
@@ -2644,14 +2644,9 @@ try {
               await settle(page);
             }
             await waitFor(page, '!document.querySelector("#sheetBody .dp-reasons-more") && !document.getElementById("dayReasonsExtra").hidden');
-            const expanded = await reasonProbe(`three reasons ${input}-expanded`), sheetAfter = await sheetGeometry();
-            const fixedAfter = await rects(page, above), outerAfter = await rects(page, SHIFT);
-            const geometry = {
-              unchanged: same(sheetBefore, sheetAfter) && same(fixedBefore, fixedAfter) && same(outerBefore, outerAfter),
-              sheet: { before: sheetBefore, after: sheetAfter,
-                delta: { top: sheetAfter.top - sheetBefore.top, height: sheetAfter.height - sheetBefore.height } },
-              aboveMoved: movedRects(fixedBefore, fixedAfter), outerMoved: movedRects(outerBefore, outerAfter),
-            };
+            const expanded = await reasonProbe(`three reasons ${input}-expanded`);
+            const afterReveal = await page.evaluate(revealRead);
+            const geometry = revealGeometry(beforeReveal, afterReveal);
             check('partial-days', `${tag}: ${input} reveals all three reasons with sheet top, height and prior content exactly 0 px`,
               expanded.lines.length === 3 && same(expanded.lines.map(l => l.text), expected) && expanded.lines.every(l => l.visible) &&
               !expanded.button && expanded.focused && expanded.live === 'polite' && !expanded.clipped && geometry.unchanged,
@@ -2667,16 +2662,6 @@ try {
 
       if (viewport.mobile && view('partial-days', 'growing-reasons', viewport, theme)) {
         await replace(growingReasons, `${tag} growing reasons below cap`);
-        const above = ['.dlg-h', '#sheetBody .dp-sum', '#sheetBody .trow', '#sheetBody .dp-note-lead',
-          '#sheetBody .dp-note-lines > .dp-reason:nth-child(2)', '#sheetBody .dp-note-lines > .dp-reason:nth-child(3)'];
-        const movedRects = (before, after) => {
-          const old = new Map(before.map(r => [r.key, r])), next = new Map(after.map(r => [r.key, r]));
-          return [...new Set([...old.keys(), ...next.keys()])].filter(key => !same(old.get(key), next.get(key))).map(key => {
-            const a = old.get(key), b = next.get(key);
-            return { key, before: a ?? null, after: b ?? null,
-              delta: a && b ? Object.fromEntries(['top', 'left', 'height', 'width'].map(k => [k, b[k] - a[k]])) : null };
-          });
-        };
         const contentProbe = () => page.evaluate(`(() => {
           const root = document.getElementById('sheetBody'), extra = root.querySelector('.dp-reasons-extra'), button = root.querySelector('.dp-reasons-more');
           // scrollHeight includes the reserved blank space. Measure the actual
@@ -2705,8 +2690,9 @@ try {
         for (const input of ['keyboard', 'pointer']) {
           await click(page, `#cal [data-day="${growingDay}"]`);
           if (viewport.name === '360' && input === 'keyboard') await cropSheet(growingName + '-collapsed', 'Below-cap growing sheet: two visible reasons and +3 more, without a position sentence');
-          const collapsed = await reasonProbe(`growing five reasons ${input} collapsed`), contentBefore = await contentProbe(), sheetBefore = await sheetGeometry();
-          const fixedBefore = await rects(page, above), outerBefore = await rects(page, SHIFT);
+          const collapsed = await reasonProbe(`growing five reasons ${input} collapsed`), contentBefore = await contentProbe();
+          const beforeReveal = await page.evaluate(revealRead);
+          const { sheet: sheetBefore, fixed: fixedBefore, outer: outerBefore } = beforeReveal;
           check('partial-days', `${tag}: ${input} growing five-reason sheet starts below the 80vh cap with two visible lines and +3 more`,
             collapsed.button?.text === '+3 more' && collapsed.button.name === 'Show 3 more reasons' && collapsed.button.height >= 44 && collapsed.button.keyboard &&
             collapsed.lines.length === 5 && same(collapsed.lines.map(l => l.text), expected) && collapsed.lines.filter(l => l.visible).length === 2 &&
@@ -2724,14 +2710,10 @@ try {
             await settle(page);
           }
           await waitFor(page, '!document.querySelector("#sheetBody .dp-reasons-more") && !document.getElementById("dayReasonsExtra").hidden');
-          const expanded = await reasonProbe(`growing five reasons ${input}-expanded`), contentAfter = await contentProbe(), sheetAfter = await sheetGeometry();
-          const fixedAfter = await rects(page, above), outerAfter = await rects(page, SHIFT);
-          const geometry = {
-            unchanged: same(sheetBefore, sheetAfter) && same(fixedBefore, fixedAfter) && same(outerBefore, outerAfter),
-            sheet: { before: sheetBefore, after: sheetAfter,
-              delta: { top: sheetAfter.top - sheetBefore.top, height: sheetAfter.height - sheetBefore.height } },
-            aboveMoved: movedRects(fixedBefore, fixedAfter), outerMoved: movedRects(outerBefore, outerAfter),
-          };
+          const expanded = await reasonProbe(`growing five reasons ${input}-expanded`), contentAfter = await contentProbe();
+          const afterReveal = await page.evaluate(revealRead);
+          const geometry = revealGeometry(beforeReveal, afterReveal);
+          const { sheet: sheetAfter } = afterReveal;
           check('partial-days', `${tag}: ${input} reveals all five reasons as content grows with sheet top, height and prior content exactly 0 px`,
             expanded.lines.length === 5 && same(expanded.lines.map(l => l.text), expected) && expanded.lines.every(l => l.visible) &&
             contentAfter.expanded > contentBefore.collapsed && !contentAfter.positionNotes.length &&
@@ -2766,7 +2748,7 @@ try {
           const position = `${day === today ? 'Coca-Cola (KO, Joe), opened today at 11:15' : 'Bank of America (BAC, Joe), opened this day'}, is still open; it counts as Still open and on Desk.`;
           check('partial-days', `${tag}: filtered ${kind} partial ${day === today ? 'today' : 'closed day'} has exact order: explanation, desk scope, opened position`,
             same(layout.lines.map(N), expected.map(N)) && layout.position === position && layout.positionTag === 'P', { layout, expected, position });
-          if (expected.length) await checkNoteGap(reasonRoot, `${tag} filtered ${kind} ${day}`);
+          if (expected.length) checkNoteGap(layout, `${tag} filtered ${kind} ${day}`);
           else check('partial-days', `${tag}: reasonless today has only a positions paragraph`, !layout.reasonTag && layout.gap === null, layout);
           const name = `${viewport.name}-${theme}-results-partial-desk-filtered-${kind}-${day === today ? 'today' : 'closed'}`;
           if (viewport.mobile) { await viewShot(page, name, 'Partial explanation, whole-day scope, then the open Joe position'); await key(page, 'Escape'); }
@@ -2802,7 +2784,7 @@ try {
         check('partial-days', `${tag}: today keeps its known amount so far and reason without a Partial marker`,
           /so far/.test(todayDetail.sum) && !/Partial/.test(todayDetail.sum) && todayDetail.markers === 0 &&
           todayDetail.note.includes('The trade history has a gap that covers this day.'), todayDetail);
-        await checkNoteGap(reasonRoot, `${tag} today with explicit reasons`);
+        checkNoteGap(await noteLayout(reasonRoot), `${tag} today with explicit reasons`);
         if (viewport.mobile) { await viewShot(page, `${viewport.name}-${theme}-results-partial-today-so-far`, 'Open Vienna day: exact known amount so far, without a Partial marker'); await key(page, 'Escape'); }
         else await shot(page, viewport, `${viewport.name}-${theme}-results-partial-today-so-far`, 'Open Vienna day: exact known amount so far, without a Partial marker');
 
@@ -2836,24 +2818,20 @@ try {
       snapshot.positions.rows.find(p => p.scope === 'stage0').openedAt = '2026-10-15T09:15:00.000Z';
     });
     await retainedBoard.pushResults(retained.record);
-    retainedBoard.setNow('2026-10-16T12:00:00.000Z');
+    retainedBoard.setNow(partialNow);
     // The Results record crosses midnight; DATA must still describe the
     // current open position, rather than an expired 14-hour-old observation.
-    const freshSnapshot = scenario(retainedBoard.clock()).snapshot;
     freshSnapshot.seq = retainedSnapshot.seq + 1;
     freshSnapshot.positions.rows.find(p => p.scope === 'stage0').openedAt = '2026-10-15T09:15:00.000Z';
     const freshData = await retainedBoard.push(freshSnapshot);
     for (const viewport of viewports) for (const theme of THEMES) {
       if (!view('partial-days', 'retained-midnight', viewport, theme)) continue;
       check('partial-days', `${viewport.name} ${theme}: retained Results after midnight has fresh DATA for its still-open position`, freshData.status === 200, freshData);
-      const injection = viewport.mobile && theme === 'dark'
-        ? await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.Worker = undefined;' }) : null;
-      await configure(page, viewport, theme);
-      await load(page, retainedBoard.url, 'results');
-      if (injection) await page.s('Page.removeScriptToEvaluateOnNewDocument', injection);
+      const injection = { disableWorker: viewport.mobile && theme === 'dark' };
+      await loadResultsView(page, retainedBoard.url, viewport, theme, injection);
       await click(page, '#cal [data-day="2026-10-15"]');
       const root = viewport.mobile ? '#sheetBody' : '#daypanel';
-      const layout = await checkNoteGap(root, `${viewport.name} ${theme} retained open-day default`);
+      const layout = checkNoteGap(await noteLayout(root), `${viewport.name} ${theme} retained open-day default`);
       check('partial-days', `${viewport.name} ${theme}: retained open-day snapshot keeps the exact default line before positions`,
         layout.lines.length === 1 && layout.lines[0] === M.PARTIAL_REASON &&
         layout.position === 'Bank of America (BAC, J), opened this day, is still open; it counts as Still open and on Desk.', layout);
@@ -2881,10 +2859,7 @@ try {
       const record = { ...baseline, seq: seq++ };
       check('missing-days', `${tag}: covered day accepts`, (await board.pushResults(record)).status === 200);
       const fallback = viewport.mobile && theme === 'dark';
-      const injection = fallback ? await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.Worker = undefined;' }) : null;
-      await configure(page, viewport, theme);
-      await load(page, board.url, 'results');
-      if (injection) await page.s('Page.removeScriptToEvaluateOnNewDocument', injection);
+      await loadResultsView(page, board.url, viewport, theme, { disableWorker: fallback });
       await click(page, '#cal [data-day="2026-10-15"]');
       if (viewport.mobile) await key(page, 'Escape');
       const covered = await page.evaluate(RES), before = await rects(page, SHIFT);

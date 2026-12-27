@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { clickAndPaint } from '../scripts/browser/gate.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
-import { NOW, scenario } from '../scripts/browser/board.mjs';
+import { at, NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures, createResultsView, designResults } from '../scripts/browser/results.mjs';
 import { MOUSE, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import { createP4Views, p4WorkerBatches, selectP4Views } from '../scripts/results-gate-plan.mjs';
@@ -12,10 +12,10 @@ import { realResultsFixtureNames } from '../scripts/results-fixtures.mjs';
 
 const allViews = createP4Views(realResultsFixtureNames());
 const groups = views => new Set(views.map(view => view.group));
+const script = readFileSync(new URL('../scripts/browser-p4.mjs', import.meta.url), 'utf8');
+const layout = script.slice(script.indexOf('const SHIFT ='), script.indexOf('function checkMetricGeometry('));
 
 test('one P4 design read returns the results, glyph checks, bars, hidden calendar slots and sentence separately', () => {
-  const script = readFileSync(new URL('../scripts/browser-p4.mjs', import.meta.url), 'utf8');
-  const layout = script.slice(script.indexOf('const SHIFT ='), script.indexOf('function checkMetricGeometry('));
   const expression = runInNewContext(`${layout}\ndesignRead`, { RES: '"results"' });
   const events = [];
   const result = runInNewContext(expression, {
@@ -34,6 +34,97 @@ test('one P4 design read returns the results, glyph checks, bars, hidden calenda
   assert.deepEqual(events, ['#tiles .tile', '#breakdown .track .b', '.res-tools', '#cal > *', '#rheroL .say']);
   assert.deepEqual(structuredClone(result), { result: 'results', geometry: [], bars: [42],
     rects: [['.res-tools', { key: 'slot#0', top: 11, left: 2, width: 3, height: 4 }], ['#rheroL .say']] });
+});
+
+test('one P4 stepper read pairs the selected date with its own results and hidden calendar slots', () => {
+  const expression = runInNewContext(`${layout}\nbackRead`, { RES: '42' });
+  const step = runInNewContext(expression, {
+    document: {
+      querySelector(selector) {
+        assert.equal(selector, '#cal [data-day].sel');
+        return { dataset: { day: '2026-10-12' } };
+      },
+      querySelectorAll: () => [{ getBoundingClientRect: () => ({ top: 3, left: 0, width: 0, height: 0 }) }],
+    },
+    scrollY: 7, __audit: { rects: () => ['outer'] },
+  });
+  assert.deepEqual(structuredClone(step), { result: 42, anchor: '2026-10-12',
+    layout: ['outer', { key: 'slot#0', top: 10, left: 0, width: 0, height: 0 }] });
+});
+
+test('P4 partial calendars and handoffs match standalone reads of each render, including content and hidden slots', () => {
+  const probes = script.slice(script.indexOf('function inspectCells('), script.indexOf('const noteLayout ='));
+  const partialTrade = '2026-10-15', other = '2026-10-14';
+  const reads = runInNewContext(`${layout}\n${probes}
+    ({ baselineRead, partialRead, handoffRead, dayRead, monthRead, revealRead, revealGeometry,
+       outer: rectSource(SHIFT), content: rectSource(contentSlots), cells: '(' + inspectCells + ')()' })`,
+    { RES: 'result', partialTrade });
+  let state = 'full', top = 3, probesInPage = 0;
+  const box = () => ({ top, left: 0, width: 0, height: 0 });
+  const marker = { getBoundingClientRect: box, querySelector: key => key === 'svg' || key === 'use[href="#i-half"]' };
+  const cells = [other, partialTrade].map(day => ({
+    dataset: { day }, className: 'cell', getBoundingClientRect: box,
+    getAttribute: () => day + state,
+    querySelectorAll: key => key === '.day-warning' && day === partialTrade ? [marker] : [],
+    querySelector: key => key === '.n' ? { textContent: state } : key === '.v' ? { innerText: '−1' } : null,
+  }));
+  const document = {
+    body: { append() { probesInPage++; } },
+    createElement: () => ({ style: {}, remove() { probesInPage--; } }),
+    querySelectorAll: key => key === '#cal > *' ? [{ getBoundingClientRect: box }] : cells,
+    getElementById: key => key === 'daySheet' ? { getBoundingClientRect: box } : {
+      textContent: state, innerText: state, parentElement: {}, classList: { contains: () => false },
+      querySelector: selector => selector === '.st.warn' ? { innerText: 'incl. 3 partial days' } : null,
+      getBoundingClientRect: box,
+    },
+  };
+  const read = expression => structuredClone(runInNewContext(expression, {
+    document, scrollY: 6, result: { status: state }, getComputedStyle: () => ({ color: 'red' }),
+    __audit: { visible: () => state !== 'hidden', rects: selectors => selectors.map(key => ({ key, top })) },
+    window: { __joedesk: { worker: () => state === 'Partial' } },
+  }));
+  const geometry = () => ({ outer: read(reads.outer), content: read(reads.content) });
+  const baseline = read(reads.baselineRead);
+  assert.deepEqual(baseline, { ...geometry(), result: { status: 'full' } });
+  assert.equal(baseline.outer.at(-1).top, 9);
+  assert.deepEqual(baseline.content.map(r => r.key), ['#cal .cell .d', '#cal .cell .v', '#cal .cell .n']);
+  for (state of ['Stale', 'Partial', 'hidden']) {
+    top++;
+    const all = read(reads.cells), cell = all.find(c => c.day === partialTrade);
+    assert.deepEqual(all.map(c => [c.day, c.markers, c.half, c.note]), [[other, 0, false, state], [partialTrade, 1, true, state]]);
+    const month = read(reads.monthRead);
+    assert.equal(month.hint, 'incl. 3 partial days');
+    assert.equal(month.visible, state !== 'hidden');
+    assert.deepEqual(read(reads.partialRead), { result: { status: state }, cells: all, ...geometry(),
+      month, worker: state === 'Partial' });
+    assert.deepEqual(read(reads.handoffRead), { ...geometry(), cell });
+    assert.deepEqual(read(reads.dayRead), cell);
+    assert.equal(cell.noteVisible, state !== 'hidden');
+    assert.equal(probesInPage, 0);
+  }
+  const before = read(reads.revealRead);
+  assert.equal(reads.revealGeometry(before, read(reads.revealRead)).unchanged, true);
+  top++;
+  const moved = reads.revealGeometry(before, read(reads.revealRead));
+  assert.equal(moved.unchanged, false);
+  assert.equal(moved.sheet.delta.top, 1);
+  assert.equal(moved.aboveMoved.filter(r => r.key.includes('nth-child')).length, 2);
+  assert.equal(moved.outerMoved.at(-1).key, 'slot#0');
+});
+
+test('retained-midnight gets the same independent DATA as a new Friday scenario before Joe edits', async () => {
+  const setup = script.slice(script.indexOf('const partialNow ='), script.indexOf('const { dates, baseline, partial, empty, missing, large'));
+  const { freshSnapshot, board } = await runInNewContext(`(async () => { ${setup} return { freshSnapshot, board }; })()`, {
+    structuredClone,
+    designBoard(now, config, edit) {
+      const fixture = scenario(now, { historyFrom: at(now, -7 * 86400) });
+      edit(fixture);
+      return { board: fixture.snapshot };
+    },
+  });
+  assert.deepEqual(freshSnapshot, scenario('2026-10-16T12:00:00.000Z').snapshot);
+  assert.notEqual(freshSnapshot.positions.rows, board.positions.rows);
+  assert.ok(board.positions.rows.filter(p => p.scope === 'stage0').every(p => p.desk === 'joe'));
 });
 
 test('P4 synchronous controls get one CDP call and a complete frame per click, including repeats', async () => {

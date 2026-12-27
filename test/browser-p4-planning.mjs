@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { before, describe, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { NOW } from '../scripts/browser/board.mjs';
-import { createResultsFixtures, designResults, largeResults, openResultsBoard } from '../scripts/browser/results.mjs';
+import { createResultsFixtures, designResults, largeResults, loadResultsView, openResultsBoard } from '../scripts/browser/results.mjs';
+import { TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import { discard, scratch } from '../scripts/browser/scratch.mjs';
 import { createP4Views, parseResultsGateArgs, selectP4Views, summarizeP4Views } from '../scripts/results-gate-plan.mjs';
 import { planZoneRuns, runResultsGate } from '../scripts/run-results-gate.mjs';
@@ -123,6 +124,60 @@ test('a focused gate forwards the same flags it planned and leaves the caller en
   assert.match(index, /Europe\/Vienna \| full \| 3 \| 24 \|/);
   assert.match(index, /UTC \| subset \| 2 \| 14 \|/);
   assert.ok(!index.includes('`budget/render`'));
+});
+
+test('P4 removes the Worker override after setup, navigation or render failure and preserves both errors', async () => {
+  const url = 'http://127.0.0.1/joe/', phone = VIEWPORTS.find(v => v.mobile);
+  const setup = new Error('configure'), navigation = new Error('navigation'), render = new Error('render'), cleanup = new Error('cleanup');
+  for (const failure of [setup, navigation, render, null]) for (const removalFails of [false, true]) {
+    const events = [];
+    const page = {
+      async s(method, params) {
+        if (method === 'Page.addScriptToEvaluateOnNewDocument') {
+          assert.equal(params.source, 'globalThis.Worker = undefined;');
+          events.push('install');
+          return { identifier: 'fallback' };
+        }
+        if (method === 'Emulation.setDeviceMetricsOverride') {
+          events.push('configure');
+          if (failure === setup) throw setup;
+        }
+        if (method === 'Page.navigate') {
+          events.push(params.url);
+          if (params.url === url + '#results' && failure === navigation) throw navigation;
+        }
+        if (method === 'Page.removeScriptToEvaluateOnNewDocument') {
+          assert.deepEqual(params, { identifier: 'fallback' });
+          events.push('remove');
+          if (removalFails) throw cleanup;
+        }
+      },
+      async evaluate(source) {
+        if (source.includes('matchMedia')) return TOUCH;
+        if (source.includes('document.fonts.ready')) {
+          events.push('paint');
+          if (failure === render) throw render;
+        }
+        return true;
+      },
+    };
+    const opening = loadResultsView(page, url, phone, 'dark', { disableWorker: true });
+    if (failure && removalFails) await assert.rejects(opening, error => {
+      assert.ok(error instanceof AggregateError);
+      assert.deepEqual(error.errors, [failure, cleanup]);
+      return true;
+    });
+    else if (failure || removalFails) await assert.rejects(opening, error => error === (failure ?? cleanup));
+    else await opening;
+    const navigationSteps = ['about:blank', url + '#results'];
+    assert.deepEqual(events, ['install', 'configure', ...(failure === setup ? [] : navigationSteps),
+      ...(failure === render || !failure ? ['paint'] : []), 'remove']);
+    if (!failure && !removalFails) {
+      events.length = 0;
+      await loadResultsView(page, url, phone, 'light');
+      assert.deepEqual(events, ['configure', ...navigationSteps, 'paint']);
+    }
+  }
 });
 
 test('Results overlaps pointer reset and origin lookup but waits for both before navigating', async () => {
