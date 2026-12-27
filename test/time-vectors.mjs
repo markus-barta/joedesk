@@ -36,6 +36,48 @@ for (const vector of vectors) test(`time vector: ${vector.id}`, () => {
   assert.equal(weekday > 0 && weekday < 6 && time >= '09:30:00' && time < '16:00:00', vector.rth);
 });
 
+function checkWall(utc) {
+  for (const zone of [NY, VIENNA]) assert.equal(productionWall(utc, zone), wall(utc, zone), `${utc} in ${zone}`);
+}
+
+test('time: wall keeps interleaved zones and exact UTC inputs distinct across folds and rollovers', () => {
+  const instants = [
+    // Vienna 02:30 on consecutive dates, twice on the second date.
+    '2026-10-24T00:30:00.123Z', '2026-10-25T00:30:00.123Z', '2026-10-25T01:30:00.123Z',
+    // New York 01:30 twice on the first date, then again the next day.
+    '2026-11-01T05:30:00.456Z', '2026-11-01T06:30:00.456Z', '2026-11-02T06:30:00.456Z',
+    '2028-03-01T04:59:59.000Z', '2028-03-01T04:59:59.999Z', '2028-03-01T05:00:00.000Z',
+    '2026-12-31T22:59:59.999Z', '2026-12-31T23:00:00.000Z', '2026-12-31T23:00:00.001Z',
+    // Intl year parts need not have four digits.
+    '0000-01-01T00:00:00.000Z', '0099-12-31T23:59:59.999Z', '9999-12-31T23:59:59.999Z',
+  ];
+  for (const utc of instants) checkWall(utc);
+  for (const utc of instants.toReversed()) checkWall(utc);
+});
+
+test('time: wall rejects malformed and coercible inputs even after valid calls in both zones', () => {
+  const utc = '2026-03-01T00:00:00.000Z';
+  const error = { name: 'TypeError', message: 'Explicit supported zone and UTC instant required' };
+  checkWall(utc);
+  for (const zone of [NY, VIENNA]) {
+    for (const bad of [
+      '2026-02-29T00:00:00.000Z', '2026-02-28T24:00:00.000Z', '2026-03-01T00:00:00Z',
+      '2026-03-01T00:00:00.0000Z', '2026-03-01T01:00:00.000+01:00', utc + ' ',
+      undefined, null, Date.parse(utc), new Date(utc), new String(utc), [utc], { [Symbol.toPrimitive]: () => utc }, Symbol(utc),
+    ]) assert.throws(() => productionWall(bad, zone), error);
+    for (const bad of ['UTC', 'US/Eastern', zone.toLowerCase(), null, undefined, new String(zone), [zone],
+      { [Symbol.toPrimitive]: () => zone }, Symbol(zone)]) assert.throws(() => productionWall(utc, bad), error);
+  }
+  checkWall(utc);
+});
+
+test('time: wall matches uncached Intl through repeated evictions and revisits', () => {
+  const start = Date.UTC(2026, 0, 1);
+  const instant = i => new Date(start + i * (6 * 3600000 + 1)).toISOString();
+  for (let i = 0; i < 2048; i++) checkWall(instant(i));
+  for (const i of [0, 1024, 2047, 1, 0]) checkWall(instant(i));
+});
+
 test('time: pinned holidays and early closes are closed at the exact boundary', () => {
   for (const day of MARKET_CALENDAR.holidays) assert.equal(isRTH(`${day}T16:00:00.000Z`), false, day);
   for (const day of Object.keys(MARKET_CALENDAR.earlyCloses)) {

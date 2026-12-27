@@ -13,14 +13,24 @@ export const VIENNA = 'Europe/Vienna';
 export const GAP_MS = 20 * 60 * 1000;
 Object.freeze(calendar.years); Object.freeze(calendar.holidays); Object.freeze(calendar.earlyCloses);
 export const MARKET_CALENDAR = Object.freeze(calendar);
-const formatters = new Map([NY, VIENNA].map(timeZone => [timeZone,
-  new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit',
-    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })]));
+const WALL_CACHE_LIMIT = 256;
+const formatters = new Map([NY, VIENNA].map(timeZone => [timeZone, {
+  formatter: new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit',
+    day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
+  cache: new Map(),
+}]));
 
 export function wall(instant, zone) {
   if (!validInstant(instant) || !formatters.has(zone)) throw new TypeError('Explicit supported zone and UTC instant required');
-  const p = Object.fromEntries(formatters.get(zone).formatToParts(new Date(instant)).map(p => [p.type, p.value]));
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  const { formatter, cache } = formatters.get(zone);
+  const cached = cache.get(instant);
+  if (cached !== undefined) return cached;
+  const p = Object.fromEntries(formatter.formatToParts(new Date(instant)).map(p => [p.type, p.value]));
+  const local = `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+  // Clear a full zone on the next miss so hits need no eviction bookkeeping.
+  if (cache.size >= WALL_CACHE_LIMIT) cache.clear();
+  cache.set(instant, local);
+  return local;
 }
 export const nyDay = instant => wall(instant, NY).slice(0, 10);
 export { viennaDay };
