@@ -135,7 +135,7 @@ export function timelineCounts(rows) {
   return counts;
 }
 
-function summaryText({ rows, counts: { moments, decisions, issues, learning } }, desk, kind) {
+function summaryText({ rows, counts: { moments, decisions, issues, learning } }, desk, kind, newest) {
   if (!rows.length) {
     const what = { decisions: 'decisions', issues: 'issues', learning: 'learning updates' }[kind] ?? 'changes';
     const who = desk === 'all' ? '' : ` for ${capital(desk)}`;
@@ -143,12 +143,12 @@ function summaryText({ rows, counts: { moments, decisions, issues, learning } },
     return [`No ${what}${who}.`, reset.length ? `Try ${reset.join(' or ')}.` : 'New changes will appear here.'];
   }
   const count = (n, word) => `${n}${NB}${word}${n === 1 ? '' : 's'}`;
-  const limit = rows.length > SHOWN_EVENTS ? ` · Newest ${SHOWN_EVENTS} entries shown` : '';
+  const limit = newest && rows.length > SHOWN_EVENTS ? ` · Newest ${SHOWN_EVENTS} entries shown` : '';
   return [count(moments, 'desk update') + limit,
     [count(decisions, 'decision'), count(issues, 'issue'), count(learning, `learning${NB}item`)].join(' · ')];
 }
 
-// A filter change happens between History renders. Patch the same escaped
+// Filter and page changes happen between History renders. Patch the same escaped
 // markup immediately so the next History tick leaves the list in place.
 function filteredRowsHtml(rows) {
   const icons = { state: 'work', action: 'work', learning: 'learning', issues: 'warn' };
@@ -185,32 +185,73 @@ function timelineView(list, select) {
   const [desk, kind] = controls.querySelectorAll('select');
   const status = controls.querySelector('[role="status"]');
   const headline = status.querySelector('strong'), description = status.querySelector('span');
-  controls.onchange = () => {
+  function show(end) {
+    if (controls.closest('[inert]')) return;
     // At the end of the page, an empty result would clamp the scroll
     // position. Keep the visible part of the panel under the filters.
     const box = panel.getBoundingClientRect();
     if (box.height) panel.style.minHeight = `${Math.min(box.height, Math.max(0, innerHeight - box.top))}px`;
-    const rows = select({ deskId: desk.value, kind: kind.value });
+    const rows = select({ deskId: desk.value, kind: kind.value }, end);
     patch(list, filteredRowsHtml(rows));
-  };
-  function update(view) {
-    // Keep the original Desk changes view until the log has a decision,
-    // even one outside the visible 20. Once shown, filters stay available
-    // through diagnostic-only results and empty selections.
-    if (controls.hidden && !view.counts.decisions) return;
+  }
+  controls.onchange = () => show(null);
+
+  let pages;
+  function removePages() {
+    if (!pages) return;
+    for (const button of pages.querySelectorAll('button')) button.onclick = null;
+    pages.remove();
+    pages = null;
+  }
+  function updatePages(end, total) {
+    const active = list.ownerDocument?.activeElement;
+    if (total <= SHOWN_EVENTS) {
+      if (pages?.contains(active)) kind.focus({ preventScroll: true });
+      removePages();
+      return;
+    }
+    if (!pages) {
+      controls.insertAdjacentHTML('afterbegin', `<nav aria-label="Desk changes pages" style="grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
+        <span class="sub" aria-live="polite" aria-atomic="true" style="grid-column:1/-1"></span>
+        <button type="button" class="btn" aria-controls="events">Newest</button>
+        <button type="button" class="btn" aria-controls="events">Newer</button>
+        <button type="button" class="btn" aria-controls="events">Older</button>
+      </nav>`);
+      pages = controls.firstElementChild;
+      controls.insertBefore(pages, null);
+    }
+    const range = pages.querySelector('span');
+    const first = total - end + 1, last = total - Math.max(0, end - SHOWN_EVENTS);
+    const text = first === last ? `Entry ${first} of ${total}` : `Entries ${first}–${last} of ${total}`;
+    if (range.textContent !== text) range.textContent = text;
+    const [newest, newer, older] = pages.querySelectorAll('button');
+    newest.disabled = newer.disabled = end === total;
+    older.disabled = end <= SHOWN_EVENTS;
+    newest.onclick = () => show(null);
+    newer.onclick = () => show(end + SHOWN_EVENTS);
+    older.onclick = () => show(end - SHOWN_EVENTS);
+    // At either end, keep keyboard focus on a usable paging control.
+    if (pages.contains(active) && active.disabled) (older.disabled ? newer : older).focus({ preventScroll: true });
+  }
+  function update(view, end) {
+    // Short diagnostic-only logs keep the original Desk changes view.
+    // Once shown, filters stay available through empty selections.
+    if (controls.hidden && !view.counts.decisions && view.rows.length <= SHOWN_EVENTS) return;
     if (controls.hidden) {
       controls.hidden = false;
       if (subtitle) subtitle.textContent = 'This browser · Vienna time · Newest first';
     }
     list.hidden = !view.rows.length;
-    const [summary, detail] = summaryText(view, desk.value, kind.value);
+    const [summary, detail] = summaryText(view, desk.value, kind.value, end === view.rows.length);
     if (headline.textContent !== summary) headline.textContent = summary;
     if (description.textContent !== detail) description.textContent = detail;
+    updatePages(end, view.rows.length);
   }
   function dispose() {
     if (timelineViews.get(list) !== api) return;
     timelineViews.delete(list);
     controls.onchange = null;
+    removePages();
     controls.remove();
     panel.style.minHeight = minHeight;
     list.hidden = hidden;
@@ -227,8 +268,13 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
   let memory = null, lastAt = null, timeline = null, encoded = null;
   const previous = new Map(), views = new Map();
   let selected = null, filters = { deskId: 'all', kind: 'all' };
-  const panel = timelineView(list, next => {
+  // An exclusive end in the oldest-first matches stays put across appends.
+  // Only the newest page (null) follows the growing end of the array.
+  let pageEnd = null;
+  const panel = timelineView(list, (next, end) => {
     filters = next;
+    pageEnd = end;
+    selected = null;
     return recent();
   });
   function load() {
@@ -248,6 +294,7 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
       if (timeline.at(-1)?.snapshotAt >= batch[0].snapshotAt) {
         timeline = null;
         views.clear();
+        pageEnd = null; // Regrouping can remove matches or change their order.
       } else timeline.push(...decisionTimeline(batch));
     }
     if (!storage) return;
@@ -258,7 +305,7 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
       storage.setItem(OBSERVED_EVENTS_KEY, `{"schema":"inspr.joe.observed-events.v1","events":${encoded}}`);
     } catch { /* Retry with the accumulated records on the next change. */ }
   }
-  function recent(limit = SHOWN_EVENTS) {
+  function recent(limit) {
     timeline ??= decisionTimeline(load());
     // Each filter scans each projected row once. A moment's rows are
     // contiguous, so counts need no second copy of all moment keys.
@@ -275,7 +322,15 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
         view.rows.push(row);
       }
       selected = view;
-      if (panel && timelineViews.get(list) === panel) panel.update(view);
+      // The visible controls can predate a replay that shortened the list.
+      if (pageEnd !== null && (pageEnd <= 0 || pageEnd >= view.rows.length || view.rows.length <= SHOWN_EVENTS)) pageEnd = null;
+      if (panel && timelineViews.get(list) === panel) panel.update(view, pageEnd ?? view.rows.length);
+    }
+    // History calls recent() on every tick. Explicit limits always read
+    // from the newest match, independently of the visible page.
+    if (limit === undefined) {
+      const end = pageEnd ?? view.rows.length;
+      return view.rows.slice(Math.max(0, end - SHOWN_EVENTS), end).reverse();
     }
     return limit > 0 ? view.rows.slice(Math.max(0, view.rows.length - Math.floor(limit))).reverse() : [];
   }
