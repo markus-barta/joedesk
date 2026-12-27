@@ -472,6 +472,8 @@ export function drawChart(el, o) {
   if (o.inspect) scale.setWindowAnnouncement = text => { cursor.windowAnnouncement = text; };
   if (!tip || !o.tipFmt) { el.onpointermove = null; el.onpointerleave = null; return scale; }
   const xh = el.querySelector('.xh'), xds = [...el.querySelectorAll('.xd')], xcs = [...el.querySelectorAll('.xc')];
+  // The Results summary already reserves its top padding for the record warning.
+  const minTipTop = el.id === 'curve' && el.querySelector('#resStatus')?.textContent ? pad.t : 0;
   const show = (xv, keyboard = false) => {
     if (el.closest('[inert]')) return;
     const near = o.hitTest ? o.hitTest(xv).map(p => drawable(p) ? p : null) : hits.map(i => {
@@ -503,7 +505,7 @@ export function drawChart(el, o) {
     tip.classList.add('on');
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     tip.style.left = `${Math.max(0, Math.min(W - tw, cx + 12 > W - tw ? cx - tw - 12 : cx + 12))}px`;
-    tip.style.top = `${Math.max(0, Math.min(H - th, (anchor ? Y(anchor.v) : pad.t + ph / 2) - th - 10))}px`;
+    tip.style.top = `${Math.max(minTipTop, Math.min(H - th, (anchor ? Y(anchor.v) : pad.t + ph / 2) - th - 10))}px`;
     return content.text ?? '';
   };
   // A hidden tip goes back to the corner so it can never widen the page.
