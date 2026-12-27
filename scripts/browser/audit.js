@@ -64,14 +64,27 @@
 
   window.__audit = {
     visible, parseColor,
+    // For one synchronous, read-only pass after the last scroll. Horizontal
+    // needs every raw box, even when visibility rejects the element.
+    screenScan() {
+      const boxes = new Map(), styles = new Map();
+      const rect = el => {
+        if (!boxes.has(el)) boxes.set(el, el.getBoundingClientRect());
+        return boxes.get(el);
+      };
+      return { ...this, elements: [...document.querySelectorAll('body *')], styles, rect,
+        visible: el => visible(el, styles, rect(el)) };
+    },
     deskCaption(cell) {
       const caption = matchMedia('(max-width: 480px)').matches && cell.dataset.cell === 'hero.since'
         ? cell.querySelector('.phone-primary-note > span') : cell.querySelector('.c');
       return caption?.innerText.trim() ?? '';
     },
     phoneSessionFits(el) {
-      if (!visible(el)) return false;
-      const cs = getComputedStyle(el), label = el.getBoundingClientRect(), row = el.closest('.hero-k').getBoundingClientRect();
+      const { styles = new Map(), rect } = this;
+      const label = visibleBox(el, styles, rect?.(el));
+      if (!label) return false;
+      const cs = styles.get(el), hero = el.closest('.hero-k'), row = rect?.(hero) ?? hero.getBoundingClientRect();
       return el.title === el.textContent && cs.textOverflow !== 'ellipsis' && cs.whiteSpace !== 'nowrap' &&
         el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight &&
         label.top >= row.top && label.bottom <= row.bottom && label.left >= row.left && label.right <= row.right;
@@ -115,16 +128,16 @@
         overflow: button.scrollWidth > button.clientWidth || label.scrollWidth > label.clientWidth };
     },
     contrast() {
-      const styles = new Map(), backgrounds = new Map();
-      const base = parseColor(getComputedStyle(document.body).backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 };
+      const { styles = new Map(), rect } = this, backgrounds = new Map();
+      const base = parseColor((styles.get(document.body) ?? getComputedStyle(document.body)).backgroundColor) ?? { r: 255, g: 255, b: 255, a: 1 };
       const failures = [];
-      for (const el of document.querySelectorAll('body *')) {
+      for (const el of this.elements ?? document.querySelectorAll('body *')) {
         const svg = el.closest('svg'), svgText = el.tagName.toLowerCase() === 'text';
         if (svg && !svgText) continue;
         const text = svgText ? el.textContent.trim() : ownText(el);
         // Shared version separators are decorative (aria-hidden); the digits
         // and the canonical accessible name are covered by P6.
-        if (!text || !visible(el, styles) || el.closest('.coordinate .separator')) continue;
+        if (!text || !visible(el, styles, rect?.(el)) || el.closest('.coordinate .separator')) continue;
         const cs = styles.get(el);
         const fg = parseColor(svgText ? cs.fill : cs.color);
         if (!fg) continue;
@@ -135,16 +148,16 @@
       return failures;
     },
     clipping() {
-      const styles = new Map();
+      const { styles = new Map(), rect } = this;
       const failures = [];
-      for (const el of document.querySelectorAll('body *')) {
+      for (const el of this.elements ?? document.querySelectorAll('body *')) {
         // The two clamped state lines (data-clamp) are measured by clamps().
         if (el.closest('svg') || el.closest('[data-clamp]')) continue;
         // P6 Saved captions have an explicit one-line contract, checked by the
         // P6 browser suite (full title and the field control's description;
         // the Saved line itself never takes focus).
         if (el.matches('[data-saved]')) continue;
-        const box = el.getBoundingClientRect();
+        const box = rect?.(el) ?? el.getBoundingClientRect();
         if (!visible(el, styles, box)) continue;
         // A standalone visibility predicate may not populate the style cache.
         const cs = styles.get(el) ?? getComputedStyle(el);
@@ -205,9 +218,9 @@
     // ellipsis when it is longer, and its full text is given elsewhere: the
     // title for one line, the explanation tip (data-say) for two.
     clamps(elements = document.querySelectorAll('[data-clamp]')) {
-      const styles = new Map(), range = document.createRange(), out = [];
+      const { styles = new Map(), rect } = this, range = document.createRange(), out = [];
       for (const el of elements) {
-        const box = visibleBox(el, styles);
+        const box = visibleBox(el, styles, rect?.(el));
         if (!box) continue;
         const lines = Number(el.dataset.clamp), cs = styles.get(el), lh = parseFloat(cs.lineHeight);
         const shown = box.height / lh;
@@ -230,7 +243,7 @@
         const given = lines === 1 ? words(el.closest('[title]')?.title) === words(complete) : Boolean(el.closest('[data-say]'));
         // Header labels clip inside their own fixed grid track. The outer
         // clamp cannot report the hidden overflow of that visible child.
-        const text = [...el.querySelectorAll('.status-full, .status-compact')].find(e => visible(e, styles)) ?? el;
+        const text = [...el.querySelectorAll('.status-full, .status-compact')].find(e => visible(e, styles, rect?.(e))) ?? el;
         const truncated = lines === 1 ? text.scrollWidth > text.clientWidth + 0.5 : el.scrollHeight > el.clientHeight + 0.5;
         out.push({ ok: !cut && whole && ellipsis && given, text: full.slice(0, 60), lines, shown: Number(shown.toFixed(3)), cut, ellipsis, given, truncated });
       }
@@ -238,17 +251,18 @@
     },
     horizontal() {
       const client = document.documentElement.clientWidth, wide = [];
-      for (const el of document.querySelectorAll('body *')) {
-        const { right } = el.getBoundingClientRect();
+      for (const el of this.elements ?? document.querySelectorAll('body *')) {
+        const { right } = this.rect?.(el) ?? el.getBoundingClientRect();
         if (right > client + 1 && wide.length < 8) wide.push(`${el.tagName}.${el.className?.baseVal ?? el.className}#${el.id} ${Math.round(right)}`);
       }
+      const main = document.querySelector('main.page');
       return { scroll: document.documentElement.scrollWidth, inner: innerWidth, client, wide,
-        gutter: parseFloat(getComputedStyle(document.querySelector('main.page')).paddingLeft) };
+        gutter: parseFloat((this.styles?.get(main) ?? getComputedStyle(main)).paddingLeft) };
     },
     targets() {
-      const failures = [], styles = new Map();
+      const { styles = new Map(), rect } = this, failures = [];
       for (const el of document.querySelectorAll('button, a[href], input, select, textarea, summary, [role="button"], [tabindex]:not([tabindex="-1"])')) {
-        const r = visibleBox(el, styles);
+        const r = visibleBox(el, styles, rect?.(el));
         if (!r) continue;
         let w = r.width, h = r.height;
         const after = getComputedStyle(el, '::after');
@@ -261,28 +275,30 @@
       return failures;
     },
     text() {
-      const styles = new Map();
+      const { styles = new Map(), rect } = this;
       const parts = [];
       const walk = node => {
         for (const child of node.childNodes) {
-          if (child.nodeType === 3) { if (child.parentElement && visible(child.parentElement, styles)) parts.push({ text: child.nodeValue,
-            term: Boolean(child.parentElement.closest('.term, .learn, code, .mono, #tip, [data-value]')),
-            sourcePath: Boolean(child.parentElement.closest('#srcFacts dd .mono')?.textContent.startsWith('/')) }); }
-          else if (child.nodeType === 1 && !['SCRIPT', 'STYLE'].includes(child.tagName)) walk(child);
+          if (child.nodeType === 3) {
+            const parent = child.parentElement;
+            if (parent && visible(parent, styles, rect?.(parent))) parts.push({ text: child.nodeValue,
+              term: Boolean(parent.closest('.term, .learn, code, .mono, #tip, [data-value]')),
+              sourcePath: Boolean(parent.closest('#srcFacts dd .mono')?.textContent.startsWith('/')) });
+          } else if (child.nodeType === 1 && !['SCRIPT', 'STYLE'].includes(child.tagName)) walk(child);
         }
       };
       walk(document.body);
       return parts;
     },
     gui27() {
-      const styles = new Map();
+      const { styles = new Map(), rect } = this;
       const out = { italics: [], borders: [], pills: [], uppercase: [], cards: [], boxes: [] };
       // By desk is one of Results' primary objects in the approved design (JOED-151);
       // the whole account is Desk's first (JOED-156).
       const primary = ['hero', 'dcard', 'rhero', 'tile', 'bdcard', 'calcard', 'hcard', 'mode-panel', 'acct-hero'];
-      for (const el of document.querySelectorAll('body *')) {
+      for (const el of this.elements ?? document.querySelectorAll('body *')) {
         if (el.closest('svg')) continue;
-        const r = visibleBox(el, styles);
+        const r = visibleBox(el, styles, rect?.(el));
         if (!r) continue;
         const cs = styles.get(el);
         if (cs.fontStyle === 'italic' && ownText(el)) out.italics.push(el.className);
@@ -299,14 +315,14 @@
       return out;
     },
     terms() {
-      const styles = new Map();
-      return [...document.querySelectorAll('.term')].filter(el => visible(el, styles)).map(el => {
+      const { styles = new Map(), rect } = this;
+      return [...document.querySelectorAll('.term')].filter(el => visible(el, styles, rect?.(el))).map(el => {
         const cs = styles.get(el);
         return { text: el.textContent.trim(), style: cs.textDecorationStyle, thickness: cs.textDecorationThickness, offset: cs.textUnderlineOffset, alpha: parseColor(cs.textDecorationColor)?.a };
       });
     },
     charts() {
-      return [...document.querySelectorAll('svg[data-ylo]')].filter(visible).map(svg => ({ id: svg.parentElement.id || svg.getAttribute('class'), zero: svg.hasAttribute('data-zero'), lo: Number(svg.dataset.ylo), hi: Number(svg.dataset.yhi), base: svg.dataset.base === undefined ? null : Number(svg.dataset.base), estimate: svg.querySelectorAll('[data-estimate]').length }));
+      return [...document.querySelectorAll('svg[data-ylo]')].filter(this.visible ?? visible).map(svg => ({ id: svg.parentElement.id || svg.getAttribute('class'), zero: svg.hasAttribute('data-zero'), lo: Number(svg.dataset.ylo), hi: Number(svg.dataset.yhi), base: svg.dataset.base === undefined ? null : Number(svg.dataset.base), estimate: svg.querySelectorAll('[data-estimate]').length }));
     },
     bars(selector) {
       return [...document.querySelectorAll(selector)].filter(el => el.isConnected && el.getBoundingClientRect().width > 0).map(el => ({ v: Number(el.dataset.v), cur: el.dataset.cur ?? 'EUR', w: el.getBoundingClientRect().width, track: el.parentElement.getBoundingClientRect().width }));

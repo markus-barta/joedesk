@@ -10,6 +10,106 @@ function audit(context) {
   return window.__audit;
 }
 
+test('one screen scan agrees with independent reads before and after layout and style changes', () => {
+  const boxes = new Map(), styles = new Map();
+  let queries = 0, pseudo = 0, broken = false;
+  const count = (map, el) => map.set(el, (map.get(el) ?? 0) + 1);
+  class Element {
+    nodeType = 1;
+    isConnected = true;
+    id = '';
+    childNodes = [];
+    classList = { contains: () => false };
+    dataset = {};
+    clientWidth = 20;
+    constructor(parentElement, tagName, className, text = '') {
+      Object.assign(this, { parentElement, tagName, className, textContent: text, innerText: text });
+      parentElement?.childNodes.push(this);
+      if (text) this.childNodes.push({ nodeType: 3, nodeValue: text, parentElement: this });
+    }
+    getBoundingClientRect() {
+      count(boxes, this);
+      return { width: this === main ? 0 : 20, height: 16, left: 0, top: 0, bottom: 16,
+        right: broken && this === hidden ? 410 : 20 };
+    }
+    closest(selector) {
+      if (selector === 'svg' && (this === axis || this === svg)) return svg;
+      if (selector.startsWith('.term,') && this === term) return term;
+      if (selector === '[data-clamp]' || selector === '[title]') return this === clamp ? clamp : null;
+      return null;
+    }
+    matches() { return false; }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    hasAttribute() { return false; }
+    getAttribute() { return null; }
+  }
+  const body = new Element(null, 'BODY', ''), main = new Element(body, 'MAIN', 'page');
+  const term = new Element(main, 'BUTTON', 'term', 'Rate'), hidden = new Element(main, 'DIV', 'invisible', 'Hidden');
+  hidden.id = 'outside';
+  const svg = new Element(main, 'svg', 'chart'), axis = new Element(svg, 'text', 'axis', 'Day');
+  svg.dataset = { ylo: '0', yhi: '1' };
+  const clamp = new Element(main, 'DIV', 'status', 'Ready');
+  clamp.dataset.clamp = '1';
+  clamp.title = clamp.innerText;
+  const elements = [main, term, hidden, svg, axis, clamp];
+  const document = {
+    body, documentElement: { clientWidth: 390, scrollWidth: 390 }, querySelector: () => main,
+    querySelectorAll(selector) {
+      if (selector === 'body *') { queries++; return elements; }
+      if (selector.startsWith('button') || selector === '.term') return [term];
+      if (selector === 'svg[data-ylo]') return [svg];
+      if (selector === '[data-clamp]') return [clamp];
+      throw Error(selector);
+    },
+    createRange: () => ({ selectNodeContents() {}, getClientRects: () => [] }),
+  };
+  const page = audit({ document, Element, innerWidth: 390, getComputedStyle(el, part) {
+    if (part) {
+      assert.equal(el, term);
+      assert.equal(part, '::after');
+      pseudo++;
+      return { content: broken ? 'none' : '""', position: 'absolute', left: '-12px', right: '-12px', top: '-14px', bottom: '-14px' };
+    }
+    count(styles, el);
+    return { opacity: el === hidden ? 0 : 1, display: 'inline', paddingLeft: '16px', backgroundColor: 'rgb(255,255,255)',
+      color: broken && el === term ? 'rgb(255,255,255)' : 'rgb(0,0,0)', fill: broken ? 'rgb(255,255,255)' : 'rgb(0,0,0)',
+      lineHeight: '16px', whiteSpace: 'nowrap', overflowX: 'hidden', textOverflow: el === clamp || broken ? 'ellipsis' : 'clip',
+      fontStyle: broken ? 'italic' : 'normal', textDecorationStyle: 'dotted', textDecorationThickness: '1px',
+      textUnderlineOffset: '3px', textDecorationColor: 'rgba(0,0,0,0.4)' };
+  } });
+  const read = api => structuredClone({
+    text: api.text(), terms: api.terms(), charts: api.charts(), h: api.horizontal(), contrast: api.contrast(),
+    targets: api.targets(), gui: api.gui27(), clipping: api.clipping(), clamps: api.clamps(),
+  });
+  function compare() {
+    const expected = read(page);
+    boxes.clear(); styles.clear(); queries = pseudo = 0;
+    const actual = read(page.screenScan());
+    assert.deepEqual(actual, expected);
+    assert.equal(queries, 1);
+    assert.equal(pseudo, 1);
+    for (const el of elements) assert.equal(boxes.get(el), 1, el.className);
+    for (const el of [body, ...elements]) assert.equal(styles.get(el), 1, el.className);
+    return actual;
+  }
+  const pass = compare();
+  assert.deepEqual(pass.text.map(p => p.text), ['Rate', 'Day', 'Ready']);
+  assert.equal(pass.terms.length, 1);
+  assert.equal(pass.charts.length, 1);
+  assert.deepEqual([pass.contrast, pass.targets, pass.gui.italics, pass.clipping, pass.h.wide], [[], [], [], [], []]);
+  assert.ok(pass.clamps[0].ok);
+  broken = true;
+  clamp.title = 'Short';
+  const fail = compare();
+  assert.deepEqual(fail.contrast.map(f => f.text), ['Rate', 'Day']);
+  assert.deepEqual(fail.targets, [{ el: 'BUTTON.term', text: 'Rate', w: 20, h: 16 }]);
+  assert.deepEqual(fail.gui.italics, ['term', 'status']);
+  assert.deepEqual(fail.clipping, [{ el: 'term', why: 'ellipsis' }]);
+  assert.deepEqual(fail.h.wide, ['DIV.invisible#outside 410']);
+  assert.equal(fail.clamps[0].ok, false);
+});
+
 test('Desk rects retain DOM indices and measure each box once, refreshing visibility after a toggle', () => {
   let boxes = 0, parentReads = 0, opacity = 1;
   class Element {

@@ -58,10 +58,12 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
     const end = document.getElementById('modeLabel').getBoundingClientRect();
     bottom = end.top >= 0 && end.bottom <= innerHeight;
   } finally { await scroll(0); }
+  // The scan belongs to this render only. No writes or awaits below.
+  const scan = __audit.screenScan();
   // Return the first match for each check instead of serializing every
   // text node. Only the placeholder scan exempts the displayed source path.
   const parts = [], outsideTerms = [], outsidePaths = [];
-  for (const { text, term, sourcePath } of __audit.text()) {
+  for (const { text, term, sourcePath } of scan.text()) {
     parts.push(text);
     if (!term) outsideTerms.push(text);
     if (!sourcePath) outsidePaths.push(text);
@@ -69,7 +71,7 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
   const all = parts.join(' ');
   const plain = outsideTerms.length === parts.length ? all : outsideTerms.join(' ');
   const copy = outsidePaths.length === parts.length ? all : outsidePaths.join(' ');
-  const styles = new Map(), visible = el => __audit.visible(el, styles);
+  const { visible } = scan;
   // Share one visibility measurement per control across both checks.
   const icons = [], acting = [];
   for (const control of document.querySelectorAll('button, a[href], input, select')) {
@@ -82,15 +84,15 @@ async function readScreen(mobile, termPattern, glyphs, splitUnit, implementer, g
   }
   // Keep the first failure and counts, without shipping the text and
   // computed style of every passing term and control over the pipe.
-  const terms = __audit.terms(), charts = __audit.charts();
+  const terms = scan.terms(), charts = scan.charts();
   return {
     label, bottom,
     live: { live: [...document.querySelectorAll('.mode-label.live')].filter(e => !e.closest('#set-mode .mode-opt.locked')).length,
       header: document.querySelector('header.top').innerText },
-    h: __audit.horizontal(), contrast: __audit.contrast(),
-    targets: mobile ? __audit.targets() : null,
+    h: scan.horizontal(), contrast: scan.contrast(),
+    targets: mobile ? scan.targets() : null,
     termCount: mobile ? [...document.querySelectorAll('.term, .learn')].filter(visible).length : null,
-    gui: __audit.gui27(), clipping: __audit.clipping(), clamps: __audit.clamps(),
+    gui: scan.gui27(), clipping: scan.clipping(), clamps: scan.clamps(),
     statusLine: Number(document.getElementById('statusAlert').hasAttribute('data-visible')),
     phoneCaption: Number(matchMedia('(max-width: 480px)').matches && Boolean(document.querySelector('#heroL .since-primary .primary-caption')?.textContent)),
     accountLine: [...document.querySelectorAll('#acctHero [data-clamp]')].filter(visible).length,
