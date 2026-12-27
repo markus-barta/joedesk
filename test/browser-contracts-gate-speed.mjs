@@ -11,23 +11,39 @@ import { createP4ViewRecorder, createP4Views, p4WorkerBatches, parseResultsGateA
 import { planZoneRuns } from '../scripts/run-results-gate.mjs';
 import { resolve } from './browser-contract-loader.mjs';
 
-test('only the exact browser contract entry maps to the Node package', () => {
+test('only exact browser contract entries from UI parents map to the Node package', () => {
   const parentURL = new URL('../public/joe/transport.js', import.meta.url).href;
-  const browser = new URL('./contracts/index.mjs', parentURL).href;
-  const mapped = new URL('../contracts/index.mjs', import.meta.url).href;
-  for (const [parent, specifier, expected] of [
-    [parentURL, './contracts/index.mjs', mapped], [parentURL, browser, mapped],
-    [parentURL, 'contracts/index.mjs'], [parentURL, './contracts/accept.mjs'],
-    [parentURL, './contracts/index.mjs?different'], [parentURL, './contracts/index.mjs#other'],
-    [import.meta.url, browser], [undefined, browser],
-  ]) {
+  function check(parent, specifier, expected = specifier) {
     const context = { parentURL: parent };
+    const resolution = { url: expected };
+    let calls = 0;
     const result = resolve(specifier, context, (next, received) => {
+      calls++;
+      assert.equal(next, expected, specifier);
       assert.strictEqual(received, context);
-      return next;
+      return resolution;
     });
-    assert.equal(result, expected ?? specifier);
+    assert.equal(calls, 1, specifier);
+    assert.strictEqual(result, resolution);
   }
+  for (const name of ['index.mjs', 'read.mjs', 'schema-validator.mjs']) {
+    const relative = `./contracts/${name}`;
+    const browser = new URL(relative, parentURL).href;
+    const mapped = new URL(`../contracts/${name}`, import.meta.url).href;
+    check(parentURL, relative, mapped);
+    check(parentURL, browser, mapped);
+    check(new URL('./nested/view.js', parentURL).href, `../contracts/${name}`, mapped);
+    for (const specifier of [`contracts/${name}`, `./other/${name}`, `./contracts/other-${name}`,
+      `${relative}?different`, `${relative}#other`, `${browser}?v=1`, `${browser}#fragment`]) {
+      check(parentURL, specifier);
+    }
+    check(import.meta.url, browser);
+    check(new URL('../joe-other/view.js', parentURL).href, browser);
+    check(undefined, browser);
+  }
+  check(parentURL, './contracts/accept.mjs');
+  check(parentURL, './contracts/manifest.json');
+  check(parentURL, './board-settings.js');
 });
 
 test('contract smoke starts every browser read with storage unavailable and waits for all four', async () => {
