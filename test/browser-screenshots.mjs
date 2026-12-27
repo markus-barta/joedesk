@@ -2,10 +2,73 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { pngColours } from '../scripts/browser/pixels.mjs';
-import { configure, functionalWaits, screenshot } from '../scripts/browser/shots.mjs';
+import { configure, functionalWaits, screenshot, screenshotBytes, TOUCH } from '../scripts/browser/shots.mjs';
 
 const viewport = { width: 390, height: 844, mobile: true };
 const clip = { x: 14, y: 30, width: 362, height: 410, scale: 1 };
+
+test('viewport and media overlap, drain failures and finish before changing or checking the pointer', async () => {
+  for (const fail of [false, true]) {
+    const metrics = Promise.withResolvers(), media = Promise.withResolvers(), events = [];
+    const page = {
+      s(method, params) {
+        events.push(method);
+        if (method === 'Emulation.setDeviceMetricsOverride') return metrics.promise;
+        if (method === 'Emulation.setEmulatedMedia') {
+          assert.deepEqual(params.features, [{ name: 'prefers-color-scheme', value: 'dark' },
+            { name: 'prefers-reduced-motion', value: 'reduce' }]);
+          return media.promise;
+        }
+        assert.deepEqual(params, { enabled: true, maxTouchPoints: 5 });
+      },
+      evaluate() { events.push('check'); return TOUCH; },
+    };
+    const setup = configure(page, viewport, 'dark');
+    const sent = ['Emulation.setDeviceMetricsOverride', 'Emulation.setEmulatedMedia'];
+    assert.deepEqual(events, sent);
+    const resizeError = Error('resize'), mediaError = Error('media');
+    if (fail) media.reject(mediaError);
+    else metrics.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, sent);
+    if (fail) {
+      metrics.reject(resizeError);
+      await assert.rejects(setup, { errors: [resizeError, mediaError] });
+      assert.deepEqual(events, sent);
+    } else {
+      media.resolve();
+      await setup;
+      assert.deepEqual(events, [...sent, 'Emulation.setTouchEmulationEnabled', 'check']);
+    }
+  }
+});
+
+test('screenshot validation matches a full base64 round trip, including non-ASCII aliases and unused bits', () => {
+  for (const size of [1, 2, 3, 10, 11, 12]) {
+    const bytes = Buffer.alloc(size, 255);
+    const data = bytes.toString('base64');
+    assert.deepEqual(screenshotBytes(data), bytes);
+    for (let i = 0; i < data.length; i++) {
+      for (const char of ['A', 'B', '/', '+', '=', '-', '_', '!', ' ', '\n', '\u0141', '\u012f', '\u013d', '']) {
+        const changed = data.slice(0, i) + char + data.slice(i + 1);
+        const decoded = Buffer.from(changed, 'base64');
+        if (decoded.toString('base64') === changed) assert.deepEqual(screenshotBytes(changed), decoded);
+        else assert.throws(() => screenshotBytes(changed), /Empty screenshot|Invalid screenshot encoding/);
+      }
+    }
+  }
+});
+
+test('large screenshots re-encode at most the last two bytes for canonical padding', t => {
+  const samples = [0, 1, 2].map(n => {
+    const bytes = Buffer.alloc(300000 + n, 127);
+    return { bytes, data: bytes.toString('base64') };
+  });
+  const encode = t.mock.method(Buffer.prototype, 'toString');
+  for (const { bytes, data } of samples) assert.deepEqual(screenshotBytes(data), bytes);
+  encode.mock.restore();
+  assert.deepEqual(encode.mock.calls.filter(c => c.arguments[0] === 'base64').map(c => c.this.length), [1, 2]);
+});
 
 test('a tall capture restores the original metrics during decoding and joins both errors', async () => {
   const original = { ...viewport }, events = [], restore = Promise.withResolvers();

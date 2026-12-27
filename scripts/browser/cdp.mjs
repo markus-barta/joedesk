@@ -6,6 +6,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { scratch, discard } from './scratch.mjs';
+import { withCleanup } from './shots.mjs';
 
 export function findBrowser() {
   if (process.env.BROWSER_PATH) return process.env.BROWSER_PATH;
@@ -234,6 +235,17 @@ const transientEvaluations = new Set([
   'Runtime.evaluate: Cannot find default execution context',
 ]);
 
+// These hooks return a promise and can start requests and schedule renders.
+// Losing the result must never cause a second refresh, even on navigation.
+const refreshCall = /^window\.__joedesk\.refresh(?:Account)?\((?:(['"])[a-z]+\1)?\)$/;
+
+function evaluationResult(reply, cause) {
+  // Page exceptions (including rejected promises) are never retried.
+  const details = reply.exceptionDetails;
+  if (details) throw new Error(`evaluate: ${details.exception?.description ?? details.text}`, { cause });
+  return reply.result;
+}
+
 // Chrome's side-effect check rejects even registering a frame callback.
 // Only exempt complete action-free waits from shots.mjs and signed-out-pages.
 // A settle() with an action may have clicked a control before losing its reply.
@@ -248,7 +260,8 @@ function isPageWait(expression) {
   for (const ms of [0, 30]) {
     const paint = `new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, ${ms}))))`;
     if (expression === paint || expression === `(async () => { await document.fonts.ready; await ${paint}; })()`) return true;
-    if (resize && expression === `${resize[0]}; await ${paint}; })()`) return true;
+    if (resize && (expression === `${resize[0]}; await ${paint}; })()` ||
+        expression === `${resize[0]}await document.fonts.ready; await ${paint}; })()`)) return true;
   }
   return false;
 }
@@ -369,29 +382,51 @@ export async function openPage(browser, { headers = {}, timeZone = process.env.T
     await browser.send('Target.closeTarget', { targetId }).catch(() => {});
     throw error;
   }
-  const evaluate = async (expression, { awaitPromise = true, retrySafe = false } = {}) => {
-    let params = { expression, returnByValue: true, awaitPromise, userGesture: true };
+  const readEvaluation = async (method, params, retrySafe) => {
     let cause;
     for (let attempt = 1; ; attempt++) {
       let r;
       try {
-        r = await s('Runtime.evaluate', params);
+        r = await s(method, params);
       } catch (error) {
-        if (awaitPromise !== true || !transientEvaluations.has(error?.message)) throw error;
-        if (detached) throw new Error('Runtime.evaluate: browser session detached', { cause: error });
+        const transient = method === 'Runtime.awaitPromise'
+          ? error?.message === 'Runtime.awaitPromise: Promise was collected'
+          : params.awaitPromise === true && transientEvaluations.has(error?.message);
+        if (!transient) throw error;
+        if (detached) throw new Error(`${method}: browser session detached`, { cause: error });
         if (attempt === 3) throw new Error(`${error.message} after ${attempt} attempts`, { cause: error });
         // A lost promise says nothing about which actions already ran.
         // Ask V8 to reject a replay that could mutate the page. send()
         // rechecks session ownership after the short navigation backoff.
         cause = error;
-        if (attempt === 1 && retrySafe !== true && !isPageWait(expression)) params = { ...params, throwOnSideEffect: true };
+        if (attempt === 1 && method === 'Runtime.evaluate' && retrySafe !== true && !isPageWait(params.expression)) {
+          params = { ...params, throwOnSideEffect: true };
+        }
         await new Promise(resolve => setTimeout(resolve, 10 * attempt));
         continue;
       }
-      // Page exceptions (including rejected promises) are never retried.
-      if (r.exceptionDetails) throw new Error(`evaluate: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`, { cause });
-      return r.result.value;
+      return evaluationResult(r, cause).value;
     }
+  };
+  let refreshId = 0;
+  const evaluate = async (expression, { awaitPromise = true, retrySafe = false } = {}) => {
+    if (awaitPromise === true && refreshCall.test(expression)) {
+      // P3's History failure journey lost the promise of refresh() itself.
+      // Retain a remote handle until Chrome delivers the result. Only the
+      // await can repeat, always on that handle in the original session.
+      const objectGroup = `joed-refresh-${++refreshId}`;
+      return withCleanup(async () => {
+        const result = evaluationResult(await s('Runtime.evaluate', {
+          expression, objectGroup, returnByValue: false, awaitPromise: false, userGesture: true,
+        }));
+        if (result?.subtype !== 'promise' || !nonemptyString(result.objectId)) throw new Error('Missing browser refresh promise');
+        return readEvaluation('Runtime.awaitPromise', { promiseObjectId: result.objectId, returnByValue: true });
+      }, () => {
+        // Chrome drops the session's remote objects on detach.
+        if (!detached) return s('Runtime.releaseObjectGroup', { objectGroup });
+      }, 'Browser refresh and handle cleanup failed');
+    }
+    return readEvaluation('Runtime.evaluate', { expression, returnByValue: true, awaitPromise, userGesture: true }, retrySafe);
   };
   const setHeaders = async next => { page.headers = next; await s('Network.setExtraHTTPHeaders', { headers: next }); };
   // Pause matching requests of the page and of every worker it starts.
