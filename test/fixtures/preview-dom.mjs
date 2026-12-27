@@ -60,6 +60,19 @@ function classList(element) {
     },
   };
 }
+
+// Stop at the first live match. A previous hit can be detached or preceded
+// by another element with the same ID after any edit.
+export function findId(root, id) {
+  for (const child of root.children) {
+    if (!(child instanceof Element)) continue;
+    if (child.id === id) return child;
+    const match = findId(child, id);
+    if (match) return match;
+  }
+  return null;
+}
+
 const selectorCache = new Map();
 function compileSelector(selector) {
   if (selector === '*') return () => true;
@@ -122,7 +135,24 @@ class Element {
   }
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null; }
   querySelectorAll(selector) {
-    if (selector.includes(',')) return [...new Set(selector.split(',').flatMap(s => this.querySelectorAll(s.trim())))];
+    if (selector.includes(',')) {
+      const parts = selector.split(',').map(s => s.trim());
+      if (parts.every(s => /^(?:\.[\w-]+)+$/.test(s))) {
+        // Read classes once per descendant, keeping results in selector-list
+        // order just like separate queries, including compound classes.
+        const groups = parts.map(s => s.slice(1).split('.'));
+        const found = groups.map(() => []);
+        for (const node of this.querySelectorAll('*')) {
+          const names = node.getAttribute('class')?.split(/\s+/);
+          if (!names) continue;
+          for (let i = 0; i < groups.length; i++) {
+            if (groups[i].every(name => names.includes(name))) found[i].push(node);
+          }
+        }
+        return [...new Set(found.flat())];
+      }
+      return [...new Set(parts.flatMap(s => this.querySelectorAll(s)))];
+    }
     if (selector === ':scope > svg') return this.children.filter(n => n instanceof Element && n.tagName === 'svg');
     if (selector.includes(' > ')) {
       const [parent, child] = selector.split(' > ');
@@ -144,11 +174,14 @@ class Element {
       return true;
     };
     const found = [];
-    const walk = node => { for (const child of node.children) if (child instanceof Element) { if (matches(child)) found.push(child); walk(child); } };
+    const walk = node => { for (const child of node.children) if (child instanceof Element) { if (selector === '*' || matches(child)) found.push(child); walk(child); } };
     walk(this);
     return found;
   }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  querySelector(selector) {
+    if (/^#[\w-]+$/.test(selector)) return findId(this, selector.slice(1));
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
   insertAdjacentHTML(position, html) {
     assertSelector(position === 'afterbegin', position);
     const fragment = new Element(); fragment.innerHTML = html;

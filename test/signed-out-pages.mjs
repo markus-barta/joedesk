@@ -8,7 +8,7 @@ import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+import { builders, findId, htmlDocument } from './fixtures/preview-dom.mjs';
 import { reasons, authShapes, widths, screens, pageFixture, dirtyPreview, authResponse, renderedSnapshot, assertSignedOutPage, retainedDocument, blame } from './fixtures/signed-out-cases.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
 const { boardSession } = await import('../public/joe/transport.js');
@@ -54,8 +54,10 @@ function visible(node, width) {
 // preview DOM otherwise walks the whole tree once per ID and once per class
 // in each selector list. Rebuild after every interaction, even when frozen.
 function snapshotDocument(doc, elements = doc.querySelectorAll('*')) {
-  const ids = new Map(), classes = new Map();
+  const ids = new Map(), classes = new Map(), dialogs = [], frozen = [];
   for (const node of elements) {
+    if (node.tagName === 'dialog' && node.hasAttribute('open')) dialogs.push(node);
+    if (node.hasAttribute('data-frozen')) frozen.push(node);
     const id = node.id;
     if (id && !ids.has(id)) ids.set(id, node);
     const names = node.getAttribute('class');
@@ -70,6 +72,8 @@ function snapshotDocument(doc, elements = doc.querySelectorAll('*')) {
     getElementById: id => ids.get(id) ?? null,
     querySelectorAll(selector) {
       if (selector === '*') return elements;
+      if (selector === 'dialog[open]') return dialogs;
+      if (selector === '[data-frozen]') return frozen;
       // Preserve the preview DOM's selector-list order and deduplication.
       if (!/^#app \.[\w-]+(?:, #app \.[\w-]+)*$/.test(selector)) return doc.querySelectorAll(selector);
       const matches = selector.split(', ').flatMap(part => classes.get(part.slice('#app .'.length)) ?? []);
@@ -129,18 +133,6 @@ async function preview(t, width, shape = '401', populated = true, { html = index
     catch (failure) { throw new AggregateError([error, failure], 'Signed-out preview setup and cleanup failed'); }
     throw error;
   }
-}
-
-// The preview DOM implements getElementById via querySelectorAll. While
-// rendering, stop at the first live match without caching detached controls.
-function findId(root, id) {
-  for (const child of root.children) {
-    if (!child?.children) continue;
-    if (child.id === id) return child;
-    const match = findId(child, id);
-    if (match) return match;
-  }
-  return null;
 }
 
 async function openPreview(width, shape, populated, html, cleanup) {
@@ -325,6 +317,8 @@ if (workerData?.pageMatrix) {
   const { width, shape } = workerData.pageMatrix;
   parentPort.postMessage(await runPageMatrix(width, shape));
 } else {
+  await import('./preview-dom-speed.mjs');
+
   test('a failed preview setup restores the session, globals and Results selection immediately', async () => {
     const session = boardSession.signedOut, selection = { ...R.RS };
     const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -347,6 +341,13 @@ if (workerData?.pageMatrix) {
     check();
     host.innerHTML = '<span id="inserted" class="sec-head sec-head">changed</span>';
     assert.notEqual(p.doc.getElementById('inserted'), inserted);
+    check();
+    host.insertAdjacentHTML('afterbegin', '<dialog id="inserted" open data-frozen></dialog><div open></div>');
+    const dialog = p.doc.getElementById('inserted');
+    assert.equal(dialog.tagName, 'dialog');
+    check();
+    dialog.removeAttribute('open');
+    dialog.removeAttribute('data-frozen');
     check();
   });
 
