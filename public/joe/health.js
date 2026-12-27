@@ -262,7 +262,7 @@ export function boardDiagnostics(states, feeds, now) {
   else if (receipt === null) problems.push(`${capital(cellReason(ageReason))} · age unknown.`);
   else if (feeds.data.reason === 'refresh_failed' || feeds.data.reason === 'route_not_found') problems.push(`The board could not load new numbers (${cellReason(feeds.data.reason, states)}); it shows the last good numbers.`);
   else if (feeds.data.reason) problems.push(`The last update was not used (${cellReason(feeds.data.reason, states)}); the board shows the last good numbers.`);
-  if (frozen > receipt && frozen >= STALE_AFTER_S) problems.push(`The numbers have not changed for ${age(frozen)}, although updates arrive.`);
+  if (frozen > receipt && frozen >= STALE_AFTER_S) problems.push(`The numbers have not changed for ${age(frozen)}. The board last received a snapshot ${age(receipt)} ago.`);
   else if (receipt >= STALE_AFTER_S) problems.push(`The data is ${age(receipt)} old.`);
   if (states.paperAccount?.state === 'broken') problems.push(`The paper account total is unavailable (${cellReason(states.paperAccount.reason, states)})${states.paperAccount.value ? '; the value shown is the last good one' : ''}.`);
   for (const [field, label] of [['equity', 'Desks’ money'], ['totalPnl', 'Since start']]) {
