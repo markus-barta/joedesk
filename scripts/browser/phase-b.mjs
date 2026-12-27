@@ -4,6 +4,7 @@ import { checkPointer, configure, navigate, runBoth, settle, waitFor, waitForBoa
 import { readAfterPaint, WIDE_FONT } from './gate.mjs';
 import { clickDeskDisclosures, readDeskRects } from './desk-disclosures.mjs';
 import { ingress, at, advance } from './board.mjs';
+import { readBoardRefresh } from './board-run.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../../fixtures/phase-b.json', import.meta.url)));
 // Prepare ingress once. Parse a private copy for every actual push, including
@@ -32,17 +33,9 @@ export function deskRankingInitial(index) {
   return data;
 }
 
-// Only state.json changes in these Desk fixtures. A manual refresh
-// normally resolves with the change already rendered.
-// Start both frames only once it is visible. A late render gets the full
-// wait and its own paint, without sending the refresh again.
+// Only state.json changes in these Desk fixtures.
 export async function readPhaseBRefresh(page, ready, probe) {
-  const result = await readAfterPaint(page, `
-    await window.__joedesk.refresh('state');
-    if (!(${ready})) return null`, `[${probe}]`);
-  if (result !== null) return result[0];
-  await waitFor(page, ready);
-  return readAfterPaint(page, '', probe);
+  return readBoardRefresh(page, ready, probe, 'state');
 }
 
 const orderIs = ids => `Array.from(document.querySelector('.desk-grid')?.children ?? [], e => e.id).join() === ${JSON.stringify(ids)}`;

@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { dragAccountStrip, readAccountRanges } from '../scripts/browser/account-hero.mjs';
-import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines } from '../scripts/browser/board-run.mjs';
+import { boardBatches, closeBoardRun, configure, deskVisits, fixedBoardWidths, hoverTerm, probeStateLines, readBoardRefresh, readSweepLayout } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
-import { functionalWaits, MOUSE, pointerMedia, settle, TOUCH } from '../scripts/browser/shots.mjs';
+import { clickDeskDisclosures } from '../scripts/browser/desk-disclosures.mjs';
+import { openResultsBoard } from '../scripts/browser/results.mjs';
+import { functionalWaits, load as loadPage, MOUSE, pointerMedia, runBoth, settle, TOUCH, withCleanup } from '../scripts/browser/shots.mjs';
 
 test('P3 validates the complete group inventory before opening Chrome and rejects empty deferred runs', () => {
   const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
@@ -35,6 +37,86 @@ test('account strip drag always releases at the last confirmed point and retains
     assert.deepEqual(events.at(-1), ['mouseReleased', fail ? 60 : 10]);
     assert.equal(events.length, fail ? 5 : 9);
   }
+});
+
+test('P3 refresh reads every feed once, then samples after two frames even on a late render', async () => {
+  for (const late of [false, true]) {
+    const events = [];
+    let ready = !late;
+    const page = { evaluate(source) {
+      events.push('call');
+      return runInNewContext(source, {
+        window: { __joedesk: { async refresh(...args) {
+          assert.deepEqual(args, []);
+          await Promise.resolve();
+          events.push('refresh');
+        } } },
+        ready() { events.push('ready'); const value = ready; ready = true; return value; },
+        requestAnimationFrame(fn) { events.push('frame'); fn(); },
+        setTimeout(fn, delay) { events.push(delay); fn(); },
+        probe() { events.push('probe'); return null; },
+      });
+    } };
+    assert.equal(await readBoardRefresh(page, 'ready()', 'probe()'), null);
+    assert.deepEqual(events, ['call', 'refresh', 'ready', ...(late ? ['call', 'ready', 'call'] : []),
+      'frame', 'frame', 0, 'probe']);
+  }
+});
+
+test('expanded Desk opens the real controls before its paint, while first screens stay collapsed', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const load = runInNewContext(source.slice(source.indexOf('async function load('), source.indexOf('async function go(')) + 'load',
+    { loadPage, openResultsBoard, settle, clickDeskDisclosures });
+  const events = [], url = 'http://fixture/joe/';
+  const context = {
+    location: new URL('about:blank'),
+    document: {
+      readyState: 'complete', documentElement: { dataset: { ready: '1' } }, body: { dataset: { screen: 'desk' } },
+      fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
+      querySelectorAll: () => [{ getAttribute: () => 'false', click() { events.push('open'); } }],
+    },
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, delay) { events.push(delay); fn(); },
+  };
+  const page = {
+    s(method, params) {
+      if (method === 'Page.navigate') {
+        context.location = new URL(params.url);
+        events.push(params.url);
+      }
+    },
+    evaluate: source => runInNewContext(source, context),
+  };
+  functionalWaits(page);
+  await load(page, url, 'desk', { details: false });
+  assert.deepEqual(events.splice(0), [url + '#desk', 'fonts', 'frame', 'frame', 0]);
+  await load(page, url);
+  assert.deepEqual(events, ['about:blank', url + '#desk', 'fonts', 'open', 'frame', 'frame', 0]);
+});
+
+test('term hover stops at the current visible ordinal and never reuses a stale node or style', () => {
+  const seen = [], caches = new Set();
+  const term = (name, left) => ({
+    dataset: { term: name }, scrollIntoView({ block }) { assert.equal(block, 'center'); seen.push('scroll ' + name); },
+    getBoundingClientRect: () => ({ left, top: 20, width: 10, height: 6 }),
+  });
+  const terms = [term('same', 0), term('hidden', 10), term('same', 20), term('last', 30)];
+  const context = {
+    Map, document: { querySelectorAll: () => terms },
+    __audit: { visible(t, styles) {
+      assert.ok(styles instanceof Map);
+      caches.add(styles);
+      seen.push(t.dataset.term);
+      return t.dataset.term !== 'hidden';
+    } },
+  };
+  const hover = index => structuredClone(runInNewContext(`(${hoverTerm})('[data-term]', ${index})`, context));
+  assert.deepEqual(hover(1), { term: 'same', x: 25, y: 23 });
+  assert.deepEqual(seen.splice(0), ['same', 'hidden', 'same', 'scroll same']);
+  terms[2] = term('new', 40);
+  assert.deepEqual(hover(1), { term: 'new', x: 45, y: 23 });
+  assert.equal(caches.size, 2);
+  assert.throws(() => hover(3), /Missing visible term/);
 });
 
 test('account range failures name the missing control without spending frames on later ranges', async () => {
@@ -101,7 +183,7 @@ test('a synchronous store failure cannot skip siblings or mask other teardown fa
 test('P3 overlaps both frames with resize only at the new size and still reads each pointer twice', async () => {
   const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
   const start = source.indexOf('let previous;', source.indexOf("if (run('sweep'))"));
-  const loop = source.slice(start, source.indexOf("if (screen === 'desk') await setDeskDisclosures", start));
+  const loop = source.slice(start, source.indexOf('const r = await page.evaluate(probe)', start));
   const events = [], fail = { pointer: [] };
   let pointer = MOUSE;
   const context = {
@@ -126,7 +208,7 @@ test('P3 overlaps both frames with resize only at the new size and still reads e
   };
   functionalWaits(page);
   await runInNewContext(`(async () => { ${loop} events.push('audit'); } })()`, {
-    page, events, configure, pointerMedia, settle, TOUCH, MOUSE, fail, theme: 'light', widths: [390, 400, 410, 701, 710],
+    page, events, configure, pointerMedia, runBoth, settle, TOUCH, MOUSE, fail, theme: 'light', widths: [390, 400, 410, 701, 710],
   });
   const paint = ['frame', 'frame', 0];
   assert.deepEqual(events, [
@@ -137,6 +219,12 @@ test('P3 overlaps both frames with resize only at the new size and still reads e
     ...paint, 710, MOUSE, MOUSE, 'audit',
   ]);
   assert.deepEqual(fail.pointer, []);
+  const resize = Error('metrics'), paintFailure = Error('paint');
+  await assert.rejects(runInNewContext(`(async () => { ${loop} } })()`, {
+    page, configure: async (_, { width }) => { if (width === 400) throw resize; },
+    settle: async (_, action, viewport) => { if (viewport) throw paintFailure; },
+    pointerMedia: () => TOUCH, runBoth, TOUCH, MOUSE, fail, theme: 'light', widths: [390, 400],
+  }), { errors: [resize, paintFailure] });
 });
 
 test('P3 resizes and verifies every width, configuring media on entry and pointer changes', async () => {
@@ -174,6 +262,45 @@ test('P3 resizes and verifies every width, configuring media on entry and pointe
   await configure(page, viewport(390), 'light', { scale: 3 });
   assert.deepEqual(metrics.at(-1), { ...viewport(390), deviceScaleFactor: 3 });
   assert.equal(themes.at(-1), 'light');
+});
+
+test('every sweep reads the current view and measures again, waiting for any disclosure changes', async () => {
+  const events = [], light = { labels: ['test'] };
+  let font = '', dark = false, open = false, curve = false;
+  const document = {
+    body: { dataset: { screen: 'desk' } },
+    documentElement: { dataset: {}, style: { getPropertyValue: key => key === '--font' && font } },
+    getElementById: id => ({ hidden: id === 'resultsSummary' ? curve : !curve }),
+  };
+  const read = screen => runInNewContext(`(${readSweepLayout})(480, 'light', null, screen, light, disclose)`, {
+    document, innerWidth: 390, light, screen,
+    disclose(value) { assert.equal(value, true); events.push('disclose'); const changed = !open; open = true; return changed; },
+    matchMedia: () => ({ matches: dark }),
+    requestAnimationFrame(fn) { events.push('frame'); fn(); },
+    setTimeout(fn, ms) { events.push(ms); fn(); },
+    __audit: { sweep(compact, data) {
+      assert.equal(compact, 480);
+      assert.equal(data, light);
+      events.push('audit');
+      return events.length;
+    } },
+  });
+  assert.equal(await read('desk'), 5);
+  assert.equal(await read('desk'), 7);
+  assert.deepEqual(events.splice(0), ['disclose', 'frame', 'frame', 0, 'audit', 'disclose', 'audit']);
+  document.body.dataset.screen = 'results';
+  await read('results');
+  await assert.rejects(read('history'), /Unexpected sweep view/);
+  curve = true;
+  await read('history');
+  await assert.rejects(read('results'), /Unexpected sweep view/);
+  await assert.rejects(read('settings'), /Unexpected sweep view/);
+  dark = true;
+  await assert.rejects(read('history'), /Unexpected sweep view/);
+  dark = false;
+  font = 'wide';
+  await assert.rejects(read('history'), /Unexpected sweep view/);
+  assert.deepEqual(events, ['audit', 'audit']);
 });
 
 test('fixed P3 boards reload at pointer and theme boundaries and settle every live resize', async () => {
@@ -227,12 +354,70 @@ test('a failed live resize cannot reuse an unconfirmed viewport on retry', async
   assert.deepEqual([loads, themes], [3, 3]);
 });
 
+test('Desk revisits restore the live board and reload at the phone boundary or after a failed handoff', async () => {
+  const url = 'http://fixture/joe/', location = new URL(url + '#desk'), events = [];
+  let frozen = false;
+  const document = {
+    body: { dataset: { screen: 'desk' } },
+    getElementById: () => ({ hasAttribute: () => frozen }),
+    fonts: { get ready() { events.push('fonts'); return Promise.resolve(); } },
+    querySelectorAll(selector) {
+      if (selector === '[data-go="desk"]') return [{ click() {
+        events.push('desk'); location.hash = 'desk'; document.body.dataset.screen = 'desk';
+      } }];
+      assert.equal(selector, '[data-desk-disclosure]');
+      return [{ getAttribute: () => 'false', click() { events.push('open'); } }];
+    },
+  };
+  let pointer = MOUSE;
+  const page = {
+    s(method, params) {
+      if (method === 'Emulation.setTouchEmulationEnabled') pointer = params.enabled ? TOUCH : MOUSE;
+      if (method === 'Input.dispatchMouseEvent') events.push('mouse');
+    },
+    evaluate(source) {
+      if (source.includes('matchMedia')) { events.push(pointer); return pointer; }
+      return runInNewContext(source, {
+        location, document, __audit: { visible: () => true },
+        window: { scrollTo: () => events.push('top'), __joedesk: { refresh: kind => events.push(kind) } },
+        requestAnimationFrame(fn) { events.push('frame'); fn(); },
+        setTimeout(fn, delay) { events.push(delay); fn(); },
+      });
+    },
+  };
+  functionalWaits(page);
+  const visit = deskVisits(page, url, (p, target, screen) => {
+    assert.equal(p, page);
+    assert.equal(target, url);
+    events.push('load ' + screen);
+    location.href = url + '#desk';
+  });
+  const desktop = { width: 1440, height: 900, mobile: false }, phone = { width: 390, height: 844, mobile: true };
+  await visit(desktop, 'light');
+  document.body.dataset.screen = 'results';
+  location.hash = 'results';
+  await visit({ ...desktop, width: 1024 }, 'dark');
+  await visit(phone, 'light');
+  await visit(phone, 'dark');
+  const repaint = ['top', 'state', 'fonts', 'open', 'frame', 'frame', 0];
+  assert.deepEqual(events.splice(0), [MOUSE, 'load desk', MOUSE, 'mouse', 'desk', ...repaint,
+    TOUCH, 'load desk', TOUCH, 'mouse', ...repaint]);
+  for (const reason of ['signed out', 'wrong board']) {
+    frozen = reason === 'signed out';
+    if (!frozen) location.href = 'http://other/joe/#desk';
+    await assert.rejects(visit(phone, 'dark'), /Desk did not reopen|Unexpected board/);
+    await visit(phone, 'dark');
+    assert.deepEqual(events.splice(0), [TOUCH, 'mouse', TOUCH, 'load desk']);
+  }
+});
+
 test('a P3 route never leaves the Fetch handler attached after setup or teardown fails', async () => {
   const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('async function route('), source.indexOf('const STATE_BOXES'));
   const handlers = new Set();
   for (const failSetup of [true, false]) {
     const route = runInNewContext(code + 'route', {
+      withCleanup,
       browser: { on: handler => handlers.add(handler), off: handler => handlers.delete(handler) },
       page: { setFetch(patterns) { if (Boolean(patterns) === failSetup) throw Error('fetch failed'); } },
     });
@@ -247,6 +432,34 @@ test('a P3 route never leaves the Fetch handler attached after setup or teardown
   }
 });
 
+test('P3 rolls back a partially enabled route and shares one teardown across repeated callers', async () => {
+  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+  const code = source.slice(source.indexOf('async function route('), source.indexOf('const STATE_BOXES'));
+  const enable = Error('enable'), disable = Error('disable');
+  for (const partial of [true, false]) {
+    const events = [];
+    const { route, activeRoutes } = runInNewContext(code + '({ route, activeRoutes })', {
+      withCleanup, AggregateError,
+      browser: { on() { events.push('on'); }, off() { events.push('off'); } },
+      page: { async setFetch(patterns) {
+        events.push(patterns ? 'enable' : 'disable');
+        if (patterns && partial) throw enable;
+        if (!patterns) throw disable;
+      } },
+    });
+    const install = route([{ path: 'state.json' }]);
+    if (partial) await assert.rejects(install, { errors: [enable, disable] });
+    else {
+      const release = await install;
+      const first = release();
+      assert.equal(first, release());
+      await assert.rejects(first, error => error === disable);
+    }
+    assert.deepEqual(events, ['on', 'enable', 'disable', 'off']);
+    assert.equal(activeRoutes.size, 0);
+  }
+});
+
 test('a failed P3 fixture releases its active interception before closing the browser and stores', async () => {
   const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
   const routes = source.slice(source.indexOf('async function route('), source.indexOf('const STATE_BOXES'));
@@ -258,7 +471,7 @@ test('a failed P3 fixture releases its active interception before closing the br
     await route([{path:'history.json'}]);
     ${teardown}
   })()`, {
-    browser, page: { setFetch(patterns) { if (!patterns) throw cleanup; } },
+    browser, withCleanup, page: { setFetch(patterns) { if (!patterns) throw cleanup; } },
     boards: [{ close() { events.push('board'); } }], workers: { join() { events.push('join'); } },
     timing: { enter() {} }, runErrors: [failure], closeBoardRun,
   }), { errors: [failure, cleanup] });

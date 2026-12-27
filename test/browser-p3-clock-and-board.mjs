@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { at, coupledUnavailable, fixture, ingress, singleMissingDesk, startBoard, valid } from '../scripts/browser/board.mjs';
-import { closeBoardRun, withFixtureClock } from '../scripts/browser/board-run.mjs';
+import { closeBoardRun, reloadSignedOut, withFixtureClock, withPendingHistory } from '../scripts/browser/board-run.mjs';
 import { heroWordingFixtures } from '../scripts/browser/hero-wording-fixtures.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 
@@ -106,6 +106,84 @@ test('a failed fixture unregisters the document clock before reporting its error
     assert.deepEqual(error.errors, [load, cleanup]);
     return true;
   });
+});
+
+test('slow History resumes the intercepted read, removes its deadline and restores routing on failure', async t => {
+  const probe = Error('probe'), resume = Error('continue request'), release = Error('disable');
+  const events = [];
+  let hold, timer;
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    assert.equal(delay, 15000);
+    timer = callback;
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', id => {
+    assert.equal(id, timer);
+    timer = undefined;
+  });
+  for (const mode of ['early', 'late', 'navigation failure', 'timeout', 'all fail']) {
+    const pending = withPendingHistory(([rule]) => {
+      assert.equal(rule.path, 'history.json');
+      hold = () => rule.hold(async () => {
+        await Promise.resolve();
+        events.push('resume');
+        if (mode === 'all fail') throw resume;
+      });
+      return () => { events.push('release'); if (mode === 'all fail') throw release; };
+    }, () => {
+      events.push('navigate');
+      if (mode === 'late') setImmediate(hold);
+      else if (mode === 'timeout') setImmediate(() => timer());
+      else hold();
+      if (mode === 'navigation failure') throw probe;
+    }, () => {
+      events.push('observe');
+      assert.equal(timer, undefined);
+      if (mode === 'all fail') throw probe;
+      return 'observed';
+    });
+    if (mode === 'timeout') await assert.rejects(pending, /History request was not intercepted/);
+    else if (mode === 'navigation failure') await assert.rejects(pending, error => error === probe);
+    else if (mode === 'all fail') await assert.rejects(pending, error => {
+      assert.deepEqual(error.errors[0].errors, [probe, resume]);
+      assert.equal(error.errors[1], release);
+      return true;
+    });
+    else assert.equal(await pending, 'observed');
+    assert.equal(timer, undefined);
+    const middle = mode === 'timeout' ? [] : mode === 'navigation failure' ? ['resume'] : ['observe', 'resume'];
+    assert.deepEqual(events.splice(0), ['navigate', ...middle, 'release']);
+  }
+});
+
+test('a sign-in reload cannot finish on the previous reload or before the new board starts', async t => {
+  const polls = [];
+  let click, clicks = 0;
+  const context = {
+    window: { __joedesk: { refresh() {} } },
+    document: {
+      documentElement: { dataset: { ready: '1' } },
+      querySelector(selector) {
+        assert.equal(selector, '#signedOutBanner [data-sign-in-reload]');
+        return { click() { clicks++; context.window = {}; } };
+      },
+      getElementById: () => ({ hidden: false }),
+    },
+    performance: { getEntriesByType: () => [{ type: 'reload' }] },
+    setTimeout(fn, delay) { assert.equal(delay, 0); click = fn; },
+  };
+  t.mock.method(globalThis, 'setTimeout', fn => setImmediate(fn));
+  await reloadSignedOut({ evaluate(source) {
+    const result = runInNewContext(source, context);
+    if (source.startsWith('Boolean(')) {
+      polls.push(result);
+      if (polls.length === 1) click();
+      else context.window.__joedesk = { refresh() {} };
+    }
+    return result;
+  } });
+  assert.deepEqual(polls, [false, false, true]);
+  assert.equal(clicks, 1);
 });
 
 test('all five derived Desk snapshots are independent and use the same receipt and observation times', () => {

@@ -4,13 +4,14 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext, Script } from 'node:vm';
 import { accountScenario, largeScenario, NOW, preflightSnapshot, scenario } from '../scripts/browser/board.mjs';
-import { fixedBoardWidths, withDocumentScript } from '../scripts/browser/board-run.mjs';
+import { fixedBoardWidths, readSweepLayout, withDocumentScript } from '../scripts/browser/board-run.mjs';
+import { clickDeskDisclosures } from '../scripts/browser/desk-disclosures.mjs';
 import { captureHeaderCrop } from '../scripts/browser/header-crop.mjs';
 import { readHistoryState } from '../scripts/browser/history-controls.mjs';
 import { mixedDesksOk } from '../scripts/browser/phase-b.mjs';
 import { switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
 import { afterStableLayout } from '../scripts/browser/settled-layout.mjs';
-import { functionalWaits, MOUSE, THEMES, TOUCH } from '../scripts/browser/shots.mjs';
+import { functionalWaits, MOUSE, runBoth, THEMES, TOUCH } from '../scripts/browser/shots.mjs';
 import { parseBoardSweepArgs, createBoardSweepPlan, boardSweepErrors, boardSweepTable } from '../scripts/board-sweep-plan.mjs';
 
 const p3 = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
@@ -130,20 +131,41 @@ test('Board sweep: actual-count reconciliation rejects missing/extra checks, cap
 // no browser, server, clock delay or artifact directory is needed.
 async function executeSweep(mode) {
   const sweepPlan = plan(mode), results = [], shots = [], sweepErrors = [], observed = [];
-  let viewport, theme, wide = false, screen = 'desk';
+  let viewport, theme, font = '', screen = 'desk';
+  const loads = [], refreshes = [], probes = new Map();
+  const browser = {
+    document: {
+      documentElement: { dataset: {}, style: {
+        setProperty: (_, value) => { font = value; }, getPropertyValue: () => font,
+      } },
+      fonts: { ready: Promise.resolve() },
+      body: { get dataset() { return { screen: screen === 'history' ? 'results' : screen }; } },
+      getElementById: id => ({ hidden: id === 'resultsSummary' ? screen === 'history' : screen !== 'history' }),
+      querySelectorAll: () => [],
+    },
+    matchMedia: () => ({ matches: theme === 'dark' }),
+    window: { __joedesk: { refresh: kind => refreshes.push(kind) } },
+    __audit: { sweep(limit, light) {
+      assert.equal(limit, compact);
+      assert.equal(Boolean(light), screen === 'desk');
+      observed.push(`${theme}/${Boolean(font)}/${screen}/${viewport.width}`);
+      return { scroll: viewport.width, inner: viewport.width, past: [], header: [], nav: true, targets: [], icons: [], overlaps: [], labels: [], cards: [] };
+    } },
+  };
   const context = { sweepPlan, results, shots, sweepErrors, sweepRan: false, COMPACT: compact,
     THEMES, WIDE_FONT: 'wide', VIEWPORTS: [{ width: 1440 }], NOW: 'fixture', HEALTH_LINES: ['a', 'b', 'c', 'd'],
     boardSweepErrors, run: name => name === 'sweep', scenario: () => ({ snapshot: {}, history: {} }), at: () => 'fixture',
     fmt: { age: () => 'fixture' }, newBoard: async () => ({ setNow() {}, push: async () => ({ status: 200 }), url: 'fixture' }),
-    configure: async (_, v, t) => { viewport = v; theme = t; }, load: async (_, __, s) => { screen = s; wide = false; },
-    go: async (_, s) => { screen = s; }, settle: async () => {}, setDeskDisclosures: async () => {}, TOUCH: 'touch', MOUSE: 'mouse',
+    configure: async (_, v, t) => { viewport = v; theme = t; },
+    load: async (_, __, s) => { screen = s; font = ''; loads.push([viewport.width, theme, screen]); },
+    go: async (_, s) => { screen = s; }, runBoth, readSweepLayout, clickDeskDisclosures,
+    settle: async (_, action) => { if (action) await runInNewContext(`(async () => { ${action} })()`, browser); },
+    TOUCH: 'touch', MOUSE: 'mouse',
     pointerMedia: async () => viewport.width <= 700 ? 'touch' : 'mouse',
     page: { evaluate: async source => {
-      if (source.startsWith('__audit.sweep(')) {
-        observed.push(`${theme}/${wide}/${screen}/${viewport.width}`);
-        return { scroll: viewport.width, inner: viewport.width, past: [], header: [], nav: true, targets: [], icons: [], overlaps: [], labels: [], cards: [] };
-      }
-      if (source.includes("setProperty('--font'")) wide = true;
+      if (!source.includes('__audit.sweep(')) return; // staged final screenshot
+      if (!probes.has(source)) probes.set(source, runInNewContext(`() => ${source}`, browser));
+      return probes.get(source)();
     } },
     check: (ac, name, ok) => results.push({ ac, name, ok }),
     shot: async (_, __, name) => shots.push(name),
@@ -156,6 +178,9 @@ async function executeSweep(mode) {
   assert.ok(results.every(r => r.ok));
   assert.ok(results.some(r => r.name === 'sweep light desk: no horizontal page scroll at any of 109 widths from 360 to 1440 px'), 'retain the existing grid-based check name');
   assert.equal(shots.length, sweepPlan.screenshots);
+  assert.deepEqual(loads, [[1440, 'light', 'desk'], [490, 'light', 'desk'], [600, 'dark', 'settings'],
+    [820, 'light', 'desk'], [880, 'dark', 'history'], [1120, 'light', 'desk'], [490, 'light', 'desk']]);
+  assert.deepEqual(refreshes, ['state', 'state', 'state']);
   assert.deepEqual(sweepErrors, []);
   assert.deepEqual(observed, keys(sweepPlan));
   return { results, shots };
