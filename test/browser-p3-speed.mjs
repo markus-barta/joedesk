@@ -3,22 +3,114 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { dragAccountStrip, readAccountRanges } from '../scripts/browser/account-hero.mjs';
+import { checkBoardPrivacy, checkBoardRequests } from '../scripts/browser/board-requests.mjs';
 import { boardBatches, closeBoardRun, configure, deskVisits, fixedBoardWidths, hoverTerm, probeStateLines, readBoardRefresh, readSweepLayout } from '../scripts/browser/board-run.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { clickDeskDisclosures } from '../scripts/browser/desk-disclosures.mjs';
 import { openResultsBoard } from '../scripts/browser/results.mjs';
 import { functionalWaits, load as loadPage, MOUSE, pointerMedia, runBoth, settle, TOUCH, withCleanup } from '../scripts/browser/shots.mjs';
+// The package job runs this entry point. Include the independent route and method cases too.
+import './browser-p3-requests.mjs';
+
+const p3 = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
+const filter = p3.slice(p3.indexOf('const ONLY ='), p3.indexOf('const joeDirectory ='));
 
 test('P3 validates the complete group inventory before opening Chrome and rejects empty deferred runs', () => {
-  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
-  const filter = source.slice(source.indexOf('const ONLY ='), source.indexOf('const joeDirectory ='));
   const select = (only, defer) => runInNewContext(filter + '[...groups]', {
     process: { env: { JOED_P3_ONLY: only, JOED_DEFER_BUDGET: defer } },
   });
-  const inventory = [...new Set([...source.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]))].sort();
+  const inventory = [...new Set([...p3.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]))].sort();
   assert.deepEqual([...select('design, budget', '1')].sort(), inventory);
   assert.throws(() => select('fixtures, typo'), /Unknown JOED_P3_ONLY groups: typo/);
   assert.throws(() => select('budget', '1'), /deferred budget/);
+});
+
+// Run the real selector and the entire tail (privacy, join, budget, final
+// checks). Stand in for earlier workloads with their actual group selections.
+const privacyStart = p3.lastIndexOf("if (run('design'))", p3.indexOf('await workers.join()'));
+const earlierGroups = [...p3.slice(0, privacyStart).matchAll(/if \(run\('([^']+)'\)\)/g)].map(m => m[1]);
+const requestChecks = `(async () => {
+  ${filter}
+  ${p3.slice(p3.indexOf('const pendingGroups'), p3.indexOf('let browser, page'))}
+  for (const name of earlierGroups) run(name);
+  ${p3.slice(privacyStart, p3.indexOf('\n} catch (error)', privacyStart))}
+})()`;
+const stateRead = { url: 'http://127.0.0.1:8080/joe/state.json', method: 'GET' };
+const workerPost = { ...stateRead, method: 'POST', worker: true };
+
+async function runRequestChecks({ only, defer, worker, before = [], navigation = [], capture = [], budget = [stateRead] }) {
+  const checks = [], groups = [], shots = [], requests = before.slice();
+  const document = {
+    documentElement: { dataset: { ready: 'private' } },
+    getElementById: id => ({ privateGate: { hidden: false, innerText: 'Joe lives at home.' }, app: { hidden: true } })[id],
+  };
+  await runInNewContext(requestChecks, {
+    process: { env: { JOED_P3_ONLY: only, JOED_DEFER_BUDGET: defer ? '1' : '0', TZ: 'UTC' } },
+    earlierGroups, timing: { enter: name => groups.push(name) },
+    workers: { worker: Boolean(worker), owns: name => !worker || name === worker, join() { groups.push('join'); } },
+    checkBoardPrivacy, checkBoardRequests,
+    check(ac, name, ok) { checks.push([groups.at(-1), ac, ok]); },
+    page: { requests, evaluate: code => runInNewContext(code, { document }) },
+    board: { port: 8080 }, VIEWPORTS: [null, null, { width: 390 }],
+    configure() { requests.push(stateRead); }, // A poll from the previous board.
+    navigate(_, url) {
+      assert.ok(url === 'http://joedesk.example.test:8080/joe/');
+      requests.push({ method: 'GET', url }, ...navigation);
+    },
+    waitFor(_, expression) { assert.ok(runInNewContext(expression, { document })); },
+    async shot(_, viewport, name) {
+      await Promise.resolve();
+      requests.push(...capture);
+      shots.push([viewport.width, name]);
+    },
+    budgetTrace: null, functionalWaits() {}, newBoard() {}, CI_GUARD: {}, probeSource: {},
+    runBudget() { requests.push(...budget); }, reportCalibration() {}, PROBE_CALIBRATION: {},
+    ACTOR: 'fixture', fetch() { return { status: 404 }; },
+  });
+  return { checks, groups, shots };
+}
+
+test('P3 privacy includes attempted reads on navigation and during capture, excluding earlier polls and later budget reads', async () => {
+  assert.ok(p3.includes("hostRules: 'MAP joedesk.example.test 127.0.0.1'"));
+  const design = { only: 'design,budget', before: Array(101).fill(stateRead) };
+  const good = await runRequestChecks(design);
+  assert.deepEqual(good.groups, ['design', 'design', 'join', 'budget', 'design']);
+  assert.deepEqual(good.shots, [[390, '390-light-privacy']]);
+  assert.deepEqual(good.checks, ['privacy', 'AC-5', 'AC-34', 'AC-34', 'AC-34'].map(ac => ['design', ac, true]));
+  for (const path of ['results.json', 'history-continuity.json', 'fleet-config/actions.json', 'board-settings.json']) {
+    const url = `http://joedesk.example.test:8080/joe/${path}?attempt=1`;
+    for (const phase of ['navigation', 'capture']) {
+      const { checks, shots } = await runRequestChecks({ ...design, [phase]: [{ method: 'GET', url, worker: phase === 'capture' }] });
+      assert.deepEqual(checks, [['design', 'privacy', false], ...good.checks.slice(1)], path);
+      assert.deepEqual(shots, good.shots);
+    }
+  }
+  for (const mutation of [{ before: [workerPost, ...design.before] }, { budget: [workerPost] }]) {
+    const { checks } = await runRequestChecks({ ...design, ...mutation });
+    assert.deepEqual(checks.filter(row => !row[2]), [['design', 'AC-5', false]]);
+  }
+});
+
+test('the design owner keeps its higher AC-5 minimum even when budget is deferred', async () => {
+  for (const total of [100, 101]) {
+    // The final poll and the privacy navigation add two more requests.
+    const before = Array(total - 2).fill(stateRead);
+    const { checks } = await runRequestChecks({ only: 'design,budget', defer: true, before });
+    assert.deepEqual(checks.filter(([, ac]) => ac === 'AC-5'), [['design', 'AC-5', total > 100]]);
+  }
+});
+
+test('each filtered parent, functional worker and isolated budget has one network AC-5 over its own traffic', async () => {
+  for (const selection of [{ only: 'sweep' }, { only: 'fixtures' }, { only: 'history' },
+    { only: 'sweep,budget', defer: true }, { worker: 'sweep' }, { only: 'budget' }]) {
+    for (const [traffic, ok] of [[[stateRead], true], [[stateRead, workerPost], false], [[], false]]) {
+      const run = await runRequestChecks({ ...selection, [selection.only === 'budget' ? 'budget' : 'before']: traffic });
+      assert.deepEqual(run.checks, [['network', 'AC-5', ok]]);
+      assert.deepEqual(run.shots, []);
+      assert.deepEqual(run.groups, selection.only === 'budget' ? ['join', 'budget', 'network']
+        : [selection.worker ?? selection.only.split(',')[0], 'join', 'network']);
+    }
+  }
 });
 
 test('account strip drag always releases at the last confirmed point and retains both failures', async () => {
