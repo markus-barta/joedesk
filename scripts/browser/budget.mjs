@@ -31,6 +31,19 @@ export function decideTaskGuard(firstConditions, secondConditions, limits) {
 export async function runBudget({ page, newBoard, check, limits, sampleLoad = captureMachineLoad, waitForQuiet = waitForQuietHost, probe = runReferenceProbe, calibration = PROBE_CALIBRATION, runSource, traces = [] }) {
   validateCalibration(calibration);
   const validDuration = ms => Number.isFinite(ms) && ms >= 0;
+  // Every receipt matters for correctness. Only measured reads count towards
+  // the workload and supply the worker maximum.
+  const workerEvidence = (feed, timings, measured = timings) => {
+    const reason = `${feed}-worker`;
+    const reads = measured.filter(t => t.reason === reason);
+    const durations = reads.map(t => t.ms).filter(validDuration);
+    return { reads, worst: durations.length ? max(durations) : null,
+      validDurations: timings.every(t => t.reason !== reason || validDuration(t.ms)),
+      mainThread: timings.filter(t => t.reason === `${feed}-accept`).length };
+  };
+  // Keep the receipt and its attribution without logging an invalid value.
+  const taskEvent = t => (t.reason === 'history-worker' || t.reason === 'account-worker') && !validDuration(t.ms)
+    ? { ...t, ms: null } : t;
   const within = (ms, limit) => (limits.atMost ? ms <= limit : ms < limit);
   const displayMs = limit => Number.isInteger(limit) ? limit : limit.toFixed(1);
   const bound = limit => `${limits.atMost ? 'at most' : 'under'} ${displayMs(limit)} ms`;
@@ -114,20 +127,21 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     await waitFor(page, `window.__joedesk.timings.some(t => t.reason === 'history-worker')`, 30000);
     await settle(page);
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.slice(), tasks: window.__budgetTasks.snapshot(), worker: window.__joedesk.worker(), lines: document.querySelectorAll('#histChart > svg path[stroke^="var(--desk-"]').length })`);
-    const work = trace.timings.filter(x => x.reason === 'history-worker');
+    const work = workerEvidence('history', trace.timings);
     const renders = trace.timings.filter(x => ['history', 'history-range'].includes(x.reason)).map(x => x.ms);
     // Page start-up is not a poll; the tasks that count begin with History's arrival.
-    const arrived = work[0]?.at;
+    const arrived = work.reads[0]?.at;
     if (!Number.isFinite(arrived) || arrived < 0) throw new Error('Missing or invalid History worker arrival time');
-    const details = attributeBudgetTasks(trace.tasks, trace.timings, [{ name: 'cold history', start: arrived, end: Infinity }]);
+    const details = attributeBudgetTasks(trace.tasks, trace.timings.map(taskEvent), [{ name: 'cold history', start: arrived, end: Infinity }]);
     const tasks = taskEvidence(details, t => t.phases.length);
-    const row = { viewport: viewport.name, phase: `cold ${full.history.points.length} points`, workerRead: max(work.map(x => x.ms)), renders: renders.length, renderWorst: max(renders),
-      mainThreadHistory: trace.timings.filter(x => x.reason === 'history-accept').length,
+    const row = { viewport: viewport.name, phase: `cold ${full.history.points.length} points`, workerRead: work.worst, renders: renders.length, renderWorst: max(renders),
+      mainThreadHistory: work.mainThread,
       longTasks: tasks.longTasks, startup: tasks.setupTasks.map(t => t.duration),
       longTaskDetails: tasks.longTaskDetails, setupTasks: tasks.setupTasks, frameAttributionSupported: trace.tasks.hasFrames };
     return { row, checks: [
       { name: `${viewport.name}: the ${full.history.points.length}-point (8 MiB) history is read and validated in the worker and drawn`,
-        conditions: { worker: trace.worker, historyRead: work.length >= 1, noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
+        conditions: { worker: trace.worker, historyRead: work.reads.length >= 1, historyWorkerDurations: work.validDurations,
+          noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
       { name: `${viewport.name}: drawing the full 8 MiB history takes ${bound(timing.historyMs)} with no task on the page reaching ${displayMs(timing.taskMs)} ms (${limits.name})`,
         conditions: { measured: renders.length > 0, finite: renders.every(validDuration), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
     ] };
@@ -212,21 +226,19 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       { name: 'desk updates', start: deskSetup.end, end: deskEnd.end },
       { name: 'history setup', start: deskEnd.end, end: historySetup.end },
       { name: 'history updates', start: historySetup.end, end: trace.end }];
-    const details = attributeBudgetTasks(trace.tasks, [...deskSetup.timings, ...deskPhase, ...historySetup.timings, ...histPhase], windows);
+    const allTimings = [...deskSetup.timings, ...deskPhase, ...historySetup.timings, ...histPhase];
+    const details = attributeBudgetTasks(trace.tasks, allTimings.map(taskEvent), windows);
     const measured = task => task.phases.some(phase => phase === 'desk updates' || phase === 'history updates');
     // Reads and their worker time are not renders (P4 adds the closed-trade record's).
     const renders = list => list.filter(x => !/-(accept|worker)$/.test(x.reason)).map(x => x.ms);
     const deskRenders = renders(deskPhase), histRenders = renders(histPhase);
-    const measuredTimings = [...deskPhase, ...histPhase];
-    const work = measuredTimings.filter(x => x.reason === 'history-worker').map(x => x.ms);
-    const mainAccept = measuredTimings.filter(x => x.reason === 'history-accept').length;
+    const historyWork = workerEvidence('history', allTimings, [...deskPhase, ...histPhase]);
+    const accountWork = workerEvidence('account', allTimings, deskPhase);
     const historyRedraws = histPhase.filter(x => x.reason === 'history').length;
-    const accountWork = deskPhase.filter(x => x.reason === 'account-worker').map(x => x.ms);
-    const accountAccept = [...deskSetup.timings, ...measuredTimings].filter(x => x.reason === 'account-accept').length;
     const tasks = taskEvidence(details, measured);
     const row = { viewport: viewport.name, phase: 'live', deskRenders: deskRenders.length, deskWorst: max(deskRenders), historyRenders: histRenders.length, historyRedraws, historyWorst: max(histRenders),
-      workerReads: work.length, workerWorst: max(work), mainThreadHistory: mainAccept,
-      accountReads: accountWork.length, accountWorst: max(accountWork), mainThreadAccount: accountAccept,
+      workerReads: historyWork.reads.length, workerWorst: historyWork.worst, mainThreadHistory: historyWork.mainThread,
+      accountReads: accountWork.reads.length, accountWorst: accountWork.worst, mainThreadAccount: accountWork.mainThread,
       accountSnapshots: account.short.points.length, accountCloses: account.daily.days.length,
       longTasks: tasks.longTasks, windows, longTaskDetails: tasks.longTaskDetails, setupTasks: tasks.setupTasks, frameAttributionSupported: trace.tasks.hasFrames };
     const kept = await (await fetch(`${b.url}history.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
@@ -242,9 +254,11 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       { name: `${viewport.name}: no task on the page reaches ${displayMs(timing.taskMs)} ms during these updates (${limits.name})`,
         conditions: { taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
       { name: `${viewport.name}: history is read and validated in the worker, never on the page`,
-        conditions: { worker: trace.worker, historyReads: work.length >= 3, noMainThreadHistory: !mainAccept } },
+        conditions: { worker: trace.worker, historyReads: row.workerReads >= 3, historyWorkerDurations: historyWork.validDurations,
+          noMainThreadHistory: !row.mainThreadHistory } },
       { name: `${viewport.name}: the whole account's largest history (${account.short.points.length} snapshots, ${account.daily.days.length} closes) is read and converted in its worker on every Desk update, never on the page; the task budget above covers its arrival`,
-        conditions: { accountWorker: trace.accountWorker, accountReads: accountWork.length >= pushes, noMainThreadAccount: !accountAccept } },
+        conditions: { accountWorker: trace.accountWorker, accountReads: row.accountReads >= pushes, accountWorkerDurations: accountWork.validDurations,
+          noMainThreadAccount: !row.mainThreadAccount } },
       { name: `${viewport.name}: the live trace kept a near-maximum history (${kept.points.length} points, ${(kept.sizeBytes / 1048576).toFixed(2)} MiB, not compacted)`,
         conditions: { nearMaximum: kept.points.length > 7200, notCompacted: !kept.compactedThrough } },
     ] };
@@ -262,7 +276,7 @@ export function budgetTable(traces, limits, source) {
 
 | Width | Phase | Probe layout / JS (ms) | k | Applied limits patch / history / task (ms) | Ratio evidence |${remeasured ? ' Attempt | Quiet wait seconds | Quiet reached | Quiet threshold (load1) | Wait start load1 | Job wait budget before (s) | Job wait budget after (s) | Wait skipped | Skip reason | Budget state |' : ''} Desk patch worst (ms) | History draw worst (ms) | Worker read worst (ms) | Long task worst (ms) | Long tasks (≥ 50 ms) |${guard ? ` Tasks ≥ applied task limit |` : ''}
 | --- | --- | --- | --- | --- | --- |${remeasured ? ' --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |' : ''} --- | --- | --- | --- | --- |${guard ? ' --- |' : ''}
-${traces.map(r => `| ${r.viewport} | ${r.phase} | ${probeCell(r)} |${ratioCells(r, limits)}${remeasured ? ` ${r.attempt}/${r.attempts}${r.remeasured ? ' (re-measured)' : ''} |${quietWaitCells(r.quietWait)}` : ''} ${r.deskWorst?.toFixed?.(1) ?? '—'} | ${(r.historyWorst ?? r.renderWorst)?.toFixed(1)} | ${(r.workerWorst ?? r.workerRead)?.toFixed(1)} | ${r.longTasks.length ? max(r.longTasks).toFixed(1) : '—'} | ${r.longTasks.length} |${guard ? ` ${r.longTasks.filter(ms => ms >= (r.limitMs ?? limits).taskMs).length} |` : ''}`).join('\n')}
+${traces.map(r => `| ${r.viewport} | ${r.phase} | ${probeCell(r)} |${ratioCells(r, limits)}${remeasured ? ` ${r.attempt}/${r.attempts}${r.remeasured ? ' (re-measured)' : ''} |${quietWaitCells(r.quietWait)}` : ''} ${r.deskWorst?.toFixed?.(1) ?? '—'} | ${(r.historyWorst ?? r.renderWorst)?.toFixed(1)} | ${(r.workerWorst ?? r.workerRead)?.toFixed(1) ?? '—'} | ${r.longTasks.length ? max(r.longTasks).toFixed(1) : '—'} | ${r.longTasks.length} |${guard ? ` ${r.longTasks.filter(ms => ms >= (r.limitMs ?? limits).taskMs).length} |` : ''}`).join('\n')}
 
 ${machineLoadTable(traces)}
 ${calibrationEvidence(traces, source)}
