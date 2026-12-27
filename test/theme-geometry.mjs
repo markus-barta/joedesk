@@ -96,6 +96,17 @@ function indexCSS(source) {
 }
 const app = indexCSS(css);
 
+test('Results summary tips wrap within the chart, including while hidden', () => {
+  const styles = selector => Object.fromEntries(app.rules.filter(r => r.ancestors.length === 1 && r.selector === selector)
+    .flatMap(r => r.declarations.map(d => [d.property, d.value])));
+  const tip = styles('#curve .ctip');
+  assert.equal(tip.width, 'max-content', 'short readings measure independently of the previous left offset');
+  assert.equal(tip['max-width'], '100%');
+  assert.equal(tip['white-space'], 'normal');
+  assert.equal(tip['overflow-wrap'], 'anywhere');
+  assert.equal(styles('.ctip')['white-space'], 'nowrap', 'other charts keep their existing tips');
+});
+
 function assertThemeGeometry(extra = '', { base = app, markup = html } = {}) {
   const added = indexCSS(extra);
   const entries = (key, name) => {

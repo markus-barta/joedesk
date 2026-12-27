@@ -599,6 +599,23 @@ test('hover stops at plot edges, clears missing hits and survives a temporarily 
   assert.equal(c.svg().textContent, 'No data');
 });
 
+test('Results summary tips clear the warning without moving tips on other charts', t => {
+  const { el } = canvas(t, { height: 196 }), tip = el.querySelector('.ctip');
+  el.clientWidth = 296;
+  Object.assign(tip, { offsetWidth: 296, offsetHeight: 67 });
+  el.insertAdjacentHTML('afterbegin', '<div id="resStatus">Stale</div>');
+  const inspect = () => {
+    const scale = drawChart(el, { series: line([0, 1]), xDomain: [0, 1], pad: { t: 68 }, tipFmt: () => 'Several closes' });
+    assert.ok(scale.inspectAt(scale.X(1)));
+    return [tip.style.left, tip.style.top];
+  };
+  assert.deepEqual(inspect(), ['0px', '0px']);
+  el.setAttribute('id', 'curve');
+  assert.deepEqual(inspect(), ['0px', '68px']);
+  el.querySelector('#resStatus').textContent = '';
+  assert.deepEqual(inspect(), ['0px', '0px']);
+});
+
 test('a redraw without keyboard stops retires the previous cursor and live announcement', t => {
   const { el } = canvas(t), live = { textContent: '' };
   const draw = points => drawChart(el, { series: line([4, 5]), xDomain: [0, 1],
