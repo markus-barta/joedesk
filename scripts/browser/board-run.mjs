@@ -1,5 +1,6 @@
-import { checkPointer, configure as configurePage, go, resizeAndSettle, setViewport, withCleanup } from './shots.mjs';
-import { setDeskDisclosures } from './desk-disclosures.mjs';
+import { checkPointer, configure as configurePage, go, resizeAndSettle, setViewport, settle, waitFor, withCleanup } from './shots.mjs';
+import { clickDeskDisclosures, setDeskDisclosures } from './desk-disclosures.mjs';
+import { readAfterPaint } from './gate.mjs';
 
 // A disconnected page can fail both the load and script removal. Keep
 // the original failure visible, and never leave a script on later loads.
@@ -19,6 +20,48 @@ export function withFixtureClock(page, run) {
     const start = performance.now();
     Object.defineProperty(performance, 'now', { value: () => start, configurable: true });
   })()`, run);
+}
+
+// Slow History deliberately holds a real request. Release it even when
+// the loading-state probe fails, then disable interception before reuse.
+export async function withPendingHistory(route, navigate, observe) {
+  const paused = Promise.withResolvers();
+  let resume;
+  const release = await route([{ path: 'history.json', hold(next) { resume ??= next; paused.resolve(); } }]);
+  const inspect = async () => {
+    await navigate();
+    const timer = setTimeout(() => paused.reject(new Error('History request was not intercepted')), 15000);
+    try { await paused.promise; }
+    finally { clearTimeout(timer); }
+    return observe();
+  };
+  return withCleanup(() => withCleanup(inspect, () => resume?.(), 'History observation and resume failed'),
+    release, 'Slow History check and route cleanup failed');
+}
+
+// A manual refresh normally resolves after the new render. Keep the requested
+// feeds and both paint frames. A late render gets the usual wait and its
+// own paint without repeating the refresh (or a probe that returned null).
+export async function readBoardRefresh(page, ready, probe, kind) {
+  const result = await readAfterPaint(page, `
+    await window.__joedesk.refresh(${kind === undefined ? '' : JSON.stringify(kind)});
+    if (!(${ready})) return null`, `[${probe}]`);
+  if (result !== null) return result[0];
+  await waitFor(page, ready);
+  return readAfterPaint(page, '', probe);
+}
+
+// Serialized into Chrome. Resolve the visible ordinal again after every
+// mouse move, sharing ancestor styles only within this synchronous scan.
+export function hoverTerm(selector, index) {
+  const styles = new Map();
+  for (const t of document.querySelectorAll(selector)) {
+    if (!__audit.visible(t, styles) || index-- !== 0) continue;
+    t.scrollIntoView({ block: 'center' });
+    const r = t.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, term: t.dataset.term };
+  }
+  throw new Error('Missing visible term for hover: ' + selector);
 }
 
 // The PR sweep has room for the no-data cases once header checks stop
@@ -80,6 +123,63 @@ export function fixedBoardWidths(page, theme, load) {
     previous = next;
     return reuse;
   };
+}
+
+// For repeated visits to an unchanged Desk or a freshly authenticated
+// reload. Phone text depends on startup width. Never reuse across that
+// boundary, after a failed setup or on a different board.
+export function deskVisits(page, url, load) {
+  let mobile;
+  return async (viewport, theme) => {
+    const reuse = mobile === viewport.mobile;
+    mobile = undefined;
+    await configure(page, viewport, theme);
+    if (!reuse) await load(page, url, 'desk');
+    else {
+      await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
+      await settle(page, `
+        if (location.href.split('#')[0] !== ${JSON.stringify(url)}) throw Error('Unexpected board for Desk visit');
+        if (document.body.dataset.screen !== 'desk') {
+          [...document.querySelectorAll('[data-go="desk"]')].find(__audit.visible).click();
+        }
+        if (document.body.dataset.screen !== 'desk' || location.hash !== '#desk' ||
+            document.getElementById('app').hasAttribute('data-last-known')) throw Error('Desk did not reopen');
+        window.scrollTo(0, 0);
+        await window.__joedesk.refresh('state');
+        await document.fonts.ready;
+        (${clickDeskDisclosures})(true)`);
+    }
+    mobile = viewport.mobile;
+  };
+}
+
+// The previous visit also ended in a reload. Its navigation type and
+// newly visible banner can both match before the click has even run.
+export async function reloadSignedOut(page) {
+  await page.evaluate(`
+    window.__p3Reloading = true;
+    setTimeout(() => document.querySelector('#signedOutBanner [data-sign-in-reload]').click(), 0);
+    true`);
+  await waitFor(page, `!window.__p3Reloading && performance.getEntriesByType('navigation')[0]?.type === 'reload' &&
+    document.documentElement.dataset.ready === '1' && typeof window.__joedesk?.refresh === 'function' &&
+    !document.getElementById('signedOutBanner').hidden`);
+}
+
+// Serialized into the page. Most resizes leave the disclosures alone, so
+// inspect them and measure in one call. Real clicks still get both frames.
+export async function readSweepLayout(compact, theme, font, screen, light, disclose) {
+  if (screen === 'desk' && disclose(true)) {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
+  }
+  const root = document.documentElement;
+  const activeTheme = root.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const curve = screen === 'history', results = curve || screen === 'results';
+  if (theme !== activeTheme || root.style.getPropertyValue('--font') !== (font ?? '') ||
+      document.body.dataset.screen !== (results ? 'results' : screen) || (results &&
+        (document.getElementById('resultsSummary')?.hidden !== curve || document.getElementById('resultsCurve')?.hidden !== !curve))) {
+    throw new Error(`Unexpected sweep view at ${innerWidth}px, expected ${theme} ${font ?? 'system'} ${screen}`);
+  }
+  return __audit.sweep(compact, light);
 }
 
 // Serialized into the page. Put back the original nodes (including the

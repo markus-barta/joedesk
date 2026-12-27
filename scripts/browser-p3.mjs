@@ -7,11 +7,11 @@ import { availableParallelism, homedir, cpus, hostname } from 'node:os';
 import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { retainedDocument, assertSignedOutPage } from '../test/fixtures/signed-out-cases.mjs';
-import { designResults } from './browser/results.mjs';
+import { designResults, openResultsBoard } from './browser/results.mjs';
 import { launch, openPage } from './browser/cdp.mjs';
 import { startBoard, scenario, accountScenario, NOW, at, ACTOR, valid, fixture, ingress, singleMissingDesk, coupledUnavailable, acceptSnapshot, panelStates, advance, measureHistory } from './browser/board.mjs';
-import { VIEWPORTS, THEMES, checkPointer, load as loadPage, go as goPage, navigate, runBoth, screenshot, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
-import { setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
+import { VIEWPORTS, THEMES, checkPointer, load as loadPage, go as goPage, navigate, runBoth, withCleanup, settle, waitFor, functionalWaits, pointerMedia, MOUSE, TOUCH, copyText } from './browser/shots.mjs';
+import { clickDeskDisclosures, setDeskDisclosures, phoneDeskSnapshot, phoneAccountInView, deskScopeText, deskRects, readDeskRects } from './browser/desk-disclosures.mjs';
 import { heroWordingFixtures } from './browser/hero-wording-fixtures.mjs';
 import { focusTermTips } from './browser/term-focus.mjs';
 import { runBudget, budgetTable, CI_GUARD, REFERENCE_BUDGET } from './browser/budget.mjs';
@@ -21,7 +21,8 @@ import { createGate, clickAndPaint, readAfterPaint, proportional, shifted, WIDE_
 import { phaseBChecks, deskRankingFocusChecks, showPhaseB } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
-import { boardBatches, closeBoardRun, configure, fixedBoardWidths, probeStateLines, withDocumentScript, withFixtureClock } from './browser/board-run.mjs';
+import { boardBatches, closeBoardRun, configure, deskVisits, fixedBoardWidths, hoverTerm, probeStateLines, readBoardRefresh,
+  readSweepLayout, reloadSignedOut, withDocumentScript, withFixtureClock, withPendingHistory } from './browser/board-run.mjs';
 import { historyControlChecks, historyFollowGrowthChecks, historyDesignChecks } from './browser/history-controls.mjs';
 import { headerNavChecks } from './browser/header-nav.mjs';
 import { accountHeroChecks } from './browser/account-hero.mjs';
@@ -84,8 +85,11 @@ const SHIFT_SELECTORS = ['header.top', '#statusAlert', '#acctHero', '#deskHero',
 // Original checks read complete cards, charts and rows. Open their actual
 // disclosure controls first. Initial and collapsed checks opt out below.
 async function load(page, url, screen = 'desk', { details = true } = {}) {
-  await loadPage(page, url, screen, { direct: true });
-  if (screen === 'desk' && details) await setDeskDisclosures(page, true);
+  if (screen !== 'desk' || !details) return loadPage(page, url, screen, { direct: true });
+  // Wait for this document, the Desk render and fonts, then open the real
+  // controls before the two frames. No measurement needs the interim layout.
+  await openResultsBoard(page, url, screen);
+  await settle(page, `(${clickDeskDisclosures})(true)`);
 }
 async function go(page, screen) {
   await goPage(page, screen, { batchClick: true });
@@ -434,10 +438,14 @@ async function everyTerm(page, viewport, tag, scope = '') {
   check('AC-39', `${tag}: all ${focused.length} terms explain themselves on keyboard focus`, focused.length > 0 && !badFocus.length,
     { failed: focused.length ? badFocus.slice(0, 4) : ['no visible terms'], count: focused.length });
   if (viewport.mobile) return;
-  const count = await page.evaluate(`[...document.querySelectorAll(${JSON.stringify(`${scope} [data-term]`)})].filter(__audit.visible).length`);
+  const selector = JSON.stringify(`${scope} [data-term]`);
+  const count = await page.evaluate(`(() => {
+    const styles = new Map();
+    return [...document.querySelectorAll(${selector})].filter(t => __audit.visible(t, styles)).length;
+  })()`);
   const badHover = [];
   for (let i = 0; i < count; i++) {
-    const box = await page.evaluate(`(() => { const t = [...document.querySelectorAll(${JSON.stringify(`${scope} [data-term]`)})].filter(__audit.visible)[${i}]; t.scrollIntoView({ block: 'center' }); const r = t.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, term: t.dataset.term }; })()`);
+    const box = await page.evaluate(`(${hoverTerm})(${selector}, ${i})`);
     await page.s('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
     const tip = await page.evaluate(`({ on: document.getElementById('tip').classList.contains('on'), head: document.getElementById('tip').querySelector('b')?.textContent })`);
     const failed = [!tip.on && 'tipOpen', tip.head !== TERMS[box.term][0] && 'ownHead'].filter(Boolean);
@@ -465,9 +473,8 @@ async function focusChecks(page, tag) {
 async function historyChecks(page, viewport, theme) {
   const tag = `${viewport.name} ${theme} history`;
   for (const range of ['1d', '1w', '1m', 'ytd', 'all']) {
-    await page.evaluate(`document.querySelector('#histRange [data-range="${range}"]').click()`);
-    await settle(page);
-    const c = await page.evaluate(`(() => { const s = document.querySelector('#histChart > svg'); return { base: Number(s.dataset.base), lo: Number(s.dataset.ylo), hi: Number(s.dataset.yhi), est: s.querySelectorAll('[data-estimate]').length, gaps: s.querySelectorAll('[data-gap]').length, lines: s.querySelectorAll('path[stroke^="var(--desk-"]').length }; })()`);
+    const c = await readAfterPaint(page, `document.querySelector('#histRange [data-range="${range}"]').click()`,
+      `(() => { const s = document.querySelector('#histChart > svg'); return { base: Number(s.dataset.base), lo: Number(s.dataset.ylo), hi: Number(s.dataset.yhi), est: s.querySelectorAll('[data-estimate]').length, gaps: s.querySelectorAll('[data-gap]').length, lines: s.querySelectorAll('path[stroke^="var(--desk-"]').length }; })()`);
     check('AC-21', `${tag} ${range}: y span ≥ 1 % of the first visible money`, c.hi - c.lo >= c.base * 0.01 - 1e-6 && c.base > 14000 / 3 && c.lines >= 3, c);
     if (range === '1w') check('AC-21', `${tag}: the outage is drawn as a dashed estimate over one hatched no-data band`, c.est >= 3 && c.gaps >= 1, c);
   }
@@ -475,9 +482,7 @@ async function historyChecks(page, viewport, theme) {
   await settle(page);
   check('AC-21', `${tag}: J’s bookkeeping starts collapsed under How it's counted`, await page.evaluate(`
     !document.getElementById('howCounted').open && !__audit.visible(document.getElementById('jAcct'))`));
-  await page.evaluate("document.querySelector('#howCounted summary').click()");
-  await settle(page);
-  const parts = await page.evaluate(`({ compare: document.getElementById('histCompare').innerText, j: document.getElementById('jAcct').innerText, capt: __audit.visible(document.querySelector('#jAcct svg.capt')), events: document.querySelectorAll('#events li').length, legend: document.getElementById('histLegend').innerText })`);
+  const parts = await readAfterPaint(page, "document.querySelector('#howCounted summary').click()", `({ compare: document.getElementById('histCompare').innerText, j: document.getElementById('jAcct').innerText, capt: __audit.visible(document.querySelector('#jAcct svg.capt')), events: document.querySelectorAll('#events li').length, legend: document.getElementById('histLegend').innerText })`);
   // History opens in Change (JOED-154): the comparison is each desk's change in euros.
   check('AC-21', `${tag}: compare, J's bookkeeping, captured results and desk changes`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(parts.compare) && /Counted from/.test(parts.j) && parts.capt && parts.events >= 1 && /Estimated gap/.test(parts.legend), parts);
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
@@ -530,15 +535,11 @@ async function resultsChecks(page, viewport, theme) {
   const before = await page.evaluate(`__audit.rects(${JSON.stringify(sel)})`);
   const r = await page.evaluate(`({ hero: document.getElementById('rheroL').innerText, tiles: [...document.querySelectorAll('.tile .tval')].map(t => t.textContent.trim()), label: document.getElementById('perLabel').innerText, rows: document.querySelectorAll('#cal .cell').length + document.querySelectorAll('#cal .cell.out').length })`);
   check('P4-notreceived', `${tag}: before the first push Results shows its unavailable state with dashes, no zeros`, /Results are unavailable: no data received yet\./.test(r.hero) && r.tiles.length === 8 && r.tiles.every(t => t === '—') && !/€ 0,00/.test(r.hero), r);
-  await page.evaluate(`document.querySelector('#periodSeg [data-period="month"]').click()`);
-  await settle(page);
-  await page.evaluate(`document.querySelector('#deskSeg [data-desk="joe"]').click()`);
-  await settle(page);
-  const after = await page.evaluate(`__audit.rects(${JSON.stringify(sel)})`);
-  const label = await page.evaluate(`document.getElementById('perLabel').innerText`);
+  await settle(page, `document.querySelector('#periodSeg [data-period="month"]').click()`);
+  const { after, label } = await readAfterPaint(page, `document.querySelector('#deskSeg [data-desk="joe"]').click()`,
+    `({ after: __audit.rects(${JSON.stringify(sel)}), label: document.getElementById('perLabel').innerText })`);
   check('P4-notreceived', `${tag}: period and desk switches work and move nothing`, label.startsWith('This month') && !shifted(before, after).length, { label, moved: shifted(before, after).slice(0, 4) });
-  await page.evaluate(`document.querySelector('#periodSeg [data-period="week"]').click(); document.querySelector('#deskSeg [data-desk="all"]').click()`);
-  await settle(page);
+  await settle(page, `document.querySelector('#periodSeg [data-period="week"]').click(); document.querySelector('#deskSeg [data-desk="all"]').click()`);
 }
 
 // Focused runs stay sequential. The budget always runs on the original thread.
@@ -583,14 +584,20 @@ async function route(rules) {
     browser.send('Fetch.fulfillRequest', { ...id, responseCode: rule.status, responseHeaders: rule.headers ?? [{ name: 'Content-Type', value: 'application/json' }],
       body: Buffer.from(rule.body ?? '').toString('base64') }, m.sessionId).catch(() => {});
   };
+  let releasing;
+  const release = () => releasing ??= withCleanup(
+    () => page.setFetch(null),
+    () => { activeRoutes.delete(release); browser.off(handler); },
+    'Fetch disable and handler removal failed');
   browser.on(handler);
-  try { await page.setFetch(rules.map(r => ({ urlPattern: `*${r.path}*` }))); }
-  catch (error) { browser.off(handler); throw error; }
-  const release = async () => {
-    try { await page.setFetch(null); }
-    finally { activeRoutes.delete(release); browser.off(handler); }
-  };
   activeRoutes.add(release);
+  try { await page.setFetch(rules.map(r => ({ urlPattern: `*${r.path}*` }))); }
+  catch (error) {
+    // setFetch records patterns before enabling targets. Undo partial setup.
+    try { await release(); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], 'Fetch setup and cleanup failed'); }
+    throw error;
+  }
   return release;
 }
 const activeRoutes = new Set();
@@ -656,9 +663,9 @@ try {
     await phoneFirstScreenChecks(page, viewport, theme, snapshot);
     await setDeskDisclosures(page, false);
     const selectors = ['header.top', '#statusAlert', '#acctHero', '.hero-primary', '.desk-row', '#accountSection', '.hero-r', '.desk-section', 'footer.foot'];
-    const before = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
-    await page.evaluate('window.__joedesk.refresh()'); await settle(page);
-    const after = await page.evaluate(`__audit.rects(${JSON.stringify(selectors)})`);
+    const boxes = `__audit.rects(${JSON.stringify(selectors)})`;
+    const before = await page.evaluate(boxes);
+    const after = await readAfterPaint(page, 'await window.__joedesk.refresh()', boxes);
     check('phone-first', `${viewport.name} ${theme}: collapsed boxes have exactly 0 px shift on a refresh/tick`, JSON.stringify(before) === JSON.stringify(after), { before, after });
   }
   // Compare the actual view, desk and range buttons in both directions.
@@ -720,9 +727,9 @@ try {
         (c.empty ? c.centered && !c.warningHeight : c.warningHeight === 14)), cards);
 
     // Open only the account chart before checking its independent info target.
-    await page.evaluate(`document.querySelector('[data-desk-disclosure="whole"][aria-expanded="false"]')?.click()`);
-    await page.evaluate("document.getElementById('acctHero').scrollIntoView({ block: 'center', behavior: 'instant' })");
-    await settle(page);
+    await settle(page, `
+      document.querySelector('[data-desk-disclosure="whole"][aria-expanded="false"]')?.click();
+      document.getElementById('acctHero').scrollIntoView({ block: 'center', behavior: 'instant' })`);
     const layout = () => page.evaluate(`({ scrollY, boxes: __audit.rects(['#acctDetailsBtn', '#acctRanges button', '#acctChart']) })`);
     const before = await layout(), [button] = before.boxes;
     const point = { x: button.left + 5, y: button.top - before.scrollY + button.height / 2 };
@@ -765,7 +772,7 @@ try {
   // explanation on their controls, and the browser records the desk change.
   let seq = snapshot.seq, step = 0;
   current = snapshot;
-  const pushNext = async (viewport, theme) => {
+  const pushNext = async (viewport, theme, probe) => {
     const when = at(NOW, 40 + 30 * step++);
     const next = advance(current, when, ++seq);
     next.desks[0].action = `Sold 5 Bank of America (BAC) at the exit rule; waiting for the next setup (check ${step}).`;
@@ -773,10 +780,8 @@ try {
     board.setNow(when);
     const r = await board.push(next);
     check('AC-18', `${viewport.name} ${theme}: updated snapshot accepted`, r.status === 200, r.body);
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, `document.querySelector('#desk-j .now').innerText.includes('(check ${step})')`);
-    await settle(page);
     current = next;
+    return readBoardRefresh(page, `document.querySelector('#desk-j .now').innerText.includes('(check ${step})')`, probe);
   };
   const tipState = `(() => { const tip = document.getElementById('tip'), a = document.querySelector('[data-term][aria-expanded="true"]'); const r = a?.getBoundingClientRect(), t = tip.getBoundingClientRect();
     return { on: tip.classList.contains('on'), pinned: tip.classList.contains('pinned'), term: a?.dataset.term, connected: Boolean(a?.isConnected), inHero: Boolean(a?.closest('#heroL')), near: r ? Math.abs(t.left - r.left) < 2 || Math.abs(t.right - r.right) < 2 : false, active: document.activeElement?.dataset?.term ?? document.activeElement?.id }; })()`;
@@ -794,11 +799,11 @@ try {
     await page.s('Input.dispatchMouseEvent', { type: 'mouseReleased', x: term.x, y: term.y, button: 'left', clickCount: 1 });
     await settle(page);
     const pinnedBefore = await page.evaluate(tipState);
-    await pushNext(viewport, theme);
-    const after = await page.evaluate(`__audit.rects(${JSON.stringify(SHIFT_SELECTORS)})`);
+    const { after, pinnedAfter } = await pushNext(viewport, theme, `({
+      after: __audit.rects(${JSON.stringify(SHIFT_SELECTORS)}), pinnedAfter: ${tipState}
+    })`);
     const moved = shifted(before, after, ['top', 'left', 'height']);
     check('no-shift', `${tag}: a data update moves nothing (±0.5 px)`, !moved.length, moved.slice(0, 5));
-    const pinnedAfter = await page.evaluate(tipState);
     check('AC-39', `${tag}: a pinned explanation stays pinned on its rebuilt term through a data update`, pinnedBefore.pinned && pinnedAfter.on && pinnedAfter.pinned &&
       pinnedAfter.term === term.term && pinnedAfter.connected && pinnedAfter.inHero && pinnedAfter.near, { pinnedBefore, pinnedAfter });
     await key(page, 'Escape');
@@ -807,8 +812,7 @@ try {
     // Keyboard focus on a desk card's term survives the rebuild of that card.
     await page.evaluate(`document.querySelector('#desk-j .dnums .term').focus()`);
     const focusedTerm = await page.evaluate(`document.activeElement.dataset.term`);
-    await pushNext(viewport, theme);
-    const focus = await page.evaluate(`({ term: document.activeElement?.dataset?.term, connected: document.activeElement?.isConnected, inCard: Boolean(document.activeElement?.closest('#desk-j')), tip: document.getElementById('tip').classList.contains('on') })`);
+    const focus = await pushNext(viewport, theme, `({ term: document.activeElement?.dataset?.term, connected: document.activeElement?.isConnected, inCard: Boolean(document.activeElement?.closest('#desk-j')), tip: document.getElementById('tip').classList.contains('on') })`);
     check('AC-33', `${tag}: keyboard focus stays on its term when the card is rebuilt`, focus.term === focusedTerm && focus.connected && focus.inCard && focus.tip, focus);
     await page.evaluate('document.activeElement.blur()');
     // Focus inside the open details dialog survives a rebuild of the dialog.
@@ -816,8 +820,7 @@ try {
     await key(page, 'Enter');
     await key(page, 'Tab');
     const inPop = await page.evaluate(`document.activeElement?.textContent.trim()`);
-    await pushNext(viewport, theme);
-    const still = await page.evaluate(`({ inside: document.getElementById('healthPop').contains(document.activeElement), text: document.activeElement?.textContent.trim(), open: document.getElementById('healthPop').classList.contains('on') })`);
+    const still = await pushNext(viewport, theme, `({ inside: document.getElementById('healthPop').contains(document.activeElement), text: document.activeElement?.textContent.trim(), open: document.getElementById('healthPop').classList.contains('on') })`);
     check('AC-33', `${tag}: focus inside the open details dialog survives a data update`, still.open && still.inside && still.text === inPop, { inPop, still });
     await key(page, 'Escape');
     await go(page, 'history');
@@ -856,10 +859,14 @@ try {
   const STORAGE_OFF = `Object.defineProperty(window, 'localStorage', { get() { throw new Error('storage unavailable'); } });
     Object.defineProperty(window, 'sessionStorage', { get() { throw new Error('storage unavailable'); } });
     Object.defineProperty(window, 'GridStack', { get() { throw new Error('no layout manager'); } });`;
+  // Each server still receives both inbox writes. Share only the read-only
+  // seed and its expected acceptance across the independent scenarios.
+  const seed = ingress(valid.data);
+  const expectedSeed = acceptSnapshot('data', seed, null, valid.data.receivedAt);
   async function checkFixture([id, kind, label]) {
     const f = DERIVED[id] ? DERIVED[id]() : fixture(id);
     const expectedFeeds = { 'fleet-config': { value: f.fleetConfig ?? valid['fleet-config'], receivedAt: valid.data.receivedAt },
-      data: acceptSnapshot('data', ingress(valid.data), null, valid.data.receivedAt) };
+      data: expectedSeed };
     const previousStates = panelStates(expectedFeeds, valid.data.receivedAt);
     if (f.transportReason) expectedFeeds.data = { ...expectedFeeds.data, reason: f.transportReason };
     else if (f.feed === 'data') expectedFeeds.data = acceptSnapshot('data', f.payload, expectedFeeds.data, f.receivedAt);
@@ -876,19 +883,26 @@ try {
       expectedStatus.tone === 'yellow' && expectedStatus.reason === 'retained_values' && expectedStatus.label === label, expectedStatus);
     const boardCaption = boardCaptionCell(expectedContext);
     const b = await newBoard({ fleetConfig: f.fleetConfig ?? null });
-    b.setNow(valid.data.receivedAt);
-    await b.push(ingress(valid.data));
-    if (!f.transportReason && f.feed === 'data') { b.setNow(f.receivedAt); const r = await b.push(f.payload, 'data', { status: f.expectedStatus, reason: f.expectedStatus === 200 ? null : f.expected['today.equity'].reason }); check('fixtures', `${id}: server status ${f.expectedStatus}`, r.status === f.expectedStatus, r.body); }
+    const prepare = async () => {
+      b.setNow(valid.data.receivedAt);
+      await b.push(seed);
+      if (!f.transportReason && f.feed === 'data') {
+        b.setNow(f.receivedAt);
+        const r = await b.push(f.payload, 'data', { status: f.expectedStatus, reason: f.expectedStatus === 200 ? null : f.expected['today.equity'].reason });
+        check('fixtures', `${id}: server status ${f.expectedStatus}`, r.status === f.expectedStatus, r.body);
+      }
+    };
     const viewports = ['e-layout-storage-unavailable', 'a-gateway-up-but-dead'].includes(id) ? VIEWPORTS : [VIEWPORTS[1]];
-    for (const viewport of viewports) {
+    for (const [index, viewport] of viewports.entries()) {
       const theme = viewport.mobile ? 'dark' : 'light';
-      await configure(page, viewport, theme);
+      if (index === 0) await runBoth(prepare, () => configure(page, viewport, theme));
+      else await configure(page, viewport, theme);
       b.setNow(expectedNow);
       if (id === 'e-layout-storage-unavailable') await withDocumentScript(page, STORAGE_OFF, () => load(page, b.url, 'desk'));
       else await load(page, b.url, 'desk');
       if (f.transportReason === 'auth_required') {
         const before = await readAfterPaint(page, 'await window.__joedesk.refresh()', `(${retainedDocument})(document)`);
-        try {
+        await withCleanup(async () => {
           await page.setHeaders({});
           b.setNow(f.now);
           await page.evaluate('window.__joedesk.refresh()');
@@ -896,7 +910,7 @@ try {
           let failure;
           try { assertSignedOutPage(after, before, id); } catch (error) { failure = error; }
           check('fixtures', `${id}: expired sign-in freezes the entire last good document`, !failure, failure?.message);
-        } finally { await page.setHeaders({ 'x-auth-request-user': ACTOR }); }
+        }, () => page.setHeaders({ 'x-auth-request-user': ACTOR }), 'Sign-out fixture and header restoration failed');
         page.errors.length = 0;
         continue;
       }
@@ -1120,12 +1134,12 @@ try {
   }
   // JOED-81: reuse the accepted broker-down fixture for a live transition.
   // Warnings appear in the sections they affect. All other geometry stays fixed.
+  const f = fixture('a-gateway-up-but-dead');
   for (const viewport of VIEWPORTS) for (const theme of THEMES) {
-    const f = fixture('a-gateway-up-but-dead'), b = await newBoard();
+    const b = await newBoard();
     b.setNow(valid.data.receivedAt);
-    await b.push(ingress(valid.data));
+    await runBoth(() => b.push(seed), () => configure(page, viewport, theme));
     b.setNow(at(valid.data.receivedAt, 9));
-    await configure(page, viewport, theme);
     await load(page, b.url, 'desk');
     const before = await deskRects(page, DESK_SHIFT);
     const phone = viewport.width <= 480;
@@ -1134,12 +1148,9 @@ try {
     b.setNow(f.receivedAt);
     check('fixtures', 'broker-down transition fixture accepted', (await b.push(f.payload)).status === 200);
     b.setNow(f.now);
-    await page.evaluate('window.__joedesk.refresh()');
-    await waitFor(page, `document.querySelector('#hdrHealth').dataset.reason === 'gateway_down'`);
-    await settle(page);
     const tag = `broker down @${viewport.name} ${theme}`;
-    if (phone) {
-      const collapsed = await page.evaluate(`(() => {
+    const collapsed = await readBoardRefresh(page, `document.querySelector('#hdrHealth').dataset.reason === 'gateway_down'`,
+      phone ? `(() => {
         const count = text => (text.match(/broker connection down/g) ?? []).length;
         return { controls: [...document.querySelectorAll('[data-desk-disclosure]')]
           .filter(b => ['account', 'j', 'joe', 'joel', 'positions', 'kept'].includes(b.dataset.deskDisclosure)).map(b => {
@@ -1148,7 +1159,8 @@ try {
               height: b.getBoundingClientRect().height, visible: __audit.visible(b) && __audit.visible(summary), bodyVisible: __audit.visible(body),
               icon: __audit.visible(b.querySelector('.collapsed-summary .i')), reason: count(summary?.innerText ?? ''), detail: count(summary?.title ?? '') };
           }), horizontal: __audit.horizontal() };
-      })()`);
+      })()` : 'null');
+    if (phone) {
       check('fixtures', `${tag}: each collapsed Desks’ money, desk, Positions and Kept summary visibly retains its icon and one shared reason`,
         collapsed.controls.length === 6 && collapsed.controls.every(c => c.expanded === 'false' && c.hidden && !c.bodyVisible && c.visible &&
           c.height === (['account', 'positions', 'kept'].includes(c.key) ? 48 : 66) && c.icon && c.reason === 1 && c.detail === 1), collapsed);
@@ -1197,9 +1209,9 @@ try {
     const b = await newBoard();
     b.setNow(NOW);
     if (live) { const payload = ingress(valid.data); payload.mode = 'LIVE'; const r = await b.push(payload, 'data', { status: 422, reason: 'contract_invalid' }); check('AC-6', 'a LIVE snapshot is rejected', r.status === 422, r.body); }
+    const visit = deskVisits(page, b.url, load);
     for (const viewport of live ? [VIEWPORTS[0]] : VIEWPORTS) for (const theme of live ? ['light'] : THEMES) {
-      await configure(page, viewport, theme);
-      await load(page, b.url, 'desk');
+      await visit(viewport, theme);
       const tag = `${live ? 'LIVE rejected' : 'no snapshot'} @${viewport.name} ${theme}`;
       const ui = await page.evaluate(`({ label: document.querySelector('#hdrHealth .status-full').textContent, display: document.querySelector('#heroL .display').innerText, caps: [...document.querySelectorAll('#heroL .kpi[data-cell] .c')].map(c => c.innerText), states: [...document.querySelectorAll('#heroL [data-cell]')].map(c => c.dataset.state), now: [...document.querySelectorAll('.dcard .now')].map(n => n.innerText), cards: [...document.querySelectorAll('.dcard .card-status')].map(n => n.innerText), nums: [...document.querySelectorAll('.dcard .dnums > div')].map(d => d.dataset.state), positions: document.getElementById('positions').innerText, kept: document.querySelector('#kept .pstate').innerText, pop: document.getElementById('healthPop').textContent })`);
       const [state, caption, cardLine, posLine, keptLine] = live
@@ -1256,7 +1268,6 @@ try {
         await configure(page, viewport, theme);
         const unroute = await route(rules);
         await load(page, cold.url, 'desk');
-        await settle(page);
         const words = cellReason(reason);
         const signedOut = reason === 'auth_required';
         if (signedOut) {
@@ -1328,25 +1339,27 @@ try {
     const b = await newBoard({ history, accountHistory: accountScenario(NOW) });
     b.setNow(NOW);
     check('signed-out', 'sign-in regression snapshot accepted', (await b.push(snapshot)).status === 200);
-    check('signed-out', 'sign-in regression Results record accepted', (await b.pushResults(ingress(designResults(NOW)))).status === 200);
+    check('signed-out', 'sign-in regression Results record accepted', (await b.pushResults(ingress(designResults(NOW, { history })))).status === 200);
     b.setNow(at(NOW, 9));
+    // Each completed visit already ends on a real authenticated reload.
+    const visit = deskVisits(page, b.url, load);
     for (const viewport of VIEWPORTS) for (const theme of THEMES) {
       const tag = `${viewport.name} ${theme} signed out`;
-      await configure(page, viewport, theme); await load(page, b.url);
-      await page.evaluate(`(() => { const at = performance.now(); Object.defineProperty(performance, 'now', { value: () => at }); return window.__joedesk.refresh(); })()`);
-      await settle(page);
-      const before = await page.evaluate(`(${retainedDocument.toString()})(document)`);
+      await visit(viewport, theme);
+      const before = await readAfterPaint(page, `
+        const at = performance.now();
+        Object.defineProperty(performance, 'now', { value: () => at });
+        await window.__joedesk.refresh()`, `(${retainedDocument})(document)`);
       const unroute = await route([{ path: 'state.json', status: 302, headers: [{ name: 'Location', value: 'https://auth.inspr.at/sign-in' }] }]);
-      try {
+      await withCleanup(async () => {
         await page.evaluate('window.__joedesk.refresh()');
         const after = await page.evaluate(`(${retainedDocument.toString()})(document)`);
         let identical = true;
         try { assertSignedOutPage(after, before, tag); } catch { identical = false; }
         check('signed-out', `${tag}: a 302 freezes the complete document with one banner and last-known marking`, identical && !page.errors.length);
-        await page.evaluate(`setTimeout(() => document.querySelector('#signedOutBanner [data-sign-in-reload]').click(), 0); true`);
-        await waitFor(page, `performance.getEntriesByType('navigation')[0]?.type === 'reload' && !document.getElementById('signedOutBanner').hidden`);
+        await reloadSignedOut(page);
         check('signed-out', `${tag}: Reload performs a real page reload and cold auth remains signed out`, true);
-      } finally { await unroute(); }
+      }, unroute, 'Sign-out check and route cleanup failed');
       await page.evaluate('window.__joedesk.refresh()');
       check('signed-out', `${tag}: authenticated feed responses keep the old page frozen`, await page.evaluate(`!document.getElementById('signedOutBanner').hidden && document.getElementById('app').hasAttribute('data-last-known')`));
       await page.s('Page.reload');
@@ -1356,8 +1369,8 @@ try {
       const next = structuredClone(snapshot); next.seq++;
       next.brokerAccount.equity.amount = String(Number(next.brokerAccount.equity.amount) + 1);
       Object.assign(snapshot, next);
-      if ((await b.push(snapshot)).status !== 200) throw new Error('post-recovery live snapshot rejected');
       const beforeValue = await page.evaluate(`document.getElementById('acctValue').textContent`);
+      if ((await b.push(snapshot)).status !== 200) throw new Error('post-recovery live snapshot rejected');
       await page.evaluate('window.__joedesk.refresh()'); await settle(page);
       check('signed-out', `${tag}: the recovered board displays the next live account value`, await page.evaluate(`document.getElementById('acctValue').textContent !== ${JSON.stringify(beforeValue)}`));
     }
@@ -1378,10 +1391,10 @@ try {
     check('passthrough', 'a non-identical replay is rejected as sequence_replayed', r.status === 422 && r.body.reason === 'sequence_replayed', r.body);
     b.setNow(at(NOW, 30));
     const server = await (await fetch(`${b.url}state.json`, { headers: { 'x-auth-request-user': ACTOR } })).json();
+    const visit = deskVisits(page, b.url, load);
     for (const viewport of VIEWPORTS) for (const theme of THEMES) {
       const tag = `replayed push @${viewport.name} ${theme}`;
-      await configure(page, viewport, theme);
-      await load(page, b.url, 'desk');
+      await visit(viewport, theme);
       const ui = await page.evaluate(DESK_TEXT);
       const wrong = Object.entries(HERO_PANELS).filter(([k, panel]) => ui.cells[k].state !== server.panels[panel].state || server.panels[panel].state !== 'stale').map(([k, panel]) => ({ k, ui: ui.cells[k].state, p1: server.panels[panel].state }));
       if (ui.account.state !== server.panels.paperAccount.state || server.panels.paperAccount.state !== 'stale') wrong.push({ k: 'whole account', ui: ui.account.state, p1: server.panels.paperAccount.state });
@@ -1407,9 +1420,18 @@ try {
   // font at 390 and 1024: a box that fits only this machine's font fails
   // here, not first on CI.
   const journeys = [...VIEWPORTS.flatMap(v => THEMES.map(t => [v, t, null])), [VIEWPORTS[2], 'light', WIDE_FONT], [VIEWPORTS[1], 'dark', WIDE_FONT]];
-  // Each server writes its own store from the same read-only seed. All
-  // later snapshots are copies made by advance().
+  // Each server writes its own store. Build the identical, read-only
+  // observations once and preflight each push against that board's history.
   const { snapshot: base, history } = scenario(NOW);
+  const B = advance(base, at(NOW, 80), base.seq + 1);
+  B.pnlSources.day.status = 'unavailable';
+  for (const bag of [B.totals, ...B.desks.map(d => d.money)]) { bag.dayPnl = null; bag.reasons = { dayPnl: 'baseline_pending' }; }
+  const C = advance(B, at(NOW, 110), base.seq + 2);
+  C.pnlSources.open.status = 'unavailable';
+  for (const bag of [C.totals, ...C.desks.map(d => d.money)]) { bag.openPnl = null; bag.reasons = { dayPnl: 'baseline_pending', openPnl: 'open_pnl_unavailable' }; }
+  C.desks[0].money.totalPnl = null; C.desks[0].money.reasons.totalPnl = 'retained_values';
+  C.totals.totalPnl = null; C.totals.reasons.totalPnl = 'family_projection_unavailable';
+  const recovery = advance(base, at(NOW, 120), base.seq + 3);
   const deskLayout = `(${readDeskRects})(${JSON.stringify(DESK_SHIFT)})`;
   const historyLayout = `__audit.rects(${JSON.stringify(HIST_SHIFT)})`;
   const historyView = `({ text: ${HIST_TEXT}, boxes: ${historyLayout} })`;
@@ -1418,11 +1440,7 @@ try {
     const b = await newBoard({ history });
     b.setNow(NOW);
     await configure(page, viewport, theme);
-    const refresh = async (until, read) => {
-      await page.evaluate('window.__joedesk.refresh()');
-      await waitFor(page, until);
-      return readAfterPaint(page, '', read);
-    };
+    const refresh = (until, read) => readBoardRefresh(page, until, read);
     // Not reported: no snapshot has arrived yet.
     await load(page, b.url, 'desk');
     if (font) await settle(page, `document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`);
@@ -1478,17 +1496,9 @@ try {
     // and J's total at +110 s. Today is unavailable; open keeps its age.
     // (The contract makes Today's and the open result's evidence all or
     // nothing across the desks; equity and the total may stop desk by desk.)
-    const B = advance(base, at(NOW, 80), base.seq + 1);
-    B.pnlSources.day.status = 'unavailable';
-    for (const bag of [B.totals, ...B.desks.map(d => d.money)]) { bag.dayPnl = null; bag.reasons = { dayPnl: 'baseline_pending' }; }
     b.setNow(at(NOW, 80));
     const rb = await b.push(B);
     check('journey', `${tag}: Joe's Today withheld (accepted)`, rb.status === 200, rb.body);
-    const C = advance(B, at(NOW, 110), base.seq + 2);
-    C.pnlSources.open.status = 'unavailable';
-    for (const bag of [C.totals, ...C.desks.map(d => d.money)]) { bag.openPnl = null; bag.reasons = { dayPnl: 'baseline_pending', openPnl: 'open_pnl_unavailable' }; }
-    C.desks[0].money.totalPnl = null; C.desks[0].money.reasons.totalPnl = 'retained_values';
-    C.totals.totalPnl = null; C.totals.reasons.totalPnl = 'family_projection_unavailable';
     b.setNow(at(NOW, 110));
     const rc = await b.push(C);
     check('journey', `${tag}: Joe's open result and J's total withheld (accepted)`, rc.status === 200, rc.body);
@@ -1530,7 +1540,7 @@ try {
 
     // Recovered: a complete snapshot; everything is fresh where it was.
     b.setNow(at(NOW, 120));
-    check('journey', `${tag}: recovery snapshot accepted`, (await b.push(advance(base, at(NOW, 120), base.seq + 3))).status === 200);
+    check('journey', `${tag}: recovery snapshot accepted`, (await b.push(recovery)).status === 200);
     b.setNow(at(NOW, 125));
     const recovered = await refresh(`[...document.querySelectorAll('#heroL [data-cell]')].every(c => c.dataset.state === 'fresh')`,
       `({ text: ${DESK_TEXT}, boxes: ${deskLayout} })`);
@@ -1635,15 +1645,28 @@ try {
   // desk cards' longest state and heartbeat texts (desk.js).
   const light = { labels: HEALTH_LINES.concat(['Updated 59 s', 'Updated 9 s']), brokers: [''],
     cards: [['Sitting out since 16:02', `${fmt.age(86399)} ago`], ['Not reported', `${fmt.age(86399)} old`], ['Working', `${fmt.age(5)} ago`]] };
+  // All four walks start at the same desktop size on the same frozen
+  // board. Reset the inline font and clock before returning via Desk's nav.
+  // The six captures below still use fresh documents at their exact sizes.
+  let loaded = false;
   for (const theme of THEMES) for (const font of [null, WIDE_FONT]) {
     await configure(page, VIEWPORTS[0], theme);
-    await load(page, b.url, 'desk');
-    if (font) { await page.evaluate(`document.documentElement.style.setProperty('--font', ${JSON.stringify(font)})`); await settle(page); }
+    if (!loaded) {
+      await load(page, b.url, 'desk');
+      loaded = true;
+    } else {
+      await settle(page, `
+        document.documentElement.style.setProperty('--font', ${JSON.stringify(font ?? '')});
+        await window.__joedesk.refresh('state');
+        await document.fonts.ready`);
+    }
     for (const screen of ['desk', 'results', 'history', 'settings']) {
       const widths = sweepPlan.variants.find(v => v.theme === theme && v.wide === Boolean(font) && v.screen === screen).widths;
       await go(page, screen);
       const tag = `${theme}${font ? ' wide font' : ''} ${screen}`;
       const fail = { scroll: [], past: [], header: [], nav: [], targets: [], icons: [], overlaps: [], labels: [], cards: [], pointer: [] };
+      const args = [COMPACT, theme, font, screen, screen === 'desk' ? light : null].map(value => JSON.stringify(value));
+      const probe = `(${readSweepLayout})(${args.join(',')}, ${screen === 'desk' ? clickDeskDisclosures : 'null'})`;
       let previous;
       for (const width of widths) {
         const viewport = { name: String(width), width, height: 900, mobile: width <= 700 };
@@ -1651,18 +1674,13 @@ try {
         // parallel with the resize acknowledgement and both pointer reads.
         // Touch or theme changes still need a paint after configuration.
         const resizeOnly = previous?.mobile === viewport.mobile && previous.width !== width;
-        const [pointer, paint] = await Promise.allSettled([
-          configure(page, viewport, theme, { sweepFrom: previous }).then(() => pointerMedia(page)),
-          resizeOnly ? settle(page, '', viewport) : false,
-        ]);
-        if (pointer.status === 'rejected') throw pointer.reason;
-        if (paint.status === 'rejected') throw paint.reason;
-        const media = pointer.value;
+        const [media, painted] = await runBoth(
+          async () => { await configure(page, viewport, theme, { sweepFrom: previous }); return pointerMedia(page); },
+          () => resizeOnly ? settle(page, '', viewport) : false);
         previous = viewport;
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
-        if (paint.value === false) await settle(page);
-        if (screen === 'desk') await setDeskDisclosures(page, true);
-        const r = await page.evaluate(`__audit.sweep(${COMPACT}, ${screen === 'desk' ? JSON.stringify(light) : 'null'})`);
+        if (painted === false) await settle(page);
+        const r = await page.evaluate(probe);
         if (r.inner !== width) throw new Error(`${tag}: expected width ${width}, measured ${r.inner}`);
         rounds.push(`${theme}/${Boolean(font)}/${screen}/${width}`);
         if (r.scroll > r.inner) fail.scroll.push({ width, scroll: r.scroll });
@@ -1759,7 +1777,6 @@ try {
     for (const [viewport, theme] of [[VIEWPORTS[1], 'light'], [VIEWPORTS[2], 'dark']]) {
       await configure(page, viewport, theme);
       await load(page, b.url, 'history');
-      await settle(page);
       await historyFollowGrowthChecks({ page, viewport, theme, check, settle, grow });
     }
   }
@@ -1834,22 +1851,12 @@ try {
     await waitFor(page, `location.href === 'about:blank'`);
     // Keep the real read pending until we have observed the loading state.
     // A timer could let the worker answer before a busy host took the sample.
-    const paused = Promise.withResolvers();
-    const unroute = await route([{ path: 'history.json', hold: paused.resolve }]);
-    let timer;
-    try {
-      await navigate(page, `${b.url}#history`);
-      timer = setTimeout(() => paused.reject(new Error('History request was not intercepted')), 15000);
-      const resume = await paused.promise;
+    await withPendingHistory(route, () => navigate(page, `${b.url}#history`), async () => {
       await waitFor(page, `window.__joedesk?.renders > 0 && !/clock/.test(document.getElementById('histCompare').innerText)`);
       const waiting = await page.evaluate(`({ ready: document.documentElement.dataset.ready ?? null, history: window.__joedesk.timings.some(t => t.reason === 'history-worker'), compare: document.getElementById('histCompare').innerText })`);
       check('basis', 'slow history read: the page is not ready before History answers and never asks for desks already chosen', waiting.ready !== '1' && !waiting.history &&
         waiting.compare === 'Not enough history in this window to compare.', waiting);
-      await resume();
-    } finally {
-      clearTimeout(timer);
-      await unroute();
-    }
+    });
     await waitFor(page, `document.documentElement.dataset.ready === '1'`);
     await settle(page);
     const late = await page.evaluate(view), l = expected([late.x0, late.x1]);
