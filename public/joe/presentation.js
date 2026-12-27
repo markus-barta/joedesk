@@ -1,12 +1,12 @@
 // The last rendered document stays inert and visibly stale until page reload.
 // Only transient controls close on expiry.
 import { validInstant } from './contracts/schema-validator.mjs';
+import { dayFull, timeHM, timeHMS, viennaTimeHM } from './format.js';
 
 const sections = ['acctHero', 'deskHero', 'desk-j', 'desk-joe', 'desk-joel', 'positions', 'kept',
   'rhero', 'tiles', 'breakdown', 'cal', 'daypanel', 'histChart', 'histCompare', 'jAcct', 'setMain',
   'systemMain', 'calSum'];
 const headers = '.sec-h, .sec-head, .scr-h, .desk-disclosure';
-const vienna = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Vienna', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 export function createBoardFreeze(document, session, { cancelInteractions = () => {} } = {}) {
   const main = document.getElementById('main');
   const app = document.getElementById('app') ?? main;
@@ -45,9 +45,18 @@ export function createBoardFreeze(document, session, { cancelInteractions = () =
     app?.setAttribute('inert', '');
     for (const id of sections) document.getElementById(id)?.setAttribute('data-frozen', '');
     for (const node of app?.querySelectorAll(headers) ?? []) node.setAttribute('data-frozen', '');
-    const time = validInstant(renderedAt) ? vienna.format(new Date(renderedAt)) : 'unknown';
+    const known = validInstant(renderedAt);
+    const time = known ? timeHMS(renderedAt) : 'unknown';
     const message = banner?.querySelector('strong');
     if (message) message.textContent = `Signed out — data as of ${time} (Vienna), not updating — reload to sign in`;
+    const date = banner?.querySelector('time');
+    if (known && date) {
+      // The headline already gives the clock. Keep only the repeated-hour suffix.
+      const zone = viennaTimeHM(renderedAt).slice(timeHM(renderedAt).length);
+      date.textContent = dayFull(renderedAt) + zone;
+      date.setAttribute('datetime', renderedAt);
+      date.hidden = false;
+    }
     if (banner) banner.hidden = false;
     return frozen;
   };
