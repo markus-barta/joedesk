@@ -272,28 +272,34 @@ try {
     document.getElementById('healthPop').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
     document.getElementById('acctCtl').dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.querySelector('[data-sign-in-reload]') }));
   })()`);
-  // A case reads the whole body repeatedly. Compare the complete strings in
-  // Chrome and transfer a changed body in full (including the first one after
-  // each reload). Node still gets the original snapshot for every assertion,
-  // including cross-document comparisons and the first differing byte.
+  // A case reads the whole body repeatedly. For same-document checks keep
+  // the exact baseline in Chrome. Send both strings on a difference so the
+  // assertion can still locate the first differing byte. Cross-shape checks
+  // and standalone regressions always get the first body of each document.
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     const snapshot = ${retainedDocument.toString()};
     // Recovery needs only the mark and render count. Leave previous untouched
     // so the next full comparison still sends this document's first body.
     window.__recoveryState = () => ({ marked: snapshot(document, { markOnly: true }).marked, renders: window.__joedesk.renders });
-    let previous;
-    window.__captureRetained = () => {
+    let previous, baseline;
+    window.__captureRetained = (start = false) => {
       const current = snapshot(document);
-      if (current.dom === previous) current.dom = null;
+      if (start) baseline = current.dom;
+      if (baseline !== undefined) {
+        if (current.dom === baseline) current.dom = null;
+        else current.original = baseline;
+      } else if (current.dom === previous) current.dom = null;
       else previous = current.dom;
       return current;
     };
   })()` });
   let lastBody;
-  const capture = async (action = '') => {
+  const capture = async (action = '', local = false) => {
+    const snapshot = local ? 'window.__captureRetained(true)' : 'window.__captureRetained()';
     const current = await page.evaluate(action
-      ? `(async () => { ${action}; return window.__captureRetained(); })()`
-      : 'window.__captureRetained()');
+      ? `(async () => { ${action}; return ${snapshot}; })()`
+      : snapshot);
+    if (local) lastBody = null;
     if (current.dom === null) current.dom = lastBody;
     else lastBody = current.dom;
     return current;
@@ -339,11 +345,13 @@ try {
     window.__boardTime += ${ms};
     for (const tick of window.__boardIntervals.values()) tick();
     await ${reads}`);
-  const check = async (screen, tag, compareFrozen = () => {}) => {
+  const check = async (screen, tag, compareFrozen) => {
     stage = `${tag}: baseline`;
     await go(screen);
     // Clock time is stable until advance() invokes the real page timers.
-    const before = await capture();
+    const before = await capture('', !compareFrozen);
+    const compare = (current, label) => assertSignedOutPage(current,
+      current.original === undefined ? before : { ...before, dom: current.original }, label);
     expired = true; stage = `${tag}: expire`;
     // Expire one actual protected read first. Successful sibling reads must
     // not create a newer good render between the baseline and the failure.
@@ -353,15 +361,15 @@ try {
       : endpoint === 'account-history.json' ? 'window.__joedesk.refreshAccount()'
       : `import('/joe/board-settings.js').then(m => m.refreshBoardSettings())`;
     const frozen = await capture(`await ${first}; await ${reads}`);
-    assertSignedOutPage(frozen, before, tag);
-    compareFrozen(frozen);
+    compare(frozen, tag);
+    compareFrozen?.(frozen);
     await frozenVisuals(tag);
     await interact();
-    assertSignedOutPage(await capture(), before, `${tag}/interactions`);
+    compare(await capture(), `${tag}/interactions`);
     fail503 = true; stage = `${tag}: 503 and timers`;
     await advance();
     const paused = await capture();
-    assertSignedOutPage(paused, before, `${tag}/503 and paused timers`);
+    compare(paused, `${tag}/503 and paused timers`);
     const timers = await page.evaluate(`Array.from(document.querySelectorAll('[data-age]')).filter(n => n.getClientRects().length).every(n => getComputedStyle(n, '::after').content.includes('last known'))`);
     assert.equal(timers, true, `${tag}: paused ages show their frozen value plus last known`);
     stage = `${tag}: recovery`;
