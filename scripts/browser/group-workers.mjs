@@ -51,8 +51,10 @@ async function runWorker(script, groups) {
   const names = reportedGroups(report);
   for (const name of groups) if (!names.has(name)) throw new Error(`Missing browser group: ${name}`);
   if (names.has('budget')) throw new Error('Browser worker ran an isolated budget');
-  for (const name of names) {
-    if (!shared.has(name) && !groups.includes(name)) throw new Error(`Unassigned browser group: ${name}`);
+  for (const { name, checks } of report.timing.groups) {
+    if (shared.has(name)) continue;
+    if (!groups.includes(name)) throw new Error(`Unassigned browser group: ${name}`);
+    if (checks === 0) throw new Error(`Delegated browser group has no checks: ${name}`);
   }
   const { results, passedNames = [] } = report;
   if (!Array.isArray(passedNames)) throw new Error('Invalid browser check names');
@@ -111,7 +113,10 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
         parentPort.postMessage({ results, passedNames, shots, timing: local, extra });
         process.exit(0);
       }
-      reportedGroups({ timing: local, results, shots });
+      const localNames = reportedGroups({ timing: local, results, shots });
+      for (const name of groups) {
+        if (localNames.has(name)) throw new Error(`Parent ran delegated browser group: ${name}`);
+      }
       const tables = [groupTimingTable(local)];
       const files = new Set();
       for (const captures of [shots, ...reports.map(r => r.shots)]) {

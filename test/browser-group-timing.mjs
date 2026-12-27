@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { availableParallelism } from 'node:os';
 import { describe, test } from 'node:test';
+import { boardBatches } from '../scripts/browser/board-run.mjs';
 import { startGroupWorkers, workerPlan } from '../scripts/browser/group-workers.mjs';
 import { createGroupTiming, groupTimingTable, reportedGroups } from '../scripts/browser/group-timing.mjs';
 // Include evaluation recovery in the browser orchestration tests run by test:ui.
@@ -183,10 +184,16 @@ test('functional browser concurrency gives each browser two CPUs, caps at three 
 });
 
 // Use real Node workers with a synthetic gate, including their exit events.
-const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
-  import { parentPort, workerData } from 'node:worker_threads';
-  import { createGroupTiming } from '${new URL('../scripts/browser/group-timing.mjs', import.meta.url)}';
-  import { startGroupWorkers } from '${new URL('../scripts/browser/group-workers.mjs', import.meta.url)}';
+function syntheticWorker(body) {
+  return new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort, workerData } from 'node:worker_threads';
+    import { createGroupTiming } from '${new URL('../scripts/browser/group-timing.mjs', import.meta.url)}';
+    import { startGroupWorkers } from '${new URL('../scripts/browser/group-workers.mjs', import.meta.url)}';
+    ${body}
+  `));
+}
+
+const workerScript = syntheticWorker(`
   const results = [], shots = [], timing = createGroupTiming({ results, shots });
   const workers = startGroupWorkers(import.meta.url, [['never-recurse']], { results, shots, timing, cpus: 6 });
   if (workers.owns('budget') || workers.owns('new')) throw Error('worker owns another group');
@@ -225,12 +232,148 @@ const workerScript = new URL('data:text/javascript,' + encodeURIComponent(`
   timing.enter('cleanup');
   if (workerData.groups.includes('bad-clock')) timing.finish().totalMs += 1;
   workers.finish(process.argv.slice(2));
-`));
+`);
 
-function gate(batches, cpus = 6) {
+function gate(batches, cpus = 6, script = workerScript) {
   const results = [], shots = [], timing = createGroupTiming({ results, shots });
-  const workers = startGroupWorkers(workerScript, batches, { results, shots, timing, cpus });
+  const workers = startGroupWorkers(script, batches, { results, shots, timing, cpus });
   return { results, shots, timing, workers };
+}
+
+function boardWorker(history = 'checked') {
+  return syntheticWorker(`
+    import { once } from 'node:events';
+    const history = ${JSON.stringify(history)};
+    const results = [], shots = [], timing = createGroupTiming({ results, shots, now: () => 0 });
+    const workers = startGroupWorkers(import.meta.url, [], { results, shots, timing });
+    const check = name => results.push({ ac: 'check', name, ok: true });
+    timing.enter('network');
+    for (const name of workerData.groups) {
+      if (name === 'history' && history === 'missing') continue;
+      timing.enter(name);
+      if (name === 'history' && history !== 'checked') {
+        if (history === 'screenshot') shots.push({ file: 'history.png' });
+        continue;
+      }
+      if (name === 'fixtures') {
+        timing.enter('host-timezone');
+        timing.enter(name);
+      }
+      check(name);
+      if (name === 'basis' && history === 'moved') check('history');
+      if (name === 'sweep') shots.push({ file: 'sweep.png' });
+    }
+    await workers.join();
+    timing.enter('network');
+    check('network');
+    timing.enter('cleanup');
+    if (history !== 'checked' && !workerData.groups.includes('history')) {
+      await once(parentPort, 'message', { signal: AbortSignal.timeout(10000) });
+    }
+    workers.finish();
+  `);
+}
+
+for (const mode of ['full', 'subset']) {
+  for (const cpus of [2, 4, 6]) {
+    test(`browser plans preserve single-check groups and parent budget (${mode}, ${cpus} CPUs)`, async () => {
+      const batches = boardBatches(mode, cpus);
+      const plan = workerPlan(batches, cpus);
+      const { workers, timing, results } = gate(batches, cpus, boardWorker());
+      const local = ['design', ...batches.flat().filter(workers.owns)];
+      for (const name of local) {
+        timing.enter(name);
+        results.push({ name, ok: true });
+      }
+      timing.enter('network');
+      await workers.join();
+      timing.enter('budget');
+      results.push({ name: 'budget', ok: true });
+      timing.enter('cleanup');
+      const table = workers.finish();
+      assert.deepEqual(results.map(r => r.name), [...local, 'budget', ...plan.flatMap(batch => [...batch, 'network'])]);
+      assert.equal(table.match(/Time per group/g).length, cpus / 2);
+      if (plan.length) assert.match(table, /\| fixtures \| 0\.000 \| 1 \| 0 \| — \|/);
+    });
+  }
+}
+
+test('filtered batches and names beyond the worker cap leave parent additions alone', async () => {
+  const batches = [[], ['fixtures'], ['history']];
+  const { workers, timing, results } = gate(batches, 4, boardWorker());
+  batches[1][0] = 'new';
+  for (const name of ['history', 'new']) {
+    assert.ok(workers.owns(name));
+    timing.enter(name);
+    results.push({ name, ok: true });
+  }
+  await workers.join();
+  workers.finish();
+  assert.deepEqual(results.map(r => r.name), ['history', 'new', 'fixtures', 'network']);
+});
+
+for (const history of ['missing', 'unchecked', 'screenshot', 'moved']) {
+  test(`browser workers reject ${history} history evidence at join after sibling teardown`, async t => {
+    // Release the healthy sweep only after the history worker exits.
+    const batches = boardBatches('full', 6);
+    const active = new Set(), exits = [], reports = [];
+    function track(child) {
+      active.add(child);
+      child.once('message', report => reports.push(report));
+      child.once('exit', code => {
+        exits.push(code);
+        active.delete(child);
+        for (const sibling of active) sibling.postMessage('finish');
+      });
+    }
+    process.on('worker', track);
+    t.after(() => process.off('worker', track));
+    const { workers, timing, results, shots } = gate(batches, 6, boardWorker(history));
+    timing.enter('design');
+    results.push({ name: 'design', ok: true });
+    const joined = workers.join();
+    assert.strictEqual(workers.join(), joined);
+    const message = history === 'missing' ? 'Missing browser group: history' : 'Delegated browser group has no checks: history';
+    await assert.rejects(joined, { message });
+    assert.deepEqual(exits, [0, 0]);
+    assert.equal(active.size, 0);
+    const [cases, sweep] = reports;
+    assert.deepEqual(sweep.shots, [{ file: 'sweep.png' }]);
+    const row = name => cases.timing.groups.find(group => group.name === name);
+    if (history !== 'missing') assert.equal(row('history').checks, 0);
+    if (history === 'screenshot') assert.equal(row('history').screenshots, 1);
+    if (history === 'moved') {
+      assert.equal(row('basis').checks, 2);
+      // Exactly the normal number of checks, including one network check.
+      assert.equal(cases.results.length, batches.find(batch => batch.includes('history')).length + 1);
+    }
+    await assert.rejects(workers.join(), { message });
+    const merged = [];
+    assert.throws(() => workers.finish(null, extra => merged.push(extra)), /must join/);
+    assert.deepEqual([results, shots, merged], [[{ name: 'design', ok: true }], [], []]);
+  });
+}
+
+for (const checked of [true, false]) {
+  test(`a parent history block conflicts with the original assignment before merge (checked=${checked})`, async () => {
+    const batches = boardBatches('full', 6);
+    const { workers, timing, results, shots } = gate(batches, 6, boardWorker());
+    const assigned = batches.find(batch => batch.includes('history'));
+    assigned[assigned.indexOf('history')] = 'replacement';
+    timing.enter('design');
+    results.push({ name: 'design', ok: true });
+    shots.push({ file: 'design.png' });
+    await workers.join();
+    timing.enter('budget');
+    results.push({ name: 'budget', ok: true });
+    timing.enter('history');
+    if (checked) results.push({ name: 'parent check', ok: true });
+    const before = structuredClone({ results, shots }), merged = [];
+    assert.throws(() => workers.finish(null, extra => merged.push(extra)),
+      { message: 'Parent ran delegated browser group: history' });
+    assert.deepEqual({ results, shots }, before);
+    assert.deepEqual(merged, []);
+  });
 }
 
 test('browser workers preserve CLI, failures and screenshots, leaving new groups and measurement to the parent', async () => {
