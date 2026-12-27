@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
+import { createGate, WIDE_FONT } from '../scripts/browser/gate.mjs';
+import { createGroupTiming } from '../scripts/browser/group-timing.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { designSnapshot, NOW } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
-import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+import { functionalWaits, MOUSE, THEMES, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { P5_GROUPS, verifySettingsGroups, verifySettingsSweep } from '../scripts/settings-sweep-plan.mjs';
 
-function setupRun(context) {
-  const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
-  const start = source.indexOf('const runErrors', source.indexOf('const workers = startGroupWorkers('));
-  const run = source.slice(start, source.indexOf('const timePerGroup = workers.finish()')).replaceAll('import.meta.url', 'moduleUrl');
+const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
+function setupRun(context, cli = source) {
+  const start = cli.indexOf('const runErrors', cli.indexOf('const workers = startGroupWorkers('));
+  const run = cli.slice(start).replaceAll('import.meta.url', 'moduleUrl');
   return runInNewContext(`(async () => { let browser, page, reference; ${run} })()`, {
-    cpus: () => [], process: {}, ACTOR: 'fixture', closeBoardRun, boards: [], ...context,
+    cpus: () => [], process: {}, ACTOR: 'fixture', closeBoardRun, boards: [], entered: [], ...context,
   });
 }
 
@@ -63,7 +66,6 @@ test('P5 drains routing and removes its listener even when both the check and Fe
 });
 
 test('P5 propagates active fixture failures to the CDP listener with their route and cause', async () => {
-  const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
   const code = source.slice(source.indexOf('function handleRequest('), source.indexOf('const intercept ='));
   const failure = Error('inbox unavailable');
   let owned = true;
@@ -77,6 +79,122 @@ test('P5 propagates active fixture failures to the CDP listener with their route
   owned = false;
   await detached;
   assert.equal(handle(event), undefined);
+});
+
+// Run the CLI through its real labels, audit payload, network check, teardown,
+// inventory, index and exit. Only the browser and fixture I/O are synthetic.
+async function sweepRun({ measure, omit, events = [], cli = source } = {}) {
+  const { results, shots, check } = createGate('unused');
+  const output = { errors: [], widths: [] };
+  const workers = {
+    owns: () => true, join() { events.push('join'); },
+    finish(report) { events.push('finish'); output.sweep = structuredClone(report.sweep); return 'timings'; },
+  };
+  const process = { env: { JOED_P5_ONLY: 'sweep' }, exit(code) { output.exit = code; } };
+  const clock = createGroupTiming({ results, shots, now: () => 0 });
+  const timing = { ...clock, enter(name) { events.push(name); clock.enter(name); } };
+  const selection = cli.slice(cli.indexOf('const ONLY ='), cli.indexOf('const QA_DIR ='));
+  const { run, verifySelection, entered } = runInNewContext(selection + '({ run, verifySelection, entered })',
+    { process, timing, workers, P5_GROUPS, verifySettingsGroups, availableParallelism: () => 8 });
+  const node = { childNodes: [], replaceChildren() {}, querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 0, bottom: 1, left: 0, right: 1 }) };
+  let dark, font;
+  const body = { dataset: {} };
+  const page = createContext({
+    innerHeight: 900, devicePixelRatio: 1, matchMedia: () => ({ matches: dark }),
+    document: { body, documentElement: { dataset: {}, style: { getPropertyValue: () => font } },
+      querySelector: () => node, getElementById: () => node, createRange: () => ({ ...node, selectNodeContents() {} }) },
+    getComputedStyle: () => ({ display: 'none' }),
+    __audit: { sweep() {
+      measure?.(page, output.widths.length);
+      output.widths.push(page.innerWidth);
+      return { inner: page.innerWidth, scroll: page.innerWidth, past: [], header: [], nav: true, targets: [], overlaps: [] };
+    } },
+  });
+  await setupRun({
+    run, verifySelection, verifySettingsSweep, entered, timing, workers, process,
+    launch: () => ({ send: () => ({}), on() {}, off() { events.push('off'); }, close() { events.push('close'); } }),
+    openPage: () => ({ s() {}, requests: [] }), functionalWaits, handleRequest() {}, route: null,
+    boards: [{ close() { events.push('store'); } }], designBoard() {}, AUDIT: '', sends: 0, PROPAGATE: '/fixture',
+    VIEWPORTS, THEMES, WIDE_FONT, MOUSE, TOUCH, J: JSON.stringify, LEAVES: [],
+    openSettings(_, viewport, theme, options) {
+      dark = theme === 'dark';
+      font = options?.font ?? '';
+      body.dataset.screen = 'settings';
+    },
+    onSystem: async read => { body.dataset.screen = 'system'; await read(); body.dataset.screen = 'settings'; },
+    createSettingsSweep: () => async width => { page.innerWidth = width; return width <= 700 ? TOUCH : MOUSE; },
+    ev: script => runInContext(script, page), configure() {}, click() {}, mouse() {},
+    results, shots, check(ac, ...args) { if (ac !== omit && (omit !== 'sweep' || ac === 'AC-5')) check(ac, ...args); },
+    viewShot(name) { if (omit !== 'shot') shots.push({ file: name + '.png' }); },
+    QA_DIR: 'unused', join: () => 'index.md', writeFileSync(_, text) { output.index = text; },
+    console: { log() {}, error(message) { output.errors.push(message); } },
+  }, cli);
+  return output;
+}
+
+test('P5 accounts for every completed width, assertion and tablet capture in the actual sweep', async () => {
+  const events = [];
+  const { exit, errors, widths, sweep, index } = await sweepRun({ events });
+  assert.equal(exit, 0);
+  assert.deepEqual(errors, []);
+  assert.match(index, /848 rounds, 52 checks, 1 screenshot/);
+  assert.deepEqual(events, ['sweep', 'network', 'cleanup', 'off', 'close', 'store', 'join', 'finish']);
+  const grid = Array.from({ length: 106 }, (_, i) => 390 + 10 * i);
+  assert.deepEqual(widths, Array(8).fill(grid).flat());
+  const { rounds, results, shots } = sweep;
+  assert.deepEqual(rounds, ['light', 'dark'].flatMap(theme => ['normal', 'wide'].flatMap(font =>
+    ['system', 'settings'].flatMap(screen => grid.map(width => `${theme}/${font}/${screen}/${width}`)))));
+  assert.equal(results.length, 52);
+  assert.deepEqual(shots, [{ file: '820-light-settings-tablet-editbar.png' }]);
+  const verify = overrides => verifySettingsSweep({ ...sweep, ...overrides });
+  verify({});
+  assert.throws(() => verifySettingsSweep(), /missing sweep rounds/);
+  assert.throws(() => verify({ rounds: rounds.toSpliced(1, 1) }), /round 2 expected light\/normal\/system\/400/);
+  assert.throws(() => verify({ rounds: rounds.with(106, rounds[0]) }), /round 107 expected light\/normal\/settings\/390/);
+  assert.throws(() => verify({ rounds: rounds.with(212, rounds[0]) }), /round 213 expected light\/wide\/system\/390/);
+  assert.throws(() => verify({ rounds: rounds.with(424, rounds[0]) }), /round 425 expected dark\/normal\/system\/390/);
+  assert.throws(() => verify({ rounds: rounds.with(1, rounds[2]).with(2, rounds[1]) }), /round 2 expected/);
+  assert.throws(() => verify({ rounds: rounds.slice(0, -1) }), /round 848 expected dark\/wide\/settings\/1440/);
+  assert.throws(() => verify({ rounds: [...rounds, rounds[0]] }), /unexpected sweep round 849/);
+  assert.throws(() => verify({ results: results.with(1, results[0]) }), /check 2 expected .*AC-28 nothing reaches past/);
+  assert.throws(() => verify({ results: results.with(0, { ...results[0], name: results[0].name.replace('106', '105') }) }), /check 1 expected/);
+  assert.throws(() => verify({ results: results.with(6, results[0]) }), /check 7 expected light\/normal\/settings/);
+  assert.throws(() => verify({ results: [...results, results[0]] }), /unexpected sweep check 53/);
+  assert.throws(() => verify({ shots: [{ file: 'private value' }] }), { message: 'expected sweep tablet screenshot' });
+  assert.throws(() => verify({ shots: [...shots, ...shots] }), /unexpected sweep screenshot 2/);
+});
+
+test('P5 rejects skipped and repeated measurements even with all 52 original labels', async () => {
+  for (const [walk, count] of [['widths.toSpliced(1, 1)', 840], ['widths.with(1, widths[0])', 848]]) {
+    const cli = source.replace('for (const width of widths)', `for (const width of ${walk})`);
+    const { exit, errors, widths, sweep } = await sweepRun({ cli });
+    assert.equal(widths.length, count);
+    assert.equal(sweep.results.length, 52);
+    assert.equal(exit, 1);
+    assert.deepEqual(errors, ['P5 inventory failed: sweep round 2 expected light/normal/system/400']);
+  }
+});
+
+test('P5 uses live page identities and real logs and preserves the QA index on inventory failure', async () => {
+  for (const [options, expected] of [
+    [{ measure(page, i) { if (i === 1) page.document.body.dataset.screen = 'private value'; } }, 'sweep round 2 expected light/normal/system/400'],
+    [{ measure(page, i) { if (i === 2) page.document.documentElement.dataset.theme = 'dark'; } }, 'sweep round 3 expected light/normal/system/410'],
+    [{ measure(page, i) { if (i === 3) page.document.documentElement.style.getPropertyValue = () => 'other'; } }, 'sweep round 4 expected light/normal/system/420'],
+    [{ omit: 'no-shift' }, 'sweep check 12 expected light/normal/settings no-shift from 710 px'],
+    [{ omit: 'shot' }, 'expected sweep tablet screenshot'],
+    [{ omit: 'sweep' }, 'browser 1 no checks for sweep'],
+    [{ omit: 'AC-5' }, 'browser 1 expected one network check'],
+  ]) {
+    const { errors, exit, index } = await sweepRun(options);
+    assert.deepEqual(errors, ['P5 inventory failed: ' + expected]);
+    assert.equal(exit, 1);
+    assert.ok(index.includes(errors[0]));
+    assert.doesNotMatch(index, /All checks passed|private value/);
+  }
+  const events = [], failure = Error('layout read failed');
+  await assert.rejects(sweepRun({ events, measure() { throw failure; } }), failure);
+  assert.deepEqual(events, ['sweep', 'cleanup', 'off', 'close', 'store', 'join']);
 });
 
 test('P5 configures each sweep and pointer change, then verifies the pointer twice at every width', async () => {

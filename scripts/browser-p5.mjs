@@ -6,7 +6,7 @@
 // network layer, Appearance (System follows the OS live), Tick's P4 focus
 // carry-over and a width sweep. One browser per worker.
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, statSync } from 'node:fs';
-import { homedir, cpus } from 'node:os';
+import { availableParallelism, homedir, cpus } from 'node:os';
 import { join } from 'node:path';
 import * as nodeModule from 'node:module';
 import { launch, openPage } from './browser/cdp.mjs';
@@ -25,6 +25,7 @@ import { afterStableLayout } from './browser/settled-layout.mjs';
 import { phaseBChecks } from './browser/phase-b.mjs';
 import { createGroupTiming } from './browser/group-timing.mjs';
 import { startGroupWorkers } from './browser/group-workers.mjs';
+import { P5_GROUPS, verifySettingsGroups, verifySettingsSweep } from './settings-sweep-plan.mjs';
 
 // The page's own model, for the words and keys Settings must show.
 const mapped = (specifier, parentURL) => (parentURL?.includes('/public/joe/') && !parentURL.includes('/public/joe/contracts/') &&
@@ -42,24 +43,25 @@ const { REASON_COPY } = await import('../public/joe/health.js');
 const { age } = await import('../public/joe/format.js');
 
 const ONLY = (process.env.JOED_P5_ONLY ?? '').split(',').map(name => name.trim()).filter(Boolean);
-const pendingGroups = new Set(ONLY);
+const parallelism = availableParallelism();
+const entered = [];
 const run = name => {
-  const selected = workers.owns(name) && (!ONLY.length || ONLY.includes(name));
-  if (selected) {
-    pendingGroups.delete(name);
-    timing.enter(name);
-  }
-  return selected;
+  if (!workers.owns(name) || (ONLY.length && !ONLY.includes(name))) return false;
+  const duplicate = entered.includes(name);
+  entered.push(name);
+  // Report a duplicate after joining, without overwriting the first shots.
+  if (duplicate) return false;
+  timing.enter(name);
+  return true;
 };
 
-function verifySelection() {
-  if (pendingGroups.size) throw new Error(`Unknown JOED_P5_ONLY groups: ${[...pendingGroups].join(', ')}`);
+function verifySelection(browsers = [entered]) {
+  verifySettingsGroups(ONLY, parallelism, browsers);
 }
 
 // Reject a typo before launching Chrome or running any valid groups in
 // the same filter. verifySelection also guards against a skipped group.
-const groups = new Set(['design', 'phase-b', 'not-exact', 'cash', 'positions', 'executor', 'review-focus',
-  'edit', 'stale', 'failure', 'long', 'draft', 'missing', 'gate', 'appearance', 'focus', 'sweep']);
+const groups = new Set(P5_GROUPS);
 const unknown = ONLY.filter(name => !groups.has(name));
 if (unknown.length) throw new Error(`Unknown JOED_P5_ONLY groups: ${unknown.join(', ')}`);
 const QA_DIR = process.env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p5');
@@ -403,8 +405,9 @@ async function settingFormChecks(tag, viewport, theme, fleet, connections) {
 }
 
 // ---------- 1 · Clean: the design settings at every viewport and theme ----------
-const workers = startGroupWorkers(import.meta.url, p5Batches(ONLY), { timing, results, shots });
+const workers = startGroupWorkers(import.meta.url, p5Batches(ONLY, parallelism), { timing, results, shots, cpus: parallelism });
 const runErrors = [];
+const report = { groups: entered };
 let listening = false;
 try {
   // Launch alongside the workers and cover partial setup with the same teardown.
@@ -1790,6 +1793,7 @@ try {
 
   // ---------- 9 · Sweep: every width from 390 to 1440 px, both fonts, both themes ----------
   if (run('sweep')) {
+    const firstCheck = results.length, firstShot = shots.length, rounds = [];
     const b = await designBoard();
     const widths = Array.from({ length: (1440 - 390) / 10 + 1 }, (_, i) => 390 + i * 10);
     // Long outcomes, including a stored write alongside the last-good read note.
@@ -1833,9 +1837,11 @@ try {
         const media = await resize(width);
         if (media !== (width <= 700 ? TOUCH : MOUSE)) fail.pointer.push({ width, media });
         const fit = screen === 'settings' && width > 700 ? barProbe : '[]';
-        const r = await ev(`({ ...__audit.sweep(480, null), height: innerHeight, scale: devicePixelRatio, fit: ${fit} })`);
+        const r = await ev(`({ ...__audit.sweep(480, null), height: innerHeight, scale: devicePixelRatio, fit: ${fit},
+          screen: document.body.dataset.screen, font: document.documentElement.style.getPropertyValue('--font'),
+          theme: document.documentElement.dataset.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') })`);
         if (r.inner !== width || r.height !== 900 || r.scale !== 1) {
-          throw new Error(`${tag}: expected ${width}×900 at 1×, measured ${r.inner}×${r.height} at ${r.scale}×`);
+          throw new Error(`P5 sweep round ${rounds.length + 1} expected ${tag} ${width}×900 at 1×`);
         }
         if (r.scroll > r.inner) fail.scroll.push({ width, scroll: r.scroll });
         if (r.past.length) fail.past.push({ width, past: r.past.slice(0, 3) });
@@ -1844,6 +1850,8 @@ try {
         if (r.targets.length) fail.targets.push({ width, targets: r.targets });
         if (r.overlaps.length) fail.overlaps.push({ width, overlaps: r.overlaps.slice(0, 3) });
         if (r.fit.length) fail.bar.push({ width, fit: r.fit });
+        const measuredFont = r.font === '' ? 'normal' : r.font === WIDE_FONT ? 'wide' : 'unknown';
+        rounds.push(`${r.theme}/${measuredFont}/${r.screen}/${r.inner}`);
       }
       const n = `${widths.length} widths from 390 to 1440 px`;
       check('AC-28', `sweep ${tag}: no horizontal page scroll at any of ${n}`, !fail.scroll.length, fail.scroll.slice(0, 6));
@@ -1871,6 +1879,7 @@ try {
     await mouse('[data-bump="1"][data-for="desks.maxBusyDesks"]');
     await viewShot('820-light-settings-tablet-editbar', 'Settings at 820 px: the edit bar floats at the bottom (two rows); the nav stays in the header');
     await mouse('#discardBtn');
+    report.sweep = { rounds, results: results.slice(firstCheck).map(({ ac, name }) => ({ ac, name })), shots: shots.slice(firstShot) };
   }
 
   // ---------- 10 · Every write the page made, across the whole run ----------
@@ -1881,7 +1890,6 @@ try {
       return r.method !== 'POST' || path !== PROPAGATE || body?.config?.mode !== 'paper' || !/^fc-\d{6}$/.test(body.baseRev ?? ''); });
     check('AC-5', `network: all ${writes.length} writes of the run were Send to the desks (${sends} sends): POST ${PROPAGATE}, a paper draft of a named version; nothing to the inbox`, !bad.length && writes.length === sends && !page.requests.some(r => /\/joe\/inbox/.test(r.url)), bad.slice(0, 3));
   }
-  verifySelection();
 } catch (error) {
   runErrors.push(error);
 } finally {
@@ -1894,7 +1902,35 @@ try {
   }
   await closeBoardRun(browser, boards, { workers, runErrors });
 }
-const timePerGroup = workers.finish();
+// The same finalized rows go to workers.finish(). A guard alone cannot
+// establish that its body ran. Shared setup, cleanup and joins have no checks.
+const rows = timing.finish().groups;
+report.checked = rows.filter(row => row.checks).map(row => row.name);
+report.network = rows.find(row => row.name === 'network')?.checks === 1 &&
+  results.at(-1)?.ac === 'AC-5' && results.at(-1).name.startsWith('network: ');
+const reports = [report];
+const timePerGroup = workers.finish(report, child => reports.push(child));
+
+// Keep the ordinary failures and QA index even when coverage is incomplete.
+let inventoryError, sweep;
+try {
+  verifySelection(reports.map(browser => browser?.groups));
+  for (const [i, browser] of reports.entries()) {
+    const empty = browser.groups.find(name => !browser.checked.includes(name));
+    if (empty) throw new Error(`browser ${i + 1} no checks for ${empty}`);
+    if (browser.groups.includes('sweep')) {
+      sweep = browser.sweep;
+      verifySettingsSweep(sweep);
+    } else if (browser.sweep) throw new Error(`browser ${i + 1} unexpected sweep`);
+    if (!browser.network) throw new Error(`browser ${i + 1} expected one network check`);
+  }
+} catch (error) {
+  inventoryError = `P5 inventory failed: ${error.message}`;
+  console.error(inventoryError);
+}
+const groupCount = reports.reduce((n, r) => n + (r?.groups?.length ?? 0), 0);
+const coverage = inventoryError ?? `P5 verified ${groupCount} functional group${groupCount === 1 ? '' : 's'} in ${reports.length} browser${reports.length === 1 ? '' : 's'}. ` +
+  (sweep ? `The sweep completed ${sweep.rounds.length} rounds, ${sweep.results.length} checks, ${sweep.shots.length} screenshot.` : 'JOED_P5_ONLY excluded the sweep.');
 
 const failed = results.filter(r => !r.ok);
 const byAc = new Map();
@@ -1923,6 +1959,8 @@ locale, so every age and time reads the same on any runner. The pointer is
 fixed too: desktop widths have a mouse that hovers, phones are touch screens,
 whatever pointer the host has. Browser: ${reference}.
 Compare with \`joed-19-joedesk-approved.html\` (Settings).
+
+${coverage}
 
 ## Changed in fix round 6 (Codex r5 of c09d1ea)
 
@@ -2146,7 +2184,7 @@ Every screenshot was taken again. What changed, per fix:
 | --- | --- | --- |
 ${lines.join('\n')}
 
-${failed.length ? `### Failures\n\n${failed.map(f => `- ${f.ac} ${f.name}: \`${J(f.detail)?.slice(0, 300)}\``).join('\n')}\n` : 'All checks passed.\n'}
+${failed.length ? `### Failures\n\n${failed.map(f => `- ${f.ac} ${f.name}: \`${J(f.detail)?.slice(0, 300)}\``).join('\n')}\n` : inventoryError ? '' : 'All checks passed.\n'}
 ## Screenshots (\`<viewport>-<theme>-<surface>.png\`)
 
 ${shots.map(s => `- \`${s.file}\` — ${s.what}`).join('\n')}
@@ -2155,4 +2193,5 @@ ${timePerGroup}
 `);
 console.log(`${results.length - failed.length}/${results.length} browser checks passed; screenshots and index.md in ${QA_DIR}`);
 console.log(timePerGroup);
-process.exit(failed.length ? 1 : 0);
+if (!inventoryError) console.log(coverage);
+process.exit(failed.length || inventoryError ? 1 : 0);

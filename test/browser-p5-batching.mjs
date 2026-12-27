@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { shifted } from '../scripts/browser/gate.mjs';
+import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { afterStableLayout } from '../scripts/browser/settled-layout.mjs';
+import { settingsBatches } from '../scripts/browser/settings-run.mjs';
 import { runBoth, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { P5_GROUPS, verifySettingsGroups } from '../scripts/settings-sweep-plan.mjs';
 
 // Exercise the CLI's actual helpers without starting Chrome or group workers.
 const source = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
@@ -119,14 +122,14 @@ test('System facts and geometry share one visible, ready System visit and always
   assert.deepEqual(events, ['system', 'read', back]);
 });
 
-test('P5 balances whole groups after executor reuse and keeps the CPU cap and filtered fallback', async () => {
-  const { workerPlan } = await import('../scripts/browser/group-workers.mjs');
-  const { settingsBatches } = await import('../scripts/browser/settings-run.mjs');
-  const plan = runInNewContext(section('function p5Batches(', 'async function load(') + 'p5Batches', { settingsBatches });
+const plan = runInNewContext(section('function p5Batches(', 'async function load(') + 'p5Batches', { settingsBatches });
+const cliGroups = [...source.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]);
+
+test('P5 balances whole groups after executor reuse and keeps the CPU cap and filtered fallback', () => {
   // Replay measured seconds without putting a machine-dependent time limit on CI.
   const costs = { design: 22.5, 'phase-b': 19.2, failure: 12.1, missing: 10.8, gate: 8.9, draft: 6.4, long: 5.8, focus: 2.5,
     sweep: 44, edit: 17.4, stale: 16.2, 'review-focus': 2.2, executor: 33.5, cash: 26.6, 'not-exact': 9.6, positions: 5.9, appearance: 5.1 };
-  const names = [...source.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]);
+  const names = cliGroups.slice();
   assert.deepEqual(names.sort(), Object.keys(costs).sort());
   for (const cpus of [1, 3, 4, 5, 6, 8, 64]) {
     const batches = workerPlan(structuredClone(plan([], cpus)), cpus);
@@ -143,22 +146,72 @@ test('P5 balances whole groups after executor reuse and keeps the CPU cap and fi
   }
 });
 
+function selectGroups(filter, events, cpus = 1, owns = () => true) {
+  const selection = section('const ONLY =', 'const QA_DIR =');
+  return runInNewContext(selection + '({ run, verifySelection, groups, entered })', {
+    process: { env: { JOED_P5_ONLY: filter } },
+    availableParallelism: () => cpus, P5_GROUPS, verifySettingsGroups,
+    workers: { owns }, timing: { enter: name => events.push(name) },
+  });
+}
+
 test('filtered P5 runs cannot report success for a misspelled or skipped group', () => {
   const events = [];
-  const selection = section('const ONLY =', 'const QA_DIR =');
-  const select = filter => runInNewContext(selection + '({ run, verifySelection, groups })', {
-    process: { env: { JOED_P5_ONLY: filter } },
-    workers: { owns: () => true }, timing: { enter: name => events.push(name) },
-  });
+  const select = filter => selectGroups(filter, events);
   assert.throws(() => select(' design, missing, typo'), /Unknown JOED_P5_ONLY groups: typo/);
   const { run, verifySelection, groups } = select(' design, missing');
-  assert.deepEqual([...groups].sort(), [...source.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]).sort());
+  assert.deepEqual([...groups].sort(), cliGroups.toSorted());
   assert.equal(run('design'), true);
   assert.equal(run('sweep'), false);
   assert.throws(verifySelection, /Unknown JOED_P5_ONLY groups: missing/);
   assert.equal(run('missing'), true);
   verifySelection();
   assert.deepEqual(events, ['design', 'missing']);
+  run('design');
+  assert.throws(verifySelection, /duplicate group design/);
+  assert.deepEqual(events, ['design', 'missing'], 'keep the original evidence');
+});
+
+test('unfiltered serial P5 rejects the missing sweep and a second design entry', () => {
+  function replay(sequence) {
+    const { run, verifySelection } = selectGroups(undefined, []);
+    for (const name of sequence) run(name);
+    verifySelection();
+  }
+  replay(cliGroups);
+  assert.throws(() => replay(cliGroups.filter(name => name !== 'sweep')), /missing group sweep/);
+  assert.throws(() => replay(['design', ...cliGroups]), /duplicate group design/);
+  assert.throws(() => replay(cliGroups.with(-1, 'design')), /duplicate group design/);
+  assert.throws(() => replay([...cliGroups, 'private value']), { message: 'browser 1 unexpected group' });
+});
+
+test('P5 reconciles actual parent and worker entries by owner, independent of browser completion order', () => {
+  for (const cpus of [1, 3, 4, 5, 6, 8, 64]) {
+    const batches = workerPlan(plan([], cpus), cpus);
+    const assigned = new Set(batches.flat());
+    const owners = [name => !assigned.has(name), ...batches.map(batch => name => batch.includes(name))];
+    const browsers = owners.map(owns => selectGroups('', [], cpus, owns));
+    for (const browser of browsers.toReversed()) for (const name of cliGroups) browser.run(name);
+    const entries = browsers.map(browser => [...browser.entered]);
+    const { verifySelection } = browsers[0];
+    verifySelection(entries);
+    assert.equal(entries.flat().length, 17);
+    for (const [i, groups] of entries.entries()) {
+      assert.throws(() => verifySelection(entries.with(i, groups.slice(1))), /missing group/);
+      assert.throws(() => verifySelection(entries.with(i, [...groups, groups[0]])), /duplicate group/);
+    }
+    if (batches.length) {
+      const swapped = structuredClone(entries);
+      [swapped[0][0], swapped[1][0]] = [swapped[1][0], swapped[0][0]];
+      assert.throws(() => verifySelection(swapped), /unassigned group/);
+      assert.throws(() => verifySelection(entries.slice(0, -1)), /missing group report/);
+    }
+    if (batches.length === 2) assert.throws(() => verifySelection([entries[0], entries[2], entries[1]]), /unassigned group/);
+    const filtered = selectGroups(' sweep, design, sweep ', [], cpus);
+    for (const name of cliGroups) filtered.run(name);
+    filtered.verifySelection();
+    assert.deepEqual([...filtered.entered], ['design', 'sweep']);
+  }
 });
 
 test('executor reloads for phone copy and failed resets, confirming healthy System before reuse', async () => {

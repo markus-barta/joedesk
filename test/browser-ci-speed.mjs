@@ -10,6 +10,7 @@ import { boardSweepErrors, createBoardSweepPlan } from '../scripts/board-sweep-p
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
 import { parallelWidths, runSignedOutWidths, widthPlan } from '../scripts/browser/signed-out-widths.mjs';
 import { functionalWaits, waitFor } from '../scripts/browser/shots.mjs';
+import { verifySettingsGroups, verifySettingsSweep } from '../scripts/settings-sweep-plan.mjs';
 import { planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
 import { nativeAuthShapes, reasons, screens, widths } from './fixtures/signed-out-cases.mjs';
 import './ci-release-verification.mjs';
@@ -100,6 +101,17 @@ test('Board sweep keeps repeated queries, rejects mixed dynamic calls and identi
   assert.match(errors(rounds.with(1, rounds[0]))[0], /round 2: expected light\/false\/desk\/370, observed light\/false\/desk\/360/);
   assert.match(errors(rounds.slice(0, -1))[0], /expected dark\/true\/settings\/1440, observed missing/);
   assert.match(errors([...rounds, rounds[0]])[0], /unexpected light\/false\/desk\/360/);
+});
+
+test('P5 rejects a missing group, duplicate entry and repeated width even at the same count', () => {
+  const cli = readFileSync(new URL('../scripts/browser-p5.mjs', import.meta.url), 'utf8');
+  const groups = [...cli.matchAll(/if \(run\('([^']+)'\)\)/g)].map(match => match[1]);
+  verifySettingsGroups([], 1, [groups]);
+  assert.throws(() => verifySettingsGroups([], 1, [groups.filter(name => name !== 'sweep')]), /missing group sweep/);
+  assert.throws(() => verifySettingsGroups([], 1, [groups.with(-1, 'design')]), /duplicate group design/);
+  const rounds = ['light', 'dark'].flatMap(theme => ['normal', 'wide'].flatMap(font =>
+    ['system', 'settings'].flatMap(screen => Array.from({ length: 106 }, (_, i) => `${theme}/${font}/${screen}/${390 + 10 * i}`))));
+  assert.throws(() => verifySettingsSweep({ rounds: rounds.with(1, rounds[0]) }), /round 2 expected light\/normal\/system\/400/);
 });
 
 test('direct removal verifies that the owned path disappeared before releasing it', async t => {
