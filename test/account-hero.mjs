@@ -524,11 +524,74 @@ test('JOED-156 hero: the tooltip and the keyboard reading say the same words', (
   assert.match(words(yesterday.text), /^Tue 13 Oct · last value of the day\n€ [\d.]+,\d\d at 21:30 Vienna time$/);
 });
 
+test('Account dates distinguish equal Tuesday closes and gaps by the loaded Vienna years', () => {
+  const days = ['2015-10-13', '2020-10-13'].map(day => close(day, day + 'T12:00:00.000Z', '30000'));
+  const { daily } = M.acceptAccountHistory(body([], days));
+  for (const [i, year] of [2015, 2020].entries()) {
+    const x = daily.t[i], tip = A.pointDetails(M.pointNear(daily, x), x, daily);
+    assert.equal(words(tip.text), `Tue 13 Oct ${year} · last value of the day\n€ 30.000,00 at 14:00 Vienna time`);
+    assert.equal(tip.html.replace(/<br>/g, '\n').replace(/<[^>]+>/g, ''), tip.text);
+  }
+  const x = Date.parse('2018-12-31T23:15:00.000Z');
+  const gap = A.pointDetails({ gap: true }, x, daily);
+  assert.equal(words(gap.text), 'Tue 1 Jan 2019, 00:15 Vienna time\nNo value recorded here');
+  assert.equal(gap.html.replace(/<br>/g, '\n').replace(/<[^>]+>/g, ''), gap.text);
+});
+
+test('Account daily readings expand only across Vienna New Year, even when UTC disagrees', () => {
+  const january = close('2026-01-01', '2025-12-31T23:30:00.000Z', '29000');
+  const before = close('2025-12-31', '2025-12-31T12:00:00.000Z', '28000');
+  const after = close('2026-01-02', '2026-01-02T12:00:00.000Z', '30000');
+  const x = Date.parse(january.equityAt);
+  const reading = days => {
+    const { daily } = M.acceptAccountHistory(body([], days));
+    return words(A.pointDetails(M.pointNear(daily, x), x, daily).text);
+  };
+  assert.equal(reading([before, january]), 'Thu 1 Jan 2026 · last value of the day\n€ 29.000,00 at 00:30 Vienna time');
+  assert.equal(reading([january, after]), 'Thu 1 Jan · last value of the day\n€ 29.000,00 at 00:30 Vienna time');
+});
+
+test('Account keeps the year in a historical window and drops it when a refresh leaves one Vienna year', async t => {
+  const days = ['2015-10-13', '2015-10-14', '2026-10-13'].map((day, i) => close(day, day + 'T12:00:00.000Z', String(25000 + i * 1000)));
+  let answer = body([], days);
+  const p = page(t, { body: () => answer });
+  await p.render();
+  const chip = () => p.text('#acctChange .acct-rng');
+  const title = () => words(p.$('#acctChange .acct-rng').getAttribute('title'));
+  assert.equal(chip(), 'since 13 Oct 2026');
+  assert.equal(title(), 'Change from 13 Oct 2026 to now');
+  p.chart.onkeydown({ key: 'End', target: p.chart, preventDefault() {} });
+  assert.equal(p.text('#acctLive'), 'Wed 14 Oct 2026 · so far today\n€ 28.000,00 at 19:42 Vienna time');
+
+  const start = Date.parse(days[0].equityAt);
+  Object.assign(A.AS, { view: [start, start + 3 * DAY], follow: false });
+  await p.render();
+  assert.match(words(p.chart.getAttribute('aria-label')), /zoomed: 13 Oct 2015 – 16 Oct 2015 Vienna time/);
+  assert.equal(chip(), '13 Oct 2015 – 14 Oct 2015');
+  assert.equal(title(), 'Change from 13 Oct 2015 to 14 Oct 2015');
+  assert.equal(p.text('#acctChange .bn'), '+€1.000,00');
+  assert.equal(p.text('#acctChange .acct-pct'), '+4,00 %');
+  p.chart.onkeydown({ key: 'Home', target: p.chart, preventDefault() {} });
+  assert.match(p.text('#acctLive'), /^Tue 13 Oct 2015 · last value of the day/);
+
+  A.chooseRange('1M');
+  answer = body([], days.slice(-1));
+  await A.refreshAccountHistory();
+  assert.equal(chip(), 'since 13 Oct');
+  assert.equal(title(), 'Change from 13 Oct to now');
+  p.chart.onkeydown({ key: 'Home', target: p.chart, preventDefault() {} });
+  assert.match(p.text('#acctLive'), /^Tue 13 Oct · last value of the day/);
+});
+
 test('Account tooltip distinguishes the repeated Vienna 02:30 instants from the DST fixture', () => {
   const details = repeatedViennaTimes.map(x => A.pointDetails({ x, u: 0n, gap: false }, x, { source: 'short' }).text);
   assert.match(details[0], /02:30 CEST Vienna time/, 'the first 02:30 is still summer time');
   assert.match(details[1], /02:30 CET Vienna time/, 'the second 02:30 is one real hour later, in standard time');
   assert.notEqual(details[0].split('\n')[0], details[1].split('\n')[0], 'the reader can tell the two observations apart');
+  const days = ['2025-10-24', '2026-10-26'].map(day => close(day, day + 'T12:00:00.000Z', '28000'));
+  const { daily } = M.acceptAccountHistory(body([], days));
+  const gaps = repeatedViennaTimes.map(x => words(A.pointDetails({ gap: true }, x, daily).text).split('\n')[0]);
+  assert.deepEqual(gaps, ['Sun 25 Oct 2026, 02:30 CEST Vienna time', 'Sun 25 Oct 2026, 02:30 CET Vienna time']);
 });
 
 test('Account tooltip matches the visible gap from stopped recording to now', async t => {
