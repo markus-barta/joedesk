@@ -369,12 +369,20 @@ async function settingFormChecks(tag, viewport, theme, fleet, connections) {
     const probe = v => { const i = document.createElement('i'); i.style.color = v; document.body.append(i); const c = getComputedStyle(i).color; i.remove(); return c; };
     const ww = document.querySelector('#setMain [data-row="cadence.wakeWindows"]'), key = ww.querySelector('.f-k code.key'), each = ww.querySelector('.key-each');
     const tops = [key, ...each.querySelectorAll('[data-key]')].map(e => e.getBoundingClientRect().top);
+    const firstRow = id => {
+      const section = document.getElementById(id), row = section.querySelector('.field');
+      return { gap: row.getBoundingClientRect().top - section.querySelector('.sec-head p').getBoundingClientRect().bottom,
+        border: getComputedStyle(row).borderTopWidth };
+    };
     return { keyLine: (key.textContent + ' ' + each.innerText).replace(/\\s+/g, ' ').trim(), eachMono: mono(each), rows: tops.filter((t, i) => tops.findIndex(u => Math.abs(u - t) < 4) === i).length,
+      appearance: firstRow('set-appearance'), desks: firstRow('set-desks'),
       leaves: [...each.querySelectorAll('[data-key]')].map(e => [e.dataset.key, e.textContent, mono(e)]),
       phone: [...ww.querySelectorAll('.wph')].filter(__audit.visible).map(p => { const [l1, l2] = p.children; return { l1: l1.innerText.trim(), l2: l2.innerText.trim(), id: l1.querySelector('b').textContent, weight: Number(getComputedStyle(l1.querySelector('b')).fontWeight), l1Colour: getComputedStyle(l1).color, l2Colour: getComputedStyle(l2).color, bg: getComputedStyle(p).backgroundColor, l1Mono: mono(l1), l2Mono: mono(l2) }; }),
       ink: probe('var(--ink)'), ink2: probe('var(--ink-2)'), sunken: (() => { const i = document.createElement('i'); i.style.backgroundColor = 'var(--sunken)'; document.body.append(i); const c = getComputedStyle(i).backgroundColor; i.remove(); return c; })(),
       caption: /of every 100/.test(document.getElementById('set-quota').innerText) || Boolean(document.querySelector('#setMain [data-example], #setMain .f-ex')) }; })()`);
   const names = ['id', 'days', 'from', 'until', 'desks'];
+  check('AC-27', `${tag}: Theme has the same space below the introduction as Desk limits, with no first-row divider`,
+    f.appearance.gap > 0 && f.appearance.gap === f.desks.gap && f.appearance.border === '0px', f.appearance);
   check('AC-22', `${tag}: the wake windows' keys read "cadence.wakeWindows · each window: id · days · from · until · desks" (each item key a mono data-key, the words in the body font), on ${viewport.name === '1440' ? 'one line' : 'at most two lines'}`,
     f.keyLine === 'cadence.wakeWindows · each window: id · days · from · until · desks' && !f.eachMono && J(f.leaves) === J(names.map(n => [`cadence.wakeWindows[].${n}`, n, true])) && f.rows <= (viewport.name === '1440' ? 1 : 2), { keyLine: f.keyLine, rows: f.rows, leaves: f.leaves });
   check('AC-22', `${tag}: Expected connections reads "Read-only · id and label per connection", id and label as mono data-keys`,
@@ -1512,7 +1520,7 @@ try {
     for (const [viewport, theme, which] of cases) {
       const tag = `${viewport.name} ${theme} draft with ${which}`;
       await reopen(viewport, theme, J({ baseRev: 'fc-000012', values: bad[which] }));
-      const s = await ev(`({ groups: Object.fromEntries([...document.querySelectorAll('.set-main .fields')].map(g => [g.id, g.querySelectorAll('[data-row]').length])), toast: document.getElementById('toast').classList.contains('on') ? document.getElementById('toast').innerText.trim() : null,
+      const s = await ev(`({ groups: Object.fromEntries([...document.querySelectorAll('.set-main .fields[id^="grp-"]')].map(g => [g.id, g.querySelectorAll('[data-row]').length])), toast: document.getElementById('toast').classList.contains('on') ? document.getElementById('toast').innerText.trim() : null,
         stored: localStorage.getItem('joe-fleet-config-preview-v1'), note: document.getElementById('editNote').innerText.trim(), windows: document.querySelectorAll('#setMain [data-wrow]').length, busy: document.querySelector('${fieldSel('desks.maxBusyDesks')}')?.value ?? null })`);
       const want = Object.fromEntries(M.GROUPS.map(g => [`grp-${g.id}`, g.fields.length + (g.id === 'cadence' ? 1 : 0)]));
       check('AC-24', `${tag}: the draft is dropped with "Draft discarded. The fields show the saved settings again."`, s.toast === 'Draft discarded. The fields show the saved settings again.' && s.stored === null && (viewport.mobile || (N(s.note) === 'No changes · version 12 is current' && s.busy === '5' && s.windows === 2)), s);

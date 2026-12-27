@@ -14,8 +14,9 @@ const row = (symbol, value, pnl, desk = 'j') => ({
 const fresh = (...value) => ({ state: 'fresh', value });
 const render = (positions, now = valid.data.receivedAt) => htmlDocument(positionsHtml({
   feeds: { data: { value: valid.data } }, states: { positions }, now,
-}).html).querySelector('[data-open-exposure]');
-const words = cell => render(cell).textContent.replace(/\s+/g, ' ').trim();
+}).html).querySelector('#positionBreakdown');
+const words = cell => render(cell).querySelector('summary').textContent.replace(/\s+/g, ' ').trim();
+const composition = cell => render(cell).querySelector('[data-open-composition]').textContent.replace(/\s+/g, ' ').trim();
 
 test('gross exposure combines symbols across desks, counts outcomes per row and excludes KEEP and zero sizes', () => {
   const cell = fresh(row('AAA', '21', '1'), row('BBB', '33', '-1'),
@@ -31,8 +32,9 @@ test('gross exposure combines symbols across desks, counts outcomes per row and 
   });
   assert.deepEqual(cell, before);
   const text = words(cell);
-  assert.match(text, /4 open across 3 symbols.*€ 100,00.*AAA € 40,00 \(40 %\).*2 up · 1 down · 1 flat/);
-  assert.doesNotMatch(text, /CLOSED|SXR8|TSLA/);
+  assert.equal(text, 'Gross value € 100,00 Concentrated Open result 2 up · 1 down · 1 flat');
+  assert.equal(composition(cell), '4 open across 3 symbols Largest AAA € 40,00 (40 %)');
+  assert.doesNotMatch(render(cell).textContent, /CLOSED|SXR8|TSLA/);
 });
 
 test('the 35% boundary uses exact units even when both shares display as 35%', () => {
@@ -45,20 +47,21 @@ test('the 35% boundary uses exact units even when both shares display as 35%', (
   const above = openExposure(cell).largest, strip = render(cell);
   assert.equal(above.symbol, 'B');
   assert.equal(above.concentrated, true);
-  assert.match(strip.textContent.replace(/\s+/g, ' ').trim(), />35 %/);
-  assert.match(strip.querySelector('.tone-warn').textContent, /Concentrated/);
-  assert.match(words(fresh(row('A', '100', '1'), row('B', '0.001', '1'))), />99,99 %/);
+  assert.match(composition(cell), />35 %/);
+  assert.match(strip.querySelector('summary .tone-warn').textContent, /Concentrated/);
+  assert.match(composition(fresh(row('A', '100', '1'), row('B', '0.001', '1'))), />99,99 %/);
 });
 
 test('values round once after addition, flat follows the row and a zero total has no leader or share', () => {
   const exact = fresh(row('AAA', '9007199254740993.004', '-0.00499999'), row('AAA', '0.001', '-0.005', 'joe'));
-  assert.match(words(exact), /2 open across 1 symbol .*€ 9\.007\.199\.254\.740\.993,01.*100 %.*1 down · 1 flat/);
+  assert.match(words(exact), /€ 9\.007\.199\.254\.740\.993,01.*1 down · 1 flat/);
+  assert.match(composition(exact), /2 open across 1 symbol .*€ 9\.007\.199\.254\.740\.993,01.*100 %/);
   const zero = fresh(row('ZERO', '0', '0'));
   const summary = openExposure(zero), text = words(zero);
   assert.equal(summary.total, 0n);
   assert.equal(summary.largest, null);
   assert.match(text, /€ 0,00.*1 flat/);
-  assert.doesNotMatch(text, /Largest|%|Concentrated/);
+  assert.doesNotMatch(text + composition(zero), /Largest|%|Concentrated/);
 });
 
 test('missing or untrusted values withhold the total and ranking independently of open results', () => {
@@ -70,7 +73,7 @@ test('missing or untrusted values withhold the total and ranking independently o
     assert.equal(summary.total, null);
     assert.equal(summary.largest, null);
     assert.match(text, /Total unavailable.*1 up · 1 down/);
-    assert.doesNotMatch(text, /Largest|€|%|Concentrated/);
+    assert.doesNotMatch(text + composition(cell), /Largest|€|%|Concentrated/);
   }
   const partial = { ...other, openPnl: null, reasons: { openPnl: 'open_pnl_unavailable' } };
   assert.match(words(fresh(priced, partial)), /€ 350,00.*1 up · 1 unknown/);
@@ -102,10 +105,11 @@ test('malformed quantities never pass as closed rows or contribute a partial tot
 
 test('native amounts never become euros or combine across currencies', () => {
   const usd = { ...row('AAA', '10', '1'), marketValue: money('10', 'USD'), openPnl: money('1', 'USD') };
-  assert.match(words(fresh(usd)), /\$ 10,00 · EUR unavailable.*AAA \$ 10,00 \(100 %\)/);
-  const mixed = words(fresh(usd, row('BBB', '20', '1')));
-  assert.match(mixed, /mixed currencies.*2 up/);
-  assert.doesNotMatch(mixed, /Largest|€|\$|%|Concentrated/);
+  assert.equal(words(fresh(usd)), 'Gross value $ 10,00 Open result 1 up');
+  assert.match(composition(fresh(usd)), /AAA \$ 10,00 \(100 %\)/);
+  const mixed = fresh(usd, row('BBB', '20', '1'));
+  assert.match(words(mixed), /mixed currencies.*2 up/);
+  assert.doesNotMatch(words(mixed) + composition(mixed), /Largest|€|\$|%|Concentrated/);
 });
 
 test('a session estimate and desk-level results cannot supply a missing row result', () => {

@@ -197,9 +197,9 @@ test('Desk help leads with fees, separates paragraphs and keeps holding details 
   assert.match(await page.evaluate('document.querySelector("#tip.on.pinned").innerText'), /flat trades \(no gain or loss\)/);
   await settle(page, `${button}.click(); document.querySelector('[data-desk-disclosure="kept"]').click()`);
 
-  for (const width of [390, 430, 900, 901, 1440]) {
+  for (const width of [360, 390, 430, 900, 901, 1024, 1440]) {
     await configure(page, { width, height: width === 390 ? 844 : 932, mobile: width < 700 }, width === 430 ? 'dark' : 'light');
-    const { intro, text, gaps, fits, notes, kept, fields } = await readAfterPaint(page, 'window.scrollTo(0, 0)', `(() => {
+    const { intro, text, gaps, fits, notes, kept, fields, mobileLines, market } = await readAfterPaint(page, 'window.scrollTo(0, 0)', `(() => {
       const readTip = key => {
         const info = document.querySelector('.scope-info[data-term="' + key + '"]');
         info.click();
@@ -213,13 +213,22 @@ test('Desk help leads with fees, separates paragraphs and keeps holding details 
         info.click();
         return result;
       };
-      const fields = [...document.querySelectorAll('#positions .position-mobile > span')].filter(el => el.offsetWidth).map(el => {
+      const fields = [...document.querySelectorAll('#positions .position-mobile > span:not(.vh)')].filter(el => el.offsetWidth).map(el => {
         const range = document.createRange();
         range.selectNodeContents(el);
         const box = el.parentElement.getBoundingClientRect(), text = range.getBoundingClientRect();
         return text.left >= box.left && text.right <= box.right && range.getClientRects().length === 1;
       });
-      return { ...readTip('deskscope'), notes: ['positionscope', 'keptscope'].map(readTip), fields,
+      const mobileLines = [...document.querySelectorAll('#positions .position-mobile')].filter(el => el.offsetWidth)
+        .map(el => Math.round(el.offsetHeight / parseFloat(getComputedStyle(el).lineHeight)));
+      const toggle = document.querySelector('[data-desk-disclosure="chart"]');
+      const title = document.querySelector('#chartTitle');
+      const market = { lines: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)) };
+      toggle.click();
+      market.open = document.querySelector('.hero-r').innerText;
+      toggle.click();
+      market.closed = title.innerText;
+      return { ...readTip('deskscope'), notes: ['positionscope', 'keptscope'].map(readTip), fields, mobileLines, market,
         kept: [...document.querySelectorAll('[data-keep]')].map(row => row.innerText.replace(/\\s+/g, ' ')) };
     })()`);
     assert.match(intro, /^Results are after fees\./);
@@ -229,7 +238,14 @@ test('Desk help leads with fees, separates paragraphs and keeps holding details 
     assert.match(text, /open positions.*until they close/);
     assert.ok(gaps.length >= 2 && gaps.every(gap => gap >= 6), JSON.stringify({ width, gaps }));
     assert.ok(fits, String(width));
+    assert.equal(market.lines, 1, `market hours at ${width}px`);
+    assert.match(market.closed, /Open.*closes 22:00/);
+    assert.equal(market.open.match(/closes 22:00/g)?.length, 1);
+    assert.match(market.open, /Regular session/);
+    assert.deepEqual(mobileLines, width < 700 ? [2, 2] : [], 'side and last price on one line, worth on the next');
     assert.deepEqual(fields, width < 700 ? [true, true, true, true] : [], 'price and worth each fit on one phone line');
+    assert.match(notes[0].text, /Gross value.*Net exposure.*35.*No euro conversion is available/);
+    assert.doesNotMatch(notes[1].text, /Gross value|conversion/);
     for (const note of notes) {
       assert.match(note.intro, /Today’s result is not exact/);
       assert.ok(note.space >= 6);

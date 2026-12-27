@@ -25,17 +25,17 @@ const CENT = 1000000n;
 // Rev-5 reasons in their canonical presentation order. Unknown future codes
 // never become copy; a legacy partial row keeps the generic fallback.
 export const PARTIAL_REASON = "Part of this day's activity couldn't be confirmed, so its result may be incomplete.";
-export const PARTIAL_DESK_NOTE = 'Applies to the whole day; this desk may be unaffected.';
+export const PARTIAL_DESK_NOTE = 'This day’s warning may not affect this desk.';
 export const PARTIAL_REASONS = Object.freeze([
   ['capture_gap', 'Capture gap', 'Trade capture had a gap on this day.'],
   ['history_gap', 'History gap', 'The trade history has a gap that covers this day.'],
   ['broker_trade_count_mismatch', 'Broker trade count mismatch', "Our trade count differs from the broker's."],
-  ['broker_realised_pnl_mismatch', 'Broker result mismatch', "Our result differs from the broker's by more than €0.01."],
+  ['broker_realised_pnl_mismatch', 'Broker result mismatch', 'Our result and the broker’s differ by over €0.01.'],
   ['unattributed_activity', 'Unattributed activity', "Some trades couldn't be matched to a desk."],
   ['avg_cost_mismatch', 'Average-cost mismatch', "Our average cost differs from the broker's."],
   ['fx_disabled', 'FX sampling off', 'EUR conversion was switched off for this day.'],
   ['fx_missing', 'FX missing', 'No EUR exchange rate was recorded for this day.'],
-  ['broker_evidence_missing', 'Broker evidence missing', "The broker hasn't confirmed fees or results for some trades yet."],
+  ['broker_evidence_missing', 'Broker evidence missing', 'Some fees or results still need broker confirmation.'],
 ].map(Object.freeze));
 export function partialReasons(day) {
   const codes = new Set(Array.isArray(day?.partialReasons) ? day.partialReasons : []);
