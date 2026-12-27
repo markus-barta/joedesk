@@ -66,8 +66,18 @@ function interactiveView(t, storage) {
   assert.equal(kind.getAttribute('aria-label'), 'Filter events by kind');
   const controls = desk.parentElement;
   for (const select of [desk, kind]) select.value = select.firstElementChild.getAttribute('value');
+  const buttons = () => controls.querySelectorAll('button[aria-controls="events"]');
   return { list, events, controls, render, title: () => panel.querySelector('h2').textContent,
     status: () => controls.querySelector('[role="status"]').textContent.replaceAll('\u00a0', ' '),
+    buttons, range: () => controls.querySelector('nav [aria-live="polite"]')?.textContent,
+    summaries: () => list.querySelectorAll('li').map(li => li.querySelector('div > div').textContent),
+    turn(label) {
+      const button = buttons().find(b => b.textContent === label);
+      assert.equal(button?.disabled, false, `${label} is available`);
+      button.onclick();
+      assert.equal(render(), false, 'History keeps the selected page and escaped markup on its next tick');
+      assert.ok(list.querySelectorAll('li').length <= SHOWN_EVENTS);
+    },
     choose(deskId, eventKind) {
       desk.value = deskId;
       kind.value = eventKind;
@@ -75,6 +85,151 @@ function interactiveView(t, storage) {
       if (!list.hidden) assert.equal(render(), false, 'History keeps the filter’s escaped markup on its next tick');
     } };
 }
+
+const changes = n => Array.from({ length: n }, (_, i) => ({
+  deskId: 'j', snapshotAt: at(i + 1), sourceLabel: 'Paper book', kind: 'action', summary: `Change ${i + 1}`,
+}));
+
+test('diagnostic-only pagination counts entries separately from desk updates and starts above 20 matches', t => {
+  const storage = stored([]), page = interactiveView(t, storage);
+  assert.equal(page.controls.querySelector('nav'), null);
+  page.events.observe(snapshot(0, desk));
+  for (let i = 1; i <= 20; i++) page.events.observe(snapshot(i, { ...desk, issues: [`Issue ${i}`] }));
+  page.render();
+  assert.equal(page.controls.hidden, true);
+  assert.equal(page.controls.querySelector('nav'), null);
+  assert.equal(page.summaries().length, 20);
+  page.events.observe(snapshot(21, { ...desk, issues: ['Issue 21'], learning: { headline: 'Review', iteration: 1 } }));
+  page.render();
+  assert.equal(page.controls.hidden, false);
+  assert.equal(page.range(), 'Entries 1–20 of 22');
+  assert.equal(page.status(), '21 desk updates · Newest 20 entries shown\n0 decisions · 21 issues · 1 learning item');
+  page.turn('Older');
+  assert.equal(page.range(), 'Entries 21–22 of 22');
+  assert.deepEqual(page.summaries(), ['Issue 2', 'Issue 1']);
+  page.choose('all', 'issues');
+  assert.equal(page.range(), 'Entries 1–20 of 21');
+  assert.deepEqual(page.buttons().map(b => [b.textContent, b.disabled]), [['Newest', true], ['Newer', true], ['Older', false]]);
+  page.turn('Older');
+  assert.equal(page.range(), 'Entry 21 of 21');
+  assert.deepEqual(page.summaries(), ['Issue 1']);
+  assert.equal(page.status(), '21 desk updates\n0 decisions · 21 issues · 0 learning items');
+  assert.deepEqual(page.buttons().map(b => b.disabled), [false, false, true]);
+  page.turn('Newer');
+  assert.equal(page.summaries()[0], 'Issue 21');
+  page.choose('all', 'learning');
+  assert.equal(page.controls.querySelector('nav'), null);
+  assert.equal(storage.writes(), 21);
+});
+
+test('page through all matching decisions in both directions with their context and full counts', t => {
+  const raw = changes(45).flatMap(row => [
+    row, { ...row, kind: 'learning', summary: 'Review <button>why</button>' },
+    { ...row, kind: 'issues', summary: 'Wide spread' }, { ...row, deskId: 'joe' },
+  ]);
+  const storage = stored(raw), page = interactiveView(t, storage);
+  const expected = changes(45).reverse().map(e => `${e.summary}\nIssue · Wide spread\nLearning · Review <button>why</button>`);
+  page.choose('j', 'issues');
+  const first = page.summaries();
+  page.turn('Older');
+  const middle = page.summaries();
+  assert.equal(page.range(), 'Entries 21–40 of 45');
+  assert.equal(page.status(), '45 desk updates\n45 decisions · 45 issues · 45 learning items');
+  assert.equal(page.list.querySelector('button'), null);
+  assert.deepEqual(page.events.recent(20).map(e => e.summary), first);
+  assert.deepEqual(page.events.recent(Infinity).map(e => e.summary), expected);
+  assert.deepEqual(page.events.recent(0), []);
+  assert.deepEqual(page.events.recent().map(e => e.summary), middle);
+  page.turn('Older');
+  assert.equal(page.range(), 'Entries 41–45 of 45');
+  assert.deepEqual([...first, ...middle, ...page.summaries()], expected);
+  page.turn('Newer');
+  assert.deepEqual(page.summaries(), middle);
+  page.turn('Newer');
+  assert.deepEqual(page.summaries(), first);
+  page.turn('Older');
+  page.choose('all', 'decisions');
+  assert.equal(page.range(), 'Entries 1–20 of 90');
+  page.turn('Older');
+  page.choose('j', 'issues');
+  assert.deepEqual(page.summaries(), first);
+  assert.equal(storage.writes(), 0);
+  assert.deepEqual(storage.records(), raw);
+});
+
+test('older entries stay in place as matching and unrelated updates arrive, Newest resumes following', t => {
+  const page = interactiveView(t, stored(changes(45)));
+  page.choose('j', 'decisions');
+  page.turn('Older');
+  const middle = page.summaries();
+  page.events.observe(snapshot(46, desk, { ...desk, id: 'joe' }));
+  page.events.observe(snapshot(47, { ...desk, id: 'joe', action: 'Different desk' }));
+  assert.equal(page.render(), false);
+  assert.equal(page.range(), 'Entries 21–40 of 45');
+  page.events.observe(snapshot(48, { ...desk, action: 'New arrival' }));
+  assert.equal(page.render(), false);
+  assert.equal(page.range(), 'Entries 22–41 of 46');
+  assert.deepEqual(page.summaries(), middle);
+  assert.equal(page.events.recent(1)[0].summary, 'New arrival');
+  page.turn('Older');
+  assert.deepEqual(page.summaries(), changes(5).reverse().map(e => e.summary));
+  page.turn('Newer');
+  assert.deepEqual(page.summaries(), middle);
+  page.turn('Newest');
+  assert.equal(page.summaries()[0], 'New arrival');
+  assert.equal(page.range(), 'Entries 1–20 of 46');
+  page.events.observe(snapshot(49, { ...desk, action: 'Following' }));
+  page.render();
+  assert.equal(page.summaries()[0], 'Following');
+});
+
+test('a replay can remove the last page of decisions without leaving an empty slice or stale controls', t => {
+  const page = interactiveView(t, stored(changes(21)));
+  page.choose('j', 'decisions');
+  page.turn('Older');
+  assert.deepEqual(page.summaries(), ['Change 1']);
+  const buttons = page.buttons();
+  page.events.observe(snapshot(0, desk));
+  page.events.observe(snapshot(1, { ...desk, action: 'Replay' }));
+  page.render();
+  assert.deepEqual(page.summaries(), changes(21).reverse().slice(0, 20).map(e => e.summary));
+  assert.equal(page.controls.querySelector('nav'), null);
+  assert.ok(buttons.every(b => b.onclick === null));
+  assert.equal(page.status(), '20 desk updates\n20 decisions · 0 issues · 0 learning items');
+});
+
+test('a page click between a replay and the next tick uses the regrouped result', t => {
+  const page = interactiveView(t, stored(changes(21)));
+  page.choose('j', 'decisions');
+  page.events.observe(snapshot(0, desk));
+  page.events.observe(snapshot(1, { ...desk, action: 'Replay' }));
+  page.turn('Older');
+  assert.equal(page.controls.querySelector('nav'), null);
+  assert.equal(page.summaries().length, 20);
+  assert.equal(page.summaries()[0], 'Change 21');
+});
+
+test('paging respects an inert board and retires handlers on remount and dispose', t => {
+  const storage = stored(changes(40)), page = interactiveView(t, storage);
+  const buttons = page.buttons();
+  page.list.parentElement.setAttribute('inert', '');
+  buttons.find(b => b.textContent === 'Older').onclick();
+  assert.equal(page.range(), 'Entries 1–20 of 40');
+  page.list.parentElement.removeAttribute('inert');
+  page.turn('Older');
+  assert.equal(page.range(), 'Entries 21–40 of 40');
+  assert.equal(buttons.find(b => b.textContent === 'Older').disabled, true);
+  const next = createObservedEvents(storage, page.list);
+  t.after(next.dispose);
+  assert.ok(buttons.every(b => b.onclick === null));
+  patch(page.list, eventsHtml({ events: next }));
+  const mounted = page.list.parentElement.querySelectorAll('button[aria-controls="events"]');
+  assert.equal(mounted.length, 3);
+  assert.equal(page.summaries()[0], 'Change 40');
+  next.dispose();
+  assert.ok(mounted.every(b => b.onclick === null));
+  assert.equal(page.list.parentElement.querySelector('nav'), null);
+});
 
 test('decision timeline: filter grouped rows by desk and kind without parsing the desk’s words', () => {
   const base = { deskId: 'joe', snapshotAt: at(0), sourceLabel: 'Paper book' };
@@ -327,6 +482,9 @@ test('large sparse timeline keeps old matches across rapid switches and regroups
   for (let i = 0; i < 5; i++) {
     page.choose('joe', 'issues');
     assert.match(page.status(), /^5000 desk updates · Newest 20 entries shown\n0 decisions · 5000 issues/);
+    page.turn('Older');
+    assert.equal(page.range(), 'Entries 21–40 of 5000');
+    assert.equal(page.summaries()[0], '9958');
     page.choose('joel', 'learning');
     assert.ok(page.list.hidden);
     page.choose('j', 'decisions');
