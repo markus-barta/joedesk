@@ -1841,6 +1841,149 @@ test('the rendered change log shows page names with the exact key as tooltip, an
   assert.deepEqual(rendered({ ...entry, changedKeys: [] }).children, ['markus · the version had changed']);
 });
 
+function logRead(outcomes, reason = null) {
+  const reasons = { success: 'propagated', failure: 'revision_conflict', pending: 'write_started' };
+  const entries = M.acceptActions({ schema: actions.properties.schema.const, entries: outcomes.map((outcome, i) => ({
+    id: `fa-${i}-aaaaaaaa`, actor: `reader${i}`, at: '2026-10-09T18:12:44.000Z',
+    revBefore: 'fc-000011', revAfter: outcome === 'failure' ? 'fc-000011' : 'fc-000012',
+    changedKeys: ['desks.maxBusyDesks', 'secretSlots.[redacted]'], outcome, reason: reasons[outcome],
+  })) });
+  assert.ok(entries);
+  return { entries, reason };
+}
+
+async function changeLog(t) {
+  const { logSection, renderLog } = await builders('settings.js', ['logSection', 'renderLog']);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const doc = htmlDocument(logSection());
+  globalThis.document = doc;
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
+  const find = selector => doc.querySelector(selector);
+  return {
+    find, list: find('#log'), show: (actions, outcome) => renderLog({ actions }, outcome),
+    count: () => find('#logCount')?.textContent,
+    selected: () => doc.querySelectorAll('#logFilter [aria-pressed="true"]').map(b => b.textContent),
+    rows: () => doc.querySelectorAll('#log li[data-outcome]').map(li => [li.dataset.outcome, li.textContent]),
+  };
+}
+
+test('change log filters accepted rows in place at 21 through 200 and returns to plain rows at 20', async t => {
+  const { find, list, show, count, selected, rows } = await changeLog(t);
+  const sent = Array(20).fill('success'), short = logRead(sent);
+  show(short);
+  assert.equal(find('#logFilter'), null);
+  assert.equal(rows().length, 20);
+  const original = list.innerHTML;
+  const long = logRead([...sent, 'pending']);
+  show(long);
+  assert.deepEqual(selected(), ['All']);
+  assert.equal(count(), 'Showing 21 of 21.');
+  assert.equal(find('#log button'), null);
+  show(long, 'pending');
+  const pending = find('[data-log-outcome="pending"]');
+  assert.match(list.textContent, /Pending.*Version 11.*12 · not confirmed.*writing started; no outcome recorded.*Secret references/);
+  assert.equal(count(), 'Showing 1 of 21. Choose All to clear.');
+  show(short);
+  assert.equal(find('[data-log-outcome="pending"]'), pending);
+  assert.deepEqual(selected(), ['Pending']);
+  assert.equal(count(), 'Showing 0 of 20. No matches. Choose All to clear.');
+  assert.deepEqual(rows(), []);
+  show(short, 'all');
+  assert.equal(find('#logFilter'), null);
+  assert.equal(list.innerHTML, original);
+
+  const mixed = logRead(Array.from({ length: 200 }, (_, i) => ['success', 'failure', 'pending'][i % 3]));
+  const before = structuredClone(mixed);
+  show(mixed);
+  const all = rows();
+  assert.equal(all.length, 200);
+  assert.match(all[0][1], /reader199 · the version had changed/);
+  assert.match(all.at(-1)[1], /reader0 · Busy desks at once, Secret references/);
+  for (const [outcome, label, n] of [['success', 'Sent', 67], ['failure', 'Not sent', 67], ['pending', 'Pending', 66]]) {
+    show(mixed, outcome);
+    assert.deepEqual(selected(), [label]);
+    assert.equal(count(), `Showing ${n} of 200. Choose All to clear.`);
+    assert.deepEqual(rows(), all.filter(([kind]) => kind === outcome));
+  }
+  show(mixed, 'all');
+  assert.deepEqual(rows(), all);
+  assert.deepEqual(mixed, before);
+  show(short);
+  assert.equal(find('#logFilter'), null);
+});
+
+test('change log keeps notices separate from matches as pending entries resolve and reads recover', async t => {
+  const { find, list, show, count, selected, rows } = await changeLog(t);
+  const sent = Array(20).fill('success');
+  for (const final of ['success', 'failure']) {
+    show(logRead([...sent, 'pending']), 'pending');
+    assert.equal(rows().length, 1);
+    show(logRead([...sent, final]));
+    assert.equal(count(), 'Showing 0 of 21. No matches. Choose All to clear.');
+    assert.deepEqual(rows(), []);
+    show(logRead([...sent, final]), final);
+    assert.match(rows()[0][1], /reader20/);
+    assert.equal(rows().length, final === 'success' ? 21 : 1);
+  }
+  const stale = logRead([...sent, 'failure'], 'refresh_failed');
+  show(stale);
+  assert.match(list.firstElementChild.textContent, /could not be refreshed.*showing the last good log/);
+  assert.match(rows()[0][1], /Version 11 · not changed/);
+  assert.equal(count(), 'Showing 1 of 21. Choose All to clear.');
+  show(stale, 'pending');
+  assert.match(list.textContent, /showing the last good log/);
+  assert.match(count(), /No matches/);
+  for (const [read, notice] of [
+    [null, /Loading the change log/],
+    [{ entries: null, reason: 'contract_invalid' }, /unavailable.*last update was rejected/],
+    [logRead([], 'refresh_failed'), /showing the last good log.*Nothing has been sent/],
+  ]) {
+    show(read);
+    assert.match(list.textContent, notice);
+    assert.doesNotMatch(count(), /No matches/);
+    assert.deepEqual(selected(), ['Pending']);
+    assert.deepEqual(rows(), []);
+  }
+  const pending = logRead(Array(21).fill('pending'));
+  show(pending);
+  assert.equal(find('#log .log-empty'), null);
+  assert.equal(rows().length, 21);
+  assert.equal(count(), 'Showing 21 of 21. Choose All to clear.');
+  const failed = logRead(Array(21).fill('failure'));
+  show(failed);
+  assert.deepEqual(rows(), []);
+  show(failed, 'failure');
+  assert.equal(rows().length, 21);
+  assert.equal(count(), 'Showing 21 of 21. Choose All to clear.');
+});
+
+test('change log clicks leave the confirmed draft, permissions, source and storage alone', async t => {
+  const config = design();
+  const { page, doc, ctx, store } = await openFleetEditor(t, config, 'read-only-log');
+  const send = doc.querySelector('#sendBtn');
+  send.disabled = true; // Supply the native boolean missing from the preview DOM.
+  const draft = M.edit(M.editState(config), 'desks.maxBusyDesks', '8');
+  page.update(M.confirm(M.review(draft).s, true));
+  page.renderSettings({ ...ctx, actions: logRead(Array(21).fill('success')) }, 'system');
+  const before = page.settingsState(), source = doc.querySelector('#srcFacts').innerHTML;
+  assert.ok(M.isConfirmed(before) && M.canSend(before));
+  assert.equal(send.disabled, false);
+  const fetch = t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected request'));
+  doc.body.dataset.screen = 'system';
+  const choose = outcome => doc.querySelector('#logFilter').onclick({ target: doc.querySelector(`[data-log-outcome="${outcome}"]`) });
+  choose('failure');
+  assert.match(doc.querySelector('#logCount').textContent, /No matches/);
+  assert.deepEqual(page.settingsState(), before);
+  assert.equal(doc.querySelector('#srcFacts').innerHTML, source);
+  choose('all');
+  assert.equal(doc.querySelectorAll('#log li').length, 21);
+  assert.deepEqual(page.settingsState(), before);
+  assert.equal(doc.querySelector('#srcFacts').innerHTML, source);
+  assert.equal(send.disabled, false);
+  assert.equal(store.size, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('writer: a non-paper draft, or one not based on the version it names, is refused before any request', async () => {
   const calls = [];
   const realFetch = globalThis.fetch;
