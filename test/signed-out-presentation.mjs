@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+import { assertSignedOutPage, retainedDocument } from './fixtures/signed-out-cases.mjs';
 
 const U = await import('../public/joe/ui.js');
 const D = await import('../public/joe/desk.js');
@@ -11,6 +12,8 @@ const H = await import('../public/joe/health.js');
 const S = await import('../public/joe/settings-model.js');
 const R = await import('../public/joe/results.js');
 const { boardStates } = await import('../public/joe/board-state.js');
+const { createBoardSession } = await import('../public/joe/transport.js');
+const { createBoardFreeze } = await import('../public/joe/presentation.js');
 const { toColumns } = await import('../public/joe/history-model.js');
 const { indexResults } = await import('../public/joe/results-model.js');
 const { statusLine } = await builders('history.js', ['statusLine']);
@@ -26,9 +29,7 @@ const start = { amountEur: 100000, date: '2026-01-01' };
 const snapshotURL = new URL('./fixtures/presentation-non-auth.json', import.meta.url);
 const failureReasons = Object.keys(H.CELL_REASON).filter(reason => reason !== 'auth_required');
 
-test('JOED-173 fix12 cold Results explains expired sign-in once, with figures and populated records preserved', async t => {
-  const { createBoardSession } = await import('../public/joe/transport.js');
-  const { createBoardFreeze } = await import('../public/joe/presentation.js');
+test('JOED-173 fix12 cold Results explains expired sign-in once, with figures and populated records preserved', t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
   t.after(() => { if (previous) Object.defineProperty(globalThis, 'document', previous); else delete globalThis.document; });
   for (const populated of [false, true]) {
@@ -61,6 +62,76 @@ test('JOED-173 fix12 cold Results explains expired sign-in once, with figures an
     assert.equal(main.getAttribute('aria-describedby'), 'rheroL lastKnownLabel');
     assert.equal(banner.querySelector('strong').textContent, 'Signed out — data as of 02:30:00 (Vienna), not updating — reload to sign in');
   }
+});
+
+test('signed-out date follows the last rendered Vienna instant and freezes with the board', t => {
+  for (const [at, clock, date] of [
+    ['2026-10-25T00:30:00.000Z', '02:30:00', 'Sun 25 Oct 2026 CEST'],
+    ['2026-10-25T01:30:00.000Z', '02:30:00', 'Sun 25 Oct 2026 CET'],
+    ['2026-10-26T01:30:00.000Z', '02:30:00', 'Mon 26 Oct 2026'],
+    ['2026-12-31T23:30:00.000Z', '00:30:00', 'Fri 1 Jan 2027'],
+    ['2027-01-01T23:30:00.000Z', '00:30:00', 'Sat 2 Jan 2027'],
+    ['2026-07-14T11:04:05.123Z', '13:04:05', 'Tue 14 Jul 2026'],
+    ['2026-02-30T12:00:00.000Z', 'unknown', ''],
+    ['2026-10-25T02:30:00', 'unknown', ''],
+    [Object.create(null), 'unknown', ''],
+    [undefined, 'unknown', ''],
+  ]) {
+    const doc = htmlDocument(shell), session = createBoardSession();
+    doc.body = doc.querySelector('body');
+    doc.getElementById('heroL').innerHTML = '<div class="display">€ 42</div>';
+    const main = doc.getElementById('main'), banner = doc.getElementById('signedOutBanner');
+    main.setAttribute('aria-describedby', 'heroL');
+    const stamp = banner.querySelector('time');
+    // The preview DOM keeps the original innerHTML, so read the live text and attributes.
+    const status = () => [banner, ...banner.querySelectorAll('*')].map(n => [n.tagName, { ...n.attributes }, n.textContent]);
+    const initialStatus = status();
+    const freeze = createBoardFreeze(doc, session);
+    t.after(freeze.stop);
+    if (at !== undefined) {
+      freeze.rendered('2025-01-01T00:00:00.000Z');
+      freeze.rendered(at);
+    }
+    session.observe('offline', { status: 503 });
+    const before = retainedDocument(doc);
+    assert.deepEqual(status(), initialStatus);
+    assert.equal(before.headline, 'Signed out — reload to sign in');
+    assert.equal(before.inert, false);
+    assert.ok(banner.hidden && stamp.hidden);
+    assert.equal(stamp.textContent, '');
+    assert.equal(stamp.getAttribute('datetime'), null);
+
+    session.observe('expired', { auth: true });
+    const frozen = retainedDocument(doc);
+    assertSignedOutPage(frozen, before, date || clock);
+    assert.equal(frozen.headline, `Signed out — data as of ${clock} (Vienna), not updating — reload to sign in`);
+    assert.equal(banner.getAttribute('role'), 'status');
+    assert.equal(main.getAttribute('aria-describedby'), 'heroL lastKnownLabel');
+    assert.equal(stamp.hidden, !date);
+    assert.equal(stamp.textContent.replaceAll('\u00a0', ' '), date);
+    assert.equal(stamp.getAttribute('datetime'), date ? at : null);
+    assert.equal(stamp.closest('[aria-hidden="true"]'), null);
+    assert.equal(doc.querySelectorAll('[data-sign-in-reload]').length, 1);
+    assert.equal(banner.querySelector('[data-sign-in-reload]').closest('[inert]'), null);
+
+    const first = status();
+    freeze.rendered('2028-07-01T10:00:00.000Z');
+    session.observe('expired again', { status: 401 });
+    freeze.sync();
+    assert.deepEqual(status(), first);
+    assert.deepEqual(retainedDocument(doc), frozen);
+  }
+});
+
+test('signed-out date is optional on a partial shell with a valid render time', t => {
+  const doc = htmlDocument('<main id="main"></main><div id="signedOutBanner" hidden><strong></strong></div>');
+  const session = createBoardSession(), freeze = createBoardFreeze(doc, session);
+  t.after(freeze.stop);
+  freeze.rendered('2026-10-25T00:30:00.000Z');
+  session.observe('expired', { auth: true });
+  assert.equal(doc.getElementById('signedOutBanner').hidden, false);
+  assert.equal(doc.querySelector('strong').textContent, 'Signed out — data as of 02:30:00 (Vienna), not updating — reload to sign in');
+  assert.ok(doc.getElementById('main').hasAttribute('inert'));
 });
 
 // Build the real indexes and selectors once. Clone the whole graph together
