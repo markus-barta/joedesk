@@ -6,7 +6,7 @@
 // History's natural input and, on wider screens, an overview strip.
 // Read-only: nothing here can trade, and kept holdings are never actionable.
 import { $, $$, icon, scopeInfo, setTermDetails, term, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
-import { esc, money, digits, dayDM, dayDDM, localDay, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
+import { esc, money, digits, dayDM, dayDDM, dayFull, localDay, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
 import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
@@ -377,37 +377,56 @@ function requestDraw() {
   if (boardSession.signedOut() || last.frame || typeof requestAnimationFrame !== 'function') return;
   last.frame = requestAnimationFrame(() => { last.frame = 0; draw(); });
 }
-const whenText = ms => { const at = new Date(Math.round(ms)).toISOString(); return `${dayDDM(at)}, ${viennaTimeHM(at)}`; };
+// Keep the full daily record's years when zoomed into just one of them.
+// The loaded window also covers any gap from the last close to now.
+const windowDate = at => `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
+function spansYears(times) {
+  const year = ms => localDay(new Date(ms).toISOString()).slice(0, 4);
+  return times?.length > 1 && year(times[0]) !== year(times.at(-1));
+}
+const readingDay = (source, times) => source === 'daily' && spansYears(times) ? dayFull : dayDDM;
+const whenText = (ms, day) => { const at = new Date(Math.round(ms)).toISOString(); return `${day(at)}, ${viennaTimeHM(at)}`; };
 // One wording for the visible tooltip and the polite keyboard announcement.
-export function pointDetails(p, x, series) {
+export function pointDetails(p, x, series, full) {
   if (!p) return { html: '', text: '' };
+  const day = readingDay(series.source, full ?? series.t);
   if (p.gap) {
-    const lines = [`${whenText(x)} Vienna time`, `No value recorded here${p.why ? ` · ${cellReason(p.why)}` : ''}`];
+    const lines = [`${whenText(x, day)} Vienna time`, `No value recorded here${p.why ? ` · ${cellReason(p.why)}` : ''}`];
     return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b><br>${esc(lines[1])}` };
   }
   const at = new Date(p.x).toISOString(), value = money(p.u);
   if (series.source === 'daily') {
     const today = p.i === series.t.length - 1 && series.live === p.x;
-    const lines = [`${dayDDM(at)} · ${today ? 'so far today' : 'last value of the day'}`, `${value} at ${viennaTimeHM(at)} Vienna time`];
+    const lines = [`${day(at)} · ${today ? 'so far today' : 'last value of the day'}`, `${value} at ${viennaTimeHM(at)} Vienna time`];
     return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b><br>${esc(value)} <span class="t2">at ${esc(viennaTimeHM(at))} Vienna time</span>` };
   }
-  const lines = [`${dayDDM(at)}, ${viennaTimeHM(at)} Vienna time`, value];
+  const lines = [`${day(at)}, ${viennaTimeHM(at)} Vienna time`, value];
   return { text: lines.join('\n'), html: `<b>${esc(lines[0])}</b><br>${esc(value)}` };
+}
+// Use the same dates for daily window readings and the change they cover.
+function dailySpan(a, b, toNow, chip = false) {
+  const years = spansYears(AS.full), day = years ? windowDate : dayDM;
+  const start = day(new Date(a).toISOString());
+  if (toNow) return chip ? `since ${start}` : `${start} – now`;
+  // Fit both four-digit years beside the change on phones. The title
+  // keeps the full spacing, as do the keyboard and overview readings.
+  const span = `${start} – ${day(new Date(b).toISOString())}`;
+  return chip && years && phone() ? span.replace(/\s/g, '') : span;
 }
 // What a change covers, in a few words for its chip: since when, when it
 // runs to now, else from one end to the other. The title gives it whole.
 // Snapshots name their time: on the same day the time alone, within six
 // days the weekday and time ("since Tue 19:47"), else the date and time.
 const spanChip = ([a, b], source, toNow) => {
+  if (source === 'daily') return dailySpan(a, b, toNow, true);
   const at = ms => new Date(ms).toISOString();
-  if (source === 'daily') return toNow ? `since ${dayDM(at(a))}` : `${dayDM(at(a))} – ${dayDM(at(b))}`;
   const moment = (ms, sameDay) => (sameDay ? viennaTimeHM(at(ms)) : b - ms < 6 * 864e5 ? `${dayDDM(at(ms)).split(' ')[0]} ${viennaTimeHM(at(ms))}` : `${dayDM(at(ms))}, ${viennaTimeHM(at(ms))}`);
   const sameDay = dayDM(at(a)) === dayDM(at(b));
   return toNow ? `since ${moment(a, sameDay)}` : `${moment(a, sameDay)} – ${sameDay ? viennaTimeHM(at(b)) : moment(b, false)}`;
 };
 const spanLabel = ([a, b], source, toNow) => {
+  if (source === 'daily') return dailySpan(a, b, toNow);
   const at = ms => new Date(ms).toISOString();
-  if (source === 'daily') return `${dayDM(at(a))} – ${toNow ? 'now' : dayDM(at(b))}`;
   const sameDay = dayDM(at(a)) === dayDM(at(b));
   return `${dayDM(at(a))}, ${viennaTimeHM(at(a))} – ${toNow ? 'now' : sameDay ? viennaTimeHM(at(b)) : `${dayDM(at(b))}, ${viennaTimeHM(at(b))}`}`;
 };
@@ -485,7 +504,7 @@ function draw() {
     emptyText: 'No value recorded in this window', label: chartLabel(source, range, choice),
     isPanning: () => Boolean(input.drag?.moved || (input.touch && input.touch.phase !== 'scrub')), isPinned: () => input.pinned,
     inspect: { ...inspect, points: M.observedTimes(series, [x0, x1]) },
-    hitTest, tipFmt: (near, x) => pointDetails(near[0], x, last.series ?? series),
+    hitTest, tipFmt: (near, x) => pointDetails(near[0], x, last.series ?? series, full),
   });
   const svg = el.querySelector(':scope > svg'), points = pts.filter(p => p.v !== null).length;
   if (svg) Object.assign(svg.dataset, { x0: String(Math.round(x0)), x1: String(Math.round(x1)), source, range: range ?? '', points: String(points) });
@@ -584,19 +603,18 @@ function drawStrip(series, full, [a, b], settled) {
     node.firstElementChild.style.left = `${box.gx - box.x}px`;
   }
   const min = ms => Math.round(ms / MIN), live = AS.follow && atLiveEdge(full, [a, b]), source = series.source;
-  const span = M.spanWords(full[1] - full[0]);
+  const span = M.spanWords(full[1] - full[0]), day = readingDay(source, full);
   setAttrs(win, { tabindex: '0', 'aria-hidden': 'false', 'aria-valuemin': min(full[0]), 'aria-valuemax': min(full[1] - (b - a)), 'aria-valuenow': min(a),
     'aria-valuetext': `${spanLabel([a, b], source, live)} Vienna time, of ${span} loaded${live ? ', following the newest' : ''}` });
-  setAttrs(from, { tabindex: '0', 'aria-hidden': 'false', 'aria-valuemin': min(full[0]), 'aria-valuemax': min(b), 'aria-valuenow': min(a), 'aria-valuetext': `From ${whenText(a)} Vienna time` });
+  setAttrs(from, { tabindex: '0', 'aria-hidden': 'false', 'aria-valuemin': min(full[0]), 'aria-valuemax': min(b), 'aria-valuenow': min(a), 'aria-valuetext': `From ${whenText(a, day)} Vienna time` });
   // Following, the window may end with the minute: its end is "now" to the minute.
-  setAttrs(to, { tabindex: '0', 'aria-hidden': 'false', 'aria-valuemin': min(a), 'aria-valuemax': min(full[1]), 'aria-valuenow': min(b), 'aria-valuetext': `To ${whenText(live ? Math.min(b, settled) : b)} Vienna time${live ? ', the newest' : ''}` });
+  setAttrs(to, { tabindex: '0', 'aria-hidden': 'false', 'aria-valuemin': min(a), 'aria-valuemax': min(full[1]), 'aria-valuenow': min(b), 'aria-valuetext': `To ${whenText(live ? Math.min(b, settled) : b, day)} Vienna time${live ? ', the newest' : ''}` });
 }
 
 // ---------- Parts that follow the window ----------
 // Keep cents and any extra recorded precision. Even a sub-cent fall must
 // remain distinguishable from a window with no drawdown.
 const windowMoney = (n, signed = false) => money(n, 'EUR', signed, Math.max(2, unitsDecimal(n).split('.')[1]?.length ?? 0));
-const windowDate = at => `${dayDM(at)} ${localDay(at).slice(0, 4)}`;
 const windowPct = ({ change, pct }) => change !== 0n && pct === 0n ? `<0,01${NB}%` : M.pctText(pct);
 function windowFigure(amount, tone) {
   // A 32-digit balance minus a fractional amount can take 55 characters.

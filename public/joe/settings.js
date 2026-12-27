@@ -676,14 +676,15 @@ function sourceHtml(ctx) {
 const logKey = key => (M.isNamed(key) ? `<span data-log-key="${esc(key)}" title="${esc(key)}">${esc(M.keyName(key))}</span>`
   : `<span class="mono" data-log-key="${esc(key)}">${esc(key)}</span>`);
 
-function logHtml(ctx) {
+// Test notices against the whole log, even when no rows match the filter.
+function logHtml(ctx, rows = ctx.actions?.entries) {
   const log = ctx.actions;
   if (!log) return '<li class="log-empty">Loading the change log…</li>';
   if (log.entries == null) return `<li class="log-empty">${st('bad', `The change log is unavailable · ${esc(cellReason(log.reason))}`)}</li>`;
   const stale = log.reason ? `<li class="log-empty">${st('warn', `The change log could not be refreshed · ${esc(cellReason(log.reason))}; showing the last good log`)}</li>` : '';
   if (!log.entries.length) return `${stale}<li class="log-empty">Nothing has been sent to the desks yet.</li>`;
   const arrow = icon('arrow', 'i arr');
-  return stale + log.entries.map(e => {
+  return stale + rows.map(e => {
     const v = M.actionView(e);
     const versions = `Version ${v.versions.from ?? '—'}${v.versions.to != null ? `${arrow}${v.versions.to}` : ''}${v.versions.note ? ` · ${v.versions.note}` : ''}`;
     // .keys is a flex row: one element around the whole list keeps its commas inline.
@@ -691,6 +692,50 @@ function logHtml(ctx) {
     const what = [v.what ? esc(v.what) : '', keys].filter(Boolean).join(' · ');
     return `<li data-outcome="${esc(e.outcome)}">${st(v.tone, v.word)}<span class="num">${dayDM(e.at)}, ${timeHMS(e.at)}</span><span>${versions}</span><span class="keys">${esc(v.actor)}${what ? ` · ${what}` : ''}</span></li>`;
   }).join('');
+}
+
+function addLogFilter(list) {
+  const section = list.parentElement;
+  const choices = { all: 'All', success: 'Sent', failure: 'Not sent', pending: 'Pending' };
+  section.insertAdjacentHTML('afterbegin', `<div id="logFilter" style="display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;margin-top:12px">
+    <strong id="logFilterLabel">Send outcome</strong>
+    <div class="seg" role="group" aria-labelledby="logFilterLabel" style="max-width:100%;flex-wrap:wrap">
+      ${Object.entries(choices).map(([outcome, label]) => `<button type="button" data-log-outcome="${outcome}" aria-controls="log" style="min-width:44px;min-height:44px">${label}</button>`).join('')}
+    </div>
+    <span class="sub" id="logCount" role="status" aria-atomic="true"></span>
+  </div>`);
+  const filter = section.firstElementChild;
+  section.insertBefore(filter, list);
+  filter.onclick = event => {
+    const button = event.target.closest('[data-log-outcome]');
+    if (!button || boardSession.signedOut() || document.body.dataset.screen !== 'system') return;
+    renderLog(lastCtx, button.dataset.logOutcome);
+  };
+  return filter;
+}
+
+// Keep the choice on the buttons. Ticks and new reads can replace the rows
+// without moving focus or going through the Settings edit flow.
+function renderLog(ctx, choice) {
+  const list = $('#log'), entries = ctx.actions?.entries;
+  let filter = $('#logFilter');
+  const outcome = choice ?? filter?.querySelector('[aria-pressed="true"]')?.dataset.logOutcome ?? 'all';
+  const filtered = outcome !== 'all';
+  const rows = filtered ? entries?.filter(e => e.outcome === outcome) : entries;
+  patch(list, logHtml(ctx, rows));
+  if (!filtered && (entries?.length ?? 0) <= 20) {
+    if (filter?.contains(document.activeElement)) $('#h-log').focus({ preventScroll: true });
+    filter?.remove();
+    return;
+  }
+  filter ??= addLogFilter(list);
+  for (const button of $$('button', filter)) {
+    const pressed = String(button.dataset.logOutcome === outcome);
+    if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
+  }
+  const count = entries ? `Showing ${rows.length} of ${entries.length}.` : '';
+  const empty = entries?.length && !rows.length ? 'No matches.' : '';
+  patch($('#logCount'), [count, empty, filtered && 'Choose All to clear.'].filter(Boolean).join(' '));
 }
 
 // ---------- The edit bar ----------
@@ -792,7 +837,7 @@ export function renderSettings(ctx, screen = document.body.dataset.screen) {
   if (system) {
     patch($('#rtRows'), runtimeHtml(ctx));
     patch($('#srcFacts'), sourceHtml(ctx));
-    patch($('#log'), logHtml(ctx));
+    renderLog(ctx);
     markSection();
     return;
   }
