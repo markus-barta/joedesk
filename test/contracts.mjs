@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { CONTRACTS, SCHEMAS, SCHEMA_FILES, REASONS, validateContract, validateAndRetain } from '../contracts/index.mjs';
@@ -819,6 +820,20 @@ test('field absence, known-empty and explicit failure differ; null equity preser
   assert.equal(states.executor.state, 'not reported');
   delete feed.value.positions;
   assert.equal(panelStates({ data: feed }, later).positions.state, 'not reported');
+});
+
+test('plain Node loads Board Settings and transport with the browser contract registration', () => {
+  // Start without inherited hooks or NODE_OPTIONS so a preview loader cannot mask a missing entry.
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    await import('./test/register-browser-contracts.mjs');
+    const board = await import('./public/joe/board-settings.js');
+    const transport = await import('./public/joe/transport.js');
+    assert.equal(typeof board.refreshBoardSettings, 'function');
+    assert.equal(typeof transport.acceptFeedRead, 'function');
+  `], { cwd: new URL('../', import.meta.url), env: {}, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test('contracts and panel selectors work when browser layout globals and storage are unavailable', async () => {

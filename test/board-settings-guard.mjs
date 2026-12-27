@@ -65,11 +65,14 @@ test('Settings may import the writers but cannot bypass them or send a feed requ
   assert.deepEqual(failures({ 'settings.js': files['settings.js'] }), []);
 });
 
-test('plain Node maps the browser contract URL to the real contracts package', async () => {
+test('plain Node maps transport contract URLs to the real contracts package', async () => {
   const parentURL = new URL('../public/joe/transport.js', import.meta.url).href;
-  const resolved = await resolveBrowserContract('./contracts/index.mjs', { parentURL }, async specifier => ({ url: String(specifier) }));
-  assert.equal(resolved.url, new URL('../contracts/index.mjs', import.meta.url).href);
-  const untouched = await resolveBrowserContract('./board-settings.js', { parentURL }, async specifier => ({ url: String(specifier) }));
+  const nextResolve = async specifier => ({ url: String(specifier) });
+  for (const name of ['index.mjs', 'read.mjs', 'schema-validator.mjs']) {
+    const resolved = await resolveBrowserContract(`./contracts/${name}`, { parentURL }, nextResolve);
+    assert.equal(resolved.url, new URL(`../contracts/${name}`, import.meta.url).href);
+  }
+  const untouched = await resolveBrowserContract('./board-settings.js', { parentURL }, nextResolve);
   assert.equal(untouched.url, './board-settings.js');
   for (const [specifier, parent] of [
     ['./contracts/index.mjs?other', parentURL], ['./contracts/accept.mjs', parentURL],
