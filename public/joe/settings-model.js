@@ -286,7 +286,7 @@ export const GROUPS = Object.freeze([
     ['desks.maxBusyDesks', 'Busy desks at once', '', 'A whole number from 1 to 32. Limits how many learning desks may be busy together.', 'Paper learning-desk fleet', 'int', { min: 1, max: 32, unit: 'desks' }],
     ['desks.stage0.capEur', 'Capital cap per desk', 'Maximum for each first-stage desk.', 'In euros, from 0 to 1.000.000. A capital ceiling for first-stage paper work, not a daily loss limit.', 'First-stage paper desks', 'num', { min: 0, max: 1000000 }],
     ['desks.keep', 'Kept holdings', 'Desks can never trade these symbols.', 'SXR8 and TSLA always stay on the list. Other uppercase symbols are added with commas, for example DEMO,SPY. Kept holdings show on Desk and stay out of every result.', 'Holdings named in this list', 'symbols']] },
-  { id: 'quota', icon: 'gauge', nav: 'AI capacity', title: 'AI capacity', purpose: 'Kept free for monitoring and recovery.', fields: [
+  { id: 'quota', icon: 'gauge', nav: 'AI capacity', title: 'AI capacity', purpose: 'Capacity kept free for monitoring and recovery.', fields: [
     ['quota.grok.reservePct', 'Grok capacity kept free', '', 'From 0 to 100 %. 10 % means 10 of every 100 units stay free for watching and recovery.', 'Grok usage policy', 'pct', { min: 0, max: 100 }],
     ['quota.codex.reservePct', 'Codex capacity kept free', '', 'From 0 to 100 %. 15 % means 15 of every 100 units stay free for watching and recovery.', 'Codex usage policy', 'pct', { min: 0, max: 100 }],
     ['quota.behavior.green', 'When capacity is plentiful', '', 'Fixed by the settings format: plenty of capacity always means normal work.', 'Fleet usage policy', 'fixed', { dot: 'ok', policy: true }],
