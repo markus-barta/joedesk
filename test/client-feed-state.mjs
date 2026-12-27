@@ -11,8 +11,8 @@ import sample from '../fixtures/valid.json' with { type: 'json' };
 import './signed-out-pages.mjs';
 
 const { createFeed } = await import('../public/joe/feed.js');
-const { boardHealthPresentation, dataAge } = await import('../public/joe/health.js');
-const { heroLeft, healthPop } = await import('../public/joe/desk.js');
+const { boardDiagnostics, boardHealthPresentation, dataAge } = await import('../public/joe/health.js');
+const { heroLeft, healthPop, headerHealth } = await import('../public/joe/desk.js');
 const { statePhrase } = await import('../public/joe/ui.js');
 const words = html => htmlDocument(html).textContent.replace(/\s+/g, ' ');
 const details = ctx => words(healthPop(ctx, boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)));
@@ -164,6 +164,121 @@ test('new receipts cannot reset a frozen producer at the stale and stopped bound
   generatedAdvancedAt = value.generatedAt = value.safety.gateway.checkedAt = at(180);
   await receive(180);
   check(180000, 0, 'fresh', null, 'green', 'board_ok');
+});
+
+function receiptTimeline(t) {
+  let seconds = 0, reply;
+  t.mock.method(performance, 'now', () => seconds * 1000);
+  t.mock.method(globalThis, 'fetch', async () => typeof reply === 'number' ? new Response(null, { status: reply })
+    : Response.json({ serverNow: at(seconds), feeds: { data: reply } }));
+  const feed = testFeed(t);
+  return async (time, data) => {
+    seconds = time;
+    if (data !== undefined) {
+      reply = data;
+      await feed.refreshState();
+    }
+    return feed.select();
+  };
+}
+
+const initialReceipt = { value: sample.data, generatedAdvancedAt: at(0) };
+const stalledReceipt = (receipt, step) => ({ ...initialReceipt,
+  value: { ...sample.data, seq: sample.data.seq + step, receivedAt: at(receipt) } });
+const receiptStatus = {
+  board_ok: ['green', 'Updated 0 s ago', 'Numbers are up to date.'],
+  snapshot_stale: ['yellow', 'Updates are late', 'Updates are late. Reload; if still late, tell Amy'],
+  producer_stuck: ['red', 'Board updates are stuck', 'Board updates are stuck. The operator must check'],
+  feed_disconnected: ['red', 'Board updates stopped', 'Board updates stopped. Tell Amy to check the feed'],
+  refresh_failed: ['yellow', 'Update failed', 'Update failed. Reload; if it repeats, tell Amy'],
+  retained_values: ['yellow', 'Numbers a bit old', 'Numbers a bit old. Carrying the last good values'],
+  'signed-out': ['yellow', 'Signed out — reload to sign in', 'Signed out — reload to sign in'],
+};
+
+function checkReceiptDetails(ctx, reason, receipt, frozen) {
+  const { states, feeds, now } = ctx;
+  const ages = dataAge(feeds, now);
+  assert.deepEqual([ages.receipt, ages.frozen], [receipt, frozen], now);
+  const health = boardHealthPresentation(states, feeds, now), header = headerHealth(ctx, health);
+  const doc = htmlDocument(healthPop(ctx, health)), plain = text => text.replace(/\s+/g, ' ').trim();
+  const [tone, headline, announcement] = receiptStatus[reason];
+  assert.deepEqual([health.tone, health.reason, plain(doc.querySelector('.status-sentence').textContent),
+    header.announcementKey, header.announcement], [tone, reason, headline, `${tone}:${reason}`, announcement], now);
+  const problems = boardDiagnostics(states, feeds, now).map(plain);
+  const explanation = plain(doc.querySelectorAll('p')[1].textContent);
+  assert.equal(explanation, problems.join(' ') || 'No current problems.');
+  assert.doesNotMatch(explanation, /updates arrive|receivedAt|generatedAt|generatedAdvancedAt|NaN|undefined|-\d/);
+  return problems;
+}
+
+test('board receipt diagnostics separate stalled numbers from the last snapshot through failure and recovery', async t => {
+  const read = receiptTimeline(t);
+  assert.deepEqual(checkReceiptDetails(await read(0, initialReceipt), 'board_ok', 0, 0), []);
+  await read(50, stalledReceipt(50, 1));
+  const failed = 'The board could not load new numbers (update failed); it shows the last good numbers.';
+  for (const [seconds, reply, receipt, reason, unchanged, received] of [
+    [60, undefined, 10, 'snapshot_stale', '1 min', '10 s'],
+    [120, undefined, 70, 'snapshot_stale', '2 min', '1 min'],
+    [170, stalledReceipt(170, 2), 0, 'snapshot_stale', '2 min', '0 s'],
+    [180, undefined, 10, 'producer_stuck', '3 min', '10 s'],
+    [185, 503, 15, 'producer_stuck', '3 min', '15 s'],
+    [229.999, undefined, 59.999, 'producer_stuck', '3 min', '59 s'],
+    [230, undefined, 60, 'producer_stuck', '3 min', '1 min'],
+    [230.001, undefined, 60.001, 'producer_stuck', '3 min', '1 min'],
+    [349.999, undefined, 179.999, 'producer_stuck', '5 min', '2 min'],
+    [350, undefined, 180, 'feed_disconnected', '5 min', '3 min'],
+    [350.001, undefined, 180.001, 'feed_disconnected', '5 min', '3 min'],
+    [770, undefined, 600, 'feed_disconnected', '12 min', '10 min'],
+  ]) {
+    const problems = checkReceiptDetails(await read(seconds, reply), reason, receipt, seconds);
+    const ages = `The numbers have not changed for ${unchanged}. The board last received a snapshot ${received} ago.`;
+    assert.deepEqual(problems.filter(p => /^The (board|numbers|data) /.test(p)), seconds >= 185 ? [failed, ages] : [ages]);
+    assert.match(problems[0], /^The broker connection/);
+    if (seconds >= 185) assert.match(problems[3], /^The paper account total/);
+  }
+  const value = structuredClone(sample.data);
+  value.seq += 3;
+  value.receivedAt = value.generatedAt = value.safety.gateway.checkedAt = value.brokerAccount.observedAt = at(775);
+  const recovered = await read(775, { value, generatedAdvancedAt: at(775) });
+  assert.deepEqual(checkReceiptDetails(recovered, 'board_ok', 0, 0), []);
+});
+
+test('board receipt diagnostics retain explicit failed and rejected reads ahead of both ages', async t => {
+  const read = receiptTimeline(t);
+  await read(0, initialReceipt);
+  const snapshot = stalledReceipt(50, 1);
+  await read(50, snapshot);
+  for (const [seconds, reply, reason, problem] of [
+    [65, 404, 'refresh_failed', 'The board could not load new numbers (not found on the board server); it shows the last good numbers.'],
+    [70, initialReceipt, 'retained_values', 'The last update was not used (last update repeated an old one); the board shows the last good numbers.'],
+    [75, { ...snapshot, generatedAdvancedAt: 'invalid' }, 'retained_values',
+      'The last update was not used (last update was rejected); the board shows the last good numbers.'],
+  ]) {
+    const problems = checkReceiptDetails(await read(seconds, reply), reason, seconds - 50, seconds);
+    assert.deepEqual(problems.slice(1, 3), [problem,
+      `The numbers have not changed for 1 min. The board last received a snapshot ${seconds - 50} s ago.`]);
+  }
+  const expired = await read(90, { ...snapshot, reason: 'auth_required' });
+  assert.deepEqual(checkReceiptDetails(expired, 'signed-out', 40, 90),
+    ['The sign-in has expired; reload to sign in. Values shown are last known.']);
+});
+
+test('board receipt diagnostics keep single and unknown ages when there is no distinct stall', async t => {
+  const read = receiptTimeline(t);
+  const current = await read(0, initialReceipt);
+  for (const [seconds, reason, age] of [[60, 'snapshot_stale', '1 min'], [180, 'feed_disconnected', '3 min']]) {
+    const problems = checkReceiptDetails(await read(seconds), reason, seconds, seconds);
+    assert.deepEqual(problems.filter(p => /^The (board|numbers|data) /.test(p)), [`The data is ${age} old.`]);
+  }
+  const untracked = await read(300, { value: stalledReceipt(240, 1).value });
+  assert.equal(checkReceiptDetails(untracked, 'snapshot_stale', 60, 60)[1], 'The data is 1 min old.');
+  // Invalid times cannot pass feed acceptance. Exercise the dialog's defensive
+  // fallbacks with the same selected panels and an undated snapshot or clock.
+  for (const patch of [{ receivedAt: undefined }, { receivedAt: 'invalid' }, { generatedAt: undefined }, { generatedAt: 'invalid' }]) {
+    const ctx = { ...current, feeds: { data: { ...initialReceipt, value: { ...sample.data, ...patch } } } };
+    assert.deepEqual(checkReceiptDetails(ctx, 'refresh_failed', null, null), ['Last update was rejected · age unknown.']);
+  }
+  assert.deepEqual(checkReceiptDetails({ ...current, now: null }, 'refresh_failed', null, null), ['Last update was rejected · age unknown.']);
 });
 
 // Keep only the wire bodies. Both readers still parse and index all rows,
