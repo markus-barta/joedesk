@@ -7,9 +7,9 @@
 import { deserialize, serialize } from 'node:v8';
 import { ACTOR, scenario, startBoard, NOW, valid } from './board.mjs';
 import { launch, openPage } from './cdp.mjs';
-import { closeBoardRun } from './board-run.mjs';
+import { closeBoardRun, withDocumentScript } from './board-run.mjs';
 import { clickAndPaint } from './gate.mjs';
-import { configure, functionalWaits, navigate, runBoth, settle, waitFor, waitForBoard } from './shots.mjs';
+import { configure, functionalWaits, load, navigate, runBoth, settle, waitFor, waitForBoard } from './shots.mjs';
 import { SCHEMAS, validateContract } from '../../contracts/index.mjs';
 import { marketSession, viennaDay } from '../../time.mjs';
 import { decimalUnits, unitsDecimal } from '../../contracts/decimal.mjs';
@@ -175,6 +175,16 @@ export function createResultsFixtures(build = scenario) {
     board,
     record: () => structuredClone(record ??= designResults(NOW, { history: board().history })),
   };
+}
+
+// The fallback belongs to this navigation only. Configuration, navigation
+// and the first settled render can all fail with the script installed.
+export function loadResultsView(page, url, viewport, theme, { disableWorker = false } = {}) {
+  const open = async () => {
+    await configure(page, viewport, theme);
+    await load(page, url, 'results');
+  };
+  return disableWorker ? withDocumentScript(page, 'globalThis.Worker = undefined;', open) : open();
 }
 
 // Results and Desk use a separate origin per board. Only a return to the
