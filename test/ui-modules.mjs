@@ -2859,8 +2859,8 @@ test('browser budget: every timing-only combination gets one final re-measure, w
 });
 
 test('browser budget: any non-timing or unknown failure prevents a re-measure even with timing breaches', () => {
-  for (const key of ['measured', 'worker', 'historyRead', 'noMainThreadHistory', 'drawn', 'deskPushes', 'historyPushes',
-    'finite', 'redraws', 'historyReads', 'nearMaximum', 'notCompacted', 'accountWorker', 'accountReads', 'noMainThreadAccount', 'unknownBudget']) {
+  for (const key of ['measured', 'worker', 'historyRead', 'historyWorkerDurations', 'noMainThreadHistory', 'drawn', 'deskPushes', 'historyPushes',
+    'finite', 'redraws', 'historyReads', 'nearMaximum', 'notCompacted', 'accountWorker', 'accountReads', 'accountWorkerDurations', 'noMainThreadAccount', 'unknownBudget']) {
     for (const timingOK of [true, false]) {
       const first = { [key]: false, patchBudget: timingOK, historyBudget: timingOK, renderBudget: timingOK, taskBudget: timingOK };
       for (const second of [null, Object.fromEntries(Object.keys(first).map(key => [key, true]))]) {
@@ -2888,7 +2888,11 @@ test('browser budget: reference limits stay strict with no re-measure', () => {
 async function simulatedBudget({ cold = [{}], live = [{}], viewports = ['390'], limits = CI_GUARD, probe, calibration, runSource = { host: 'quiet-fixture', chrome: 'HeadlessChrome fixture' }, summaryWriter = () => {}, traces = [], useDefaultWait = false, sampleLoad, waitForQuiet = async () => ({ waitedSeconds: 0, quiet: true, threshold: 13, startLoad1: 2 }) } = {}) {
   let phase, sample, reads, neutralReady = false;
   const loads = { cold: 0, live: 0 }, boards = [], checks = [], events = [], logs = [];
-  const timings = (reason, count, ms) => Array.from({ length: count }, (_, i) => ({ reason, at: 200 + i * 20, ms }));
+  const duration = (field, fallback) => Object.hasOwn(sample, field) ? sample[field] : fallback;
+  const timings = (reason, count, ms) => {
+    const start = phase === 'cold' ? 200 : reads === 2 ? 110 : 310;
+    return Array.from({ length: count }, (_, i) => ({ reason, at: start + i * 20, ms: Array.isArray(ms) ? ms[i] : ms }));
+  };
   const page = {
     async s(method, params) {
       if (method === 'Page.navigate') {
@@ -2901,15 +2905,21 @@ async function simulatedBudget({ cold = [{}], live = [{}], viewports = ['390'], 
     async evaluate(source) {
       if (source.includes('tasks: window.__budgetTasks.snapshot()')) {
         const task = { startTime: phase === 'cold' ? 210 : 150, duration: sample.taskMs ?? 60, attribution: [] };
-        return { timings: [...timings('history-worker', 3, 10), ...timings('history', 3, Object.hasOwn(sample, 'historyMs') ? sample.historyMs : 10)],
+        return { timings: [...timings('history-worker', sample.historyReads ?? 3, duration('historyWorkerMs', 10)),
+          ...timings('history', sample.historyRenders ?? 3, duration('historyMs', 10)),
+          ...(sample.historyUpdates ?? [])],
           tasks: { tasks: sample.taskMs === null ? [] : [task], frames: [], hasFrames: false }, worker: sample.worker ?? true, lines: 3, end: 400,
           accountWorker: sample.accountWorker ?? true };
       }
       if (source.includes('timings.splice(0)')) {
         reads++;
+        if (reads === 1) return { timings: sample.deskSetup ?? [], end: 100 };
+        if (reads === 3) return { timings: sample.historySetup ?? [], end: 300 };
+        assert.equal(reads, 2);
         // The Desk updates: their renders, and (JOED-156) one account worker read each.
-        return { timings: reads === 2 ? [...timings('data', sample.pushes ?? 5, sample.patchMs ?? 10),
-          ...timings('account-worker', sample.accountReads ?? sample.pushes ?? 5, 7), ...timings('account-accept', sample.mainThreadAccount ?? 0, 30)] : [], end: reads * 100 };
+        return { timings: [...timings('data', sample.pushes ?? 5, sample.patchMs ?? 10),
+          ...timings('account-worker', sample.accountReads ?? sample.pushes ?? 5, duration('accountWorkerMs', 7)),
+          ...timings('account-accept', sample.mainThreadAccount ?? 0, 30), ...(sample.deskUpdates ?? [])], end: 200 };
       }
       if (source.includes("filter(t => t.reason === 'history').length")) return { reads: 0, redraws: 0 };
       if (source.includes("filter(t => t.reason === 'account-worker').length")) return 0;
@@ -3014,6 +3024,126 @@ test('JOED-156 browser budget: the live boards carry the largest account history
     assert.equal(failed.loads.live, 1, 'not a timing breach: no re-measure');
   }
   assert.deepEqual(loads, { cold: 1, live: 1 });
+});
+
+const boardWidths = ['1440', '1024', '390'];
+async function boardAtAllWidths({ cold = {}, live = {} } = {}) {
+  const run = await simulatedBudget({ viewports: boardWidths, cold: boardWidths.map(() => cold), live: boardWidths.map(() => live) });
+  assert.equal(run.checks.length, 27);
+  assert.deepEqual(run.traces.map(r => [r.viewport, r.phase, r.attempt]),
+    ['cold 9000 points', 'live'].flatMap(phase => boardWidths.map(width => [width, phase, 1])));
+  assert.equal(run.events.includes('wait-start'), false);
+  return run;
+}
+
+function assertBoardWorkerFailures(run, phase, worker, condition) {
+  const failures = run.checks.filter(c => !c.ok);
+  const name = phase === 'cold' ? '9000-point' : worker === 'history' ? 'history is read and validated in the worker' : 'whole account';
+  assert.deepEqual(failures.map(c => [c.detail.viewport, ...c.detail.failed]), boardWidths.map(width => [width, condition]),
+    `${run.checks.length - failures.length}/27 passed for ${phase} ${worker}`);
+  for (const { name: label, detail } of failures) {
+    assert.ok(label.includes(name));
+    assert.equal(detail.inconclusive, false);
+    assert.equal(detail.conditions[condition], false);
+    if (phase === 'live') {
+      assert.equal(detail.mainThreadHistory, Number(condition === 'noMainThreadHistory'));
+      assert.equal(detail.mainThreadAccount, Number(condition === 'noMainThreadAccount'));
+    }
+  }
+}
+
+for (const phase of ['cold', 'live']) test(`browser budget: ${phase} History rejects negative worker durations at every width`, async () => {
+  const run = await boardAtAllWidths({ [phase]: { historyWorkerMs: -5 } });
+  assertBoardWorkerFailures(run, phase, 'history', 'historyWorkerDurations');
+  assert.doesNotMatch(budgetTable(run.traces, CI_GUARD), /-5\.0|NaN|undefined/);
+});
+
+test('browser budget: one non-finite Account duration among five reads fails at every width', async () => {
+  const run = await boardAtAllWidths({ live: { accountWorkerMs: [7, 7, NaN, 7, 7] } });
+  assertBoardWorkerFailures(run, 'live', 'account', 'accountWorkerDurations');
+});
+
+test('browser budget: a larger valid maximum cannot mask a bad worker duration', async () => {
+  for (const ms of [-1, NaN, Infinity, -Infinity, undefined, null, '1', false]) {
+    for (const [phase, worker, field] of [['cold', 'history', 'workerRead'], ['live', 'history', 'workerWorst'], ['live', 'account', 'accountWorst']]) {
+      const sample = worker === 'history' ? { historyWorkerMs: [0, ms, 12] } : { accountWorkerMs: [7, 0, ms, 12, 7] };
+      const run = await simulatedBudget({ [phase]: [sample] });
+      const failed = run.checks.filter(c => !c.ok);
+      assert.deepEqual(failed.map(c => [...c.detail.failed]), [[`${worker}WorkerDurations`]]);
+      assert.equal(failed[0].detail[field], 12);
+      assert.deepEqual(run.loads, { cold: 1, live: 1 });
+    }
+  }
+});
+
+for (const [slice, at] of [['deskSetup', 50], ['deskUpdates', 150], ['historySetup', 250], ['historyUpdates', 350]]) {
+  for (const worker of ['history', 'account']) test(`browser budget: ${slice} rejects ${worker}-accept at every width`, async () => {
+    const run = await boardAtAllWidths({ live: { [slice]: [{ reason: `${worker}-accept`, at, ms: 1 }] } });
+    assertBoardWorkerFailures(run, 'live', worker, worker === 'history' ? 'noMainThreadHistory' : 'noMainThreadAccount');
+  });
+  test(`browser budget: ${slice} validates each worker receipt at every width`, async () => {
+    for (const worker of ['history', 'account']) {
+      const run = await boardAtAllWidths({ live: { [slice]: [{ reason: `${worker}-worker`, at, ms: -1 }] } });
+      assertBoardWorkerFailures(run, 'live', worker, `${worker}WorkerDurations`);
+    }
+  });
+}
+
+test('browser budget: zero worker time and data-accept pass while setup stays outside measured work', async () => {
+  const setup = at => ['history-worker', 'account-worker', 'data', 'history'].map(reason => ({ reason, at, ms: 600 }));
+  const live = { deskSetup: setup(50), historySetup: setup(250), historyWorkerMs: 0, accountWorkerMs: 0,
+    deskUpdates: [{ reason: 'data-accept', at: 150, ms: 600 }], historyUpdates: [{ reason: 'account-worker', at: 350, ms: 600 }] };
+  const clean = await boardAtAllWidths({ cold: { historyWorkerMs: 0 }, live });
+  assert.ok(clean.checks.every(c => c.ok && !c.detail.inconclusive));
+  for (const row of clean.traces) {
+    if (row.phase !== 'live') assert.equal(row.workerRead, 0);
+    else {
+      assert.deepEqual([row.workerReads, row.workerWorst, row.accountReads, row.accountWorst], [3, 0, 5, 0]);
+      assert.deepEqual([row.deskRenders, row.deskWorst, row.historyRenders, row.historyRedraws, row.historyWorst], [5, 10, 3, 3, 10]);
+    }
+  }
+  for (const [worker, reads] of [['history', 2], ['account', 4]]) {
+    const short = await boardAtAllWidths({ live: { ...live, [`${worker}Reads`]: reads } });
+    assertBoardWorkerFailures(short, 'live', worker, `${worker}Reads`);
+  }
+  const short = await simulatedBudget({ live: [{ ...live, accountReads: 5, pushes: 4, historyRenders: 2 }] });
+  assert.deepEqual(short.checks.filter(c => !c.ok).map(c => [...c.detail.failed]),
+    [['deskPushes', 'historyPushes'], ['redraws']]);
+});
+
+test('browser budget: busy attempts keep invalid worker evidence final even beside timing breaches', async () => {
+  const busy = { calibration: ratioCalibration(), probe: ratioProbe(40), sampleLoad: () => ({ loadavg: [51] }),
+    waitForQuiet: async () => ({ waitedSeconds: 300, quiet: false, threshold: 3, endLoad1: 51 }) };
+  const timing = { patchMs: 84.4, taskMs: 223 };
+  const control = await simulatedBudget({ ...busy, cold: [timing, {}], live: [timing, {}] });
+  assert.deepEqual(control.loads, { cold: 2, live: 2 });
+  assert.ok(control.checks.every(c => c.ok && !c.detail.inconclusive));
+  for (const [phase, sample, condition] of [
+    ['cold', { historyWorkerMs: [10, 'invalid-duration', 10] }, 'historyWorkerDurations'],
+    ['live', { historyWorkerMs: [10, 'invalid-duration', 10] }, 'historyWorkerDurations'],
+    ['live', { accountWorkerMs: [7, 7, 'invalid-duration', 7, 7] }, 'accountWorkerDurations'],
+    ['live', { deskSetup: [{ reason: 'history-accept', at: 50, ms: 1 }] }, 'noMainThreadHistory'],
+    ['live', { historySetup: [{ reason: 'history-accept', at: 250, ms: 1 }] }, 'noMainThreadHistory'],
+    ['live', { historySetup: [{ reason: 'account-accept', at: 250, ms: 1 }] }, 'noMainThreadAccount'],
+  ]) {
+    const mixed = { ...timing, ...sample };
+    for (const retry of [false, true]) {
+      const run = await simulatedBudget({ ...busy, [phase]: retry ? [timing, mixed] : [mixed, {}] });
+      const failed = run.checks.find(c => c.detail.failed.includes(condition));
+      assert.ok(failed && !failed.ok && !failed.detail.inconclusive && failed.detail.hostTooSlowToJudge);
+      assert.equal(run.loads[phase], retry ? 2 : 1);
+      assert.equal(run.events.filter(e => e === 'wait-start').length, retry ? 1 : 0);
+      assert.equal(run.events.filter(e => e === 'sample-load').length, retry ? 3 : 2);
+      const task = run.checks.find(c => c.detail.failed.includes('taskBudget'));
+      assert.equal(task.detail.inconclusive, retry);
+      assert.equal(task.ok, retry);
+      assert.equal(JSON.stringify(run.checks).includes('invalid-duration'), false);
+      if (condition.endsWith('Durations')) {
+        const reason = condition === 'historyWorkerDurations' ? 'history-worker' : 'account-worker';
+        assert.ok(failed.detail.offendingTasks[0].events.some(t => t.reason === reason && t.ms === null));
+      }
+    }
+  }
 });
 
 test('browser budget: runBudget stops after reproduced breaches and does not retry other failed checks', async () => {
