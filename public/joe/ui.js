@@ -118,10 +118,10 @@ export function initTips({ now = () => null, since = () => null } = {}) {
   }
   let anchor = null, pinned = false, quiet = null, at = null, dismissal = null;
   let restoreFocus = null;
-  let focusPlacement = null;
+  let placement = null;
   function cancelPlacement() {
-    if (focusPlacement) globalThis.cancelAnimationFrame?.(focusPlacement.frame);
-    focusPlacement = null;
+    if (placement) globalThis.cancelAnimationFrame?.(placement.frame);
+    placement = null;
   }
   const cancelDismissal = () => { clearTimeout(dismissal); dismissal = null; };
   const overTip = el => el === tip || el?.closest?.('#tip') === tip;
@@ -134,18 +134,28 @@ export function initTips({ now = () => null, since = () => null } = {}) {
       top: Math.min(a.bottom, b.bottom), bottom: Math.max(a.top, b.top) }, e);
   };
   const delayDismissal = () => { cancelDismissal(); dismissal = setTimeout(() => hide(false), 150); };
-  function place(el) {
+  const visible = el => el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ??
+    getComputedStyle(el).visibility === 'visible';
+  function place(el, resized = false) {
     if (boardSession.signedOut()) return;
-    const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
-    const x = Math.max(10, Math.min(innerWidth - w - 10, el.dataset.learn ? r.right - w : r.left));
+    const r = el.getBoundingClientRect(), width = innerWidth, height = innerHeight;
+    // Initial keyboard focus may precede native scrolling into view. Check
+    // visibility only once the resized layout and any rebuild have settled.
+    if (resized && (!el.isConnected || r.right <= r.left || r.bottom <= r.top ||
+        r.right <= 0 || r.left >= width || r.bottom <= 0 || r.top >= height || !visible(el))) {
+      hide(true);
+      return;
+    }
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    const x = Math.max(10, Math.min(width - w - 10, el.dataset.learn ? r.right - w : r.left));
     let y = r.bottom + 8;
-    if (y + h > innerHeight - 10) y = Math.max(10, r.top - h - 8);
+    if (y + h > height - 10) y = Math.max(10, r.top - h - 8);
     // A tip flipped above its term must leave the sticky Details control clear.
     const health = document.getElementById?.('hdrHealth')?.getBoundingClientRect();
     if (health && x < health.right && x + w > health.left && y < health.bottom && y + h > health.top) y = health.bottom + 8;
     tip.style.left = `${x}px`;
     tip.style.top = `${y}px`;
-    at = { x: r.left, y: r.top };
+    at = { x: r.left, y: r.top, width, height };
   }
   function fill(el) {
     tip.role = 'tooltip';
@@ -190,19 +200,33 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     anchor = null; pinned = false; at = null;
     if (tip.parentElement !== body) body.append(tip);
   }
+  function schedulePlacement(resize) {
+    // The board redraws in the resize frame. Wait for one frame without a
+    // new resize, then measure the current anchor (patch may have replaced it).
+    if (placement) {
+      placement.resize = placement.wait = true;
+      return;
+    }
+    const job = placement = { resize, wait: resize };
+    function follow() {
+      if (placement !== job) return;
+      if (job.wait) {
+        job.wait = false;
+        job.frame = requestAnimationFrame(follow);
+        return;
+      }
+      placement = null;
+      if (job.resize || document.activeElement === anchor) place(anchor, job.resize);
+    }
+    job.frame = requestAnimationFrame(follow);
+  }
   function showFocused(el) {
     show(el, false);
-    if (anchor !== el) return;
     // Native focus fires before scrolling an offscreen control into view.
     // Follow that initial scroll through the next frame; later scrolling
     // still dismisses a moved anchor. Layout can also retarget a stationary
     // pointer during this handoff, which is not a new hover interaction.
-    const placement = focusPlacement = {};
-    placement.frame = requestAnimationFrame(() => {
-      if (focusPlacement !== placement) return;
-      if (anchor && document.activeElement === anchor) place(anchor);
-      focusPlacement = null;
-    });
+    if (anchor === el) schedulePlacement(false);
   }
   function reopenOnRefocus(el) {
     // Calling focus() on the active element emits no native focus event.
@@ -253,10 +277,15 @@ export function initTips({ now = () => null, since = () => null } = {}) {
       place(el);
     },
   };
+  listeners.push(boardSession.subscribe(cancel));
+  // Chrome can retarget a stationary pointer before delivering resize.
+  // A real pointermove still takes over from the keyboard immediately.
+  const viewportChanged = () => at && (at.width !== innerWidth || at.height !== innerHeight);
+  const followingFocus = () => anchor && document.activeElement === anchor && (placement || viewportChanged());
   const hover = e => {
     if (e.pointerType === 'touch') return;
-    if (focusPlacement && e.type === 'pointerover') return;
-    cancelPlacement();
+    if (e.type === 'pointerover' && followingFocus()) return;
+    if (!placement?.resize) cancelPlacement();
     const el = e.target.closest?.('[data-term]');
     // Unpinned tips pass events through. Another trigger beneath the tip wins
     // immediately; otherwise its visible box still belongs to the hover region.
@@ -270,13 +299,13 @@ export function initTips({ now = () => null, since = () => null } = {}) {
   // A scroll can dismiss a tip while the pointer remains over its term.
   listen(document, 'pointermove', hover);
   listen(document, 'pointerout', e => {
-    if (focusPlacement) return;
+    if (followingFocus()) return;
     if (!anchor || pinned || !inHoverRegion(e.target) || inHoverRegion(e.relatedTarget) || overTipBox(e)) return;
     // Leave time to cross the positioning gap between the term and its tip.
     delayDismissal();
   });
   listen(document, 'pointerdown', e => {
-    cancelPlacement();
+    if (!placement?.resize) cancelPlacement();
     if (anchor && !pinned && !inHoverRegion(e.target)) hide(false);
   }, true);
   // Capture native focus before a section can rebuild its focused term.
@@ -292,9 +321,12 @@ export function initTips({ now = () => null, since = () => null } = {}) {
     const el = e.target.closest?.(TRIGGER);
     if (el && el === anchor) hide(false);
   });
+  listen(globalThis, 'resize', () => {
+    if (anchor) schedulePlacement(true);
+  });
   listen(globalThis, 'scroll', () => {
-    if (!anchor || !at) return;
-    if (focusPlacement && document.activeElement === anchor) { place(anchor); return; }
+    if (!anchor || !at || placement?.resize || viewportChanged()) return;
+    if (placement && document.activeElement === anchor) { place(anchor); return; }
     const r = anchor.getBoundingClientRect();
     if (Math.abs(r.left - at.x) > 1 || Math.abs(r.top - at.y) > 1) hide(true);
   }, { passive: true, capture: true });
