@@ -199,8 +199,8 @@
     },
     {
       "path": "public/joe/health.js",
-      "size": 20175,
-      "sha256": "ab9441e8e4ba9bbe2fe858ae99098bb7b82e214410f8267b09af1587845fa380"
+      "size": 20206,
+      "sha256": "928ba6f56794d8570b73e1d9ba61fe5ee4ac00fb21c8174b452e1f557809214e"
     },
     {
       "path": "public/joe/history-continuity.js",
