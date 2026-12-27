@@ -206,16 +206,37 @@ function armTail(tail) {
     return { top, bottom: top + height, height };
   };
 }
+// Preview children include text. Visit classed descendants in document order,
+// including those inside unclassed wrappers and hidden measurement copies.
+// The visitor can return a scope for the current element's descendants.
+function visitClassed(root, visit, scope) {
+  for (const child of root.children) {
+    if (typeof child === 'string') continue;
+    const names = child.getAttribute('class');
+    const childScope = names ? visit(child, names, scope) : scope;
+    visitClassed(child, visit, childScope);
+  }
+}
+// Match the preview DOM's simple class selectors without splitting every attribute.
+function hasClass(names, name) {
+  return names === name || (names.includes(name) && names.split(/\s+/).includes(name));
+}
 function armReactive(row) {
-  const spec = row._spec;
-  const px = row.querySelector('.px'), ln = row.querySelector('.ln'), fee = row.querySelector('.fee');
+  const spec = row._spec, units = [];
+  let px, ln, fee, name;
+  visitClassed(row, (el, names) => {
+    if (!px && hasClass(names, 'px')) px = el;
+    if (!ln && hasClass(names, 'ln')) ln = el;
+    if (!fee && hasClass(names, 'fee')) fee = el;
+    if (!name && hasClass(names, 'name')) name = el;
+    if (hasClass(names, 'meta-unit')) units.push(el);
+  });
   row._px = px;
-  const prices = [...ln.children].filter(node => typeof node !== 'string');
-  const units = [...row.querySelectorAll('.meta-unit')];
+  const prices = ln.children.filter(node => typeof node !== 'string');
   prices.forEach((el, i) => { el._text = spec.prices[i].text; el._icon = Boolean(spec.prices[i].icon); });
   fee._text = spec.fee.text;
   units.forEach((el, i) => { el._w = spec.units[i].w; el.clientWidth = spec.units[i].w; });
-  row.querySelector('.name').clientWidth = spec.nameW;
+  name.clientWidth = spec.nameW;
   // Token widths depend on the current text and font. Only their positions
   // need the panel's scrollbar solution. Re-read both after every mutation.
   const tokenWidth = (el, small) => {
@@ -393,11 +414,20 @@ function armSummary(el, spec, count) {
 }
 
 function fitSig(root) {
-  return [...root.querySelectorAll('.trow')].map(row => {
-    const px = row.querySelector('.px');
-    const ends = [...row.querySelectorAll('.meta-sep')].map(el => (el.classList.contains('line-end') ? '1' : '0')).join('');
-    return `${px.classList.contains('small') ? 's' : ''}${px.classList.contains('wrap-fee') ? 'w' : ''}${row.classList.contains('prices-below') ? 'b' : ''}/${ends}`;
-  }).join(';');
+  const rows = [];
+  visitClassed(root, (el, names, outer) => {
+    // A nested row's descendants also match the enclosing row's selectors.
+    for (let item = outer; item; item = item.outer) {
+      if (!item.px && hasClass(names, 'px')) item.px = el;
+      if (hasClass(names, 'meta-sep')) item.ends += el.classList.contains('line-end') ? '1' : '0';
+    }
+    if (!hasClass(names, 'trow')) return outer;
+    const item = { row: el, px: null, ends: '', outer };
+    rows.push(item);
+    return item;
+  });
+  return rows.map(({ row, px, ends }) =>
+    `${px.classList.contains('small') ? 's' : ''}${px.classList.contains('wrap-fee') ? 'w' : ''}${row.classList.contains('prices-below') ? 'b' : ''}/${ends}`).join(';');
 }
 function fitBoth(spec) {
   const before = globalThis.document;
@@ -702,6 +732,32 @@ test('JOED-170 batches Results geometry reads and keeps the fit classes', { time
   // Same static columns, so both fits settle on the same classes. Re-render the
   // last switch's panel by comparing the documents each run left behind.
   assert.equal(fitClasses(nextDoc), fitClasses(oldDoc));
+});
+
+test('JOED-170: cloned rows and live signatures follow descendant order across edits', t => {
+  installCSSOM(t);
+  const { root } = mount({ pxW: 180, nameW: 300, prices: [{ text: 70 }], fee: { text: 30 }, units: [{ w: 40 }] });
+  const row = root.querySelector('.trow');
+  assert.equal(fitSig(root), '/0');
+  row.insertAdjacentHTML('afterbegin', `<div>text<span class="px-extra meta-sep-extra"></span>
+    <span class="extra name"></span><div class="small\tpx">
+      <span class="ln">text<span>70</span></span><span class="fee">fees</span>
+    </div><span class="line-end meta-sep"></span></div>`);
+  assert.equal(fitSig(root), 's/10');
+  const probe = row.cloneNode(true);
+  assert.equal(probe._px, probe.querySelector('.px'));
+  assert.equal(probe.querySelector('.ln').firstElementChild._text, 70);
+  assert.equal(probe.querySelector('.fee')._text, 30);
+  assert.equal(probe.querySelector('.name').clientWidth, 300);
+  probe.hidden = true;
+  probe._px.classList.add('wrap-fee');
+  probe.classList.add('prices-below');
+  probe.querySelector('.meta-sep').classList.remove('line-end');
+  row.appendChild(probe);
+  assert.equal(fitSig(root), 's/1000;swb/00');
+  probe.remove();
+  row.querySelector('.px').remove();
+  assert.equal(fitSig(root), '/10');
 });
 
 function seeded(seed) {
