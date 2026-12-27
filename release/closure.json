@@ -289,8 +289,8 @@
     },
     {
       "path": "public/joe/ui.js",
-      "size": 30125,
-      "sha256": "3730ef288f1529c5d20ae1babf79f21a74a8599db991dda0666f634b77e257ab"
+      "size": 31728,
+      "sha256": "71071ebe209d31d1695ce56d8140472e52edbe2e647a63f591bb3f188465ff50"
     },
     {
       "path": "public/joe/vendor/calver/display.json",
