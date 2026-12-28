@@ -19,16 +19,19 @@
 import { acceptAccountHistory, accountTransferables } from './account-model.js';
 import { readJSON, readFailure } from './transport.js';
 
-// 64-bit FNV-1a over bytes, in four 16-bit limbs (exact without BigInt):
+// 64-bit FNV-1a over bytes, in two 32-bit words (exact without BigInt):
 // hash ^= byte, then hash *= 2^40 + 0x1b3, modulo 2^64.
 export function fnv1a64(bytes) {
-  let h0 = 0x2325, h1 = 0x8422, h2 = 0x9ce4, h3 = 0xcbf2;
+  let lo = 0x84222325, hi = 0xcbf29ce4;
   for (let i = 0; i < bytes.length; i++) {
-    h0 ^= bytes[i];
-    const r0 = h0 * 0x1b3, r1 = h1 * 0x1b3 + (r0 >>> 16), r2 = h2 * 0x1b3 + h0 * 0x100 + (r1 >>> 16), r3 = h3 * 0x1b3 + h1 * 0x100 + (r2 >>> 16);
-    h0 = r0 & 0xffff; h1 = r1 & 0xffff; h2 = r2 & 0xffff; h3 = r3 & 0xffff;
+    lo ^= bytes[i];
+    // Multiply the low word in 16-bit halves to recover the carry that
+    // imul drops. The 2^40 term contributes only lo << 8 to the high word.
+    const r0 = (lo & 0xffff) * 0x1b3, r1 = (lo >>> 16) * 0x1b3 + (r0 >>> 16);
+    hi = (Math.imul(hi, 0x1b3) + (r1 >>> 16) + (lo << 8)) | 0;
+    lo = Math.imul(lo, 0x1b3);
   }
-  return [h3, h2, h1, h0].map(h => h.toString(16).padStart(4, '0')).join('');
+  return [hi, lo].map(word => (word >>> 0).toString(16).padStart(8, '0')).join('');
 }
 // The response's fingerprint: its length in bytes and their hash.
 export function fingerprint(text) {
@@ -55,9 +58,10 @@ export async function readAccount(have = null, post = null) {
   };
   const failed = (status, reason) => reply({ kind: 'account', status, reason, value: null, key: null });
   if (res.status !== 200) return failed(res.status, readFailure(res));
-  const key = fingerprint(res.text), reason = res.headers?.get('X-Joe-Feed-Reason') ?? null;
+  const unchanged = sent !== null && have === sent.key && sent.text === res.text;
+  const key = unchanged ? sent.key : fingerprint(res.text);
+  const reason = res.headers?.get('X-Joe-Feed-Reason') ?? null;
   let value;
-  const unchanged = have === key && sent?.key === key && sent.text === res.text;
   if (!unchanged) {
     try { value = acceptAccountHistory(res.payload); }
     catch { return failed(200, 'contract_invalid'); }
