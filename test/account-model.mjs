@@ -390,6 +390,82 @@ test('JOED-156 model: time labels keep their distance on Vienna wall-clock ticks
   assert.ok(year.labels.filter(l => l.text !== '2026').every(l => /^[A-Z][a-z]{2}$/.test(l.text)));
 });
 
+// Plot widths after Account padding at 360 and 1440 px, with the gaps
+// requested by the phone and desktop drawings respectively.
+const minutePlots = [[254, 50], [1080, 56]];
+function minuteAxis(x0, minutes, pw, gap) {
+  const span = minutes * MIN, axis = M.timeLabels(x0, x0 + span, pw, gap);
+  let next = 0;
+  for (const { x, text, anchor } of axis.labels) {
+    const px = (x - x0) / span * pw, room = Math.max(40, text.length * 6.4 + 8);
+    assert.equal(x % MIN, 0, 'ticks sit on real minute boundaries');
+    assert.equal(anchor, 'start');
+    assert.ok(px >= next - 1e-9, `${pw}px: ${text} clears the previous label and the requested gap`);
+    assert.ok(px + room <= pw + 1e-9, `${pw}px: ${text} has its full room before the right edge`);
+    next = px + Math.max(gap, room);
+  }
+  return axis;
+}
+
+test('Account five-minute windows keep Vienna clock labels across half-minute pans', () => {
+  const panned = Date.parse('2026-10-14T17:35:22.000Z');
+  for (const [pw, gap] of minutePlots) {
+    // The fourth pan, its neighbours back to the live edge, and either side of 17:35:00.
+    for (const offset of [0, -30000, 30000, MIN, 1.5 * MIN, 2 * MIN, -22001, -22000, -21999]) {
+      const x0 = panned + offset, { labels, lines } = minuteAxis(x0, 5, pw, gap);
+      const times = labels.map(l => l.text);
+      assert.ok(new Set(times).size >= 2, `${pw}px from ${iso(x0)}: ${times.join(', ')}`);
+      assert.deepEqual(lines, []);
+      if (!offset) assert.deepEqual(times, pw === 254
+        ? ['19:36', '19:37', '19:38', '19:39']
+        : ['19:36', '19:37', '19:38', '19:39', '19:40']);
+      labels.forEach(({ x, text, date }, i) => {
+        assert.equal(x, (Math.ceil(x0 / MIN) + i) * MIN, 'panning leaves the shared ticks in place');
+        assert.equal(text, `19:${new Date(x).getUTCMinutes()}`);
+        assert.equal(date, false);
+      });
+    }
+  }
+});
+
+test('Account minute ticks keep Vienna midnight and its dashed guide even when the date would clip', () => {
+  const midnight = Date.parse('2026-10-14T22:00:00Z');
+  for (const [pw, gap] of minutePlots) {
+    const { labels, lines } = minuteAxis(midnight - 2 * MIN, 5, pw, gap);
+    assert.deepEqual(labels.map(l => words(l.text)), ['23:58', '23:59', '15 Oct', '00:01', '00:02']);
+    assert.deepEqual(labels.filter(l => l.date).map(l => l.x), [midnight]);
+    assert.deepEqual(lines, [{ x: midnight, dashed: true }]);
+  }
+  // 42 px would take a clock label but not the full date.
+  const clipped = minuteAxis(midnight - 5 * MIN + 50000, 5, 254, 50);
+  assert.deepEqual(clipped.labels.map(l => l.text), ['23:56', '23:57', '23:58', '23:59']);
+  assert.deepEqual(clipped.lines, [{ x: midnight, dashed: true }]);
+});
+
+test('Account minute ticks skip the Vienna spring gap and name both sides of the repeated hour', () => {
+  const spring = Date.parse('2026-03-29T01:00:00Z'), autumn = Date.parse('2026-10-25T01:00:00Z');
+  for (const [pw, gap] of minutePlots) {
+    const across = change => minuteAxis(change - 2 * MIN, 5, pw, gap).labels.map(l => words(l.text));
+    assert.deepEqual(across(spring), ['01:58', '01:59', '03:00', '03:01', '03:02']);
+    assert.deepEqual(across(autumn), pw === 254
+      ? ['02:58 CEST', '02:00 CET']
+      : ['02:58 CEST', '02:59 CEST', '02:00 CET', '02:01 CET', '02:02 CET']);
+  }
+});
+
+test('Account uses two-minute ticks when one minute is too close, and keeps wider scales', () => {
+  const hour = Date.parse('2026-10-14T17:00:00Z');
+  // A narrower phone has only 42.8 px per minute. Panning keeps the ticks on even minutes.
+  for (const seconds of [-8, 22, 52]) {
+    const { labels } = minuteAxis(hour + 35 * MIN + seconds * 1000, 5, 214, 50);
+    assert.deepEqual(labels.map(l => l.text), ['19:36', '19:38']);
+  }
+  for (const [minutes, pw, gap, step] of [[10, 254, 50, 2], [50, 254, 50, 10], [50, 1080, 56, 5]]) {
+    const { labels } = minuteAxis(hour, minutes, pw, gap);
+    assert.deepEqual(labels.map(l => (l.x - hour) / MIN), Array.from({ length: minutes / step }, (_, i) => i * step));
+  }
+});
+
 test('Account fallback-hour axis labels do not overprint at phone or desktop widths', () => {
   const x0 = Date.parse('2026-10-24T23:00:00.000Z'), x1 = x0 + 6 * HOUR, charPx = 6.3;
   for (const [pw, gap] of [[300, 50], [700, 56]]) {
