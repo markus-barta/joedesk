@@ -237,6 +237,10 @@ test('Results reload cannot swallow a disconnected session during scroll restora
   await assert.rejects(reloadHeaderRoute(page), error => error === failure);
 });
 
+const paperButtons = ['[data-go="desk"]', '[data-go="results"]', '#hdrHealth', '#settingsBtn', '#themeBtn']
+  .map(selector => ({ matches: value => value === selector }));
+const health = paperButtons.find(button => button.matches('#hdrHealth'));
+
 test('PAPER keeps 8 px steps without measurable space and audits each new fit after two frames', async () => {
   const widths = [], audits = [], header = { dataset: { fit: '' } };
   const fits = ['', '', 'word', 'word', 'word labels', 'word labels tight', 'word labels tight icons', 'word labels tight icons squeeze'];
@@ -251,8 +255,8 @@ test('PAPER keeps 8 px steps without measurable space and audits each new fit af
   const context = {
     document: {
       createElement: () => style, head: { append() {} },
-      getElementById: () => ({ getBoundingClientRect: () => ({ width: 80 }) }),
-      querySelector: () => header, querySelectorAll: () => [],
+      getElementById: id => id === 'hdrHealth' ? health : { getBoundingClientRect: () => ({ width: 80 }) },
+      querySelector: () => header, querySelectorAll: () => paperButtons,
     },
     getComputedStyle: () => ({ marginLeft: 'auto', flexShrink: '1', minWidth: 'auto' }),
     requestAnimationFrame(done) {
@@ -264,16 +268,17 @@ test('PAPER keeps 8 px steps without measurable space and audits each new fit af
     },
     __audit: { visible: () => true, hits() { audits.push(width); return []; } },
   };
-  const steps = structuredClone(await runInNewContext(`(${probeHeaderFits})()`, context));
+  const steps = structuredClone(await runInNewContext(`(${probeHeaderFits})(1024)`, context));
   assert.deepEqual(widths, [80, 88, 96, 104, 112, 120, 128, 136]);
   assert.deepEqual(audits, [80, 96, 112, 120, 128, 136]);
   assert.deepEqual(steps.map(s => s.fit), [...new Set(fits)]);
+  assert.ok(steps.every(s => !s.faults.length));
   assert.equal(header.dataset.fit, '', 'cleanup waits for the original fit');
   assert.equal(frames, 1 + 2 * widths.length + 2, 'align once, then two frames per width and for cleanup');
 });
 
 test('PAPER skips only free space and still checks the first 8 px step across each fit boundary', async () => {
-  const widths = [], audits = [], health = {}, header = { dataset: { fit: '' } };
+  const widths = [], audits = [], header = { dataset: { fit: '' } };
   let width, pending;
   const style = {
     set textContent(css) { width = Number(/width: ([\d.]+)px/.exec(css)[1]); widths.push(width); },
@@ -283,7 +288,7 @@ test('PAPER skips only free space and still checks the first 8 px step across ea
     document: {
       createElement: () => style, head: { append() {} },
       getElementById: id => id === 'hdrHealth' ? health : { getBoundingClientRect: () => ({ width: 80 }) },
-      querySelector: () => header, querySelectorAll: () => [],
+      querySelector: () => header, querySelectorAll: () => paperButtons,
     },
     requestAnimationFrame(done) {
       header.dataset.fit = pending ?? '';
@@ -296,9 +301,10 @@ test('PAPER skips only free space and still checks the first 8 px step across ea
         ? { marginLeft: (113 - width) + 'px', flexShrink: '0', width: '256px', minWidth: 'auto' }
         : { marginLeft: '0px', flexShrink: '1', width: (168 + 153 - width) + 'px', minWidth: '168px' };
     },
-    __audit: { hits() { audits.push(width); return []; } },
+    __audit: { visible: () => true, hits() { audits.push(width); return []; } },
   };
-  await runInNewContext(`(${probeHeaderFits})()`, context);
+  const steps = await runInNewContext(`(${probeHeaderFits})(820)`, context);
+  assert.ok(steps.every(s => !s.faults.length));
   assert.deepEqual(widths, [80, 112, 120, 152, 160]);
   assert.deepEqual(audits, [80, 120, 160]);
   assert.equal(header.dataset.fit, '');
