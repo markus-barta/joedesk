@@ -5,10 +5,186 @@ import { runInNewContext } from 'node:vm';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { at, ingress } from '../scripts/browser/board.mjs';
 import { WIDE_FONT } from '../scripts/browser/gate.mjs';
-import { deskRankingInitial, deskRankingSnapshot, mixedDesksOk, mixedHeaderOk, phaseBChecks, phaseBViews, readPhaseBRefresh, showPhaseB } from '../scripts/browser/phase-b.mjs';
+import { deskRankingInitial, deskRankingSnapshot, mixedDesksOk, mixedHeaderOk, phaseBChecks, phaseBInspection,
+  phaseBMoneyFailure, phaseBViews, readPhaseBRefresh, showPhaseB } from '../scripts/browser/phase-b.mjs';
 import { functionalWaits } from '../scripts/browser/shots.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
+const Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
+
+// Build the displayed values from the fixture records independently of the
+// browser check. Only exact Today and Since start have a Results link.
+function fixtureAmount(value) {
+  if (value === null) return '—';
+  assert.equal(value.currency, 'EUR');
+  const n = Number(value.amount);
+  return (n < 0 ? '−' : n > 0 ? '+' : '') + '€' + Math.abs(n).toFixed(2).replace('.', ',');
+}
+
+function moneyPage(mixed, width, mutate) {
+  const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const node = (selector, parentElement, box) => ({
+    selector, parentElement, box, style: {}, nodeType: Node.ELEMENT_NODE,
+    matches(name) { return this.selector === name; },
+    closest(name) {
+      for (let e = this; e; e = e.parentElement) if (e.selector === name) return e;
+      return null;
+    },
+    getBoundingClientRect() { return this.box; },
+    checkVisibility({ opacityProperty, visibilityProperty }) {
+      for (let e = this; e; e = e.parentElement) {
+        if (e.style.display === 'none' || opacityProperty && e.style.opacity === '0' ||
+            visibilityProperty && e.style.visibility === 'hidden') return false;
+      }
+      return true;
+    },
+  });
+  const { desks } = mixed ? fixtures.mixed : fixtures.exact;
+  const order = mixed ? ['joel', 'joe', 'j'] : ['j', 'joel', 'joe'];
+  const figures = order.flatMap((id, rank) => {
+    const { money } = desks.find(d => d.id === id);
+    const card = node('.dcard');
+    card.id = 'desk-' + id;
+    const row = node('.dnums', card);
+    row.children = [node('div', row), node('div', row), node('div', row)];
+    return [money.dayPnl, money.openPnl, money.totalPnl].map((value, i) => {
+      const x = 10 + i * width / 3, y = rank * 900 - 100.25;
+      const line = node('.v', row.children[i], rect(x, y, 100, 26));
+      const parent = value && i !== 1 ? node('.fig-link', line) : line;
+      const figure = node('.bn', parent, rect(x, y, 100, 26));
+      figure.textContent = fixtureAmount(value);
+      const text = (str, left) => ({ nodeType: Node.TEXT_NODE, textContent: str,
+        ink: rect(left, y - 0.25, 8 * str.length, 26.5) });
+      figure.childNodes = [];
+      if (value) {
+        const [sign, digits] = figure.textContent.split('€');
+        if (sign) figure.childNodes.push(node('svg', figure, rect(x, y + 10, 6, 6)), text(sign, x + 8));
+        // Chrome counts the baseline-aligned unit box (4..30) in the
+        // whole-figure range. Only its text (10..23) is painted there.
+        const unit = node('.u', figure, rect(x + 16, y + 4, 6, 26));
+        unit.textContent = '€';
+        unit.ink = rect(x + 16, y + 10, 6, 13);
+        figure.childNodes.push(unit, text(digits, x + 24));
+      } else figure.childNodes.push(text('—', x + 2));
+      return figure;
+    });
+  });
+  mutate?.(figures.at(-1), figures);
+  return {
+    Node, innerWidth: width, __audit: { rects: () => [] },
+    document: {
+      documentElement: { scrollWidth: width },
+      querySelector: () => null, getElementById: () => null,
+      querySelectorAll: selector => selector === '.dnums .v .bn' ? figures : [],
+      createRange() {
+        let selected;
+        return { selectNodeContents(el) { selected = el; },
+          getBoundingClientRect() {
+            if (!selected.textContent) return rect(0, 0, 0, 0);
+            if (!selected.childNodes) return selected.ink;
+            const boxes = selected.childNodes.map(n => n.box ?? n.ink);
+            const left = Math.min(...boxes.map(r => r.left)), top = Math.min(...boxes.map(r => r.top));
+            return rect(left, top, Math.max(...boxes.map(r => r.right)) - left, Math.max(...boxes.map(r => r.bottom)) - top);
+          } };
+      },
+    },
+  };
+}
+
+test('AC-36 checks all nine fixture amounts across rankings, links, direct values and mixed recovery', async () => {
+  for (const width of [360, 1440]) {
+    const inspection = phaseBInspection(true);
+    const exact = runInNewContext(phaseBInspection(false), moneyPage(false, width)).money;
+    const context = moneyPage(true, width);
+    const initial = runInNewContext(inspection, context).money;
+    context.window = { __joedesk: { refresh() { context.document = moneyPage(false, width).document; } } };
+    context.requestAnimationFrame = context.setTimeout = fn => fn();
+    const page = { evaluate: source => runInNewContext(source, context) };
+    const recovered = (await readPhaseBRefresh(page, 'true', inspection)).money;
+    for (const [money, mixed, state] of [[exact, false, 'initial'], [initial, true, 'initial'], [recovered, true, 'recovered']]) {
+      assert.equal(money.length, 9);
+      assert.equal(phaseBMoneyFailure(money, mixed, state), null);
+      for (const [i, amount] of money.entries()) {
+        const wrong = money.with(i, { ...amount, text: '€7' });
+        assert.match(phaseBMoneyFailure(wrong, mixed, state), /expected .*got "€7"/);
+      }
+    }
+    assert.match(phaseBMoneyFailure(initial, true, 'recovered'), /expected −€5,00, got "—"/);
+    assert.match(phaseBMoneyFailure(recovered, true, 'initial'), /desk-j Today: expected —, got "\+€50,00"/);
+    const asciiMinus = exact.map(m => ({ ...m, text: m.text.replace('−', '-') }));
+    const signedZero = exact.map(m => ({ ...m, text: m.text === '€0,00' ? '+€0,00' : m.text }));
+    assert.match(phaseBMoneyFailure(asciiMinus, false, 'initial'), /desk-joe Today: expected −€5,00/);
+    assert.match(phaseBMoneyFailure(signedZero, false, 'initial'), /desk-joel Open: expected €0,00/);
+  }
+});
+
+test('AC-36 rejects missing, empty, hidden, translated and substituted ninth amounts including a withheld dash', () => {
+  for (const width of [360, 1440]) for (const mixed of [false, true]) {
+    const label = mixed ? 'desk-j Since start' : 'desk-joe Since start';
+    const reject = (change, reason) => {
+      const { money } = runInNewContext(phaseBInspection(mixed), moneyPage(mixed, width, change));
+      assert.match(phaseBMoneyFailure(money, mixed, 'initial'), new RegExp(`^${label}: ${reason}`));
+    };
+    reject((last, all) => all.pop(), 'missing');
+    reject(last => { last.textContent = ''; }, 'expected');
+    reject(last => { last.style.opacity = '0'; }, 'hidden');
+    reject(last => { last.parentElement.style.opacity = '0'; }, 'hidden');
+    reject(last => { last.style.visibility = 'hidden'; }, 'hidden');
+    reject(last => { last.closest('.v').parentElement.style.display = 'none'; }, 'hidden');
+    reject(last => {
+      for (const r of [last.box, ...last.childNodes.flatMap(n => [n.box, n.ink]).filter(Boolean)]) {
+        r.top -= 40; r.bottom -= 40;
+      }
+    }, 'line inset -40');
+    reject(last => { last.textContent = '€7'; }, 'expected .*got "€7"');
+    reject((last, all) => { last.textContent = all[0].textContent; }, 'expected');
+  }
+});
+
+test('AC-36 requires distinct owned slots even at count nine and fails closed on incomplete evidence', () => {
+  const read = mutate => runInNewContext(phaseBInspection(false), moneyPage(false, 360, mutate)).money;
+  const foreign = read(last => { last.closest('.dcard').id = 'desk-other'; });
+  const duplicate = read((last, all) => { last.parentElement = all.at(-2).parentElement; });
+  assert.equal(foreign.length, 9);
+  assert.equal(duplicate.length, 9);
+  assert.match(phaseBMoneyFailure(foreign, false, 'initial'), /desk-other Today/);
+  assert.match(phaseBMoneyFailure(duplicate, false, 'initial'), /desk-joe Open: duplicate/);
+  const orphan = read(last => { last.parentElement = null; });
+  assert.match(phaseBMoneyFailure(orphan, false, 'initial'), /unexpected desk or slot/);
+  const money = read();
+  const bad = item => money.with(0, item);
+  for (const evidence of [undefined, null, {}, [], bad(null), bad({}), [...money, money[0]],
+    bad({ ...money[0], text: [money[0].text] }), bad({ ...money[0], visible: 1 }),
+    ...Object.keys(money[0]).map(field => bad({ ...money[0], [field]: undefined }))]) {
+    assert.ok(phaseBMoneyFailure(evidence, false, 'initial'));
+  }
+});
+
+test('AC-36 distinguishes the unit span’s baseline offset from real overflow and keeps strict margins and height', () => {
+  const reject = (change, reason) => {
+    const page = moneyPage(false, 1440, last => {
+      const [arrow, sign, unit, digits] = last.childNodes;
+      change({ box: last.box, line: last.closest('.v').box, arrow: arrow.box, sign: sign.ink, unit, digits: digits.ink });
+    });
+    const { money } = runInNewContext(phaseBInspection(false), page);
+    assert.match(phaseBMoneyFailure(money, false, 'initial'), reason);
+  };
+  reject(({ digits }) => { digits.width = 0; }, /invalid ink/);
+  reject(({ digits }) => { digits.height = 0; }, /invalid ink/);
+  reject(({ digits }) => { digits.top = NaN; }, /invalid contents/);
+  reject(({ box }) => { box.right = Infinity; }, /invalid box/);
+  reject(({ line }) => { line.bottom = -Infinity; }, /invalid line/);
+  reject(({ box }) => { box.height = 25.99; }, /height 25.99px/);
+  reject(({ box, digits }) => { digits.left = box.left - 0.01; }, /text margins/);
+  reject(({ box, digits }) => { digits.right = box.right + 0.01; }, /text margins/);
+  reject(({ box, unit }) => { unit.box.left = box.left - 0.01; }, /text margins/);
+  reject(({ box, unit }) => { unit.ink.right = box.right + 0.01; }, /text margins/);
+  reject(({ box, digits }) => { digits.bottom = box.bottom + 2; }, /line inset -2px/);
+  reject(({ box, arrow }) => { arrow.top = box.top - 2; }, /line inset -2px/);
+  reject(({ box, sign }) => { sign.top = box.top - 2; }, /line inset -2px/);
+  reject(({ box, unit }) => { unit.ink.bottom = box.bottom + 4; }, /line inset -4px/);
+  reject(({ unit }) => { unit.style.opacity = '0'; }, /hidden/);
+});
 
 test('Phase B refreshes once and measures after both frames even if readiness comes late', async () => {
   for (const late of [false, true]) {

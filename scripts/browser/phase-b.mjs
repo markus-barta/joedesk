@@ -183,18 +183,90 @@ export async function showPhaseB(page, url, { reuse, font }) {
   `);
 }
 
-// JOED-153 wraps exact Today/Since figures in Results links. Dashes
-// remain direct children: measure every amount in both states.
-function phaseBInspection(mixed) {
+// Independent expectations for fixtures/phase-b.json, in display order
+// within each desk. The desks themselves change rank between snapshots.
+const detailSlots = ['Today', 'Open', 'Since start'];
+const exactAmounts = {
+  'desk-j': ['+€50,00', '+€4,60', '+€150,00'],
+  'desk-joe': ['−€5,00', '€0,00', '−€25,00'],
+  'desk-joel': ['+€5,00', '€0,00', '+€25,00'],
+};
+const mixedAmounts = {
+  ...exactAmounts,
+  'desk-j': ['—', '—', '—'],
+  'desk-joe': ['—', '€0,00', '−€25,00'],
+};
+
+// Serialized into the existing inspection. JOED-153 wraps exact Today/Since
+// figures in Results links, so find the owning value line across either shape.
+function readDetailMoney(selector) {
+  const range = document.createRange();
+  const contentBounds = node => {
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect();
+  };
+  // Include ancestor opacity and inherited visibility, even offscreen.
+  const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const hasArea = r => r && [r.left, r.right, r.top, r.bottom, r.width, r.height].every(Number.isFinite) &&
+    r.width > 0 && r.height > 0 && r.right > r.left && r.bottom > r.top;
+  return Array.from(document.querySelectorAll(selector), el => {
+    const owner = el.closest('.v'), row = el.closest('.dnums');
+    const amount = {
+      desk: el.closest('.dcard')?.id, slot: Array.from(row?.children ?? []).indexOf(owner?.parentElement),
+      text: el.textContent, visible: visible(el),
+    };
+    const contents = contentBounds(el), box = el.getBoundingClientRect(), line = owner?.getBoundingClientRect();
+    for (const [part, rect] of Object.entries({ contents, box, line })) {
+      if (!hasArea(rect)) return { ...amount, invalid: part };
+    }
+    // Keep the full range for width. It includes the half-size .u span's
+    // inherited 26px line box, which baseline alignment can lower by 4px.
+    // Measure its text alongside the sign, digits, dash and arrow.
+    let left = contents.left - box.left, right = box.right - contents.right;
+    let inset = Math.min(box.top - line.top, line.bottom - box.bottom, box.left - line.left, line.right - box.right);
+    for (const child of el.childNodes) {
+      const element = child.nodeType === Node.ELEMENT_NODE;
+      if (element && !visible(child)) amount.visible = false;
+      const ink = element && !child.matches('.u') ? child.getBoundingClientRect() : contentBounds(child);
+      if (!hasArea(ink)) return { ...amount, invalid: 'ink' };
+      left = Math.min(left, ink.left - box.left);
+      right = Math.min(right, box.right - ink.right);
+      inset = Math.min(inset, ink.top - box.top, box.bottom - ink.bottom);
+    }
+    return { ...amount, height: box.height, left, right, inset };
+  });
+}
+
+export function phaseBMoneyFailure(money, mixed, state) {
+  if (!Array.isArray(money)) return 'missing detail amounts';
+  const rows = mixed && state === 'initial' ? mixedAmounts : exactAmounts;
+  const missing = new Set(Object.keys(rows).flatMap(desk => detailSlots.map(slot => `${desk} ${slot}`)));
+  for (const amount of money) {
+    const { desk, slot } = amount ?? {};
+    if (typeof desk !== 'string' || !Object.hasOwn(rows, desk) || !Number.isInteger(slot) || slot < 0 || slot >= detailSlots.length) {
+      return `unexpected desk or slot: ${desk} ${detailSlots[slot] ?? slot}`;
+    }
+    const label = `${desk} ${detailSlots[slot]}`;
+    if (!missing.delete(label)) return `${label}: duplicate amount`;
+    const expected = rows[desk][slot];
+    if (amount.text !== expected) return `${label}: expected ${expected}, got ${JSON.stringify(amount.text)}`;
+    if (amount.visible !== true) return `${label}: hidden or missing visibility`;
+    if (amount.invalid) return `${label}: invalid ${amount.invalid} bounds`;
+    const { height, left, right, inset } = amount;
+    if (height !== 26) return `${label}: height ${height}px`;
+    if (!Number.isFinite(left) || left < 0 || !Number.isFinite(right) || right < 0) return `${label}: text margins ${left}, ${right}`;
+    // Allow fractional font overhang without relaxing the horizontal text margins.
+    if (!Number.isFinite(inset) || inset < -1) return `${label}: line inset ${inset}px`;
+  }
+  const [firstMissing] = missing;
+  return firstMissing ? `${firstMissing}: missing amount` : null;
+}
+
+export function phaseBInspection(mixed) {
   const selectors = ['.dnums > div', '.dnums .v', DETAIL_MONEY_SELECTOR];
   return `(() => {
     const text = selector => document.querySelector(selector)?.innerText.replace(/\\s/g, '') ?? '';
-    const range = document.createRange();
-    const money = Array.from(document.querySelectorAll(${JSON.stringify(DETAIL_MONEY_SELECTOR)}), el => {
-      range.selectNodeContents(el);
-      const text = range.getBoundingClientRect(), box = el.getBoundingClientRect();
-      return { text: el.textContent, left: text.left - box.left, right: box.right - text.right, height: box.height };
-    });
+    const money = (${readDetailMoney})(${JSON.stringify(DETAIL_MONEY_SELECTOR)});
     return {
       money, boxes: ${mixed ? `(${readDeskRects})(${JSON.stringify(selectors)})` : 'null'},
       day: text('[data-cell="hero.day"] .bn'), since: text('[data-cell="hero.since"] .bn'),
@@ -237,8 +309,8 @@ export async function phaseBChecks({ page, newBoard, check, shot, auditScreen, m
       const { money, boxes, ...result } = ready
         ? await readPhaseBRefresh(page, ready, inspection)
         : await page.evaluate(inspection);
-      check('AC-36', `${tag} ${state}: every detail amount fits its own fixed line`, money.length === 9 &&
-        money.every(m => Number.isFinite(m.left) && m.left >= 0 && Number.isFinite(m.right) && m.right >= 0 && m.height === 26), money);
+      const failure = phaseBMoneyFailure(money, mixed, state);
+      check('AC-36', `${tag} ${state}: every detail amount is correct, visible and fits its own fixed line`, failure === null, failure);
       return { result, boxes };
     };
     let { result, boxes: before } = await inspect('initial');
