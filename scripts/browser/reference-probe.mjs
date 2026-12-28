@@ -4,6 +4,7 @@
 // Keep this function self-contained: CDP evaluates it in the page, once.
 export function referenceProbeWorkload() {
   const durations = [], layouts = [], scripts = [];
+  let previousEnd = 0;
   for (let rep = -1; rep < 7; rep++) {
     const start = rep >= 0 ? performance.now() : 0;
     const host = document.createElement('div');
@@ -36,6 +37,14 @@ export function referenceProbeWorkload() {
     if (!Number.isFinite(checksum)) throw new Error('Invalid reference probe checksum');
     if (rep < 0) continue; // Discard warm-up work before taking any timestamps.
     const end = performance.now();
+    // Check raw readings before subtraction can coerce them or medians hide a bad rep.
+    // Reps may touch. Within each finite, nonnegative triplet, strict order keeps
+    // all three durations positive and finite.
+    if (!Number.isFinite(start) || !Number.isFinite(layoutEnd) || !Number.isFinite(end) ||
+        start < previousEnd || layoutEnd <= start || end <= layoutEnd) {
+      throw new Error('Invalid reference probe clock');
+    }
+    previousEnd = end;
     layouts.push(layoutEnd - start);
     scripts.push(end - layoutEnd);
     durations.push(end - start);

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { Worker, parentPort, workerData } from 'node:worker_threads';
 import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { runReferenceProbe, referenceProbeWorkload, captureReferenceProbe, probeCell } from '../scripts/browser/reference-probe.mjs';
+import { attemptGuard, CI_GUARD, PROBE_CALIBRATION } from '../scripts/browser/ratio-guard.mjs';
 import { closeBoardRun } from '../scripts/browser/board-run.mjs';
 import { analyzeProbeCalibration } from '../scripts/probe-calibrate.mjs';
 
@@ -96,7 +97,7 @@ mainTest('calibration validates and calculates the median and both extremes with
 
 // A DOM recorder exercises the serialized page workload itself, not a second
 // implementation. No browser, JoeDesk data, wall-clock timing or layout engine.
-function fixture({ layoutError = false } = {}) {
+function fixture({ layoutError = false, readings } = {}) {
   const created = [], roots = [], connected = new Set();
   let layouts = 0, ticks = 0;
   const layoutDurations = [9, 2, 7, 4, 6, 1, 3];
@@ -129,6 +130,7 @@ function fixture({ layoutError = false } = {}) {
   };
   const context = createContext({ document, performance: { now() {
     const tick = ticks++;
+    if (readings) return readings[tick];
     const rep = Math.floor(tick / 3), part = tick % 3;
     return rep * 100 + (part ? layoutDurations[rep] : 0) + (part === 2 ? jsDurations[rep] : 0);
   } } });
@@ -139,8 +141,8 @@ function fixture({ layoutError = false } = {}) {
     Math.imul = (a, b) => { counter.calls++; return imul(a, b); };
     return () => counter.calls;
   })()`, context);
-  const page = { calls: 0, async evaluate(source) { this.calls++; return runInContext(source, context); } };
-  return { page, created, roots, connected, counts: () => ({ layouts, loops: loops() }) };
+  const page = { calls: 0, s() {}, async evaluate(source) { this.calls++; return runInContext(source, context); } };
+  return { page, created, roots, connected, get ticks() { return ticks; }, counts: () => ({ layouts, loops: loops() }) };
 }
 
 async function verifyWorkload() {
@@ -197,6 +199,69 @@ mainTest('JOED-186 (a): reference probe removes its DOM even when forced layout 
   const f = fixture({ layoutError: true });
   await assert.rejects(runReferenceProbe(f.page), /layout failed/);
   assert.equal(f.connected.size, 0);
+});
+
+const probeReadings = [18, 18, 18, 36, 36, 36, 36].flatMap((duration, i) =>
+  [100 * i, 100 * i + duration / 2, 100 * i + duration]);
+
+mainTest('JOED-186: the serialized workload rejects bad clock readings before coercion or aggregation', async () => {
+  const object = { valueOf() { assert.fail('clock readings must never be coerced'); } };
+  for (const [tick, value] of [
+    [0, -1], [0, null], [0, '0'], [0, NaN],
+    [1, object], [1, '9'], [10, -Infinity],
+    [2, undefined], [2, '18'], [2, Infinity], [2, 8],
+  ]) {
+    const f = fixture({ readings: probeReadings.with(tick, value) });
+    await assert.rejects(runReferenceProbe(f.page), { message: 'Invalid reference probe clock' });
+    assert.equal(f.connected.size, 0);
+  }
+});
+
+mainTest('JOED-187: one damaged repetition keeps both 1440 px guards absolute until a fresh valid probe', async t => {
+  const readings = [];
+  const f = fixture({ readings });
+  const capture = async (last = probeReadings.slice(-3)) => {
+    readings.push(...probeReadings.slice(0, -3), ...last);
+    const at = new Date(readings.length);
+    const result = await captureReferenceProbe(f.page, runReferenceProbe, () => {}, () => at);
+    assert.equal(f.page.calls, readings.length / 21);
+    assert.equal(f.ticks, readings.length);
+    assert.equal(f.connected.size, 0);
+    if (result.probe) assert.equal(result.probeCapturedAt, at.toISOString());
+    return result;
+  };
+  const guard = (kind, result) => attemptGuard(CI_GUARD, true, PROBE_CALIBRATION, '1440', kind, result, PROBE_CALIBRATION.source);
+  const valid = await capture();
+  assert.deepEqual(valid.probe, { layoutMedianMs: 18, jsMedianMs: 18, medianMs: 36, minMs: 18, maxMs: 36, reps: 7 });
+  assert.equal(valid.probeMs, 36);
+  for (const kind of ['board-live', 'results']) {
+    const scaled = guard(kind, valid);
+    const k = 36 / PROBE_CALIBRATION.quiet['1440'][kind].medianMs;
+    assert.ok(k > 1);
+    assert.equal(scaled.k, k);
+    assert.deepEqual(scaled.limitMs, { patchMs: 40 * k, historyMs: 125 * k, taskMs: 125 * k });
+  }
+
+  // The sixth repetition ends at 536. A regression can leave all seven durations positive.
+  for (const last of [
+    [600, NaN, 636], [600, Infinity, 636], [600, 599, 636],
+    [600, 600, 636], [600, 636, 636], [510, 528, 546],
+  ]) {
+    await t.test(`last timestamps ${last.join(', ')}`, async () => {
+      const failed = await capture(last);
+      assert.deepEqual(failed, { probe: null, probeMs: null, probeReason: 'Invalid reference probe clock' });
+      for (const kind of ['board-live', 'results']) {
+        const absolute = guard(kind, failed);
+        assert.equal(absolute.k, 1);
+        assert.match(absolute.ratioReason, /probe unavailable/);
+        assert.deepEqual(absolute.limitMs, { patchMs: 40, historyMs: 125, taskMs: 125 });
+      }
+    });
+  }
+
+  const recovered = await capture([536, 536.25, 552.5]);
+  assert.deepEqual(recovered.probe, { layoutMedianMs: 9, jsMedianMs: 16.25, medianMs: 18, minMs: 16.5, maxMs: 36, reps: 7 });
+  assert.equal(recovered.probeMs, 18);
 });
 
 mainTest('JOED-186 L1/L2: capture waits for a neutral document and tolerates navigation, readiness and probe errors', async () => {
