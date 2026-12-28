@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
-import { at, ingress, NOW, preflightSnapshot, valid } from '../scripts/browser/board.mjs';
+import { at, ingress, NOW, preflightSnapshot, scenario, valid } from '../scripts/browser/board.mjs';
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 
 const { boardStates } = await import('../public/joe/board-state.js');
+const { rankDesks, sinceStarts, SINCE_START } = await import('../public/joe/performance.js');
 const { indexResults } = await import('../public/joe/results-model.js');
-const { deskCard } = await builders('desk.js', ['deskCard']);
+const { compactDesk, deskCard, deskFacts, heroLeft, startsDiffer } = await builders('desk.js', ['deskCard']);
 const trade = { ...valid.results.trades[0], symbol: 'ACME' };
 
 function context({ data = valid.data, trades = [trade], days, now = NOW } = {}) {
@@ -88,5 +89,112 @@ test('only known nonzero quantities count and an unknown size never becomes an e
     row.quantity = null;
     row.reasons = { quantity: reason };
     assert.ok(summary(context({ data })).endsWith(`Position sizes are ${word}. Check for an update.`));
+  }
+});
+
+const ids = ['j', 'joe', 'joel'];
+const oct14 = '2026-10-14T04:00:00.000Z', oct15 = '2026-10-15T04:00:00.000Z';
+function accountingSnapshot(now, onFifteenth) {
+  const { snapshot } = scenario(now, { historyFrom: at(now, -60), outage: [] });
+  for (const desk of snapshot.desks) desk.accounting = {
+    method: 'execution-fifo-net-current-fx', detail: 'Synthetic accounting period',
+    periodStart: onFifteenth.includes(desk.id) ? oct15 : oct14,
+  };
+  return snapshot;
+}
+
+test('Desk hides a future day while the Results comparison keeps the recorded accounting dates', () => {
+  const { feeds } = context({ data: accountingSnapshot(NOW, ['j']) });
+  const own = { j: '2026-10-15', joe: '2026-10-14', joel: '2026-10-14' };
+  assert.deepEqual(sinceStarts(feeds), {
+    own, effective: own, days: { ...own, j: null }, common: null,
+    trackingStart: SINCE_START, differ: ids, conflict: true,
+  });
+  assert.match(startsDiffer(feeds).replace(/\s+/g, ' '), /Results start on 10 Sep; J counts from 15 Oct, Joe and Joel from 14 Oct\./);
+  assert.equal(feeds.data.value.desks.find(d => d.id === 'j').accounting.periodStart, oct15);
+
+  const matching = { data: { value: accountingSnapshot(NOW, ids) }, results: { value: { trackingStart: '2026-10-15' } } };
+  const all = { j: '2026-10-15', joe: '2026-10-15', joel: '2026-10-15' };
+  assert.deepEqual(sinceStarts(matching), {
+    own: all, effective: all, days: { j: null, joe: null, joel: null }, common: null,
+    trackingStart: '2026-10-15', differ: [], conflict: false,
+  });
+});
+
+test('missing dates retain the September fallback and only a valid generation can rule out an explicit day', () => {
+  assert.equal(sinceStarts().common, SINCE_START);
+  const data = { value: {
+    generatedAt: '2026-09-09T12:00:00.000Z',
+    desks: [null, { id: 'joe', accounting: {} }, { id: 'joel', accounting: { periodStart: 'invalid' } }],
+  } };
+  assert.equal(sinceStarts({ data }).common, SINCE_START);
+  assert.deepEqual(sinceStarts({ data, results: { value: { trackingStart: '2026-09-11' } } }).days,
+    { j: null, joe: null, joel: null });
+  for (const generatedAt of [undefined, 'invalid']) {
+    const value = { ...accountingSnapshot(NOW, ids), generatedAt, receivedAt: NOW };
+    assert.equal(sinceStarts({ data: { value } }).common, '2026-10-15');
+  }
+});
+
+test('Since start changes at New York midnight on both the 23-hour and 25-hour days', () => {
+  for (const [day, midnight, nextDay, next] of [
+    ['2026-03-08', '2026-03-08T05:00:00.000Z', '2026-03-09', '2026-03-09T04:00:00.000Z'],
+    ['2026-11-01', '2026-11-01T04:00:00.000Z', '2026-11-02', '2026-11-02T05:00:00.000Z'],
+  ]) {
+    // The last millisecond is already tomorrow in UTC, still today in New York.
+    const last = at(next, -0.001);
+    const desks = [midnight, last, next].map((periodStart, i) => ({ id: ids[i], accounting: { periodStart } }));
+    const days = generatedAt => sinceStarts({ data: { value: { generatedAt, desks } } }).days;
+    assert.deepEqual(days(at(midnight, -0.001)), { j: null, joe: null, joel: null });
+    assert.deepEqual(days(midnight), { j: day, joe: day, joel: null });
+    assert.deepEqual(days(last), { j: day, joe: day, joel: null });
+    assert.deepEqual(days(next), { j: day, joe: day, joel: nextDay });
+  }
+});
+
+test('a resend after midnight stays undated until the snapshot generation reaches the accounting day', () => {
+  const snapshot = accountingSnapshot(NOW, ids);
+  const first = preflightSnapshot('data', snapshot, null, NOW);
+  const resend = preflightSnapshot('data', { ...snapshot, seq: snapshot.seq + 1 }, first, oct15);
+  const fresh = preflightSnapshot('data', { ...accountingSnapshot(oct15, ids), seq: snapshot.seq + 2 }, resend, oct15);
+  for (const [data, expected] of [[first, null], [resend, null], [fresh, '2026-10-15']]) {
+    const feeds = { data }, now = data.value.receivedAt;
+    const starts = sinceStarts(feeds);
+    assert.equal(starts.common, expected);
+    assert.equal(starts.days.j, expected);
+    const hero = htmlDocument(heroLeft({ feeds, now, states: boardStates(feeds, now) }));
+    assert.equal(hero.querySelector('[data-cell="hero.since"] .term').textContent, expected ? 'Since 15\u00a0Oct' : 'Since start');
+  }
+});
+
+test('Desk dates disappear and recover without changing figures, ranking or Results destinations', () => {
+  const amounts = { j: '−€12,58', joe: '−€16,54', joel: '+€26,30' };
+  let data;
+  for (const [step, future] of [[], ids, ['j'], []].entries()) {
+    const now = at(NOW, step * 10), snapshot = accountingSnapshot(now, future);
+    snapshot.seq += step;
+    data = preflightSnapshot('data', snapshot, data, now);
+    const ctx = { feeds: { data }, now, states: boardStates({ data }, now) };
+    const facts = deskFacts(ctx), hero = htmlDocument(heroLeft(ctx, facts));
+    const since = hero.querySelector('[data-cell="hero.since"]');
+    const link = since.querySelector('.fig-link');
+    assert.equal(since.querySelector('.term').textContent, future.length ? 'Since start' : 'Since 14\u00a0Oct');
+    assert.equal(link.textContent, '−€2,82');
+    assert.equal(link.getAttribute('href'), '#results?period=all&date=2026-10-14&desk=all');
+    assert.equal(since.querySelector('.pct-slot').textContent, '−0,02\u00a0%');
+    assert.equal(hero.querySelector('[data-cell="hero.equity"] .account-caption').children[0].textContent,
+      future.length ? 'started with €\u00a015.000' : 'started with €\u00a015.000 on 14\u00a0Oct');
+    assert.deepEqual(rankDesks(ctx.states, ids), ['joel', 'j', 'joe']);
+    for (const id of ids) {
+      const label = future.includes(id) ? 'Since start' : 'Since 14\u00a0Oct';
+      const row = htmlDocument(compactDesk(ctx, id, facts)).querySelector('[data-compact-value="totalPnl"]');
+      const card = htmlDocument(deskCard(ctx, id, facts));
+      const result = card.querySelectorAll('.dnums .fig-link').at(-1);
+      assert.equal(row.querySelector('.compact-label').textContent, label, id);
+      assert.equal(row.querySelector('.bn').textContent, amounts[id], id);
+      assert.equal(card.querySelector('.dnums [data-term="since"]').textContent, label, id);
+      assert.equal(result.textContent, amounts[id], id);
+      assert.equal(result.getAttribute('href'), `#results?period=all&date=2026-10-14&desk=${id}`);
+    }
   }
 });

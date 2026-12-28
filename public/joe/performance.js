@@ -19,9 +19,9 @@ const DESK_IDS = ['j', 'joe', 'joel'];
 // from: its own accounting.periodStart when the feed sends one, else
 // SINCE_START. The closed-trade record (Results' trackingStart) is checked
 // against those effective days, never against the fallback alone: `differ`
-// lists the desks whose day it contradicts. An own accounting date is
-// authoritative and stays shown; a fallback day that Results contradicts is
-// not shown (null in `days`). `common` is the shown day all three share.
+// lists the desks whose day it contradicts. In `days`, withhold an explicit
+// day later than the snapshot's New York day, or a fallback day contradicted
+// by Results. `common` is the shown day all three share.
 export function sinceStarts(feeds) {
   const desks = feeds?.data?.value?.desks ?? [];
   const trackingStart = feeds?.results?.value?.trackingStart ?? null;
@@ -31,7 +31,13 @@ export function sinceStarts(feeds) {
   }));
   const effective = Object.fromEntries(DESK_IDS.map(id => [id, own[id] ?? SINCE_START]));
   const differ = trackingStart ? DESK_IDS.filter(id => effective[id] !== trackingStart) : [];
-  const days = Object.fromEntries(DESK_IDS.map(id => [id, own[id] ?? (differ.includes(id) ? null : SINCE_START)]));
+  const generatedAt = feeds?.data?.value?.generatedAt;
+  const snapshotDay = validInstant(generatedAt) ? localDay(generatedAt, NY) : null;
+  const days = Object.fromEntries(DESK_IDS.map(id => {
+    const day = own[id];
+    if (day && snapshotDay && day > snapshotDay) return [id, null];
+    return [id, day ?? (differ.includes(id) ? null : SINCE_START)];
+  }));
   const common = days.j && DESK_IDS.every(id => days[id] === days.j) ? days.j : null;
   return { days, effective, own, common, trackingStart, differ, conflict: differ.length > 0 };
 }

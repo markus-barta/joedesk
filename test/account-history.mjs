@@ -434,6 +434,103 @@ test('account compaction keeps reason changes and independent broker closes acro
   assert.deepEqual(compactAccountPoints(kept, now), kept);
 });
 
+function accountRun(start, length, stepMs) {
+  const first = Date.parse(start);
+  return Array.from({ length }, (_, i) => {
+    const t = new Date(first + i * stepMs).toISOString();
+    return { t, account: accountAt(t) };
+  });
+}
+
+function assertAccountIndices(rows, expected) {
+  const now = '2027-02-01T00:00:00.000Z'; // Outside the density window.
+  const kept = compactAccountPoints(rows, now);
+  for (const result of [kept, compactAccountPoints(kept, now)]) {
+    assert.deepEqual(result.map(p => rows.indexOf(p)), expected);
+  }
+}
+
+test('account compaction keeps both Vienna midnights enclosing short, long and New Year days', () => {
+  // Start two quarter-hours before midnight. The next local midnight is
+  // 92, 100 or 96 samples later, independently of the recorder's day lookup.
+  for (const [start, next] of [
+    ['2026-03-28T22:30:00.000Z', 94],
+    ['2026-10-24T21:30:00.000Z', 102],
+    ['2026-12-31T22:30:00.000Z', 98],
+  ]) {
+    assertAccountIndices(accountRun(start, 108, 900000), [0, 1, 2, next - 1, next, 107]);
+  }
+});
+
+test('account compaction separates delayed field closes from generation days and rechecks mutable rows', () => {
+  const rows = accountRun('2026-12-31T22:59:50.000Z', 96, 1000);
+  for (let i = 16; i < 24; i++) rows[i].account = accountAt(rows[i].t, null);
+  for (let i = 40; i < 48; i++) {
+    rows[i].account = accountAt(rows[i].t, eur('1'), null);
+    if (i >= 44) rows[i].account.reasons.cash = 'upstream_lost';
+  }
+  // Yesterday's last cash and equity arrive inside opposite field gaps.
+  rows[18].account.observedAt = rows[21].account.observedAt = '2026-12-31T22:59:59.800Z';
+  rows[19].account.observedAt = '2026-12-31T22:59:59.200Z';
+  rows[42].account.observedAt = '2026-12-31T22:59:59.900Z';
+  rows[29].account.equity = eur('9007199254740993.00000001');
+  rows[30].account.equity = eur('9007199254740993.00000002');
+  rows[52].account.cash = rows[53].account.cash = eur('-0.00000001');
+  const expected = cash => [0, 9, 10, 15, 16, cash, 23, 24, 30, 39, 40, 42, 43, 44, 47, 48, 52, 95];
+  const owned = immutableJson(structuredClone(rows));
+  assertAccountIndices(owned, expected(18));
+  Object.freeze(rows[18]); // Its observation is still mutable.
+  assertAccountIndices(rows, expected(18));
+  rows[18].account.observedAt = rows[18].t;
+  assertAccountIndices(rows, expected(21));
+  assertAccountIndices(owned, expected(18));
+});
+
+test('account compaction preserves interior date and ordering errors in input order', () => {
+  const rows = accountRun('2026-03-01T00:00:00.000Z', 65, 1000);
+  const dateError = { name: 'TypeError', message: 'Explicit UTC instant required' };
+  const orderError = { name: 'Error', message: 'contract_invalid' };
+  compactAccountPoints(rows);
+  for (const bad of ['2026-02-29T00:00:08.000Z', '2026-02-28T24:00:08.000Z',
+    '2026-03-01T01:00:08.000+01:00', '2026-03-01T00:00:08Z', 'invalid']) {
+    rows[8].t = bad;
+    assert.throws(() => compactAccountPoints(rows), dateError);
+  }
+  rows[8].t = rows[8].account.observedAt;
+  rows[8].account.observedAt = '2025-10-26T02:30:00.000';
+  assert.throws(() => compactAccountPoints(rows), dateError);
+  rows[8].account.observedAt = rows[8].t;
+  rows[32].t = '2026-02-29T00:00:32.000Z';
+  assert.throws(() => compactAccountPoints(rows), dateError);
+  for (const earlier of [7, 6]) {
+    rows[8].t = rows[earlier].t;
+    assert.throws(() => compactAccountPoints(rows), orderError);
+  }
+});
+
+test('account compaction bounds Vienna conversions on dense runs and preserves the model cache', t => {
+  const format = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts');
+  const conversions = rows => {
+    format.mock.resetCalls();
+    compactAccountPoints(rows);
+    return format.mock.callCount();
+  };
+  const dense = accountRun('2026-10-25T00:30:00.000Z', 257, 30000);
+  const owned = immutableJson(structuredClone(dense));
+  for (const rows of [dense, dense, owned]) {
+    const count = conversions(rows);
+    assert.ok(count > 0 && count <= rows.length / 8, `${count} conversions for ${rows.length} rows`);
+  }
+  assert.equal(conversions(owned), 0);
+  const sparse = accountRun('2026-01-01T00:00:00.000Z', 65, 2 * 86400000);
+  assert.equal(conversions(sparse), sparse.length);
+  assertAccountIndices(sparse, [...sparse.keys()]);
+  for (const start of ['1893-04-01T00:00:00.000Z', '9999-12-31T22:30:00.000Z']) {
+    const rows = accountRun(start, 65, 30000);
+    assert.equal(conversions(rows), rows.length);
+  }
+});
+
 test('desk compaction timing and size count only the original v2 desk envelope', () => {
   const p = deskPoint();
   // As in the read model, successive envelopes can share immutable rows.
