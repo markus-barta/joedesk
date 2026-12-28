@@ -11,6 +11,7 @@ import { SCHEMAS, validateContract } from '../../contracts/index.mjs';
 import { acceptSnapshot } from '../../contracts/accept.mjs';
 import { historyEnvelope, historyPoint, measureHistory, HISTORY_CAP } from '../../server/history.mjs';
 import { ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP, ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_DAYS, accountClosesEnvelope, validateAccountHistory, validateAccountCloses } from '../../server/account-history.mjs';
+import { immutableJson } from '../../server/account-store.mjs';
 import { atomicWrite } from '../../server/storage.mjs';
 import { sessionBounds, viennaDay, zonedInstant, NY, VIENNA } from '../../time.mjs';
 
@@ -305,12 +306,12 @@ function buildSnapshot(now, last) {
 
 // The whole account's recorded history for the design scenario (JOED-156):
 // three days of five-minute snapshots up to a minute before now, with a
-// two-hour outage, ending on the snapshot's € 31.482,75; and 40 Vienna days
-// of last values with one day missing. Cash rides along; kept holdings are
-// inside the value, as on the feed. largest: the most the server keeps, for
-// the render budget: two-minute snapshots up to just below the store's
-// compaction line (80 % of 2 MiB, with room for the budget's pushes; under
-// 10.000 points and 14 days) and every one of the 2.196 days of closes.
+// two-hour outage, ending on the snapshot's € 31.482,75, and 40 Vienna days
+// of last values with one day missing. Cash and kept holdings are included.
+// The render budget's { largest: true } returns a fresh, deeply read-only
+// fixture with 9,990 two-minute points (room for pushes) and 25,000 closes.
+// Each width and retry still validates both series, reusing the sizes of
+// previously validated immutable rows. All other fixtures stay mutable.
 const euros = cents => ({ amount: (cents / 100).toFixed(2), currency: 'EUR' });
 let account;
 export function accountScenario(now = NOW, options) {
@@ -353,8 +354,9 @@ function buildAccountScenario(now, { closeDays = 40, missingDay = 10, outage = [
     days.push({ day, t, equity: euros(close), cash: euros(421277), equityAt: t, cashAt: t });
   }
   const at = new Date(end).toISOString();
-  return { short: { schema: 'inspr.joe.account-series.v1', generatedAt: at, receivedAt: at, points },
+  const fixture = { short: { schema: 'inspr.joe.account-series.v1', generatedAt: at, receivedAt: at, points },
     daily: { schema: 'inspr.joe.account-closes.v1', timeZone: 'Europe/Vienna', days } };
+  return largest === true ? immutableJson(fixture) : fixture;
 }
 
 // The largest history the 8 MiB contract allows for this point shape (about
