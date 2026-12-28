@@ -249,8 +249,8 @@
     },
     {
       "path": "public/joe/results-model.js",
-      "size": 51529,
-      "sha256": "5f133d9c9f828f58810d296112c105841afe42274f05a4a3f280e4b5514a2abc"
+      "size": 52073,
+      "sha256": "a8b9687dcdc08f687a01f191cc907fe12d5948c837e02bf53989e5ade384cdeb"
     },
     {
       "path": "public/joe/results.js",
@@ -274,8 +274,8 @@
     },
     {
       "path": "public/joe/terms.js",
-      "size": 10267,
-      "sha256": "8b635e678d13ae3b00c7efd21f34069c957e7f4485e80a339c03b957a04ca952"
+      "size": 10533,
+      "sha256": "e4b47aa5174baf4df7221a80ff22fa31c1e73ae76924916898b8cd2e6a89c21f"
     },
     {
       "path": "public/joe/theme.js",
