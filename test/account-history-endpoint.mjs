@@ -33,7 +33,7 @@ function requests(dataDir, clock = () => T0) {
   const [handle] = server.listeners('request');
   // Exercise the actual handler without a listening socket, as board-state
   // tests do. Every persisted path belongs to this disposable fixture.
-  return async (url, { method = 'GET', headers = {}, body } = {}) => {
+  async function request(url, { method = 'GET', headers = {}, body } = {}) {
     const payload = typeof body === 'string' ? Buffer.from(body) : body;
     const req = payload instanceof Readable ? payload : Readable.from(payload === undefined ? [] : [payload]);
     Object.assign(req, { url, method, headers });
@@ -45,8 +45,9 @@ function requests(dataDir, clock = () => T0) {
     assert.equal(responseHeaders.get('content-length'), String(Buffer.byteLength(responseBody)), url);
     assert.equal(responseHeaders.get('cache-control'), 'no-store', url);
     assert.equal(responseHeaders.get('x-joedesk-origin'), 'app', url);
-    return { status, headers: responseHeaders, body: JSON.parse(responseBody) };
-  };
+    return { status, headers: responseHeaders, body: JSON.parse(responseBody), raw: responseBody };
+  }
+  return Object.assign(request, { model: server.readModel });
 }
 
 async function readHistory(request, name, receivedAt = T0) {
@@ -128,6 +129,89 @@ test('malformed targets and disallowed methods return bounded JSON and route-spe
     assert.equal(response.headers.get('allow'), allow);
   }
   assert.deepEqual(readdirSync(dir), []);
+});
+
+async function checkHistory(t, request, value, encodings, { now = T0, reason = null, method = 'GET' } = {}) {
+  const expected = JSON.stringify(value) + '\n';
+  const stringify = t.mock.method(JSON, 'stringify');
+  try {
+    const response = await request('/joe/history.json', { method, headers });
+    assert.equal(response.status, 200);
+    // The handler supplies the same string for HEAD. Node suppresses it on the wire.
+    assert.equal(response.raw, expected);
+    assert.equal(response.headers.get('x-joe-server-now'), now);
+    assert.equal(response.headers.get('x-joe-received-at'), value.receivedAt);
+    assert.equal(response.headers.get('x-joe-feed-reason'), reason);
+    assert.equal(response.headers.has('etag'), false);
+    assert.equal(stringify.mock.calls.filter(call => call.arguments[0] === value).length, encodings);
+  } finally {
+    stringify.mock.restore();
+  }
+}
+
+test('History encodes each view once across GET, HEAD, rejection and clock recovery', async t => {
+  let now = T0;
+  const request = requests(newStore(), () => now);
+  const empty = await request('/joe/history.json', { headers });
+  assert.equal(empty.status, 503);
+  assert.equal(empty.headers.get('x-joe-feed-reason'), 'feed_not_received');
+  assert.equal(empty.headers.has('x-joe-received-at'), false);
+  assert.equal((await request('/joe/inbox', upload)).status, 200);
+  const first = request.model.feeds().history.value;
+  await checkHistory(t, request, first, 1);
+  const denied = await request('/joe/history.json');
+  assert.equal(denied.status, 401);
+  assert.deepEqual(denied.body, { ok: false, reason: 'auth_required' });
+  assert.equal(denied.headers.has('x-joe-received-at'), false);
+  assert.equal(denied.headers.has('x-joe-server-now'), false);
+
+  now = '2026-10-24T22:00:00.000Z';
+  await checkHistory(t, request, first, 0, { now, method: 'HEAD' });
+  const reason = 'history_write_failed';
+  request.model.reject(reason, 503, 'history');
+  assert.equal(request.model.feeds().history.value, first);
+  await checkHistory(t, request, first, 0, { now, reason });
+  now = '2026-10-24T21:59:58.000Z';
+  await checkHistory(t, request, first, 0, { now, reason: 'clock_regressed' });
+  now = '2026-10-24T22:01:00.000Z';
+  await checkHistory(t, request, first, 0, { now, reason });
+  assert.equal((await request('/joe/inbox', { ...post, body: snapshot(now, sample.seq + 1) })).status, 200);
+  const next = request.model.feeds().history.value;
+  assert.notEqual(next, first);
+  assert.equal(next.receivedAt, now);
+  await checkHistory(t, request, next, 1, { now });
+  await checkHistory(t, request, next, 0, { now });
+});
+
+test('History keeps one body per server by owned identity and re-encodes mutable inputs', async t => {
+  function seeded(detail) {
+    const request = requests(newStore());
+    const data = JSON.parse(snapshot());
+    data.desks[0].accounting = { periodStart: T0, method: 'execution-fifo-net-current-fx', detail };
+    assert.ok(request.model.accept(data).ok);
+    return request;
+  }
+  const left = seeded('€界'), right = seeded('界€');
+  const a = left.model.feeds().history.value, b = right.model.feeds().history.value;
+  assert.equal(a.seq, b.seq);
+  assert.equal(a.sizeBytes, b.sizeBytes);
+  const json = JSON.stringify(a);
+  assert.ok(Buffer.byteLength(json) > json.length);
+  await checkHistory(t, left, a, 1);
+  await checkHistory(t, right, b, 1);
+  await checkHistory(t, left, a, 0);
+
+  // Share the exact view across servers, then revisit the evicted view with identical metadata.
+  let value = a;
+  t.mock.method(right.model, 'feeds', () => ({ history: { value } }));
+  await checkHistory(t, right, a, 1);
+  await checkHistory(t, right, a, 0);
+  value = b;
+  await checkHistory(t, right, b, 1);
+  value = Object.freeze(structuredClone(b));
+  await checkHistory(t, right, value, 1);
+  value.points[0].desks.j.accounting.detail = '€€';
+  await checkHistory(t, right, value, 1);
 });
 
 test('audit retries replace a partial file and refuse links to account history', async t => {
