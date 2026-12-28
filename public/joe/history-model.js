@@ -34,7 +34,7 @@ export function rangeSpanMs(range, endAt) {
 
 // Keep unavailable readings out of both the drawing and exact columns.
 // In particular, a retained number must not start a new legacy basis.
-function putMoney(col, i, money) {
+function putMoney(col, i, money, previous) {
   col.equityUnits[i] = null;
   for (const field of FIELDS) {
     const m = money?.[field];
@@ -43,7 +43,11 @@ function putMoney(col, i, money) {
       continue;
     }
     col[field][i] = Number(m.amount) || 0; // canonicalize negative zero
-    if (field === 'equity') col.equityUnits[i] = decimalUnits(m.amount);
+    if (field === 'equity') {
+      // Different exact amounts can round to the same chart value.
+      const units = i ? col.equityUnits[i - 1] : null;
+      col.equityUnits[i] = units !== null && previous?.equity?.amount === m.amount ? units : decimalUnits(m.amount);
+    }
   }
 }
 const equityAt = (col, i) => Number.isFinite(col?.equity?.[i]) && typeof col.equityUnits?.[i] === 'bigint'
@@ -55,6 +59,12 @@ const equityAt = (col, i) => Number.isFinite(col?.equity?.[i]) && typeof col.equ
 const unknownBasis = JSON.stringify([null, null, null]);
 export const basisKey = d => d?.historyBasis == null && !d?.accounting ? unknownBasis
   : JSON.stringify([d?.historyBasis ?? null, d?.accounting?.periodStart ?? null, d?.accounting?.method ?? null]);
+
+// Compare only strings and nullish values. Objects can serialize differently even when reused.
+const sameBasisPart = (a, b) => (a == null || typeof a === 'string') && (a ?? null) === (b ?? null);
+const sameBasis = (a, b) => sameBasisPart(a?.historyBasis, b?.historyBasis)
+  && sameBasisPart(a?.accounting?.periodStart, b?.accounting?.periodStart)
+  && sameBasisPart(a?.accounting?.method, b?.accounting?.method);
 
 // One pass over the validated points: times, every money field per desk and
 // for the family, and each desk's bookkeeping basis as an index into a table.
@@ -68,19 +78,25 @@ export function toColumns(points, continuity = null, historySeq = continuity?.hi
   const col = () => ({ ...Object.fromEntries(FIELDS.map(f => [f, new Float64Array(n)])), equityUnits: new Array(n) });
   const desks = Object.fromEntries(DESK_IDS.map(id => [id, { ...col(), basis: new Int32Array(n), identified: new Uint8Array(n) }]));
   const totals = col();
+  let previous = null;
   for (let i = 0; i < n; i++) {
     const p = validInstant(points[i]?.t) ? points[i] : null;
     t[i] = p ? Date.parse(p.t) : NaN;
     if (claims.size && i && p && claims.has(`${points[i - 1]?.t}/${p.t}`)) continuous[i] = 1;
-    putMoney(totals, i, p?.totals);
+    putMoney(totals, i, p?.totals, previous?.totals);
     for (const id of DESK_IDS) {
-      const d = p?.desks?.[id], c = desks[id];
-      putMoney(c, i, d?.money);
-      const key = basisKey(d);
-      if (!basisIndex.has(key)) { basisIndex.set(key, basisKeys.length); basisKeys.push(key); }
-      c.basis[i] = basisIndex.get(key);
+      const d = p?.desks?.[id], c = desks[id], prior = previous?.desks?.[id];
+      putMoney(c, i, d?.money, prior?.money);
+      if (i && sameBasis(d, prior)) c.basis[i] = c.basis[i - 1];
+      else {
+        const key = basisKey(d);
+        let index = basisIndex.get(key);
+        if (index === undefined) { index = basisKeys.length; basisIndex.set(key, index); basisKeys.push(key); }
+        c.basis[i] = index;
+      }
       c.identified[i] = d?.historyBasis || d?.accounting ? 1 : 0;
     }
+    previous = p;
   }
   return { n, t, continuous, desks, totals, basisKeys };
 }

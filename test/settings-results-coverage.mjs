@@ -15,6 +15,12 @@ function indexed(payload) {
   return { value: { ...index.meta, index }, reason: null };
 }
 
+const partial = (date, partialReasons) => ({ date, coverage: 'partial', partialReasons, desks: {} });
+function assertCoverage(payload, expected) {
+  for (const results of [payload, { value: payload }, indexed(payload)])
+    assert.deepEqual(resultsCoverageSummary(results), expected);
+}
+
 test('Missing, unavailable and signed-out Results never claim coverage', () => {
   for (const results of [undefined, null, {}, { state: 'loading' }, { value: null, reason: 'feed_not_received' },
     { trades: {} }, { value: { trades: 2 } }, { value: valid.results, state: 'unavailable' },
@@ -76,6 +82,64 @@ test('Raw and indexed coverage runs from Vienna midnight through the earlier of 
   assert.equal(resultsCoverageSummary({ trades, generatedAt: now }).count, 3);
   assert.equal(resultsCoverageSummary({ trades, receivedAt: now }).count, 3);
   assert.equal(resultsCoverageSummary({ trades }).count, 4);
+});
+
+test('A gap can hide every close, even on a day without any recorded activity', () => {
+  const start = valid.results.trackingStart, today = '2026-10-14';
+  const payload = { ...valid.results, trades: [], days: [partial(today)] };
+  const empty = { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
+  const incomplete = { ...empty, label: 'Results incomplete\nNo closed paper trades recorded. Some may be missing.' };
+  assertCoverage(payload, empty);
+  assertCoverage({ ...payload, days: [partial(today, [])] }, empty);
+  assertCoverage({ ...payload, missingDays: [start] }, incomplete);
+  assertCoverage({ ...payload, days: [partial(today), partial(start)] }, incomplete);
+  assertCoverage({ ...payload, days: [partial(today, ['history_gap'])] }, incomplete);
+  assertCoverage({ ...payload, days: [], missingDays: [today], trades: [close('later', 'joel', at(now, 0.001))] }, incomplete);
+});
+
+test('Incomplete counts retain only the observed desks and dates, including singular and grouped totals', () => {
+  const day = '2026-10-14';
+  const gap = { ...valid.results, missingDays: ['2026-10-13'] };
+  const single = {
+    count: 1, deskCount: 1, from: day, to: day,
+    label: 'Results incomplete · 1 closed paper trade recorded\n1 desk · 14 Oct 2026',
+  };
+  assertCoverage(gap, single);
+  const later = '2026-10-16T12:00:00.000Z';
+  assertCoverage({ ...valid.results, generatedAt: later, receivedAt: later,
+    days: [...valid.results.days, partial('2026-10-15', ['history_gap'])] }, single);
+
+  const trades = Array.from({ length: 1000 }, (_, i) => close(`rt-${i}`, 'joe', now));
+  const complete = {
+    count: 1000, deskCount: 1, from: day, to: day,
+    label: 'Results · 1.000 closed paper trades\n1 desk · 14 Oct 2026',
+  };
+  assertCoverage({ ...valid.results, trades }, complete);
+  assertCoverage({ ...gap, trades }, { ...complete,
+    label: 'Results incomplete · 1.000 closed paper trades recorded\n1 desk · 14 Oct 2026' });
+});
+
+test('Only flags inside the inclusive Vienna window matter, through the earlier available report clock', () => {
+  const start = '2026-10-14', end = '2026-10-15', before = '2026-10-13', after = '2026-10-16';
+  const midnight = '2026-10-13T22:00:00.000Z', cutoff = '2026-10-14T22:00:00.000Z', later = '2026-10-15T22:00:00.000Z';
+  const trades = [
+    close('too-late', 'joel', at(cutoff, 0.001)), close('last', 'joe', cutoff),
+    close('first', 'j', midnight), close('too-early', 'joel', at(midnight, -0.001)),
+  ];
+  const complete = {
+    count: 2, deskCount: 2, from: start, to: end,
+    label: 'Results · 2 closed paper trades\n2 desks · 14 Oct 2026 – 15 Oct 2026',
+  };
+  const incomplete = { ...complete,
+    label: 'Results incomplete · 2 closed paper trades recorded\n2 desks · 14 Oct 2026 – 15 Oct 2026' };
+  for (const [generatedAt, receivedAt] of [[cutoff, later], [later, cutoff], [cutoff, undefined], [undefined, cutoff]]) {
+    const payload = { ...valid.results, trackingStart: start, generatedAt, receivedAt, trades, days: [partial(end)] };
+    assertCoverage({ ...payload, missingDays: [before, after] }, complete);
+    assertCoverage({ ...payload, days: [partial(after, ['history_gap']), partial(end), partial(before)] }, complete);
+    assertCoverage({ ...payload, days: [partial(end), partial(start)] }, incomplete);
+    assertCoverage({ ...payload, days: [partial(end, ['capture_gap'])] }, incomplete);
+    assertCoverage({ ...payload, missingDays: [after, end, before] }, incomplete);
+  }
 });
 
 test('Missing and malformed close times cannot add a day, desk or trade', () => {

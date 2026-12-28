@@ -6,7 +6,7 @@
 import { age, digits, money, NB } from './format.js';
 import { brokerCheckAge, brokerState, capital, cellReason, dataAge, FEED_STOPPED_S, STALE_AFTER_S } from './health.js';
 import { observedInterval, toColumns, validMillis } from './history-model.js';
-import { fmtDM, viennaDate, viennaMidnight } from './results-model.js';
+import { compareDates, fmtDM, viennaDate, viennaMidnight } from './results-model.js';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { validDate, validInstant } from './contracts/schema-validator.mjs';
 import { boardSettingsDiagnostics, validateBoardSettings } from './board-settings-validation.js';
@@ -114,6 +114,20 @@ export function historyCoverageSummary(historyState) {
   return { days, firstDate, lastDate, gapCount, label };
 }
 
+// As in Results' visitCloses, a gap anywhere in the report can hide closes.
+// A partial day without a reason is normal only on the report's as-of date.
+function incompleteResultsCoverage({ days, missingDays, partialDays, partialDetails }, trackingStart, cutoff) {
+  const asOf = Number.isFinite(cutoff) ? viennaDate(cutoff) : null;
+  const inWindow = date => validDate(date) && (!trackingStart || compareDates(date, trackingStart) >= 0) &&
+    (!asOf || compareDates(date, asOf) <= 0);
+  for (const date of missingDays ?? []) if (inWindow(date)) return true;
+
+  const gap = (date, day) => inWindow(date) && (date !== asOf || day?.partialReasons?.length);
+  if (Array.isArray(days)) return days.some(day => day?.coverage === 'partial' && gap(day.date, day));
+  for (const date of partialDays ?? []) if (gap(date, partialDetails?.get(date))) return true;
+  return false;
+}
+
 // The board keeps the worker's trade columns instead of the raw trades.
 // Daily equity readings can extend beyond the first and last trade.
 export function resultsCoverageSummary(resultsState) {
@@ -149,11 +163,18 @@ export function resultsCoverageSummary(resultsState) {
     last = Math.max(last, closed);
   }
   if (n && !hasValidClose) return null;
-  if (!count) return { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
+  const incomplete = incompleteResultsCoverage(index ?? value, trackingStart, cutoff);
+  if (!count) {
+    const label = incomplete
+      ? 'Results incomplete\nNo closed paper trades recorded. Some may be missing.'
+      : 'Results · No closed paper trades yet.';
+    return { count: 0, deskCount: 0, from: null, to: null, label };
+  }
   const deskCount = desks.size, from = viennaDate(first), to = viennaDate(last);
   const total = `${digits(count, 0)}${NB}closed paper trade${count === 1 ? '' : 's'}`;
   const scope = `${deskCount}${NB}desk${deskCount === 1 ? '' : 's'}`;
-  const label = `Results · ${total}\n${scope} · ${coverageRange(from, to)}`;
+  const detail = incomplete ? `Results incomplete · ${total} recorded` : `Results · ${total}`;
+  const label = `${detail}\n${scope} · ${coverageRange(from, to)}`;
   return { count, deskCount, from, to, label };
 }
 
