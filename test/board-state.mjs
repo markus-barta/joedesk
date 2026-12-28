@@ -1981,6 +1981,48 @@ function readOnce(read) {
     return seen.get(html);
   };
 }
+// Each surface often repeats across adjacent cases. Compare its entire HTML
+// before asking the shared reader to hash another freshly rendered string.
+function lastRead(lookup) {
+  let lastHtml, result;
+  return html => {
+    if (html !== lastHtml) {
+      result = lookup(html);
+      lastHtml = html;
+    }
+    return result;
+  };
+}
+
+test('JOED-148: interleaved Today readers reuse only identical HTML within a run', () => {
+  const parsed = [], lookups = [];
+  const extract = html => {
+    parsed.push(html);
+    return htmlDocument(html).querySelector('span').textContent;
+  };
+  const read = readOnce(extract);
+  const lookup = html => { lookups.push(html); return read(html); };
+  const card = lastRead(lookup), row = lastRead(lookup), other = lastRead(lookup);
+  const prefix = `<span data-note="${'x'.repeat(256)}">Today for Joe `;
+  const original = `${prefix}1</span>`, changed = `${prefix}2</span>`;
+  const quiet = '<span>One row</span>', sibling = '<span>Today for Joel</span>';
+  assert.equal(card(original), 'Today for Joe 1');
+  assert.equal(row(quiet), 'One row');
+  assert.equal(other(sibling), 'Today for Joel');
+  assert.equal(card([prefix, '1</span>'].join('')), 'Today for Joe 1');
+  assert.equal(row(quiet), 'One row');
+  assert.equal(other(sibling), 'Today for Joel');
+  assert.deepEqual(lookups, [original, quiet, sibling]);
+  assert.equal(changed.length, original.length);
+  assert.equal(card(changed), 'Today for Joe 2');
+  assert.equal(card(original), 'Today for Joe 1');
+  assert.deepEqual(lookups, [original, quiet, sibling, changed, original]);
+  assert.deepEqual(parsed, [original, quiet, sibling, changed]);
+  const fresh = lastRead(readOnce(extract));
+  assert.equal(fresh(original), 'Today for Joe 1');
+  assert.deepEqual(parsed, [original, quiet, sibling, changed, original]);
+});
+
 // Parse a fresh snapshot for every combination without cloning the object graph.
 const dayTemplate = JSON.stringify(exact);
 function dayCombination(desks, household) {
@@ -2079,16 +2121,17 @@ function daySurfaces(view, desks, household, quiet, read) {
   }
   // Each card's Today cell and line, and each phone row.
   for (const d of own) {
-    const card = read.card(deskCard(view, d.id, facts));
+    const desk = read.desks[d.id];
+    const card = desk.card(deskCard(view, d.id, facts));
     expect(card.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s card: ${card.figure}`);
     if (!d.value) expect(dashNamed(card.name, d), `${d.name}'s card dash: ${card.name}`);
     expect(JSON.stringify(card.lines) === JSON.stringify(d.card ? [d.card] : []), `${d.name}'s card lines: ${card.lines.join(' / ')}`);
     expect(card.caption === TODAY_CAPTION[d.word], `${d.name}'s card caption: ${card.caption}`);
     // One row (a record proving no trades): the same figure, caption and lines.
-    const row = read.card(deskCard(quietView, d.id, quietFacts));
+    const row = desk.row(deskCard(quietView, d.id, quietFacts));
     expect(row.row && row.figure === card.figure && row.caption === card.caption && JSON.stringify(row.lines) === JSON.stringify(card.lines),
       `${d.name}'s one-row card: ${row.row} ${row.figure} ${row.caption} ${row.lines.join(' / ')}`);
-    const phone = read.phone(compactDesk(view, d.id, facts));
+    const phone = desk.phone(compactDesk(view, d.id, facts));
     expect(phone.figure === (d.value ? FIGURE[d.id] : '—'), `${d.name}'s phone row: ${phone.figure}`);
     if (!d.value) expect(dashNamed(phone.name, d), `${d.name}'s phone dash: ${phone.name}`);
     expect(d.phone instanceof RegExp ? d.phone.test(phone.line ?? '') : phone.line === d.phone, `${d.name}'s phone line: ${phone.line}`);
@@ -2097,8 +2140,14 @@ function daySurfaces(view, desks, household, quiet, read) {
 }
 test('JOED-148: every desk and household Today combination matches the plain-words oracle on every surface (4000 cases)', async () => {
   let count = 0, green = 0;
-  const read = { hero: readOnce(heroText), details: readOnce(detailsToday),
-    card: readOnce(html => cardToday(htmlDocument(html))), phone: readOnce(html => phoneToday(htmlDocument(html))) };
+  const readCard = readOnce(html => cardToday(htmlDocument(html)));
+  const readPhone = readOnce(html => phoneToday(htmlDocument(html)));
+  const read = {
+    hero: lastRead(readOnce(heroText)), details: lastRead(readOnce(detailsToday)),
+    desks: Object.fromEntries(DESKS.map(id => [id, {
+      card: lastRead(readCard), row: lastRead(readCard), phone: lastRead(readPhone),
+    }])),
+  };
   // JOED-153 merge gate: the cards' Today caption and the one-row card too.
   const now = at(30), quiet = await quietResults(now.slice(0, 10), now);
   for (const j of Object.keys(DESK_TODAY)) for (const joe of Object.keys(DESK_TODAY)) for (const joel of Object.keys(DESK_TODAY)) {
