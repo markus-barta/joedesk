@@ -169,8 +169,8 @@
     },
     {
       "path": "public/joe/feed.js",
-      "size": 20680,
-      "sha256": "57719106015193c83e3c4e65249416a704810d01af87733b0e8b0afafc3df0dc"
+      "size": 20985,
+      "sha256": "dcc6fa27fc22fd12af9b476f4ddafe581e192a052e51200fbd4bea8f3f64d0c6"
     },
     {
       "path": "public/joe/fleet-config-actions.schema.json",
@@ -399,8 +399,8 @@
     },
     {
       "path": "server/history.mjs",
-      "size": 17219,
-      "sha256": "3bab4d97e4c695ebd7add98aa58ab0413356872571192c3ed52ba982accee796"
+      "size": 17890,
+      "sha256": "fa3ecfce5587f59e0165c47d30a286dba92c8a791ae7033d0a5cd517423e0466"
     },
     {
       "path": "server/read-model.mjs",
