@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { captureMachineLoad, captureLoadOwners, assessBudgetCheck, machineLoadTable, waitForQuietHost, quietWaitCells, budgetAttemptLine } from '../scripts/browser/machine-load.mjs';
 import { TIMING_GUARDS, reportCalibration, calibrationEvidence } from '../scripts/browser/ratio-guard.mjs';
 import { createGate } from '../scripts/browser/gate.mjs';
+import { readProbeEvidence } from '../scripts/probe-calibrate.mjs';
 
 test('JOED-197: load owners are the top five by CPU, with only executable names retained', () => {
   const owners = captureLoadOwners({ platform: 'linux', ps: (command, args, options) => {
@@ -78,13 +79,86 @@ test('JOED-197: inconclusive checks stay green in gate aggregation and each gets
   assert.deepEqual(json.traces[0].inconclusiveChecks.map(c => c.failed), [['renderBudget'], ['taskBudget']]);
 });
 
-test('JOED-197: Board inconclusive summaries pair each measured worst with its applied limit and owners once per attempt', () => {
+async function syntheticWait(remainingSeconds, endLoad1 = 9) {
+  const state = { remainingSeconds, failed: false };
+  let elapsed = 0;
+  return waitForQuietHost({
+    parallelism: () => 6, load: () => [elapsed ? endLoad1 : 9],
+    now: () => elapsed, sleep: async ms => { elapsed += ms; },
+    budget: change => change(state, 'existing'),
+  });
+}
+
+for (const [runner, kind, phase] of [['Board', 'board-live', 'P3'], ['Results', 'results', 'P4']]) {
+  test(`JOED-197: ${runner} gate, summary and JSON require a busy finish to excuse a final timing failure`, async t => {
+    const expired = await syntheticWait(5), skipped = await syntheticWait(0);
+    const justAbove = await syntheticWait(5, 3.0000000000000004);
+    const quiet = await syntheticWait(5, 3), unknown = await syntheticWait(5, NaN);
+    assert.deepEqual([expired.waitedSeconds, expired.quiet, expired.endLoad1, expired.threshold], [5, false, 9, 3]);
+    assert.deepEqual([skipped.waitedSeconds, skipped.skipped, skipped.quiet, skipped.endLoad1], [0, true, false, 9]);
+    assert.equal(quiet.quiet, true);
+    assert.equal(unknown.quiet, null);
+
+    const conditions = Object.freeze({ worker: true, taskBudget: false });
+    const sampleLoadOwners = t.mock.fn(() => ['node']);
+    const errors = t.mock.method(console, 'error', () => {});
+    function assess(waits) {
+      const gate = createGate('/unused');
+      const rows = waits.map(quietWait => {
+        const row = { viewport: '1440', kind, attempt: 2, attempts: 2, remeasured: true, quietWait,
+          machineLoad: { loadavg: [42] }, longTasks: [245], limitMs: { taskMs: 125 } };
+        const verdict = assessBudgetCheck(runner, conditions, row, TIMING_GUARDS, { sampleLoadOwners });
+        gate.check('budget', verdict.name, verdict.ok, verdict);
+        return row;
+      });
+      let summary;
+      reportCalibration({ status: 'uncalibrated', cap: 3 }, rows, text => { summary = text; }, { phase });
+      const [json] = readProbeEvidence(calibrationEvidence(rows, { runId: '123' }));
+      return { results: gate.results, rows, summary, traces: json.traces };
+    }
+
+    const busy = assess([expired, skipped, justAbove]);
+    assert.equal(busy.results.filter(r => !r.ok).length, 0);
+    assert.equal(sampleLoadOwners.mock.callCount(), 3);
+    const finishes = [['expired', '9.00'], ['skipped: budget exhausted', '9.00'], ['expired', '3.00']];
+    for (const [i, [status, load]] of finishes.entries()) {
+      const reason = `host too busy to judge (quiet wait ${status} at load1=${load}, threshold 3)`;
+      const name = `${runner}; ${reason}: inconclusive`;
+      assert.equal(busy.results[i].name, name);
+      assert.ok(busy.summary.includes(`**Inconclusive:** ${phase} ${name}; task worst 245.0 ms (applied limit 125.0 ms)`));
+      assert.deepEqual(busy.traces[i].inconclusiveChecks, [{ name, failed: ['taskBudget'], inconclusive: true, inconclusiveReason: reason }]);
+      assert.deepEqual(busy.traces[i].loadOwners, ['node']);
+      assert.equal(busy.traces[i].load1, 42, 'the separate attempt sample stays in probe evidence');
+    }
+
+    const rejected = assess([quiet, unknown, { quiet: false }, { quiet: false, skipped: true, threshold: 3 },
+      ...[expired, skipped].flatMap(wait => [
+        ...[1, 3, -1, 0, NaN, Infinity, null, '9'].map(endLoad1 => ({ ...wait, endLoad1 })),
+        ...[0, null, '3'].map(threshold => ({ ...wait, threshold })),
+      ]),
+    ]);
+    assert.deepEqual(rejected.results.filter(r => r.ok).map(r => r.name), []);
+    assert.equal(errors.mock.callCount(), rejected.rows.length);
+    assert.equal(sampleLoadOwners.mock.callCount(), 3, 'no owner samples for hard failures');
+    assert.equal(rejected.traces.length, rejected.rows.length);
+    for (const result of rejected.results) {
+      assert.deepEqual(result.detail, { name: runner, conditions, failed: ['taskBudget'], ok: false, inconclusive: false });
+    }
+    assert.doesNotMatch(rejected.summary, /Inconclusive|Top load owners|host too busy/);
+    for (const row of [...rejected.rows, ...rejected.traces]) {
+      assert.equal(Object.hasOwn(row, 'inconclusiveChecks'), false);
+      assert.equal(Object.hasOwn(row, 'loadOwners'), false);
+    }
+  });
+}
+
+test('JOED-197: Board inconclusive summaries pair each measured worst with its applied limit and owners once per attempt', async () => {
   const rows = [
     { kind: 'board-live', renderWorst: 130, limitMs: { historyMs: 125 }, conditions: { renderBudget: false } },
     { kind: 'board-live', deskWorst: 48.2, historyWorst: 140, limitMs: { patchMs: 40, historyMs: 125 }, conditions: { patchBudget: false, historyBudget: false } },
   ];
   for (const row of rows) {
-    Object.assign(row, { attempt: 2, attempts: 2, remeasured: true, quietWait: { quiet: false } });
+    Object.assign(row, { attempt: 2, attempts: 2, remeasured: true, quietWait: await syntheticWait(5) });
     assessBudgetCheck('Board timing', row.conditions, row, TIMING_GUARDS, { sampleLoadOwners: () => ['node'] });
   }
   const summaries = [];
@@ -94,8 +168,8 @@ test('JOED-197: Board inconclusive summaries pair each measured worst with its a
   assert.equal(summaries[0].split('\n').filter(line => line.startsWith('Top load owners')).length, 2);
 });
 
-test('JOED-197: owner collection errors cannot turn an inconclusive check into a failure', () => {
-  const row = { attempt: 2, attempts: 2, remeasured: true, quietWait: { quiet: false, skipped: true, threshold: 3 } };
+test('JOED-197: owner collection errors cannot turn an inconclusive check into a failure', async () => {
+  const row = { attempt: 2, attempts: 2, remeasured: true, quietWait: await syntheticWait(0) };
   const verdict = assessBudgetCheck('timing', { taskBudget: false }, row, TIMING_GUARDS, {
     sampleLoadOwners: () => { throw new Error('ps unavailable'); },
   });
