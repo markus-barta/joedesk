@@ -138,6 +138,52 @@ describe('History backfill CLI', { concurrency: 4 }, () => {
     assert.deepEqual(contents(), before);
   });
 
+  test('a non-fill bridge keeps prior desk values and gaps despite a conflicting duplicate', async t => {
+    const { run, contents, value } = fixture(t);
+    const first = desk(at(0)), middle = desk(at(20)), last = desk(at(40), '4.00000001');
+    last.desks.j.money.dayPnl = null;
+    last.desks.j.money.reasons = { dayPnl: 'source_unavailable' };
+    await run([first, last]);
+    const before = contents(), old = value(history);
+    const conflict = desk(last.t, '999');
+    conflict.desks.j.money.dayPnl = eur('-1.23000000');
+    const rows = [conflict, middle];
+    const result = await run(rows);
+    assert.deepEqual(result.history, { added: 1, skipped: 1, gapFilled: 0 });
+    assert.equal(result.summary.history.gapsBridged, 1);
+    assert.deepEqual(result.files, [history]);
+    const expected = { ...old, seq: old.seq + 1, points: [first, middle, last] };
+    measureHistory(expected);
+    const merged = { ...before, [history]: JSON.stringify(historyEnvelope(expected)) };
+    assert.deepEqual(contents(), merged);
+    const replay = await run(rows);
+    assert.deepEqual(replay.files, []);
+    assert.equal(replay.summary.history.unchanged, 2);
+    assert.deepEqual(contents(), merged);
+
+    const repair = await run([conflict], { extra: ['--fill-null-gaps'] });
+    assert.deepEqual(repair.history, { added: 0, skipped: 0, gapFilled: 1 });
+    assert.deepEqual(repair.files, [history]);
+    assert.deepEqual(value(history).points.at(-1).desks.j.money, {
+      equity: eur('4.00000001'), dayPnl: eur('-1.23000000'),
+    });
+  });
+
+  test('damaged prior or submitted desk evidence fails before publishing an addition', async t => {
+    const { file, run, contents } = fixture(t);
+    const first = desk(at(0), '10'), bad = desk(first.t, '01'), addition = row(at(20));
+    await run([first]);
+    const before = contents();
+    await run([addition, bad], { fail: /^backfill-history: contract_invalid\n$/ });
+    assert.deepEqual(contents(), before);
+    // Keep the measured byte count correct so the stored row itself must fail.
+    const damaged = JSON.parse(before[history]);
+    damaged.value.points[0] = bad;
+    fs.writeFileSync(file(history), JSON.stringify(damaged));
+    await run([addition], { fail: /^backfill-history: history_write_failed\n$/ });
+    assert.deepEqual(contents(), { ...before, [history]: JSON.stringify(damaged) });
+  });
+
   test('a reason without its null field cannot supply gap evidence, even on a duplicate', async t => {
     const { run, contents } = fixture(t);
     const valid = row(at(0)), orphan = { reasons: { equity: 'desk_unmapped' } };
