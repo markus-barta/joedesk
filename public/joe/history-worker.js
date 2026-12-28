@@ -91,7 +91,11 @@ async function poll(kind) {
         transfer = resultsTransferables(message.index);
       }
     }
-    self.postMessage({ ...message, clock: clockNow(res), ms: performance.now() - started }, transfer);
+    // The page also compares this stamp with the receipt to decide if it can
+    // show an age. Conversion or a slow sidecar must not erase a rollback.
+    const rollback = kind === 'history' && accepted.reason === 'clock_regressed' &&
+      res.clock?.precise && value && res.clock.at < value.receivedAt;
+    self.postMessage({ ...message, clock: rollback ? res.clock : clockNow(res), ms: performance.now() - started }, transfer);
   };
 
   try {
