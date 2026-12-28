@@ -5,15 +5,15 @@ import { runInNewContext } from 'node:vm';
 import { at, coupledUnavailable, fixture, ingress, singleMissingDesk, startBoard, valid } from '../scripts/browser/board.mjs';
 import { closeBoardRun, reloadSignedOut, withFixtureClock, withPendingHistory } from '../scripts/browser/board-run.mjs';
 import { heroWordingFixtures } from '../scripts/browser/hero-wording-fixtures.mjs';
-import { htmlDocument } from './fixtures/preview-dom.mjs';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 const { createFeed } = await import('../public/joe/feed.js');
 const { stateLine } = await import('../public/joe/account.js');
 const { heroProblemCaption, refreshEstimate } = await import('../scripts/browser/desk-checks.mjs');
+const p3 = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
 
 test('JOED-95 resets all simultaneous observations and leaves room for the entire phone outage before the next visit', () => {
-  const source = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
-  const code = source.slice(source.indexOf('function estimateVisit('), source.indexOf('const rects = selectors'));
+  const code = p3.slice(p3.indexOf('function estimateVisit('), p3.indexOf('const rects = selectors'));
   const visit = runInNewContext(code + 'estimateVisit', { at });
   const initial = ingress(valid.data), sessionOpen = fixture('b-session-open-estimate').payload.pnlSources.day;
   const template = JSON.stringify({ initial, sessionOpen });
@@ -243,11 +243,12 @@ test('one estimate refresh waits for both frames and reads all boxes, icons, mar
   const mark = {
     textContent: 'Estimated', getBoundingClientRect: () => box(50, 90),
     getAttribute: name => ({ role: 'img', 'aria-label': 'Estimated from the session open' })[name] ?? null,
+    closest: () => null, hasAttribute: () => false,
   };
   const icon = { nodeType: 1, getBoundingClientRect: () => box(44, 52) };
   mark.parentElement = { childNodes: [{ nodeType: 3, textContent: 'Today' }, icon, mark], getBoundingClientRect: () => box(0, 100) };
   const amount = { textContent: '+€10', getBoundingClientRect: () => box(0, 100) };
-  const hidden = { hidden: true };
+  const hidden = { ...mark, hidden: true };
   const heights = [44, 43, 44];
   const document = {
     querySelectorAll(selector) {
@@ -260,6 +261,7 @@ test('one estimate refresh waits for both frames and reads all boxes, icons, mar
       if (selector === '#desk-j .dnums > div') return { dataset: { state: 'broken' } };
       if (selector === '#desk-j .compact-state[aria-label^="Broken"]') return icon;
       if (selector === '#desk-j .compact-figure .bn') return amount;
+      if (selector.endsWith(' > .compact-label') || selector.endsWith(' > .term[data-term="today"]')) return null;
       throw Error(selector);
     },
     createRange() {
@@ -274,11 +276,11 @@ test('one estimate refresh waits for both frames and reads all boxes, icons, mar
   const page = { evaluate(source) {
     events.push('evaluate');
     return runInNewContext(source, {
-      document, getComputedStyle: () => ({ fontSize: '10px' }),
+      document, getComputedStyle: () => ({ fontSize: '10px', color: 'rgb(0, 0, 0)' }),
       window: { __joedesk: { async refresh() { await Promise.resolve(); events.push('refreshed'); } } },
       requestAnimationFrame(done) { events.push('frame'); done(); },
       setTimeout(done, delay) { events.push(delay); done(); },
-      __audit: { visible: e => !e.hidden, rects([selector]) {
+      __audit: { visible: e => !e.hidden, parseColor: () => ({ a: 1 }), rects([selector]) {
         if (selector !== '#desk-j') return [];
         events.push('boxes');
         return [{ key: '#desk-j#0', top: 2, height: 26 }];
@@ -293,8 +295,12 @@ test('one estimate refresh waits for both frames and reads all boxes, icons, mar
   };
   const kept = await read('kept');
   assert.equal(kept.icon, true);
-  assert.deepEqual(structuredClone(kept.marks), [{ text: 'Estimated', role: 'img', label: 'Estimated from the session open',
-    size: 10, title: null, contained: true, separate: false }]);
+  const rejected = { owner: null, text: 'Estimated', role: 'img', label: null, ariaLabel: 'Estimated from the session open',
+    size: 10, title: null, contained: true, separate: false };
+  assert.deepEqual(structuredClone(kept.marks), [
+    { ...rejected, problems: ['outside a desk Today label', 'expected session open at 06:00'] },
+    { ...rejected, problems: ['outside a desk Today label', 'invisible text', 'expected session open at 06:00'] },
+  ]);
   assert.deepEqual(structuredClone(kept.money), [{ text: '+€10', left: 1, right: -1, height: 26 }]);
   amount.textContent = '—';
   assert.equal((await read('kept')).icon, false);
@@ -304,4 +310,180 @@ test('one estimate refresh waits for both frames and reads all boxes, icons, mar
   assert.equal((await read('restored')).targets, true);
   heights.pop();
   assert.equal((await read('restored')).targets, false);
+});
+
+// Use the gate's actual two verdicts without starting its browser runner.
+const checkMarks = p3.slice(p3.indexOf('const checkMarks ='), p3.indexOf("const fresh = await refresh(9, 'fresh')"));
+const audit = readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8');
+const { boardStates } = await import('../public/joe/board-state.js');
+const { compactDesk, deskCard, toggleDeskDisclosure } = await builders('desk.js', ['deskCard'], 'joed-95');
+const order = ['joel', 'j', 'joe'];
+for (const id of order) toggleDeskDisclosure(id);
+
+function estimateMarkup(phase) {
+  const data = structuredClone(valid.data), start = data.receivedAt;
+  const feeds = { data: { value: data } };
+  const now = at(start, { fresh: 9, exact: 9, stale: 70, kept: 85, restored: 160 }[phase]);
+  if (phase !== 'exact') data.pnlSources.day = fixture('b-session-open-estimate').payload.pnlSources.day;
+  let prior;
+  if (phase === 'kept') {
+    prior = boardStates(feeds, at(start, 70));
+    data.receivedAt = data.generatedAt = data.safety.gateway.checkedAt = at(start, 80);
+    for (const bag of [data.totals, ...data.desks.map(d => d.money)]) {
+      bag.dayPnl = null;
+      (bag.reasons ??= {}).dayPnl = 'source_unavailable';
+    }
+    data.pnlSources.day = { ...data.pnlSources.day, status: 'unavailable', observedAt: null, reason: 'source_unavailable' };
+  }
+  if (phase === 'restored') data.receivedAt = data.generatedAt = data.safety.gateway.checkedAt = at(start, 90);
+  const ctx = { feeds, now, states: boardStates(feeds, now, prior) };
+  return order.map(id => `<article id="desk-${id}" class="dcard">
+    <div class="compact-row">${compactDesk(ctx, id)}</div>
+    <div class="desk-detail disclosure-body" id="detail-${id}">${deskCard(ctx, id)}</div></article>`).join('');
+}
+
+// Supply the preview DOM's missing selector and layout operations. Open,
+// Since and unrelated labels have just as much room for a mark as Today.
+function measureEstimate(document) {
+  const query = document.querySelectorAll.bind(document);
+  document.querySelectorAll = selector => {
+    if (selector.startsWith('#acctHero:has(')) return [];
+    if (selector.includes(', ')) return selector.split(', ').flatMap(document.querySelectorAll);
+    const prefix = selector.match(/^(.*)\[aria-label\^="([^"]+)"\]$/);
+    if (prefix) return query(prefix[1]).filter(e => e.getAttribute('aria-label')?.startsWith(prefix[2]));
+    const [root, ...children] = selector.split(' > ');
+    return children.reduce((nodes, part) => nodes.flatMap(n => n.children.filter(c => c.matches?.(part))), query(root));
+  };
+  const box = (left, right, height = 26) => ({ left, right, top: 0, bottom: height, width: right - left, height });
+  for (const e of document.querySelectorAll('*')) {
+    e.nodeType = 1;
+    e.isConnected = true;
+    e.childNodes = e.children.map(c => typeof c === 'string' ? { nodeType: 3, textContent: c } : c);
+    e.getBoundingClientRect = () => {
+      if (e.matches('.estimate-mark')) return box(50, 90);
+      if (e.matches('.term')) return box(0, 30);
+      if (e.matches('.compact-state') || e.matches('.cell-state')) return box(32, 46);
+      return box(0, 100, e.matches('.desk-row') ? 44 : 26);
+    };
+  }
+  document.createRange = () => {
+    let rect;
+    return { selectNode() { rect = box(0, 30); }, selectNodeContents() { rect = box(1, 99); }, getBoundingClientRect: () => rect };
+  };
+}
+
+// Each mutation starts from a new copy of the same rendered phase.
+const markup = new Map();
+async function estimateReading(phase, mutate = () => {}) {
+  if (!markup.has(phase)) markup.set(phase, estimateMarkup(phase));
+  const document = htmlDocument(markup.get(phase));
+  const context = {
+    document, Element: document.constructor, scrollY: 0,
+    getComputedStyle: e => ({ color: 'rgb(20, 30, 40)', fontSize: '10px', opacity: '1', ...e.style }),
+    window: { __joedesk: { refresh() {} } }, requestAnimationFrame: done => done(),
+    setTimeout(done) {
+      mutate(document);
+      measureEstimate(document);
+      done();
+    },
+  };
+  runInNewContext(audit, context);
+  context.__audit = context.window.__audit;
+  const page = { evaluate: source => runInNewContext(source, context) };
+  const step = structuredClone(await refreshEstimate(page, ['.dcard', '.compact-label', '.dnums .k', '.dnums .v'], phase));
+  if (phase === 'exact' || phase === 'restored') return step;
+  const checks = {};
+  runInNewContext(checkMarks + 'checkMarks(phase, step)', { tag: 'VM', phase, step, check(key, message, ok) { checks[key] = ok; } });
+  assert.equal(checks['AC-36'], true);
+  if (phase !== 'fresh') assert.equal(step.icon, true);
+  return { ...step, ok: checks.fixtures };
+}
+
+test('JOED-95 reads six distinct Today owners in shuffled desks through exact recovery and an outage', async () => {
+  const fresh = await estimateReading('fresh');
+  const exact = await estimateReading('exact');
+  assert.equal(exact.marks, 0);
+  assert.deepEqual(exact.boxes, fresh.boxes);
+  const residual = await estimateReading('exact', d =>
+    d.querySelector('#desk-j .dnums .k').insertAdjacentHTML('afterbegin', '<span class="estimate-mark" hidden>Estimated</span>'));
+  assert.equal(residual.marks, 1);
+  const stale = await estimateReading('stale'), kept = await estimateReading('kept');
+  const restored = await estimateReading('restored');
+  assert.equal(restored.targets, true);
+  assert.deepEqual(restored.boxes, stale.boxes);
+  assert.deepEqual(kept.boxes, stale.boxes);
+  for (const step of [fresh, stale, kept]) {
+    assert.equal(step.ok, true);
+    assert.deepEqual(step.marks.map(m => m.owner), order.flatMap(id => [`${id}.compact`, `${id}.detail`]));
+    assert.ok(step.marks.every(m => m.label === 'Estimated from the session open at 06:00'));
+    assert.equal(step.money.length, 9);
+  }
+});
+
+test('JOED-95 rejects misplaced, missing, duplicate and unrelated marks even with fitting boxes', async () => {
+  const clean = await estimateReading('fresh');
+  const reject = async (reason, mutate, count = 6) => {
+    const step = await estimateReading('fresh', mutate);
+    assert.equal(step.marks.length, count, reason);
+    assert.equal(step.ok, false, reason);
+    assert.deepEqual(step.boxes, clean.boxes, reason);
+    assert.deepEqual(step.money, clean.money, reason);
+  };
+  for (const id of order) {
+    for (const term of ['open', 'since']) await reject(`${id} detail on ${term}`, d => {
+      const card = d.querySelector(`#desk-${id}`);
+      card.querySelector(`.dnums [data-term="${term}"]`).parentElement.insertBefore(card.querySelector('.dnums .estimate-mark'), null);
+    });
+    await reject(`${id} compact on Since`, d => {
+      const card = d.querySelector(`#desk-${id}`);
+      card.querySelector('[data-compact-value="totalPnl"] .compact-label').insertBefore(card.querySelector('.compact-label .estimate-mark'), null);
+    });
+  }
+  const detail = d => d.querySelector('#desk-j .dnums .estimate-mark');
+  await reject('missing', d => detail(d).remove(), 5);
+  await reject('two on one desk', d => d.querySelector('#desk-joe .dnums .k').insertBefore(detail(d), null));
+  await reject('unrelated', d => d.querySelector('#desk-j h3').insertBefore(detail(d), null));
+  await reject('nested inside the Today label', d => {
+    const label = d.querySelector('#desk-j .compact-label');
+    label.insertAdjacentHTML('afterbegin', '<span class="other">Other</span>');
+    label.querySelector('.other').insertBefore(label.querySelector('.estimate-mark'), null);
+  });
+  await reject('wrong desk', d => d.querySelector('#desk-j').setAttribute('id', 'desk-joe'));
+  await reject('wrong disclosure', d => d.querySelector('#desk-j .desk-row').setAttribute('data-desk-disclosure', 'joe'));
+  await reject('wrong compact value', d => d.querySelector('#desk-j .compact-figure').setAttribute('data-compact-value', 'totalPnl'));
+  await reject('wrong detail body', d => d.querySelector('#detail-j').setAttribute('id', 'detail-joe'));
+  await reject('wrong term', d => d.querySelector('#desk-j [data-term="today"]').setAttribute('data-term', 'open'));
+  await reject('wrong term text', d => { d.querySelector('#desk-j [data-term="today"]').textContent = 'Open'; });
+  await reject('wrong compact text', d => { d.querySelector('#desk-j .compact-label').children[0] = 'Since'; });
+  await reject('extra hidden mark', d =>
+    d.querySelector('#desk-j h3').insertAdjacentHTML('afterbegin', '<span class="estimate-mark" hidden>Estimated</span>'), 7);
+  assert.equal((await estimateReading('fresh')).ok, true);
+});
+
+test('JOED-95 requires visible text and the full accessible Vienna time on every mark', async () => {
+  const damage = {
+    hidden: e => { e.hidden = true; },
+    transparent: e => { e.style.color = 'rgba(0, 0, 0, 0)'; },
+    unmeasured: e => { e.style.color = ''; },
+    inaccessible: e => e.setAttribute('aria-hidden', 'true'),
+    ancestor: e => e.parentElement.setAttribute('aria-hidden', 'true'),
+    inert: e => e.parentElement.setAttribute('inert', ''),
+    overridden: e => e.setAttribute('aria-labelledby', 'desk-j'),
+    missing: e => e.removeAttribute('aria-label'),
+    incomplete: e => e.setAttribute('aria-label', 'Estimated from the session open'),
+    wrong: e => e.setAttribute('aria-label', 'Estimated from the session open at 12:34'),
+    suffix: e => e.setAttribute('aria-label', 'Estimated from the session open at 06:00 UTC'),
+    text: e => { e.textContent = 'Estimate'; },
+    role: e => e.removeAttribute('role'),
+    size: e => { e.style.fontSize = '9px'; },
+    title: e => e.setAttribute('title', 'Estimated'),
+  };
+  for (const [reason, change] of Object.entries(damage)) {
+    for (const slot of ['.compact-label', '.dnums']) {
+      const step = await estimateReading('kept', d => change(d.querySelector(`#desk-joe ${slot} .estimate-mark`)));
+      assert.equal(step.marks.length, 6);
+      assert.equal(step.ok, false, `${slot} ${reason}`);
+    }
+  }
+  assert.equal((await estimateReading('kept')).ok, true);
 });
