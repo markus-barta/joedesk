@@ -284,8 +284,8 @@
     },
     {
       "path": "public/joe/transport.js",
-      "size": 11036,
-      "sha256": "512dbaf08cc94bf65b629a46cb2baa17e645e7e4b84fbea9f80640fe148a09a0"
+      "size": 11496,
+      "sha256": "007be75f4c6dbbf7bcaa4151faa62344c1435e7432ee195fe5e3629c292ff090"
     },
     {
       "path": "public/joe/ui.js",
@@ -404,8 +404,8 @@
     },
     {
       "path": "server/read-model.mjs",
-      "size": 39746,
-      "sha256": "557022c7646c767509edff3ddab2e89476e715490f14c9cb592e97d3ac607af4"
+      "size": 41464,
+      "sha256": "c9cbf653df2c17b2431fdd11c8083c9b1512e9584ef140f72e3c3bca80274120"
     },
     {
       "path": "server/storage.mjs",
