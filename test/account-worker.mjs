@@ -28,7 +28,7 @@ const answer = (t, reply) => {
   t.mock.method(globalThis, 'fetch', async url => {
     urls.push(String(url));
     const { status = 200, text = '{}' } = reply;
-    return { type: 'basic', status, text: async () => text, json: async () => JSON.parse(text) };
+    return { type: 'basic', status, headers: reply.headers, text: async () => text, json: async () => JSON.parse(text) };
   });
   return urls;
 };
@@ -77,6 +77,44 @@ test('JOED-156 worker: "unchanged" only for exactly the response it last sent; t
   assert.equal((await other.readAccount(first.key)).message.kind, 'account');
 });
 
+test('equal text on a fresh fetch reuses the delivered key and reports the latest evidence and reason', async t => {
+  const { readAccount, fingerprint } = await worker(t);
+  const payload = body([point(Date.parse('2026-10-14'), '12')], []);
+  const stale = fingerprint(JSON.stringify(body([], [])));
+  const before = '2026-10-14T12:00:00.000Z', after = '2026-10-14T12:00:30.000Z';
+  const headers = new Headers({ 'X-Joe-Server-Now': before });
+  const get = t.mock.method(headers, 'get');
+  const reply = { headers, get text() { return JSON.stringify(payload); } };
+  const urls = answer(t, reply);
+  const encode = t.mock.method(TextEncoder.prototype, 'encode');
+  const { message: first } = await readAccount();
+  assert.equal(first.reason, null);
+  assert.equal(encode.mock.callCount(), 1);
+
+  headers.set('X-Joe-Server-Now', after);
+  headers.set('X-Joe-Feed-Reason', 'gateway_down');
+  const { message, transfer } = await readAccount(first.key);
+  assert.deepEqual({ ...message, ms: 0 }, { kind: 'unchanged', feed: 'account', key: first.key, evidence: 'NO_EVIDENCE', reason: 'gateway_down', ms: 0 });
+  assert.deepEqual(transfer, []);
+  assert.deepEqual(get.mock.calls.filter(call => call.arguments[0] === 'X-Joe-Server-Now').map(call => call.result), [before, after]);
+  assert.equal(encode.mock.callCount(), 1, 'no second UTF-8 conversion');
+
+  reply.status = 401;
+  assert.equal((await readAccount(first.key)).message.evidence, 'AUTH_FAILURE');
+  reply.status = 200;
+  headers.delete('X-Joe-Feed-Reason');
+  const recovered = (await readAccount(first.key)).message;
+  assert.deepEqual([recovered.kind, recovered.evidence, recovered.reason], ['unchanged', 'NO_EVIDENCE', null]);
+  assert.equal(encode.mock.callCount(), 1);
+  for (const have of [null, stale]) {
+    const data = await readAccount(have);
+    assert.deepEqual([data.message.kind, data.message.key, data.transfer.length], ['account', first.key, 6]);
+    assert.deepEqual([...data.message.value.short.v], [12]);
+  }
+  assert.equal(encode.mock.callCount(), 3, 'missing and stale page keys take the full path');
+  assert.equal(urls.length, 6);
+});
+
 test('JOED-156 fix round 2: offsetting corrections, a zero becoming unavailable and a changed reason all send the data', async t => {
   const fresh = await worker(t);
   const base = JSON.parse(historyText);
@@ -114,9 +152,26 @@ test('JOED-156 worker: the fingerprint is 64-bit FNV-1a over the bytes, with the
   const W = await worker(t);
   const enc = text => new TextEncoder().encode(text);
   for (const [text, hash] of [['', 'cbf29ce484222325'], ['a', 'af63dc4c8601ec8c'], ['foobar', '85944171f73967e8']]) assert.equal(W.fnv1a64(enc(text)), hash, JSON.stringify(text));
-  const reference = bytes => { let h = 0xcbf29ce484222325n; for (const b of bytes) { h ^= BigInt(b); h = (h * 0x100000001b3n) & 0xffffffffffffffffn; } return h.toString(16).padStart(16, '0'); };
-  for (const text of ['€ 985.100,10', 'ünchanged · “quoted”', historyText.slice(0, 5000)]) assert.equal(W.fnv1a64(enc(text)), reference(enc(text)), text.slice(0, 20));
+  const reference = bytes => {
+    let h = 0xcbf29ce484222325n;
+    for (const b of bytes) h = ((h ^ BigInt(b)) * 0x100000001b3n) & 0xffffffffffffffffn;
+    return h.toString(16).padStart(16, '0');
+  };
+  for (const text of ['', 'fo', '€ 985.100,10', 'ünchanged · “quoted”', '\0🌍e\u0301\ud800', historyText.slice(0, 5000)]) {
+    const bytes = enc(text), hash = reference(bytes);
+    assert.equal(W.fnv1a64(bytes), hash, text.slice(0, 20));
+    assert.equal(W.fingerprint(text), `${bytes.length}:${hash}`, text.slice(0, 20));
+  }
   assert.equal(W.fingerprint('€'), `3:${reference(enc('€'))}`, 'the length is in bytes');
+  const varied = Uint8Array.from({ length: 65552 }, (_, i) => (i * 197) ^ (i >>> 8));
+  for (const length of [0, 1, 2, 3, 7, 8, 15, 16, 17, 31, 32, 33, 255, 256, 257, 4095, 4096, 4097, 65535, 65536, 65537]) {
+    const offset = 1 + length % 7, bytes = varied.subarray(offset, offset + length);
+    assert.equal(W.fnv1a64(bytes), reference(bytes), `${length} bytes at offset ${offset}`);
+  }
+  for (const byte of [0, 0xff]) {
+    const bytes = new Uint8Array(4097).fill(byte);
+    assert.equal(W.fnv1a64(bytes), reference(bytes), `repeated byte ${byte}`);
+  }
 });
 
 test('JOED-156 worker: a failed read or a body off the contract posts its reason and no columns', async t => {
@@ -146,7 +201,7 @@ test('malformed reads never transfer columns or displace the last delivered acco
   answer(t, reply);
   const { message: { key } } = await readAccount();
   assert.ok(key);
-  for (const [text, reason] of [['', 'refresh_failed'], ['{', 'refresh_failed'], ['null', 'contract_invalid'],
+  for (const [text, reason] of [['', 'refresh_failed'], ['{', 'refresh_failed'], ['null', 'contract_invalid'], [original.replace('.v1', '.v2'), 'contract_invalid'],
     [JSON.stringify(body([null], [])), 'contract_invalid'], [JSON.stringify(body([], [null])), 'contract_invalid']]) {
     reply.text = text;
     const { message, transfer } = await readAccount(key);
@@ -201,6 +256,27 @@ test('account worker retries an undelivered empty series after a transfer failur
   assert.equal(message.value.short.t.length, 0);
   assert.equal(message.value.daily.t.length, 0);
   assert.equal(transfer.length, 6);
+});
+
+test('a failed transfer of a same-length correction preserves the last delivery until a successful retry', async t => {
+  const { readAccount, fingerprint } = await worker(t);
+  const text = amount => JSON.stringify(body([point(Date.parse('2026-10-14'), amount)], []));
+  const original = text('12'), corrected = text('13'), reply = { text: original };
+  assert.equal(corrected.length, original.length);
+  answer(t, reply);
+  const { message: { key } } = await readAccount();
+  reply.text = corrected;
+  const failed = await readAccount(key, message => {
+    if (message.value) throw new DOMException('clone', 'DataCloneError');
+  });
+  assert.deepEqual([failed.message.reason, failed.message.key, failed.message.value, failed.transfer], ['refresh_failed', null, null, []]);
+  reply.text = original;
+  assert.equal((await readAccount(key)).message.kind, 'unchanged');
+  reply.text = corrected;
+  const { message, transfer } = await readAccount(key);
+  assert.deepEqual([message.kind, message.key, transfer.length], ['account', fingerprint(corrected), 6]);
+  assert.deepEqual([...message.value.short.v], [13]);
+  assert.equal((await readAccount(message.key)).message.kind, 'unchanged');
 });
 
 test('JOED-156 worker: every module it imports is served under the release’s own path', () => {
