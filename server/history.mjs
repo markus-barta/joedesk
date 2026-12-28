@@ -53,13 +53,29 @@ export function historyPoint(snapshot, states) {
 // or last observation can be swallowed by a neighbouring day. Older days
 // use the Vienna date itself, including 23- and 25-hour days.
 const DAY = 86400000;
+const DAY_PROBE_MS = 3 * 3600000;
+function compactDay(t, at, previous, probe) {
+  // Since 1970 Vienna dates are nondecreasing even when the clock repeats
+  // an hour. If the previous observation and this UTC window's end
+  // have the same date, so does every validated instant between them.
+  if (at - previous.at <= GAP_MS && at > previous.at && previous.at >= 0 && validInstant(t)) {
+    if (at > probe.end) {
+      probe.end = (Math.floor(at / DAY_PROBE_MS) + 1) * DAY_PROBE_MS - 1;
+      probe.day = viennaDay(new Date(probe.end).toISOString());
+    }
+    if (previous.day === probe.day) return previous.day;
+  }
+  return viennaDay(t);
+}
+
 // Large read projections can take two passes on every new receipt. Reuse
 // civil dates and bookkeeping identities only for unchanged model rows.
 const rowMetadata = new WeakMap();
-function metadata(point) {
+function metadata(point, previous, probe) {
   let info = rowMetadata.get(point);
   if (!info) {
-    info = { at: Date.parse(point.t), day: viennaDay(point.t),
+    const t = point.t, at = Date.parse(t);
+    info = { at, day: compactDay(t, at, previous, probe),
       bases: DESKS.map(id => point.desks[id] ? deskBasis(point.desks[id]) : null) };
     if (isImmutableJson(point)) rowMetadata.set(point, info);
   }
@@ -72,7 +88,6 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
   if (!points.length) return { points: [], intervals: [] };
   const keep = new Set([0, points.length - 1]);
   const claims = continuityClaims(continuity);
-  const at = new Float64Array(points.length);
   const today = Math.floor(Date.parse(now) / DAY) * DAY;
   const bucket = (t, day) => {
     const age = today - Math.floor(t / DAY) * DAY;
@@ -84,7 +99,8 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
   // Flat series often repeat the same exact decimal for many buckets.
   // Retain at most one conversion per desk/field, even on a large import.
   const amounts = [], converted = [];
-  let previousBasis = [], previousDay, previousBucket;
+  const probe = { end: -1 };
+  let previous = { at: -1, bases: [] }, previousBucket;
   let dailyLast = [], extrema = new Map();
   // A prefix count lets us prove a kept interval contains no unknown/raw gap.
   const breaks = new Uint32Array(points.length);
@@ -95,16 +111,15 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
     for (const e of extrema.values()) keepExtrema(e);
   };
   for (let i = 0; i < points.length; i++) {
-    const p = points[i], info = metadata(p);
-    at[i] = info.at;
+    const p = points[i], info = metadata(p, previous, probe);
     // The importer orders and resolves duplicates before compaction. A
     // backwards step must never be treated as evidence of continuous time.
-    if (i && at[i] <= at[i - 1]) throw new Error('history_write_failed');
+    if (i && info.at <= previous.at) throw new Error('history_write_failed');
     if (preserve?.has(points[i].t)) keep.add(i);
-    const connected = i && (at[i] - at[i - 1] <= GAP_MS || claims.has(`${points[i - 1].t}/${points[i].t}`));
+    const connected = i && (info.at - previous.at <= GAP_MS || claims.has(`${points[i - 1].t}/${points[i].t}`));
     breaks[i] = (breaks[i - 1] ?? 0) + (i && !connected ? 1 : 0);
-    const day = info.day, key = bucket(at[i], day);
-    const summarize = dailyView && today - Math.floor(at[i] / DAY) * DAY >= 7 * DAY;
+    const day = info.day, key = bucket(info.at, day);
+    const summarize = dailyView && today - Math.floor(info.at / DAY) * DAY >= 7 * DAY;
     const gap = !connected && !(summarize && summarizeGaps);
     if (i && (gap || key !== previousBucket)) {
       finishBucket(i - 1); extrema = new Map();
@@ -113,9 +128,9 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
     // Absence differs from a present, untyped desk reporting no amounts.
     // A household amount depends on all three bookkeeping identities.
     const bases = info.bases;
-    const changed = bases.map((basis, desk) => basis !== previousBasis[desk]);
+    const changed = bases.map((basis, desk) => basis !== previous.bases[desk]);
     changed.push(changed.some(Boolean));
-    if (previousDay && day !== previousDay) {
+    if (previous.day && day !== previous.day) {
       for (const index of dailyLast) if (index !== undefined) keep.add(index);
       dailyLast = [];
     }
@@ -145,7 +160,7 @@ export function compactHistory(points, { now = points.at(-1)?.t, continuity = nu
         if (units > old.max) { old.max = units; old.maxAt = i; }
       }
     }
-    previousBasis = bases; previousDay = day; previousBucket = key;
+    previous = info; previousBucket = key;
   }
   finishBucket(points.length - 1);
   for (const index of dailyLast) if (index !== undefined) keep.add(index);
