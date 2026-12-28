@@ -116,6 +116,54 @@ function twoYearsOfHistory(t) {
   t.diagnostic(`${desks.length} rows, kept ${history.points.length} desk and ${account.points.length} account rows`);
 }
 
+function checkDeskCompaction(rows, options, kept, intervals) {
+  const result = compactHistory(rows, options);
+  assert.equal(result.points.length, kept.length);
+  kept.forEach((index, i) => assert.equal(result.points[i], rows[index]));
+  assert.deepEqual(result.intervals, intervals.map(([a, b]) => [rows[a].t, rows[b].t]));
+}
+
+test('dense desk compaction splits at Vienna midnight on both DST changes and at New Year', () => {
+  for (const [midnight, hours] of [
+    ['2024-03-30T23:00:00.000Z', 23], ['2024-10-26T22:00:00.000Z', 25], ['2024-12-30T23:00:00.000Z', 24],
+  ]) {
+    // Four flat readings on each side of a full Vienna day. Ties keep the first and the close.
+    const next = 4 + hours * 4;
+    const rows = Array.from({ length: next + 4 }, (_, i) =>
+      observation(new Date(Date.parse(midnight) + (i - 4) * 15 * minute).toISOString()));
+    checkDeskCompaction(rows, { now: at(800 * day) }, [0, 3, 4, next - 1, next, next + 3],
+      [[0, 3], [4, next - 1], [next, next + 3]]);
+  }
+});
+
+test('dense desk compaction respects gaps, preserved rows and sparse jumps with and without proof', () => {
+  const rows = [0, 5, 10, 15, 50, 55, 60, 65, 70, 75, 80].map(m => observation(at(m * minute)));
+  rows.push(observation(at(366 * day)), observation(at(731 * day)));
+  const preserve = new Set([rows[7].t]);
+  checkDeskCompaction(rows, { preserve }, [0, 3, 4, 7, 10, 11, 12], [[0, 3], [4, 7], [7, 10]]);
+  const continuity = { ...emptyContinuity(1), intervals: [[rows[3].t, rows[4].t]] };
+  checkDeskCompaction(rows, { preserve, continuity }, [0, 7, 10, 11, 12], [[0, 7], [7, 10]]);
+  checkDeskCompaction(rows, { preserve, dailyView: true, summarizeGaps: true }, [0, 7, 10, 11, 12], [[7, 10]]);
+});
+
+test('dense desk compaction rechecks mutable interiors and ordering across cached immutable rows', () => {
+  const rows = Array.from({ length: 40 }, (_, i) => observation(at(59 * day + i * minute)));
+  const options = { now: at(800 * day) }, edited = rows[12];
+  immutableJson(rows[10]); immutableJson(rows[11]);
+  checkDeskCompaction(rows, options, [0, 39], [[0, 39]]);
+  edited.desks.j.historyBasis = 'changed';
+  checkDeskCompaction(rows, options, [0, 11, 12, 13, 39], [[0, 11], [13, 39]]);
+  // Both parse to the original instant, but neither is canonical.
+  for (const t of ['2023-02-29T00:12:00.000Z', '2023-03-01T00:12:00Z']) {
+    edited.t = t;
+    assert.throws(() => compactHistory(rows, options), { name: 'TypeError', message: 'Explicit UTC instant required' });
+  }
+  for (const prior of [rows[11], rows[10]]) for (const replay of [structuredClone(prior), prior]) {
+    rows[12] = replay;
+    assert.throws(() => compactHistory(rows, options), /history_write_failed/);
+  }
+});
+
 test('a large validated store reopens, serves a v2 page and keeps recording all dates', () => {
   const dir = newStore();
   const points = Array.from({ length: 10001 }, (_, i) => observation(at(i * 15 * minute), String(i % 27)));
