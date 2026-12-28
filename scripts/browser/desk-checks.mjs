@@ -7,6 +7,8 @@
 import { TERMS } from '../../public/joe/terms.js';
 import { digits } from '../../public/joe/format.js';
 import { divRound, UNIT } from '../../contracts/decimal.mjs';
+import { VIENNA, wall } from '../../time.mjs';
+import estimateFixture from '../../fixtures/failures/b-session-open-estimate.json' with { type: 'json' };
 import { copyText } from './shots.mjs';
 import { readAfterPaint } from './gate.mjs';
 import { readDeskRects } from './desk-disclosures.mjs';
@@ -64,21 +66,42 @@ export const keptOnlyInAccount = d => d?.keptTerm === 'keptscope' &&
   Array.isArray(d.kpis) && typeof d.kpis[1]?.value === 'string' && d.kpis[1].value.replace(/\s/g, '') === '€14.997,18' &&
   typeof d.account?.value === 'string' && d.account.value.replace(/\s/g, '') === '€31.482,75';
 
+// Derive the expected time once in Node, independently of the page's clock
+// and its formatter. The retained estimate still refers to this same open.
+const sessionOpen = wall(estimateFixture.payload.pnlSources.day.periodStart, VIENNA).slice(11, 16);
+
 // Serialized into Chrome. Read the marks and linked or bare amounts in
 // the same layout as the boxes used to check for movement.
-function readEstimateStep(phase, boxes) {
+function readEstimateStep(phase, boxes, openTime) {
   // The return to exact must remove even hidden marks.
   if (phase === 'exact') return { boxes, marks: document.querySelectorAll('.estimate-mark').length };
   if (phase === 'restored') {
     const rows = [...document.querySelectorAll('.desk-row')];
     return { boxes, targets: rows.length === 3 && rows.every(e => e.getBoundingClientRect().height >= 44) };
   }
+  // Identify the six actual labels before measuring any warnings. A mark
+  // must be a direct child, even if a neighbouring label fits it perfectly.
+  const owners = new Map();
+  for (const id of ['j', 'joe', 'joel']) {
+    const row = `#desk-${id} .desk-row[data-desk-disclosure="${id}"]`;
+    const compact = document.querySelector(`${row} > [data-compact-value="dayPnl"] > .compact-label`);
+    if (compact && [...compact.childNodes].some(n => n.nodeType === 3 && n.textContent.trim() === 'Today'))
+      owners.set(compact, `${id}.compact`);
+    const term = document.querySelector(`#desk-${id} #detail-${id} .dnums > div > .k > .term[data-term="today"]`);
+    if (term && term.textContent.trim() === 'Today' && __audit.visible(term)) owners.set(term.parentElement, `${id}.detail`);
+  }
   // Each rectangle is a snapshot, so one Range can measure all text nodes
   // and amounts without retaining a live Range for every label.
   const range = document.createRange();
-  const visible = [...document.querySelectorAll('.estimate-mark')].filter(e => __audit.visible(e));
-  const marks = visible.map(e => {
+  const marks = [...document.querySelectorAll('.estimate-mark')].map(e => {
     const r = e.getBoundingClientRect(), label = e.parentElement, box = label.getBoundingClientRect();
+    const owner = owners.get(label) ?? null, style = getComputedStyle(e), name = e.getAttribute('aria-label');
+    const problems = [];
+    if (!owner) problems.push('outside a desk Today label');
+    else if (label.querySelectorAll('.estimate-mark').length !== 1) problems.push('duplicate mark');
+    if (!__audit.visible(e) || !(__audit.parseColor(style.color)?.a > 0)) problems.push('invisible text');
+    if (e.closest('[aria-hidden="true"]') || e.closest('[inert]') || e.hasAttribute('aria-labelledby')) problems.push('hidden or overridden name');
+    if (name !== `Estimated from the session open at ${openTime}`) problems.push(`expected session open at ${openTime}`);
     // Measure every other label child, including the state icon. Text
     // nodes need a Range; the absolutely positioned mark is excluded.
     const content = [...label.childNodes].filter(n => n !== e &&
@@ -86,7 +109,10 @@ function readEstimateStep(phase, boxes) {
       if (n.nodeType === 1) return n.getBoundingClientRect();
       range.selectNode(n); return range.getBoundingClientRect();
     });
-    return { text: e.textContent, label: e.getAttribute('aria-label'), role: e.getAttribute('role'), size: parseFloat(getComputedStyle(e).fontSize), title: e.getAttribute('title'),
+    // P3 checks a prefix on label. Only a verified Today name qualifies;
+    // keep the raw attribute and every rejected mark in its failure report.
+    return { owner, text: e.textContent, role: e.getAttribute('role'), size: parseFloat(style.fontSize), title: e.getAttribute('title'),
+      ...(problems.length ? { label: null, ariaLabel: name, problems } : { label: name }),
       contained: [r, ...content].every(c => c.left >= box.left && c.right <= box.right && c.top >= box.top && c.bottom <= box.bottom),
       separate: content.length > 0 && content.every(c => r.right <= c.left || r.left >= c.right || r.bottom <= c.top || r.top >= c.bottom) };
   });
@@ -110,5 +136,5 @@ function readEstimateStep(phase, boxes) {
 export function refreshEstimate(page, selectors, phase) {
   if (!['fresh', 'exact', 'stale', 'kept', 'restored'].includes(phase)) throw new TypeError(`Invalid Desk estimate phase: ${phase}`);
   const boxes = `(${readDeskRects})(${JSON.stringify(selectors)})`;
-  return readAfterPaint(page, 'await window.__joedesk.refresh()', `(${readEstimateStep})(${JSON.stringify(phase)}, ${boxes})`);
+  return readAfterPaint(page, 'await window.__joedesk.refresh()', `(${readEstimateStep})(${JSON.stringify(phase)}, ${boxes}, ${JSON.stringify(sessionOpen)})`);
 }
