@@ -86,19 +86,41 @@ export function validateAccountHistory(value) {
 // Account compaction has its own endpoints, extrema, null-gap edges and last
 // observations per Vienna day. It neither reads nor influences desk History.
 const pointDates = new WeakMap();
-function accountDates(point) {
-  const cached = pointDates.get(point);
-  if (cached) return cached;
-  const day = viennaDay(point.t), observed = point.account.observedAt;
-  const dates = { day, observedDay: observed === point.t ? day : observed && viennaDay(observed) };
-  if (isImmutableJson(point)) pointDates.set(point, dates);
-  return dates;
+const DAY_REUSE_START = Date.UTC(2000, 0, 1), DAY_REUSE_END = Date.UTC(2100, 0, 1);
+function accountDateLookup(points, times) {
+  let through = -Infinity, throughDay;
+  return (point, i, previousDay) => {
+    const cached = pointDates.get(point);
+    if (cached) return cached;
+    const time = times[i];
+    // Skip lookahead after a reporting gap. Otherwise probe one real sample
+    // up to 32 rows ahead (8 hours at 15-minute cadence). Ignore bad probes
+    // here so a later error cannot preempt an earlier one.
+    if (i && time > through && time - times[i - 1] <= GAP_MS && times[i - 1] >= DAY_REUSE_START) {
+      const end = Math.min(i + 31, times.length - 1), endTime = times[end];
+      if (endTime > time && endTime < DAY_REUSE_END && endTime - times[i - 1] <= 8 * 3600000 &&
+          validInstant(points[end].t)) {
+        through = endTime;
+        throughDay = pointDates.get(points[end])?.day ?? viennaDay(points[end].t);
+      }
+    }
+    // Modern Vienna's clock changes never go back across midnight. If the
+    // preceding row and probe agree, the ordered instants between them share
+    // their date. Check the upper bound since later rows may be out of order.
+    const day = time <= through && previousDay === throughDay && validInstant(point.t)
+      ? throughDay : viennaDay(point.t);
+    const observed = point.account.observedAt;
+    const dates = { day, observedDay: observed === point.t ? day : observed && viennaDay(observed) };
+    if (isImmutableJson(point)) pointDates.set(point, dates);
+    return dates;
+  };
 }
 
 export function compactAccountPoints(points, now = points.at(-1)?.t) {
   if (!points.length) return [];
   const keep = new Set([0, points.length - 1]);
   const times = points.map(p => Date.parse(p.t));
+  const accountDates = accountDateLookup(points, times);
   const recent = Date.parse(now) - RECENT_MS;
   const closes = new Map();
   let previousDay, previousStatus, extrema = new Map();
@@ -109,7 +131,7 @@ export function compactAccountPoints(points, now = points.at(-1)?.t) {
   for (const [i, point] of points.entries()) {
     // Validate before thinning can hide a duplicate or reversed timestamp.
     if (i && times[i] <= times[i - 1]) throw new Error('contract_invalid');
-    const { account } = point, { day, observedDay } = accountDates(point);
+    const { account } = point, { day, observedDay } = accountDates(point, i, previousDay);
     const status = ACCOUNT_FIELDS.map(f => account.reasons?.[f] ?? (account[f] !== null)).join(',');
     if (i && previousDay !== day) { finishDay(i - 1); keep.add(i); extrema = new Map(); }
     // Protect both sides of reporting outages and changes of evidence even
