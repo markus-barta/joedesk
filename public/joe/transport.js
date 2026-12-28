@@ -1,6 +1,6 @@
 // All JSON reads use this boundary, on the page and in workers. Authentication
 // evidence is separate from a bad document or an unavailable board server.
-import { REASONS } from './contracts/index.mjs';
+import { CONTRACTS, REASONS } from './contracts/index.mjs';
 import { acceptRead } from './contracts/read.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 
@@ -127,10 +127,16 @@ export async function readJSON(url, init = {}, { text = false, fetcher = (...arg
 
 export const readFailure = ({ auth, status }) => auth ? 'auth_required' : status === 404 ? 'route_not_found' : 'refresh_failed';
 
+// Check generation order only between full Board snapshots. History and
+// Results reads can carry corrections or just worker metadata.
+const isBoardSnapshot = doc => doc.schema === CONTRACTS.contracts.data && Array.isArray(doc.desks) &&
+  Number.isSafeInteger(doc.seq) && validInstant(doc.receivedAt) && validInstant(doc.generatedAt);
+
 // Compare validated documents independently of the server's failure label.
 // A sequence_replayed header can accompany useful last-good data on a cold read.
 export const documentRegressed = (retained, incoming) => Boolean(retained && incoming &&
-  (incoming.seq < retained.seq || Date.parse(incoming.receivedAt) < Date.parse(retained.receivedAt)));
+  (incoming.seq < retained.seq || Date.parse(incoming.receivedAt) < Date.parse(retained.receivedAt) ||
+    (isBoardSnapshot(retained) && isBoardSnapshot(incoming) && incoming.generatedAt < retained.generatedAt)));
 
 // Expiry is a page-lifetime latch. Only a new document creates a live session.
 export function createBoardSession() {

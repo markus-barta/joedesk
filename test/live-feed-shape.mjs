@@ -11,14 +11,16 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { validateContract } from '../contracts/index.mjs';
 import { PANELS } from '../contracts/panel-state.mjs';
 // Start the independent imports together after preview-dom installs its hooks.
-const [{ boardStates }, { cellReason }, { timeHMS },
+const [{ boardStates }, { cellReason, boardHealthPresentation, dataAge }, { timeHMS },
+  { createFeed }, { acceptStateData, documentRegressed },
   { PUSHER_STATUS, diffDesk, createObservedEvents, withoutPusherStatus, OBSERVED_EVENTS_KEY },
   { positionsHtml, keptHtml, positionSectionReason, disclosureProblem, rowProblems },
   { deskCard, sharedDayNote }] = await Promise.all([
   import('../public/joe/board-state.js'), import('../public/joe/health.js'), import('../public/joe/format.js'),
+  import('../public/joe/feed.js'), import('../public/joe/transport.js'),
   import('../public/joe/events.js'), import('../public/joe/desk.js'), builders('desk.js', ['deskCard', 'sharedDayNote']),
 ]);
-const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).data;
+const { data: valid, history, results } = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 
 // The sentences the producer writes into `action` (v2-exact-values.mjs
 // exactDeskAction and the stage worker's two defaults).
@@ -113,6 +115,134 @@ test('partial feeds and invalid receipts leave every board panel with a finite o
     assert.equal(context({ ...valid, safety: { halt } }).states.halt.value, null);
     assert.equal(boardStates({ data: { reason: 'refresh_failed' } }, now, { halt: { value: halt, valueReceivedAt: now } }).halt.value, null);
   }
+});
+
+test('Board generation ordering leaves other documents and partial receipts alone', () => {
+  const good = liveSnapshot(data => { data.generatedAt = data.receivedAt = at(10); });
+  const older = liveSnapshot(data => { data.generatedAt = at(9.999); data.receivedAt = at(10); });
+  assert.equal(documentRegressed(null, older), false);
+  assert.equal(documentRegressed(good, null), false);
+  for (const seq of [good.seq, good.seq + 1]) for (const receivedAt of [at(10), at(11)]) {
+    assert.equal(documentRegressed(good, { ...older, seq, receivedAt }), true);
+    assert.equal(documentRegressed(good, { ...good, seq, receivedAt }), false);
+  }
+  const meta = ({ schema, seq, generatedAt, receivedAt }) => ({ schema, seq, generatedAt, receivedAt });
+  for (const partial of [meta, doc => ({ ...doc, schema: 'other' }), doc => ({ ...doc, seq: undefined }),
+    doc => ({ ...doc, receivedAt: undefined }), doc => ({ ...doc, generatedAt: undefined })]) {
+    assert.equal(documentRegressed(partial(good), older), false);
+    assert.equal(documentRegressed(good, partial(older)), false);
+  }
+  assert.equal(documentRegressed(good, { ...older, generatedAt: '2026-02-30T00:00:00.000Z' }), false);
+  assert.equal(documentRegressed({ ...good, generatedAt: '2026-12-32T00:00:00.000Z' }, older), false);
+  for (const doc of [history, results, meta(good), { seq: 5, receivedAt: at(10) }]) {
+    const correction = { ...doc, seq: doc.seq + 1, receivedAt: at(15), generatedAt: at(-1) };
+    assert.equal(documentRegressed(doc, correction), false);
+    assert.equal(documentRegressed(doc, { ...correction, seq: doc.seq - 1 }), true);
+    assert.equal(documentRegressed(doc, { ...correction, receivedAt: at(-1) }), true);
+  }
+});
+
+function stateReader(t) {
+  let elapsed = 0, body;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const events = createObservedEvents(store());
+  const feed = createFeed(() => events.observe(feed.feeds.data.value));
+  t.after(() => { feed.stop(); events.dispose(); });
+  async function read(seconds, data, { serverNow = at(seconds), panels } = {}) {
+    elapsed = seconds * 1000;
+    if (data) {
+      assert.equal(acceptStateData(data).value, data.value);
+      body = { serverNow, feeds: { data }, panels };
+      await feed.refreshState();
+    }
+    return feed.select();
+  }
+  return { read, events };
+}
+
+test('Board generation replays keep the last good panels and advancing clock until recovery', async t => {
+  const { read, events } = stateReader(t);
+  const value = liveSnapshot(data => {
+    data.generatedAt = data.safety.gateway.checkedAt = at(10);
+    data.receivedAt = at(12);
+    data.pnlSources.day.observedAt = at(8);
+    data.desks[0].money.reasons = { equity: 'retained_values' };
+  });
+  const equity = { value: { amount: '4900', currency: 'EUR' }, valueReceivedAt: at(2) };
+  const day = { value: value.desks[0].money.dayPnl, valueReceivedAt: at(12), valueObservedAt: at(8), valueSource: value.pnlSources.day };
+  const panels = { 'desks.j.equity': equity, 'desks.j.dayPnl': day };
+  const gatewayProgress = { checkedAt: at(10), advancedAt: at(10), initialAgeMs: 0 };
+  const first = await read(12, { value, generatedAdvancedAt: at(10), gatewayProgress }, { panels });
+  const good = first.feeds.data;
+  assert.equal(good.reason, null);
+  assert.ok(events.baseline());
+  const changed = liveSnapshot(data => {
+    data.desks[0].state = 'sit-out';
+    data.desks[0].money.dayPnl.amount = data.totals.dayPnl.amount = '0';
+  });
+  // The rejected server clocks jump in both directions. Only elapsed time
+  // since the first read can advance the retained observations.
+  for (const [seconds, seq, generated, received, clock] of [
+    [13, value.seq + 1, 9.999, 13, 600],
+    [30, value.seq + 2, 0, 30, -60],
+    [40, value.seq, 9.999, 12, 900],
+    [50, value.seq - 1, 11, 50, -10],
+    [60, value.seq + 1, 11, 11, 120],
+  ]) {
+    const reply = { ...changed, seq, generatedAt: at(generated), receivedAt: at(received) };
+    const { feeds, states, now } = await read(seconds, { value: reply, generatedAdvancedAt: reply.receivedAt },
+      { serverNow: at(clock), panels: {} });
+    assert.equal(feeds.data.reason, 'sequence_replayed');
+    assert.equal(feeds.data.value, good.value);
+    assert.deepEqual(feeds.data, { value, receivedAt: at(12), generatedAdvancedAt: at(10), gatewayProgress, reason: 'sequence_replayed' });
+    assert.equal(now, at(seconds));
+    assert.equal(dataAge(feeds, now).receipt, seconds - 12);
+    assert.equal(boardHealthPresentation(states, feeds, now).reason, 'retained_values');
+    const held = states['desks.j.equity'], today = states['desks.j.dayPnl'];
+    assert.deepEqual([held.value, held.valueReceivedAt, held.ageSeconds], [equity.value, at(2), seconds - 2]);
+    assert.deepEqual(today, { ...day, state: 'stale', reason: 'sequence_replayed', retained: true, ageSeconds: seconds - 12 });
+    assert.deepEqual(events.recent(), []);
+  }
+  const aged = await read(70);
+  const { receipt, frozen } = dataAge(aged.feeds, aged.now);
+  assert.deepEqual([receipt, frozen, aged.states['desks.j.dayPnl'].ageSeconds], [58, 60, 60]);
+
+  const next = liveSnapshot(data => {
+    data.seq++;
+    data.generatedAt = data.receivedAt = data.safety.gateway.checkedAt = data.pnlSources.day.observedAt = at(72);
+    data.desks[0].money.dayPnl.amount = data.totals.dayPnl.amount = '2';
+  });
+  const recovered = await read(72, { value: next, generatedAdvancedAt: at(72) });
+  assert.deepEqual(recovered.feeds.data.value, next);
+  assert.equal(recovered.feeds.data.reason, null);
+  assert.equal(recovered.states['desks.j.dayPnl'].valueObservedAt, at(72));
+  assert.deepEqual(recovered.states['today.dayPnl'].value, next.totals.dayPnl);
+  assert.equal(boardHealthPresentation(recovered.states, recovered.feeds, recovered.now).reason, 'board_ok');
+  assert.deepEqual(events.recent(), []);
+});
+
+test('Board generation resends accept cold reads, clean re-serves and clock rollback reports', async t => {
+  const { read } = stateReader(t);
+  const value = liveSnapshot(data => { data.generatedAt = data.receivedAt = at(10); });
+  const cold = await read(10, { value, reason: 'sequence_replayed' });
+  assert.deepEqual(cold.feeds.data.value, value);
+  assert.equal(cold.feeds.data.reason, 'sequence_replayed');
+  assert.equal((await read(11, { value })).states['today.dayPnl'].state, 'fresh');
+  const resend = { value: { ...value, seq: value.seq + 1, receivedAt: at(20) }, generatedAdvancedAt: at(10) };
+  const accepted = await read(20, resend);
+  assert.equal(accepted.feeds.data.receivedAt, at(20));
+  assert.equal(accepted.feeds.data.generatedAdvancedAt, at(10));
+  assert.equal(accepted.feeds.data.reason, null);
+  const replay = await read(25, { value: { ...valid, seq: value.seq + 2, receivedAt: at(25) } });
+  assert.equal(replay.feeds.data.reason, 'sequence_replayed');
+  const clean = await read(26, resend);
+  assert.deepEqual(clean.feeds.data, accepted.feeds.data);
+  assert.equal(clean.states['today.dayPnl'].ageSeconds, 6);
+  const rollback = await read(27, { ...resend, reason: 'clock_regressed' }, { serverNow: at(19) });
+  assert.equal(rollback.now, at(19));
+  assert.equal(rollback.feeds.data.reason, 'clock_regressed');
+  assert.equal(dataAge(rollback.feeds, rollback.now).receipt, null);
 });
 
 test('JOED-206 desk changes: the pusher’s valuation sentences are never a desk change', () => {
