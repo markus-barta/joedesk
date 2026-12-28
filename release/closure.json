@@ -194,8 +194,8 @@
     },
     {
       "path": "public/joe/format.js",
-      "size": 11062,
-      "sha256": "c01ec70ccc3f8a37042ce72d95af9b5cad0d611e1340e76a9d3560e083d9355a"
+      "size": 11254,
+      "sha256": "dde1e413062780a85048e243c7d9287d062a99ee19e463ac49ccdb2120682bee"
     },
     {
       "path": "public/joe/health.js",
