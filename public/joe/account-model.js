@@ -476,7 +476,7 @@ const axisLabelRoom = text => Math.max(40, text.length * 6.4 + 8);
 export function timeLabels(x0, x1, pw, gap = 56) {
   const span = x1 - x0, perMs = span > 0 ? pw / span : 0;
   const ticks = [];
-  const minute = [5, 10, 15, 30, 60, 120, 180, 360, 720].find(m => m * MIN * perMs >= gap);
+  const minute = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720].find(m => m * MIN * perMs >= gap);
   const days = minute ? null : [1, 2, 7, 14].find(d => d * DAY * perMs >= gap);
   const months = minute || days ? null : [1, 2, 3, 6, 12].find(m => m * 30.44 * DAY * perMs >= gap) ?? 12;
   let day = viennaDay(new Date(Math.floor(x0)).toISOString());
@@ -493,7 +493,11 @@ export function timeLabels(x0, x1, pw, gap = 56) {
       const start = midnight(day), next = nextDay(day), end = midnight(next);
       if (start > x1) break;
       if (minute) {
-        for (let at = start; at < end && at <= x1; at += minute * MIN) if (at >= x0) ticks.push({ at, text: at === start ? dayDM(new Date(at).toISOString()) : viennaTimeHM(new Date(at).toISOString()), date: at === start });
+        // Skip directly to the first visible step, counting elapsed minutes from Vienna midnight.
+        const step = minute * MIN, first = start + Math.ceil(Math.max(0, x0 - start) / step) * step;
+        for (let at = first; at < end && at <= x1; at += step) {
+          ticks.push({ at, text: at === start ? dayDM(new Date(at).toISOString()) : viennaTimeHM(new Date(at).toISOString()), date: at === start });
+        }
       } else if (start >= x0) {
         const index = dayIndex(day), weekday = (index + 3) % 7; // 1970-01-01 was a Thursday: 0 is Monday
         const step = days === 14 ? weekday === 0 && Math.floor(index / 7) % 2 === 0 : days === 7 ? weekday === 0 : index % days === 0;
