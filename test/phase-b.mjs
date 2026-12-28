@@ -17,6 +17,7 @@ import { deskRankingSnapshot, mixedHeaderOk, mixedDesksOk, DETAIL_MONEY_SELECTOR
 import './browser-phase-b-speed.mjs';
 import './browser-desk-sessions-speed.mjs';
 import './browser-p3-helpers-speed.mjs';
+import './browser-history-starts.mjs';
 import './browser-audit-scans.mjs';
 const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
 const { heroLeft, positionsHtml, keptHtml, positionSectionReason, cellView, compactDesk, headerHealth, healthPop } = await import('../public/joe/desk.js');

@@ -534,7 +534,8 @@ const AXES_KEY = 'joe-board-chart-axes-v1', HINT_KEY = 'joe-board-chart-hint-v1'
 const DESIGN = `(() => {
   const svg = document.querySelector('#histChart > svg'), pressed = sel => [...document.querySelectorAll(sel)].filter(b => b.getAttribute('aria-pressed') === 'true');
   const pop = document.getElementById('histControls'), hint = document.getElementById('histHint');
-  return { measure: svg?.dataset.measure ?? null, axis: svg?.dataset.axis ?? null, zero: Boolean(svg?.hasAttribute('data-zero')), ylo: Number(svg?.dataset.ylo), yhi: Number(svg?.dataset.yhi),
+  const bound = value => value?.trim() && Number.isFinite(Number(value)) ? Number(value) : null;
+  return { measure: svg?.dataset.measure ?? null, axis: svg?.dataset.axis ?? null, zero: Boolean(svg?.hasAttribute('data-zero')), ylo: bound(svg?.dataset.ylo), yhi: bound(svg?.dataset.yhi),
     x0: Number(svg?.dataset.x0), x1: Number(svg?.dataset.x1), hash: location.hash, compare: document.getElementById('histCompare').textContent.trim(),
     arrows: document.querySelectorAll('#histCompare use[href="#i-arrow"]').length, sub: document.getElementById('histSub').textContent,
     pressedMeasure: pressed('#histMeasure [data-measure]').map(b => b.dataset.measure), pressedRange: pressed('#histRange [data-range]').map(b => b.dataset.range),
@@ -545,15 +546,78 @@ const DESIGN = `(() => {
     hint: { seen: hint.hasAttribute('data-seen'), visibility: getComputedStyle(hint).visibility, text: hint.innerText.trim() },
     saved: (() => { try { return localStorage.getItem('${AXES_KEY}'); } catch { return 'unavailable'; } })(), scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth };
 })()`;
-// Each desk's solid line where it crosses the plot's left edge (x = 64), and
-// the zero line's height: in Change every line starts on it.
-const STARTS = `(() => {
-  const svg = document.querySelector('#histChart > svg'), zero = svg.querySelector('line[stroke-width="1.2"]');
-  const at = (d, x) => { const p = (d.match(/[ML]-?[\\d.]+ -?[\\d.]+/g) ?? []).map(s => s.slice(1).split(' ').map(Number));
-    for (let i = 1; i < p.length; i++) if (p[i - 1][0] <= x && p[i][0] >= x) return p[i][0] === p[i - 1][0] ? p[i][1] : p[i - 1][1] + (p[i][1] - p[i - 1][1]) * (x - p[i - 1][0]) / (p[i][0] - p[i - 1][0]);
-    return null; };
-  return { zeroY: zero ? Number(zero.getAttribute('y1')) : null, starts: [...svg.querySelectorAll('path[stroke^="var(--desk-"]')].map(p => ({ desk: p.getAttribute('stroke'), y: at(p.getAttribute('d'), 64) })) };
-})()`;
+
+// Serialized with the Day click. Only this All desks fixture promises one
+// observed path per desk. Other windows can split a line or start in a gap.
+function readHistoryStarts() {
+  const svg = document.querySelector('#histChart > svg');
+  if (!svg) return null;
+  const coordinates = (el, names) => Object.fromEntries(names.map(name => {
+    const raw = el?.getAttribute(name)?.trim();
+    const n = /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : null;
+    return [name, Number.isFinite(n) ? n : null];
+  }));
+  const clip = coordinates(svg.querySelector('#cl-histChart > rect'), ['x', 'y', 'width', 'height']);
+  const box = svg.getBoundingClientRect();
+  // The chart can be below the fold. A horizontal stroke also has a
+  // zero-height bounding box, so inspect its paint and the ancestor chain.
+  function strokeIssue(el) {
+    if (!(box.width > 0 && box.height > 0)) return 'empty chart';
+    for (let node = el; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.hidden || style.display === 'none' || style.visibility !== 'visible' || style.contentVisibility === 'hidden') return 'hidden';
+      if (!(Number(style.opacity) > 0)) return 'transparent';
+    }
+    const { stroke, strokeWidth, strokeOpacity, strokeDasharray } = getComputedStyle(el);
+    if (!(parseFloat(strokeWidth) > 0 && Number(strokeOpacity) > 0) || stroke === 'none' ||
+      stroke === 'transparent' || /^(?:rgba\(.*,|.*\/)\s*0%?\)$/.test(stroke)) return 'no stroke';
+    return strokeDasharray === 'none' ? null : 'dashed';
+  }
+  // drawChart emits explicit absolute M/L pairs. Consume the entire string
+  // so a malformed command cannot silently join two otherwise valid points.
+  function crossing(d) {
+    if (!Number.isFinite(clip.x) || !d?.startsWith('M')) return null;
+    const point = /([ML])\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*/y;
+    let px, py, start = null, crossed = false;
+    while (point.lastIndex < d.length) {
+      const match = point.exec(d);
+      if (!match) return null;
+      const x = Number(match[2]), y = Number(match[3]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      if (match[1] === 'M') crossed = false;
+      else if (!crossed && px < x && px <= clip.x && clip.x <= x) {
+        // Adjacent segments can share the endpoint. Two subpaths cannot
+        // both supply the start of the same desk in this fixture.
+        if (start !== null) return null;
+        start = py + (y - py) * (clip.x - px) / (x - px);
+        crossed = true;
+      }
+      px = x;
+      py = y;
+    }
+    return Number.isFinite(start) ? start : null;
+  }
+  const marked = svg.querySelectorAll('line[data-zero-line="1"]');
+  const zero = marked.length === 1 ? { ...coordinates(marked[0], ['x1', 'x2', 'y1', 'y2']), issue: strokeIssue(marked[0]) } : { count: marked.length };
+  const paths = [...svg.querySelectorAll('path:not([data-estimate])')];
+  const desks = ['j', 'joe', 'joel'].map(desk => {
+    const matches = paths.filter(p => p.getAttribute('stroke') === `var(--desk-${desk})`);
+    if (matches.length !== 1) return { desk, count: matches.length };
+    const [path] = matches;
+    const issue = path.closest('g[clip-path="url(#cl-histChart)"]') ? strokeIssue(path) : 'unclipped';
+    return { desk, issue, y: crossing(path.getAttribute('d')?.trim()) };
+  });
+  return { clip, zero, paths: paths.length, desks };
+}
+
+function historyStartsOk({ clip, zero, paths, desks }) {
+  const inside = y => Number.isFinite(y) && y >= clip.y && y <= clip.y + clip.height;
+  return Object.values(clip).every(Number.isFinite) && clip.x === 64 && clip.width > 0 && clip.height > 0 &&
+    zero.issue === null && Number.isFinite(zero.x1) && Number.isFinite(zero.x2) && zero.x1 <= clip.x && zero.x2 > clip.x &&
+    inside(zero.y1) && zero.y1 === zero.y2 && paths === 3 &&
+    desks.every(d => d.issue === null && inside(d.y) && near(d.y, zero.y1, 1));
+}
+
 // Serialized into the page. Each range click replaces the SVG synchronously.
 // Read all three sets of label positions before the next click replaces them.
 export function readHistorySpacing() {
@@ -597,10 +661,11 @@ export async function historyDesignChecks({ page, viewport, theme, check, settle
   // Change is the default: every desk starts at 0 on the zero line at the
   // left edge, the comparison is in euros of change, the address says so.
   const { base, design, starts } = await page.evaluate(`window.scrollTo(0, 0); ${rangeClick('1d')};
-    ({ base: location.origin + location.pathname, design: ${DESIGN}, starts: ${STARTS} })`);
+    ({ base: location.origin + location.pathname, design: ${DESIGN}, starts: (${readHistoryStarts})() })`);
   let s = design;
   check('JOED-154', `${tag}: History opens in Change; every desk's line starts at 0 on the zero line at the left edge`, s.measure === 'change' && s.pressedMeasure.join() === 'change' && s.zero &&
-    s.ylo <= 0 && s.yhi >= 0 && starts.zeroY !== null && starts.starts.length >= 3 && starts.starts.every(p => p.y !== null && Math.abs(p.y - starts.zeroY) <= 1) &&
+    s.pressedDesks.join() === 'all' && s.pressedRange.join() === '1d' && Number.isFinite(s.ylo) && Number.isFinite(s.yhi) &&
+    s.ylo <= 0 && s.yhi >= 0 && historyStartsOk(starts) &&
     s.sub === 'Change from the start of the range · Paper desks in EUR · Excludes kept holdings', { s, starts });
   check('JOED-154', `${tag}: Change compares in signed euros and the address names the view`, /^Change (from|in the last) .*: J [+−]?€\s?\d/.test(s.compare) && !s.arrows &&
     s.hash === '#results?view=curve&range=day&desk=all&mode=change', s);
