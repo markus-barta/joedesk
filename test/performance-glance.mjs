@@ -8,7 +8,7 @@ import { panelStates } from '../contracts/panel-state.mjs';
 import valid from '../fixtures/valid.json' with { type: 'json' };
 import { copyText } from '../scripts/browser/shots.mjs';
 const { boardStates } = await import('../public/joe/board-state.js');
-const { joinUnits, eur } = await import('../public/joe/format.js');
+const { joinUnits, eur, dateTimeFull, timeHM, timeHMS, viennaTimeHM, updatedShort } = await import('../public/joe/format.js');
 const { STARTING_MONEY, SINCE_START, sinceStarts, exactMoney, exactCell, percentOf, todayBase, todayPercent, sincePercent, rankDesks } = await import('../public/joe/performance.js');
 const { boardCaptionCell, sharesBoardCaption, heroLeft, cardStatus, percentHtml, positionsHtml, compactDesk,
   healthPop, desksEyebrow, deskScopeDetails, renderDesk, deskFacts, deskCard } = await builders('desk.js', ['deskCard']);
@@ -29,6 +29,67 @@ function selection(seconds) {
 }
 const fresh = selection(9), stale = selection(75);
 const context = (source = fresh) => structuredClone(source);
+
+const viennaReadings = [
+  ['2026-10-24T23:59:59.999Z', '25 Oct 2026, 01:59:59'],
+  ['2026-10-25T00:00:00.000Z', '25 Oct 2026, 02:00:00 CEST'],
+  ['2026-10-25T00:30:15.000Z', '25 Oct 2026, 02:30:15 CEST'],
+  ['2026-10-25T00:59:59.999Z', '25 Oct 2026, 02:59:59 CEST'],
+  ['2026-10-25T01:00:00.000Z', '25 Oct 2026, 02:00:00 CET'],
+  ['2026-10-25T01:30:15.000Z', '25 Oct 2026, 02:30:15 CET'],
+  ['2026-10-25T01:59:59.999Z', '25 Oct 2026, 02:59:59 CET'],
+  ['2026-10-25T02:00:00.000Z', '25 Oct 2026, 03:00:00'],
+  ['2026-10-25T02:30:15.000Z', '25 Oct 2026, 03:30:15'],
+  ['2026-10-14T00:30:15.000Z', '14 Oct 2026, 02:30:15'],
+  ['2026-03-29T00:59:59.999Z', '29 Mar 2026, 01:59:59'],
+  ['2026-03-29T01:00:00.000Z', '29 Mar 2026, 03:00:00'],
+];
+
+test('full timestamps name only Vienna’s repeated hour, including its first and last seconds', () => {
+  for (const invalid of [null, 0, '2026-10-25', '2026-02-30T00:30:15.000Z']) {
+    assert.equal(dateTimeFull(invalid), '—');
+  }
+  for (const [instant, expected] of viennaReadings) {
+    assert.equal(dateTimeFull(instant), expected, instant);
+    assert.equal(dateTimeFull(instant, 'Europe/Vienna'), expected, instant);
+  }
+});
+
+test('the abbreviated Vienna reading names each offset once while compact clocks and other zones stay plain', () => {
+  for (const [instant, reading, ny] of [
+    ['2026-10-25T00:30:15.000Z', '02:30 CEST', '24 Oct 2026, 20:30:15'],
+    ['2026-10-25T01:30:15.000Z', '02:30 CET', '24 Oct 2026, 21:30:15'],
+  ]) {
+    assert.equal(viennaTimeHM(instant), reading);
+    assert.equal(timeHM(instant), '02:30');
+    assert.equal(timeHMS(instant), '02:30:15');
+    assert.equal(updatedShort(instant, '2026-10-24'), '02:30');
+    assert.equal(dateTimeFull(instant, 'America/New_York'), ny);
+  }
+  assert.equal(viennaTimeHM('2026-10-25T02:30:15.000Z'), '03:30');
+  for (const instant of ['2026-11-01T05:30:15.000Z', '2026-11-01T06:30:15.000Z']) {
+    assert.equal(dateTimeFull(instant, 'America/New_York'), '1 Nov 2026, 01:30:15');
+  }
+});
+
+function dataDetail(generatedAt, now = generatedAt) {
+  const feeds = { data: { value: { ...valid.data, generatedAt, receivedAt: now } } };
+  const states = panelStates(feeds, now);
+  const doc = htmlDocument(healthPop({ states, feeds, now }, boardHealthPresentation(states, feeds, now)));
+  const row = doc.querySelectorAll('dt').findIndex(dt => dt.textContent === 'Data');
+  assert.notEqual(row, -1);
+  return doc.querySelectorAll('dd')[row].textContent;
+}
+
+test('Board status details distinguish both fresh Data readings without changing the receipt age', () => {
+  assert.equal(dataDetail('invalid', '2026-10-25T01:30:15.000Z'), 'Data time unknown · age unknown · refreshes every 15 s');
+  for (const [instant, expected] of viennaReadings) {
+    assert.equal(dataDetail(instant), `${expected} · 0 s old · refreshes every 15 s`, instant);
+  }
+  // The generation time can be on the other side of the change from its receipt.
+  assert.equal(dataDetail('2026-10-25T00:59:59.999Z', '2026-10-25T01:00:00.000Z'),
+    '25 Oct 2026, 02:59:59 CEST · 0 s old · refreshes every 15 s');
+});
 
 for (const [result, base, expected] of [
   ['50', '1000', 500n], ['-50', '1000', -500n], ['0', '1000', 0n],

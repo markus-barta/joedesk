@@ -171,7 +171,13 @@ export const timeHMS = (instant, zone) => parts(instant, zone)?.hms ?? '—';
 export const dayDM = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.d}${NB}${p.mon}` : '—'; };
 export const dayDDM = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.dow} ${p.d}${NB}${p.mon}` : '—'; };
 export const dayFull = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.dow} ${p.d}${NB}${p.mon} ${p.y}` : '—'; };
-export const dateTimeFull = (instant, zone) => { const p = parts(instant, zone); return p ? `${p.d}${NB}${p.mon} ${p.y}, ${p.hms}` : '—'; };
+export const dateTimeFull = (instant, zone = VIENNA) => {
+  const p = parts(instant, zone);
+  if (!p) return '—';
+  // Keep the seconds and reuse just the suffix of the Vienna minute label.
+  const suffix = zone === VIENNA ? viennaTimeHM(instant).slice(p.hm.length) : '';
+  return `${p.d}${NB}${p.mon} ${p.y}, ${p.hms}${suffix}`;
+};
 export const nyDayDM = instant => dayDM(instant, NY);
 
 // A row's last update, short enough for a table column and never a bare time
