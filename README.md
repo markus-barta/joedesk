@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261226111241.0.0` (`inspr-calver-3`, stable sequence 92), reserved once at `2026-12-26T11:12:41Z`. Desk tab: less small print and clearer Today card (Tick F2/F5 follow-ups) (r104-a) (#340). Charts: one short interaction hint instead of gesture small print (Tick F2) (r104-c) (#341). Results tab: less small print, no duplicated hero figure (Tick F2 + #232 L1) (r104-b) (#342). Clarify Settings and System status rows and Events filters (r135-d) (#442). No release-92 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261228085508.0.0` (`inspr-calver-3`, stable sequence 93), reserved once at `2026-12-28T08:55:08Z`. Clarify Desk fees and position details on phones and desktop (r136-a) (#447). Results: clarify phone totals after fees and tighten report captions (r136-b) (#446). Clarify Settings and System copy and keep the Events heading stable (r136-c) (#445). Clarify History and Account charts and keep comparisons steady (r136-d) (#448). Center kept holdings and improve Desk phone summaries (r137-a) (#452). Clarify read-only Settings and System copy on phones (r137-c) (#450). Even out History Money spacing and clarify Account notes (r137-d) (#451). Compact Desk positions and improve phone wrapping (r138-a) (#456). Results: fit long tickers and amounts, simplify notes on phones and desktop (r138-b) (#455). Clarify AI capacity and fix Settings spacing and System path wrapping (r138-c) (#454). Harden CDP refresh promises and speed up screenshots (r139-c) (#458). Speed up P3 board visits and harden browser cleanup (r139-a) (#459). Speed up signed-out DOM checks and harden shard cancellation (r139-b) (#460). Batch P4 Results browser reads and clean up fallback scripts (r140-a) (#463). Browse older Desk changes on the paper dashboard (r140-c) (#461). Reuse stable paper Desk position rows on refresh (r140-b) (#462). Restore plain Node Board Settings tests and catch loader drift in package CI (r141-b) (#465). Speed up live DOM queries in the Node signed-out preview matrix (r141-a) (#466). Speed up shared Chrome screen audits in P3, P4 and P5 (r142-a) (#471). Reject missing or duplicate P5 groups and incomplete Settings sweeps (r142-b) (#470). Give the paper Results calendar one Tab stop and arrow navigation (r141-c) (#467). Filter long System change logs by send outcome (r142-d) (#468). Show Vienna years in multi-year Account chart readings (r142-c) (#469). Explain why each paper Curve value is estimated (r143-c) (#473). Catch missed Board privacy and read-only checks in P3 (r143-b) (#475). Reduce attribute work in signed-out Chrome captures (r143-a) (#476). Reject incomplete, misassigned and unexpected P6 browser evidence (r144-b) (#477). Keep open paper dashboard explanations visible on resize (r144-c) (#478). Overlap strict Chrome worker setup and diagnose CDP timeouts (r144-a) (#480). Check each Results budget click against its render reason (r145-b) (#481). Reuse civil date ordinals in the independent Results reference (r145-a) (#483). Keep grouped closes inside the Results summary chart (r145-c) (#482). Catch invalid P3 Board worker durations and setup fallbacks (r146-b) (#487). Reuse exact wall-clock conversions in paper Desk rendering (r146-a) (#485). Show the Vienna data date and distinguish the repeated hour on sign-out (r146-c) (#486). Reject empty and double-counted browser groups in P3–P5 (r147-b) (#489). Show both ages when Board numbers stop changing (r147-c) (#490). Speed up seeded Results layout comparisons (r147-a) (#491). Require a busy final host sample for Board and Results CI exceptions (r148-b) (#493). Keep paper Appearance aligned with the current tab’s theme (r148-c) (#494). Speed up Open matrix fixture setup and exact HTML lookups (r148-a) (#496). Keep invalid probe clocks from scaling Board and Results CI limits (r149-b) (#497). Speed up shared Results calendar date reads (r149-a) (#499). Explain why paper Results uses different trade counts (r149-c) (#498). Reject incomplete P3 Board long-task evidence (r150-b) (#501). Speed up the Today matrix without skipping renders (r150-a) (#502). Catch invisible tooltips and headings in P3 keyboard help (r151-b) (#504). No release-93 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261225091454.0.0` / sequence 91,
-published on `main` at `7150d262c8b14f567d2a29ae01ce83921ee7f244` by PR #441 and
-live on csb0 since 2026-12-25 12:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 91, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261226111241.0.0` / sequence 92,
+published on `main` at `c6242532dc9be83f9957fba8420d436906e74a62` by PR #444 and
+live on csb0 since 2026-12-28 09:00 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 92, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 91 (`261225091454.0.0`) was published on `main` at `7150d262c8b14f567d2a29ae01ce83921ee7f244` by PR #441 and
+live on csb0 since 2026-12-25 12:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 90 (`261225074838.0.0`) was published on `main` at `f902f2f6d139f38146eb4ed6afee2343219f487a` by PR #440 and
 live on csb0 since 2026-12-25 10:14 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 89 (`261225052729.0.0`) was published on `main` at `d8affb783109a2ffb9fc4dedd7abdc02ff3e8db7` by PR #433 and
@@ -170,14 +172,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-92 candidate has not been published. The candidate
+cutover**. The sequence-93 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -227,7 +229,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261226111241.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261228085508.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4743,5 +4745,65 @@ Sequence 91 (`261225091454.0.0`) was published on `main` at `7150d262c8b14f567d2
 The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
 
 - Release 92: Desk tab: less small print and clearer Today card (Tick F2/F5 follow-ups) (r104-a) (#340). Charts: one short interaction hint instead of gesture small print (Tick F2) (r104-c) (#341). Results tab: less small print, no duplicated hero figure (Tick F2 + #232 L1) (r104-b) (#342). Clarify Settings and System status rows and Events filters (r135-d) (#442). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 93 candidate
+
+Reserved `261228085508.0.0` at `2026-12-28T08:55:08Z` using `inspr-calver-3`, stable sequence 93.
+The release ticket is `null`. The base is `e17f5933a736f464c16661ee8dd2aeca0a01192d`.
+
+- #447 Clarify Desk fees and position details on phones and desktop (r136-a) (`70123c02b3e7678417d62b1aeabc735761cd3c49`)
+- #446 Results: clarify phone totals after fees and tighten report captions (r136-b) (`0fb0c9ae8738fa08f66f63d09bff6152e190aad4`)
+- #445 Clarify Settings and System copy and keep the Events heading stable (r136-c) (`415be686342585c04899b8a95dbb9c4cc17bed25`)
+- #448 Clarify History and Account charts and keep comparisons steady (r136-d) (`fd8ee15e5ff8be656579bef02c6dcc083f66836c`)
+- #452 Center kept holdings and improve Desk phone summaries (r137-a) (`505ebe1709bfdb796a2fc1177408b588c901bcd3`)
+- #450 Clarify read-only Settings and System copy on phones (r137-c) (`15901d4a47ca31c74332ae7b73d199be5c335c4f`)
+- #451 Even out History Money spacing and clarify Account notes (r137-d) (`44da32b9f5fba65c1aacc14836f6fc82ad53f4fa`)
+- #456 Compact Desk positions and improve phone wrapping (r138-a) (`2d9d04d0fae0e741d3edcefff03036443fafdc2c`)
+- #455 Results: fit long tickers and amounts, simplify notes on phones and desktop (r138-b) (`0108f8b7f2c649931cd2e6d19201e9374df4e664`)
+- #454 Clarify AI capacity and fix Settings spacing and System path wrapping (r138-c) (`b77d15dc9bc4ab5c05fa747e68597fd2e3f5a4e6`)
+- #458 Harden CDP refresh promises and speed up screenshots (r139-c) (`eb414db6cf637666e6aca1cf0f97405b2e810feb`)
+- #459 Speed up P3 board visits and harden browser cleanup (r139-a) (`e96faf42df1020ccf326cf00402273326b92be35`)
+- #460 Speed up signed-out DOM checks and harden shard cancellation (r139-b) (`6526d9fb5cd2e7b4a95071a75ffabc8d85bdd696`)
+- #463 Batch P4 Results browser reads and clean up fallback scripts (r140-a) (`f2c2e4759c74dc163a8faf5203f350187946d1e7`)
+- #461 Browse older Desk changes on the paper dashboard (r140-c) (`7a04aea291836218fdf20dc3cc656a6f69c0db86`)
+- #462 Reuse stable paper Desk position rows on refresh (r140-b) (`f12fbcb37420a6ed836c1c316ce05fe2db75b65d`)
+- #465 Restore plain Node Board Settings tests and catch loader drift in package CI (r141-b) (`d18f8487e3f0a7805d6362ee22caa278408ba04d`)
+- #466 Speed up live DOM queries in the Node signed-out preview matrix (r141-a) (`46e93f64534d1288c2ffe29410cb199afb780c89`)
+- #471 Speed up shared Chrome screen audits in P3, P4 and P5 (r142-a) (`64ba4b2fb99c9e5312efe247e1b53eb3c1e1bdca`)
+- #470 Reject missing or duplicate P5 groups and incomplete Settings sweeps (r142-b) (`6d47d3952daffe7369da37198d1b9ceef63c5437`)
+- #467 Give the paper Results calendar one Tab stop and arrow navigation (r141-c) (`608cc886902bf11ab09466e48a939da5f5a1b25b`)
+- #468 Filter long System change logs by send outcome (r142-d) (`721a40eae2ba8a2639715ed5fdbc458526d69b33`)
+- #469 Show Vienna years in multi-year Account chart readings (r142-c) (`a42fc9240b5255e681648029eb2b2bada7382a58`)
+- #473 Explain why each paper Curve value is estimated (r143-c) (`e447f0c0ea5c416589dcf2280d403522af2940a6`)
+- #475 Catch missed Board privacy and read-only checks in P3 (r143-b) (`df899a6d0851aa65c15c03deb0a13a98b5e9971a`)
+- #476 Reduce attribute work in signed-out Chrome captures (r143-a) (`787b8bd7c3551ba3fefa5286ddd199726a347454`)
+- #477 Reject incomplete, misassigned and unexpected P6 browser evidence (r144-b) (`19109cac30c2269ef73cfded115f8c72e3d2e215`)
+- #478 Keep open paper dashboard explanations visible on resize (r144-c) (`919e221752665d1d324ebc46a55bef8ce504b742`)
+- #480 Overlap strict Chrome worker setup and diagnose CDP timeouts (r144-a) (`410c5f7ae7c64acfd79a4f0293bc2314bab95e79`)
+- #481 Check each Results budget click against its render reason (r145-b) (`9ede9a56a6bd194040e6360f598170bffb825bcc`)
+- #483 Reuse civil date ordinals in the independent Results reference (r145-a) (`53f01af98daea52088395cd8424bc52e8228dd22`)
+- #482 Keep grouped closes inside the Results summary chart (r145-c) (`8b2fa61350c292c19937de92d2ed26c4799a7dfc`)
+- #487 Catch invalid P3 Board worker durations and setup fallbacks (r146-b) (`b79f4502f7e80ac57f0a3ad06cd147bede9eaba1`)
+- #485 Reuse exact wall-clock conversions in paper Desk rendering (r146-a) (`39f2e4d5cfe682c5c5448ec0f625b9ed28d40995`)
+- #486 Show the Vienna data date and distinguish the repeated hour on sign-out (r146-c) (`6220e4ee2694ed735d6eb89ec309a12c10239b18`)
+- #489 Reject empty and double-counted browser groups in P3–P5 (r147-b) (`1f33052821e3b76d0a852e411f85195b140707b0`)
+- #490 Show both ages when Board numbers stop changing (r147-c) (`9981c946de35309eb8c2dd1961e08c541d36ff16`)
+- #491 Speed up seeded Results layout comparisons (r147-a) (`dfebd34d9f57fdaa402b295b63c7675f76a21fa1`)
+- #493 Require a busy final host sample for Board and Results CI exceptions (r148-b) (`e203fbaf307bfff6a634b637e1276da0c842cb8e`)
+- #494 Keep paper Appearance aligned with the current tab’s theme (r148-c) (`247af35f32cab1a63f9c4bfaf66957e131009a14`)
+- #496 Speed up Open matrix fixture setup and exact HTML lookups (r148-a) (`638da5fd9b8d4c8503ea6e1ae7068e10e7bdbda2`)
+- #497 Keep invalid probe clocks from scaling Board and Results CI limits (r149-b) (`00474bf1123ca6564428d5e5658e67b9bdeca15f`)
+- #499 Speed up shared Results calendar date reads (r149-a) (`242ddbc7a0339393d9adc67b9036cf21ed31b05c`)
+- #498 Explain why paper Results uses different trade counts (r149-c) (`0b81f9ccf90923f3ee3c224ccdf8ea26cccb7d17`)
+- #501 Reject incomplete P3 Board long-task evidence (r150-b) (`e35db65e3e2c6f719a6e41cb5fefa2571b953d23`)
+- #502 Speed up the Today matrix without skipping renders (r150-a) (`afa32ef77a08cf94faae94f00aad78da607effbf`)
+- #504 Catch invisible tooltips and headings in P3 keyboard help (r151-b) (`171241dbb5364b97bc29ea5f5f5ff150b6fba3aa`)
+
+Sequence 92 (`261226111241.0.0`) was published on `main` at `c6242532dc9be83f9957fba8420d436906e74a62` by PR #444 and live on csb0 since 2026-12-28 09:00 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8`.
+
+- Release 93: Clarify Desk fees and position details on phones and desktop (r136-a) (#447). Results: clarify phone totals after fees and tighten report captions (r136-b) (#446). Clarify Settings and System copy and keep the Events heading stable (r136-c) (#445). Clarify History and Account charts and keep comparisons steady (r136-d) (#448). Center kept holdings and improve Desk phone summaries (r137-a) (#452). Clarify read-only Settings and System copy on phones (r137-c) (#450). Even out History Money spacing and clarify Account notes (r137-d) (#451). Compact Desk positions and improve phone wrapping (r138-a) (#456). Results: fit long tickers and amounts, simplify notes on phones and desktop (r138-b) (#455). Clarify AI capacity and fix Settings spacing and System path wrapping (r138-c) (#454). Harden CDP refresh promises and speed up screenshots (r139-c) (#458). Speed up P3 board visits and harden browser cleanup (r139-a) (#459). Speed up signed-out DOM checks and harden shard cancellation (r139-b) (#460). Batch P4 Results browser reads and clean up fallback scripts (r140-a) (#463). Browse older Desk changes on the paper dashboard (r140-c) (#461). Reuse stable paper Desk position rows on refresh (r140-b) (#462). Restore plain Node Board Settings tests and catch loader drift in package CI (r141-b) (#465). Speed up live DOM queries in the Node signed-out preview matrix (r141-a) (#466). Speed up shared Chrome screen audits in P3, P4 and P5 (r142-a) (#471). Reject missing or duplicate P5 groups and incomplete Settings sweeps (r142-b) (#470). Give the paper Results calendar one Tab stop and arrow navigation (r141-c) (#467). Filter long System change logs by send outcome (r142-d) (#468). Show Vienna years in multi-year Account chart readings (r142-c) (#469). Explain why each paper Curve value is estimated (r143-c) (#473). Catch missed Board privacy and read-only checks in P3 (r143-b) (#475). Reduce attribute work in signed-out Chrome captures (r143-a) (#476). Reject incomplete, misassigned and unexpected P6 browser evidence (r144-b) (#477). Keep open paper dashboard explanations visible on resize (r144-c) (#478). Overlap strict Chrome worker setup and diagnose CDP timeouts (r144-a) (#480). Check each Results budget click against its render reason (r145-b) (#481). Reuse civil date ordinals in the independent Results reference (r145-a) (#483). Keep grouped closes inside the Results summary chart (r145-c) (#482). Catch invalid P3 Board worker durations and setup fallbacks (r146-b) (#487). Reuse exact wall-clock conversions in paper Desk rendering (r146-a) (#485). Show the Vienna data date and distinguish the repeated hour on sign-out (r146-c) (#486). Reject empty and double-counted browser groups in P3–P5 (r147-b) (#489). Show both ages when Board numbers stop changing (r147-c) (#490). Speed up seeded Results layout comparisons (r147-a) (#491). Require a busy final host sample for Board and Results CI exceptions (r148-b) (#493). Keep paper Appearance aligned with the current tab’s theme (r148-c) (#494). Speed up Open matrix fixture setup and exact HTML lookups (r148-a) (#496). Keep invalid probe clocks from scaling Board and Results CI limits (r149-b) (#497). Speed up shared Results calendar date reads (r149-a) (#499). Explain why paper Results uses different trade counts (r149-c) (#498). Reject incomplete P3 Board long-task evidence (r150-b) (#501). Speed up the Today matrix without skipping renders (r150-a) (#502). Catch invisible tooltips and headings in P3 keyboard help (r151-b) (#504). The contract set is unchanged.
 
 Publication and deployment require separate approval.
