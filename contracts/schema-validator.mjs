@@ -1,11 +1,28 @@
 // Deliberately bounded JSON Schema vocabulary used by this contract set.
 // This is not a general JSON Schema implementation. No remote refs or coercion.
-export function resolveRef(ref, root, files) {
+const MAX_CACHED_REFS = 128;
+const MAX_CACHED_REF_LENGTH = 256;
+const parsedRefs = new Map();
+const decodeKey = key => key.replace(/~1/g, '/').replace(/~0/g, '~');
+
+function splitRef(ref) {
   const [file, fragment = ''] = ref.split('#');
+  return { file, fragment };
+}
+
+export function resolveRef(ref, root, files) {
+  // Only the syntax is reusable. The registry, root and every path lookup are live.
+  const cacheable = typeof ref === 'string' && ref.length <= MAX_CACHED_REF_LENGTH;
+  let { file, fragment, keys } = (cacheable && parsedRefs.get(ref)) || splitRef(ref);
   const document = file ? files[file] : root;
   if (!document) throw new TypeError('Unknown schema file');
-  const schema = fragment.split('/').slice(1).reduce((v, key) =>
-    v?.[key.replace(/~1/g, '/').replace(/~0/g, '~')], document);
+  if (!keys && cacheable) {
+    keys = fragment.split('/').slice(1).map(decodeKey);
+    if (parsedRefs.size >= MAX_CACHED_REFS) parsedRefs.delete(parsedRefs.keys().next().value);
+    parsedRefs.set(ref, { file, keys });
+  }
+  const schema = keys ? keys.reduce((v, key) => v?.[key], document)
+    : fragment.split('/').slice(1).reduce((v, key) => v?.[decodeKey(key)], document);
   if (!schema) throw new TypeError('Unknown schema fragment');
   return { schema, root: document };
 }
