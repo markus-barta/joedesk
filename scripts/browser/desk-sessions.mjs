@@ -273,6 +273,54 @@ async function withStaleClock(board, when, read) {
   finally { board.setNow(at(when, 9)); }
 }
 
+const HALF_CENT = decimalUnits('0.005');
+const sessionTone = units => units === null ? 'nx' : units >= HALF_CENT ? 'gain' : units <= -HALF_CENT ? 'loss' : 'flat';
+// Top and height each round to tenths, then to browser subpixels. The
+// bottom edge can accumulate both errors.
+const near = (a, b, tolerance = 0.08) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= tolerance;
+
+// M4 in box-relative pixels. Scale the unrounded Day and Today amounts,
+// including zero, before applying the minimum heights and centred markers.
+export function sessionScale(id, desk, sessions) {
+  const plot = 50, inset = 13, boxHeight = plot + 2 * inset;
+  const amounts = sessions.map(w => Number(w.units ?? 0n));
+  const high = Math.max(0, ...amounts), span = high - Math.min(0, ...amounts);
+  const pxPerUnit = span ? plot / span : 0;
+  const zero = span ? inset + high * pxPerUnit : boxHeight / 2;
+
+  const origin = desk?.box?.t;
+  const offset = y => Number.isFinite(origin) && Number.isFinite(y) ? y - origin : null;
+  const rect = r => ({ t: offset(r?.t), b: offset(r?.b), h: Number.isFinite(r?.h) ? r.h : null });
+  const box = rect(desk?.box), line = rect(desk?.zero);
+  const bars = Array.isArray(desk?.bars) ? desk.bars : [];
+  const peaks = { gain: 0, loss: 0 }, measured = { gain: 0, loss: 0 };
+  const failures = [];
+  for (const [i, { day, units, today }] of sessions.entries()) {
+    const tone = sessionTone(units);
+    const h = tone === 'nx' ? 18 : tone === 'flat' ? (today ? 3 : 2) : Math.max(3, Math.abs(amounts[i]) * pxPerUnit);
+    const t = zero - (tone === 'gain' ? h : tone === 'loss' ? 0 : h / 2);
+    const x = bars[i], bar = rect(x?.bar);
+    const colour = typeof x?.tone === 'string' ? x.tone : '';
+    let attached = true;
+    if (tone === 'gain' || tone === 'loss') {
+      peaks[tone] = Math.max(peaks[tone], h);
+      measured[tone] = Math.max(measured[tone], bar.h ?? 0);
+      attached = near(tone === 'gain' ? bar.b : bar.t, line.t, 0.6);
+    }
+    if (!colour.split(' ').includes(tone) || !attached || !near(bar.h, h) || !near(bar.t, t) || !near(bar.b, t + h, 0.15)) {
+      failures.push({ i, day, units: String(units), today, expected: { tone, t, b: t + h, h }, observed: { tone: colour, ...bar } });
+    }
+  }
+  // The tallest gain and loss still total 50 px unless a floor or a flat
+  // marker changes an extreme (including a desk with no signed bars).
+  const expected = { count: sessions.length, boxHeight, zero, tall: peaks.gain + peaks.loss };
+  const observed = { count: bars.length, box, line, tall: measured.gain + measured.loss };
+  const ok = bars.length === sessions.length && near(box.h, boxHeight) && near(box.b, boxHeight) &&
+    near(line.t, zero) && Number.isFinite(line.h) && near(line.b, line.t + line.h) &&
+    near(observed.tall, expected.tall, 1) && !failures.length;
+  return { id, ok, expected, observed, failures };
+}
+
 export async function deskSessionChecks({ page, newBoard, check, shot, auditScreen }) {
   await page.s('Emulation.setFocusEmulationEnabled', { enabled: true });
   // Use one board per session time. The quiet Joel case only changes Results.
@@ -303,18 +351,10 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
         DESKS.every(id => r.desks[id].bars.length === 10 && r.desks[id].bars.every((x, i) => x.href === want.bars[id][i].href && x.today === want.bars[id][i].today)), facts);
       check('M4', `${tag}: each bar is Results’ Day figure for its desk, today’s the desk’s live Today`,
         DESKS.every(id => r.desks[id].bars.every((x, i) => x.name === want.bars[id][i].name && x.text === want.bars[id][i].label)), facts);
-      // Own scale, sign colours, from one zero line: gains end on it, losses start on it.
-      const scale = DESKS.map(id => {
-        const d = r.desks[id], ws = want.bars[id];
-        const gains = d.bars.filter((x, i) => ws[i].units > 0n), losses = d.bars.filter((x, i) => ws[i].units < 0n);
-        const tall = Math.max(0, ...gains.map(x => x.bar.h)) + Math.max(0, ...losses.map(x => x.bar.h));
-        return { id, tall, zero: d.zero?.t, tones: d.bars.map((x, i) => [x.tone, String(ws[i].units)]),
-          ok: d.bars.every((x, i) => { const u = ws[i].units, tone = u === null ? 'nx' : u > 0n ? 'gain' : u < 0n ? 'loss' : 'flat';
-            return x.tone.split(' ').includes(tone) && (u > 0n ? Math.abs(x.bar.b - d.zero.t) <= 0.6 : u < 0n ? Math.abs(x.bar.t - d.zero.t) <= 0.6 : true); }) && Math.abs(tall - 50) <= 1 };
-      });
+      const scale = DESKS.map(id => sessionScale(id, r.desks[id], want.bars[id]));
       check('M4', `${tag}: every card is on its own scale, sign-coloured, from its zero line`, scale.every(s => s.ok), scale);
       if (live) {
-        const todays = DESKS.map(id => { const x = r.desks[id].bars.at(-1); return { id, tone: x.tone, h: x.bar.h, alpha: alpha(x.fill), ring: x.ring, label: x.label, keep: x.keep }; });
+        const todays = DESKS.map(id => { const x = r.desks[id].bars.at(-1); return { id, tone: x.tone, h: x.bar?.h, alpha: alpha(x.fill), ring: x.ring, label: x.label, keep: x.keep }; });
         check('M4', `${tag}: today’s bar is filled at 60 % with an outline, at least 3 px, and keeps its label outside`,
           todays.every(t => /\blive\b/.test(t.tone) && t.h >= 2.95 && Math.abs(t.alpha - 0.6) <= 0.02 && /inset/.test(t.ring) && t.keep && t.label && !t.label.inside), todays);
       } else {
@@ -327,16 +367,17 @@ export async function deskSessionChecks({ page, newBoard, check, shot, auditScre
         const d = r.desks[id], ws = want.bars[id], seen = d.bars.filter(x => x.label);
         const placed = d.bars.every((x, i) => {
           if (!x.label) return true;
+          if (!x.bar || !d.zero) return false;
           const L = x.label, mid = (x.bar.l + x.bar.r) / 2;
           if (L.inside) return L.l >= x.bar.l - 0.5 && L.r <= x.bar.r + 0.5 && L.t >= x.bar.t - 0.5 && L.b <= x.bar.b + 0.5;
-          return Math.abs((L.l + L.r) / 2 - mid) <= 1 && (ws[i].units > 0n ? L.t >= d.zero.b - 0.5 : L.b <= d.zero.t + 0.5);
+          return Math.abs((L.l + L.r) / 2 - mid) <= 1 && (sessionTone(ws[i].units) === 'gain' ? L.t >= d.zero.b - 0.5 : L.b <= d.zero.t + 0.5);
         });
         const clashes = [];
         for (let i = 0; i < seen.length; i++) for (let j = i + 1; j < seen.length; j++) if (overlap(seen[i].label, seen[j].label) > 0.5) clashes.push([seen[i].text, seen[j].text]);
         // A bar without a figure (a dashed outline) has no value to label.
-        const boxWidth = d.box.w, all = d.bars.every((x, i) => x.label || ws[i].units === null);
+        const boxWidth = d.box?.w, all = d.bars.every((x, i) => x.label || ws[i].units === null);
         return { id, placed, clashes, kept: d.bars.every(x => !x.keep || x.label), all, need: d.need, boxWidth,
-          ok: placed && !clashes.length && d.bars.every(x => !x.keep || x.label) && (boxWidth <= d.need - 0.02 || all) };
+          ok: placed && !clashes.length && d.bars.every(x => !x.keep || x.label) && Number.isFinite(boxWidth) && (boxWidth <= d.need - 0.02 || all) };
       });
       check('M4', `${tag}: every bar carries its value inside or across zero, labels never collide, and the extremes and today keep theirs`, labels.every(l => l.ok), labels);
       // The craft audit with the bars drawn (the 390 px audit is the phone reference).

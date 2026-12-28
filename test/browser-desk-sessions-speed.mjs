@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { decimalUnits } from '../contracts/decimal.mjs';
 import { NOW, scenario } from '../scripts/browser/board.mjs';
 import { createResultsFixtures } from '../scripts/browser/results.mjs';
 import { clickDeskDisclosures, launchDeskBrowser, phoneAccountInView } from '../scripts/browser/desk-disclosures.mjs';
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
 import './fixtures/preview-dom.mjs';
 
-const { quietJoelResults, readSessionView, sameAddress, sessionViews, touchChecks } = await import('../scripts/browser/desk-sessions.mjs');
+const { quietJoelResults, readSessionView, sameAddress, SESSIONS, sessionScale, sessionViews, touchChecks } = await import('../scripts/browser/desk-sessions.mjs');
 const { brokenJourneyTotalsOk } = await import('../scripts/browser/desk-checks.mjs');
 
 test('Desk names a malformed disclosure and restores both scroll axes after a failed scroll', async () => {
@@ -128,6 +129,125 @@ test('Desk checks stale bars once at 1440 light, between the last live desktop a
   assert.deepEqual(views[index].staleAfter, { viewport: VIEWPORTS[0], theme: 'light', reload: false });
   assert.equal(views[index + 1].reload, true);
   assert.ok(!sessionViews(false).some(view => view.staleAfter));
+});
+
+// Hand-set CSS pixels relative to the box. Only the expected sessions supply
+// amounts and Today state, as in expectedSessions().
+function scaleSample(zero, rows, live = false) {
+  const y = 247.375;
+  const rect = (top, h) => ({ t: y + top, b: y + top + h, h });
+  const want = rows.map(([amount], i) => ({
+    day: SESSIONS.at(i - rows.length), units: amount === null ? null : decimalUnits(amount), today: live && i === rows.length - 1,
+  }));
+  const bars = rows.map(([, tone, top, h]) => ({ tone, bar: rect(top, h) }));
+  return { desk: { box: rect(0, 76), zero: rect(zero, 1), bars }, want };
+}
+
+function mixedScale(live) {
+  return live ? scaleSample(43, [
+    ['6', 'gain', 13, 30], ['2', 'gain', 33, 10], ['-4', 'loss', 43, 20], ['-1', 'loss live', 43, 5],
+  ], true) : scaleSample(33, [
+    ['4', 'gain', 13, 20], ['2', 'gain', 23, 10], ['-6', 'loss', 33, 30], ['-1', 'loss', 33, 5],
+  ]);
+}
+
+for (const live of [true, false]) for (const [index, sign] of [[1, 'gain'], [3, 'loss']]) {
+  test(`Desk M4 ${live ? 'live' : 'before open'} rejects a stretched interior ${sign} with unchanged extrema and attachment`, () => {
+    const { desk, want } = mixedScale(live), id = live ? 'joe' : 'joel';
+    assert.equal(sessionScale(id, desk, want).ok, true);
+    const { bar } = desk.bars[index];
+    bar.h += 6;
+    if (sign === 'gain') bar.t -= 6;
+    else bar.b += 6;
+    const result = sessionScale(id, desk, want);
+    assert.equal(result.observed.tall, 50);
+    assert.equal(sign === 'gain' ? bar.b : bar.t, desk.zero.t);
+    assert.equal(result.ok, false);
+    const { failures } = JSON.parse(JSON.stringify(result));
+    assert.equal(failures.length, 1);
+    const [bad] = failures;
+    assert.deepEqual([result.id, bad.i, bad.day, bad.units], [id, index, want[index].day, String(want[index].units)]);
+    assert.equal(bad.expected.h, sign === 'gain' ? 10 : 5);
+    assert.equal(bad.observed.h, bar.h);
+    assert.equal(bad.observed.t, bar.t - desk.box.t);
+    assert.equal(bad.observed.b, bar.b - desk.box.t);
+  });
+}
+
+test('Desk M4 includes live Today in the range and floors both signs at half a cent', () => {
+  for (const { desk, want } of [
+    scaleSample(63, [['1', 'gain', 53, 10], ['0.005', 'gain', 60, 3], ['5', 'gain live', 13, 50]], true),
+    scaleSample(13, [['-5', 'loss', 13, 50], ['-0.005', 'loss', 13, 3], ['-1', 'loss', 13, 10]]),
+    // A very small loss can itself be the negative extreme.
+    scaleSample(62.5, [['9.9', 'gain', 13, 49.5], ['-0.1', 'loss live', 62.5, 3]], true),
+  ]) {
+    assert.equal(sessionScale('j', desk, want).ok, true);
+    const { bar, tone } = desk.bars[1];
+    bar.h = 2;
+    if (tone === 'gain') bar.t++;
+    else bar.b--;
+    assert.equal(sessionScale('j', desk, want).ok, false);
+  }
+});
+
+test('Desk M4 centres historical, live and missing markers, using raw sub-cent amounts for the range', () => {
+  for (const { desk, want } of [
+    scaleSample(38, [[null, 'nx', 29, 18], ['0', 'flat', 37, 2]]),
+    scaleSample(38, [['0', 'flat', 37, 2], [null, 'nx', 29, 18]], true),
+    scaleSample(43, [['0.0048', 'flat', 42, 2], ['-0.0032', 'flat live', 41.5, 3]], true),
+  ]) {
+    assert.equal(sessionScale('joel', desk, want).ok, true);
+    for (const { bar } of desk.bars) {
+      bar.t += 0.5;
+      bar.b += 0.5;
+      assert.equal(sessionScale('joel', desk, want).ok, false);
+      bar.t -= 0.5;
+      bar.b -= 0.5;
+    }
+  }
+});
+
+test('Desk M4 tolerates two rounded subpixel lengths at the bottom, but checks each edge and height', () => {
+  // The middle top (25.445) and height (12.445) both round down to a
+  // tenth, then to 1/64 px. Their sum is over 0.1 px short of zero.
+  const { desk, want } = scaleSample(37.890625, [
+    ['49.78', 'gain', 13, 24.890625], ['24.89', 'gain', 25.390625, 12.390625], ['-50.22', 'loss', 37.890625, 25.09375],
+  ]);
+  const clean = sessionScale('joe', desk, want);
+  assert.equal(clean.ok, true, JSON.stringify(clean));
+  for (const edge of ['t', 'b', 'h']) {
+    const bad = structuredClone(desk);
+    bad.bars[1].bar[edge] += 0.4;
+    assert.equal(sessionScale('joe', bad, want).ok, false, edge);
+  }
+});
+
+test('Desk M4 anchors zero to the box even if every signed bar moves along with it', () => {
+  const { desk, want } = mixedScale(true);
+  for (const r of [desk.zero, ...desk.bars.map(x => x.bar)]) {
+    r.t += 4;
+    r.b += 4;
+  }
+  const result = sessionScale('joe', desk, want);
+  assert.equal(result.ok, false);
+  assert.deepEqual([result.expected.zero, result.observed.line.t, result.observed.tall], [43, 47, 50]);
+  assert.equal(result.failures.length, want.length);
+});
+
+test('Desk M4 rejects malformed measurements and preserves JSON diagnostics for the other bars', () => {
+  for (const corrupt of [
+    d => { d.box = null; }, d => { d.box.h = 75; }, d => { d.box.t = NaN; },
+    d => { d.zero = null; }, d => { d.zero.t = Infinity; }, d => { d.zero.t += 0.25; d.zero.b += 0.25; },
+    d => { d.bars.pop(); }, d => { d.bars[1] = null; }, d => { d.bars = null; },
+    d => { d.bars[1].bar = null; }, d => { delete d.bars[1].bar.t; }, d => { d.bars[1].bar.b = -Infinity; },
+    d => { d.bars[1].bar.h = NaN; }, d => { d.bars[1].bar.h = '10'; }, d => { d.bars[1].tone = 'loss'; },
+  ]) {
+    const { desk, want } = mixedScale(false);
+    corrupt(desk);
+    const result = sessionScale('joel', desk, want);
+    assert.equal(result.ok, false, String(corrupt));
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), result);
+  }
 });
 
 test('Desk reuses settled loads, settles resizes and waits for late layouts before measuring', async () => {
