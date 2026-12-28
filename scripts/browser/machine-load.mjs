@@ -200,6 +200,36 @@ export function assessBudgetCheck(name, conditions, row, timingKeys, { sampleLoa
   return verdict;
 }
 
+// Keep the full precision of both sides of a timing boundary.
+const validDuration = ms => Number.isFinite(ms) && ms >= 0;
+const durationCell = ms => validDuration(ms) ? String(ms) : 'unavailable';
+
+function longTaskCell(tasks) {
+  if (!Array.isArray(tasks)) return 'unavailable';
+  if (!tasks.length) return 'none';
+  let worst = 0;
+  for (const ms of tasks) {
+    if (!validDuration(ms)) return 'unavailable';
+    worst = Math.max(worst, ms);
+  }
+  return String(worst);
+}
+
+function attemptTimings(name, row) {
+  const limits = row.limitMs;
+  const pair = (worst, limit) => `${durationCell(worst)}/${durationCell(limit)}`;
+  const render = name === 'Results' ? `switch=${pair(row.switchWorst, limits?.patchMs)}`
+    : row.phase === 'live' ? `deskPatch=${pair(row.deskWorst, limits?.patchMs)}, historyRender=${pair(row.historyWorst, limits?.historyMs)}`
+    : `historyRender=${pair(row.renderWorst, limits?.historyMs)}`;
+  return `worst/limit (ms): ${render}, longTask=${longTaskCell(row.longTasks)}/${durationCell(limits?.taskMs)}`;
+}
+
+// Keep the usual two decimal places unless rounding could hide a threshold crossing.
+function endLoadCell(load) {
+  const cell = loadCell(load);
+  return cell === 'unavailable' || Number(cell) === load ? cell : String(load);
+}
+
 // Print independently of the report tables, including clean first attempts.
 export function budgetAttemptLine(name, row) {
   const m = row.machineLoad, p = row.probe, w = row.quietWait;
@@ -209,13 +239,15 @@ export function budgetAttemptLine(name, row) {
     `budgetBeforeSeconds=${ms(w.budgetBeforeSeconds)}, budgetAfterSeconds=${ms(w.budgetAfterSeconds)}, skipped=${w.skipped ? 'yes' : 'no'}`,
     `skipReason=${w.skipReason ?? 'none'}, budgetState=${w.budgetState ?? 'unavailable'}`,
     `refundBudgetState=${w.refundBudgetState ?? 'unavailable'}, refundReason=${w.refundReason ?? 'none'}`,
+    `endLoad1=${endLoadCell(w.endLoad1)}`,
   ].join(', ') : 'not needed';
   return [
     `Budget attempt: ${name} ${row.viewport}px`, `phase: ${row.phase}`, `attempt: ${row.attempt}`,
+    attemptTimings(name, row),
     `reference probe: layout/JS=${probeCell(row)} ms, median=${ms(row.probeMs)} ms, min=${ms(p?.minMs)} ms, max=${ms(p?.maxMs)} ms, reps=${p?.reps ?? 'unavailable'}`,
     `CPU: logical=${m?.cpuCount ?? 'unavailable'}, availableParallelism=${m?.availableParallelism ?? 'unavailable'}, cpusAllowed=${m?.cpusAllowed ?? 'unavailable'}, cgroup=${m?.cgroup ?? 'unavailable'}, cpuMax=${m?.cpuMax ?? 'unavailable'}`,
     `load1=${loadCell(m?.loadavg?.[0])}`, `quietWait: ${quiet}`,
-  ].join('; ').replace(/[\r\n]/g, ' ');
+  ].join('; ').replace(/[\r\n|]/g, ' ');
 }
 
 export function machineLoadTable(traces, lock = process.env) {

@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { waitForQuietHost, machineLoadTable, quietWaitCells } from '../scripts/browser/machine-load.mjs';
+import { budgetAttemptLine, waitForQuietHost, machineLoadTable, quietWaitCells } from '../scripts/browser/machine-load.mjs';
 import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
 
 // These synthetic files belong only to this test. Clean them up even on
@@ -36,6 +36,79 @@ function host(samples, parallelism = () => 26) {
     sleep: async ms => { sleeps.push(ms); elapsed += ms; },
   } };
 }
+
+test('budget attempt log shows only the measured phase and applied limits on both attempts', () => {
+  const sample = {
+    viewport: '1024', limitMs: { patchMs: 38.5, historyMs: 131.25, taskMs: 120 },
+    longTasks: [62, 123.75, 53], startupLongTasks: [800], setupLongTasks: [900],
+    workerRead: 701, workerWorst: 702, accountWorst: 703,
+    offendingTasks: [{ duration: 999, attribution: [{ containerId: 'private-id' }], events: ['private-event'] }],
+    page: 'private-page|\n', runSource: { host: 'private-host' },
+    probeMs: 200, probe: { layoutMedianMs: 110, jsMedianMs: 90, minMs: 180, maxMs: 220, reps: 7 },
+    machineLoad: { cpuCount: 8, availableParallelism: 6, cpusAllowed: '0-5', cgroup: '/job', cpuMax: 'max 100000', loadavg: [35.66] },
+  };
+  const wait = { waitedSeconds: 300, quiet: false, threshold: 3, startLoad1: 40.82, endLoad1: 3.00001,
+    budgetBeforeSeconds: 300, budgetAfterSeconds: 0, skipped: false, budgetState: 'existing', refundBudgetState: 'existing' };
+  const waitText = 'waitedSeconds=300.0, quiet=no, threshold=3, startLoad1=40.82, budgetBeforeSeconds=300.0, budgetAfterSeconds=0.0, skipped=no, '
+    + 'skipReason=none, budgetState=existing, refundBudgetState=existing, refundReason=none, endLoad1=3.00001';
+  for (const [name, phase, measurements, render] of [
+    ['Board', 'cold 9000 points', { renderWorst: 132.5 }, 'historyRender=132.5/131.25'],
+    ['Board', 'live', { deskWorst: 42, historyWorst: 103 }, 'deskPatch=42/38.5, historyRender=103/131.25'],
+    ['Results', 'results', { switchWorst: 31 }, 'switch=31/38.5'],
+  ]) {
+    for (const attempt of [1, 2]) {
+      const row = { ...sample, phase, ...measurements, attempt, quietWait: attempt === 2 ? wait : null };
+      const before = structuredClone(row);
+      const line = budgetAttemptLine(name, row);
+      assert.deepEqual(row, before);
+      assert.equal(line, `Budget attempt: ${name} 1024px; phase: ${phase}; attempt: ${attempt}; `
+        + `worst/limit (ms): ${render}, longTask=123.75/120; `
+        + 'reference probe: layout/JS=110.0 / 90.0 ms, median=200.0 ms, min=180.0 ms, max=220.0 ms, reps=7; '
+        + 'CPU: logical=8, availableParallelism=6, cpusAllowed=0-5, cgroup=/job, cpuMax=max 100000; '
+        + `load1=35.66; quietWait: ${attempt === 1 ? 'not needed' : waitText}`);
+    }
+  }
+});
+
+test('budget attempt log keeps close crossings, empty task lists and measured zero distinct', () => {
+  for (const [switchWorst, patchMs, longTasks, expected] of [
+    [35, 40, [], 'switch=35/40, longTask=none/125'],
+    [35, 30, [], 'switch=35/30, longTask=none/125'],
+    [40.00000000000001, 40, [], 'switch=40.00000000000001/40, longTask=none/125'],
+    [40, 40.00000000000001, [125.00001], 'switch=40/40.00000000000001, longTask=125.00001/125'],
+    [0, 40, [0], 'switch=0/40, longTask=0/125'],
+  ]) {
+    const line = budgetAttemptLine('Results', { viewport: '1024', phase: 'results', attempt: 1,
+      switchWorst, longTasks, limitMs: { patchMs, taskMs: 125 } });
+    assert.ok(line.includes(`worst/limit (ms): ${expected};`), line);
+    assert.match(line, /quietWait: not needed$/);
+  }
+});
+
+test('budget attempt log marks missing or invalid evidence unavailable without coercion or partial maxima', () => {
+  const row = { viewport: '390', phase: 'live', attempt: 2, deskWorst: 0, quietWait: { endLoad1: 0 } };
+  for (const longTasks of [undefined, null, {}, '12', 0, Array(1)]) {
+    const line = budgetAttemptLine('Board', { ...row, longTasks });
+    assert.ok(line.includes('deskPatch=0/unavailable, historyRender=unavailable/unavailable, longTask=unavailable/unavailable;'));
+    assert.match(line, /endLoad1=0\.00$/);
+  }
+  for (const bad of [undefined, null, NaN, Infinity, -1, false, '42', { duration: 99, id: 'private' }]) {
+    const line = budgetAttemptLine('Board', { ...row, historyWorst: bad, longTasks: [57, bad, 80],
+      limitMs: { patchMs: bad, historyMs: 50, taskMs: bad }, quietWait: { endLoad1: bad, skipReason: 'a|b\r\nc' } });
+    assert.ok(line.includes('deskPatch=0/unavailable, historyRender=unavailable/50, longTask=unavailable/unavailable;'));
+    assert.match(line, /endLoad1=unavailable$/);
+    assert.doesNotMatch(line, /[\r\n|]|private|NaN|Infinity|\[object Object\]/);
+  }
+});
+
+test('budget attempt log finds the maximum in a large measured trace without printing the trace', () => {
+  const longTasks = Array(200_000).fill(60);
+  longTasks[190_000] = 231;
+  const row = { viewport: '1440', phase: 'results', attempt: 1, switchWorst: 35, limitMs: { patchMs: 40, taskMs: 125 } };
+  const line = budgetAttemptLine('Results', { ...row, longTasks: Object.freeze(longTasks) });
+  assert.ok(line.includes('switch=35/40, longTask=231/125;'));
+  assert.equal(line, budgetAttemptLine('Results', { ...row, longTasks: [231] }));
+});
 
 test('JOED-180 (a): busy then quiet returns at the first quiet sample with waited seconds', async () => {
   const h = host([43, 18, 13, 2]);
