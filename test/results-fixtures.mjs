@@ -12,6 +12,7 @@ import { realResultsFixtureNames, realResultsFixtures } from '../scripts/results
 import { stats } from '../scripts/benchmark-period-base.mjs';
 import { setDeploymentPins } from '../scripts/set-deployment-pins.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import './schema-references.mjs';
 
 const base = new URL('../fixtures/results/', import.meta.url);
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
