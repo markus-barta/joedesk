@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, test } from 'node:test';
 import { createContext, runInContext, Script } from 'node:vm';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
-import { probeHeaderFits } from '../scripts/browser/header-nav.mjs';
+import { checkHeaderFits } from '../scripts/browser/header-nav.mjs';
 
 // preview-dom already maps the browser time and contract URLs for Node.
 // Keep the simulated browser's address writer out of other UI tests.
@@ -273,11 +273,25 @@ test('routes: a full 50-entry browser history still pushes one place per arrival
   assert.deepEqual(walk, [linked, '#settings', home, '#desk', home], 'exact Back/Forward sequence, without duplicate canonical entries');
 });
 
+const headerFits = ['', 'word', 'word labels', 'word labels tight', 'word labels tight icons', 'word labels tight icons squeeze'];
+const phoneFits = [headerFits.at(-1)];
+const headerButton = (...selectors) => ({ visible: true, matches: selector => selectors.includes(selector) });
+
 // A content-box observer ignores padding-only growth. Resize delivery and
 // fitting take successive frames; real pixels and elementFromPoint stay in CI.
-function headerProbePage({ failAudit = false } = {}) {
-  const fits = ['', 'word', 'word labels', 'word labels tight', 'word labels tight icons', 'word labels tight icons squeeze'];
-  const header = { dataset: { fit: '' } }, buttons = [{ id: 'gear', visible: true }, { id: 'hidden-nav', visible: false }];
+function headerProbePage({ width = 1024, fits = width <= 480 ? phoneFits : headerFits, change = () => {}, faults = () => [], failAudit = false } = {}) {
+  const header = { dataset: { fit: fits[0] } };
+  const buttonsAt = fit => {
+    const buttons = {
+      desk: headerButton('[data-go="desk"]'), results: headerButton('[data-go="results"]'),
+      health: headerButton('#hdrHealth'), settings: headerButton('#settingsBtn'), theme: headerButton('#themeBtn'),
+      hidden: { ...headerButton('#hidden-nav'), visible: false },
+    };
+    buttons.desk.visible = buttons.results.visible = width > 480;
+    change(buttons, fit);
+    return buttons;
+  };
+  let buttons = buttonsAt(fits[0]);
   let cssText = '', attached = false, contentWidth = 62, pending = null;
   const audited = [];
   const style = { get textContent() { return cssText; }, set textContent(value) { cssText = value; }, remove() { attached = false; cssText = ''; } };
@@ -285,17 +299,17 @@ function headerProbePage({ failAudit = false } = {}) {
     document: {
       createElement: tag => { assert.equal(tag, 'style'); return style; },
       getElementById: id => {
-        if (id === 'hdrHealth') return buttons[0];
+        if (id === 'hdrHealth') return buttons.health ?? null;
         assert.equal(id, 'modeLabel');
         return { getBoundingClientRect: () => ({ width: 80 }) };
       },
       head: { append: node => { assert.equal(node, style); attached = true; } },
       querySelector: selector => { assert.equal(selector, '.top-in'); return header; },
-      querySelectorAll: selector => { assert.equal(selector, '.top-in button'); return buttons; },
+      querySelectorAll: selector => { assert.equal(selector, '.top-in button'); return Object.values(buttons); },
     },
-    getComputedStyle: () => ({ marginLeft: '0px', flexShrink: '0', minWidth: 'auto' }),
+    getComputedStyle: el => { assert.ok(el); return { marginLeft: '0px', flexShrink: '0', minWidth: 'auto' }; },
     requestAnimationFrame: done => queueMicrotask(() => {
-      if (pending !== null) { header.dataset.fit = pending; pending = null; }
+      if (pending !== null) { header.dataset.fit = pending; buttons = buttonsAt(pending); pending = null; }
       // 18 px padding, unchanged by width-based growth. Padding-only growth
       // leaves this observed box at 62 px and never queues a fitted step.
       const width = Number(/\bwidth:\s*([\d.]+)px/.exec(cssText)?.[1] ?? 80) - 18;
@@ -308,24 +322,106 @@ function headerProbePage({ failAudit = false } = {}) {
     __audit: {
       visible: button => button.visible,
       hits: controls => {
-        assert.deepEqual(Array.from(controls), [buttons[0]], 'audit every visible control, excluding hidden nav');
+        assert.deepEqual(Array.from(controls), Object.values(buttons).filter(b => b.visible), 'audit every visible control, excluding hidden nav');
         if (failAudit) throw new Error('hit audit failed');
         audited.push(header.dataset.fit);
-        return header.dataset.fit === 'word labels' ? [{ id: 'gear', reason: 'shared hit region' }] : [];
+        return faults(header.dataset.fit);
       },
     },
   };
-  return { fits, audited, get clean() { return !attached && cssText === '' && header.dataset.fit === ''; },
-    run: () => runInContext(`(${probeHeaderFits.toString()})()`, createContext(context)).then(structuredClone) };
+  // Run P3's serialized expression and capture its actual check and diagnostics.
+  const page = { evaluate: source => runInContext(source, createContext(context)).then(structuredClone) };
+  const run = async () => {
+    let result;
+    await checkHeaderFits(page, width, (group, name, ok, steps) => {
+      assert.equal(result, undefined, 'one check per width');
+      assert.equal(group, 'header');
+      assert.ok(name.startsWith(`${width}: growing PAPER`));
+      result = { ok, steps };
+    });
+    return result;
+  };
+  return { fits, audited, run, get clean() { return !attached && cssText === '' && header.dataset.fit === fits[0]; } };
 }
 
 test('header probe: content-box growth reaches every fitted step after resize delivery, retains hit faults and restores the header', async () => {
-  const page = headerProbePage();
-  const steps = await page.run();
+  const page = headerProbePage({ faults: fit => fit === 'word labels' ? [{ id: 'gear', reason: 'shared hit region' }] : [] });
+  const { ok, steps } = await page.run();
+  assert.equal(ok, false);
   assert.deepEqual(steps.map(s => s.fit), page.fits);
   assert.deepEqual(page.audited, page.fits);
   assert.deepEqual(steps.find(s => s.fit === 'word labels').faults, [{ id: 'gear', reason: 'shared hit region' }], 'a geometry fault cannot disappear in the probe');
   assert.ok(page.clean, 'temporary growth is removed and the resize has settled');
+});
+
+test('header probe: wide controls and a phone already at squeeze pass, but all five fit tokens are still needed', async () => {
+  for (const width of [1024, 820, 481, 480, 390]) {
+    const fits = width > 480 ? headerFits : phoneFits;
+    const page = headerProbePage({ width });
+    const { ok, steps } = await page.run();
+    assert.equal(ok, true, String(width));
+    assert.deepEqual(steps.map(s => s.fit), fits);
+    assert.deepEqual(page.audited, fits);
+    assert.ok(page.clean);
+  }
+  const incomplete = await headerProbePage({ width: 390, fits: ['word labels tight squeeze'] }).run();
+  assert.equal(incomplete.ok, false);
+});
+
+test('header probe: the same three visible phone controls fail at 481 px even if neither nav button ever appears', async () => {
+  const page = headerProbePage({ width: 481, fits: phoneFits, change: ({ desk, results }) => { desk.visible = results.visible = false; } });
+  const { ok, steps } = await page.run();
+  assert.equal(ok, false);
+  assert.deepEqual(steps[0].faults.map(f => f.selector), ['[data-go="desk"]', '[data-go="results"]']);
+});
+
+test('header probe: hiding Settings fails even at a single later fit with perfect hit regions', async () => {
+  for (const [width, hidden] of [[1024, headerFits.slice(3)], [820, ['word labels tight']], [390, phoneFits]]) {
+    const page = headerProbePage({ width, change: ({ settings }, fit) => { settings.visible = !hidden.includes(fit); } });
+    const { ok, steps } = await page.run();
+    assert.deepEqual(page.audited, page.fits);
+    assert.ok(page.clean);
+    assert.equal(ok, false, JSON.stringify(steps));
+    assert.deepEqual(steps.filter(s => s.faults.length), hidden.map(fit => ({
+      fit, faults: [{ selector: '#settingsBtn', reason: 'expected one visible button', count: 0 }],
+    })));
+  }
+});
+
+test('header probe: a missing first control fails on wide and compact layouts', async () => {
+  for (const [width, key, selector] of [[1024, 'desk', '[data-go="desk"]'], [390, 'theme', '#themeBtn'], [820, 'health', '#hdrHealth']]) {
+    const fits = width === 390 ? phoneFits : headerFits;
+    const page = headerProbePage({ width, fits, change: (buttons, fit) => { if (fit === fits[0]) delete buttons[key]; } });
+    const { ok, steps } = await page.run();
+    assert.equal(ok, false, JSON.stringify(steps));
+    assert.equal(steps[0].faults[0].selector, selector);
+    assert.deepEqual(page.audited, fits);
+    assert.ok(page.clean);
+  }
+});
+
+test('header probe: reject substituted, duplicated or shared controls even at the same count', async () => {
+  for (const [change, selectors] of [
+    [buttons => { buttons.results = headerButton('#other'); }, ['[data-go="results"]']],
+    [buttons => { buttons.theme = headerButton('#settingsBtn'); }, ['#settingsBtn', '#themeBtn']],
+    [buttons => { buttons.desk = headerButton('#other'); buttons.health = headerButton('#hdrHealth', '[data-go="desk"]'); }, ['#hdrHealth']],
+    [buttons => { buttons.extra = headerButton('#themeBtn'); }, ['#themeBtn']],
+  ]) {
+    const { ok, steps } = await headerProbePage({ width: 820, change }).run();
+    assert.equal(ok, false, JSON.stringify(steps));
+    for (const step of steps) assert.deepEqual(step.faults.map(f => f.selector), selectors);
+  }
+});
+
+test('header probe: a missing button and every geometry fault are reported together', async () => {
+  const geometry = [{ id: 'themeBtn', reason: 'shared hit region' }, { id: 'hdrHealth', reason: 'too small' }];
+  const page = headerProbePage({ width: 390, change: buttons => { buttons.settings.visible = false; },
+    faults: () => structuredClone(geometry) });
+  const { ok, steps } = await page.run();
+  assert.equal(ok, false);
+  assert.deepEqual(steps[0].faults.slice(0, 2), geometry);
+  assert.deepEqual(steps[0].faults.slice(2).map(f => f.selector), ['#settingsBtn']);
+  assert.ok(page.clean);
 });
 
 test('header probe: an audit failure still removes temporary growth', async () => {

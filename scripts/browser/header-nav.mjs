@@ -131,15 +131,19 @@ export async function reloadHeaderRoute(page) {
 }
 
 // Serialized into the page; Node exercises the same probe without a browser.
-export async function probeHeaderFits() {
+export async function probeHeaderFits(viewportWidth) {
   const style = document.createElement('style'), seen = new Map();
   const width = document.getElementById('modeLabel').getBoundingClientRect().width;
   const health = document.getElementById('hdrHealth');
+  // Only the two reading screens move to the bottom bar on phones.
+  const required = viewportWidth <= 480 ? [] : ['[data-go="desk"]', '[data-go="results"]'];
+  required.push('#hdrHealth', '#settingsBtn', '#themeBtn');
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
   // Growing PAPER first consumes the light's auto margin and, on narrow
   // screens, its flexible width down to min-width. Stay on the 8 px grid
   // and stop short of overflow so we still audit the first width of each fit.
   const nextStep = () => {
+    if (!health) return 8; // No free space to measure when the light is missing.
     const css = getComputedStyle(health);
     const px = value => value.endsWith('px') ? parseFloat(value) : 0;
     const flexible = Number(css.flexShrink) > 0 && css.minWidth.endsWith('px')
@@ -160,7 +164,19 @@ export async function probeHeaderFits() {
       const fit = document.querySelector('.top-in').dataset.fit;
       if (!seen.has(fit)) {
         const styles = new Map();
-        seen.set(fit, __audit.hits([...document.querySelectorAll('.top-in button')].filter(el => __audit.visible(el, styles))));
+        const buttons = [...document.querySelectorAll('.top-in button')].filter(el => __audit.visible(el, styles));
+        const faults = [...__audit.hits(buttons)];
+        // Each required selector must have its own visible button at this fit.
+        const matched = new Map();
+        for (const selector of required) {
+          const matches = buttons.filter(button => button.matches(selector));
+          if (matches.length !== 1) {
+            faults.push({ selector, reason: 'expected one visible button', count: matches.length });
+          } else if (matched.has(matches[0])) {
+            faults.push({ selector, reason: 'same button as ' + matched.get(matches[0]) });
+          } else matched.set(matches[0], selector);
+        }
+        seen.set(fit, faults);
       }
       if (fit.split(' ').includes('squeeze')) break;
     }
@@ -168,6 +184,12 @@ export async function probeHeaderFits() {
   } finally {
     style.remove(); await frame(); await frame();
   }
+}
+
+export async function checkHeaderFits(page, width, check) {
+  const steps = await page.evaluate(`(${probeHeaderFits.toString()})(${width})`);
+  check('header', `${width}: growing PAPER walks the header through its fitted steps (${steps.map(s => s.fit || 'none').join(' · ')}); at every step each control's real hit region is whole, 44 px each way and shared with no neighbour`,
+    ['word', 'labels', 'tight', 'icons', 'squeeze'].every(step => steps.some(s => s.fit.split(' ').includes(step))) && steps.every(s => !s.faults.length), steps);
 }
 
 export async function headerNavChecks({ page, newBoard, check, shot }) {
@@ -366,8 +388,6 @@ export async function headerNavChecks({ page, newBoard, check, shot }) {
   // neighbour (36 px desktop buttons, 44 px tablet and phone buttons).
   for (const [width, mobile] of [[1024, false], [820, false], [390, true]]) {
     await headerDesk({ name: String(width), width, height: 900, mobile }, 'light');
-    const steps = await page.evaluate(`(${probeHeaderFits.toString()})()`);
-    check('header', `${width}: growing PAPER walks the header through its fitted steps (${steps.map(s => s.fit || 'none').join(' · ')}); at every step each control's real hit region is whole, 44 px each way and shared with no neighbour`,
-      ['word', 'labels', 'tight', 'icons', 'squeeze'].every(step => steps.some(s => s.fit.split(' ').includes(step))) && steps.every(s => !s.faults.length), steps);
+    await checkHeaderFits(page, width, check);
   }
 }
