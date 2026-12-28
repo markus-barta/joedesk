@@ -2,14 +2,18 @@
 // stored the page follows the system; the header button remembers its choice.
 export const THEME_KEY = 'joe-board-theme-v1';
 const explicit = mode => mode === 'light' || mode === 'dark';
-let unsaved = null;
+let choseSystem = false;
 
 export function storedTheme() {
-  // Storage may still return the old preference after refusing a write.
-  if (unsaved) return unsaved;
-  let mode;
-  try { mode = localStorage.getItem(THEME_KEY); } catch { mode = document.documentElement.dataset.theme; }
-  return explicit(mode) ? mode : 'system';
+  // Another tab can change storage without changing this page. System
+  // removes the root attribute, so distinguish it from no choice yet.
+  const applied = globalThis.document?.documentElement?.dataset?.theme;
+  if (explicit(applied)) return applied;
+  if (choseSystem) return 'system';
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return explicit(saved) ? saved : 'system';
+  } catch { return 'system'; }
 }
 export function mediaQuery(query) {
   try { return globalThis.matchMedia?.(query); } catch { return null; }
@@ -23,8 +27,9 @@ export function resolvedTheme() {
 export function setTheme(mode) {
   if (!explicit(mode) && mode !== 'system') return;
   const root = document.documentElement;
-  if (mode === 'system') delete root.dataset.theme; else root.dataset.theme = mode;
-  try { localStorage.setItem(THEME_KEY, mode); unsaved = null; } catch { unsaved = mode; }
+  choseSystem = mode === 'system';
+  if (choseSystem) delete root.dataset.theme; else root.dataset.theme = mode;
+  try { localStorage.setItem(THEME_KEY, mode); } catch { /* Keep the choice on this page. */ }
   syncThemeButton();
 }
 export function syncThemeButton() {
