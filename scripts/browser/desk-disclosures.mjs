@@ -63,6 +63,22 @@ export function deskRects(page, selectors) {
   return page.evaluate(`(${readDeskRects})(${JSON.stringify(selectors)})`);
 }
 
+const moneyKeys = ['j', 'joe', 'joel', 'account'];
+
+// Match the audit's half-pixel minimum. Only horizontal placement is
+// viewport-relative: a collapsed desk can be below the fold.
+function onPhone(box, width) {
+  const span = (start, end, size) => [start, end, size].every(Number.isFinite) &&
+    size >= 0.5 && end > start && Math.abs(end - start - size) <= 0.5;
+  return box?.painted === true && span(box.left, box.right, box.width) && span(box.top, box.bottom, box.height) &&
+    box.left >= -0.5 && box.right <= width + 0.5 && box.right > 0 && box.left < width;
+}
+
+function inside(box, owner) {
+  return box.left >= owner.left - 0.5 && box.right <= owner.right + 0.5 &&
+    box.top >= owner.top - 0.5 && box.bottom <= owner.bottom + 0.5;
+}
+
 // JOED-157: the household summary names its faulty desks. The complete
 // reason is stated once across its independent figures, in the title and
 // accessible text; a short first-figure warning need not repeat that reason.
@@ -70,13 +86,14 @@ export function collapsedMoneySummariesOk(snapshot, neutral) {
   const { controls, horizontal } = snapshot ?? {};
   if (!Array.isArray(controls) || !Number.isFinite(horizontal?.inner) ||
       !Number.isFinite(horizontal.scroll) || horizontal.scroll <= 0 || horizontal.scroll > horizontal.inner) return false;
-  const keys = ['j', 'joe', 'joel', 'account'];
-  const missing = new Set(keys);
+  const missing = new Set(moneyKeys);
   const reason = neutral ? 'not exact' : 'not reported by the broker';
   for (const c of controls) {
     if (typeof c?.key !== 'string') return false;
-    if (!keys.includes(c.key)) continue;
+    if (!moneyKeys.includes(c.key)) continue;
     if (!missing.delete(c.key)) return false;
+    if (![c, c.labelBox, c.svgBox, c.useBox].every(box => onPhone(box, horizontal.inner)) ||
+        !inside(c.labelBox, c) || !inside(c.svgBox, c) || !inside(c.useBox, c.svgBox)) return false;
     const warning = c.key === 'account' ? `Open result: ${neutral ? 'not exact' : 'unavailable for J, Joe and Joel'}`
       : `Today: ${neutral ? 'not exact' : 'unavailable · not reported by the broker'}`;
     if (c.hidden !== true || c.visible !== false || c.expanded !== 'false' || c.warning !== warning ||
@@ -142,14 +159,47 @@ export async function phoneAccountInView(page) {
 
 export async function phoneDeskSnapshot(page) {
   return page.evaluate(`(() => {
-    const styles = new Map(), visible = el => __audit.visible(el, styles);
-    const rect = e => { const r = e.getBoundingClientRect(); return { top: r.top + scrollY, bottom: r.bottom + scrollY, height: r.height, left: r.left, right: r.right }; };
+    // Reuse the boxes horizontal() already reads in this synchronous scan.
+    const scan = __audit.screenScan(), visible = el => !!el && scan.visible(el);
+    const moneyKeys = ${JSON.stringify(moneyKeys)};
+    const pageY = y => Number.isFinite(y) ? y + scrollY : null;
+    const bounds = r => ({ top: pageY(r.top), bottom: pageY(r.bottom), height: r.height, left: r.left, right: r.right });
+    const rect = e => bounds(scan.rect(e));
+    const paintedBox = el => {
+      if (!el) return null;
+      const box = scan.rect(el);
+      return { ...bounds(box), width: box.width, painted: visible(el) && !el.closest('.vh') };
+    };
+    const onlyChild = (parent, selector) => {
+      const nodes = parent?.querySelectorAll(selector);
+      return nodes?.length === 1 && nodes[0].parentElement === parent && nodes[0].isConnected ? nodes[0] : null;
+    };
+    const warning = (label, reason, use) => ({
+      warning: label?.innerText ?? '', detail: label?.title ?? '', accessible: reason?.textContent ?? '',
+      icon: use?.getAttribute('href') ?? null,
+    });
+    const readControl = e => {
+      const key = e.dataset.deskDisclosure, expanded = e.getAttribute('aria-expanded');
+      const body = document.getElementById(e.getAttribute('aria-controls'));
+      const state = { key, expanded, hidden: body?.hidden, visible: visible(body) };
+      const branch = expanded === 'false' && moneyKeys.includes(key) &&
+        onlyChild(onlyChild(e, '.disclosure-warning'), '.collapsed-summary');
+      if (!branch) {
+        return { ...rect(e), ...state, ...warning(e.querySelector('.summary-text'),
+          e.querySelector('.disclosure-warning .vh'), e.querySelector('.disclosure-warning use')) };
+      }
+      // The collapsed branch uses display:contents. Measure its own ellipsized
+      // label and painted SVG, keeping the full accessible reason separate.
+      const label = onlyChild(branch, '.summary-text'), svg = onlyChild(branch, 'svg'), use = onlyChild(svg, 'use');
+      return { ...paintedBox(e), ...state, ...warning(label, onlyChild(branch, '.vh'), use),
+        labelBox: paintedBox(label), svgBox: paintedBox(svg), useBox: paintedBox(use) };
+    };
     const controls = [...document.querySelectorAll('[data-desk-disclosure]')];
     const rows = [...document.querySelectorAll('.desk-row')];
     return {
       phone: matchMedia('(max-width: 480px)').matches,
       width: innerWidth, height: innerHeight, pageHeight: document.documentElement.scrollHeight,
-      horizontal: __audit.horizontal(), header: rect(document.querySelector('header.top')),
+      horizontal: scan.horizontal(), header: rect(document.querySelector('header.top')),
       bottomBar: rect(document.querySelector('.bottom-nav')),
       primary: [...document.querySelectorAll('#heroL .primary')].map(e => ({ ...rect(e), euros: e.querySelector('.display').innerText, pct: e.querySelector('.pct-slot').innerText })),
       sentence: rect(document.querySelector('#heroL .say')),
@@ -168,10 +218,7 @@ export async function phoneDeskSnapshot(page) {
         contentBottom: (() => { const w = e.querySelector('.disclosure-warning'); return rect(visible(w) ? w : e.querySelector('.compact-figure')).bottom; })(),
         values: [...e.querySelectorAll('.compact-figure')].map(v => v.querySelector('.bn').innerText),
         detailValues: [...document.querySelectorAll('#detail-' + e.dataset.deskDisclosure + ' .dnums .v .bn')].filter((v, i) => i !== 1).map(v => v.textContent) })),
-      controls: controls.map(e => { const body = document.getElementById(e.getAttribute('aria-controls')), summary = e.querySelector('.summary-text');
-        return { ...rect(e), key: e.dataset.deskDisclosure, expanded: e.getAttribute('aria-expanded'), hidden: body.hidden, visible: visible(body),
-          warning: summary?.innerText ?? '', detail: summary?.title ?? '', accessible: e.querySelector('.disclosure-warning .vh')?.textContent ?? '',
-          icon: e.querySelector('.disclosure-warning use')?.getAttribute('href') ?? null }; }),
+      controls: controls.map(readControl),
     };
   })()`);
 }

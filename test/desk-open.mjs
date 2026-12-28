@@ -116,9 +116,11 @@ test('Desk browser isolates temporary downloads until exit and cleans up failed 
 });
 
 test('collapsed money checks fail closed on missing controls, visibility or viewport data', () => {
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height, painted: true });
   const controls = ['j', 'joe', 'joel', 'account'].map(key => {
     const warning = key === 'account' ? 'Open result: not exact' : 'Today: not exact';
-    return { key, warning, detail: warning, accessible: warning, icon: '#i-info', hidden: true, visible: false, expanded: 'false' };
+    return { key, warning, detail: warning, accessible: warning, icon: '#i-info', hidden: true, visible: false, expanded: 'false',
+      ...box(14, 900, 362, 66), labelBox: box(40, 944, 326, 14), svgBox: box(24, 945, 12, 12), useBox: box(25.5, 946.5, 9, 9) };
   });
   const horizontal = { inner: 390, scroll: 390 };
   assert.equal(collapsedMoneySummariesOk({ controls, horizontal }, true), true);
@@ -126,7 +128,17 @@ test('collapsed money checks fail closed on missing controls, visibility or view
     { controls, horizontal: { inner: '390', scroll: '390' } }]) {
     assert.equal(collapsedMoneySummariesOk(bad, true), false);
   }
-  for (const change of [{ detail: null }, { visible: undefined }, { hidden: 'false' }, { key: 'joe' }]) {
+  for (const change of [{ detail: null }, { visible: undefined }, { hidden: 'false' }, { key: 'joe' },
+    { painted: undefined }, { width: NaN }, { bottom: 900 }, { left: -2 }, { expanded: 'true' }]) {
     assert.equal(collapsedMoneySummariesOk({ controls: controls.with(0, { ...controls[0], ...change }), horizontal }, true), false);
+  }
+  for (const name of ['labelBox', 'svgBox', 'useBox']) {
+    const part = controls[0][name];
+    for (const invalid of [undefined, null, {}, { ...part, painted: 'true' }, { ...part, painted: false },
+      { ...part, left: null }, { ...part, top: -Infinity }, { ...part, right: NaN }, { ...part, bottom: undefined },
+      { ...part, width: '12' }, { ...part, height: 0 }, { ...part, right: part.left - 1 }, { ...part, width: part.width + 2 }]) {
+      const bad = controls.with(0, { ...controls[0], [name]: invalid });
+      assert.equal(collapsedMoneySummariesOk({ controls: bad, horizontal }, true), false, name);
+    }
   }
 });
