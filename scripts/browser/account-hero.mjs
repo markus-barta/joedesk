@@ -8,6 +8,7 @@
 // first-visit hint, remembered; on wider screens the overview strip, on a
 // phone Account details and no strip. A range change moves nothing.
 // The page runs with reduced motion (configure), so every jump lands at once.
+import { accountScenario, NOW } from './board.mjs';
 import { returnToDesk } from './board-run.mjs';
 import { clickAndPaint, readAfterPaint } from './gate.mjs';
 import { waitFor } from './shots.mjs';
@@ -19,6 +20,7 @@ const MOD = { Ctrl: 2, Shift: 8 };
 
 // Check each visit, including the first 1M drawing before the return to 1M.
 // Several daily ranges can share the same endpoints on a short record.
+const RANGE_VISITS = ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M'];
 function matchesAccountRange(r, state) {
   const source = r === '1D' || r === '5D' ? 'short' : 'daily';
   return state?.range === r && state.source === source && Array.isArray(state.pressed) &&
@@ -27,9 +29,30 @@ function matchesAccountRange(r, state) {
 }
 
 export function matchesAccountRanges(readings) {
-  const expected = ['1D', '5D', '1M', '6M', 'YTD', '1Y', 'All', '1M'];
-  return Array.isArray(readings) && readings.length === expected.length &&
-    expected.every((r, i) => readings[i]?.r === r && matchesAccountRange(r, readings[i].state));
+  return Array.isArray(readings) && readings.length === RANGE_VISITS.length &&
+    RANGE_VISITS.every((r, i) => readings[i]?.r === r && matchesAccountRange(r, readings[i].state));
+}
+
+// Cache the design fixture's bounds across themes and viewports. Every drawing
+// covers the last snapshot, but its rounded end can advance between clicks.
+let designBounds;
+function designAccountWindow(visit, r, state) {
+  if (!designBounds) {
+    const { short, daily } = accountScenario(NOW);
+    designBounds = {
+      short: Date.parse(short.points[0].t), daily: Date.parse(daily.days[0].t),
+      lastSnapshot: Date.parse(short.points.at(-1).t),
+    };
+  }
+  const { x0, x1, source, range, pressed, gaps } = state;
+  const end = Number.isFinite(x1) ? Math.max(x1, designBounds.lastSnapshot) : designBounds.lastSnapshot;
+  // The daily record covers a full month but starts later than 6M, YTD and 1Y.
+  const start = r === '1D' ? end - DAY
+    : r === '5D' ? Math.max(designBounds.short, end - 5 * DAY)
+    : r === '1M' ? end - 30 * DAY
+    : designBounds.daily;
+  const ok = matchesAccountRange(r, state) && x1 === end && near(x0, start, 1000) && (r !== '5D' || gaps >= 1);
+  return { visit, range: r, expected: { x0: start, x1: end }, observed: { x0, x1, source, range, pressed, gaps }, ok };
 }
 
 // Serialized into the page. Read the range from the drawing itself. Only
@@ -135,8 +158,10 @@ export async function accountHeroChecks({ page, viewport, theme, check, rects, m
   if (!viewport.mobile) check('JOED-156', `${tag}: Today is more prominent than the paper account`, s.others[0] > s.valueSize, { valueSize: s.valueSize, others: s.others });
   else check('JOED-156', `${tag}: on a phone the account, value to chart, fits above the bottom navigation after scrolling`, await phoneAccountInView(page), s);
   // 1M, recorded a month back: the change from the close standing at its start to now.
+  const initial = designAccountWindow('initial', '1M', s);
   check('JOED-156', `${tag}: 1M shows the daily closes and the change for the month, ending now`,
-    matchesAccountRange('1M', s) && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25, s);
+    initial.ok && s.chip === '1M' && /^[+−]€[\d.]+,\d\d[+−][\d,]+%1M$/.test(s.change.replace(/\s+/g, '')) && !s.state && s.now && s.points >= 25,
+    initial.ok ? s : initial);
   // The hint until the first drag, zoom or key press on any chart (one memory
   // for every chart, chart.js), remembered in this browser.
   const { hintStored, pointer } = s;
@@ -177,10 +202,10 @@ export async function accountHeroChecks({ page, viewport, theme, check, rects, m
     shifts.push(...moves(before, boxes).map(m => ({ r, ...m })));
   }
   check('no-shift', `${tag}: switching the seven ranges moves nothing`, !shifts.length, shifts.slice(0, 6));
+  const windows = readings.map(({ state }, i) => designAccountWindow(i, RANGE_VISITS[i], state));
+  const wrong = windows.filter(w => !w.ok);
   check('JOED-156', `${tag}: 1D and 5D draw the snapshots, the longer ranges the daily closes`,
-    matchesAccountRanges(readings) &&
-    near(seen['1D'].x1 - seen['1D'].x0, DAY, 1000) && seen['5D'].gaps >= 1,
-    readings.map(({ r, state: { source, range, pressed, x0, x1, gaps } }) => ({ r, source, range, pressed, x0, x1, gaps })));
+    matchesAccountRanges(readings) && !wrong.length, wrong.length ? wrong : windows);
   check('JOED-156', `${tag}: a range longer than the record says since when it records and what the change covers`,
     /^History starts \d{1,2}\s\w{3}, \d\d:\d\d · 3\sdays ago$/.test(seen['5D'].note) && /^since /.test(seen['5D'].chip) &&
     /^\d+\sdays recorded since \d{1,2}\s\w{3}$/.test(seen['6M'].note) && /^since /.test(seen['6M'].chip) &&

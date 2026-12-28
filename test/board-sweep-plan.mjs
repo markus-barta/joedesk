@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext, Script } from 'node:vm';
+import { accountHeroChecks } from '../scripts/browser/account-hero.mjs';
 import { accountScenario, largeScenario, NOW, preflightSnapshot, scenario } from '../scripts/browser/board.mjs';
 import { fixedBoardWidths, readSweepLayout, withDocumentScript } from '../scripts/browser/board-run.mjs';
 import { clickDeskDisclosures } from '../scripts/browser/desk-disclosures.mjs';
@@ -208,6 +209,99 @@ test('account closes follow Vienna calendar dates across short and long days nea
     const { daily } = accountScenario(now, { closeDays: 4 });
     assert.deepEqual(daily.days.map(row => row.day), expected);
   }
+});
+
+function accountDrawings(step = 0) {
+  // The design board's rounded minute, rolling day/month and two record starts.
+  const end = Date.parse('2026-10-14T17:43:00Z'), month = Date.parse('2026-09-14T17:43:00Z');
+  const short = Date.parse('2026-10-11T17:41:22Z'), daily = Date.parse('2026-09-05T20:00:00Z');
+  const [initial, ...readings] = [
+    ['1M', month], ['1D', Date.parse('2026-10-13T17:43:00Z')], ['5D', short], ['1M', month],
+    ['6M', daily], ['YTD', daily], ['1Y', daily], ['All', daily], ['1M', month],
+  ].map(([r, start], i) => {
+    const source = r === '1D' || r === '5D' ? 'short' : 'daily';
+    const advance = (i + 1) * step;
+    const x0 = r === '1D' || r === '1M' ? start + advance : start;
+    return { r, state: { range: r, pressed: [r], source, x0, x1: end + advance, gaps: r === '5D' ? 1 : 0 } };
+  });
+  return { initial: initial.state, readings };
+}
+
+// Feed the two real JOED-156 checks the initial state and ordered readings.
+// Stop at the second verdict, before any tooltip or gesture input.
+async function accountVerdicts({ initial, readings }) {
+  const replies = [{ ...initial, hero: {}, desks: {}, others: [], chip: '1M', change: '+€1,00+1,00%1M',
+    now: true, points: 30, pointer: {}, sub: '' }, true, { width: 900 }, readings];
+  const verdicts = {}, done = Error('reached the range check');
+  await assert.rejects(accountHeroChecks({
+    viewport: {}, snapshot: { brokerAccount: { equity: { amount: '1.00' } } },
+    page: { evaluate: () => replies.shift() }, rects: () => [], moves: () => [],
+    check(ac, name, ok, detail) {
+      if (ac !== 'JOED-156') return;
+      if (name.includes('1M shows the daily closes')) verdicts.initial = { ok, detail };
+      if (name.includes('1D and 5D draw')) {
+        verdicts.ranges = { ok, detail };
+        throw done;
+      }
+    },
+  }), error => error === done);
+  return verdicts;
+}
+
+test('JOED-156 accepts shared record starts and independently advancing minute ends', async () => {
+  for (const step of [0, 60000]) {
+    const { initial, ranges } = await accountVerdicts(accountDrawings(step));
+    assert.equal(initial.ok, true);
+    assert.equal(ranges.ok, true);
+  }
+});
+
+test('JOED-156 rejects a shared daily start that skips the first close', async () => {
+  const drawings = accountDrawings();
+  for (const { r, state } of drawings.readings) {
+    if (['6M', 'YTD', '1Y', 'All'].includes(r)) state.x0 += 864e5;
+  }
+  const { ranges } = await accountVerdicts(drawings);
+  assert.equal(ranges.ok, false);
+  assert.deepEqual(ranges.detail.map(w => w.visit), [3, 4, 5, 6]);
+});
+
+test('JOED-156 rejects each substituted start, including a bad first 1M followed by a correct return', async () => {
+  for (const [visit, from] of [['initial', 'All'], [0, '5D'], [1, '1D'], [2, 'All'], [3, '1M'],
+    [4, '1M'], [5, '1M'], [6, '1M'], [7, 'YTD']]) {
+    const drawings = accountDrawings();
+    const state = visit === 'initial' ? drawings.initial : drawings.readings[visit].state;
+    const expected = { x0: state.x0, x1: state.x1 };
+    state.x0 = drawings.readings.find(({ r }) => r === from).state.x0;
+    const { initial, ranges } = await accountVerdicts(drawings);
+    const label = `visit ${visit} ${state.range} using ${from}`;
+    assert.equal(initial.ok, visit !== 'initial', label);
+    assert.equal(ranges.ok, visit === 'initial', label);
+    const failure = visit === 'initial' ? initial.detail : ranges.detail[0];
+    assert.equal(failure.visit, visit, label);
+    assert.equal(failure.range, state.range, label);
+    assert.deepEqual(failure.expected, expected, label);
+    assert.deepEqual(failure.observed, state, label);
+  }
+});
+
+test('JOED-156 requires the 5D clamp and gap, the 1D tolerance and valid ordered bounds', async () => {
+  const { initial, readings } = accountDrawings(60000);
+  const changed = async (i, patch) => {
+    const state = { ...readings[i].state, ...patch };
+    return (await accountVerdicts({ initial, readings: readings.with(i, { ...readings[i], state }) })).ranges.ok;
+  };
+  assert.equal(await changed(0, { x0: readings[0].state.x0 + 1000 }), true);
+  assert.equal(await changed(0, { x0: readings[0].state.x0 + 1001 }), false);
+  assert.equal(await changed(1, { gaps: 0 }), false);
+  assert.equal(await changed(1, { x0: readings[1].state.x1 - 5 * 864e5 }), false);
+  for (const patch of [{ x0: null }, { x0: NaN }, { x1: Infinity }, { x1: readings[2].state.x0 },
+    { x0: String(readings[2].state.x0) }, { x0: readings.at(-1).state.x0 }]) {
+    assert.equal(await changed(2, patch), false);
+  }
+  assert.equal(await changed(6, { x1: readings[6].state.x0 + 1 }), false);
+  const swapped = readings.with(3, readings[4]).with(4, readings[3]);
+  assert.equal((await accountVerdicts({ initial, readings: swapped })).ranges.ok, false);
 });
 
 test('a missing mixed desk cannot satisfy the check for an omitted inline warning', () => {
