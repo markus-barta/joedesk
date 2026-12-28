@@ -272,11 +272,15 @@ test('JOED-145: sibling GET is protected, read-only, uncached and uses the Histo
   assert.deepEqual(readFileSync(join(dir, 'history-continuity.json')), before);
 });
 
-test('JOED-145: real worker transfer and page fallback use the sidecar, including changes without a new History receipt', async t => {
+function restoreGlobalsAfter(t) {
   for (const key of ['self', 'Worker', 'fetch']) {
     const saved = Object.getOwnPropertyDescriptor(globalThis, key);
     t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
   }
+}
+
+test('JOED-145: real worker transfer and page fallback use the sidecar, including changes without a new History receipt', async t => {
+  restoreGlobalsAfter(t);
   const raw = flatRows(3 * 2880, 30e3);
   const full = compactHistory(raw), value = historyValue(full.points); value.compactedThrough = value.generatedAt; measureHistory(value);
   let sidecar = { ...emptyContinuity(value.seq), intervals: full.intervals }, status = 200;
@@ -319,5 +323,106 @@ test('JOED-145: real worker transfer and page fallback use the sidecar, includin
   assert.equal(reads.length, 7, 'each worker poll and page refresh rechecks continuity');
   for (const [, init] of reads) {
     assert.equal(init.cache, 'no-store'); assert.equal(init.credentials, 'same-origin'); assert.equal(init.redirect, 'manual');
+  }
+});
+
+const receipt = Date.parse(fixture.history.receivedAt), workMs = 250;
+const stamp = ms => ({ 'X-Joe-Server-Now': iso(ms) });
+
+// Connect the real worker's transfer to the page's ordinary feed selection.
+async function workerReads(t) {
+  restoreGlobalsAfter(t);
+  let elapsed = 0, worker, reply;
+  t.mock.method(performance, 'now', () => elapsed);
+  globalThis.self = { postMessage(data, transfer) {
+    reply = structuredClone(data, { transfer });
+    worker.onmessage({ data: reply });
+  } };
+  await import(`../public/joe/history-worker.js?${encodeURIComponent(t.name)}`);
+  globalThis.Worker = class {
+    constructor() { worker = this; }
+    postMessage(data) { return self.onmessage({ data }); }
+  };
+  const stateNow = receipt + 45000;
+  globalThis.fetch = () => Response.json({ serverNow: iso(stateNow), feeds: { data: { value: fixture.data } } });
+  const feed = createFeed(() => {});
+  t.after(() => feed.stop());
+  await feed.refreshState();
+
+  return async (headers, { kind = 'history', value = fixture[kind], reason = 'clock_regressed', status = 200 } = {}) => {
+    reply = null;
+    globalThis.fetch = url => {
+      const sidecar = url === '/joe/history-continuity.json';
+      const body = sidecar ? { ...emptyContinuity(value.seq), intervals: [[value.points[0].t, value.points[1].t]] }
+        : status === 200 ? value : { reason };
+      const response = Response.json(body, sidecar ? {} : { status, headers });
+      if (!sidecar && reason && status === 200) response.headers.set('X-Joe-Feed-Reason', reason);
+      // The main response has been stamped before the sidecar (or sole Results body) finishes.
+      if (sidecar || kind === 'results') response.text = async () => { elapsed += workMs; return JSON.stringify(body); };
+      return response;
+    };
+    if (kind === 'history') await feed.refreshHistory();
+    else await feed.refreshResults();
+    const { now, states } = feed.select(), cell = states[kind];
+    assert.ok(feed.usesWorker());
+    assert.equal(reply.ms, workMs);
+    assert.equal(now, iso(stateNow + elapsed), 'state remains the board clock');
+    assert.deepEqual(reply.status[`/joe/${kind}.json`].document, { seq: value.seq, receivedAt: value.receivedAt });
+    assert.deepEqual([cell.reason, cell.valueReceivedAt], [reason, value.receivedAt]);
+    return { reply, cell, now };
+  };
+}
+
+test('History worker read clock preserves future receipts on cold, unchanged, failed and changed reads', async t => {
+  const read = await workerReads(t);
+  const newer = { ...fixture.history, seq: fixture.history.seq + 1, receivedAt: iso(receipt + 1000) };
+  let columns;
+  for (const [offset, kind, options] of [
+    [-1, 'history'], [-80000, 'unchanged'], [-workMs, 'unchanged'], [-100, 'unchanged'], [-1, 'unchanged'],
+    [-1, 'unchanged', { status: 503 }], [999, 'history', { value: newer }],
+  ]) {
+    const { reply, cell } = await read(stamp(receipt + offset), options);
+    assert.equal(reply.kind, kind);
+    assert.deepEqual([cell.state, cell.retained, cell.ageSeconds], ['broken', true, null]);
+    assert.deepEqual(reply.clock, { at: iso(receipt + offset), precise: true });
+    if (kind === 'history') {
+      columns = reply.columns;
+      assert.equal(columns.continuous[1], 1, 'the sidecar proof survives transfer');
+    } else assert.equal(reply.columns, undefined);
+    assert.equal(cell.value.columns, columns);
+  }
+  const { reply, cell, now } = await read(stamp(receipt + 1000), { value: newer, reason: null });
+  assert.deepEqual([reply.kind, cell.state, cell.retained], ['history', 'fresh', false]);
+  assert.equal(cell.ageSeconds, (Date.parse(now) - Date.parse(newer.receivedAt)) / 1000);
+  assert.deepEqual(reply.clock, { at: iso(receipt + 1000 + workMs), precise: true });
+});
+
+test('History worker read clock compensates equal and older receipts, healthy reads and HTTP dates', async t => {
+  const read = await workerReads(t);
+  for (const offset of [0, 1, 2000]) {
+    const { reply, cell, now } = await read(stamp(receipt + offset));
+    assert.deepEqual(reply.clock, { at: iso(receipt + offset + workMs), precise: true });
+    assert.equal(cell.ageSeconds, (Date.parse(now) - receipt) / 1000);
+  }
+  const date = new Date(receipt - 1000).toUTCString();
+  assert.deepEqual((await read({ Date: date })).reply.clock, { at: iso(Date.parse(date) + workMs), precise: false });
+  assert.equal((await read({})).reply.clock, null);
+  const failed = await read(stamp(receipt - 1), { reason: 'history_write_failed' });
+  assert.deepEqual(failed.reply.clock, { at: iso(receipt - 1 + workMs), precise: true });
+  const midnight = Date.parse('2026-10-15T00:00:00.000Z');
+  for (const kind of ['history', 'unchanged']) {
+    const { reply } = await read(stamp(midnight - 1), { reason: null });
+    assert.equal(reply.kind, kind);
+    assert.deepEqual(reply.clock, { at: iso(midnight - 1 + workMs), precise: true });
+  }
+});
+
+test('Results worker read clock still includes elapsed work across a rejected receipt', async t => {
+  const read = await workerReads(t);
+  const at = Date.parse(fixture.results.receivedAt) - 1;
+  for (const kind of ['results', 'unchanged']) {
+    const { reply } = await read(stamp(at), { kind: 'results' });
+    assert.equal(reply.kind, kind);
+    assert.deepEqual(reply.clock, { at: iso(at + workMs), precise: true });
   }
 });
