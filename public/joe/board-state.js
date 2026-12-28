@@ -149,6 +149,7 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
     // age of an older receipt unless the read itself predates it.
     if (cell.valueReceivedAt > now || (cell.reason === 'clock_regressed' && cell.valueReceivedAt > readAt[name]))
       cell.ageSeconds = null;
+    else if (name === 'results') states[name] = withGenerationAge(cell, feeds.results, now);
   }
   const fieldReason = (name, field) => {
     const household = name.startsWith('today.');
