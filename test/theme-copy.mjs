@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+import { decimalUnits } from '../contracts/decimal.mjs';
 import { validateContract } from '../contracts/index.mjs';
+import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { sessionBounds } from '../time.mjs';
 
 const { capturedHtml, compareLine } = await builders('history.js', ['capturedHtml', 'compareLine']);
@@ -11,7 +13,8 @@ const { marketBlock } = await import('../public/joe/desk.js');
 const { toColumns, sharedWindowCompare } = await import('../public/joe/history-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
 const { boardHealthPresentation } = await import('../public/joe/health.js');
-const { pct } = await import('../public/joe/format.js');
+const { eur, pct } = await import('../public/joe/format.js');
+const results = await import('../public/joe/results-model.js');
 const { TERMS } = await import('../public/joe/terms.js');
 const { exact } = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
 const css = readFileSync(new URL('../public/joe/app.css', import.meta.url), 'utf8');
@@ -202,4 +205,67 @@ test('JOED-133 Regular session help: normal hours are qualified by holidays and 
   assert.match(help, /[Hh]olidays and early closes/);
   assert.match(help, /session times shown/);
   assert.match(help, /both clocks/);
+});
+
+const scratches = JSON.parse(readFileSync(new URL('../fixtures/results/scratches.json', import.meta.url)));
+function tradeDay(amounts) {
+  const record = structuredClone(scratches);
+  if (amounts) {
+    record.trades = record.trades.filter(t => amounts.includes(t.netEur.amount));
+    withTradeSummaries(record);
+  }
+  assert.equal(validateContract('results', record).ok, true);
+  const today = '2026-10-14', day = results.periodOf('day', '2026-10-13', today);
+  return results.rollup(results.indexResults(record), day, results.DESK_IDS, { today });
+}
+
+test('Results help keeps the round trip, distinguishes both counts and uses the board’s half-cent format', () => {
+  assert.deepEqual(results.HEADLINE_TILES.slice(0, 3).map(key => [key, TERMS[key][0], TERMS[key][2]]), [
+    ['trades', 'Trades', 'Closed round trips'], ['won', 'Trades won', 'Win rate'], ['avgtrade', 'Avg per trade', 'Expectancy'],
+  ]);
+  const trades = TERMS.trades[1], won = TERMS.won[1], average = TERMS.avgtrade[1];
+  const threshold = eur(results.SCRATCH, false, 3);
+  assert.equal(threshold, '€ 0,005');
+  assert.ok(trades.startsWith('Finished round trips: a buy and its matching sell, or the reverse for a short.'));
+  assert.ok(trades.includes(`After fees, a gain or loss of at least half a euro cent (${threshold}) counts as a win or loss`));
+  assert.match(trades, /Smaller gains, smaller losses and zero are flat/);
+  assert.match(won, /Wins as a percentage of all wins and losses/);
+  assert.match(won, /needs at least one win or loss/);
+  assert.match(won, /excludes flat trades.*zero/);
+  assert.ok(won.includes(`gain or loss of less than ${threshold} after fees`));
+  assert.match(average, /closed result after fees divided by the number of finished trades, including flat trades/);
+  assert.match(average, /Only the final average is rounded/);
+  assert.doesNotMatch(average, /typical|usually|predict|will|should/i);
+});
+
+test('Results counts both half-cent boundaries after fees and treats smaller gains, losses and zero as flat', () => {
+  for (const [net, won, lost, flat, rate] of [
+    ['0.005', 1, 0, 0, 100], ['-0.005', 0, 1, 0, 0],
+    ['0.0049', 0, 0, 1, null], ['-0.0049', 0, 0, 1, null], ['0', 0, 0, 1, null],
+  ]) {
+    const r = tradeDay([net]);
+    assert.equal(r.units.gross - r.units.fees, decimalUnits(net));
+    assert.deepEqual([r.trades, r.won, r.lost, r.flat, r.winRate], [1, won, lost, flat, rate], net);
+  }
+});
+
+test('Results averages flat trades even without a win rate and omits both figures without closes', () => {
+  const flat = tradeDay(['0.0049', '-0.0049', '0']), none = tradeDay([]);
+  assert.deepEqual([flat.trades, flat.flat, flat.winRate, flat.expectancy, flat.units.expectancy], [3, 3, null, 0, 0n]);
+  assert.deepEqual([none.trades, none.flat, none.winRate, none.expectancy, none.units.expectancy], [0, 0, null, null, null]);
+  // Rounding the sum first, or dividing by the single win, would show a cent.
+  const pair = tradeDay(['0.005', '0.0049']);
+  assert.equal(pair.units.realised, decimalUnits('0.0099'));
+  assert.deepEqual([pair.trades, pair.flat, pair.winRate, pair.units.expectancy], [2, 1, 100, 0n]);
+});
+
+test('Results shows three wins out of five and averages all eight finished trades', () => {
+  const r = tradeDay();
+  assert.deepEqual([r.trades, r.won, r.lost, r.flat, r.small], [8, 3, 2, 3, true]);
+  assert.equal(r.winRate, results.winRate(3, 2));
+  assert.equal(r.winRate, 60);
+  assert.equal(r.units.realised, decimalUnits('1.995'));
+  assert.equal(r.expectancy, 0.25);
+  assert.equal(r.units.expectancy, results.meanTrade(r.units.realised, 8));
+  assert.equal(eur(r.units.expectancy, true), '+€ 0,25');
 });
