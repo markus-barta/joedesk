@@ -10,6 +10,7 @@ import { MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
 import { GAP_MS, viennaDay } from '../time.mjs';
 import { readJson } from '../server/storage.mjs';
+import { immutableJson } from '../server/account-store.mjs';
 import { DESKS, HISTORY_CAP, HISTORY_POINTS, compactHistory, deskBasis, historyEnvelope, measureHistory,
   retainedContinuity, storedHistory, validateHistory } from '../server/history.mjs';
 import { CONTINUITY_CAP, continuityClaims, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
@@ -91,6 +92,15 @@ function readInput(file) {
   if (Array.isArray(data)) return data;
   if (keysOnly(data, ['points']) && Array.isArray(data.points)) return data.points;
   return [data];
+}
+
+// Bound the walk before calling recursive immutableJson on parsed input.
+// The deepest History object is point.desks.j.money.equity.fx.
+function shallowPoint(value, depth = 6) {
+  if (!value || typeof value !== 'object') return true;
+  if (!depth || Array.isArray(value)) return false;
+  for (const key in value) if (!shallowPoint(value[key], depth - 1)) return false;
+  return true;
 }
 
 // Validate even rows that turn out to be duplicates. Only supported
@@ -432,18 +442,34 @@ function run() {
   const accountName = present('account-history-state.json') ? 'account-history-state.json' : 'account-history.json';
   assert(accountName === 'account-history.json' || !present('account-history.json'), 'ambiguous_account_store');
   const saved = load('history-state.json', HISTORY_CAP);
+  const prior = saved?.value?.points ?? [];
+  function readBatch() {
+    const sidecar = load('history-continuity.json', CONTINUITY_CAP) ?? emptyContinuity();
+    assert(validContinuity(sidecar));
+    const short = store(accountName, ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, emptyAccountHistory, validateAccountHistory);
+    const daily = store('account-closes-state.json', ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_FORMAT, emptyAccountCloses, validateAccountCloses);
+    const ledger = store('desk-closes-state.json', DESK_CAP, DESK_FORMAT, emptyDeskCloses, validateDeskCloses);
+    return { sidecar, short, daily, ledger, ...observations(readInput(flags.input), now, prior, short.value.points, fill, report) };
+  }
+  // Without gap repair the merge only reads prior timestamp strings. At
+  // capacity, wait for a real addition before paying to freeze retained rows.
+  let batch;
+  if (!fill && Array.isArray(prior) && prior.length === HISTORY_POINTS && prior.every(p => typeof p?.t === 'string')) {
+    try { batch = readBatch(); }
+    catch (error) {
+      storedHistory(saved); // A damaged History still takes precedence.
+      throw error;
+    }
+    // At the continuity limit a new proof can fail before the second check.
+    // Only storedHistory can establish which immutable rows are valid.
+    if (batch.modified.size && batch.sidecar.intervals.length < 10000 && prior.every(p => shallowPoint(p)))
+      immutableJson(prior);
+  }
   const old = saved ? storedHistory(saved) : null;
-  const sidecar = load('history-continuity.json', CONTINUITY_CAP) ?? emptyContinuity();
-  assert(validContinuity(sidecar));
-  const short = store(accountName, ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, emptyAccountHistory, validateAccountHistory);
-  const daily = store('account-closes-state.json', ACCOUNT_CLOSES_CAP, ACCOUNT_CLOSES_FORMAT, emptyAccountCloses, validateAccountCloses);
-  const ledger = store('desk-closes-state.json', DESK_CAP, DESK_FORMAT, emptyDeskCloses, validateDeskCloses);
-  const prior = old?.points ?? [];
+  const { sidecar, short, daily, ledger, history, account: mergedAccount, submitted, modified } = batch ?? readBatch();
   // A claim must be adjacent both before and after the merge. Otherwise a
   // new point could activate a stale claim that never described the store.
   const oldContinuity = retainedContinuity(prior, sidecar.historySeq === old?.seq ? sidecar : null, old?.seq ?? null);
-  const { history, account: mergedAccount, submitted, modified } =
-    observations(readInput(flags.input), now, prior, short.value.points, fill, report);
   let account = mergedAccount;
   let continuity = oldContinuity, nextHistory = old;
   if (changed(report.history)) {
