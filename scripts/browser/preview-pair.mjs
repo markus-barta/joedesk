@@ -2,18 +2,43 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { crc32 } from 'node:zlib';
+import { VIEWPORTS } from './shots.mjs';
 
 // Chrome writes a 13-byte IHDR first and an empty IEND last. Check both
 // boundaries without loading every compressed screenshot back into memory.
 const pngStart = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const pngEnd = Buffer.from('0000000049454e44ae426082', 'hex');
-function checkBytes(fd, position, expected, bytes, name) {
+const depthsByColour = {
+  0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16],
+};
+
+function readBytes(fd, position, bytes, name) {
   for (let offset = 0; offset < bytes.length;) {
     const n = fs.readSync(fd, bytes, offset, bytes.length - offset, position + offset);
     assert.ok(n, `short PNG read: ${name}`);
     offset += n;
   }
-  assert.ok(bytes.equals(expected), `invalid PNG: ${name}`);
+}
+
+function checkHeader(bytes, name) {
+  const match = /^(desk|results|settings|positions)-([1-9]\d{2,3})-(?:light|dark)\.png$/.exec(name);
+  assert.ok(match, 'invalid preview PNG name');
+  const [, screen, requestedWidth] = match;
+  assert.ok(bytes.subarray(0, pngStart.length).equals(pngStart), `invalid PNG: ${name}`);
+  const [depth, colour, compression, filter, interlace] = bytes.subarray(24, 29);
+  const validCrc = crc32(bytes.subarray(12, 29)) === bytes.readUInt32BE(29);
+  assert.ok(validCrc && depthsByColour[colour]?.includes(depth) && compression === 0 && filter === 0 && interlace <= 1,
+    `invalid PNG header: ${name}`);
+
+  // PNG reserves the high bit of each dimension. A signed read rejects it
+  // together with zero, including on the clipped positions section.
+  const width = bytes.readInt32BE(16), height = bytes.readInt32BE(20);
+  const error = `invalid PNG dimensions: ${name}`;
+  assert.ok(width > 0 && height > 0, error);
+  if (screen === 'positions') return;
+  const viewport = VIEWPORTS.find(v => v.width === Number(requestedWidth));
+  assert.ok(viewport && width === viewport.width && height >= viewport.height, error);
 }
 
 export function readPreviewFiles(dir, pngNames) {
@@ -24,7 +49,7 @@ export function readPreviewFiles(dir, pngNames) {
   const files = new Set(fs.readdirSync(dir));
   assert.ok(files.size === names.length && names.every(name => files.delete(name)), 'missing or unexpected capture/profile files');
   // The synchronous reader fills both buffers completely for every image.
-  const start = Buffer.alloc(pngStart.length), end = Buffer.alloc(pngEnd.length);
+  const start = Buffer.alloc(33), end = Buffer.alloc(pngEnd.length);
   let summary;
   for (const name of names) {
     const fd = fs.openSync(join(dir, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
@@ -46,8 +71,10 @@ export function readPreviewFiles(dir, pngNames) {
       } else {
         // Even a single pixel needs a nonempty IDAT (12 bytes of framing).
         assert.ok(stat.size >= 8 + 25 + 12 + 1 + pngEnd.length, `short PNG: ${name}`);
-        checkBytes(fd, 0, pngStart, start, name);
-        checkBytes(fd, stat.size - pngEnd.length, pngEnd, end, name);
+        readBytes(fd, 0, start, name);
+        checkHeader(start, name);
+        readBytes(fd, stat.size - pngEnd.length, end, name);
+        assert.ok(end.equals(pngEnd), `invalid PNG: ${name}`);
       }
     } finally { fs.closeSync(fd); }
   }

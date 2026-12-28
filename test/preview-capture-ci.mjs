@@ -180,28 +180,69 @@ describe('preview CI output preflight', { concurrency: 2 }, () => {
   });
 });
 
+function chunk(kind, data) {
+  const bytes = Buffer.alloc(data.length + 12);
+  bytes.writeUInt32BE(data.length);
+  bytes.write(kind, 4);
+  data.copy(bytes, 8);
+  bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
+  return bytes;
+}
+
+function previewPng(width, height, format = 'grey') {
+  // Use one-bit greyscale for large fixtures and Chrome's RGB and RGBA for crops.
+  const [depth, colour, bitsPerPixel] = { grey: [1, 0, 1], rgb: [8, 2, 24], rgba: [8, 6, 32] }[format];
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = depth;
+  header[9] = colour;
+  const rows = Buffer.alloc((1 + Math.ceil(width * bitsPerPixel / 8)) * height);
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+// Recompute the checksum without sizing the fixture from a damaged header.
+function withHeader(png, edit) {
+  const header = Buffer.from(png.subarray(16, 29));
+  edit(header);
+  return Buffer.concat([png.subarray(0, 8), chunk('IHDR', header), png.subarray(33)]);
+}
+
 test('preview CI reads only PNG boundaries and rejects wrong names, modes, links and damaged captures', t => {
   const dir = temporary(t);
   const name = 'desk-390-light.png', file = join(dir, name);
-  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const png = previewPng(390, 844);
   fs.writeFileSync(join(dir, 'summary.json'), '{"ok":true}', { mode: 0o600 });
   fs.writeFileSync(file, png, { mode: 0o600 });
   const read = () => readPreviewFiles(dir, [name]);
   const { readSync } = fs, ino = fs.statSync(file).ino;
-  let bytes = 0;
+  const open = t.mock.method(fs, 'openSync');
+  let bytes = 0, imageFd, eof;
   t.mock.method(fs, 'readSync', (fd, buffer, offset, length, position) => {
     if (fs.fstatSync(fd).ino !== ino) return readSync(fd, buffer, offset, length, position);
+    imageFd = fd;
+    if (position === eof) return 0;
     const n = readSync(fd, buffer, offset, Math.min(5, length), position);
     bytes += n;
     return n;
   });
   assert.deepEqual(read(), { ok: true });
-  assert.equal(bytes, 16 + 12);
+  assert.equal(open.mock.calls.filter(call => call.arguments[0] === file).length, 1);
+  assert.equal(bytes, 33 + 12);
+  assert.throws(() => fs.fstatSync(imageFd), { code: 'EBADF' });
+  for (const position of [30, png.length - 2]) {
+    eof = position;
+    assert.throws(read, { message: `short PNG read: ${name}` });
+    assert.throws(() => fs.fstatSync(imageFd), { code: 'EBADF' });
+  }
+  eof = undefined;
   assert.throws(() => readPreviewFiles(dir, ['other.png']), /missing or unexpected/);
   fs.chmodSync(file, 0o644);
   assert.throws(read, /desk-390-light.png/);
   fs.chmodSync(file, 0o600);
-  for (const broken of [png.subarray(0, 8), png.subarray(0, -1), Buffer.from(png).fill(0, 0, 1), Buffer.from(png).fill(0, 12, 16)]) {
+  for (const broken of [png.subarray(0, 8), png.subarray(0, -1), Buffer.from(png).fill(0, 0, 1),
+    Buffer.from(png).fill(0, 8, 12), Buffer.from(png).fill(0, 12, 16)]) {
     fs.writeFileSync(file, broken);
     assert.throws(read, /short PNG|invalid PNG/);
   }
@@ -210,15 +251,72 @@ test('preview CI reads only PNG boundaries and rejects wrong names, modes, links
   assert.throws(read, { code: 'ELOOP' });
 });
 
-test('flat Paeth and Up rows preserve one changed pixel and reject invalid PNG chunks even with valid checksums', () => {
-  const chunk = (kind, data) => {
-    const bytes = Buffer.alloc(data.length + 12);
-    bytes.writeUInt32BE(data.length);
-    bytes.write(kind, 4);
-    data.copy(bytes, 8);
-    bytes.writeUInt32BE(crc32(bytes.subarray(4, -4)), bytes.length - 4);
-    return bytes;
+test('preview CI checks full-page PNG dimensions and allows tall pages and positions crops', async t => {
+  const dir = temporary(t);
+  const desk = 'desk-390-light.png', settings = 'settings-1440-dark.png', results = 'results-390-dark.png';
+  const phone = previewPng(390, 844), desktop = previewPng(1440, 1000);
+  const images = {
+    [desk]: previewPng(390, 1317),
+    [settings]: desktop,
+    [results]: phone,
+    'positions-390-light.png': previewPng(350, 300, 'rgb'),
   };
+  fs.writeFileSync(join(dir, 'summary.json'), '{"ok":true}', { mode: 0o600 });
+  for (const [name, png] of Object.entries(images)) fs.writeFileSync(join(dir, name), png, { mode: 0o600 });
+  const read = () => readPreviewFiles(dir, Object.keys(images));
+  assert.deepEqual(read(), { ok: true });
+
+  for (const [label, name, broken] of [
+    ['desktop as phone', desk, desktop],
+    ['one-pixel placeholder', desk, previewPng(1, 1)],
+    ['short phone', desk, previewPng(390, 843)],
+    ['zero width', desk, withHeader(phone, h => h.writeUInt32BE(0))],
+    ['zero height', desk, withHeader(phone, h => h.writeUInt32BE(0, 4))],
+    ['phone as desktop after a good Desk', settings, phone],
+    ['tall phone as desktop', settings, images[desk]],
+    ['short desktop', settings, previewPng(1440, 999)],
+    ['wrong Results width', results, previewPng(391, 844)],
+  ]) {
+    await t.test(label, () => {
+      fs.writeFileSync(join(dir, name), broken);
+      try { assert.throws(read, { message: `invalid PNG dimensions: ${name}` }); }
+      finally { fs.writeFileSync(join(dir, name), images[name]); }
+    });
+  }
+});
+
+test('preview CI rejects a flipped IHDR checksum without exposing captured values', t => {
+  const dir = temporary(t), name = 'desk-390-light.png';
+  const png = previewPng(390, 844);
+  png[29] ^= 1;
+  fs.writeFileSync(join(dir, 'summary.json'), '{"value":"PRIVATE"}', { mode: 0o600 });
+  fs.writeFileSync(join(dir, name), png, { mode: 0o600 });
+  assert.throws(() => readPreviewFiles(dir, [name]), { message: `invalid PNG header: ${name}` });
+});
+
+test('preview CI validates cropped PNG dimensions and IHDR fields even with valid checksums', t => {
+  const dir = temporary(t), name = 'positions-1440-dark.png';
+  const crop = previewPng(128, 96, 'rgba');
+  fs.writeFileSync(join(dir, 'summary.json'), '{}', { mode: 0o600 });
+  const read = png => {
+    fs.writeFileSync(join(dir, name), png, { mode: 0o600 });
+    return readPreviewFiles(dir, [name]);
+  };
+  assert.deepEqual(read(crop), {});
+  for (const offset of [0, 4]) for (const size of [0, 0x80000000, 0xffffffff]) {
+    const broken = withHeader(crop, h => h.writeUInt32BE(size, offset));
+    assert.throws(() => read(broken), { message: `invalid PNG dimensions: ${name}` });
+  }
+  // Invalid bit depth, colour type, depth/type pair, compression, filter and interlace.
+  for (const [offset, value] of [[8, 3], [9, 1], [8, 1], [10, 1], [11, 1], [12, 2]]) {
+    const broken = withHeader(crop, h => { h[offset] = value; });
+    assert.throws(() => read(broken), { message: `invalid PNG header: ${name}` });
+  }
+  crop[32] ^= 1;
+  assert.throws(() => read(crop), { message: `invalid PNG header: ${name}` });
+});
+
+test('flat Paeth and Up rows preserve one changed pixel and reject invalid PNG chunks even with valid checksums', () => {
   const header = chunk('IHDR', Buffer.from('00000002000000040802000000', 'hex'));
   const pixels = chunk('IDAT', deflateSync(Buffer.from([
     0, 10, 20, 30, 10, 20, 30,
