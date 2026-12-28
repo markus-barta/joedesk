@@ -21,7 +21,7 @@ import { nextFleetRevision, withNextFleetRevision } from "./fleet-config.mjs";
 import { normalizeFleetConfig, appendFleetNormalizationAudit, validateFleetActions, FLEET_ACTION_LOG_MAX } from "./server/fleet-normalization.mjs";
 import { createBoardSettingsStore, validateBoardSettings } from "./server/board-settings.mjs";
 import { changedAuditKeys } from "./server/fleet-audit.mjs";
-import { openAccountStore } from "./server/account-store.mjs";
+import { isImmutableJson, openAccountStore } from "./server/account-store.mjs";
 import { validInstant } from "./contracts/schema-validator.mjs";
 import { viennaDay } from "./contracts/vienna-date.mjs";
 import { decimalUnits, unitsDecimal } from "./contracts/decimal.mjs";
@@ -885,6 +885,7 @@ async function handleFleetPropagate(req, res) {
   });
 }
 
+let encodedHistory;
 function handleStatic(req, res, urlPath) {
   if (urlPath === "/joe/board-settings.json") {
     sendJson(res, 200, boardSettings.read());
@@ -907,8 +908,18 @@ function handleStatic(req, res, urlPath) {
   }
   if (urlPath === "/joe/history.json") {
     const feed = model.feeds().history;
-    sendJson(res, feed.value ? 200 : 503, feed.value ?? { ok: false, schema: CONTRACTS.contracts.history, reason: feed.reason }, feedHeaders(feed));
-    return;
+    const { value } = feed;
+    const headers = feedHeaders(feed);
+    if (!isImmutableJson(value)) {
+      return sendJson(res, value ? 200 : 503, value ?? { ok: false, schema: CONTRACTS.contracts.history, reason: feed.reason }, headers);
+    }
+    let body = encodedHistory?.get(value);
+    if (body === undefined) {
+      body = `${JSON.stringify(value)}\n`;
+      // Replace the map to keep one body. The weak key allows collection between reads.
+      encodedHistory = new WeakMap([[value, body]]);
+    }
+    return send(res, 200, body, { "Content-Type": MIME[".json"], ...headers });
   }
   if (urlPath === "/joe/account-history.json") {
     const account = model.accountHistory();
