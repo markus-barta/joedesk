@@ -59,8 +59,8 @@
     },
     {
       "path": "contracts/read.mjs",
-      "size": 1423,
-      "sha256": "c1d8983dd20f5abb31f0fcb366a756bbe207a41bce2485f64dca0158b519a31b"
+      "size": 1626,
+      "sha256": "0c83f37a6939ecb1b6c44f10f7bd3c2017f6f394fd371f6161d0b639d556ecd6"
     },
     {
       "path": "contracts/reason.schema.json",
@@ -74,8 +74,8 @@
     },
     {
       "path": "contracts/schema-validator.mjs",
-      "size": 4007,
-      "sha256": "a251176cf1c815fb767a323bb740a76c954481d36c082b10981d07ba7de58bf8"
+      "size": 4732,
+      "sha256": "f155516ee8e06235b68dcb0424529c79c0ca1ef8dfb6f12ec96e0ea74896efd4"
     },
     {
       "path": "contracts/semantics.mjs",
@@ -340,7 +340,7 @@
     {
       "path": "release/contracts.json",
       "size": 2815,
-      "sha256": "d3a25118a4f483531a12afcdc8d9b23b3e5a92f2513ad40b6c2c7f7f9341320f"
+      "sha256": "ac418e0e819d94f993c292ab298b0f6e6f213220e30ba28966643ca42684f08e"
     },
     {
       "path": "release/data-migration.mjs",
