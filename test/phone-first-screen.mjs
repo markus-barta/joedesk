@@ -2,12 +2,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { panelStates } from '../contracts/panel-state.mjs';
 import { cashSessionSnapshot, switchSetSnapshot } from '../scripts/browser/settings-fixtures.mjs';
 import { at, NOW, preflightSnapshot, scenario, valid } from '../scripts/browser/board.mjs';
-import { collapsedMoneySummariesOk } from '../scripts/browser/desk-disclosures.mjs';
+import { collapsedMoneySummariesOk, phoneDeskSnapshot } from '../scripts/browser/desk-disclosures.mjs';
 import { copyText } from '../scripts/browser/shots.mjs';
 const { compactDesk, disclosureProblem, rowProblems, syncDeskDisclosures, toggleDeskDisclosure,
   heroLeft, renderDesk, marketBlock, marketTitle, drawHeroChart } = await builders('desk.js', ['drawHeroChart']);
@@ -106,34 +106,175 @@ test('the phone session label wraps and only an empty board warning collapses', 
   assert.ok(warning.querySelector('.st'));
 });
 
-test('JOED-163: switch-set collapsed summaries keep attributed faults and one complete accessible reason', () => {
+const moneyReasons = ['not_exact_yet', 'source_unavailable', 'not_exact_yet'];
+function switchSetContext(baseline, reason) {
   // Only the reason varies. Keep the fixture independent across iterations.
-  const baseline = switchSetSnapshot();
-  for (const reason of ['not_exact_yet', 'source_unavailable', 'not_exact_yet']) {
-    const data = structuredClone(baseline); data.receivedAt = data.generatedAt;
-    for (const bag of [data.totals, ...data.desks.map(d => d.money)]) for (const field of Object.keys(bag.reasons)) bag.reasons[field] = reason;
-    for (const source of Object.values(data.pnlSources)) source.reason = reason;
-    const feeds = { data: { value: data } }, now = data.generatedAt, ctx = { feeds, now, states: boardStates(feeds, now) };
-    const controls = ['account', 'j', 'joe', 'joel'].map(key => {
-      const doc = htmlDocument(key === 'account' ? heroLeft(ctx) : compactDesk(ctx, key));
-      const warning = doc.querySelector('.disclosure-warning'), summary = warning.querySelector('.summary-text');
-      return { key, hidden: true, visible: false, expanded: 'false', warning: summary.textContent, detail: summary.getAttribute('title'),
-        accessible: warning.querySelector('.vh').textContent, icon: warning.querySelector('use').getAttribute('href') };
-    });
-    const snapshot = copyText({ controls, horizontal: { scroll: 390, inner: 390 } }), neutral = reason === 'not_exact_yet';
+  const data = structuredClone(baseline); data.receivedAt = data.generatedAt;
+  for (const bag of [data.totals, ...data.desks.map(d => d.money)]) for (const field of Object.keys(bag.reasons)) bag.reasons[field] = reason;
+  for (const source of Object.values(data.pnlSources)) source.reason = reason;
+  const feeds = { data: { value: data } }, now = data.generatedAt;
+  return { feeds, now, states: boardStates(feeds, now) };
+}
+
+// Run the serialized reader and shared audit on the real renderer's DOM.
+// Only the browser's layout inputs are synthetic. Unmeasured nodes keep
+// the preview DOM's empty boxes, including the display:contents branch.
+const audit = readFileSync(new URL('../scripts/browser/audit.js', import.meta.url), 'utf8');
+const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+function phoneWarnings(t) {
+  const document = deskPage(t);
+  installGlobals(t, { CSS: { escape: value => value } });
+  document.documentElement = document.querySelector('html');
+  const env = createContext({ document, Element: document.constructor, innerHeight: 844, scrollY: 0,
+    matchMedia: () => ({ matches: true }),
+    getComputedStyle: el => ({ paddingLeft: '14px', display: 'block', visibility: 'visible', opacity: '1', ...el.style }) });
+  env.window = env;
+  runInContext(audit, env);
+  const page = { evaluate: source => runInContext(source, env) };
+  const read = async () => copyText(await phoneDeskSnapshot(page));
+  function place(el, rect) {
+    el.box = rect;
+    el.getBoundingClientRect = () => el.style.display === 'none' ? box(0, 0, 0, 0) : el.box;
+  }
+  function render(ctx, width) {
+    env.innerWidth = width;
+    Object.assign(document.documentElement, { clientWidth: width, scrollWidth: width, scrollHeight: 1483 });
+    renderDesk(ctx);
+    for (const el of document.querySelectorAll('*')) el.isConnected = true;
+    for (const el of document.querySelectorAll('.summary-text')) el.innerText = el.textContent;
+    const controls = {};
+    for (const [key, top] of Object.entries({ account: 286.25, j: 646.25, joe: 743.25, joel: 849.25 })) {
+      const button = document.querySelector('[data-desk-disclosure="' + key + '"]');
+      const warning = button.querySelector('.disclosure-warning'), branch = warning.querySelector('.collapsed-summary');
+      const label = branch.querySelector('.summary-text'), svg = branch.querySelector('svg'), use = svg.querySelector('use');
+      place(button, box(14, top, width - 28, 66));
+      place(warning, box(30, top + 44, width - 60, 14));
+      place(label, box(46, top + 44, width - 76, 14));
+      place(svg, box(30, top + 45, 12, 12));
+      place(use, box(31.5, top + 46.5, 9, 9));
+      controls[key] = { button, warning, branch, label, svg, use, reason: branch.querySelector('.vh') };
+    }
+    return controls;
+  }
+  return { render, read };
+}
+
+test('JOED-163: switch-set collapsed summaries keep attributed faults and one complete accessible reason', async t => {
+  const baseline = switchSetSnapshot(), phone = phoneWarnings(t);
+  for (const reason of moneyReasons) {
+    const rendered = phone.render(switchSetContext(baseline, reason), 390);
+    const snapshot = await phone.read(), neutral = reason === 'not_exact_yet';
+    for (const [key, parts] of Object.entries(rendered)) {
+      const c = snapshot.controls.find(c => c.key === key);
+      assert.deepEqual([c.warning, c.detail, c.accessible, c.icon], copyText([parts.label.textContent,
+        parts.label.getAttribute('title'), parts.reason.textContent, parts.use.getAttribute('href')]));
+    }
     assert.equal(collapsedMoneySummariesOk(snapshot, neutral), true, JSON.stringify(snapshot.controls));
-    const reject = mutate => { const bad = structuredClone(snapshot); mutate(bad); assert.equal(collapsedMoneySummariesOk(bad, neutral), false); };
-    reject(s => { s.controls[0].detail = s.controls[0].warning; s.controls[0].accessible = ''; });
-    reject(s => { s.controls[0].warning = 'Open result: unavailable'; });
-    reject(s => { s.controls[0].icon = '#i-check'; });
-    reject(s => { s.controls[1].visible = true; });
-    reject(s => { s.controls[1].key = 'account'; });
-    reject(s => { s.horizontal.scroll++; });
+    const reject = mutate => {
+      const bad = structuredClone(snapshot);
+      mutate(Object.fromEntries(bad.controls.map(c => [c.key, c])), bad.horizontal);
+      assert.equal(collapsedMoneySummariesOk(bad, neutral), false);
+    };
+    reject(({ account }) => { account.detail = account.warning; account.accessible = ''; });
+    reject(({ account }) => { account.warning = 'Open result: unavailable'; });
+    reject(({ account }) => { account.icon = '#i-check'; });
+    reject(({ account }) => { delete account.labelBox; });
+    reject(({ j }) => { j.svgBox.painted = false; });
+    reject(({ joe, joel }) => { joe.useBox = joel.useBox; });
+    reject(({ j }) => { j.visible = true; });
+    reject(({ j }) => { j.key = 'account'; });
+    reject((_, horizontal) => { horizontal.scroll++; });
     if (!neutral) {
-      reject(s => { s.controls[0].detail = s.controls[0].warning; s.controls[0].accessible = s.controls[0].detail; });
-      reject(s => { s.controls[0].detail += ' · not reported by the broker'; s.controls[0].accessible = s.controls[0].detail; });
+      reject(({ account }) => { account.detail = account.warning; account.accessible = account.detail; });
+      reject(({ account }) => { account.detail += ' · not reported by the broker'; account.accessible = account.detail; });
     }
   }
+});
+
+test('collapsed money warnings stay visible through both phone transitions', async t => {
+  const baseline = switchSetSnapshot(), phone = phoneWarnings(t);
+  for (const width of [360, 390]) {
+    for (const reason of moneyReasons) {
+      const { j, joe, joel, account } = phone.render(switchSetContext(baseline, reason), width);
+      const neutral = reason === 'not_exact_yet', clean = await phone.read();
+      assert.equal(collapsedMoneySummariesOk(clean, neutral), true);
+      assert.ok(clean.controls.find(c => c.key === 'joel').top > clean.height, 'below the fold');
+      for (const [el, property, value] of [
+        [j.label, 'opacity', '0'], [j.label, 'display', 'none'], [joel.svg, 'display', 'none'],
+        [joe.warning, 'opacity', '0'], [account.warning, 'visibility', 'hidden'], [joe.use, 'opacity', '0'],
+      ]) {
+        el.style[property] = value;
+        assert.equal(collapsedMoneySummariesOk(await phone.read(), neutral), false, [width, reason, property, value].join(' '));
+        delete el.style[property];
+      }
+      const original = account.label.box;
+      account.label.box = box(original.left - 700, original.top, original.width, original.height);
+      const shifted = await phone.read();
+      assert.equal(shifted.controls.find(c => c.key === 'account').labelBox.painted, true, 'the audit alone accepts the translated label');
+      assert.equal(collapsedMoneySummariesOk(shifted, neutral), false);
+      account.label.box = original;
+      assert.equal(collapsedMoneySummariesOk(await phone.read(), neutral), true, 'restored');
+    }
+  }
+});
+
+test('collapsed money warnings require unique connected labels and their own SVG', async t => {
+  const ctx = switchSetContext(switchSetSnapshot(), 'not_exact_yet'), phone = phoneWarnings(t);
+  const { j } = phone.render(ctx, 360);
+  const check = async (expected, why) => assert.equal(collapsedMoneySummariesOk(await phone.read(), true), expected, why);
+  await check(true, 'clean');
+  for (const [part, selector] of [[j.warning, '.disclosure-warning'], [j.branch, '.collapsed-summary'],
+    [j.label, '.summary-text'], [j.svg, '.collapsed-summary svg'], [j.use, '.collapsed-summary use'], [j.reason, '.vh']]) {
+    const parent = part.parentElement, duplicate = htmlDocument(compactDesk(ctx, 'j')).querySelector(selector);
+    parent.insertBefore(duplicate, null);
+    await check(false, 'duplicate ' + selector);
+    duplicate.remove();
+    part.remove();
+    await check(false, 'missing ' + selector);
+    parent.insertBefore(part, null);
+  }
+  for (const el of [j.button, j.warning, j.branch, j.label, j.svg, j.use, j.reason]) {
+    el.isConnected = false;
+    await check(false, 'detached ' + el.tagName);
+    el.isConnected = true;
+  }
+  const expanded = j.warning.querySelector('.expanded-summary');
+  const body = document.getElementById(j.button.getAttribute('aria-controls'));
+  for (const target of [expanded, body, j.reason, j.button]) {
+    target.insertBefore(j.svg, null);
+    await check(false, 'only a substitute icon remains');
+    j.branch.insertBefore(j.svg, j.label);
+    target.insertBefore(j.label, null);
+    await check(false, 'only a substitute label remains');
+    j.branch.insertBefore(j.label, j.reason);
+  }
+  await check(true, 'restored');
+});
+
+test('collapsed money warnings reject invalid placement while allowing ellipsis and additional reasons', async t => {
+  const ctx = switchSetContext(switchSetSnapshot(), 'source_unavailable'), phone = phoneWarnings(t);
+  ctx.feeds.data.value.desks[0].heartbeatAt = new Date(Date.parse(ctx.now) - 120000).toISOString();
+  const { j, joe, account } = phone.render(ctx, 360);
+  j.label.clientWidth = j.label.box.width;
+  j.label.scrollWidth = 340;
+  assert.match(j.label.title, /Check-in: stale/);
+  assert.ok(j.label.title.length > j.label.innerText.length);
+  const check = async (expected, why) => assert.equal(collapsedMoneySummariesOk(await phone.read(), false), expected, why);
+  await check(true, 'the visible line may ellipsize and the complete reason may be longer');
+  for (const [el, rect] of [
+    [j.label, { ...j.label.box, width: NaN }], [j.svg, { ...j.svg.box, top: Infinity }],
+    [j.use, box(32, 693, 0, 9)], [j.button, { ...j.button.box, height: undefined }],
+    [j.label, box(10, 690, 284, 14)], [j.label, box(46, 702, 284, 14)],
+    [j.svg, joe.svg.box], [j.use, box(60, 693, 9, 9)],
+    [account.button, box(-5, 286, 351, 66)], [account.button, box(14, 286, 350, 66)],
+  ]) {
+    const old = el.box;
+    el.box = rect;
+    await check(false, JSON.stringify(rect));
+    el.box = old;
+  }
+  j.label.box = box(46, 690, 300.25, 14);
+  await check(true, 'fractional edge at the owning button');
 });
 
 test('summary selects the worst actual state and retains every independent reason', () => {
