@@ -16,15 +16,20 @@ test('term focus narrows live queries and shares visibility styles only within a
     getAttribute: name => name === 'aria-expanded' ? 'true' : 'hint tip',
   });
   const nodes = [node('first'), node('old')];
+  const heading = { textContent: 'Heading' };
+  const tip = { id: 'tip', classList: { contains: () => true }, querySelector: () => heading };
   const document = {
     hasFocus: () => true,
     querySelectorAll(selector) { selectors.push(selector); return nodes.slice(); },
-    getElementById: () => ({ id: 'tip', classList: { contains: () => true }, querySelector: () => ({ textContent: 'Heading' }) }),
+    getElementById: () => tip,
   };
   const results = await runInNewContext(`(${focusTermTips})('#panel', heads)`, {
     document, heads: { [term]: 'Heading' },
     CSS: { escape(value) { assert.equal(value, term); return 'a\\"b'; } },
-    __audit: { visible(el, styles) { scans.push(styles); return true; } },
+    __audit: { visible(el, styles) {
+      if (el !== tip && el !== heading) scans.push(styles);
+      return true;
+    } },
   });
   assert.deepEqual(selectors, ['#panel [data-term]', '#panel [data-term="a\\"b"]']);
   assert.deepEqual(focused, ['first', 'new']);

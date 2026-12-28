@@ -85,13 +85,18 @@ test('term lookup measures only matching candidates up to the live visible ordin
     },
   });
   const nodes = [term('hidden', 'a', false), term('first', 'a'), term('other', 'b'), term('second', 'a')];
+  const heading = { get textContent() { return document.activeElement.dataset.term.toUpperCase(); } };
+  const tip = { id: 'tip', classList: { contains: () => true }, querySelector: () => heading };
   const document = {
     hasFocus: () => true, querySelectorAll: selector => { assert.equal(selector, '#scope [data-term]'); return nodes; },
-    getElementById: () => ({ id: 'tip', classList: { contains: () => true },
-      querySelector: () => ({ textContent: document.activeElement.dataset.term.toUpperCase() }) }),
+    getElementById: () => tip,
   };
   const seen = await runInNewContext(`(${focusTermTips})('#scope', {a:'A', b:'B'})`, {
-    document, __audit: { visible(node) { reads.push(node.id); return node.visible; } },
+    document, __audit: { visible(node) {
+      if (node === tip || node === heading) return true;
+      reads.push(node.id);
+      return node.visible;
+    } },
   });
   assert.deepEqual(focus, ['first', 'other', 'replacement']);
   assert.deepEqual(Array.from(seen, t => t.index), [0, 0, 1]);

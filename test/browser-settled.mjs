@@ -43,28 +43,111 @@ test('a malformed board expression is reported without a retry or diagnostic eva
 });
 
 // Run the exact serialized page helper with scripted frames; no browser or
-// real sleeps. Focus itself leaves the previous tip visible until a frame.
-function termPage({ count = 1, onFrame, pageFocused = true } = {}) {
-  let frame = 0, head = 'Emergency stop', open = true;
-  const focused = [];
-  const tip = { id: 'tip', classList: { contains: () => open }, querySelector: () => ({ textContent: head }) };
+// real sleeps. By default focus leaves the previous tip visible until a frame.
+function termPage({ count = 1, onFocus, onFrame, pageFocused = true, now } = {}) {
+  let frame = 0, open = true;
+  const focused = [], reads = [], triggerScans = new Set();
+  const tip = { id: 'tip', visible: true, classList: { contains: () => open },
+    heading: { textContent: 'Emergency stop', visible: true }, querySelector: selector => selector === 'b' ? tip.heading : null };
   const document = { activeElement: null, hasFocus: () => pageFocused, getElementById: id => id === tip.id ? tip : null,
     querySelectorAll: () => terms };
   const makeTerm = () => ({ dataset: { term: 'datafrom' }, isConnected: true, attrs: {},
     getAttribute(key) { return this.attrs[key] ?? null; },
-    focus() { document.activeElement = this; focused.push(this); },
+    focus() { document.activeElement = this; focused.push(this); onFocus?.({ ready, tip }); },
     blur() { if (document.activeElement === this) document.activeElement = null; },
   });
   const terms = Array.from({ length: count }, makeTerm);
+  const setHead = value => { tip.heading.textContent = value; };
   const ready = () => {
-    head = 'Data from'; open = true;
+    setHead('Data from'); open = true;
     Object.assign(document.activeElement.attrs, { 'aria-expanded': 'true', 'aria-describedby': 'other-help tip' });
   };
-  const context = { document, __audit: { visible: t => t.isConnected }, Date: { now: () => frame * 500 },
-    requestAnimationFrame: done => { frame++; onFrame?.({ frame, document, terms, ready, makeTerm, setHead: value => { head = value; } }); done(); } };
-  return { terms, focused, get frame() { return frame; },
+  function visible(node, styles) {
+    if (node !== tip && node !== tip.heading) {
+      triggerScans.add(styles);
+      return node.isConnected;
+    }
+    assert.ok(!triggerScans.has(styles), 'tip measurement must not reuse trigger styles across focus');
+    reads.push({ node, styles, frame, active: document.activeElement });
+    return node.visible;
+  }
+  const context = { document, __audit: { visible }, Date: { now: () => frame * 500 },
+    requestAnimationFrame: done => { frame++; onFrame?.({ frame, document, terms, ready, makeTerm, setHead, tip }); done(); } };
+  if (now) {
+    document.timeline = { currentTime: 0 };
+    context.performance = { now: () => 0 };
+    context.Performance = { prototype: { now } };
+  }
+  return { terms, focused, reads, tip, document, get frame() { return frame; },
     run: () => runInNewContext(`(${focusTermTips.toString()})('', { datafrom: 'Data from' })`, context).then(structuredClone) };
 }
+
+test('term focus measures the live tip and heading on each focus without adding a frame', async () => {
+  const page = termPage({ count: 2, onFocus: ({ ready }) => ready() });
+  const seen = await page.run();
+  assert.deepEqual(seen.map(t => t.failed), [[], []]);
+  assert.equal(page.frame, 0);
+  assert.deepEqual(page.focused, page.terms);
+  assert.equal(page.reads.length, 4);
+  for (const [i, term] of page.terms.entries()) {
+    const [tip, head] = page.reads.slice(i * 2, i * 2 + 2);
+    assert.equal(tip.node, page.tip);
+    assert.equal(head.node, page.tip.heading);
+    assert.equal(tip.active, term);
+    assert.equal(head.active, term);
+    assert.equal(tip.styles, head.styles);
+  }
+  assert.notEqual(page.reads[0].styles, page.reads[2].styles);
+  assert.equal(page.document.activeElement, null);
+});
+
+test('term focus rejects an invisible tip or heading at the deadline and rechecks on the next focus', async () => {
+  for (const reason of ['tipVisible', 'headVisible']) {
+    const page = termPage({ count: 3, onFocus: ({ ready, tip }) => {
+      ready();
+      const hidden = page.focused.length === 2;
+      tip.visible = !hidden || reason === 'headVisible';
+      tip.heading.visible = !hidden;
+    } });
+    const seen = await page.run();
+    assert.deepEqual(seen.map(t => t.failed), [[], [reason], []]);
+    assert.equal(seen[1].conditions[reason], false);
+    assert.equal(page.frame, 4);
+    assert.deepEqual(page.focused, page.terms);
+    assert.equal(page.document.activeElement, null);
+  }
+});
+
+test('term focus waits for a transiently hidden tip and remeasures a replaced heading', async () => {
+  const page = termPage({
+    onFocus({ ready, tip }) { ready(); tip.visible = false; },
+    onFrame({ frame, tip }) {
+      if (frame === 1) { tip.visible = true; tip.heading.visible = false; }
+      if (frame === 2) tip.heading = { textContent: 'Data from', visible: true };
+    },
+  });
+  const [seen] = await page.run();
+  assert.deepEqual(seen.failed, []);
+  assert.equal(page.frame, 2);
+  assert.equal(page.focused.length, 1);
+  const tips = page.reads.filter(r => r.node === page.tip);
+  assert.deepEqual(tips.map(r => r.frame), [0, 1, 2]);
+  assert.equal(new Set(tips.map(r => r.styles)).size, 3);
+  assert.equal(page.reads.at(-1).node, page.tip.heading);
+});
+
+test('term focus counts the last visibility read against the monotonic deadline with frozen page clocks', async () => {
+  for (const elapsed of [2000, 2001]) {
+    const page = termPage({
+      onFocus: ({ ready }) => ready(),
+      now: () => page.reads.at(-1)?.node === page.tip.heading ? elapsed : 0,
+    });
+    const [seen] = await page.run();
+    assert.deepEqual(seen.failed, elapsed === 2000 ? [] : ['deadline']);
+    assert.equal(page.frame, 0);
+    assert.equal(page.document.activeElement, null);
+  }
+});
 
 test('term focus waits past the previous tip, expansion and accessible tip ownership before reading', async () => {
   const page = termPage({ onFrame: ({ frame, document, ready, setHead }) => {
