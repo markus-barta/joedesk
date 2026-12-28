@@ -22,6 +22,59 @@ function browserGlobals(t, values) {
 }
 const denied = () => { throw new DOMException('Denied', 'SecurityError'); };
 
+test('theme: an explicit root wins over conflicting, cleared, invalid or blocked storage without writing', async t => {
+  const document = htmlDocument('<html></html>');
+  document.documentElement = document.querySelector('html');
+  const writes = [];
+  const localStorage = { getItem: () => 'dark', setItem: (...args) => writes.push(args) };
+  browserGlobals(t, { document, localStorage, matchMedia: () => ({ matches: false }) });
+  const theme = await import('../public/joe/theme.js?applied-root');
+  assert.equal(theme.storedTheme(), 'dark', 'before a root choice the helper reads the saved preference');
+  for (const mode of ['light', 'dark']) {
+    // The launch script can apply a preference before this module runs.
+    document.documentElement.dataset.theme = mode;
+    for (const saved of [mode === 'light' ? 'dark' : 'light', 'system', null, 'sepia']) {
+      localStorage.getItem = () => saved;
+      assert.equal(theme.storedTheme(), mode, `applied ${mode}, stored ${saved}`);
+      assert.equal(theme.resolvedTheme(), mode);
+    }
+    localStorage.getItem = denied;
+    assert.equal(theme.storedTheme(), mode);
+  }
+  assert.deepEqual(writes, []);
+});
+
+test('theme: System follows the OS across failed saves, recovery and another tab’s edits', async t => {
+  const document = htmlDocument('<html><button id="themeBtn"></button></html>');
+  document.documentElement = document.querySelector('html');
+  let saved = 'light', dark = false;
+  const localStorage = { getItem: () => saved, setItem: denied };
+  browserGlobals(t, { document, localStorage, matchMedia: () => ({ matches: dark }) });
+  const theme = await import('../public/joe/theme.js?system-choice');
+  theme.setTheme('system');
+  assert.equal(theme.storedTheme(), 'system');
+  assert.equal(saved, 'light');
+  const writes = [];
+  localStorage.setItem = (key, value) => { writes.push([key, value]); saved = value; };
+  assert.equal(theme.storedTheme(), 'system');
+  assert.deepEqual(writes, [], 'reads must not retry a refused save');
+  theme.toggleTheme();
+  assert.equal(theme.storedTheme(), 'dark');
+  assert.equal(saved, 'dark');
+  theme.setTheme('system');
+  assert.equal(saved, 'system');
+  saved = 'dark';
+  assert.equal(theme.storedTheme(), 'system');
+  assert.equal(theme.resolvedTheme(), 'light');
+  dark = true;
+  theme.syncThemeButton();
+  assert.equal(theme.storedTheme(), 'system');
+  assert.equal(document.documentElement.dataset.theme, undefined);
+  assert.equal(theme.resolvedTheme(), 'dark');
+  assert.equal(document.getElementById('themeBtn').getAttribute('aria-label'), 'Switch to light theme');
+  assert.deepEqual(writes, [['joe-board-theme-v1', 'dark'], ['joe-board-theme-v1', 'system']]);
+});
+
 test('theme: a refused write keeps Settings and the header on the same choice until storage recovers', async t => {
   const document = htmlDocument('<html><button id="themeBtn"></button></html>');
   document.documentElement = document.querySelector('html');
