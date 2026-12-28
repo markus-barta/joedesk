@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { acceptSnapshot } from '../contracts/accept.mjs';
+import { acceptRead } from '../contracts/read.mjs';
 import { panelStates, stateTable, PANELS } from '../contracts/panel-state.mjs';
 import { validateContract } from '../contracts/index.mjs';
 import { healthProjection } from '../server/health.mjs';
@@ -96,4 +97,114 @@ for (const entry of table.cases) test(`fixture ${entry.failureClass}: ${entry.id
     assert.deepEqual(states[panel].value.map(row => row.symbol), symbols);
   }
   if (fixture.transportReason) assert.strictEqual(feeds[fixture.feed].value.schema, valid[fixture.feed].schema);
+});
+
+const atMs = ms => new Date(Date.parse(valid.data.receivedAt) + ms).toISOString();
+function nextData(step, lead = 0) {
+  const elapsed = step * 10000;
+  return { ...valid.data, seq: valid.data.seq + step, receivedAt: atMs(elapsed), generatedAt: atMs(elapsed + lead) };
+}
+
+test('paper data reads match ingress at the five-second receipt boundary', () => {
+  const { receivedAt, ...producer } = valid.data;
+  for (const [lead, status, reason] of [
+    [-61000, 200, null], [4999, 200, null], [5000, 200, null], [5001, 422, 'clock_ahead'],
+  ]) {
+    // Keep the producer and its gateway check identical, varying only the server receipt.
+    const receipt = atMs(-lead);
+    const ingress = acceptSnapshot('data', producer, null, receipt);
+    assert.deepEqual([ingress.status, ingress.reason], [status, reason], `${lead} ms at ingress`);
+    const payload = { ...producer, receivedAt: receipt };
+    assert.deepEqual(ingress.value, reason ? null : payload);
+    const served = acceptRead('data', { status: 200, payload });
+    assert.deepEqual(served, { value: reason ? null : payload, reason }, `${lead} ms on first read`);
+  }
+  // Neither optional envelope stamp can excuse a lead over the payload's own receipt.
+  const payload = { ...producer, receivedAt: atMs(-5001) };
+  assert.deepEqual(acceptRead('data', { status: 200, payload, receivedAt, generatedAdvancedAt: receivedAt }),
+    { value: null, reason: 'clock_ahead' });
+});
+
+test('paper data reads keep failure precedence and leave other feeds alone', () => {
+  const future = { ...valid.data, generatedAt: atMs(5001) };
+  for (const [patch, reason] of [
+    [{ redirected: true, reason: 'unknown' }, 'auth_required'],
+    [{ status: 401 }, 'auth_required'], [{ status: 403 }, 'auth_required'],
+    [{ status: 404 }, 'route_not_found'], [{ status: 503 }, 'refresh_failed'],
+    [{ status: 503, reason: 'feed_not_received' }, 'feed_not_received'],
+    [{ reason: 'unknown' }, 'contract_invalid'],
+    [{ payload: { ...future, schema: 'unknown' } }, 'schema_unsupported'],
+    [{ payload: { ...future, desks: [] } }, 'contract_invalid'],
+    [{ payload: { ...future, receivedAt: null } }, 'contract_invalid'],
+    [{ payload: { ...future, generatedAt: 'bad' } }, 'contract_invalid'],
+  ]) {
+    assert.deepEqual(acceptRead('data', { status: 200, payload: future, ...patch }), { value: null, reason });
+  }
+  for (const kind of ['history', 'results']) {
+    const payload = { ...valid[kind], generatedAt: atMs(5001) };
+    assert.deepEqual(acceptRead(kind, { status: 200, payload }), { value: payload, reason: null });
+  }
+});
+
+test('paper data reads retain a served last-good value and its progress until a clean read', () => {
+  const receivedAt = valid.data.receivedAt;
+  const gatewayProgress = { checkedAt: receivedAt, advancedAt: receivedAt, initialAgeMs: 0 };
+  const stamps = { receivedAt, generatedAdvancedAt: receivedAt, gatewayProgress };
+  const good = { status: 200, payload: valid.data, ...stamps };
+  const served = acceptRead('data', { ...good, reason: 'clock_ahead' });
+  assert.deepEqual(served, { value: valid.data, reason: 'clock_ahead', ...stamps });
+  const prior = freezeTree(acceptRead('data', good, served));
+  assert.deepEqual(prior, { ...served, reason: null });
+  let read = prior;
+  for (const step of [1, 2]) {
+    const payload = nextData(step, 5001);
+    read = acceptRead('data', { status: 200, payload, receivedAt: payload.receivedAt, generatedAdvancedAt: payload.receivedAt,
+      gatewayProgress: { checkedAt: receivedAt, advancedAt: payload.receivedAt, initialAgeMs: step * 10000 + 5001 } }, read);
+    assert.deepEqual(read, { ...prior, reason: 'clock_ahead' });
+    assert.strictEqual(read.value, prior.value);
+    assert.strictEqual(read.gatewayProgress, gatewayProgress);
+  }
+  const recovered = nextData(3, 5000);
+  assert.deepEqual(acceptRead('data', { status: 200, payload: recovered }, read), { value: recovered, reason: null });
+});
+
+test('paper data reads preserve the Board clock and server panels across future generations', async t => {
+  await import('./fixtures/preview-dom.mjs');
+  const { createFeed } = await import('../public/joe/feed.js');
+  let elapsed = 0, body;
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(globalThis, 'fetch', async () => Response.json(body));
+  const feed = createFeed(() => {});
+  t.after(async () => { feed.stop(); await feed.whenIdle(); });
+  body = { serverNow: atMs(0), feeds: { data: { value: { ...valid.data, receivedAt: atMs(-5001) } } } };
+  await feed.refreshState();
+  assert.deepEqual(feed.feeds.data, { value: null, reason: 'clock_ahead' });
+  assert.equal(feed.now(), null);
+
+  const value = structuredClone(valid.data);
+  value.desks[0].money.reasons = { equity: 'retained_values' };
+  const key = 'desks.j.equity', panel = { value: value.desks[0].money.equity, valueReceivedAt: atMs(-10000) };
+  body = { serverNow: atMs(0), feeds: { data: { value } }, panels: { [key]: panel } };
+  await feed.refreshState();
+  const good = feed.feeds.data;
+  assert.equal(good.reason, null);
+  for (const step of [1, 2]) {
+    elapsed = step * 1000;
+    body = { serverNow: atMs(60000), feeds: { data: { value: nextData(step, 5001) } }, panels: {} };
+    await feed.refreshState();
+    const ctx = feed.select();
+    assert.equal(ctx.now, atMs(elapsed));
+    assert.strictEqual(ctx.feeds.data.value, good.value);
+    assert.equal(ctx.feeds.data.reason, 'clock_ahead');
+    assert.equal(ctx.states[key].valueReceivedAt, panel.valueReceivedAt);
+    assert.deepEqual(ctx.states[key].value, panel.value);
+  }
+  const next = nextData(3);
+  body = { serverNow: next.receivedAt, feeds: { data: { value: next } }, panels: {} };
+  await feed.refreshState();
+  const ctx = feed.select();
+  assert.equal(ctx.now, next.receivedAt);
+  assert.equal(ctx.feeds.data.reason, null);
+  assert.equal(ctx.feeds.data.value.seq, next.seq);
+  assert.equal(ctx.states[key].state, 'fresh');
 });

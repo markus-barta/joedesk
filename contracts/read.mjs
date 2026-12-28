@@ -1,4 +1,5 @@
 import { validateContract, REASONS } from './index.mjs';
+import { MAX_CLOCK_AHEAD_MS } from './accept.mjs';
 import { validInstant } from './schema-validator.mjs';
 
 // The HTTP boundary used by P3: an SSO redirect is never parsed as a snapshot.
@@ -11,6 +12,9 @@ export function acceptRead(kind, { status, redirected = false, payload, received
     payload?.reason === 'feed_not_received' ? 'feed_not_received' : 'refresh_failed'));
   const checked = validateContract(kind, payload);
   if (!checked.ok) return reject(checked.reason);
+  if (kind === 'data' && Date.parse(payload.generatedAt) > Date.parse(payload.receivedAt) + MAX_CLOCK_AHEAD_MS) {
+    return reject('clock_ahead');
+  }
   if (kind === 'fleet-config' && !validInstant(receivedAt)) return reject('contract_invalid');
   // A 200 response can carry the server's last good snapshot plus a rejection
   // header. Cold clients must retain that validated value and its old receipt.
