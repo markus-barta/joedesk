@@ -672,6 +672,104 @@ test('JOED-173 fix1 Medium: HTTP 200 history_compacted metadata stays accepted i
   assert.equal(messages.find(m => m.kind === 'history').reason, null);
 });
 
+for (const mode of ['worker', 'fallback', 'worker loss']) for (const proof of [true, false]) {
+  test(`History ${mode}: failed re-serves ignore sidecar ${proof ? 'loss' : 'addition'} until a clean read`, async t => {
+    const clock = scheduler(t), calls = [], changes = [];
+    let worker, loseWorker = false;
+    property(t, 'Worker', undefined);
+    if (mode !== 'fallback') {
+      property(t, 'self', { postMessage(data, transfer) { worker.onmessage({ data: structuredClone(data, { transfer }) }); } });
+      await import(`../public/joe/history-worker.js?coverage-${mode}-${proof}`);
+      const handle = self.onmessage;
+      globalThis.Worker = class {
+        constructor() { worker = this; }
+        postMessage(data) {
+          if (loseWorker) throw new Error('worker unavailable');
+          handle({ data });
+        }
+      };
+    }
+
+    const history = structuredClone(fixture.history);
+    history.points[0].t = new Date(Date.parse(stamp) - 40 * 60000).toISOString();
+    history.compactedThrough = history.points[1].t;
+    history.reason = 'history_compacted';
+    const sidecar = { schema: 'joedesk.history-continuity.v1', historySeq: history.seq, intervals: [history.points.map(p => p.t)] };
+    let available = proof, failure = null, now = stamp;
+    t.mock.method(globalThis, 'fetch', async url => {
+      const path = String(url).split('/').at(-1);
+      calls.push(path);
+      if (path === 'history-continuity.json') return available ? Response.json(sidecar) : new Response(null, { status: 404 });
+      const headers = { 'X-Joe-Server-Now': now };
+      if (failure) headers['X-Joe-Feed-Reason'] = failure;
+      return Response.json(history, { headers });
+    });
+    const feed = testFeed(t, {}, kind => changes.push(kind));
+    const poll = async reason => {
+      failure = reason;
+      const pending = feed.refreshHistory();
+      assert.equal(feed.refreshHistory(), pending);
+      await pending;
+      assert.deepEqual(calls.splice(0).sort(), ['history-continuity.json', 'history.json']);
+      assert.deepEqual(changes.splice(0), ['history']);
+      assert.equal(clock.deadlines.size, 0);
+      assert.equal(feed.usesWorker(), mode !== 'fallback' && !loseWorker);
+      assert.equal(feed.now(), now);
+      assert.equal(feed.feeds.history.reason, reason);
+      return feed.feeds.history.value;
+    };
+
+    const saved = await poll(null), snapshot = structuredClone(saved);
+    const { columns, closes } = saved;
+    assert.equal(columns.continuous[1], Number(proof));
+    assert.equal(saved.reason, 'history_compacted');
+    assert.equal(saved.compactedThrough, history.compactedThrough);
+    available = !proof;
+    loseWorker = mode === 'worker loss';
+    now = new Date(Date.parse(stamp) + 1000).toISOString();
+    for (const reason of ['refresh_failed', 'refresh_failed', 'history_write_failed']) {
+      const retained = await poll(reason);
+      assert.equal(retained.columns.continuous[1], Number(proof));
+      assert.equal(retained, saved);
+      assert.equal(retained.columns, columns);
+      assert.equal(retained.closes, closes);
+      assert.deepEqual(retained, snapshot);
+    }
+    const recovered = await poll(null);
+    assert.equal(recovered.seq, saved.seq);
+    assert.equal(recovered.receivedAt, saved.receivedAt);
+    assert.equal(recovered.reason, 'history_compacted');
+    assert.equal(recovered.columns.continuous[1], Number(!proof));
+  });
+}
+
+test('History fallback accepts cold and advancing failed reads, rejects regressions and validates equal receipts', async t => {
+  property(t, 'Worker', undefined);
+  const { seq, receivedAt } = fixture.history;
+  const later = new Date(Date.parse(receivedAt) + 1000).toISOString();
+  let history;
+  t.mock.method(globalThis, 'fetch', async url => String(url).endsWith('history.json')
+    ? Response.json(history, { headers: { 'X-Joe-Server-Now': later, 'X-Joe-Feed-Reason': 'refresh_failed' } })
+    : new Response(null, { status: 404 }));
+  const feed = testFeed(t);
+  const poll = async (patch, reason) => {
+    history = { ...fixture.history, ...patch };
+    await feed.refreshHistory();
+    assert.equal(feed.feeds.history.reason, reason);
+    return feed.feeds.history.value;
+  };
+  for (const receipt of [{ seq, receivedAt }, { seq: seq + 1, receivedAt }, { seq: seq + 1, receivedAt: later }]) {
+    const value = await poll(receipt, 'refresh_failed');
+    assert.equal(value.seq, receipt.seq);
+    assert.equal(value.receivedAt, receipt.receivedAt);
+    assert.equal(value.columns.n, history.points.length);
+  }
+  const saved = feed.feeds.history.value;
+  assert.equal(await poll({ seq, receivedAt: later }, 'sequence_replayed'), saved);
+  assert.equal(await poll({ seq: seq + 2, receivedAt }, 'sequence_replayed'), saved);
+  assert.equal(await poll({ seq: seq + 1, receivedAt: later, points: null }, 'contract_invalid'), saved);
+});
+
 test('JOED-173 fix1 Medium: transport is registered in package modules and pinned in the page import map', () => {
   const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
   const modules = text => JSON.parse(text.match(/const UI_MODULES = (\[[\s\S]*?\]);/)[1]);

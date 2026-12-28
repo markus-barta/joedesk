@@ -100,7 +100,11 @@ export function createFeed(onChange, measure = () => {}, version = '', { actions
     const prior = feeds[kind];
     if (!prior?.value) return false;
     const replay = documentRegressed(prior.value, value);
-    if (value && !replay) return false;
+    // As with worker replies, only a clean History re-serve can change
+    // the continuity evidence for an already accepted receipt.
+    const failedHistory = kind === 'history' && reason && value &&
+      value.seq === prior.value.seq && value.receivedAt === prior.value.receivedAt;
+    if (value && !replay && !failedHistory) return false;
     settle(kind, { ...prior, reason: replay ? 'sequence_replayed' : reason ?? 'refresh_failed' });
     onChange(kind);
     return true;
