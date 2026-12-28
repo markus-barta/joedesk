@@ -9,7 +9,8 @@ import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
 import { checkSchema, validInstant } from '../contracts/schema-validator.mjs';
 import { viennaDay } from '../contracts/vienna-date.mjs';
 import { atomicWrite, readJson } from './storage.mjs';
-import { appendHistory, historyEnvelope, HISTORY_CAP, storedHistory, historyRead, retainedContinuity } from './history.mjs';
+import { appendHistory, historyEnvelope, HISTORY_CAP, HISTORY_POINTS,
+  storedHistory, historyRead, retainedContinuity } from './history.mjs';
 import { accountObservation, emptyAccountCloses, appendAccountClose, validateAccountCloses,
   ACCOUNT_CLOSES_FORMAT, ACCOUNT_CLOSES_CAP, emptyAccountHistory, appendAccountHistory,
   validateAccountHistory, ACCOUNT_HISTORY_FORMAT, ACCOUNT_HISTORY_CAP } from './account-history.mjs';
@@ -181,6 +182,42 @@ function resultsRolloverDay(candidate, errors, receivedAt) {
   }) ? generatedDay : null;
 }
 
+// Only for freshly parsed History JSON. Records have at most five fields
+// (money or FX) and string or null leaves. Key order must survive a rewrite.
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+function sameHistoryRecord(a, b, depth) {
+  if (!depth || !isRecord(a) || !isRecord(b)) return false;
+  const keys = Object.keys(a), other = Object.keys(b);
+  if (keys.length > 5 || keys.length !== other.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    if (key !== other[i]) return false;
+    const value = a[key];
+    if (value === null || typeof value === 'string') {
+      if (value !== b[key]) return false;
+    } else if (!sameHistoryRecord(value, b[key], depth - 1)) return false;
+  }
+  return true;
+}
+
+function shareAdjacentHistoryBodies(points) {
+  if (!Array.isArray(points) || points.length < 2 || points.length > HISTORY_POINTS) return;
+  let previous, previousKeys;
+  for (const point of points) {
+    if (typeof point?.t !== 'string' || !Object.hasOwn(point, 'desks') || !Object.hasOwn(point, 'totals')) return;
+    const keys = Object.keys(point);
+    if (keys.length !== 3) return;
+    // Deepest paths are desks -> desk -> money -> amount -> FX and totals -> amount -> FX.
+    if (previous && keys.every((key, i) => key === previousKeys[i]) &&
+        sameHistoryRecord(previous.desks, point.desks, 5) && sameHistoryRecord(previous.totals, point.totals, 3)) {
+      point.desks = previous.desks;
+      point.totals = previous.totals;
+    }
+    previous = point;
+    previousKeys = keys;
+  }
+}
+
 export function createReadModel({ dataDir, clock = () => new Date().toISOString(), write = atomicWrite }) {
   if (['data.json', 'history.json'].some(name => existsSync(path.join(dataDir, name)))) throw new Error('data_migration_required');
   const stateFile = path.join(dataDir, 'data-state.json');
@@ -298,9 +335,11 @@ export function createReadModel({ dataDir, clock = () => new Date().toISOString(
     immutableJson(state);
   } catch (error) { state = null; if (!isMissing(error)) { storageInvalid = true; rejections.data = 'contract_invalid'; } }
   try {
-    // Frozen rows retain their measurements and checks for the first read
-    // projection and all subsequent appends.
-    history = storedHistory(immutableJson(load(historyFile, HISTORY_CAP)));
+    // Give the immutable validator a common body within each run while
+    // keeping every row, timestamp and measurement independent.
+    const stored = load(historyFile, HISTORY_CAP);
+    shareAdjacentHistoryBodies(stored?.value?.points);
+    history = storedHistory(immutableJson(stored));
   } catch (error) {
     history = null;
     if (!isMissing(error)) { historyStorageInvalid = true; rejections.history = 'history_write_failed'; }

@@ -12,8 +12,8 @@ import { atomicWrite, readJson } from '../server/storage.mjs';
 import { openHistoryContinuity } from '../server/history-continuity.mjs';
 import { createReadModel } from '../server/read-model.mjs';
 import { healthProjection } from '../server/health.mjs';
-import { appendHistory, compactHistory, historyEnvelope, historyRead, measureHistory, HISTORY_POINTS,
-  storedHistory, validateHistory } from '../server/history.mjs';
+import { appendHistory, compactHistory, historyEnvelope, historyPoint, historyRead, measureHistory,
+  HISTORY_CAP, HISTORY_POINTS, storedHistory, validateHistory } from '../server/history.mjs';
 import { ACCOUNT_HISTORY_CAP, ACCOUNT_HISTORY_FORMAT, appendAccountClose, appendAccountHistory, compactAccountPoints,
   emptyAccountCloses, emptyAccountHistory, validateAccountHistory, validateAccountCloses } from '../server/account-history.mjs';
 import { immutableJson, openAccountStore } from '../server/account-store.mjs';
@@ -193,6 +193,140 @@ test('read snapshots are immutable across appends, including nested amounts, cel
   assert.equal(model.accountHistory().dailyCloses.days[0].t, at(2));
   assert.strictEqual(model.feeds().history.value.points[0], history.points[0]);
   assert.deepEqual(createReadModel({ dataDir }).accountHistory(), model.accountHistory());
+});
+
+function reopenHistory(t, value, now = at(4)) {
+  const dataDir = dirFor(t), file = join(dataDir, 'history-state.json'), bytes = encode(value);
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+  const model = createReadModel({ dataDir, clock: () => now });
+  assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+  return { dataDir, file, bytes, model };
+}
+
+test('reopened History shares frozen bodies only within one store and appends independently', t => {
+  const incoming = snapshot(4);
+  const selected = panelStates({ data: { value: { ...incoming, receivedAt: at(4) } } }, at(4));
+  const body = historyPoint(incoming, selected);
+  const value = series([0, 1, 2].map(i => ({ ...structuredClone(body), t: at(i) })));
+  const { model, file, bytes, dataDir } = reopenHistory(t, value);
+  const other = reopenHistory(t, value);
+  const { value: prior, reason } = model.feeds().history;
+  assert.equal(reason, null);
+  assert.equal(encode(prior), bytes);
+  assert.equal(new Set(prior.points).size, 3);
+  function checkFrozen(record) {
+    assert.ok(Object.isFrozen(record));
+    for (const child of Object.values(record)) if (child && typeof child === 'object') checkFrozen(child);
+  }
+  checkFrozen(prior);
+  for (const key of ['desks', 'totals']) {
+    assert.strictEqual(prior.points[0][key], prior.points[1][key]);
+    assert.strictEqual(prior.points[1][key], prior.points[2][key]);
+    assert.notStrictEqual(prior.points[0][key], other.model.feeds().history.value.points[0][key]);
+  }
+  assert.throws(() => { prior.points[1].desks.j.money.equity.amount = '99'; }, TypeError);
+  assert.throws(() => { prior.points[2].totals.equity.amount = '99'; }, TypeError);
+  const expected = appendHistory(value, incoming, selected, at(4));
+  assert.equal(model.accept(incoming).historyReason, null);
+  const next = model.feeds().history.value;
+  assert.equal(next.seq, prior.seq + 1);
+  assert.equal(next.points.length, 4);
+  assert.strictEqual(next.points[2], prior.points[2]);
+  assert.deepEqual(next.points[3], body);
+  assert.notStrictEqual(next.points[3].desks, prior.points[2].desks);
+  assert.notStrictEqual(next.points[3].totals, prior.points[2].totals);
+  assert.equal(encode(prior), bytes);
+  assert.equal(fs.readFileSync(other.file, 'utf8'), bytes);
+  assert.equal(fs.readFileSync(file, 'utf8'), encode(expected));
+  const cold = createReadModel({ dataDir }).feeds().history.value;
+  assert.equal(encode(cold), encode(next));
+  assert.strictEqual(cold.points[3].desks, cold.points[2].desks);
+});
+
+test('reopened History splits sparse runs on exact nested values, missing fields and key order', t => {
+  const flat = point(at(0)), desk = flat.desks.joe;
+  desk.historyBasis = 'joe.paper.v2';
+  desk.accounting = { periodStart: at(0), method: 'execution-fifo-net-current-fx', detail: '€ one' };
+  desk.money.equity.fx = { base: 'USD', quote: 'EUR', rate: '1', source: 'fixture', observedAt: at(0) };
+  desk.money.dayPnl = null;
+  desk.money.reasons = { dayPnl: 'sod_missing' };
+  flat.totals = { equity: null, reasons: { equity: 'source_unavailable' } };
+  for (const change of [
+    p => { p.desks.joe.money.equity.amount = '1.0'; },
+    p => { p.desks.joe.money.equity.fx.rate = '1.00000001'; },
+    p => { p.desks.joe.money.reasons.dayPnl = 'position_stale'; },
+    p => { delete p.desks.joe.money.dayPnl; },
+    p => { p.desks.joe.historyBasis = 'joe.paper.v3'; },
+    p => { p.desks.joe.accounting.detail = '€ two'; },
+    p => { p.totals.reasons.equity = 'family_projection_unavailable'; },
+    p => { p.totals = { reasons: p.totals.reasons, equity: null }; },
+    p => { delete p.t; p.t = at(2); },
+  ]) {
+    const points = Array.from({ length: 5 }, (_, i) => ({ ...structuredClone(flat), t: at(i) }));
+    change(points[2]);
+    const { model, bytes } = reopenHistory(t, series(points));
+    const { value, reason } = model.feeds().history;
+    assert.equal(reason, null);
+    assert.equal(encode(value), bytes);
+    const [a, b, changed, c, d] = value.points;
+    for (const key of ['desks', 'totals']) {
+      assert.strictEqual(a[key], b[key]);
+      assert.notStrictEqual(b[key], changed[key]);
+      assert.notStrictEqual(changed[key], c[key]);
+      assert.notStrictEqual(b[key], c[key]);
+      assert.strictEqual(c[key], d[key]);
+    }
+  }
+});
+
+test('reopened History rejects damaged runs and wrong sizes like the original validator', t => {
+  function rejected(value, message) {
+    const { model, file, bytes } = reopenHistory(t, value);
+    assert.throws(() => storedHistory(immutableJson(JSON.parse(bytes))), { message });
+    assert.deepEqual(model.feeds().history, { value: null, reason: 'history_write_failed' });
+    assert.equal(model.accept(snapshot(4)).historyReason, 'history_write_failed');
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+  }
+  for (const damage of [
+    p => { p.t = at(1); },
+    p => { p.t = at(0); },
+    p => { p.t = at(2).replace('.000Z', 'Z'); },
+    p => { p.extra = null; },
+    p => { delete p.totals; },
+    p => { p.totals = []; },
+    p => { p.totals.equity = eur('1'); },
+    p => { p.desks.joe.money.equity.amount = 1; },
+    p => { p.desks.joe.money.equity.currency = 'USD'; },
+    p => { p.desks.joe.money.equity.extra = null; },
+  ]) {
+    const points = Array.from({ length: 5 }, (_, i) => point(at(i)));
+    damage(points[2]);
+    rejected(series(points), 'history_write_failed');
+  }
+  const flat = series([0, 1, 2].map(i => point(at(i))));
+  rejected({ ...flat, sizeBytes: flat.sizeBytes + 1 }, 'contract_invalid');
+  rejected({ ...flat, sizeBytes: -1 }, 'history_write_failed');
+  rejected({ ...flat, sizeBytes: HISTORY_CAP + 1 }, 'history_size_limit');
+});
+
+test('reopened History preserves the v3 projection and continuity across a validation batch', t => {
+  const points = Array.from({ length: 10000 }, (_, i) => {
+    const row = point(at(i));
+    row.desks.joe.money.equity.amount = String(i);
+    return row;
+  });
+  points.push(point(at(14400)), point(at(18000)), point(at(21600)));
+  const { model, bytes } = reopenHistory(t, series(points), points.at(-1).t);
+  const stored = immutableJson(JSON.parse(bytes));
+  assert.equal(stored.format, 'joedesk.history-store.v3');
+  const expected = historyRead(storedHistory(stored));
+  const { value, reason } = model.feeds().history;
+  assert.equal(reason, null);
+  assert.equal(historyEnvelope(value).format, 'joedesk.history-store.v2');
+  assert.equal(encode(value), encode(expected.value));
+  assert.deepEqual(model.historyContinuity(), expected.continuity);
+  assert.strictEqual(value.points.at(-1).desks, value.points.at(-3).desks);
+  assert.strictEqual(value.points.at(-1).totals, value.points.at(-3).totals);
 });
 
 test('stale sequence and orphan claims cannot attach to a newly arriving timestamp', () => {
