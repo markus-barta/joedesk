@@ -62,6 +62,11 @@ export function paintVersions() {
     if (parsed) interactions.set(element, interaction(element, canonical, `${canonical} · ${utcLabel(parsed)}`));
   }
 }
+function onSystemAppearanceChange() {
+  // Only System follows the OS. Another tab may have changed the saved choice.
+  const theme = document.documentElement?.dataset?.theme;
+  if (theme !== 'light' && theme !== 'dark') paintVersions();
+}
 export function initVersionDisplay() {
   const stop = boardSession.subscribe(() => { if (boardSession.signedOut()) cancelVersionInteractions(true); else paintVersions(); });
   const button = document.getElementById('versionMode');
@@ -79,6 +84,6 @@ export function initVersionDisplay() {
   if (globalThis.MutationObserver && document.documentElement) {
     new MutationObserver(paintVersions).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   }
-  mediaQuery('(prefers-color-scheme: dark)')?.addEventListener?.('change', paintVersions);
+  mediaQuery('(prefers-color-scheme: dark)')?.addEventListener?.('change', onSystemAppearanceChange);
   return stop;
 }
