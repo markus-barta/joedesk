@@ -5,6 +5,7 @@ import { at, now, boardFeeds as sample } from './board-http-fixture.mjs';
 
 const { freshnessRows, freshnessSummary } = await import('../public/joe/settings-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
+const { indexResults } = await import('../public/joe/results-model.js');
 
 const select = (feeds, time = now) => freshnessRows({ feeds, now: time, states: boardStates(feeds, time) });
 
@@ -73,6 +74,103 @@ test('A new receipt cannot freshen a stalled producer or replace a retained feed
   feeds.history.reason = null;
   feeds.history.value.reason = 'history_compacted';
   assert.equal(select(feeds)[1].state, 'Fresh', 'successful compaction is metadata');
+});
+
+// Match the accepted worker value. The producer's timestamp deliberately
+// predates both server observations and must never supply the display age.
+function stalledResults(reason = 'clock_ahead', receivedAt = at(now, -5)) {
+  const feeds = sample();
+  const index = indexResults({ ...feeds.results.value, receivedAt, generatedAt: at(now, -600) });
+  feeds.results = { value: { ...index.meta, index }, reason, generatedAdvancedAt: at(now, -180) };
+  return feeds;
+}
+
+function readResults(feeds, readAt = {}) {
+  const { results } = feeds, { value } = results, index = value?.index;
+  const before = structuredClone(feeds);
+  const states = boardStates(feeds, now, {}, readAt);
+  const rows = freshnessRows({ feeds, states, now });
+  const summary = freshnessSummary(rows);
+  assert.deepEqual(feeds, before);
+  assert.equal(feeds.results, results);
+  assert.equal(results.value, value);
+  assert.equal(states.results.value, value);
+  assert.equal(states.results.value?.index, index);
+  assert.equal(states.results.valueReceivedAt, value?.receivedAt ?? null);
+  return { cell: states.results, row: rows[2], summary };
+}
+
+test('A rejected Results update keeps the stall age at the Late and Stopped boundaries', () => {
+  const feeds = stalledResults();
+  for (const [stall, seconds, state, tone, age] of [
+    [59.999, 5, 'Degraded', 'warn', '5 s ago'], [60, 60, 'Late', 'warn', '1 min ago'],
+    [179.999, 179.999, 'Late', 'warn', '2 min ago'], [180, 180, 'Stopped', 'bad', '3 min ago'],
+  ]) {
+    feeds.results.generatedAdvancedAt = at(now, -stall);
+    const { cell, row, summary } = readResults(feeds, { results: at(now, -1) });
+    assert.deepEqual([cell.state, cell.reason, cell.retained, cell.ageSeconds], ['broken', 'clock_ahead', true, seconds]);
+    assert.deepEqual(cell.health, seconds === 5 ? undefined : { available: true, retained: true, ageSeconds: 5 });
+    assert.deepEqual(row, { key: 'results', label: 'Results', state, tone, age, reason: 'last update had a clock ahead' });
+    assert.deepEqual(summary, { summary: '4 of 5 checks current.', tone, issues: [`Results ${state.toLowerCase()}`] });
+  }
+});
+
+test('A failed Results read, advisory replay or producer clock rejection keeps its own reason and receipt', () => {
+  for (const [reason, state, why] of [
+    ['refresh_failed', 'broken', 'update failed'],
+    ['sequence_replayed', 'stale', 'last update repeated an old one'],
+    ['clock_regressed', 'broken', 'last update had a clock behind'],
+  ]) {
+    const { cell, row, summary } = readResults(stalledResults(reason, now), { results: now });
+    assert.deepEqual([cell.state, cell.reason, cell.retained, cell.ageSeconds], [state, reason, true, 180]);
+    assert.deepEqual(cell.health, { available: true, retained: true, ageSeconds: 0 });
+    assert.deepEqual([row.state, row.age, row.reason], ['Stopped', '3 min ago', why]);
+    assert.deepEqual(summary, { summary: '4 of 5 checks current.', tone: 'bad', issues: ['Results stopped'] });
+  }
+});
+
+test('Results keeps an older receipt and ignores missing or invalid generation progress', () => {
+  for (const seconds of [180, 240]) {
+    const { cell, row } = readResults(stalledResults('refresh_failed', at(now, -seconds)));
+    assert.deepEqual([cell.ageSeconds, cell.health, row.state, row.age], [seconds, undefined, 'Stopped', `${seconds / 60} min ago`]);
+  }
+  const feeds = stalledResults();
+  delete feeds.results.generatedAdvancedAt;
+  for (const anchor of [undefined, 'invalid', '2026-10-01', at(now, 1)]) {
+    if (anchor !== undefined) feeds.results.generatedAdvancedAt = anchor;
+    const { cell, row } = readResults(feeds);
+    assert.deepEqual([cell.ageSeconds, cell.health, row.state, row.age], [5, undefined, 'Degraded', '5 s ago']);
+  }
+});
+
+test('Stalled Results cannot date a missing value, an unknown or future receipt, or a read before its receipt', () => {
+  const missing = stalledResults('feed_not_received');
+  missing.results.value = null;
+  const { cell, row } = readResults(missing);
+  assert.deepEqual([cell.retained, cell.ageSeconds, row.state, row.age], [false, null, 'Missing', '—']);
+  for (const [receipt, reason, readAt, why] of [
+    [null, 'refresh_failed', now, 'update failed'],
+    [at(now, 1), 'clock_ahead', now, 'last update had a clock ahead'],
+    [at(now, -5), 'clock_regressed', at(now, -6), 'last update had a clock behind'],
+  ]) {
+    const { cell, row, summary } = readResults(stalledResults(reason, receipt), { results: readAt });
+    assert.deepEqual([cell.retained, cell.ageSeconds, cell.health], [true, null, undefined]);
+    assert.deepEqual([row.state, row.age, row.reason], ['Unsure', '—', why]);
+    assert.deepEqual(summary, { summary: '4 of 5 checks current.', tone: 'warn', issues: ['Results unsure'] });
+  }
+});
+
+test('Only advancing Results generation clears the stall and restores ordinary receipt age', () => {
+  const feeds = stalledResults(null);
+  const stalled = readResults(feeds);
+  assert.deepEqual([stalled.cell.reason, stalled.cell.retained, stalled.row.age], ['producer_frozen', false, '3 min ago']);
+  const receipt = at(now, -2);
+  const index = indexResults({ ...sample().results.value, seq: feeds.results.value.seq + 1, receivedAt: receipt, generatedAt: receipt });
+  feeds.results = { value: { ...index.meta, index }, reason: null, generatedAdvancedAt: receipt };
+  const { cell, row, summary } = readResults(feeds);
+  assert.deepEqual([cell.state, cell.retained, cell.reason, cell.ageSeconds, cell.health], ['fresh', false, null, 2, undefined]);
+  assert.deepEqual([row.state, row.age, row.reason], ['Fresh', '2 s ago', '']);
+  assert.deepEqual(summary, { summary: 'All 5 checks current.', tone: 'ok' });
 });
 
 test('Cold, missing, undated and future receipts never turn into zero-second ages', () => {
