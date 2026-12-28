@@ -63,15 +63,38 @@ export function observeBudgetTasks() {
         startTime: s.startTime, duration: s.duration, forcedStyleAndLayoutDuration: s.forcedStyleAndLayoutDuration })),
     });
   };
-  const observer = new PerformanceObserver(list => taskEntries(list.getEntries()));
-  observer.observe({ type: 'longtask', buffered: true });
-  const hasFrames = PerformanceObserver.supportedEntryTypes.includes('long-animation-frame');
+  // The runner only sees snapshot(). A later delivery cannot recover missing
+  // evidence, so retain the first failure for the lifetime of this document.
+  let observer, failure, hasFrames = false;
+  const receiveTasks = (list, _, options) => {
+    if (failure) return;
+    try {
+      const count = options != null && 'droppedEntriesCount' in options ? options.droppedEntriesCount : 0;
+      if (!Number.isSafeInteger(count) || count < 0) failure = 'Invalid budget longtask droppedEntriesCount';
+      else if (count > 0) failure = 'Budget longtask entries dropped';
+      else taskEntries(list.getEntries());
+    } catch { failure = 'Budget longtask callback failed'; }
+  };
+  try {
+    const types = globalThis.PerformanceObserver?.supportedEntryTypes;
+    if (!Array.isArray(types) || !types.includes('longtask')) {
+      failure = 'Budget longtask observation unsupported';
+    } else {
+      observer = new PerformanceObserver(receiveTasks);
+      observer.observe({ type: 'longtask', buffered: true });
+      hasFrames = types.includes('long-animation-frame');
+    }
+  } catch { failure ||= 'Budget longtask registration failed'; }
   const frameObserver = hasFrames ? new PerformanceObserver(list => frameEntries(list.getEntries())) : null;
   frameObserver?.observe({ type: 'long-animation-frame', buffered: true });
   window.__budgetTasks = { snapshot() {
     // Observer delivery is asynchronous. Include queued entries before ending
     // a window, even when the callback has not run yet.
-    taskEntries(observer.takeRecords());
+    if (!failure) {
+      try { taskEntries(observer.takeRecords()); }
+      catch { failure = 'Budget longtask drain failed'; }
+    }
+    if (failure) throw new Error(failure);
     if (frameObserver) frameEntries(frameObserver.takeRecords());
     return { tasks: tasks.slice(), frames: frames.slice(), hasFrames };
   } };
