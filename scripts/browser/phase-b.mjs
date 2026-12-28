@@ -201,23 +201,39 @@ const mixedAmounts = {
 // figures in Results links, so find the owning value line across either shape.
 function readDetailMoney(selector) {
   const range = document.createRange();
+  const contentBounds = node => {
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect();
+  };
+  // Include ancestor opacity and inherited visibility, even offscreen.
+  const visible = el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const hasArea = r => r && [r.left, r.right, r.top, r.bottom, r.width, r.height].every(Number.isFinite) &&
     r.width > 0 && r.height > 0 && r.right > r.left && r.bottom > r.top;
   return Array.from(document.querySelectorAll(selector), el => {
     const owner = el.closest('.v'), row = el.closest('.dnums');
     const amount = {
       desk: el.closest('.dcard')?.id, slot: Array.from(row?.children ?? []).indexOf(owner?.parentElement),
-      // Include ancestor opacity and inherited visibility, even offscreen.
-      text: el.textContent, visible: el.checkVisibility({ opacityProperty: true, visibilityProperty: true }),
+      text: el.textContent, visible: visible(el),
     };
-    range.selectNodeContents(el);
-    const ink = range.getBoundingClientRect(), box = el.getBoundingClientRect(), line = owner?.getBoundingClientRect();
-    for (const [part, rect] of Object.entries({ ink, box, line })) {
+    const contents = contentBounds(el), box = el.getBoundingClientRect(), line = owner?.getBoundingClientRect();
+    for (const [part, rect] of Object.entries({ contents, box, line })) {
       if (!hasArea(rect)) return { ...amount, invalid: part };
     }
-    return { ...amount, height: box.height, left: ink.left - box.left, right: box.right - ink.right,
-      inset: Math.min(ink.top - box.top, box.bottom - ink.bottom,
-        box.top - line.top, line.bottom - box.bottom, box.left - line.left, line.right - box.right) };
+    // Keep the full range for width. It includes the half-size .u span's
+    // inherited 26px line box, which baseline alignment can lower by 4px.
+    // Measure its text alongside the sign, digits, dash and arrow.
+    let left = contents.left - box.left, right = box.right - contents.right;
+    let inset = Math.min(box.top - line.top, line.bottom - box.bottom, box.left - line.left, line.right - box.right);
+    for (const child of el.childNodes) {
+      const element = child.nodeType === Node.ELEMENT_NODE;
+      if (element && !visible(child)) amount.visible = false;
+      const ink = element && !child.matches('.u') ? child.getBoundingClientRect() : contentBounds(child);
+      if (!hasArea(ink)) return { ...amount, invalid: 'ink' };
+      left = Math.min(left, ink.left - box.left);
+      right = Math.min(right, box.right - ink.right);
+      inset = Math.min(inset, ink.top - box.top, box.bottom - ink.bottom);
+    }
+    return { ...amount, height: box.height, left, right, inset };
   });
 }
 

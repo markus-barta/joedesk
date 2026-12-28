@@ -10,6 +10,7 @@ import { deskRankingInitial, deskRankingSnapshot, mixedDesksOk, mixedHeaderOk, p
 import { functionalWaits } from '../scripts/browser/shots.mjs';
 
 const fixtures = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url)));
+const Node = { ELEMENT_NODE: 1, TEXT_NODE: 3 };
 
 // Build the displayed values from the fixture records independently of the
 // browser check. Only exact Today and Since start have a Results link.
@@ -23,7 +24,8 @@ function fixtureAmount(value) {
 function moneyPage(mixed, width, mutate) {
   const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
   const node = (selector, parentElement, box) => ({
-    selector, parentElement, box, style: {},
+    selector, parentElement, box, style: {}, nodeType: Node.ELEMENT_NODE,
+    matches(name) { return this.selector === name; },
     closest(name) {
       for (let e = this; e; e = e.parentElement) if (e.selector === name) return e;
       return null;
@@ -51,13 +53,25 @@ function moneyPage(mixed, width, mutate) {
       const parent = value && i !== 1 ? node('.fig-link', line) : line;
       const figure = node('.bn', parent, rect(x, y, 100, 26));
       figure.textContent = fixtureAmount(value);
-      figure.ink = rect(x + 2, y - 0.25, 8 * figure.textContent.length, 26.5);
+      const text = (str, left) => ({ nodeType: Node.TEXT_NODE, textContent: str,
+        ink: rect(left, y - 0.25, 8 * str.length, 26.5) });
+      figure.childNodes = [];
+      if (value) {
+        const [sign, digits] = figure.textContent.split('€');
+        if (sign) figure.childNodes.push(node('svg', figure, rect(x, y + 10, 6, 6)), text(sign, x + 8));
+        // Chrome counts the baseline-aligned unit box (4..30) in the
+        // whole-figure range. Only its text (10..23) is painted there.
+        const unit = node('.u', figure, rect(x + 16, y + 4, 6, 26));
+        unit.textContent = '€';
+        unit.ink = rect(x + 16, y + 10, 6, 13);
+        figure.childNodes.push(unit, text(digits, x + 24));
+      } else figure.childNodes.push(text('—', x + 2));
       return figure;
     });
   });
   mutate?.(figures.at(-1), figures);
   return {
-    innerWidth: width, __audit: { rects: () => [] },
+    Node, innerWidth: width, __audit: { rects: () => [] },
     document: {
       documentElement: { scrollWidth: width },
       querySelector: () => null, getElementById: () => null,
@@ -65,7 +79,13 @@ function moneyPage(mixed, width, mutate) {
       createRange() {
         let selected;
         return { selectNodeContents(el) { selected = el; },
-          getBoundingClientRect: () => selected.textContent ? selected.ink : rect(0, 0, 0, 0) };
+          getBoundingClientRect() {
+            if (!selected.textContent) return rect(0, 0, 0, 0);
+            if (!selected.childNodes) return selected.ink;
+            const boxes = selected.childNodes.map(n => n.box ?? n.ink);
+            const left = Math.min(...boxes.map(r => r.left)), top = Math.min(...boxes.map(r => r.top));
+            return rect(left, top, Math.max(...boxes.map(r => r.right)) - left, Math.max(...boxes.map(r => r.bottom)) - top);
+          } };
       },
     },
   };
@@ -112,7 +132,9 @@ test('AC-36 rejects missing, empty, hidden, translated and substituted ninth amo
     reject(last => { last.style.visibility = 'hidden'; }, 'hidden');
     reject(last => { last.closest('.v').parentElement.style.display = 'none'; }, 'hidden');
     reject(last => {
-      for (const r of [last.box, last.ink]) { r.top -= 40; r.bottom -= 40; }
+      for (const r of [last.box, ...last.childNodes.flatMap(n => [n.box, n.ink]).filter(Boolean)]) {
+        r.top -= 40; r.bottom -= 40;
+      }
     }, 'line inset -40');
     reject(last => { last.textContent = '€7'; }, 'expected .*got "€7"');
     reject((last, all) => { last.textContent = all[0].textContent; }, 'expected');
@@ -138,20 +160,30 @@ test('AC-36 requires distinct owned slots even at count nine and fails closed on
   }
 });
 
-test('AC-36 rejects invalid text, figure and line geometry and keeps strict margins and height', () => {
+test('AC-36 distinguishes the unit span’s baseline offset from real overflow and keeps strict margins and height', () => {
   const reject = (change, reason) => {
-    const { money } = runInNewContext(phaseBInspection(false), moneyPage(false, 1440, change));
+    const page = moneyPage(false, 1440, last => {
+      const [arrow, sign, unit, digits] = last.childNodes;
+      change({ box: last.box, line: last.closest('.v').box, arrow: arrow.box, sign: sign.ink, unit, digits: digits.ink });
+    });
+    const { money } = runInNewContext(phaseBInspection(false), page);
     assert.match(phaseBMoneyFailure(money, false, 'initial'), reason);
   };
-  reject(last => { last.ink.width = 0; }, /invalid ink/);
-  reject(last => { last.ink.height = 0; }, /invalid ink/);
-  reject(last => { last.ink.top = NaN; }, /invalid ink/);
-  reject(last => { last.box.right = Infinity; }, /invalid box/);
-  reject(last => { last.closest('.v').box.bottom = -Infinity; }, /invalid line/);
-  reject(last => { last.box.height = 25.99; }, /height 25.99px/);
-  reject(last => { last.ink.left = last.box.left - 0.01; }, /text margins/);
-  reject(last => { last.ink.right = last.box.right + 0.01; }, /text margins/);
-  reject(last => { last.ink.top += 40; last.ink.bottom += 40; }, /line inset/);
+  reject(({ digits }) => { digits.width = 0; }, /invalid ink/);
+  reject(({ digits }) => { digits.height = 0; }, /invalid ink/);
+  reject(({ digits }) => { digits.top = NaN; }, /invalid contents/);
+  reject(({ box }) => { box.right = Infinity; }, /invalid box/);
+  reject(({ line }) => { line.bottom = -Infinity; }, /invalid line/);
+  reject(({ box }) => { box.height = 25.99; }, /height 25.99px/);
+  reject(({ box, digits }) => { digits.left = box.left - 0.01; }, /text margins/);
+  reject(({ box, digits }) => { digits.right = box.right + 0.01; }, /text margins/);
+  reject(({ box, unit }) => { unit.box.left = box.left - 0.01; }, /text margins/);
+  reject(({ box, unit }) => { unit.ink.right = box.right + 0.01; }, /text margins/);
+  reject(({ box, digits }) => { digits.bottom = box.bottom + 2; }, /line inset -2px/);
+  reject(({ box, arrow }) => { arrow.top = box.top - 2; }, /line inset -2px/);
+  reject(({ box, sign }) => { sign.top = box.top - 2; }, /line inset -2px/);
+  reject(({ box, unit }) => { unit.ink.bottom = box.bottom + 4; }, /line inset -4px/);
+  reject(({ unit }) => { unit.style.opacity = '0'; }, /hidden/);
 });
 
 test('Phase B refreshes once and measures after both frames even if readiness comes late', async () => {
