@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,8 @@ import { NOW, accountScenario, at, ingress, scenario, startBoard, valid } from '
 import { returnToDesk, withDocumentScript } from '../scripts/browser/board-run.mjs';
 import { readAccountRanges } from '../scripts/browser/account-hero.mjs';
 import { functionalWaits, go, load } from '../scripts/browser/shots.mjs';
+import { ACCOUNT_CLOSES_DAYS, validateAccountCloses, validateAccountHistory } from '../server/account-history.mjs';
+import { isImmutableJson } from '../server/account-store.mjs';
 
 function boardRoot(t) {
   const root = mkdtempSync(join(tmpdir(), 'board-start-'));
@@ -265,6 +268,65 @@ test('board history keeps the grid across outages and rejects unusable steps, da
     assert.throws(() => make(NOW, { outage: [at(NOW, -8 * 86400), NOW] }), /history points outside outage/);
   }
   assert.throws(() => accountScenario(NOW, { closeDays: Infinity }), /close days/);
+});
+
+test('the largest Account fixture preserves the budget data and shares read-only rows across validations', () => {
+  const options = { largest: true };
+  const fixture = accountScenario(NOW, options);
+  const { short, daily } = fixture;
+  assert.equal(short.points.length, 9990);
+  assert.equal(daily.days.length, ACCOUNT_CLOSES_DAYS);
+  // Full serialized fixture at fdca5b90, including row order and decimal strings.
+  const json = JSON.stringify(fixture);
+  assert.equal(Buffer.byteLength(json), 7273473);
+  assert.equal(createHash('sha256').update(json).digest('hex'), '346b3722b3e4f4d798b0af7d56172a3c5f2a46ca9871293e3422c526ac766612');
+
+  assert.ok(!Object.isFrozen(options));
+  for (const value of [fixture, short, short.points, daily, daily.days]) assert.ok(Object.isFrozen(value));
+  assert.ok(short.points.every(isImmutableJson));
+  assert.ok(daily.days.every(isImmutableJson));
+  assert.throws(() => { short.points[0].account.cash.amount = '0'; }, TypeError);
+  assert.throws(() => { daily.days.at(-1).equity.amount = '0'; }, TypeError);
+  for (let pass = 0; pass < 3; pass++) {
+    assert.equal(validateAccountHistory(short), short);
+    assert.equal(validateAccountCloses(daily), daily);
+  }
+  assert.ok(JSON.stringify(fixture) === json);
+
+  // Even previously validated rows must fit the current envelope and sequence.
+  assert.throws(() => validateAccountHistory({ ...short, receivedAt: NOW }), /contract_invalid/);
+  assert.throws(() => validateAccountCloses({ ...daily, timeZone: 'UTC' }), /contract_invalid/);
+  assert.throws(() => validateAccountHistory({ ...short, points: short.points.slice(0, 2).reverse() }), /contract_invalid/);
+  assert.throws(() => validateAccountCloses({ ...daily, days: daily.days.slice(0, 2).reverse() }), /contract_invalid/);
+});
+
+test('default and custom Account fixtures stay independent and boards recheck edits and row order', async t => {
+  const root = boardRoot(t);
+  const custom = { closeDays: 3, outage: [NOW, NOW] };
+  for (const options of [undefined, custom]) {
+    const accountHistory = accountScenario(NOW, options);
+    const original = JSON.stringify(accountHistory);
+    const { short: { points }, daily: { days } } = accountHistory;
+    const open = async () => {
+      const board = await startBoard({ accountHistory });
+      await board.close();
+    };
+    await open();
+    for (const [rows, cell] of [[points, points[0].account.equity], [days, days[0].cash]]) {
+      cell.currency = 'USD';
+      await assert.rejects(open, /contract_invalid/);
+      cell.currency = 'EUR';
+      rows.reverse();
+      await assert.rejects(open, /contract_invalid/);
+      rows.reverse();
+    }
+    points[0].account.cash.amount = '0';
+    days[0].equity.amount = '0';
+    days.pop();
+    assert.ok(JSON.stringify(accountScenario(NOW, options)) === original);
+  }
+  assert.ok(!Object.isFrozen(custom) && !Object.isFrozen(custom.outage));
+  assert.deepEqual(readdirSync(root), []);
 });
 
 test('each Account range gets its own drawing and layout, including both visits to 1M', async () => {
