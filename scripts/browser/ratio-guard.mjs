@@ -123,11 +123,16 @@ export function guardCheck(name, conditions, row, timingKeys) {
   const wait = row.quietWait;
   // Only the single allowed retry can be inconclusive. Missing attempt
   // counters (undefined === undefined) must never turn a breach green.
-  if (row.remeasured === true && row.attempt === 2 && row.attempts === 2 && wait?.quiet === false) {
-    const load1 = wait.endLoad1 ?? row.machineLoad?.loadavg?.[0] ?? wait.startLoad1;
-    const status = wait.skipped ? `skipped${wait.skipReason ? `: ${wait.skipReason}` : ''}` : 'expired';
-    const reason = `host too busy to judge (quiet wait ${status} at load1=${Number.isFinite(load1) ? load1.toFixed(2) : 'unavailable'}, threshold ${wait.threshold ?? 'unavailable'})`;
-    return { ...check, name: `${label}; ${reason}: inconclusive`, ok: true, inconclusive: true, inconclusiveReason: reason };
+  if (row.remeasured === true && row.attempt === 2 && row.attempts === 2 &&
+    wait && Object.hasOwn(wait, 'quiet') && wait.quiet === false &&
+    Object.hasOwn(wait, 'endLoad1') && Object.hasOwn(wait, 'threshold')) {
+    // The start and per-attempt samples describe different instants.
+    const { endLoad1, threshold } = wait;
+    if (Number.isFinite(threshold) && threshold > 0 && Number.isFinite(endLoad1) && endLoad1 > threshold) {
+      const status = wait.skipped ? `skipped${wait.skipReason ? `: ${wait.skipReason}` : ''}` : 'expired';
+      const reason = `host too busy to judge (quiet wait ${status} at load1=${endLoad1.toFixed(2)}, threshold ${threshold})`;
+      return { ...check, name: `${label}; ${reason}: inconclusive`, ok: true, inconclusive: true, inconclusiveReason: reason };
+    }
   }
   if (!row.hostTooSlowToJudge) return check;
   return { ...check, name: `${label}; host too slow to judge (absolute guards applied)` };

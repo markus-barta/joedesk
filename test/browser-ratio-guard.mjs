@@ -172,6 +172,68 @@ test('JOED-197: every timing-only failure after an unsatisfied final quiet wait 
   }
 });
 
+test('JOED-197: inherited wait fields cannot substitute for explicit measurements', () => {
+  const conditions = { worker: true, taskBudget: false };
+  const row = busyFinalAttempt();
+  for (const key of ['quiet', 'endLoad1', 'threshold']) {
+    const quietWait = Object.assign(Object.create(row.quietWait), row.quietWait);
+    delete quietWait[key];
+    const verdict = guardCheck('Board', conditions, { ...row, quietWait }, TIMING_GUARDS);
+    assert.deepEqual(verdict, { name: 'Board', conditions, failed: ['taskBudget'], ok: false, inconclusive: false }, key);
+  }
+});
+
+test('JOED-197: missing end load keeps the over-cap failure without consulting other samples', () => {
+  const row = { ...busyFinalAttempt(), hostTooSlowToJudge: true, k: 3.5, cap: 3,
+    quietWait: { quiet: false, threshold: 3, get startLoad1() { assert.fail('start load'); } },
+    get machineLoad() { assert.fail('attempt load'); } };
+  const conditions = { renderBudget: false };
+  const verdict = guardCheck('Results', conditions, row, TIMING_GUARDS);
+  assert.deepEqual(verdict, { name: 'Results; k = 3.50× (cap 3×); host too slow to judge (absolute guards applied)',
+    conditions, failed: ['renderBudget'], ok: false, inconclusive: false });
+});
+
+test('JOED-197: neither a busy start nor another machine sample can rescue invalid final wait evidence', () => {
+  const conditions = { worker: true, taskBudget: false };
+  const failure = { name: 'timing', conditions, failed: ['taskBudget'], ok: false, inconclusive: false };
+  for (const skipped of [false, true]) {
+    const row = busyFinalAttempt();
+    const wait = { ...row.quietWait, skipped };
+    const check = quietWait => guardCheck('timing', conditions, { ...row, quietWait }, TIMING_GUARDS);
+    assert.deepEqual(check({ quiet: false, skipped, startLoad1: 43, threshold: 3 }), failure);
+    row.machineLoad = { loadavg: [42] };
+    assert.deepEqual(check({ quiet: false, skipped, threshold: 3 }), failure);
+    assert.deepEqual(check({ quiet: false, skipped, endLoad1: 51 }), failure);
+    for (const quiet of [true, null, undefined, 0, 'false']) {
+      assert.deepEqual(check({ ...wait, quiet }), failure);
+    }
+    for (const value of [undefined, null, 0, -1, NaN, Infinity, -Infinity, '9', true, [9], {}]) {
+      assert.deepEqual(check({ ...wait, endLoad1: value }), failure, `endLoad1=${value}, skipped=${skipped}`);
+      assert.deepEqual(check({ ...wait, threshold: value }), failure, `threshold=${value}, skipped=${skipped}`);
+    }
+    Object.assign(row, { hostTooSlowToJudge: true, k: 3.5, cap: 3 });
+    assert.deepEqual(check({ ...wait, endLoad1: 3 }), { ...failure,
+      name: 'timing; k = 3.50× (cap 3×); host too slow to judge (absolute guards applied)' });
+  }
+});
+
+test('JOED-197: the decision and reason share one unrounded final load and threshold', () => {
+  for (const endLoad1 of [3, 3.0000000000000004]) {
+    let loads = 0, thresholds = 0;
+    const quietWait = { quiet: false, startLoad1: 43,
+      get endLoad1() { return ++loads === 1 ? endLoad1 : 1; },
+      get threshold() { return ++thresholds === 1 ? 3 : 5; },
+    };
+    const row = { ...busyFinalAttempt(), quietWait, machineLoad: { loadavg: [1] } };
+    const verdict = guardCheck('timing', { taskBudget: false }, row, TIMING_GUARDS);
+    assert.deepEqual([loads, thresholds], [1, 1]);
+    assert.equal(verdict.ok, endLoad1 > 3);
+    assert.equal(verdict.inconclusive, endLoad1 > 3);
+    assert.equal(verdict.inconclusiveReason, endLoad1 > 3
+      ? 'host too busy to judge (quiet wait expired at load1=3.00, threshold 3)' : undefined);
+  }
+});
+
 test('JOED-197: functional failures remain hard failures after an unsatisfied quiet wait', () => {
   for (const functional of ['worker', 'measured', 'switchRenders', 'finite', 'unknownBudget']) {
     for (const timingOK of [false, true]) {
