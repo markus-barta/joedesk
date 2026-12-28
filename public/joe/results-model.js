@@ -125,12 +125,28 @@ const pad = n => String(n).padStart(2, '0');
 export const dateKey = (y, m, d) => `${y < 0 ? '-' : ''}${String(Math.abs(y)).padStart(4, '0')}-${pad(m + 1)}-${pad(d)}`;
 const parts = k => /^(-?\d+)-(\d{2})-(\d{2})$/.exec(k).slice(1).map(Number);
 const utcDate = (y, m, d) => { const dt = new Date(0); dt.setUTCFullYear(y, m, d); return dt; };
-const parse = k => { const [y, m, d] = parts(k); return utcDate(y, m - 1, d); };
+// Cache only UTC milliseconds for short civil keys (up to -YYYYYY-MM-DD).
+// addDays and stepAnchor each need their own mutable Date.
+const utcDayMillis = new Map();
+function parse(k) {
+  const ms = utcDayMillis.get(k);
+  if (ms !== undefined) return new Date(ms);
+  const [y, m, d] = parts(k), date = utcDate(y, m - 1, d);
+  if (typeof k === 'string' && k.length <= 13) {
+    if (utcDayMillis.size >= 256) utcDayMillis.clear();
+    utcDayMillis.set(k, date.getTime());
+  }
+  return date;
+}
 const kOf = dt => dateKey(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate());
 export const addDays = (k, n) => { const d = parse(k); d.setUTCDate(d.getUTCDate() + n); return kOf(d); };
 export const dowOf = k => parse(k).getUTCDay();
 export const dayOf = k => parse(k).getUTCDate();
-export const ymOf = k => [parse(k).getUTCFullYear(), parse(k).getUTCMonth()];
+export const ymOf = k => {
+  const d = parse(k);
+  // A non-string key may yield a different value on its second coercion.
+  return [d.getUTCFullYear(), (typeof k === 'string' ? d : parse(k)).getUTCMonth()];
+};
 export const monday = k => addDays(k, -((dowOf(k) + 6) % 7));
 export const daysIn = (y, m) => utcDate(y, m + 1, 0).getUTCDate();
 export const isWeekend = k => dowOf(k) === 0 || dowOf(k) === 6;

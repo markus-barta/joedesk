@@ -81,6 +81,51 @@ function select(date, period = 'week') {
   Object.assign(page.RS, { period, anchor: date, sel: date, cal: M.ymOf(date), moved: true });
 }
 
+test('calendar: alternating keys stay independent through array mutations, date steps and cache churn', () => {
+  const today = '10000-01-01';
+  for (let year = 0; year < 600; year++) {
+    const key = M.dateKey(year, 11, 31);
+    const ym = M.ymOf(key);
+    ym[0] = -1;
+    assert.equal(M.addDays(today, -1), '9999-12-31');
+    assert.equal(M.stepAnchor('month', key, 1, today, '0000-01-01'), M.dateKey(year + 1, 0, 1));
+    assert.deepEqual(M.ymOf(today), [10000, 0]);
+    assert.deepEqual(M.ymOf(key), [year, 11]);
+    assert.equal(M.addDays(key, -1), M.dateKey(year, 11, 30));
+  }
+  assert.deepEqual(M.ymOf('0000-12-31'), [0, 11]);
+});
+
+test('calendar: civil day steps agree with Vienna midnight across year, offset and DST boundaries', () => {
+  for (const [before, after] of [
+    ['-0001-12-31', '0000-01-01'], ['0000-02-28', '0000-02-29'], ['0099-12-31', '0100-01-01'],
+    ['1893-03-31', '1893-04-01'], ['1949-12-31', '1950-01-01'], ['2000-02-29', '2000-03-01'],
+    ['2026-03-29', '2026-03-30'], ['2026-10-25', '2026-10-26'], ['2199-12-31', '2200-01-01'],
+    ['9999-12-31', '10000-01-01'], ['10000-02-28', '10000-02-29'],
+  ]) {
+    assert.equal(M.addDays(before, 1), after);
+    assert.equal(M.addDays(after, -1), before);
+    const midnight = M.viennaMidnight(after);
+    assert.equal(M.viennaDate(midnight - 1), before);
+    assert.equal(M.viennaDate(midnight), after);
+  }
+});
+
+test('calendar: normalized dates still fail invalid routes and non-string keys are coerced on each read', () => {
+  for (const [key, normalized] of [
+    ['1900-02-29', '1900-03-01'], ['2026-02-29', '2026-03-01'], ['0099-13-01', '0100-01-01'],
+    ['-0000-01-01', '0000-01-01'], ['02024-02-29', '2024-02-29'], ['10000-02-30', '10000-03-01'],
+  ]) {
+    assert.equal(M.addDays(key, 0), normalized);
+    assert.equal(M.parseResultsRoute(`date=${key}`).date, null);
+    assert.equal(M.addDays(normalized, 0), normalized);
+  }
+  const dates = ['0099-12-31', '2024-02-29', 'invalid'];
+  const key = { toString: () => dates.shift() };
+  assert.deepEqual(M.ymOf(key), [99, 1]);
+  assert.throws(() => M.ymOf(key), TypeError);
+});
+
 for (const [date, now] of [['0000-01-01', '0000-01-01T12:00:00.000Z'], ['0999-06-15', '0999-06-15T10:00:00.000Z']]) {
   test(`JOED-168 page: ${date} today, day rollup, trade list and calendar share the canonical key`, t => {
     const c = capture(t), ctx = context(record(date, now), now);
