@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { acceptSnapshot } from '../contracts/accept.mjs';
+import { attributeBudgetTasks, observeBudgetTasks } from '../scripts/browser/budget-tasks.mjs';
 import { WIDE_FONT } from '../scripts/browser/gate.mjs';
 import { readHistoryPreset, readHistorySpacing, readHistorySwitches, scrollHistoryPage } from '../scripts/browser/history-controls.mjs';
 import { phaseBFonts } from '../scripts/browser/phase-b.mjs';
@@ -11,6 +12,142 @@ import './fixtures/preview-dom.mjs';
 
 const { sessionViews } = await import('../scripts/browser/desk-sessions.mjs');
 const { historyChangeText } = await import('../scripts/browser/history-compare.mjs');
+
+const overLimitTask = { startTime: 120, duration: 231, name: 'self', attribution: [
+  { name: 'unknown', containerType: 'window', containerId: '', containerName: '', containerSrc: '' },
+] };
+const shortTask = { ...overLimitTask, duration: 61 };
+
+function budgetDocument({ types = ['longtask'], fail } = {}) {
+  const window = {}, observers = {};
+  class Observer {
+    static supportedEntryTypes = types;
+    queued = [];
+    constructor(callback) {
+      if (fail === 'constructor') throw new Error('injected constructor detail');
+      this.callback = callback;
+    }
+    observe({ type, buffered }) {
+      if (fail === 'observe') throw new Error('injected observe detail');
+      if (!types?.includes(type)) return; // Unsupported types can be silently ignored.
+      this.buffered = buffered;
+      observers[type] = this;
+    }
+    deliver(entries, options) { this.callback({ getEntries: () => entries }, this, options); }
+    takeRecords() { return this.queued.splice(0); }
+  }
+  runInNewContext(`(${observeBudgetTasks})()`, { window, PerformanceObserver: fail === 'missing' ? undefined : Observer });
+  return { tasks: observers.longtask, frames: observers['long-animation-frame'], snapshot: () => window.__budgetTasks.snapshot() };
+}
+
+function passesTaskBudget({ snapshot }) {
+  const details = attributeBudgetTasks(snapshot(), [], [{ name: 'cold history', start: 100, end: Infinity }]);
+  return details.filter(t => t.phases.length).every(t => t.duration < 125);
+}
+
+function assertTaskFailure(page, message) {
+  assert.throws(() => passesTaskBudget(page), { message });
+  page.tasks?.deliver([shortTask], { droppedEntriesCount: 0 });
+  assert.throws(page.snapshot, { message });
+}
+
+test('Board task snapshots require explicit longtask support and successful registration', () => {
+  assertTaskFailure(budgetDocument({ fail: 'missing' }), 'Budget longtask observation unsupported');
+  for (const types of [['long-animation-frame'], null, 'longtask']) {
+    assertTaskFailure(budgetDocument({ types }), 'Budget longtask observation unsupported');
+  }
+  for (const fail of ['constructor', 'observe']) {
+    assertTaskFailure(budgetDocument({ fail }), 'Budget longtask registration failed');
+  }
+});
+
+test('Board task loss invalidates empty and mixed batches until a fresh document', () => {
+  const empty = budgetDocument();
+  empty.tasks.deliver([], { droppedEntriesCount: 1 });
+  assertTaskFailure(empty, 'Budget longtask entries dropped');
+
+  const mixed = budgetDocument();
+  mixed.tasks.deliver([shortTask]);
+  assert.equal(passesTaskBudget(mixed), true);
+  mixed.tasks.deliver([shortTask], { droppedEntriesCount: 1 });
+  mixed.tasks.deliver([shortTask]);
+  assertTaskFailure(mixed, 'Budget longtask entries dropped');
+  assert.equal(passesTaskBudget(budgetDocument()), true);
+});
+
+test('Board task snapshots reject malformed supplied drop counts without coercion', () => {
+  for (const droppedEntriesCount of [undefined, null, false, '0', '1', -1, 0.5, NaN, Infinity, 0n, { valueOf: () => 0 }]) {
+    const page = budgetDocument();
+    page.tasks.deliver([], { droppedEntriesCount });
+    assertTaskFailure(page, 'Invalid budget longtask droppedEntriesCount');
+  }
+});
+
+test('Board task snapshots surface callback and drain errors even after partial collection', () => {
+  const broken = { ...overLimitTask, attribution: null };
+  const delivery = budgetDocument();
+  delivery.tasks.deliver([broken]);
+  assertTaskFailure(delivery, 'Budget longtask callback failed');
+
+  const list = budgetDocument();
+  list.tasks.callback({ getEntries() { throw new Error('injected list detail'); } });
+  assertTaskFailure(list, 'Budget longtask callback failed');
+
+  const metadata = budgetDocument();
+  metadata.tasks.deliver([], { get droppedEntriesCount() { throw new Error('injected count detail'); } });
+  assertTaskFailure(metadata, 'Budget longtask callback failed');
+
+  const drain = budgetDocument();
+  drain.tasks.takeRecords = function () {
+    delete this.takeRecords; // A second drain would succeed.
+    throw new Error('injected drain detail');
+  };
+  assertTaskFailure(drain, 'Budget longtask drain failed');
+
+  const queued = budgetDocument();
+  queued.tasks.queued.push(shortTask, broken);
+  assertTaskFailure(queued, 'Budget longtask drain failed');
+});
+
+test('Board task budget accepts a quiet observer and rejects a measured 231 ms task', () => {
+  for (const types of [['longtask'], ['longtask', 'long-animation-frame']]) {
+    const page = budgetDocument({ types });
+    assert.equal(passesTaskBudget(page), true);
+    page.tasks.deliver([], {});
+    page.tasks.deliver([], { droppedEntriesCount: 0 });
+    assert.deepEqual(structuredClone(page.snapshot()), { tasks: [], frames: [], hasFrames: types.includes('long-animation-frame') });
+    assert.equal(passesTaskBudget(page), true);
+    page.tasks.deliver([overLimitTask]);
+    assert.equal(passesTaskBudget(page), false);
+  }
+});
+
+test('Board task snapshots retain delivered and queued evidence once with or without frames', () => {
+  const later = { ...shortTask, startTime: 210, duration: 55 };
+  const frame = { startTime: 120, duration: 70, blockingDuration: 11, renderStart: 185, styleAndLayoutStart: 186, scripts: [] };
+  for (const hasFrames of [false, true]) {
+    const page = budgetDocument({ types: hasFrames ? ['longtask', 'long-animation-frame'] : ['longtask'] });
+    assert.equal(page.tasks.buffered, true);
+    assert.equal(page.frames?.buffered, hasFrames ? true : undefined);
+    page.tasks.deliver([shortTask], { droppedEntriesCount: 0 });
+    const first = page.snapshot();
+    page.frames?.deliver([frame]);
+    page.tasks.queued.push(later);
+    const expected = { tasks: [shortTask, later], frames: hasFrames ? [frame] : [], hasFrames };
+    assert.deepEqual(structuredClone(page.snapshot()), expected);
+    assert.deepEqual(structuredClone(page.snapshot()), expected);
+    assert.deepEqual(structuredClone(first), { tasks: [shortTask], frames: [], hasFrames });
+    assert.equal(passesTaskBudget(page), true);
+  }
+});
+
+test('Board task snapshots drain a batch larger than the function argument limit', () => {
+  const page = budgetDocument();
+  page.tasks.queued = Array(150_000).fill({ ...shortTask, attribution: [] });
+  page.tasks.queued.push(overLimitTask);
+  assert.equal(page.snapshot().tasks.length, 150_001);
+  assert.equal(page.snapshot().tasks.at(-1).duration, 231);
+});
 
 test('History rejects missing desks and IDs that would coerce to a valid label', () => {
   const desk = { id: 'j', startUnits: 1n, endUnits: 2n };
