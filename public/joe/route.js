@@ -70,11 +70,12 @@ export function linkRoute(event, link) {
 // - Arriving (arrive) goes to the entry's place. While the page is too short
 //   for it (its data still coming in, as after a reload), the place waits for
 //   the page to grow, until the reader scrolls (abandon), the next arrival or
-//   `wait` ms.
+//   `wait` ms. A section bookmark gets the same bounded wait while its
+//   heading has focus, in case data above it moves it out of view.
 export function createPlaces(win, { every = 500, budget = 60, wait = 15000 } = {}) {
   // Ids are unique per page, so entries from before a reload never collide.
   const kept = new Map(), doc = Math.random().toString(36).slice(2, 10), calls = [];
-  let entry = null, count = 0, timer = 0, last = -Infinity, pending = null, watch = null, expiry = 0;
+  let entry = null, count = 0, timer = 0, last = -Infinity, pending = null, bookmark = null, stop = null;
   const now = () => win.performance.now();
   const recent = () => { while (calls.length && now() - calls[0] >= 30000) calls.shift(); return calls.length; };
   const call = (method, ...args) => { recent(); calls.push(now()); try { win.history[method](...args); return true; } catch { return false; } };
@@ -97,11 +98,57 @@ export function createPlaces(win, { every = 500, budget = 60, wait = 15000 } = {
     last = now();
     call('replaceState', { ...win.history.state, joeScrollY: y }, '');
   }
-  const finish = () => { pending = null; watch?.disconnect(); watch = null; win.clearTimeout(expiry); expiry = 0; };
+  const finish = () => { pending = null; bookmark = null; stop?.(); stop = null; };
+  function observe(onResize, heading) {
+    // A delivery already queued for a previous arrival must not touch the new one.
+    const end = () => { if (stop === disconnect) finish(); };
+    const watch = new win.ResizeObserver(() => { if (stop === disconnect) onResize(); });
+    const expiry = win.setTimeout(end, wait);
+    function disconnect() {
+      watch.disconnect();
+      win.clearTimeout(expiry);
+      heading?.removeEventListener('blur', end);
+    }
+    stop = disconnect;
+    heading?.addEventListener('blur', end);
+    watch.observe(win.document.documentElement);
+  }
   const settle = () => { if (pending === null) return; win.scrollTo(0, pending); if (win.scrollY >= pending - 1) finish(); };
+  function expectSection() {
+    if (!win.ResizeObserver) return;
+    const target = parseRoute(win.location?.hash);
+    if (!target.anchor?.startsWith('set-') || settingsScreen(target.anchor) !== target.screen) return;
+    const link = { hash: routeHash(target), showing: false };
+    bookmark = link;
+    // step sees the original link. By the end of this turn go has replaced
+    // the hash, rendered, abandoned the old place and focused the heading.
+    queueMicrotask(() => {
+      if (bookmark !== link) return;
+      if (!link.showing) return finish();
+      const { document } = win;
+      const section = document.getElementById(target.anchor);
+      const heading = section?.querySelector('h2[tabindex="-1"]');
+      if (!heading || !section.matches('.set-sec')) return finish();
+      const until = now() + wait;
+      const valid = () => now() < until && current() === entry && win.location.hash === link.hash &&
+        document.body.dataset.screen === target.screen && document.activeElement === heading &&
+        heading.isConnected && !heading.closest('[inert], [hidden]');
+      if (!valid()) return finish();
+      const header = document.querySelector('header.top');
+      observe(() => {
+        if (!valid()) return finish();
+        const box = heading.getBoundingClientRect();
+        if (box.height && (box.top < (header?.getBoundingClientRect().bottom ?? 0) || box.bottom > win.innerHeight))
+          section.scrollIntoView({ block: 'start' });
+      }, heading);
+    });
+  }
   return {
     scrolled: () => request(),
-    flush: () => save(true),
+    flush(event) {
+      if (bookmark && event?.type === 'pagehide') finish();
+      save(true);
+    },
     // The entry is new (Back, Forward, a typed address, the first load): the
     // entry left keeps the place the page still shows; take this one up.
     // False when it is the entry already taken up (the step's second event).
@@ -113,6 +160,7 @@ export function createPlaces(win, { every = 500, budget = 60, wait = 15000 } = {
       finish();
       entry = id ?? `${doc}.${++count}`;
       if (id === null) call('replaceState', { ...win.history.state, joeEntry: entry }, '');
+      expectSection();
       return true;
     },
     // The board's own navigation: flush the place being left, then the new entry.
@@ -125,17 +173,24 @@ export function createPlaces(win, { every = 500, budget = 60, wait = 15000 } = {
       entry = left;
       return false;
     },
-    replace: address => call('replaceState', win.history.state, '', address),
+    replace(address) {
+      const replaced = call('replaceState', win.history.state, '', address);
+      if (bookmark && win.location.hash !== bookmark.hash) finish();
+      return replaced;
+    },
     arrive(y) {
       finish();
       win.scrollTo(0, y);
       if (y <= 0 || win.scrollY >= y - 1 || !win.ResizeObserver) return;
       pending = y;
-      watch = new win.ResizeObserver(settle);
-      watch.observe(win.document.documentElement);
-      expiry = win.setTimeout(finish, wait);
+      observe(settle);
     },
-    abandon: finish,
+    abandon(event) {
+      // Only the synchronous reset before showSection belongs to the link.
+      // Input events, teardown and subsequent resets always cancel it.
+      if (!event && bookmark && !bookmark.showing) bookmark.showing = true;
+      else finish();
+    },
     saved() {
       const y = kept.get(entry) ?? win.history.state?.joeScrollY;
       return Number.isFinite(y) && y > 0 ? y : 0;

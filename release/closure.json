@@ -259,8 +259,8 @@
     },
     {
       "path": "public/joe/route.js",
-      "size": 9258,
-      "sha256": "3c91798c2e24ee14c5a7504f24e6093e3c47dddb5f7f18e076a97fc03297ce06"
+      "size": 11792,
+      "sha256": "4064332f9f5b2a18c93038e0054686ba94cd26cb702c52bee365727bd4360c67"
     },
     {
       "path": "public/joe/settings-model.js",
