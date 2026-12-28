@@ -3,10 +3,85 @@ import { test } from 'node:test';
 import { valid } from './fixtures/account-fixtures.mjs';
 import { CONTINUITY_CAP, continuityClaims, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
 
+const { basisKey, dailyEquityCloses, toColumns, transferables } = await import('../public/joe/history-model.js');
 const sidecar = '/joe/history-continuity.json';
 const dates = ['2000-01-01', '2000-01-02', '2018-03-01', '2026-03-01'].map(day => day + 'T12:00:00.000Z');
 const sparse = { ...valid.history, points: dates.map(t => ({ t, desks: {}, totals: {} })) };
 const proof = { ...emptyContinuity(sparse.seq), intervals: [[dates[0], dates[1]], [dates[2], dates[3]]] };
+
+test('History indexes complete bases in first-seen order across desks, repeats and reversions', () => {
+  const desk = (historyBasis, periodStart = dates[0], method = 'fifo') => ({ historyBasis, accounting: { periodStart, method } });
+  const points = [
+    [desk('A'), desk('B'), {}],
+    [desk('A'), desk('B'), { accounting: {} }],
+    [desk('B'), desk('A'), desk(null, null, null)],
+    [desk('A'), desk('B'), { historyBasis: null }],
+    [desk('A', dates[1]), desk('B', dates[0], 'net'), { historyBasis: '' }],
+    [desk('A'), desk('B'), {}],
+  ].map(([j, joe, joel], i) => ({ t: new Date(Date.parse(dates[0]) + i * 60000).toISOString(), desks: { j, joe, joel } }));
+  const keys = [desk('A'), desk('B'), {}, desk('A', dates[1]), desk('B', dates[0], 'net'), { historyBasis: '' }].map(basisKey);
+  const { desks, basisKeys } = toColumns(points);
+  assert.deepEqual(basisKeys, keys);
+  assert.deepEqual([...desks.j.basis], [0, 0, 1, 0, 3, 0]);
+  assert.deepEqual([...desks.joe.basis], [1, 1, 0, 1, 4, 1]);
+  assert.deepEqual([...desks.joel.basis], [2, 2, 2, 2, 5, 2]);
+  assert.deepEqual([...desks.joel.identified], [0, 1, 1, 0, 0, 0]);
+
+  const fresh = toColumns([points[2], points[3]]);
+  assert.deepEqual(fresh.basisKeys, [keys[1], keys[0], keys[2]]);
+  assert.deepEqual([...fresh.desks.j.basis], [0, 1]);
+  assert.deepEqual(basisKeys, keys);
+});
+
+test('History serializes non-scalar basis inputs even when the same object recurs', () => {
+  let version = 0;
+  const changing = { toJSON: () => ++version };
+  const points = dates.slice(0, 2).map(t => ({ t, desks: {
+    j: { historyBasis: changing }, joe: { accounting: { periodStart: changing } }, joel: { accounting: { method: changing } },
+  } }));
+  assert.deepEqual(toColumns(points).basisKeys, [
+    '[1,null,null]', '[null,2,null]', '[null,null,3]',
+    '[4,null,null]', '[null,5,null]', '[null,null,6]',
+  ]);
+});
+
+test('History preserves exact equity per slot, withheld readings and continuity through transfer', () => {
+  const a = '1000000000.00000001', b = '1000000000.00000002';
+  assert.equal(Number(a), Number(b));
+  const eur = amount => ({ amount, currency: 'EUR' });
+  const points = dates.map((t, i) => ({ t, totals: { equity: eur('-0.00') }, desks: {
+    j: { money: { equity: eur(i < 2 ? a : b), dayPnl: eur(String(i)) } },
+    joe: { money: { equity: eur('2') } }, joel: { money: { equity: eur('-3') } },
+  } }));
+  points[1].totals.reasons = { equity: 'gateway_down' };
+  points[1].desks.joe.money.equity.currency = 'USD';
+  points[1].desks.joel.money.equity.amount = '-3e0';
+  delete points[3].desks.joe;
+  const original = structuredClone(points);
+  const cols = toColumns(points, proof);
+  const moved = structuredClone(cols, { transfer: transferables(cols) });
+  assert.deepEqual(moved, toColumns(points, proof));
+  assert.deepEqual(points, original);
+  assert.deepEqual([...moved.continuous], [0, 1, 0, 1]);
+  assert.deepEqual([...moved.totals.equity], [0, NaN, 0, 0]);
+  assert.deepEqual(moved.totals.equityUnits, [0n, null, 0n, 0n]);
+  const first = 100_000_000_000_000_001n, second = 100_000_000_000_000_002n;
+  assert.deepEqual(moved.desks.j.equityUnits, [first, first, second, second]);
+  assert.deepEqual([...moved.desks.j.dayPnl], [0, 1, 2, 3]);
+  assert.deepEqual([...moved.desks.joe.equity], [2, NaN, 2, NaN]);
+  assert.deepEqual(moved.desks.joe.equityUnits, [200000000n, null, 200000000n, null]);
+  assert.deepEqual([...moved.desks.joel.equity], [-3, NaN, -3, -3]);
+  assert.deepEqual(moved.desks.joel.equityUnits, [-300000000n, null, -300000000n, -300000000n]);
+  const days = dailyEquityCloses(moved);
+  assert.deepEqual(Object.keys(days[1].desks), ['j']);
+  assert.equal(days[2].desks.j.equityClose.amount, b);
+
+  const gaps = toColumns([points[0], , { ...points[0], t: 'bad' }, ...points.slice(1)], proof);
+  assert.deepEqual([...gaps.t], [Date.parse(dates[0]), NaN, NaN, ...dates.slice(1).map(Date.parse)]);
+  assert.deepEqual([...gaps.continuous], [0, 0, 0, 0, 0, 1]);
+  assert.deepEqual(gaps.totals.equityUnits, [0n, null, null, null, 0n, 0n]);
+  assert.deepEqual([...toColumns(points, proof, sparse.seq + 1).continuous], [0, 0, 0, 0]);
+});
 
 async function worker(t, fetch) {
   const prior = Object.getOwnPropertyDescriptor(globalThis, 'self'), messages = [];
