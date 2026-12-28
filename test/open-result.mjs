@@ -22,6 +22,7 @@ const { heroProblemCaption } = await import('../scripts/browser/desk-checks.mjs'
 const { viennaDay } = await import('../time.mjs');
 const { deskCard } = await builders('desk.js', ['deskCard']);
 const exact = JSON.parse(readFileSync(new URL('../fixtures/phase-b.json', import.meta.url))).exact;
+const exactJSON = JSON.stringify(exact);
 const DESKS = ['j', 'joe', 'joel'], NAMES = ['J', 'Joe', 'Joel'];
 const deskNames = NAMES.map(name => new RegExp(`\\b${name}\\b`));
 const now = new Date(Date.parse(exact.receivedAt) + 30000).toISOString(); // regular hours
@@ -128,7 +129,8 @@ function oracle(desks, household) {
 }
 
 function combination(desks, household) {
-  const data = structuredClone(exact), prior = {};
+  // Reparse the plain JSON fixture so each case owns all its nested data.
+  const data = JSON.parse(exactJSON), prior = {};
   const withhold = (money, source, moneyReason, sourceReason) => {
     money.openPnl = null;
     if (moneyReason) (money.reasons ??= {}).openPnl = moneyReason;
@@ -157,6 +159,18 @@ function combination(desks, household) {
   else if (household !== 'current') withhold(data.totals, data.pnlSources.open, reason, reason);
   return viewOf(data, prior);
 }
+
+mainTest('JOED-157: Open combinations start with independent copies of the exact fixture', () => {
+  const fresh = () => combination(['exact', 'exact', 'exact'], 'current').feeds.data.value;
+  const original = structuredClone(exact), first = fresh(), second = fresh();
+  assert.deepEqual(first, original);
+  first.desks[1].money.openPnl = null;
+  first.desks[1].pnlSources.open.status = 'unavailable';
+  first.totals.openPnl = null;
+  assert.deepEqual(second, original);
+  assert.deepEqual(fresh(), original);
+  assert.deepEqual(exact, original);
+});
 
 mainTest('JOED-157: household-current shape never exempts a desk open fault (contract valid)', () => {
   const view = combination(['exact', 'valueKeptFaultMoney', 'exact'], 'current');
@@ -269,16 +283,44 @@ mainTest('JOED-157 fix2: not-exact household Open retains its Details problem li
   assert.equal(detailsRow(pop, 'Open positions'), 'Household not exact; each desk exact');
 });
 
-// The same card appears beside many different sibling and household states.
-// Render every combination, but parse byte-identical markup just once per
-// surface. Only the text read by this test is retained, never a DOM or view.
+// Render every combination. Check the last full HTML for this desk first
+// (one slot for a household surface), then look up any earlier exact match.
+// Each surface keeps only markup and readings for the current matrix part.
 function readMarkup(read) {
-  const seen = new Map();
-  return html => {
-    if (!seen.has(html)) seen.set(html, read(htmlDocument(html)));
-    return seen.get(html);
+  const seen = new Map(), last = new Map();
+  return (html, desk) => {
+    const recent = last.get(desk);
+    if (recent && recent.html === html) return recent.value;
+    let entry = seen.get(html);
+    if (!entry) {
+      // A missing status line is a valid undefined reading.
+      entry = { html, value: read(htmlDocument(html)) };
+      seen.set(html, entry);
+    }
+    last.set(desk, entry);
+    return entry.value;
   };
 }
+
+mainTest('JOED-157: Open readings follow full markup across sibling and same-desk changes', () => {
+  let parses = 0;
+  const read = readMarkup(doc => {
+    parses++;
+    return doc.querySelector('.status')?.textContent;
+  });
+  const prefix = `<div>${'x'.repeat(4096)}</div>`;
+  const line = text => `${prefix}<span class="status">${text}</span>`;
+  assert.equal(read(line('A'), 'j'), 'A');
+  assert.equal(read(line('B'), 'joe'), 'B');
+  assert.equal(read(line('A'), 'j'), 'A');
+  assert.equal(read(line('C'), 'j'), 'C');
+  assert.equal(read(line('B'), 'joe'), 'B');
+  assert.equal(read(prefix, 'j'), undefined);
+  assert.equal(read(prefix, 'j'), undefined);
+  assert.equal(read(line('A'), 'j'), 'A');
+  assert.equal(read(prefix, 'j'), undefined);
+  assert.equal(parses, 4);
+});
 
 const captionOf = word => word[0].toUpperCase() + word.slice(1);
 function recordFailures(mismatches, examples) {
@@ -372,7 +414,7 @@ async function runMatrix(jOptions) {
           if (input.reason && input.reason !== input.word) check(group?.[3] === input.reason, 'Details desk reason', `${label}: ${name}`);
         } else check(expected.inputs.every(input => input.word === 'exact'), 'Details names desk gaps', label);
 
-        const card = readCard(deskCard(view, id, facts));
+        const card = readCard(deskCard(view, id, facts), id);
         check((card.amount !== '—') === input.amount, 'card amount', `${label}: ${name}`);
         const cardLine = card.line;
         check(cardLine.includes('Open result:') === (input.word !== 'exact'), 'card status', `${label}: ${name}`);
@@ -382,13 +424,13 @@ async function runMatrix(jOptions) {
         const openCaption = card.caption;
         check(input.word === 'exact' ? !STATE_CAPTION.test(openCaption) : openCaption === captionOf(input.word), 'card Open caption', `${label}: ${name}: ${openCaption}`);
         // One row keeps the same lines: Open's state, age and reason.
-        const rowLine = readRow(deskCard(quietView, id, quietFacts));
+        const rowLine = readRow(deskCard(quietView, id, quietFacts), id);
         check(rowLine !== undefined, 'one row', `${label}: ${name}`);
         check((rowLine ?? '').includes('Open result:') === (input.word !== 'exact'), 'one-row status', `${label}: ${name}`);
         if (input.word !== 'exact') check((rowLine ?? '').includes(`Open result: ${input.word}`), 'one-row agrees with desk word', `${label}: ${name}`);
         if (input.reason) check((rowLine ?? '').includes(input.reason), 'one-row reason', `${label}: ${name}`);
 
-        const phone = readPhone(compactDesk(view, id, facts));
+        const phone = readPhone(compactDesk(view, id, facts), id);
         const phoneLine = phone.line;
         check(input.word === 'exact' ? !phoneLine.includes('Open result:') : phoneLine.includes(`Open result: ${input.word}`), 'phone summary', `${label}: ${name}`);
         if (input.reason) check(phoneLine.includes(input.reason), 'phone reason', `${label}: ${name}`);
