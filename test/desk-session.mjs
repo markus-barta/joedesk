@@ -805,8 +805,8 @@ test('JOED-153 M5: the one-row status box reserves its worst case at every width
   const days = Array.from({ length: 366 }, (_, i) => new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10));
   const LABELS = { first: [widest(['Today', ...days.map(sessionDayName)])], open: ['Open result'], since: [widest([...days.map(desk.sinceLabel), 'Since start'])] };
   assert.equal(htmlDocument(deskCard(context(), 'j')).querySelectorAll('.dnums .k')[1].textContent.trim(), LABELS.open[0], 'the Open label');
-  const said = Object.fromEntries(Object.entries(LABELS).map(([slot, [label]]) =>
-    [slot, [...new Set(cells.flatMap(cell => plain(desk.cardStatus('j', [[label, cell]], null, 3))))].map(measured)]));
+  const said = Object.entries(LABELS).map(([slot, [label]]) =>
+    [slot, [...new Set(cells.flatMap(cell => plain(desk.cardStatus('j', [[label, cell]], null, 3))))].map(measured)]);
   const shared = [...new Set(cells.flatMap(cell => [['first', 'open'], ['open', 'since'], ['first', 'since'], ['first', 'open', 'since']].map(slots =>
     JSON.stringify([slots, plain(desk.cardStatus('j', slots.map(slot => [LABELS[slot][0], cell]), null, 3))]))))]
     .map(JSON.parse).map(([slots, texts]) => [slots, texts, texts.map(measured)]);
@@ -817,15 +817,25 @@ test('JOED-153 M5: the one-row status box reserves its worst case at every width
   // A 320 px phone: the page's 16 px gutters and the open desk's 18 px padding.
   const NARROWEST = 320 - 2 * 16 - 2 * 18;
   const widths = [...Array.from({ length: 1300 - NARROWEST + 1 }, (_, i) => NARROWEST + i), ...steps.map(([max]) => max + 0.01)];
+  // Millions of checks run across these widths. Avoid temporary line-count arrays and format messages only on failure.
   for (const width of widths) {
     // Each line's text sits beside its 13 px icon and 5 px gap; 16 px a line, 2 px between lines.
-    const text = width - 18, most = Object.fromEntries(Object.entries(said).map(([slot, list]) => [slot, Math.max(...list.map(words => lines(words, text)))]));
+    const text = width - 18, most = {};
+    for (const [slot, list] of said) {
+      let max = -Infinity;
+      for (let i = 0; i < list.length; i++) max = Math.max(max, lines(list[i], text));
+      most[slot] = max;
+    }
     const need = 16 * (most.first + most.open + most.since) + 2 * 2;
-    assert.ok(need <= reserve(width), `a ${width} px row needs ${need} px for ${JSON.stringify(most)}; app.css reserves ${reserve(width)} px`);
+    const reserved = reserve(width), fitsRow = need <= reserved;
+    assert.ok(fitsRow, fitsRow ? undefined : `a ${width} px row needs ${need} px for ${JSON.stringify(most)}; app.css reserves ${reserved} px`);
     // Lines that several figures share never take more room than their own lines.
     for (const [slots, texts, words] of shared) {
-      const total = words.reduce((sum, w) => sum + lines(w, text), 0);
-      assert.ok(total <= slots.reduce((sum, slot) => sum + most[slot], 0), `${width} px: ${texts.join(' / ')}`);
+      let total = 0, bound = 0;
+      for (let i = 0; i < words.length; i++) total += lines(words[i], text);
+      for (let i = 0; i < slots.length; i++) bound += most[slots[i]];
+      const fitsSlots = total <= bound;
+      assert.ok(fitsSlots, fitsSlots ? undefined : `${width} px: ${texts.join(' / ')}`);
     }
   }
 });
