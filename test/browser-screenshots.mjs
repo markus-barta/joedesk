@@ -4,6 +4,14 @@ import { crc32, deflateSync } from 'node:zlib';
 import { pngColours } from '../scripts/browser/pixels.mjs';
 import { configure, functionalWaits, screenshot, screenshotBytes, TOUCH } from '../scripts/browser/shots.mjs';
 
+// Run the Node-only browser harness regressions in the package job's existing entry.
+import './browser-board-phaseb-speed.mjs';
+import './browser-pixels.mjs';
+import './browser-p6-speed.mjs';
+import './browser-settings-speed.mjs';
+import './browser-history-settings-batching.mjs';
+import './browser-results-settings-speed.mjs';
+
 const viewport = { width: 390, height: 844, mobile: true };
 const clip = { x: 14, y: 30, width: 362, height: 410, scale: 1 };
 
