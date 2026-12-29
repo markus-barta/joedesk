@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isUtf8 } from 'node:buffer';
+import { fileURLToPath } from 'node:url';
 
 const changed = () => Object.assign(new Error('storage_changed'), { code: 'EIO' });
 const stat = file => fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
@@ -40,10 +41,40 @@ function readBytes(file, maxBytes, prefix) {
 
 export const readPrefix = (file, maxBytes) => readBytes(file, maxBytes, true);
 
+function checkResultsMembers(text, value) {
+  if (value === null || typeof value !== 'object') return;
+  // After strict parsing, each unquoted colon represents one object member.
+  // A repeated name (even escaped) loses at least one member in JSON.parse.
+  let members = 0, quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') quoted = !quoted;
+    else if (quoted && ch === '\\') i++;
+    else if (!quoted && ch === ':') members++;
+  }
+
+  // Keep only containers on the stack. Array indexes have no member separator.
+  const pending = [value];
+  while (pending.length) {
+    const node = pending.pop();
+    const array = Array.isArray(node);
+    const children = array ? node : Object.values(node);
+    if (!array) members -= children.length;
+    for (const child of children) {
+      if (child !== null && typeof child === 'object') pending.push(child);
+    }
+  }
+  if (members !== 0) throw new SyntaxError('duplicate_json_member');
+}
+
 export function readJson(file, maxBytes) {
   const bytes = readBytes(file, maxBytes, false);
   if (!isUtf8(bytes)) throw new SyntaxError('invalid_utf8');
-  return JSON.parse(bytes.toString('utf8'));
+  const text = bytes.toString('utf8');
+  const value = JSON.parse(text);
+  const filename = file instanceof URL ? fileURLToPath(file) : String(file);
+  if (path.basename(filename) === 'results-state.json') checkResultsMembers(text, value);
+  return value;
 }
 
 // Callers validate and byte-bound the complete envelope before entering here.
