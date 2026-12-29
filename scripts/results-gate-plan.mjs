@@ -266,10 +266,10 @@ export function selectP4Scenarios(options = {}, views = P4_VIEWS) {
   return P4_SCENARIOS.filter(s => groups.has(s.name));
 }
 
-// Balance whole groups by observed browser time in each mode. With settled
-// fixture reuse, design + fixtures + cards + missing-days takes about as
-// long as states + r1 + ingress + period-hint. On two browsers split that
-// second batch with the parent. Phone measurements stay on the parent.
+// Balance whole groups by observed browser time. Pairing states with
+// partial-days lowered the peak functional load in five full three-browser
+// CI replays. The parent takes r1, ingress and period-hint in that plan.
+// Phone measurements always stay on the parent.
 export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
   if (focused || !Number.isSafeInteger(cpus) || cpus < 4) return [];
   let batches;
@@ -283,7 +283,7 @@ export function p4WorkerBatches({ cpus, zoneSubset, focused }, selectedNames) {
     const design = ['design', 'fixtures', 'cards', 'missing-days'];
     batches = cpus < 6
       ? [[...design, 'ingress', 'period-hint']]
-      : [design, ['states', 'r1', 'ingress', 'period-hint']];
+      : [design, ['states', 'partial-days']];
   }
   return batches.map(batch => batch.filter(name => selectedNames.has(name))).filter(batch => batch.length);
 }

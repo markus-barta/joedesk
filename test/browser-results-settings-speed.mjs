@@ -2,10 +2,58 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { NOW, at, valid } from '../scripts/browser/board.mjs';
+import { workerPlan } from '../scripts/browser/group-workers.mjs';
 import { createResultsView, largeResults, openResultsBoard, refreshResults, toggleReport, withTradeSummaries } from '../scripts/browser/results.mjs';
 import { runResultsBudget, serveResults } from '../scripts/browser/results-budget.mjs';
 import { controlCentre, createSettingsSweep } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import { realResultsFixtureNames } from '../scripts/results-fixtures.mjs';
+import { createP4Views, p4WorkerBatches, selectP4Views } from '../scripts/results-gate-plan.mjs';
+
+test('P4 lowers the full three-browser peak on each measured main run', () => {
+  // First functional group tables in ms, ordered by the old children and parent.
+  const previous = [
+    ['design', 'fixtures', 'cards', 'missing-days'],
+    ['states', 'r1', 'ingress', 'period-hint'],
+    ['partial-days', 'trade-amount', 'phone-calendar', 'vienna'],
+  ];
+  const groups = previous.flat();
+  const profiles = [
+    [550, 34844, 13659, 2511, 5618, 13802, 12965, 8885, 16078, 42159, 8106, 4621, 4347],
+    [549, 35888, 13570, 2462, 5356, 13923, 13659, 9163, 16096, 42459, 7755, 4771, 4153],
+    [546, 42755, 16757, 3215, 7428, 17822, 17268, 12269, 20388, 51704, 9775, 5807, 5071],
+    [545, 40015, 15463, 2818, 7154, 17432, 15762, 10490, 18856, 47927, 9479, 5567, 5123],
+    [544, 44546, 18471, 3541, 7884, 18133, 17446, 12500, 21784, 54834, 9549, 5811, 5870],
+  ];
+  const full = createP4Views(realResultsFixtureNames());
+  for (const deferBudget of [false, true]) {
+    const views = selectP4Views({ deferBudget }, full);
+    const selected = new Set(views.map(v => v.group));
+    const children = workerPlan(p4WorkerBatches({ cpus: 6, zoneSubset: false, focused: false }, selected), 6);
+    const delegated = children.flat();
+    assert.equal(children.length, 2);
+    assert.deepEqual(children[0], previous[0]);
+
+    // Host checks run in every browser. Each other view needs exactly one owner.
+    assert.ok(selected.has('host-timezone'));
+    const parent = [...selected].filter(name => name !== 'host-timezone' && !delegated.includes(name));
+    assert.deepEqual(parent, ['vienna', 'r1', 'trade-amount', 'phone-calendar', 'ingress', 'period-hint',
+      ...(deferBudget ? [] : ['budget'])]);
+    const scheduled = [...children, parent].flatMap(batch => views.filter(v => batch.includes(v.group)));
+    const expected = full.filter(v => v.group !== 'host-timezone' && !(deferBudget && v.group === 'budget'));
+    assert.deepEqual(scheduled.map(v => v.name).sort(), expected.map(v => v.name).sort());
+
+    // The isolated budget starts after the join.
+    const current = [...children, parent.filter(name => name !== 'budget')];
+    assert.deepEqual(current.flat().sort(), groups.toSorted());
+    for (const [run, ...times] of profiles) {
+      const ms = Object.fromEntries(groups.map((name, i) => [name, times[i]]));
+      const peak = plan => Math.max(...plan.map(batch => batch.reduce((sum, name) => sum + ms[name], 0)));
+      const before = peak(previous), after = peak(current);
+      assert.ok(after < before, `#${run} deferBudget=${deferBudget}: ${after} ms vs ${before} ms`);
+    }
+  }
+});
 
 test('only same-board loads need a blank, and a ready previous board cannot satisfy the wait', async t => {
   const url = 'http://fixture/joe/', events = [];
