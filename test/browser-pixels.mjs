@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { crc32, deflateSync } from 'node:zlib';
 import { pngColours } from '../scripts/browser/pixels.mjs';
+// Package CI runs this file through browser-screenshots.mjs.
+import './browser-capture-cleanup.mjs';
 
 function chunk(kind, data) {
   const bytes = Buffer.alloc(12 + data.length);
