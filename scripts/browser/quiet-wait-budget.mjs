@@ -68,8 +68,9 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
           // and skip the polling deadline for this unavailable store.
           if (!info.isDirectory()) throw error;
         } catch (statError) {
-          if (statError.code === 'ENOENT') continue; // already released, retry now
-          throw statError;
+          if (statError.code !== 'ENOENT') throw statError;
+          if (performance.now() >= deadline) throw error;
+          continue; // already released, retry without polling
         }
         const remaining = deadline - performance.now();
         if (remaining <= 0) throw error;
@@ -80,11 +81,11 @@ export function createQuietWaitBudget(root = null, io = filesystem) {
             const timer = setTimeout(() => { waiters.delete(resume); reject(error); }, Math.ceil(remaining));
             waiters.add(resume);
           });
-          if (performance.now() >= deadline) throw error;
-          continue;
+        } else {
+          await sleep(Math.min(delay, remaining));
+          delay = Math.min(10, delay * 2);
         }
-        await sleep(Math.min(delay, remaining));
-        delay = Math.min(10, delay * 2);
+        if (performance.now() >= deadline) throw error;
       }
     }
     const waiters = new Set();
