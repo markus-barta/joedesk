@@ -3,7 +3,18 @@
 export const CONTINUITY_SCHEMA = 'joedesk.history-continuity.v1';
 export const CONTINUITY_CAP = 1024 * 1024;
 export const emptyContinuity = (historySeq = null) => ({ schema: CONTINUITY_SCHEMA, historySeq, intervals: [] });
-const instant = t => typeof t === 'string' && t.length === 24 && Number.isFinite(Date.parse(t)) && new Date(t).toISOString() === t;
+
+// Check the canonical UTC form and Gregorian date without a Date round trip per endpoint.
+const instantPattern = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{3}Z$/;
+const monthDays = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+function instant(t) {
+  if (typeof t !== 'string' || t.length !== 24 || !instantPattern.test(t)) return false;
+  const month = Number(t.slice(5, 7)), day = Number(t.slice(8, 10));
+  if (month < 1 || month > 12 || day < 1) return false;
+  if (month !== 2 || day !== 29) return day <= monthDays[month - 1];
+  const year = Number(t.slice(0, 4));
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
 
 export function validContinuity(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || value.schema !== CONTINUITY_SCHEMA ||
