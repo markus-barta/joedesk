@@ -1,11 +1,24 @@
+import { isUtf8 } from 'node:buffer';
 import { renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { fileRevision, readJson } from './storage.mjs';
+import { fileRevision, readPrefix } from './storage.mjs';
 import { CONTINUITY_CAP, emptyContinuity, validContinuity } from '../public/joe/history-continuity.js';
 
 // The unbound form represents an empty store. Claims need a History sequence.
 export const validStoredContinuity = value => validContinuity(value) &&
   (value.historySeq !== null || !value.intervals.length);
+
+// After shape validation the root is the only object and has three distinct
+// names. Any extra member delimiter means JSON.parse discarded a duplicate.
+function hasThreeMembers(text) {
+  let quoted = false, members = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (quoted && text[i] === '\\') i++;
+    else if (text[i] === '"') quoted = !quoted;
+    else if (!quoted && text[i] === ':') members++;
+  }
+  return members === 3;
+}
 
 // Only known-invalid bytes may be moved aside for a recovery write.
 export function loadHistoryContinuity(file, retry = true) {
@@ -15,8 +28,12 @@ export function loadHistoryContinuity(file, retry = true) {
   try {
     before = fileRevision(file);
     if (before === null) return absent();
-    const value = readJson(file, CONTINUITY_CAP);
-    if (validStoredContinuity(value)) {
+    const bytes = readPrefix(file, CONTINUITY_CAP + 1);
+    if (bytes.length > CONTINUITY_CAP) throw new Error('storage_size_limit');
+    if (!isUtf8(bytes)) throw new SyntaxError('invalid_utf8');
+    const text = bytes.toString('utf8');
+    const value = JSON.parse(text);
+    if (validStoredContinuity(value) && hasThreeMembers(text)) {
       if (before !== fileRevision(file)) return unavailable();
       return { value, writable: true, revision: before };
     }

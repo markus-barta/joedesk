@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
+import './history-continuity-keys.mjs';
 const { GAP_MS, intraday, toColumns } = await import('../public/joe/history-model.js');
 const { barsHtml, drawHeroChart } = await builders('desk.js', ['barsHtml', 'drawHeroChart']);
 const { historyChangeText } = await import('../scripts/browser/history-compare.mjs');
