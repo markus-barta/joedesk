@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { acceptSnapshot } from '../contracts/accept.mjs';
 import { validateContract } from '../contracts/index.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
@@ -7,9 +8,10 @@ import { missingResultsDays, viennaDay } from '../contracts/vienna-date.mjs';
 import samples from '../fixtures/valid.json' with { type: 'json' };
 
 // Keep an independent copy of the original contract's parts calculation.
-const formatter = new Intl.DateTimeFormat('en-CA', {
+const dayOptions = {
   timeZone: 'Europe/Vienna', year: 'numeric', month: '2-digit', day: '2-digit',
-});
+};
+const formatter = new Intl.DateTimeFormat('en-CA', dayOptions);
 function referenceDay(instant) {
   if (!validInstant(instant)) throw new TypeError('Explicit UTC instant required');
   const parts = Object.fromEntries(formatter.formatToParts(new Date(instant)).map(p => [p.type, p.value]));
@@ -66,8 +68,13 @@ test('contract Vienna days fall back for different field order, separators and s
     slashes: key => key === expected ? key.replaceAll('-', '/') : key,
     shortYear: key => key === expected ? key.slice(2) : key,
   };
+  const { DateTimeFormat } = Intl;
   for (const [name, render] of Object.entries(layouts)) {
-    const mock = t.mock.method(Intl, 'DateTimeFormat', function () {
+    let used = false;
+    const mock = t.mock.method(Intl, 'DateTimeFormat', function (locale, options) {
+      // Other Results modules can construct their offset formatter during the import below.
+      if (locale !== 'en-CA' || !isDeepStrictEqual(options, dayOptions)) return new DateTimeFormat(locale, options);
+      used = true;
       return {
         format: date => render(referenceDay(new Date(date).toISOString())),
         formatToParts: date => formatter.formatToParts(date),
@@ -76,6 +83,7 @@ test('contract Vienna days fall back for different field order, separators and s
     try {
       const isolated = await import(`../contracts/vienna-date.mjs?${name}`);
       assert.equal(isolated.viennaDay(instant), expected, name);
+      assert.ok(used, name);
     } finally {
       mock.mock.restore();
     }
