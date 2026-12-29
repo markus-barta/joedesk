@@ -13,12 +13,36 @@ export const SYSTEM_SECTION_IDS = Object.freeze([
 
 export const PHONE_SETTINGS_NOTE = 'Account start and appearance can be changed here. Change fleet settings on a larger screen.';
 
-// Serialized into the browser. A Fleet Config outage must leave no fleet
-// editing controls, even hidden ones. Account start has independent storage
-// and its own reviewed form, so those controls are outside this assertion.
+// Serialized into the browser. The delegated Settings handlers identify fleet
+// controls by attribute, independently of visibility, styling and switch roles.
 export function fleetSettingsControls(root) {
-  return [...root.querySelectorAll('input, select, textarea, [role="switch"], [data-bump], .tog, [data-wwdel], #wwAdd')]
-    .filter(control => !control.closest('#set-account'));
+  const markers = [
+    '[role="switch"]', '.tog', '[data-field]', '[data-ww]', '[data-bump]',
+    '[data-switch]', '[data-wday]', '[data-wdesk]', '[data-wwdel]', '#wwAdd',
+  ];
+  const controls = [...root.querySelectorAll(`input, select, textarea, ${markers.join(', ')}`)];
+  if (!controls.length) return controls;
+
+  // Only Settings has the independently stored Account start form. Ambiguous
+  // owners or duplicate IDs in that form cannot identify a trusted input.
+  const [section, otherSection] = root.querySelectorAll('#set-account');
+  const [form, otherForm] = root.querySelectorAll('#accountStartForm');
+  if (otherSection || otherForm || !section?.matches('section') || !form?.matches('form') ||
+      !section.closest('#setMain') || section.closest('#scr-system') || section.closest('#systemMain') ||
+      form.closest('section') !== section) return controls;
+
+  const account = new Set();
+  for (const [id, type] of [
+    ['accountStartAmount', 'text'], ['accountStartDate', 'date'],
+    ['accountStartClear', 'checkbox'], ['accountStartConfirmed', 'checkbox'],
+  ]) {
+    const [input, duplicate] = form.querySelectorAll(`#${id}`);
+    if (duplicate || !input?.matches('input') || (input.getAttribute('type') ?? 'text').toLowerCase() !== type) continue;
+    if (input.closest('form') !== form || input.closest('section') !== section ||
+        (input.getAttribute('form') ?? form.id) !== form.id || ('form' in input && input.form !== form)) continue;
+    if (!markers.some(selector => input.matches(selector))) account.add(input);
+  }
+  return controls.filter(control => !account.has(control));
 }
 
 // All readers must finish the current snapshot before the next push or

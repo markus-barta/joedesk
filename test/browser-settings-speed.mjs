@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
+import { fleetSettingsControls } from '../scripts/browser/settings-checks.mjs';
 import { designFleet, designSnapshot, longFleet } from '../scripts/browser/settings-fixtures.mjs';
 import { controlCentre, createSettingsFixtures, createSettingsSweep, settingsBatches, settingsPng } from '../scripts/browser/settings-run.mjs';
 import { functionalWaits, MOUSE, TOUCH } from '../scripts/browser/shots.mjs';
+import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
 test('Settings balances the measured two- and three-browser workloads within five seconds', () => {
   // Rounded group seconds on four and eight CPUs before rebalancing.
@@ -244,4 +246,133 @@ test('Settings skips scrolling only for fully visible, hittable fixed controls o
       x: 40, y: 380, events: ['read', 'center', 'frame', 'frame', 0, 'read'],
     });
   }
+});
+
+const scanFleet = runInNewContext(`(${fleetSettingsControls.toString()})`);
+function expectControls(root, expected, message) {
+  // The preview DOM groups selector lists by selector. Browsers return each
+  // matching element once, in tree order, even when several selectors match.
+  const found = scanFleet({
+    querySelectorAll(selector) {
+      if (!selector.includes(',')) return root.querySelectorAll(selector);
+      const parts = selector.split(',').map(part => part.trim());
+      return root.querySelectorAll('*').filter(node => parts.some(part => node.matches(part)));
+    },
+  });
+  assert.ok(Array.isArray(found));
+  assert.equal(found.length, expected.length, message);
+  expected.forEach((node, i) => assert.ok(found[i] === node, `Wrong control at ${i}: ${message ?? node.id}`));
+}
+
+test('P5 scans cold Settings with Account start closed or open and catches each stray control', async t => {
+  const doc = htmlDocument('<nav id="setNav"></nav><main id="setMain"></main><nav id="systemNav"></nav><main id="systemMain"></main>');
+  doc.documentElement = { dataset: {} };
+  const previous = globalThis.document;
+  try {
+    globalThis.document = doc;
+    const page = await builders('settings.js', ['buildSkeleton', 'renderFields'], 'p5-cold', 'addTerms(M.FIELD_TERMS);');
+    page.buildSkeleton();
+    page.renderFields(true);
+  } finally { if (previous === undefined) delete globalThis.document; else globalThis.document = previous; }
+
+  const main = doc.querySelector('#setMain'), form = main.querySelector('#accountStartForm');
+  const inputs = main.querySelectorAll('input'), date = form.querySelector('#accountStartDate');
+  assert.deepEqual(inputs.map(node => node.id), ['accountStartAmount', 'accountStartDate', 'accountStartClear', 'accountStartConfirmed']);
+  assert.ok(main.querySelectorAll('[data-value]').some(node => node.textContent === 'Not available'));
+  for (const input of inputs) Object.defineProperty(input, 'value', { get() { assert.fail('Read an Account value'); } });
+  assert.ok(form.hidden);
+  expectControls(main, []);
+  form.hidden = false;
+  form.querySelector('#accountStartReviewBox').hidden = false;
+  expectControls(main, []);
+  form.querySelector('#accountStartClear').checked = true;
+  for (const field of [inputs[0], date]) field.setAttribute('disabled', '');
+  expectControls(main, []);
+  form.hidden = true;
+  expectControls(doc.querySelector('#systemMain'), []);
+
+  for (const [target, html] of [
+    ['#set-account', '<input hidden disabled>'],
+    ['#accountStartForm', '<select hidden disabled></select>'],
+    ['#accountStartForm', '<input id="accountStartDate" type="date">'],
+    ['#set-account', '<button data-bump="1" hidden></button>'],
+    ['#set-cadence', '<button data-switch="quota.behavior.amber"></button>'],
+    ['#set-cadence', '<button data-wday="0"></button>'],
+    ['#set-cadence', '<button data-wdesk="0"></button>'],
+  ]) await t.test(`${target} ${html}`, () => {
+    const parent = main.querySelector(target);
+    parent.insertAdjacentHTML('afterbegin', html);
+    const extra = parent.firstElementChild;
+    // Neither date can be trusted when the same form contains two.
+    try { expectControls(main, extra.id === date.id ? [extra, date] : [extra]); }
+    finally { extra.remove(); }
+    expectControls(main, []);
+  });
+});
+
+const fleetMarkers = [
+  ['role', 'switch'], ['class', 'tog'], ['data-bump', '1'], ['data-wwdel', '0'],
+  ['data-field', 'desks.maxBusyDesks'], ['data-ww', '0'], ['data-switch', 'quota.behavior.amber'],
+  ['data-wday', '0'], ['data-wdesk', '0'],
+];
+
+test('P5 identifies hidden and disabled fleet controls once each in document order', () => {
+  const doc = htmlDocument(`<main id="setMain"><section id="set-account"><form id="accountStartForm">
+    <button id="wwAdd" hidden disabled></button><textarea hidden disabled></textarea>
+    ${fleetMarkers.map(([name, value]) => `<button ${name}="${value}" hidden disabled></button>`).join('')}
+    <select hidden disabled></select><input hidden disabled>
+    <input data-field data-ww><button role="switch" class="tog" data-switch data-wday data-wdesk></button>
+  </form></section></main>`);
+  const form = doc.querySelector('form');
+  expectControls(doc, form.querySelectorAll('*'));
+});
+
+test('P5 only exempts correctly typed Account inputs owned by the real form and free of fleet markers', () => {
+  const amount = '<input id="accountStartAmount" type="text">';
+  const form = `<form id="accountStartForm">${amount}</form>`;
+  const section = `<section id="set-account">${form}</section>`;
+  const doc = htmlDocument(`<main id="setMain">${section}</main>`), input = doc.querySelector('input');
+  expectControls(doc, []);
+  for (const [name, value] of [...fleetMarkers, ['form', 'another'], ['type', 'number']]) {
+    input.setAttribute(name, value);
+    expectControls(doc, [input], name);
+    input.removeAttribute(name);
+    expectControls(doc, []);
+  }
+  // Browsers also expose the resolved owner, which can differ from the
+  // ancestor form. The preview DOM normally only has the form attribute.
+  input.form = doc.querySelector('form');
+  expectControls(doc, []);
+  input.form = null;
+  expectControls(doc, [input]);
+  for (const html of [
+    form, `<section id="set-account">${amount}</section>`,
+    section.replace(form, `<form id="accountStartForm"></form>${amount}`),
+    section.replace(amount, `<section id="set-cadence">${amount}</section>`),
+    section.replace('accountStartForm', 'another'), section.replaceAll('form', 'div'),
+    section.replace('set-account', 'set-cadence'), section.replaceAll('section', 'div'),
+    section.replace(amount, '<select id="accountStartAmount"></select>'),
+    section.replace(amount, '<input id="accountStartDate"><input id="accountStartClear" type="date"><input id="accountStartConfirmed">'),
+    section + section, section.replace(form, form + form), section.replace(amount, amount + amount),
+  ]) {
+    const root = htmlDocument(`<main id="setMain">${html}</main>`);
+    expectControls(root, root.querySelectorAll('input, select'), html);
+  }
+});
+
+test('P5 scans System roots independently with no Account exception or matches on read-only actions', () => {
+  const doc = htmlDocument(`<main id="setMain"><input></main><div id="scr-system">
+    <nav><a data-sec="set-log">Log</a></nav><main id="systemMain">
+      <button data-log-outcome="all"></button><button data-themeopt="light"></button><button data-term="mode"></button>
+      <div data-row><code data-key></code><span data-value></span><span data-saved></span></div>
+    </main></div>`);
+  const screen = doc.querySelector('#scr-system'), main = doc.querySelector('#systemMain');
+  for (const root of [screen, main]) expectControls(root, []);
+  main.insertAdjacentHTML('afterbegin', `<section id="set-account">
+    <span data-ww="0"></span><form id="accountStartForm"><input id="accountStartAmount"></form>
+    <span data-field="desks.maxBusyDesks"></span></section>`);
+  const unexpected = [main.querySelector('[data-ww]'), main.querySelector('input'), main.querySelector('[data-field]')];
+  for (const root of [screen, main]) expectControls(root, unexpected);
+  main.firstElementChild.remove();
+  for (const root of [screen, main]) expectControls(root, []);
 });
