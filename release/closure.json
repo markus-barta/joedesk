@@ -389,8 +389,8 @@
     },
     {
       "path": "server/health.mjs",
-      "size": 5235,
-      "sha256": "3065a66f3790ec0371a70bcddc571f46d85dc8cb75d55e95d705ac8b3463b89c"
+      "size": 6045,
+      "sha256": "97a3dbcac38ee108a81977c02e45030c4c6ea70bd529e93b84b0b35b0882bea2"
     },
     {
       "path": "server/history-continuity.mjs",
