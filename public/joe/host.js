@@ -13,3 +13,26 @@ export function isCanonicalJoeHost(hostname) {
   return host.endsWith('.ts.net') && parts.includes('hsb1') &&
     parts.every(p => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(p));
 }
+
+// The card is already in the document. The app still decides whether to show it.
+function addBoardLinks() {
+  const { document, location } = globalThis;
+  if (!location?.hostname || isCanonicalJoeHost(location.hostname)) return;
+  const card = document?.querySelector?.('#privateGate .private-card');
+  const home = card?.querySelector('a.btn[href="http://hsb1.lan/joe/"]');
+  const primaryUrl = 'https://cs0.barta.cm/joe/';
+  if (!home || card.querySelector(`a[href="${primaryUrl}"]`)) return;
+
+  const primary = document.createElement('a');
+  primary.setAttribute('class', 'btn primary');
+  primary.setAttribute('href', primaryUrl);
+  primary.textContent = 'Open the primary board (HTTPS)';
+  home.replaceChildren('Open on the home network', ...home.querySelectorAll('svg'));
+  for (const link of [primary, home]) {
+    link.setAttribute('rel', 'noreferrer');
+    link.setAttribute('referrerpolicy', 'no-referrer');
+  }
+  card.insertBefore(primary, home);
+}
+
+addBoardLinks();
