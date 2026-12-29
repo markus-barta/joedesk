@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { runInNewContext } from 'node:vm';
+import { withPendingHistory } from '../scripts/browser/board-run.mjs';
 import { historySummaryControls } from '../scripts/browser/history-controls.mjs';
 import { openIsolatedPage, openSettingsCases, readSettingsCases, signOutSettings, waitForSettingsTick } from '../scripts/browser/settings-checks.mjs';
 
@@ -33,6 +35,149 @@ for (const [name, id] of [['history-daily-moves', 'histDailyMoves'], ['history-d
     ]);
   });
 }
+
+function historyRoute(events, remove) {
+  let rule;
+  return {
+    route([entry]) {
+      assert.equal(entry.path, 'history.json');
+      rule = entry;
+      return () => { events.push('release'); return remove?.(); };
+    },
+    pause(id, next, url = '/joe/history.json') {
+      if (!url.includes(rule.path)) return;
+      events.push(`hold ${id}`);
+      rule.hold(() => {
+        events.push(`resume ${id}`);
+        return next?.();
+      });
+    },
+  };
+}
+
+test('slow History waits for both early matches and reports a failure in the second continuation', async () => {
+  const events = [], second = Promise.withResolvers(), failure = Error('second request');
+  const { route, pause } = historyRoute(events);
+  const pending = withPendingHistory(route, () => {
+    pause(1, undefined, '/joe/account-history.json');
+    pause(2, () => second.promise);
+  }, () => { events.push('observe'); return 'observed'; });
+  await nextTurn();
+  assert.deepEqual(events, ['hold 1', 'hold 2', 'observe', 'resume 1', 'resume 2']);
+  second.reject(failure);
+  await assert.rejects(pending, error => error === failure);
+  assert.deepEqual(events, ['hold 1', 'hold 2', 'observe', 'resume 1', 'resume 2', 'release']);
+});
+
+test('slow History holds a late first read and a second read throughout observation', async () => {
+  const events = [], observation = Promise.withResolvers(), sample = { ready: false };
+  const { route, pause } = historyRoute(events);
+  const pending = withPendingHistory(route, () => events.push('navigate'), async () => {
+    events.push('observe');
+    pause(2, undefined, '/joe/account-history.json');
+    const result = await observation.promise;
+    events.push('observed');
+    return result;
+  });
+  await nextTurn();
+  assert.deepEqual(events, ['navigate']);
+  pause(1);
+  await nextTurn();
+  assert.deepEqual(events, ['navigate', 'hold 1', 'observe', 'hold 2']);
+  observation.resolve(sample);
+  assert.equal(await pending, sample);
+  assert.deepEqual(events, ['navigate', 'hold 1', 'observe', 'hold 2', 'observed', 'resume 1', 'resume 2', 'release']);
+});
+
+test('slow History starts both continuations after failed navigation and waits for the slower one', async () => {
+  const events = [], first = Promise.withResolvers(), navigation = Error('navigation');
+  const { route, pause } = historyRoute(events);
+  const pending = withPendingHistory(route, () => {
+    pause(1, () => first.promise);
+    pause(2, () => events.push('done 2'));
+    throw navigation;
+  }, () => events.push('observe'));
+  const checked = assert.rejects(pending, error => error === navigation);
+  await nextTurn();
+  assert.deepEqual(events, ['hold 1', 'hold 2', 'resume 1', 'resume 2', 'done 2']);
+  first.resolve();
+  await checked;
+  assert.deepEqual(events, ['hold 1', 'hold 2', 'resume 1', 'resume 2', 'done 2', 'release']);
+});
+
+test('slow History waits for a new read delivered as the first continuation finishes', async () => {
+  const events = [], second = Promise.withResolvers();
+  const { route, pause } = historyRoute(events);
+  const pending = withPendingHistory(route, () => pause(1, async () => {
+    await Promise.resolve();
+    pause(2, async () => { await second.promise; events.push('done 2'); });
+    events.push('done 1');
+  }), () => events.push('observe'));
+  await nextTurn();
+  const started = ['hold 1', 'observe', 'resume 1', 'hold 2', 'done 1', 'resume 2'];
+  assert.deepEqual(events, started);
+  second.resolve();
+  await pending;
+  assert.deepEqual(events, [...started, 'done 2', 'release']);
+});
+
+test('slow History drains nested holds after an aborted observation and keeps failures in hold order', async () => {
+  const events = [], observation = Promise.withResolvers(), first = Promise.withResolvers(), nested = Promise.withResolvers();
+  const [probe, one, two, three, disable] = ['probe', 'first', 'second', 'nested', 'disable'].map(message => Error(message));
+  const { route, pause } = historyRoute(events, () => { throw disable; });
+  const pending = withPendingHistory(route, () => {
+    pause(1, () => first.promise);
+    pause(2, () => {
+      pause(3, () => nested.promise);
+      throw two;
+    });
+  }, () => { events.push('observe'); return observation.promise; });
+  const checked = assert.rejects(pending, error => {
+    assert.ok(error instanceof AggregateError);
+    const [check, cleanup] = error.errors;
+    assert.ok(check instanceof AggregateError);
+    assert.deepEqual(check.errors, [probe, one, two, three]);
+    assert.equal(cleanup, disable);
+    return true;
+  });
+  await nextTurn();
+  assert.deepEqual(events, ['hold 1', 'hold 2', 'observe']);
+  observation.reject(probe);
+  await nextTurn();
+  const started = ['hold 1', 'hold 2', 'observe', 'resume 1', 'resume 2', 'hold 3', 'resume 3'];
+  assert.deepEqual(events, started);
+  first.reject(one);
+  await nextTurn();
+  assert.deepEqual(events, started);
+  nested.reject(three);
+  await checked;
+  assert.deepEqual(events, [...started, 'release']);
+});
+
+test('slow History accounts for a late continuation even when asynchronous route removal fails', async () => {
+  const events = [], removal = Promise.withResolvers(), late = Promise.withResolvers();
+  const disable = Error('disable'), failure = Error('late continuation');
+  const { route, pause } = historyRoute(events, () => removal.promise);
+  const pending = withPendingHistory(route, () => pause(1), () => events.push('observe'))
+    .finally(() => events.push('settled'));
+  const checked = assert.rejects(pending, error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors, [failure, disable]);
+    return true;
+  });
+  await nextTurn();
+  assert.deepEqual(events, ['hold 1', 'observe', 'resume 1', 'release']);
+  pause(2, () => late.promise);
+  await nextTurn();
+  const duringRemoval = ['hold 1', 'observe', 'resume 1', 'release', 'hold 2', 'resume 2'];
+  assert.deepEqual(events, duringRemoval);
+  removal.reject(disable);
+  await nextTurn();
+  assert.deepEqual(events, duringRemoval);
+  late.reject(failure);
+  await checked;
+  assert.deepEqual(events, [...duringRemoval, 'settled']);
+});
 
 test('Settings awaits every reader before reporting failures in viewport order', async () => {
   const held = Promise.withResolvers(), cases = [{ name: 'phone' }, { name: 'desktop' }];

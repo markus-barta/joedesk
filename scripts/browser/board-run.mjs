@@ -22,21 +22,47 @@ export function withFixtureClock(page, run) {
   })()`, run);
 }
 
-// Slow History deliberately holds a real request. Release it even when
-// the loading-state probe fails, then disable interception before reuse.
+// The first pause starts the loading probe. Every matching request must
+// stay paused until the probe finishes, even if it arrives during the probe.
 export async function withPendingHistory(route, navigate, observe) {
-  const paused = Promise.withResolvers();
-  let resume;
-  const release = await route([{ path: 'history.json', hold(next) { resume ??= next; paused.resolve(); } }]);
-  const inspect = async () => {
+  const paused = Promise.withResolvers(), canResume = Promise.withResolvers();
+  const pending = [];
+  function hold(next) {
+    // Handle rejection immediately, but collect errors in pause order.
+    const done = canResume.promise.then(() => next());
+    pending.push(done.then(() => [], error => [error]));
+    paused.resolve();
+  }
+
+  const checkErrors = [];
+  let release, result;
+  try {
+    release = await route([{ path: 'history.json', hold }]);
     await navigate();
     const timer = setTimeout(() => paused.reject(new Error('History request was not intercepted')), 15000);
     try { await paused.promise; }
     finally { clearTimeout(timer); }
-    return observe();
-  };
-  return withCleanup(() => withCleanup(inspect, () => resume?.(), 'History observation and resume failed'),
-    release, 'Slow History check and route cleanup failed');
+    result = await observe();
+  } catch (error) { checkErrors.push(error); }
+
+  // Start all continuations together. A continuation can itself cause
+  // another pause, so drain the growing list before disabling Fetch.
+  canResume.resolve();
+  let drained = 0;
+  while (drained < pending.length) checkErrors.push(...await pending[drained++]);
+
+  // The handler stays installed during disable. Join those last requests
+  // even if disable fails, keeping the route error separate from the check.
+  const errors = [];
+  try { await release?.(); }
+  catch (error) { errors.push(error); }
+  while (drained < pending.length) checkErrors.push(...await pending[drained++]);
+
+  if (checkErrors.length > 1) errors.unshift(new AggregateError(checkErrors, 'History observation and resume failed'));
+  else if (checkErrors.length) errors.unshift(checkErrors[0]);
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, 'Slow History check and route cleanup failed');
+  return result;
 }
 
 // A manual refresh normally resolves after the new render. Keep the requested
