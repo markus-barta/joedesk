@@ -134,8 +134,8 @@
     },
     {
       "path": "public/joe/board-settings-write.js",
-      "size": 4446,
-      "sha256": "84ccd050e5b21c311c770fa66e5bdd44754eb8dd850634e11d0e3875d3070498"
+      "size": 6716,
+      "sha256": "4e6a5945ad2b2596cb08e8abe88c80d0cc736aa8d565ddecc21b3cb088a57c7a"
     },
     {
       "path": "public/joe/board-settings.js",
@@ -369,8 +369,8 @@
     },
     {
       "path": "server/account-store.mjs",
-      "size": 8599,
-      "sha256": "488c17915de5d34d6a38730cd5eed37f9a4215651d05417f2ac1777e3f236f64"
+      "size": 9717,
+      "sha256": "2270fffaebf232c70cb66506c9081c3a7641f2bac13e79c9a4ac4248bb560360"
     },
     {
       "path": "server/board-settings.mjs",
