@@ -233,15 +233,15 @@ reviewed PR **as a merge commit**, preserving history; do not squash. The CI run
 of that exact `main` commit is the validation run. Its `joedesk-release-set`
 artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
-validation run URL/attempt, in the cutover commit. OPS pins the **full source
-SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
+validation run URL/attempt, in the cutover commit. Retain the **full source
+SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
 An SSH-signed tag `v261229204934.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
 Dockerfile, with `SOURCE_DATE_EPOCH` set to the source commit time and layer
-timestamps rewritten. No registry push occurs. The release-set job runs only
-after `package`, `browser` and `docker` succeed. It records the platform image,
+timestamps rewritten. The release-set job runs only after `package`, `browser`
+and `docker` succeed. It records the platform image,
 image index and config digests, and the **in-toto statement blob** digests for
 the SPDX SBOM and SLSA v0.2/v1 provenance. These blobs are inside the first OCI
 archive in `joedesk-oci-image`. Both artifacts are retained for 90 days; OPS
@@ -250,6 +250,19 @@ must preserve them in its durable cutover evidence before expiry.
 (including config/layers), excluding time-varying attestation/index bytes;
 a mismatch is recorded without failing CI. The JSON key order is stable;
 `generated_at` is informational and never supplies the release version.
+
+On a non-forced push to the existing `main` branch, CI compares `release.json`
+with the commit's first parent. A later version and the next release sequence
+trigger OCI version and revision labels on both builds. After `release-set`
+verifies the reservation and evidence, `publish` uses Skopeo to copy the first
+archive's `linux/amd64` image to
+`ghcr.io/markus-barta/joedesk:<version>`. It checks the pushed digest against
+`image.digest` and writes `container-version put joe-board <version>@sha256:<digest>`
+to the job summary. Deployment remains a separate operator decision.
+
+Before enabling publication, check that any existing GHCR package is private.
+New packages [default to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+Confirm visibility after the first publish. CI never changes package visibility.
 
 Verify a downloaded record from a local checkout containing its source commit:
 
@@ -262,11 +275,11 @@ The verifier reads Git objects at that commit, checking the tree, reservation,
 contract revision and complete contract file set, exact `release/contracts.json`
 bytes, runtime base and closure pin. It rejects unknown keys and malformed
 digests. It does not establish CI authenticity or re-download/verify the OCI
-archive: retain the matching run artifacts for artifact inspection. GitHub
-artifact signing (`actions/attest-build-provenance`) is deliberately omitted;
-this workflow requires only read-only contents permission and no new secrets,
-OIDC or attestation write grants. The BuildKit provenance is unsigned evidence;
-coordinator signature/review and all producer/OPS/live gates remain separate.
+archive. Retain the matching run artifacts for artifact inspection. Only
+`publish` adds `packages: write` to `contents: read`, using `GITHUB_TOKEN`.
+CI omits GitHub artifact signing (`actions/attest-build-provenance`). The BuildKit
+provenance is unsigned evidence. Coordinator signature/review and all
+producer/OPS/live gates remain separate.
 
 ### Recording adoption
 
@@ -615,7 +628,7 @@ nix-build --no-out-link
 CI defaults to `ubuntu-latest`. Setting the repository variable
 `JOEDESK_AGM2=on` enables the `[self-hosted, agm2]` runner for `package` and
 `browser` on same-repository pushes, manual dispatches and PRs whose head
-repository matches this repository. Both `docker` and `release-set` always
+repository matches this repository. `docker`, `release-set` and `publish` always
 run on `ubuntu-latest`. Docker builds and uploads the OCI evidence in parallel
 with the other checks. After all three jobs pass, `release-set` downloads
 and verifies that evidence without waiting for a free agm2 runner.

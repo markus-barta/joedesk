@@ -220,6 +220,8 @@ jobs:
     # Build and upload OCI evidence independently of the agm2 browser queue.
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      release_version: ${{ steps.release.outputs.version }}
     steps:
       - name: Keep temporary files under RUNNER_TEMP
         run: |
@@ -229,9 +231,26 @@ jobs:
         with:
           clean: true
           persist-credentials: false
+          # A release merge's first parent is the previous main tip.
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 1 }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
+      - name: Detect a new release on main
+        id: release
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          !github.event.created && !github.event.deleted && !github.event.forced
+        shell: bash
+        run: |
+          git show "$GITHUB_SHA^1:release.json" | node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { compareReleases } from "./release/versioning.mjs";
+            const previous = JSON.parse(readFileSync(0));
+            const current = JSON.parse(readFileSync("release.json"));
+            if (current.release_sequence === previous.release_sequence + 1 && compareReleases(previous, current) < 0)
+              console.log(`version=${current.version}`);
+          ' >> "$GITHUB_OUTPUT"
       - name: Require rootless Docker on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
@@ -247,13 +266,20 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Build two local OCI images with SBOM and maximal provenance
         # OCI export never pushes to a registry. Keep outputs outside the context.
+        env:
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           SOURCE_DATE_EPOCH=$(git show -s --format=%ct "$GITHUB_SHA")
           export SOURCE_DATE_EPOCH
+          labels=()
+          if [ -n "$RELEASE_VERSION" ]; then
+            labels=(--label "org.opencontainers.image.version=$RELEASE_VERSION"
+                    --label "org.opencontainers.image.revision=$GITHUB_SHA")
+          fi
           for build in first repeat; do
             docker buildx build --file Dockerfile --platform linux/amd64 \
               --no-cache --push=false --sbom=true --provenance=mode=max \
-              --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
+              --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" "${labels[@]}" \
               --output "type=oci,dest=$RUNNER_TEMP/$build.oci.tar,rewrite-timestamp=true" .
             mkdir "$RUNNER_TEMP/$build.oci"
             tar -xf "$RUNNER_TEMP/$build.oci.tar" -C "$RUNNER_TEMP/$build.oci"
@@ -291,7 +317,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - &download-oci
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: joedesk-oci-image
           path: ${{ runner.temp }}/image-evidence
@@ -309,3 +336,41 @@ jobs:
             ${{ runner.temp }}/release-set.json.sha256
           if-no-files-found: error
           retention-days: 90
+
+  publish:
+    needs: [docker, release-set]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'markus-barta/joedesk' && needs.docker.outputs.release_version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *runner-temp
+      - *download-oci
+      - uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the verified linux/amd64 image to GHCR
+        shell: bash
+        env:
+          VERSION: ${{ needs.docker.outputs.release_version }}
+        run: |
+          cd "$RUNNER_TEMP/image-evidence"
+          image="ghcr.io/markus-barta/joedesk:$VERSION"
+          expected=$(jq -er --arg sha "$GITHUB_SHA" \
+            'select(.source_commit == $sha and .image.platform == "linux/amd64") | .image.digest' image-evidence.json)
+          [[ "$expected" =~ ^sha256:[0-9a-f]{64}$ ]]
+          skopeo --override-os linux --override-arch amd64 copy --preserve-digests \
+            --digestfile digest oci-archive:first.oci.tar "docker://$image"
+          digest=$(cat digest)
+          if [ "$digest" != "$expected" ]; then
+            echo "::error::Pushed digest $digest differs from verified image $expected"
+            exit 1
+          fi
+          printf 'Published `%s@%s`\n\n`container-version put joe-board %s@%s`\n' \
+            "$image" "$digest" "$VERSION" "$digest" >> "$GITHUB_STEP_SUMMARY"
