@@ -54,8 +54,8 @@
     },
     {
       "path": "contracts/panel-state.mjs",
-      "size": 8580,
-      "sha256": "9746db088853a729871b622fe0da8d8cb494e3fce32c9fc252bc7e7ffa17a959"
+      "size": 9599,
+      "sha256": "8919d9b64fadaa600c878a4785aeb25f2401ed8f5672ea1a7da120eb6f5040ee"
     },
     {
       "path": "contracts/read.mjs",
@@ -84,8 +84,8 @@
     },
     {
       "path": "contracts/vienna-date.mjs",
-      "size": 1065,
-      "sha256": "6b6a57dbc52c62eb64a6b876a71fcaa7a4ea1a19e1460e466519b2cb23642439"
+      "size": 1523,
+      "sha256": "61201fc16237ba209989cfc4fc6ea95bd3b27302a9207bb77f33e5d83ce79267"
     },
     {
       "path": "fleet-config.mjs",
@@ -340,7 +340,7 @@
     {
       "path": "release/contracts.json",
       "size": 2815,
-      "sha256": "ac418e0e819d94f993c292ab298b0f6e6f213220e30ba28966643ca42684f08e"
+      "sha256": "2d1285a27a74db80df8d843aec98209a6376dd2ea0b742800ad95e073e14c973"
     },
     {
       "path": "release/data-migration.mjs",
