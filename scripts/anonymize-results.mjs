@@ -28,10 +28,14 @@ const values = new Set([
   trade.symbol, trade.fx.properties.base, trade.fx.properties.rate,
 ]);
 
+const fieldSuffix = key => `.${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
 function schemaPolicies() {
-  const policies = new Map(), paths = new Set();
+  const policies = new Map(), paths = new Map();
   function visit(schema, root, path) {
-    paths.add(path);
+    // References and branches can contribute different fields at the same path.
+    if (!paths.has(path)) paths.set(path, { fields: new Map(), item: null });
+    const steps = paths.get(path);
     if (schema.$ref) {
       const ref = resolveRef(schema.$ref, root, SCHEMA_FILES);
       visit(ref.schema, ref.root, path);
@@ -41,8 +45,15 @@ function schemaPolicies() {
         (values.has(schema) || schema.enum || typeof schema.const === 'string' ? 'keep' : 'unknown');
       policies.set(path, policy);
     }
-    for (const [key, field] of Object.entries(schema.properties ?? {})) visit(field, root, `${path}.${key}`);
-    if (schema.items) visit(schema.items, root, `${path}[]`);
+    for (const [key, field] of Object.entries(schema.properties ?? {})) {
+      const shape = `${path}.${key}`;
+      steps.fields.set(key, { shape, suffix: fieldSuffix(key) });
+      visit(field, root, shape);
+    }
+    if (schema.items) {
+      steps.item = { shape: `${path}[]` };
+      visit(schema.items, root, steps.item.shape);
+    }
     for (const branch of [...schema.anyOf ?? [], ...schema.allOf ?? []]) visit(branch, root, path);
   }
   visit(SCHEMAS.results, SCHEMAS.results, '$');
@@ -65,13 +76,16 @@ function walk(value, string, path = '$', shape = '$', ancestors = new Set()) {
   if (prototype !== (array ? Array.prototype : Object.prototype) && prototype !== null) throw invalidContract();
   const keys = Reflect.ownKeys(value);
   if (array && (keys.pop() !== 'length' || keys.length !== value.length)) throw invalidContract();
-  const output = array ? [] : {};
+  const output = array ? [] : {}, steps = paths.get(shape);
   for (let i = 0; i < keys.length; i++) {
     const key = keys[i], field = Object.getOwnPropertyDescriptor(value, key);
     if (typeof key !== 'string' || key === '__proto__' || !field?.enumerable || !Object.hasOwn(field, 'value') ||
         (array && key !== String(i))) throw invalidContract();
-    const next = array ? `${path}[${i}]` : `${path}.${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
-    const child = walk(field.value, string, next, array ? `${shape}[]` : `${shape}.${key}`, ancestors);
+    // Only reuse schema steps. Keep indexes and unfamiliar keys local to this walk.
+    const step = array ? steps?.item : steps?.fields.get(key);
+    const next = array ? `${path}[${i}]` : path + (step?.suffix ?? fieldSuffix(key));
+    const childShape = step?.shape ?? (array ? `${shape}[]` : `${shape}.${key}`);
+    const child = walk(field.value, string, next, childShape, ancestors);
     output[key] = child;
   }
   ancestors.delete(value);
