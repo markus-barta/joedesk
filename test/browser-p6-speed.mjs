@@ -5,6 +5,7 @@ import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { readAfterPaint } from '../scripts/browser/gate.mjs';
 import { createP6View, prepareP6Page, refreshP6Status, waitForTouchConfirmation } from '../scripts/browser/p6-viewports.mjs';
 import { MOUSE, screenshot, screenshotBytes, TOUCH, VIEWPORTS } from '../scripts/browser/shots.mjs';
+import './browser-preview-negatives.mjs';
 
 test('P6 opens Details and measures the correct Results pane and layout after two frames in one call', async () => {
   const script = readFileSync(new URL('../scripts/browser-p6.mjs', import.meta.url), 'utf8');

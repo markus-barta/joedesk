@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { assertPreviewNegative } from './browser/preview-negative.mjs';
 import { readPreviewFiles, runPreviewPair } from './browser/preview-pair.mjs';
 import { scratch, discard } from './browser/scratch.mjs';
 import { assertValueFree, passed, privateOutput } from './preview-capture.mjs';
@@ -158,27 +159,22 @@ try {
     empty: 'addEventListener("DOMContentLoaded", () => { document.getElementById("kept").remove(); });',
   };
   const negativeArgs = ['--screens', 'positions', '--widths', '390', '--themes', 'light'];
-  function checkRejected(dir) {
+  function checkRejected(dir, expected) {
     const rejected = readPreviewFiles(dir, ['positions-390-light.png']);
-    assertValueFree(rejected);
-    assert.equal(rejected.counts.checkErrors, 0, 'injected case must finish capture');
-    return rejected;
+    assertPreviewNegative(rejected, expected);
   }
   const checks = Object.entries(negatives).map(([negative, injection]) => async write => {
     const dir = scratch('joed-preview-negative-'); scratchDirs.push(dir);
     assert.equal(await runProxy(dir, negativeArgs, { write, injection }), 1, `expected rejection: ${negative}`);
-    const rejected = checkRejected(dir);
-    if (['network', 'worker', 'nestedWorker', 'redirect'].includes(negative)) { assert.ok(rejected.counts.blockedRequests > 0); assert.equal(egress, 0); }
-    if (negative === 'errors') { assert.ok(rejected.counts.pageErrors > 0); assert.ok(rejected.counts.consoleErrors > 0); }
-    if (negative === 'empty') assert.ok(rejected.counts.failingSections > 0);
+    const blocked = ['network', 'worker', 'nestedWorker', 'redirect'].includes(negative);
+    checkRejected(dir, blocked ? 'blocked' : negative);
+    if (blocked) assert.equal(egress, 0);
   });
   const post = 'fetch("/joe/preview-write", { method: "POST", body: "SYNTHETIC_PRIVATE" }).catch(() => {});';
   const writeChecks = [post, negatives.worker, negatives.nestedWorker].map(injection => async write => {
     const dir = scratch('joed-preview-write-'); scratchDirs.push(dir);
     assert.equal(await runProxy(dir, ['--actor', 'joedesk-qa', ...negativeArgs], { write, injection, workerInjection: post }), 1);
-    const rejected = checkRejected(dir);
-    assert.equal(rejected.actor, 'joedesk-qa');
-    assert.ok(rejected.counts.writeBlocked >= 1);
+    checkRejected(dir, 'write');
     assert.equal(writes, 0, 'no write may reach the proxy or board');
   });
   await runPreviewPair(proxy, actor, { negatives: [nonLoopback, ...checks, ...writeChecks] });
