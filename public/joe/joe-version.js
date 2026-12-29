@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261229022543.0.0",
+    APP_VERSION: "261229100556.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 94,
+    RELEASE_SEQUENCE: 95,
     VERSION_HISTORY: [
+      {
+        version: "261229100556.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-29",
+        title: "Release 95 · #546, #547, #548, #550, #551, #552, #554, #555",
+        changes: [
+          "Release 95: Enforce the two-second browser quiet-wait lock deadline (r161-b) (#546). Speed up Vienna day keys in the shared Results contract (r161-a) (#547). Withhold History points beyond the receipt clock tolerance (r161-c) (#548). Repair Phase B and run 56 browser harness tests in package CI (r162-b) (#550). Reuse short Account row sizes on the first append after open (r162-a) (#551). Refresh Account start in other visible paper board windows (r162-c) (#552). Balance full P4 Results across three browsers (r163-a) (#554). Catch lost or duplicated P3 Board widths in full and PR sweeps (r163-b) (#555). The contract set hash changed at revision 12. Producer payloads are unchanged.",
+        ],
+      },
       {
         version: "261229022543.0.0",
         versionScheme: "inspr-calver-3",
