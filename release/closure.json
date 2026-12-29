@@ -129,8 +129,8 @@
     },
     {
       "path": "public/joe/board-settings-validation.js",
-      "size": 3105,
-      "sha256": "e6699cd3b3d4778a03d7c3cd6079f42eeeb58830cbfb81847efe31c9cdcbda43"
+      "size": 3746,
+      "sha256": "84626714611f565d7ba1d2295dc5f891613e17c1453ff283288a1c86b8b0d24c"
     },
     {
       "path": "public/joe/board-settings-write.js",
