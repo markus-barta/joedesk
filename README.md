@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261229100556.0.0` (`inspr-calver-3`, stable sequence 95), reserved once at `2026-12-29T10:05:56Z`. Enforce the two-second browser quiet-wait lock deadline (r161-b) (#546). Speed up Vienna day keys in the shared Results contract (r161-a) (#547). Withhold History points beyond the receipt clock tolerance (r161-c) (#548). Repair Phase B and run 56 browser harness tests in package CI (r162-b) (#550). Reuse short Account row sizes on the first append after open (r162-a) (#551). Refresh Account start in other visible paper board windows (r162-c) (#552). Balance full P4 Results across three browsers (r163-a) (#554). Catch lost or duplicated P3 Board widths in full and PR sweeps (r163-b) (#555). No release-95 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261229204934.0.0` (`inspr-calver-3`, stable sequence 96), reserved once at `2026-12-29T20:49:34Z`. Resume every request paused by the P3 slow History check (r164-b) (#560). Skip the duplicate paint wait in frozen CI previews (r164-a) (#561). Reject stored Account starts that lose a cent on read (r163-c) (#556). Reject duplicate fields in stored History continuity (r164-c) (#559). Clarify paper Account start review errors on phone and desktop (r165-c) (#565). P5 reports stalled layout frames at its two-second deadline (r165-a) (#563). Catch hidden and unstyled fleet controls in P5 Settings and System (r165-b) (#564). Reject mismatched synthetic preview evidence (r166-b) (#568). Run 46 paper Results regressions in package CI (r167-b) (#571). Speed up strict History continuity timestamp validation (r166-a) (#567). Reject duplicate JSON members in saved paper Results (r166-c) (#569). Reuse known schema paths in the Results anonymizer (r167-a) (#573). Align public History health with the Settings receipt clock check (r167-c) (#572). Reuse the viewport for visible P5 desktop System screenshots (r168-a) (#577). Run 13 capture and cleanup regressions in package CI (r168-b) (#575). No release-96 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261229022543.0.0` / sequence 94,
-published on `main` at `11c973deb2e4d83b09f1bde89387af884e3e8496` by PR #545 and
-live on csb0 since 2026-12-29 06:30 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 94, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261229100556.0.0` / sequence 95,
+published on `main` at `5d82f7b55a3b3870533a952e20cbdca1f31d28ab` by PR #558 and
+live on csb0 since 2026-12-29 12:51 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 95, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 94 (`261229022543.0.0`) was published on `main` at `11c973deb2e4d83b09f1bde89387af884e3e8496` by PR #545 and
+live on csb0 since 2026-12-29 06:30 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 93 (`261228085508.0.0`) was published on `main` at `1d64507428bb12697167c3248e159d71c4da0acd` by PR #508 and
 live on csb0 since 2026-12-28 12:13 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 92 (`261226111241.0.0`) was published on `main` at `c6242532dc9be83f9957fba8420d436906e74a62` by PR #444 and
@@ -176,14 +178,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-95 candidate has not been published. The candidate
+cutover**. The sequence-96 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -233,7 +235,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. OPS pins the **full source
 SHA**; no registry image or tag is needed. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261229100556.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261229204934.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4873,5 +4875,33 @@ Sequence 94 (`261229022543.0.0`) was published on `main` at `11c973deb2e4d83b09f
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 95: Enforce the two-second browser quiet-wait lock deadline (r161-b) (#546). Speed up Vienna day keys in the shared Results contract (r161-a) (#547). Withhold History points beyond the receipt clock tolerance (r161-c) (#548). Repair Phase B and run 56 browser harness tests in package CI (r162-b) (#550). Reuse short Account row sizes on the first append after open (r162-a) (#551). Refresh Account start in other visible paper board windows (r162-c) (#552). Balance full P4 Results across three browsers (r163-a) (#554). Catch lost or duplicated P3 Board widths in full and PR sweeps (r163-b) (#555). The contract set hash changed at revision 12. Producer payloads are unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 96 candidate
+
+Reserved `261229204934.0.0` at `2026-12-29T20:49:34Z` using `inspr-calver-3`, stable sequence 96.
+The release ticket is `null`. The base is `8decc36a5171c3a441784ea437c72c496b6aa4c0`.
+
+- #560 Resume every request paused by the P3 slow History check (r164-b) (`747c78dd40fdd531ebd381c69a2b954351fa8c2c`)
+- #561 Skip the duplicate paint wait in frozen CI previews (r164-a) (`ead8b1a2008c88a6bd7a99a7ac2598084351332b`)
+- #556 Reject stored Account starts that lose a cent on read (r163-c) (`435301a42490069de0208206f2d7b67107d2e1f8`)
+- #559 Reject duplicate fields in stored History continuity (r164-c) (`81b244144b3fb7d0c87d4fa210834308bf820fd3`)
+- #565 Clarify paper Account start review errors on phone and desktop (r165-c) (`97182411bada952fc742449cb8b76735375b3466`)
+- #563 P5 reports stalled layout frames at its two-second deadline (r165-a) (`ea5dfdf48725009d170ebcf134cb4592a582401f`)
+- #564 Catch hidden and unstyled fleet controls in P5 Settings and System (r165-b) (`5882ab7a6ab956ca296d6e0e6aa484f4da562d96`)
+- #568 Reject mismatched synthetic preview evidence (r166-b) (`3fa0df81a1e799ee022f8ef2b1bdec28003fb52d`)
+- #571 Run 46 paper Results regressions in package CI (r167-b) (`d3e0a962b242dcac8b43f92dab2a82b0888325ef`)
+- #567 Speed up strict History continuity timestamp validation (r166-a) (`c6acdc2f5379d42e669b5814b1eb01944f0dca76`)
+- #569 Reject duplicate JSON members in saved paper Results (r166-c) (`f10d4b4e3cd86898716a5a0f34d8ab40ec07af2e`)
+- #573 Reuse known schema paths in the Results anonymizer (r167-a) (`af20e0e5bc820ba35436416adcbc0815ef73a9ee`)
+- #572 Align public History health with the Settings receipt clock check (r167-c) (`e4bf72827e04c3d4743a97b8b6cb8d9f0b879dca`)
+- #577 Reuse the viewport for visible P5 desktop System screenshots (r168-a) (`b1890ea94c715268d63ac40ec9007dc1c9a6462c`)
+- #575 Run 13 capture and cleanup regressions in package CI (r168-b) (`908e4635ca265c2664c0dc09907c7407903229d4`)
+
+Sequence 95 (`261229100556.0.0`) was published on `main` at `5d82f7b55a3b3870533a952e20cbdca1f31d28ab` by PR #558 and live on csb0 since 2026-12-29 12:51 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 96: Resume every request paused by the P3 slow History check (r164-b) (#560). Skip the duplicate paint wait in frozen CI previews (r164-a) (#561). Reject stored Account starts that lose a cent on read (r163-c) (#556). Reject duplicate fields in stored History continuity (r164-c) (#559). Clarify paper Account start review errors on phone and desktop (r165-c) (#565). P5 reports stalled layout frames at its two-second deadline (r165-a) (#563). Catch hidden and unstyled fleet controls in P5 Settings and System (r165-b) (#564). Reject mismatched synthetic preview evidence (r166-b) (#568). Run 46 paper Results regressions in package CI (r167-b) (#571). Speed up strict History continuity timestamp validation (r166-a) (#567). Reject duplicate JSON members in saved paper Results (r166-c) (#569). Reuse known schema paths in the Results anonymizer (r167-a) (#573). Align public History health with the Settings receipt clock check (r167-c) (#572). Reuse the viewport for visible P5 desktop System screenshots (r168-a) (#577). Run 13 capture and cleanup regressions in package CI (r168-b) (#575). The contract set is unchanged.
 
 Publication and deployment require separate approval.
