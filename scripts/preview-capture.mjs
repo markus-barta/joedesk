@@ -389,8 +389,12 @@ export async function capture(options, { launchBrowser = launch, log = console.l
           if (!correct) throw new CaptureError('unexpected capture route');
         }
         if (screen === 'positions') await setDeskDisclosures(page, true);
-        step = 'settle';
-        await settle(page);
+        // On the frozen board go() and any disclosure changes already waited
+        // for paint. The section and route reads don't change the layout.
+        if (!frozen) {
+          step = 'settle';
+          await settle(page);
+        }
         step = 'screenshot';
         const bytes = await screenshot(page, viewport, undefined, screen === 'positions' ? { selector: '#positions' } : {});
         if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new CaptureError('invalid PNG');
