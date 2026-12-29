@@ -3280,3 +3280,31 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 95: Enforce the two-second browser quiet-wait lock deadline (r161-b) (#546). Speed up Vienna day keys in the shared Results contract (r161-a) (#547). Withhold History points beyond the receipt clock tolerance (r161-c) (#548). Repair Phase B and run 56 browser harness tests in package CI (r162-b) (#550). Reuse short Account row sizes on the first append after open (r162-a) (#551). Refresh Account start in other visible paper board windows (r162-c) (#552). Balance full P4 Results across three browsers (r163-a) (#554). Catch lost or duplicated P3 Board widths in full and PR sweeps (r163-b) (#555). The contract set hash changed at revision 12. Producer payloads are unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 96 candidate
+
+Reserved `261229204934.0.0` at `2026-12-29T20:49:34Z` using `inspr-calver-3`, stable sequence 96.
+The release ticket is `null`. The base is `8decc36a5171c3a441784ea437c72c496b6aa4c0`.
+
+- #560 Resume every request paused by the P3 slow History check (r164-b) (`747c78dd40fdd531ebd381c69a2b954351fa8c2c`)
+- #561 Skip the duplicate paint wait in frozen CI previews (r164-a) (`ead8b1a2008c88a6bd7a99a7ac2598084351332b`)
+- #556 Reject stored Account starts that lose a cent on read (r163-c) (`435301a42490069de0208206f2d7b67107d2e1f8`)
+- #559 Reject duplicate fields in stored History continuity (r164-c) (`81b244144b3fb7d0c87d4fa210834308bf820fd3`)
+- #565 Clarify paper Account start review errors on phone and desktop (r165-c) (`97182411bada952fc742449cb8b76735375b3466`)
+- #563 P5 reports stalled layout frames at its two-second deadline (r165-a) (`ea5dfdf48725009d170ebcf134cb4592a582401f`)
+- #564 Catch hidden and unstyled fleet controls in P5 Settings and System (r165-b) (`5882ab7a6ab956ca296d6e0e6aa484f4da562d96`)
+- #568 Reject mismatched synthetic preview evidence (r166-b) (`3fa0df81a1e799ee022f8ef2b1bdec28003fb52d`)
+- #571 Run 46 paper Results regressions in package CI (r167-b) (`d3e0a962b242dcac8b43f92dab2a82b0888325ef`)
+- #567 Speed up strict History continuity timestamp validation (r166-a) (`c6acdc2f5379d42e669b5814b1eb01944f0dca76`)
+- #569 Reject duplicate JSON members in saved paper Results (r166-c) (`f10d4b4e3cd86898716a5a0f34d8ab40ec07af2e`)
+- #573 Reuse known schema paths in the Results anonymizer (r167-a) (`af20e0e5bc820ba35436416adcbc0815ef73a9ee`)
+- #572 Align public History health with the Settings receipt clock check (r167-c) (`e4bf72827e04c3d4743a97b8b6cb8d9f0b879dca`)
+- #577 Reuse the viewport for visible P5 desktop System screenshots (r168-a) (`b1890ea94c715268d63ac40ec9007dc1c9a6462c`)
+- #575 Run 13 capture and cleanup regressions in package CI (r168-b) (`908e4635ca265c2664c0dc09907c7407903229d4`)
+
+Sequence 95 (`261229100556.0.0`) was published on `main` at `5d82f7b55a3b3870533a952e20cbdca1f31d28ab` by PR #558 and live on csb0 since 2026-12-29 12:51 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 96: Resume every request paused by the P3 slow History check (r164-b) (#560). Skip the duplicate paint wait in frozen CI previews (r164-a) (#561). Reject stored Account starts that lose a cent on read (r163-c) (#556). Reject duplicate fields in stored History continuity (r164-c) (#559). Clarify paper Account start review errors on phone and desktop (r165-c) (#565). P5 reports stalled layout frames at its two-second deadline (r165-a) (#563). Catch hidden and unstyled fleet controls in P5 Settings and System (r165-b) (#564). Reject mismatched synthetic preview evidence (r166-b) (#568). Run 46 paper Results regressions in package CI (r167-b) (#571). Speed up strict History continuity timestamp validation (r166-a) (#567). Reject duplicate JSON members in saved paper Results (r166-c) (#569). Reuse known schema paths in the Results anonymizer (r167-a) (#573). Align public History health with the Settings receipt clock check (r167-c) (#572). Reuse the viewport for visible P5 desktop System screenshots (r168-a) (#577). Run 13 capture and cleanup regressions in package CI (r168-b) (#575). The contract set is unchanged.
+
+Publication and deployment require separate approval.
