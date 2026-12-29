@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261228085508.0.0",
+    APP_VERSION: "261229022543.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 93,
+    RELEASE_SEQUENCE: 94,
     VERSION_HISTORY: [
+      {
+        version: "261229022543.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-29",
+        title: "Release 94 · #503, #506, #505, #510, #512, #511, #515, #514, #516, #518, #519, #520, #523, #527, #528, #522, #524, #526, #529, #530, #531, #535, #533, #534, #539, #537, #538, #541, #542, #543",
+        changes: [
+          "Release 94: Keep Vienna labels visible when panning five-minute Account charts (r150-c) (#503). Reuse repeated basis and equity values in History columns (r151-a) (#506). Disclose incomplete paper Results in Settings (r151-c) (#505). Show Board and Results timings and applied limits in CI attempt logs (r152-b) (#510). Speed up the Desk M5 status width test (r152-a) (#512). Distinguish Vienna’s repeated hour in full paper dashboard timestamps (r152-c) (#511). Fail P3 when fitting PAPER hides a required header control (r153-b) (#515). Keep Curve coverage on failed History re-serves without a worker (r153-c) (#514). Reduce repeated Vienna date formatting in dense Desk histories (r153-a) (#516). Reuse validated Account rows across P3 Board widths (r154-a) (#518). P3 checks every Desk Account date window, including both 1M visits (r154-b) (#519). Keep bookmarked System and Settings headings visible during loading (r154-c) (#520). Check each Desk session bar against its recorded amount in P3 (r155-b) (#523). Verify each desk’s visible zero start on Results → Curve in P3 (r156-b) (#527). Speed up full-store offline History backfill (r156-a) (#528). Speed up exact Account worker keys and skip redundant encoding (r155-a) (#522). Keep keyboard focus and manual version selection on OS theme changes (r155-c) (#524). Keep stalled Results age visible after a failed refresh (r156-c) (#526). Keep Curve age unknown when the History clock predates the receipt (r157-c) (#529). Reuse the encoded paper History body per server (r157-a) (#530). Verify all nine paper Desk amounts in Phase B (r157-b) (#531). Check collapsed phone warning text and icons in P5 (r158-b) (#535). Keep Desk’s “Since start” undated for future accounting days (r158-c) (#533). Reuse proven Vienna dates in Account compaction (r158-a) (#534). Verify each desk’s compact and expanded Today estimate in P3 (r159-b) (#539). Speed up cold History opens for paper boards (r159-a) (#537). Reject older Board generations on newer state reads (r159-c) (#538). Check paper preview PNG headers and viewport dimensions in CI (r160-b) (#541). Reuse parsed schema references for History and Results (r160-a) (#542). Reject paper Board data more than five seconds ahead of receipt (r160-c) (#543). The contract set hash changed at revision 12. Producer payloads are unchanged.",
+        ],
+      },
       {
         version: "261228085508.0.0",
         versionScheme: "inspr-calver-3",
