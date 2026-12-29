@@ -13,6 +13,7 @@ import { APP_ORIGIN_HEADER, PROTECTED_READS, smokeRelease } from '../scripts/smo
 // Both lightweight suites join the existing contracts/CI path.
 import './results-gate.mjs';
 import './browser-lock.mjs';
+import './browser-board-sweep-integrity.mjs';
 
 const GUARDED_RUNNER = '${{ (vars.JOEDESK_AGM2 == \'on\' && (github.event_name != \'pull_request\' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(\'["self-hosted","agm2"]\') || \'ubuntu-latest\' }}';
 const directory = new URL('../.github/workflows/', import.meta.url);
