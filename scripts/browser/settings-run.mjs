@@ -64,21 +64,46 @@ export async function createSettingsSweep(page, theme) {
   };
 }
 
+// Serialized into the page. Only the settled System crops compared at these
+// two desktop sizes can use the current surface. Read all metrics with the
+// rectangle so a previous resize or pointer mode can't qualify a later shot.
+function settingsCrop(selector) {
+  const section = document.querySelector(selector);
+  const r = section?.getBoundingClientRect();
+  if (!r || !(r.width > 0 && r.height > 0)) throw new Error('Settings screenshot section is missing or empty: ' + selector);
+  const clip = { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
+  if (!Object.values(clip).every(Number.isFinite)) throw new Error('Invalid Settings screenshot bounds: ' + selector);
+
+  const { innerWidth: width, innerHeight: height } = globalThis;
+  const wide = width === 1440 && height === 1000;
+  const supported = (wide || (width === 1024 && height === 768)) &&
+    (selector === 'header.top' || selector === '#rtRows .rt-row:nth-child(4)' ||
+      (wide && selector === '#rtRows .rt-row:last-child'));
+  if (!supported || document.body?.dataset?.screen !== 'system') return { clip, captureBeyondViewport: true };
+
+  const root = document.documentElement, view = globalThis.visualViewport;
+  const aligned = scrollX === 0 && scrollY === 0 && root?.clientWidth === width && root.clientHeight === height &&
+    view?.width === width && view.height === height && view.scale === 1 &&
+    view.offsetLeft === 0 && view.offsetTop === 0 && view.pageLeft === 0 && view.pageTop === 0 &&
+    globalThis.devicePixelRatio === 1 && section.currentCSSZoom === 1;
+  const visible = aligned && clip.x >= 0 && clip.y >= 0 &&
+    clip.x + clip.width <= width && clip.y + clip.height <= height &&
+    globalThis.navigator?.maxTouchPoints === 0 &&
+    globalThis.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches === true &&
+    globalThis.matchMedia('(any-pointer: coarse)')?.matches === false &&
+    document.visibilityState === 'visible' && document.readyState === 'complete' &&
+    document.fonts?.status === 'loaded' && document.getAnimations?.()?.length === 0 &&
+    section.contains?.(document.elementFromPoint?.(r.left + r.width / 2, r.top + r.height / 2)) === true;
+  return { clip, captureBeyondViewport: !visible };
+}
+
 // Match the fast lossless encoder used for full-page functional shots. A
 // crop reads document coordinates in place, without scrolling the live page.
 export async function settingsPng(page, selector) {
   const options = { format: 'png', optimizeForSpeed: true };
   if (selector != null) {
     if (typeof selector !== 'string' || !selector.trim()) throw new TypeError('Invalid Settings screenshot selector');
-    options.captureBeyondViewport = true;
-    options.clip = await page.evaluate(`(() => {
-      const selector = ${JSON.stringify(selector)};
-      const r = document.querySelector(selector)?.getBoundingClientRect();
-      if (!r || !(r.width > 0 && r.height > 0)) throw new Error('Settings screenshot section is missing or empty: ' + selector);
-      const clip = { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 };
-      if (!Object.values(clip).every(Number.isFinite)) throw new Error('Invalid Settings screenshot bounds: ' + selector);
-      return clip;
-    })()`);
+    Object.assign(options, await page.evaluate(`(${settingsCrop})(${JSON.stringify(selector)})`));
   }
   const { data } = await page.s('Page.captureScreenshot', options);
   return screenshotBytes(data);
