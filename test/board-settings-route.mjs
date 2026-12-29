@@ -5,6 +5,7 @@ import { Agent, request as httpRequest } from 'node:http';
 import { text } from 'node:stream/consumers';
 import path from 'node:path';
 import { boardHttpFixture } from './board-http-fixture.mjs';
+import { BOARD_SETTINGS_MAX_BYTES, createBoardSettingsStore } from '../server/board-settings.mjs';
 import { atomicWrite } from '../server/storage.mjs';
 import release from '../release.json' with { type: 'json' };
 
@@ -84,6 +85,81 @@ test('board settings read routes', async t => {
     assert.equal(head.status, 200); assert.equal(head.body, null);
     fs.writeFileSync(path.join(s.dataDir, 'board-settings.json'), '{');
     assert.deepEqual((await s.request({ headers: actor })).body, { accountStart: null, reason: 'invalid' });
+  });
+
+  const file = path.join(s.dataDir, 'board-settings.json');
+  const store = createBoardSettingsStore({ dataDir: s.dataDir });
+  const stored = token => encoded.replace('12.34', token);
+  const saved = amountEur => ({ accountStart: { amountEur, date: value.accountStart.date }, reason: null });
+  const invalid = { accountStart: null, reason: 'invalid' };
+  async function checkRead(raw, expected) {
+    const bytes = Buffer.from(raw);
+    fs.writeFileSync(file, bytes);
+    const response = await s.request({ headers: actor });
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, expected);
+    assert.deepEqual(store.read(), expected);
+    assert.ok(fs.readFileSync(file).equals(bytes), 'reading must preserve the stored bytes');
+  }
+
+  await t.test('keeps exact decimal and exponent spellings, including large writer amounts', async () => {
+    for (const [token, amount] of [
+      ['15000.05', 15000.05], ['12.3400', 12.34], ['1234e-2', 12.34], ['1.5e4', 15000],
+      ['0.01', 0.01], ['1E-2', 0.01], ['0.001234e4', 12.34],
+      ['70368744177664.02', 70368744177664.02], ['90071992547409.90', 90071992547409.9],
+    ]) await checkRead(stored(token), saved(amount));
+  });
+
+  await t.test('rejects fractional cents and cents rounded up or down, then recovers on the next read', async () => {
+    for (const token of [
+      '15000.005', '15000.0500000000001', '70368744177664.01', '90071992547409.91',
+      '7036874417766401e-2', '9007199254740991e-2',
+    ]) await checkRead(stored(token), invalid);
+    await checkRead(stored('15000.05'), saved(15000.05));
+  });
+
+  await t.test('checks the effective amount after decoding keys and resolving duplicate fields', async () => {
+    const escaped = token => stored(token)
+      .replace('accountStart', 'account\\u0053tart').replace('amountEur', 'amount\\u0045ur');
+    await checkRead(escaped('12.34'), saved(12.34));
+    await checkRead(escaped('70368744177664.01'), invalid);
+    // Both tokens parse to the same Number, but only one preserves the cents.
+    await checkRead(escaped('70368744177664.01,"amountEur":70368744177664.02'), saved(70368744177664.02));
+    await checkRead(escaped('70368744177664.02,"amountEur":70368744177664.01'), invalid);
+  });
+
+  await t.test('bounds long mantissas and extreme exponents at the storage byte limit', async () => {
+    const zeros = '0'.repeat(BOARD_SETTINGS_MAX_BYTES - Buffer.byteLength(encoded));
+    const exact = stored('12.34' + zeros);
+    await checkRead(exact, saved(12.34));
+    await checkRead(exact + ' ', invalid);
+    await checkRead(stored('12.34' + zeros.slice(1) + '1'), invalid);
+    await checkRead(stored('1234' + '0'.repeat(3900) + 'e-3902'), saved(12.34));
+    await checkRead(stored('1.234E+' + '0'.repeat(3900) + '1'), saved(12.34));
+    for (const sign of ['+', '-']) await checkRead(stored('1e' + sign + '9'.repeat(3900)), invalid);
+  });
+
+  await t.test('preserves strict UTF-8, shape, date, damaged file and clear handling', async () => {
+    // A replacement decoder would silently discard the damaged first value.
+    const duplicate = '{"accountStart":"€",' + encoded.slice(1);
+    const boundary = Buffer.from(duplicate + ' '.repeat(BOARD_SETTINGS_MAX_BYTES - Buffer.byteLength(duplicate)));
+    await checkRead(boundary, saved(12.34));
+    await checkRead(Buffer.concat([boundary, Buffer.of(32)]), invalid);
+    boundary[boundary.indexOf('€')] = 0xff;
+    await checkRead(boundary, invalid);
+    for (const raw of [encoded.slice(1), stored('"12.34"'), encoded.replace('2024', '2023'),
+      stored('12.34,"extra":true'), stored('['.repeat(2000) + ']'.repeat(2000))])
+      await checkRead(raw, invalid);
+    await checkRead('{"accountStart":null}', { accountStart: null, reason: 'unset' });
+  });
+
+  await t.test('a hard-linked setting remains unreadable', async () => {
+    fs.writeFileSync(file, encoded);
+    fs.linkSync(file, path.join(s.dataDir, 'alias.json'));
+    const response = await s.request({ headers: actor });
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.body, { accountStart: null, reason: 'unreadable' });
+    assert.ok(fs.readFileSync(file, 'utf8') === encoded);
   });
 });
 
