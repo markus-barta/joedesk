@@ -30,17 +30,29 @@ export function boardSettingsDiagnostics(value) {
   const amountPath = 'accountStart.amountEur';
   if (!Object.hasOwn(start, 'amountEur') || !Number.isFinite(amount))
     diagnostics.push({ path: amountPath, reason: 'Enter a positive EUR amount as a number.' });
-  else if (amount <= 0)
-    diagnostics.push({ path: amountPath, reason: 'Enter a positive EUR amount greater than zero.', value: amount });
-  else if (!Number.isSafeInteger(Math.round(amount * 100)))
-    diagnostics.push({ path: amountPath, reason: 'Enter a smaller positive EUR amount with safely representable cents.', value: amount });
+  else if (amount <= 0) {
+    const reason = amount === 0
+      ? 'Zero does not clear the starting balance. Enter a positive EUR amount or check “Leave account start unset”, then choose “Review changes”.'
+      : 'Enter a positive EUR amount greater than zero.';
+    diagnostics.push({ path: amountPath, reason, value: amount });
+  } else if (!Number.isSafeInteger(Math.round(amount * 100)))
+    diagnostics.push({ path: amountPath, reason: 'This amount is too large to keep the cents exact. Enter a smaller positive EUR amount.', value: amount });
   else if (!/^\d+(?:\.\d{1,2})?$/.test(String(amount)))
     diagnostics.push({ path: amountPath, reason: 'Enter a positive EUR amount with at most two decimal places.', value: amount });
 
   const date = start.date;
   const dateError = { path: 'accountStart.date', reason: 'Enter a real calendar date as YYYY-MM-DD.' };
-  if (!Object.hasOwn(start, 'date') || typeof date !== 'string' || !calendarDate.test(date)) diagnostics.push(dateError);
-  else {
+  if (!Object.hasOwn(start, 'date') || typeof date !== 'string') diagnostics.push(dateError);
+  else if (!calendarDate.test(date)) {
+    const parts = /^(\d{4,})-\d{2}-\d{2}$/.exec(date);
+    if (date === '') dateError.reason = 'Enter a complete calendar date.';
+    else if (parts) {
+      // Extra leading zeroes can make an in-range year a format error.
+      const year = Number(parts[1]);
+      if (year < 1 || year > 9999) dateError.reason = 'Enter a calendar date with a year from 0001 to 9999.';
+    }
+    diagnostics.push(dateError);
+  } else {
     const instant = new Date(`${date}T00:00:00.000Z`);
     if (!Number.isFinite(instant.getTime()) || instant.toISOString().slice(0, 10) !== date)
       diagnostics.push({ ...dateError, value: date });
