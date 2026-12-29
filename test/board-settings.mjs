@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { test } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import fs from 'node:fs';
@@ -216,6 +217,289 @@ function pageTest(name, run) {
     return run(t);
   });
 }
+
+const saved = { ...value, reason: null };
+const unset = { accountStart: null, reason: 'unset' };
+
+// Model browser delivery to every other open channel with the same name.
+// The window and its listeners belong only to this test's clients.
+function browserWindow(t) {
+  const peers = [], sent = [];
+  class Channel {
+    constructor(name) { this.name = name; peers.push(this); }
+    postMessage(data) {
+      sent.push(data);
+      for (const peer of peers) {
+        if (peer !== this && !peer.closed && peer.name === this.name) peer.onmessage?.({ data });
+      }
+    }
+    close() { this.closed = true; }
+  }
+  const page = Object.assign(new EventTarget(), { BroadcastChannel: Channel, document: { visibilityState: 'visible' } });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: page });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; });
+  const lifecycle = (type, persisted = true) => page.dispatchEvent(Object.assign(new Event(type), { persisted }));
+  const signal = () => peers.at(-1).onmessage({ data: 'changed' });
+  const detached = () => {
+    for (const type of ['pagehide', 'pageshow']) assert.equal(getEventListeners(page, type).length, 0);
+  };
+  return { page, peers, sent, signal, lifecycle, detached };
+}
+
+function deferredClient(t) {
+  const calls = [], changes = [];
+  const client = settingsClient(t, {
+    fetcher: (_, { method }) => {
+      const { promise, resolve } = Promise.withResolvers();
+      calls.push({ method, resolve });
+      return promise;
+    },
+    changed: () => changes.push(client.snapshot()),
+  });
+  return { client, calls, changes, methods: () => calls.map(c => c.method) };
+}
+
+pageTest('Node and an inactive board open no channel, even with BroadcastChannel available', async t => {
+  const channel = t.mock.method(globalThis, 'BroadcastChannel', class {});
+  const node = settingsClient(t, { fetcher: async () => response(saved) });
+  await node.refresh();
+  assert.equal(channel.mock.callCount(), 0);
+  const { peers, detached } = browserWindow(t);
+  const inactive = settingsClient(t, {});
+  assert.equal(inactive.snapshot().reason, 'loading');
+  assert.equal((await inactive.save({ accountStart: {} })).ok, false);
+  assert.equal(peers.length, 0);
+  detached();
+});
+
+pageTest('confirmed save and clear send one identical hint each, with no echo or local GET', async t => {
+  const { peers, sent } = browserWindow(t);
+  const writes = [], reads = [], changes = [];
+  let receipt = saved, current = unset;
+  const writer = settingsClient(t, { fetcher: async (_, { method }) => {
+    writes.push(method);
+    return response({ ok: true, ...receipt });
+  } });
+  const reader = settingsClient(t, { fetcher: async (url, { method, cache, credentials, redirect }) => {
+    reads.push([url, method, cache, credentials, redirect]);
+    return response(current);
+  }, changed: () => changes.push(reader.snapshot()) });
+  await reader.refresh();
+  // Another change can already be on the server when the GET arrives.
+  const latest = { accountStart: { ...value.accountStart, amountEur: 56.78 }, reason: null };
+  current = latest;
+  assert.deepEqual(await writer.save(value), { ok: true });
+  await nextTurn();
+  assert.deepEqual(writer.snapshot(), saved);
+  assert.deepEqual(reader.snapshot(), latest);
+  receipt = current = unset;
+  assert.deepEqual(await writer.save({ accountStart: null }), { ok: true });
+  await nextTurn();
+  assert.deepEqual(peers.map(peer => peer.name), ['joedesk-board-settings', 'joedesk-board-settings']);
+  assert.deepEqual(sent, ['changed', 'changed']);
+  assert.deepEqual(writes, ['POST', 'POST']);
+  assert.deepEqual(reads, Array(3).fill(['./board-settings.json', 'GET', 'no-store', 'same-origin', 'manual']));
+  assert.deepEqual(changes, [unset, latest, unset]);
+});
+
+pageTest('failed and mismatched saves stay local, unknown hints are inert and invalid GETs hide the base', async t => {
+  const { peers, sent, signal } = browserWindow(t);
+  const methods = [];
+  let reply;
+  const client = settingsClient(t, { fetcher: async (_, { method }) => { methods.push(method); return reply; } });
+  for (reply of [response(saved), response({ ok: false, ...saved }), response({ ok: true, ...saved }, 500),
+    response({ ok: true, accountStart: { ...value.accountStart, amountEur: 99 }, reason: null }),
+    response({ ok: true, accountStart: { ...value.accountStart, date: '2024-02-28' }, reason: null })]) {
+    assert.equal((await client.save(value)).ok, false);
+  }
+  reply = response({ ok: true, accountStart: null, reason: 'missing' });
+  assert.equal((await client.save({ accountStart: null })).ok, false);
+  for (const data of [null, undefined, 'change', ['changed'], { type: 'changed' }, saved]) peers[0].onmessage({ data });
+  assert.deepEqual(methods, Array(6).fill('POST'));
+  reply = response(saved);
+  assert.deepEqual(await client.refresh(), { ok: true });
+  assert.deepEqual(client.snapshot(), saved);
+  reply = response({ ...value, reason: 'unset' });
+  signal();
+  await nextTurn();
+  assert.deepEqual(client.snapshot(), { accountStart: null, reason: 'refresh_failed' });
+  reply = response(saved);
+  signal();
+  await nextTurn();
+  assert.deepEqual(client.snapshot(), saved);
+  assert.deepEqual(methods.slice(6), ['GET', 'GET', 'GET']);
+  assert.deepEqual(sent, []);
+});
+
+pageTest('a burst during a GET discards its stale result and queues only one fresh read', async t => {
+  const { signal, sent } = browserWindow(t);
+  const { client, calls, changes, methods } = deferredClient(t);
+  const original = client.refresh();
+  for (let i = 0; i < 100; i++) signal();
+  assert.deepEqual(methods(), ['GET']);
+  calls[0].resolve(response(unset));
+  assert.equal((await original).ok, false);
+  assert.deepEqual(changes, []);
+  for (let i = 0; i < 100; i++) signal();
+  assert.deepEqual(methods(), ['GET', 'GET']);
+  calls[1].resolve(response(unset));
+  await nextTurn();
+  assert.deepEqual(changes, []);
+  calls[2].resolve(response(saved));
+  await nextTurn();
+  assert.deepEqual(changes, [saved]);
+  assert.deepEqual(methods(), ['GET', 'GET', 'GET']);
+  assert.deepEqual(sent, []);
+});
+
+pageTest('a save supersedes a hint read and drains hints received under the save lock exactly once', async t => {
+  const { signal, sent } = browserWindow(t);
+  const { client, calls, changes, methods } = deferredClient(t);
+  const initial = client.refresh();
+  calls[0].resolve(response(unset));
+  await initial;
+  signal();
+  const save = client.save(value);
+  for (let i = 0; i < 100; i++) signal();
+  calls[1].resolve(response(unset));
+  await nextTurn();
+  assert.equal((await client.refresh()).ok, false);
+  assert.equal((await client.save(value)).ok, false);
+  assert.deepEqual(methods(), ['GET', 'GET', 'POST']);
+  assert.deepEqual(changes, [unset]);
+  assert.deepEqual(sent, []);
+  calls[2].resolve(response({ ok: true, ...saved }));
+  assert.deepEqual(await save, { ok: true });
+  assert.deepEqual(changes, [unset, saved]);
+  calls[3].resolve(response(unset));
+  await nextTurn();
+  assert.deepEqual(changes, [unset, saved, unset]);
+  assert.deepEqual(methods(), ['GET', 'GET', 'POST', 'GET']);
+  assert.deepEqual(sent, ['changed']);
+});
+
+pageTest('a failed save releases one queued recheck without signalling a write', async t => {
+  const { signal, sent } = browserWindow(t);
+  const { client, calls, changes, methods } = deferredClient(t);
+  const save = client.save(value);
+  signal(); signal();
+  assert.deepEqual(methods(), ['POST']);
+  calls[0].resolve(response({ ok: false }, 503));
+  assert.equal((await save).ok, false);
+  calls[1].resolve(response(saved));
+  await nextTurn();
+  assert.deepEqual(methods(), ['POST', 'GET']);
+  assert.deepEqual(changes, [{ accountStart: null, reason: 'refresh_failed' }, saved]);
+  assert.deepEqual(sent, []);
+});
+
+pageTest('hidden boards skip both incoming and queued hints and recover on the usual visible read', async t => {
+  const { page, signal } = browserWindow(t);
+  const { client, calls, changes, methods } = deferredClient(t);
+  const first = client.refresh();
+  signal();
+  page.document.visibilityState = 'hidden';
+  calls[0].resolve(response(unset));
+  await first;
+  signal();
+  assert.deepEqual(methods(), ['GET']);
+  page.document.visibilityState = 'visible';
+  const visible = client.refresh();
+  calls[1].resolve(response(saved));
+  await visible;
+  assert.deepEqual(changes, [saved]);
+  assert.deepEqual(methods(), ['GET', 'GET']);
+});
+
+pageTest('an expired GET freezes the last value even when another hint is queued', async t => {
+  const { signal, peers, sent, detached } = browserWindow(t);
+  const { client, calls, changes, methods } = deferredClient(t);
+  const first = client.refresh();
+  calls[0].resolve(response(saved));
+  await first;
+  signal(); signal();
+  calls[1].resolve(response({}, 401));
+  await nextTurn();
+  assert.ok(peers[0].closed);
+  detached();
+  assert.equal((await client.refresh()).ok, false);
+  assert.deepEqual(methods(), ['GET', 'GET']);
+  assert.deepEqual(changes, [saved]);
+  assert.deepEqual(client.snapshot(), saved);
+  assert.deepEqual(sent, []);
+});
+
+pageTest('page cache restoration reconnects once and teardown retires stale callbacks and pending reads', async t => {
+  const { peers, lifecycle, signal, detached } = browserWindow(t);
+  const { client, calls, changes, methods } = deferredClient(t);
+  const first = client.refresh();
+  const late = peers[0].onmessage;
+  signal();
+  lifecycle('pagehide');
+  assert.ok(peers[0].closed);
+  calls[0].resolve(response(unset));
+  assert.equal((await first).ok, false);
+  lifecycle('pageshow'); lifecycle('pageshow');
+  assert.equal(peers.length, 2);
+  late({ data: 'changed' });
+  assert.deepEqual(methods(), ['GET']);
+  signal();
+  calls[1].resolve(response(saved));
+  await nextTurn();
+  assert.deepEqual(changes, [saved]);
+  signal(); signal();
+  lifecycle('pagehide', false);
+  assert.ok(peers[1].closed);
+  calls[2].resolve(response(unset));
+  await nextTurn();
+  lifecycle('pageshow');
+  assert.deepEqual(changes, [saved]);
+  assert.deepEqual(methods(), ['GET', 'GET', 'GET']);
+  assert.equal(peers.length, 2);
+  detached();
+});
+
+pageTest('unavailable and throwing channels preserve ordinary refresh, receipts, publication and cleanup', async t => {
+  const { page, peers, detached } = browserWindow(t);
+  const Channel = page.BroadcastChannel;
+  for (const stage of ['absent', 'open', 'listen', 'send', 'close']) {
+    const calls = [], changes = [];
+    page.BroadcastChannel = stage === 'absent' ? undefined : class extends Channel {
+      constructor(name) {
+        if (stage === 'open') throw new Error('unavailable');
+        super(name);
+        if (stage === 'listen') Object.defineProperty(this, 'onmessage', { set() { throw new Error('cannot listen'); } });
+      }
+      postMessage(data) {
+        if (stage === 'send') throw new Error('cannot send');
+        super.postMessage(data);
+      }
+      close() {
+        if (stage === 'close') throw new Error('cannot close');
+        super.close();
+      }
+    };
+    const client = settingsClient(t, {
+      fetcher: async (_, { method }) => {
+        calls.push(method);
+        return response(method === 'POST' ? { ok: true, ...saved } : unset);
+      },
+      changed: () => changes.push(client.snapshot()),
+    });
+    assert.deepEqual(await client.refresh(), { ok: true });
+    assert.deepEqual(await client.save(value), { ok: true });
+    assert.deepEqual(await client.refresh(), { ok: true });
+    const late = peers.at(-1)?.onmessage;
+    client.stop(); client.stop();
+    if (late) assert.equal(peers.at(-1).onmessage, null, stage);
+    late?.({ data: 'changed' });
+    detached();
+    assert.deepEqual(calls, ['GET', 'POST', 'GET'], stage);
+    assert.deepEqual(changes, [unset, saved, unset], stage);
+  }
+});
+
 pageTest('page accessor starts unset; private reads and saves expose only validated server values', async t => {
   assert.equal(accountStart(), null);
   const calls = [];
@@ -263,6 +547,7 @@ pageTest('late GET cannot overwrite a newer save; background refresh does not ra
 
 pageTest('expiry while a save receipt is pending freezes the last confirmed account start', async t => {
   const { boardSession } = await import('../public/joe/transport.js');
+  const { signal, peers, sent, lifecycle, detached } = browserWindow(t);
   const reading = Promise.withResolvers(), receipt = Promise.withResolvers();
   const calls = [], changes = [];
   const client = settingsClient(t, {
@@ -276,11 +561,19 @@ pageTest('expiry while a save receipt is pending freezes the last confirmed acco
   assert.deepEqual(await client.refresh(), { ok: true });
   const save = client.save({ accountStart: null });
   await reading.promise;
+  signal();
+  const late = peers[0].onmessage;
   boardSession.observe('/joe/state.json', { status: 401 });
+  late({ data: 'changed' });
+  lifecycle('pageshow');
+  assert.equal(peers.length, 1);
+  assert.ok(peers[0].closed);
+  detached();
   receipt.resolve({ ok: true, accountStart: null, reason: 'unset' });
   const outcome = await save;
   assert.equal(outcome.ok, false);
   assert.equal(outcome.abandoned, true);
+  assert.deepEqual(sent, []);
   assert.equal((await client.save(value)).ok, false);
   assert.equal((await client.refresh()).ok, false);
   assert.deepEqual(calls, ['GET', 'POST']);
