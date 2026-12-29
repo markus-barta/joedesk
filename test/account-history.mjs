@@ -509,11 +509,14 @@ test('account compaction preserves interior date and ordering errors in input or
 });
 
 test('account compaction bounds Vienna conversions on dense runs and preserves the model cache', t => {
-  const format = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts');
+  const format = t.mock.getter(Intl.DateTimeFormat.prototype, 'format');
+  const parts = t.mock.method(Intl.DateTimeFormat.prototype, 'formatToParts');
   const conversions = rows => {
     format.mock.resetCalls();
+    parts.mock.resetCalls();
     compactAccountPoints(rows);
-    return format.mock.callCount();
+    // Count each day once, even when format() falls back to parts for a five-digit year.
+    return format.mock.callCount() || parts.mock.callCount();
   };
   const dense = accountRun('2026-10-25T00:30:00.000Z', 257, 30000);
   const owned = immutableJson(structuredClone(dense));
