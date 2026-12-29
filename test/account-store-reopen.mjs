@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempDisposableSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -20,9 +20,9 @@ const read = file => readFileSync(file, 'utf8');
 const encode = value => JSON.stringify({ format: short.format, value });
 
 function storeFile(t, bytes) {
-  const dir = mkdtempDisposableSync(join(tmpdir(), 'joed-account-reopen-'));
-  t.after(() => dir.remove());
-  const file = join(dir.path, 'state.json');
+  const dir = mkdtempSync(join(tmpdir(), 'joed-account-reopen-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'state.json');
   if (bytes !== undefined) writeFileSync(file, bytes);
   return file;
 }
