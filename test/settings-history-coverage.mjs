@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { CONTRACTS } from '../contracts/index.mjs';
+import { panelStates } from '../contracts/panel-state.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { at } from './board-http-fixture.mjs';
 import valid from '../fixtures/valid.json' with { type: 'json' };
@@ -12,8 +14,82 @@ const { boardStates } = await import('../public/joe/board-state.js');
 const now = valid.history.receivedAt;
 function sample(times, continuity = null) {
   const columns = toColumns(times.map(t => ({ t })), continuity, 7);
-  return { value: { seq: 7, receivedAt: now, points: columns.n, columns }, reason: null };
+  return { value: { schema: CONTRACTS.contracts.history, seq: 7, generatedAt: now, receivedAt: now,
+    points: columns.n, columns }, reason: null };
 }
+
+const indexed = offset => sample([at(now, -300), at(now, offset)]);
+const clockFailure = { state: 'broken', reason: 'clock_ahead', value: null, retained: false, valueReceivedAt: null, ageSeconds: null };
+
+test('Indexed History allows five seconds beyond its own receipt and withholds the next millisecond', () => {
+  const { history: missing, ...otherPanels } = panelStates({}, now);
+  assert.equal(missing.state, 'not reported');
+  for (const offset of [0, 5, 5.001, 86400]) {
+    const history = indexed(offset);
+    // Keep generation and the outer feed receipt distinct from the series receipt.
+    history.value.generatedAt = at(now, offset <= 5 ? -60 : 5);
+    history.receivedAt = at(now, 86400);
+    const before = structuredClone(history);
+    const { history: selected, ...others } = panelStates({ history }, now);
+    assert.deepEqual(others, otherPanels);
+    if (offset <= 5) {
+      assert.equal(selected.state, 'fresh');
+      assert.equal(selected.value, history.value);
+      assert.equal(selected.ageSeconds, 0);
+    } else {
+      assert.deepEqual(selected, clockFailure);
+      assert.equal(historyCoverageSummary(selected), null);
+      for (const clock of [at(now, -60), at(now, 2 * 86400)])
+        assert.deepEqual(panelStates({ history }, clock).history, clockFailure);
+    }
+    assert.deepEqual(history, before);
+  }
+});
+
+test('The History clock check leaves raw, unrelated, empty and incomplete values alone', () => {
+  const { value } = indexed(86400);
+  const raw = [{ ...valid.history.points.at(-1), t: at(now, 86400) }];
+  for (const input of [
+    { ...valid.history, points: raw }, { ...value, points: raw },
+    { ...value, schema: undefined }, { ...value, schema: CONTRACTS.contracts.results },
+    sample([]).value, { ...value, points: '2' }, { ...value, points: 1 }, { ...value, columns: null },
+    { ...value, columns: { n: 2, t: [Date.parse(at(now, 86400))] } },
+    { ...value, columns: { n: 2, t: [0, Infinity] } }, { ...value, receivedAt: now.replace('.000Z', 'Z') },
+  ]) assert.equal(panelStates({ history: { value: input } }, now).history.value, input);
+  assert.equal(panelStates({ results: { value } }, now).results.value, value);
+  assert.equal(panelStates({ history: { state: 'loading' } }, now).history.state, 'not reported');
+});
+
+test('Future History stays hidden through compaction and retention while explicit failures keep their reason', () => {
+  const good = indexed(0), bad = indexed(86400);
+  const prior = panelStates({ history: good }, now);
+  const before = structuredClone(prior);
+  const broken = panelStates({ history: bad }, now, prior);
+  assert.deepEqual(broken.history, clockFailure);
+  assert.deepEqual(panelStates({ history: good }, now, broken).history, prior.history);
+  const compacted = { ...bad.value, compactedThrough: at(now, -300), reason: 'history_compacted' };
+  assert.deepEqual(panelStates({ history: { value: compacted } }, now, prior).history, clockFailure);
+  const invalidPrior = { history: { value: bad.value, valueReceivedAt: at(now, 86400) } };
+  for (const reason of ['auth_required', 'refresh_failed', 'clock_regressed', 'sequence_replayed']) {
+    const failed = { ...clockFailure, reason };
+    assert.deepEqual(panelStates({ history: { value: bad.value, reason } }, now, prior).history, failed);
+    assert.deepEqual(panelStates({ history: { reason } }, now, invalidPrior).history, failed);
+  }
+  const failed = { value: { ...bad.value, reason: 'history_write_failed' } };
+  assert.deepEqual(panelStates({ history: failed }, now).history, { ...clockFailure, reason: 'history_write_failed' });
+  assert.deepEqual(panelStates({ history: { ...failed, reason: 'auth_required' } }, now).history,
+    { ...clockFailure, reason: 'auth_required' });
+  const retained = panelStates({ history: { reason: 'refresh_failed' } }, at(now, 10), prior).history;
+  assert.equal(retained.value, good.value);
+  assert.equal(retained.retained, true);
+  assert.equal(retained.ageSeconds, 10);
+  const corrected = { ...compacted, columns: good.value.columns };
+  const stale = panelStates({ history: { value: corrected } }, at(now, 60)).history;
+  assert.equal(stale.state, 'stale');
+  assert.equal(stale.reason, 'snapshot_stale');
+  assert.equal(stale.value, corrected);
+  assert.deepEqual(prior, before);
+});
 
 test('Missing, loading and empty History never claim coverage', () => {
   for (const history of [undefined, null, {}, { state: 'loading' }, { value: null, reason: 'feed_not_received' },
@@ -104,6 +180,14 @@ test('Settings updates coverage separately from the five freshness checks and cl
   feeds.history = sample([at(now, -60), now]);
   render();
   assert.ok(line.textContent);
+  for (const offset of [5, 5.001, 86400, 0]) {
+    feeds.history = indexed(offset);
+    render();
+    const row = doc.querySelector('[data-age="freshness.history"]').parentElement;
+    const ahead = offset > 5;
+    assert.equal(line.textContent.trim().replace(/\s+/g, ' '), ahead ? 'History Dates unavailable' : 'History · 1 day · no gaps 14 Oct 2026');
+    assert.equal(row.textContent.trim().replace(/\s+/g, ' '), ahead ? 'Unsure — last update had a clock ahead' : 'Fresh 0 s ago');
+  }
   feeds.results = { reason: 'auth_required' };
   render();
   assert.equal(line.textContent, '');

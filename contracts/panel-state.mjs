@@ -1,4 +1,5 @@
 import { CONTRACTS, REASONS } from './index.mjs';
+import { MAX_CLOCK_AHEAD_MS } from './accept.mjs';
 import { validInstant } from './schema-validator.mjs';
 import { gatewayReason, gatewayCheckAgeMs, GATEWAY_CHECK_MAX_AGE_MS } from './gateway.mjs';
 
@@ -48,6 +49,16 @@ export function panelState(feed, value, reason, now, lastGood = null, lastGoodRe
     reason: frozen ? 'producer_frozen' : age >= 60 ? 'snapshot_stale' : null,
     value, retained: false, valueReceivedAt: receivedAt,
   };
+}
+
+// The worker and fallback index points in timestamp order. Check only the newest.
+function historyAheadOfReceipt(value) {
+  if (value?.schema !== CONTRACTS.contracts.history || !Number.isSafeInteger(value.points) || value.points < 1 ||
+      !validInstant(value.receivedAt)) return false;
+  const { n, t } = value.columns ?? {};
+  if (n !== value.points || !(Array.isArray(t) || ArrayBuffer.isView(t)) || t.length !== n) return false;
+  const latest = t[n - 1];
+  return Number.isFinite(latest) && latest > Date.parse(value.receivedAt) + MAX_CLOCK_AHEAD_MS;
 }
 
 export function panelStates(feeds, now, previousValues = {}, keepSymbols = feeds['fleet-config']?.value?.desks.keep ?? []) {
@@ -116,6 +127,12 @@ export function panelStates(feeds, now, previousValues = {}, keepSymbols = feeds
   select('executor', feeds.data, executor, executor?.reason);
   for (const name of ['history', 'results', 'fleet-config']) {
     select(name, feeds[name], feeds[name]?.value, feeds[name]?.value?.reason);
+  }
+  // Check the selected value, including any retained series. Keep explicit
+  // failures, but give an impossible series no fallback or age.
+  if (historyAheadOfReceipt(output.history.value)) {
+    const failure = [feeds.history?.reason, feeds.history?.value?.reason].find(reason => reason && reason !== 'history_compacted');
+    output.history = panelState(null, null, failure ?? 'clock_ahead', now);
   }
   return output;
 }
