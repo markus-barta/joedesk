@@ -1,4 +1,5 @@
 import { CONTRACTS, REASONS, validateContract } from '../contracts/index.mjs';
+import { MAX_CLOCK_AHEAD_MS } from '../contracts/accept.mjs';
 import { feedAge, panelState } from '../contracts/panel-state.mjs';
 import { gatewayCheckAgeMs, GATEWAY_CHECK_MAX_AGE_MS } from '../contracts/gateway.mjs';
 import { validInstant } from '../contracts/schema-validator.mjs';
@@ -37,6 +38,18 @@ function feedHealth(name, feed, now) {
       (anchor !== undefined && (!validInstant(anchor) || ageSeconds === null || anchor > (feed.value?.receivedAt ?? feed.receivedAt))) ||
       (name === 'data' && !validGatewayProgress(feed.value, feed.gatewayProgress)))
     return { state: 'broken', ageSeconds, reason: 'contract_invalid' };
+  // Stored History is ordered. Like indexed History in Settings, judge the
+  // newest observation against its own receipt even after the clock catches up.
+  if (name === 'history' && feed.value?.points.length) {
+    const { points, receivedAt, reason } = feed.value;
+    const last = points.at(-1);
+    const observedAt = record(last) && Object.hasOwn(last, 't') ? last.t : null;
+    if (!validInstant(observedAt)) return { state: 'broken', ageSeconds, reason: 'contract_invalid' };
+    if (Date.parse(observedAt) > Date.parse(receivedAt) + MAX_CLOCK_AHEAD_MS) {
+      const failure = feed.reason ?? (reason === 'history_compacted' ? null : reason);
+      return { state: 'broken', ageSeconds: null, reason: failure ?? 'clock_ahead' };
+    }
+  }
   // Configuration has no producer cadence. Its age describes the revision.
   if (name === 'fleet-config' && feed.value && !feed.reason) return { state: 'current', ageSeconds, reason: null };
   const panel = panelState(feed, feed.value, feed.value?.reason, now);
