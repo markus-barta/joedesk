@@ -4,6 +4,7 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/browser/board.mjs';
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
+import './contract-vienna-day.mjs';
 
 const M = await import('../public/joe/results-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
