@@ -5,6 +5,7 @@ import { captureMachineLoad, waitForQuietHost } from '../scripts/browser/machine
 import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
 import { PROBE_CALIBRATION, validateCalibration, calibrationEvidence } from '../scripts/browser/ratio-guard.mjs';
 import { captureReferenceProbe } from '../scripts/browser/reference-probe.mjs';
+import './browser-layout-deadline.mjs';
 
 test('adjacent tasks share a boundary receipt, but only overlapping renders and frames', () => {
   const tasks = [0, 60].map(startTime => ({ startTime, duration: 60 }));

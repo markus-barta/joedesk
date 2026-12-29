@@ -5,8 +5,15 @@ export async function afterStableLayout(selectors, read = layout => layout) {
   // P5 freezes the page's performance.now() for displayed ages. Use the
   // native monotonic clock so neither that override nor a wall clock step
   // can extend or expire the actual layout deadline.
-  const now = Performance.prototype.now.bind(performance);
-  const until = now() + 2000;
+  const nativeNow = Performance.prototype.now.bind(performance);
+  let last = 0;
+  const now = () => {
+    const time = nativeNow();
+    if (!Number.isFinite(time) || time < last) throw new Error('layout did not settle: invalid native clock');
+    last = time;
+    return time;
+  };
+  const limit = 2000, until = now() + limit;
   const auditBox = keys => keys.length === 5 && keys[0] === 'key' && keys[1] === 'top' &&
     keys[2] === 'left' && keys[3] === 'height' && keys[4] === 'width';
   // rects() returns ordered, flat records. Compare every field at full
@@ -36,14 +43,13 @@ export async function afterStableLayout(selectors, read = layout => layout) {
     return true;
   };
   let previous, previousFonts;
-  for (;;) {
-    await new Promise(requestAnimationFrame);
+  const sample = () => {
     // A loading frame can never be one of the two stable samples. Avoid
     // forcing layout while the font is changing, even if its promise is reused.
     if (document.fonts.status === 'loading') {
       previousFonts = null;
       if (now() >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous: previous ?? null, fonts: 'loading' })}`);
-      continue;
+      return;
     }
     const ready = document.fonts.ready;
     const boxes = __audit.rects(selectors), { clientWidth, scrollWidth } = document.documentElement;
@@ -55,9 +61,52 @@ export async function afterStableLayout(selectors, read = layout => layout) {
     if (time <= until && fonts && fonts === previousFonts && Number.isFinite(clientWidth) && clientWidth > 0 &&
         Number.isFinite(scrollWidth) && scrollWidth > 0 &&
         previous.clientWidth === clientWidth && previous.scrollWidth === scrollWidth &&
-        sameBoxes(previous.boxes, current.boxes)) return read(current);
+        sameBoxes(previous.boxes, current.boxes)) return current;
     if (time >= until) throw new Error(`layout did not settle: ${JSON.stringify({ previous: previous ?? null, current })}`);
     previous = current;
     previousFonts = fonts;
-  }
+  };
+
+  // One deadline covers every frame. Whichever callback finishes the wait
+  // disarms the other, including callbacks already queued for delivery.
+  return new Promise((resolve, reject) => {
+    let frame, timer, done = false;
+    const stop = () => {
+      if (done) return;
+      done = true;
+      try {
+        if (frame !== undefined && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+        if (timer !== undefined && typeof clearTimeout === 'function') clearTimeout(timer);
+      } catch { /* A late callback is inert. Preserve the probe's own result. */ }
+    };
+    const guard = run => () => {
+      if (done) return;
+      try { run(); }
+      catch (error) {
+        stop();
+        reject(error);
+      }
+    };
+    const onDeadline = guard(() => {
+      timer = undefined;
+      const remaining = until - now();
+      if (remaining <= 0) throw new Error(`layout did not settle: missing animation frame at ${limit} ms`);
+      timer = setTimeout(onDeadline, Math.ceil(remaining));
+    });
+    const onFrame = guard(() => {
+      frame = undefined;
+      const layout = sample();
+      if (layout) {
+        stop();
+        resolve(read(layout));
+      } else {
+        frame = requestAnimationFrame(onFrame);
+      }
+    });
+    const start = guard(() => {
+      if (typeof setTimeout === 'function') timer = setTimeout(onDeadline, limit);
+      frame = requestAnimationFrame(onFrame);
+    });
+    start();
+  });
 }
