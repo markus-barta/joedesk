@@ -205,7 +205,7 @@ test('release 93: sequence 93 follows deployed 92 and preserves About history', 
   assert.equal(lastDeployed.note, 'live on csb0 since 2026-12-28 09:00 Europe/Vienna; /joe/healthz verified; no adoption record in this repository');
   const releaseContracts = read('release/contracts.json');
   assert.equal(releaseContracts.manifest_revision, 12);
-  assert.equal(releaseContracts.contract_set_sha256, '67b6585397ef10022e86ba333d7665a56e344d5d9bc421443e8eff7b94bf4aa8');
+  assert.equal(releaseContracts.contract_set_sha256, 'a8494f472a503634eaf58478d3679f62363c34ba18cba3e8c44a286f326981a1');
   for (const participant of ['pusher', 'executor', 'producer']) {
     const record = releaseContracts.participants[participant];
     assert.equal(record.required_contract_set_sha256, releaseContracts.contract_set_sha256);
