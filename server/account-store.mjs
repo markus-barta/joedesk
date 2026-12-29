@@ -33,6 +33,31 @@ function readEnvelope(file, cap) {
   }
 }
 
+// Bound the work before calling recursive immutableJson on unvalidated rows.
+// A point, its account, two amounts and reasons fit in five small records.
+// Outside these bounds, let the validator see the original mutable input.
+function prepareShortPoints(points) {
+  if (!Array.isArray(points) || points.length > 50000) return;
+  const records = [];
+  for (const point of points) {
+    records[0] = point;
+    let count = 1;
+    for (let i = 0; i < count; i++) {
+      const record = records[i];
+      if (!record || typeof record !== 'object' || Array.isArray(record)) return;
+      let fields = 0;
+      for (const key in record) {
+        if (++fields > 4) return;
+        const child = record[key];
+        if (child === null || typeof child !== 'object') continue;
+        if (count === 5) return;
+        records[count++] = child;
+      }
+    }
+  }
+  immutableJson(points);
+}
+
 // A separate journal closes the rename/new-file crash window. It contains only
 // a loss marker, never account values, and remains after successful recovery.
 export function openAccountStore({ file, format, cap, empty, validate, clock, write = atomicWrite, alternate }) {
@@ -75,6 +100,10 @@ export function openAccountStore({ file, format, cap, empty, validate, clock, wr
         reason = 'store_version_unsupported'; readOnly = true;
       } else {
         if (stored?.format !== format) throw new Error('contract_invalid');
+        // Let the first validation cache sizes for these store-owned rows.
+        if (format === 'joedesk.account-history.v1' && stored.value?.schema === value.schema) {
+          prepareShortPoints(stored.value.points);
+        }
         value = immutableJson(validate(stored.value));
         // Do not silently discard unknown metadata or choose between two
         // conflicting loss records. The validated observations remain usable.

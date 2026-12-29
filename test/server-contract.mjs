@@ -20,6 +20,7 @@ import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
 import { acceptRead } from '../contracts/read.mjs';
 import { panelStates, panelState, MONEY_FIELDS } from '../contracts/panel-state.mjs';
 import { validateFleetActions } from '../server/fleet-normalization.mjs';
+import './account-store-reopen.mjs';
 
 const ROOT = process.env.JOED_TEST_ROOT ?? '/var/lib/joe-board';
 const privateNativeRoot = process.platform === 'darwin' && process.env.JOED_TEST_ROOT &&
