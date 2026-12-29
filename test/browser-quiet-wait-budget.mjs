@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import timers from 'node:timers/promises';
+import { waitForQuietHost } from '../scripts/browser/machine-load.mjs';
 import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
 
 async function fixture(t) {
@@ -121,6 +125,85 @@ test('a lock released before stat is retried immediately, without a polling slee
   assert.equal(await budget(state => state.remainingSeconds), 300);
   assert.equal(attempts, 2);
 });
+
+function contendedBudget(t, path, elapsed) {
+  const events = [], busy = Object.assign(new Error('busy'), { code: 'EEXIST' });
+  let now = 0, attempts = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Date, 'now', () => now);
+  const poll = t.mock.method(timers, 'setTimeout', async ms => {
+    events.push(`poll ${ms}`);
+    now = elapsed;
+  });
+  // The store imports the promise timer by name. Restore that binding too.
+  t.after(() => { poll.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+  const io = {
+    async mkdir() {
+      events.push('mkdir');
+      if (++attempts === 1) throw busy;
+      now = 2500; // A retry started in time still owns the lock if mkdir finishes late.
+    },
+    async stat() {
+      events.push('stat');
+      now = path === 'delayed poll' ? 1998 : elapsed;
+      if (path === 'vanished lock') throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      return { isDirectory: () => true, mtimeMs: now };
+    },
+    async readFile() {
+      events.push('readFile');
+      return '{"remainingSeconds":300,"failed":false}';
+    },
+  };
+  for (const op of ['writeFile', 'rename', 'unlink', 'rmdir']) io[op] = async () => { events.push(op); };
+  const store = createQuietWaitBudget(join(tmpdir(), randomUUID()), io);
+  const budget = change => store((state, source) => {
+    events.push('change');
+    return change(state, source);
+  });
+  const contention = ['mkdir', 'stat'];
+  if (path === 'delayed poll') contention.push('poll 1');
+  return { budget, events, busy, contention };
+}
+
+for (const path of ['vanished lock', 'delayed poll', 'present lock']) {
+  for (const elapsed of [2000, 2500]) {
+    test(`quiet-wait retry after a ${path} at ${elapsed} ms rejects the original EEXIST without touching the store`, async t => {
+      const { budget, events, busy, contention } = contendedBudget(t, path, elapsed);
+      await assert.rejects(budget(state => state.remainingSeconds), error => error === busy);
+      assert.deepEqual(events, contention);
+    });
+  }
+}
+
+for (const path of ['vanished lock', 'delayed poll']) {
+  test(`quiet-wait retry after a ${path} at 1999 ms acquires and releases once even if mkdir finishes late`, async t => {
+    const { budget, events, contention } = contendedBudget(t, path, 1999);
+    assert.equal(await budget(state => state.remainingSeconds), 300);
+    assert.deepEqual(events, [...contention, 'mkdir', 'readFile', 'change', 'rmdir']);
+  });
+
+  test(`quiet-wait retry after a ${path} rolls back a rejected reservation and releases the lock`, async t => {
+    const { budget, events, contention } = contendedBudget(t, path, 1999);
+    const interrupted = new Error('interrupted');
+    await assert.rejects(budget(state => {
+      state.remainingSeconds = 0;
+      throw interrupted;
+    }), error => error === interrupted);
+    assert.deepEqual(events, [...contention, 'mkdir', 'readFile', 'change', 'rmdir']);
+  });
+
+  test(`quiet-wait retry after a ${path} at expiry reports an unavailable budget without reserving or waiting`, async t => {
+    const { budget, events, contention } = contendedBudget(t, path, 2000);
+    const wait = await waitForQuietHost({ budget, load: () => [9], parallelism: () => 4, sleep: assert.fail });
+    assert.deepEqual(wait, {
+      waitedSeconds: 0, quiet: false, threshold: 2, startLoad1: 9, endLoad1: 9,
+      budgetBeforeSeconds: null, budgetAfterSeconds: null, skipped: true,
+      skipReason: 'quiet-wait budget unavailable', budgetState: 'unavailable (EEXIST)',
+    });
+    assert.deepEqual(events, contention);
+  });
+}
 
 test('only a missing QA root needs a recursive mkdir, and the lock is still exclusive after creation', async t => {
   const { root, io } = await fixture(t);

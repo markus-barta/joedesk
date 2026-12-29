@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { createQuietWaitBudget } from '../scripts/browser/quiet-wait-budget.mjs';
 import { scratch, discard } from '../scripts/browser/scratch.mjs';
+import './browser-quiet-wait-budget.mjs';
+import './browser-budget-evidence.mjs';
 
 const wrapper = fileURLToPath(new URL('../scripts/with-browser-lock.sh', import.meta.url));
 const source = readFileSync(wrapper, 'utf8');
