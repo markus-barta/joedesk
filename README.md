@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261230084158.0.0` (`inspr-calver-3`, stable sequence 97), reserved once at `2026-12-30T08:41:58Z`. Offer the primary HTTPS board first on the privacy card (r168-c) (#576). Restore 34 paper Desk regressions to package CI (r169-b) (#580). Reject inherited filters and deferred budgets before the browser lock (r169-a) (#581). Add offline Vienna date shortcuts for paper Results (r169-c) (#582). Restore 51 paper Results → Curve regressions to package CI (r170-b) (#583). Reject incomplete signed-out subsets before browser workers start (r170-a) (#584). Explain Vienna and New York reporting dates with an offline clock comparison (r170-c) (#585). Publish verified JoeDesk release images to GHCR (#586). No release-97 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261230141016.0.0` (`inspr-calver-3`, stable sequence 98), reserved once at `2026-12-30T14:10:16Z`. Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (#588). Check Results report destinations before launching P4 zones (r171-a) (#589). Explain fresh checks and incomplete records in an offline paper guide (r171-c) (#590). Restore 50 Account chart and daily summary tests to package CI (r172-b) (#592). Catch syntax errors in CI browser entry points during static checks (r172-a) (#593). Add a local bookmark finder for the paper dashboard (r172-c) (#594). Retry signed-out readiness reads across reloads (r173-a) (#595). Check dashboard IDs and references during UI preflight (r173-b) (#596). Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (#597). No release-98 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261229204934.0.0` / sequence 96,
-published on `main` at `6de15a0fbf8d62e3f9c05f06afa87400844e2192` by PR #578 and
-live on csb0 since 2026-12-30 00:27 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 96, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261230084158.0.0` / sequence 97,
+published on `main` at `2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0` by PR #591 and
+live on csb0 since 2026-12-30 14:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 97, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 96 (`261229204934.0.0`) was published on `main` at `6de15a0fbf8d62e3f9c05f06afa87400844e2192` by PR #578 and
+live on csb0 since 2026-12-30 00:27 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 95 (`261229100556.0.0`) was published on `main` at `5d82f7b55a3b3870533a952e20cbdca1f31d28ab` by PR #558 and
 live on csb0 since 2026-12-29 12:51 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 94 (`261229022543.0.0`) was published on `main` at `11c973deb2e4d83b09f1bde89387af884e3e8496` by PR #545 and
@@ -180,14 +182,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-97 candidate has not been published. The candidate
+cutover**. The sequence-98 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -237,7 +239,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. Retain the **full source
 SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261230084158.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261230141016.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4939,5 +4941,27 @@ Sequence 96 (`261229204934.0.0`) was published on `main` at `6de15a0fbf8d62e3f9c
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 97: Offer the primary HTTPS board first on the privacy card (r168-c) (#576). Restore 34 paper Desk regressions to package CI (r169-b) (#580). Reject inherited filters and deferred budgets before the browser lock (r169-a) (#581). Add offline Vienna date shortcuts for paper Results (r169-c) (#582). Restore 51 paper Results → Curve regressions to package CI (r170-b) (#583). Reject incomplete signed-out subsets before browser workers start (r170-a) (#584). Explain Vienna and New York reporting dates with an offline clock comparison (r170-c) (#585). Publish verified JoeDesk release images to GHCR (#586). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 98 candidate
+
+Reserved `261230141016.0.0` at `2026-12-30T14:10:16Z` using `inspr-calver-3`, stable sequence 98.
+The release ticket is `null`. The base is `ad48ce488fa3cdee397d42b06f152e7b2b2d3296`.
+
+- #588 Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (`725fba118eec81141d37ea8c92577364c23a5911`)
+- #589 Check Results report destinations before launching P4 zones (r171-a) (`ea02b915ec7c14e206235a70cbee35cf79e28eef`)
+- #590 Explain fresh checks and incomplete records in an offline paper guide (r171-c) (`c7b02a5cfa09806289cb8123a689980d67851289`)
+- #592 Restore 50 Account chart and daily summary tests to package CI (r172-b) (`3c17bdcc88e6400bf13a8b2011e893fc80635844`)
+- #593 Catch syntax errors in CI browser entry points during static checks (r172-a) (`e9bc7c9e1bcb6a561afb4ebda45adf2f20e2d65c`)
+- #594 Add a local bookmark finder for the paper dashboard (r172-c) (`816b2a709e1e1bb183bfa356ba1380109aba9ee5`)
+- #595 Retry signed-out readiness reads across reloads (r173-a) (`0fa41ab9f3e308b73b1383e75f70644be3bd67a8`)
+- #596 Check dashboard IDs and references during UI preflight (r173-b) (`774fd8e3bb9af852b0e1fd74029bb1f315919b39`)
+- #597 Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (`0f54f16a0670c11d75bc38aef1f68ce9ee55b338`)
+
+Sequence 97 (`261230084158.0.0`) was published on `main` at `2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0` by PR #591 and live on csb0 since 2026-12-30 14:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 98: Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (#588). Check Results report destinations before launching P4 zones (r171-a) (#589). Explain fresh checks and incomplete records in an offline paper guide (r171-c) (#590). Restore 50 Account chart and daily summary tests to package CI (r172-b) (#592). Catch syntax errors in CI browser entry points during static checks (r172-a) (#593). Add a local bookmark finder for the paper dashboard (r172-c) (#594). Retry signed-out readiness reads across reloads (r173-a) (#595). Check dashboard IDs and references during UI preflight (r173-b) (#596). Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (#597). The contract set is unchanged.
 
 Publication and deployment require separate approval.

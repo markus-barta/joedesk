@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261230084158.0.0",
+    APP_VERSION: "261230141016.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 97,
+    RELEASE_SEQUENCE: 98,
     VERSION_HISTORY: [
+      {
+        version: "261230141016.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-30",
+        title: "Release 98 · #588, #589, #590, #592, #593, #594, #595, #596, #597",
+        changes: [
+          "Release 98: Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (#588). Check Results report destinations before launching P4 zones (r171-a) (#589). Explain fresh checks and incomplete records in an offline paper guide (r171-c) (#590). Restore 50 Account chart and daily summary tests to package CI (r172-b) (#592). Catch syntax errors in CI browser entry points during static checks (r172-a) (#593). Add a local bookmark finder for the paper dashboard (r172-c) (#594). Retry signed-out readiness reads across reloads (r173-a) (#595). Check dashboard IDs and references during UI preflight (r173-b) (#596). Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (#597). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261230084158.0.0",
         versionScheme: "inspr-calver-3",
