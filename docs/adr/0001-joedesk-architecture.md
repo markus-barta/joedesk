@@ -3329,3 +3329,25 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 97: Offer the primary HTTPS board first on the privacy card (r168-c) (#576). Restore 34 paper Desk regressions to package CI (r169-b) (#580). Reject inherited filters and deferred budgets before the browser lock (r169-a) (#581). Add offline Vienna date shortcuts for paper Results (r169-c) (#582). Restore 51 paper Results → Curve regressions to package CI (r170-b) (#583). Reject incomplete signed-out subsets before browser workers start (r170-a) (#584). Explain Vienna and New York reporting dates with an offline clock comparison (r170-c) (#585). Publish verified JoeDesk release images to GHCR (#586). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 98 candidate
+
+Reserved `261230141016.0.0` at `2026-12-30T14:10:16Z` using `inspr-calver-3`, stable sequence 98.
+The release ticket is `null`. The base is `ad48ce488fa3cdee397d42b06f152e7b2b2d3296`.
+
+- #588 Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (`725fba118eec81141d37ea8c92577364c23a5911`)
+- #589 Check Results report destinations before launching P4 zones (r171-a) (`ea02b915ec7c14e206235a70cbee35cf79e28eef`)
+- #590 Explain fresh checks and incomplete records in an offline paper guide (r171-c) (`c7b02a5cfa09806289cb8123a689980d67851289`)
+- #592 Restore 50 Account chart and daily summary tests to package CI (r172-b) (`3c17bdcc88e6400bf13a8b2011e893fc80635844`)
+- #593 Catch syntax errors in CI browser entry points during static checks (r172-a) (`e9bc7c9e1bcb6a561afb4ebda45adf2f20e2d65c`)
+- #594 Add a local bookmark finder for the paper dashboard (r172-c) (`816b2a709e1e1bb183bfa356ba1380109aba9ee5`)
+- #595 Retry signed-out readiness reads across reloads (r173-a) (`0fa41ab9f3e308b73b1383e75f70644be3bd67a8`)
+- #596 Check dashboard IDs and references during UI preflight (r173-b) (`774fd8e3bb9af852b0e1fd74029bb1f315919b39`)
+- #597 Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (`0f54f16a0670c11d75bc38aef1f68ce9ee55b338`)
+
+Sequence 97 (`261230084158.0.0`) was published on `main` at `2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0` by PR #591 and live on csb0 since 2026-12-30 14:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 98: Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (#588). Check Results report destinations before launching P4 zones (r171-a) (#589). Explain fresh checks and incomplete records in an offline paper guide (r171-c) (#590). Restore 50 Account chart and daily summary tests to package CI (r172-b) (#592). Catch syntax errors in CI browser entry points during static checks (r172-a) (#593). Add a local bookmark finder for the paper dashboard (r172-c) (#594). Retry signed-out readiness reads across reloads (r173-a) (#595). Check dashboard IDs and references during UI preflight (r173-b) (#596). Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (#597). The contract set is unchanged.
+
+Publication and deployment require separate approval.
