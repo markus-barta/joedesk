@@ -119,6 +119,124 @@ describe('Input preflight', { concurrency: 4 }, () => {
   });
 });
 
+// Package runs first in the aggregate. Only its inputs are needed to prove
+// a broken shell stops both CLIs before any success output.
+function startupFixture(t) {
+  const root = temporary(t);
+  for (const name of ['scripts/check-static.mjs', 'scripts/check-package.mjs', 'package.json', 'release.json',
+    'release/preparation.json', 'Dockerfile', 'default.nix', 'server.mjs', 'time.mjs', 'market-calendar.json',
+    'fleet-config.mjs', 'validate.mjs', 'contracts', 'public/joe', 'docs/examples']) {
+    fs.cpSync(new URL('../' + name, import.meta.url), join(root, name), { recursive: true });
+  }
+  const index = join(root, 'public/joe/index.html');
+  const html = fs.readFileSync(index, 'utf8');
+  const { version } = JSON.parse(fs.readFileSync(join(root, 'package.json'), 'utf8'));
+  const base = '<base href="/joe/">';
+  const map = '<script type="importmap">';
+  const css = `<link rel="stylesheet" href="./app.css?v=${version}">`;
+  const classic = `<script defer src="./joe-version.js?v=${version}"></script>`;
+  const app = `<script type="module" src="./app.js?v=${version}"></script>`;
+  const run = name => exec(process.execPath, [join(root, 'scripts/check-' + name + '.mjs')], { timeout: 5000 });
+  async function fails(changed, reason, aggregate = false) {
+    assert.ok(changed !== html, 'missing mutation for ' + reason);
+    fs.writeFileSync(index, changed);
+    for (const name of aggregate ? ['package', 'static'] : ['package']) {
+      await assert.rejects(run(name), { code: 1, stdout: '', stderr: 'check-package: ' + reason + '\n' });
+    }
+  }
+  async function passes(changed) {
+    fs.writeFileSync(index, changed);
+    const { stdout, stderr } = await run('package');
+    assert.equal(stderr, '');
+    assert.equal(JSON.parse(stdout).version, version);
+    return stdout;
+  }
+  return { html, version, base, map, css, classic, app, fails, passes };
+}
+
+const baseError = 'index.html needs one <base href="/joe/"> before relative loads';
+const cssError = 'index.html needs an enabled app.css stylesheet link';
+const classicError = 'index.html needs a deferred classic joe-version.js script';
+const moduleError = 'index.html needs an app.js module script without async or nomodule';
+const orderError = 'index.html app.js must follow the import map and joe-version.js';
+
+test('package startup rejects the nine broken dashboard loads', async t => {
+  const { html, version, base, map, css, classic, app, fails } = startupFixture(t);
+  const missingApp = `index.html must load ./app.js?v=${version}`;
+  await fails(html.replace(base, '<base href="/other/">'), baseError, true);
+  await fails(html.replace(app, app.replace('src=', 'data-src=')), missingApp);
+  await fails(html.replace(app, app.replace('module', 'application/json')), moduleError);
+  await fails(html.replace(app, app.replace(version, version + 'x')), missingApp, true);
+  await fails(html.replace(css, css.replace('stylesheet', 'preload')), cssError);
+  await fails(html.replace(css, css.replace('<link', '<link disabled')), cssError, true);
+  await fails(html.replace(classic, ''), `index.html must load ./joe-version.js?v=${version}`, true);
+  await fails(html.replace(app, app + app), 'index.html needs exactly one app.js script');
+  await fails(html.replace(app, '').replace(map, app + map), orderError, true);
+});
+
+test('package startup preserves missing, commented and import map diagnostics', async t => {
+  const { html, version, map, css, app, fails } = startupFixture(t);
+  for (const replacement of ['', `<!-- ${app} -->`]) {
+    await fails(html.replace(app, replacement), `index.html must load ./app.js?v=${version}`, true);
+  }
+  await fails(html.replace(css, ''), `index.html must load ./app.css?v=${version}`);
+  await fails(html.replace(map, '<script data-type="importmap">'), 'index.html needs exactly one import map');
+  await fails(html.replace(map, '<script src="PRIVATE" type="importmap">'), 'index.html import map must be inline');
+  await fails(html.replace('/joe/app.js?v=', '/joe/app.js?v=stale').replace(app, app.replace('<script', '<script src="PRIVATE"')),
+    `import map must pin /joe/app.js to version ${version}`, true);
+});
+
+test('package startup rejects late, duplicate and conflicting declarations', async t => {
+  const { html, version, base, map, css, classic, app, fails } = startupFixture(t);
+  await fails(html.replace(base, '').replace(css, css + base), baseError);
+  await fails(html.replace(base, '<base href="/other/">' + base), baseError);
+  await fails(html.replace(base, '<base href="/joe/" HREF="/other/">'), 'index.html <base> has duplicate attributes');
+  await fails(html.replace(css, css + css.replace(version, 'old')), 'index.html needs exactly one app.css link');
+  await fails(html.replace(css, css.replace('<link', '<link rel="preload"')), 'index.html <link> has duplicate attributes');
+  await fails(html.replace(classic, classic + classic), 'index.html needs exactly one joe-version.js script');
+  await fails(html.replace(app, app.replace('<script', '<script SRC="PRIVATE"')), 'index.html <script> has duplicate attributes');
+  await fails(html.replace(app, app.replace('" src=', '"async src=')), 'index.html <script> has invalid attributes');
+  await fails(html.replace(app, '').replace(classic, app + classic), orderError);
+  await fails(html.replace(classic, '').replace(app, '').replace(map, classic + app + map), orderError);
+});
+
+test('package startup rejects ineffective attributes and misleading URLs', async t => {
+  const { html, version, base, css, classic, app, fails } = startupFixture(t);
+  await fails(html.replace(base, '<base data-href="/joe/">'), baseError);
+  for (const rel of ['data-rel="stylesheet"', 'rel="alternate stylesheet"', 'rel="stylesheet" disabled="false"',
+    'rel="stylesheet" media="print"', 'rel="stylesheet" type="text/plain"']) {
+    await fails(html.replace(css, css.replace('rel="stylesheet"', rel)), cssError);
+  }
+  await fails(html.replace(css, css.replace('href=', 'data-href=')), `index.html must load ./app.css?v=${version}`);
+  await fails(html.replace(css, css.replace(version, version + '#x')), `index.html must load ./app.css?v=${version}`);
+  for (const attrs of ['data-defer', 'defer async', 'defer nomodule', 'defer type="module"']) {
+    await fails(html.replace(classic, classic.replace('defer', attrs)), classicError);
+  }
+  await fails(html.replace(classic, classic.replace(version, version + '&x')), `index.html must load ./joe-version.js?v=${version}`);
+  for (const attrs of ['data-type="module"', 'type="module" async', 'type="module" nomodule']) {
+    await fails(html.replace(app, app.replace('type="module"', attrs)), moduleError);
+  }
+  await fails(html.replace(app, `<script type="module" title='> src="./app.js?v=${version}"'></script>`),
+    `index.html must load ./app.js?v=${version}`);
+});
+
+test('package startup ignores inert markup and accepts multiline, reordered and quoted attributes', async t => {
+  const { html, version, base, map, css, classic, app, fails, passes } = startupFixture(t);
+  const clean = await passes(html);
+  const decoys = `<!-- ${base}${css}${app} -->
+    <meta name="example" content='> ${app}'>
+    <script>const text = '${base}${css}${app.split('</script>')[0]}';</script>
+    <style>/* ${map}{}${app}${css} */</style>
+    <template><template>${base}</template><script>"</template>"</script>${map}{}</script>${classic}${css}${app}</template>`;
+  await fails(html.replace(app, decoys), `index.html must load ./app.js?v=${version}`);
+  const formatted = html.replace(map, `<script data-hint=">"\n TYPE = 'importmap'>`)
+    .replace(css, `<link href='./app.css?v=${version}'\n data-note="disabled >" REL = 'stylesheet' />`)
+    .replace(classic, `<script src='./joe-version.js?v=${version}'\n type="text/javascript" defer=""></script>`)
+    .replace(app, `<SCRIPT data-async="true"\n SRC = './app.js?v=${version}' type='module'></SCRIPT>`)
+    .replace(base, `${decoys}<BASE href = '/joe/'>`);
+  assert.equal(await passes(formatted), clean);
+});
+
 test('adoption rejects a sparse decision list and a dangling Git marker cannot bypass source verification', t => {
   const root = temporary(t), dir = join(root, 'adoption');
   const at = '2026-10-19T16:00:00Z';
