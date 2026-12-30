@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Reading Data &amp; broker checks · JoeDesk paper dashboard</title>
+  <style>
+    :root {
+      --ink: #172f32;
+      --muted: #4b6264;
+      --teal: #006659;
+      --line: #ccd9d5;
+      --tint: #e4f3ec;
+      font: 100%/1.5 system-ui, sans-serif;
+      color: var(--ink);
+      background: #f5f5ee;
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body { max-width: 70rem; margin: auto; padding: 0 clamp(1rem, 4vw, 2.5rem) 2rem }
+    h1, h2, h3, p, fieldset { margin: 0 }
+    h1, h2, h3 { line-height: 1.15; text-wrap: balance }
+    svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+    header, .bar, .brand, .local, button { display: flex; align-items: center; gap: .55rem }
+    header, .bar { justify-content: space-between }
+    header { padding: 1.1rem 0; border-bottom: 1px solid var(--line) }
+    .brand { font-size: 1.2rem; letter-spacing: -.04em }
+    .brand svg { color: white; background: var(--teal); border-radius: .55rem; padding: .3rem }
+    .local, footer, .hint, .dates { color: var(--muted); font-size: .9rem }
+    .eyebrow { font-size: .76rem; font-weight: 750; letter-spacing: .095em; text-transform: uppercase; color: var(--teal) }
+    .intro { padding: clamp(1.3rem, 3vw, 2.2rem) 0 1.25rem }
+    h1 { font: 600 clamp(2.15rem, 5vw, 3.65rem)/1.07 Georgia, serif; letter-spacing: -.045em; margin: .45rem 0 .65rem }
+    .intro p:last-child { max-width: 76ch; font-size: clamp(1rem, 2vw, 1.08rem) }
+    button, select, .option {
+      background: white;
+      color: var(--ink);
+      border: 1px solid #90a8a4;
+      border-radius: .65rem;
+      font: inherit;
+      min-height: 2.875rem;
+      cursor: pointer;
+    }
+    button { justify-content: center; padding: .5rem .85rem; font-size: .91rem; font-weight: 650; line-height: 1.3 }
+    button:hover, select:hover, .option:hover { background: #f0faf6; border-color: var(--teal) }
+    :focus-visible, .option:has(:focus-visible) { outline: 3px solid #175dcc; outline-offset: 3px }
+    .examples { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: 1.25rem }
+    .examples h2 { font-size: .96rem; margin-right: .25rem }
+    .examples button { flex: 1 1 auto }
+    .examples [aria-pressed="true"] { color: white; background: var(--teal); border-color: var(--teal) }
+    [aria-pressed="true"]::before { content: ""; width: .32rem; height: .64rem; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg) }
+    .sheet {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 1.3rem;
+      box-shadow: 0 12px 30px #1f42360a;
+    }
+    .pair { display: grid; grid-template-columns: minmax(0, .94fr) minmax(0, 1.16fr) }
+    .pair + .pair { border-top: 1px solid var(--line) }
+    .control, #report, .reading { padding: clamp(1.1rem, 2.25vw, 1.6rem) }
+    .control { align-self: center }
+    .bar h2 { font-size: 1.28rem; letter-spacing: -.03em }
+    .bar button { border-color: transparent; padding: .5rem; color: var(--teal) }
+    .hint { margin-top: .25rem }
+    .label, legend { display: block; padding: 0; margin-bottom: .35rem; font-weight: 700; font-size: .94rem }
+    select { display: block; width: 100%; padding: .55rem }
+    fieldset { min-width: 0; padding: 0; border: 0 }
+    .option { display: flex; gap: .65rem; align-items: flex-start; font-size: .94rem; line-height: 1.4; padding: .72rem; border-color: var(--line) }
+    .option + .option { margin-top: .38rem }
+    .option:has(:checked) { background: var(--tint); border-color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal) }
+    input { flex: none; margin: .07rem 0 0; width: 1.2rem; height: 1.2rem; accent-color: var(--teal); cursor: pointer }
+    #report { color: white; background: #123f40; border-radius: 0 1.3rem 0 0 }
+    #source { color: #a4e7d2 }
+    #summary { margin: .42rem 0; font-size: clamp(1.45rem, 3vw, 1.85rem); letter-spacing: -.035em }
+    #meaning { color: #e3f4ee }
+    .reading {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      align-content: center;
+      gap: .85rem;
+      background: #fafcf9;
+      border-left: 1px solid var(--line);
+    }
+    .pair:last-child .reading { border-radius: 0 0 1.3rem 0 }
+    .reading svg { color: var(--teal); background: var(--tint); border-radius: 50%; padding: .52rem }
+    .reading h3 { margin: .15rem 0 .4rem; font-size: 1.1rem; line-height: 1.35; letter-spacing: -.015em }
+    .reading h3, .option span { white-space: pre-line }
+    .dates:not(:empty) { margin: -.12rem 0 .45rem; font-variant-numeric: tabular-nums }
+    footer { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding-top: 1.1rem }
+    @media (max-width: 64rem) {
+      .examples { display: grid; grid-template-columns: repeat(3, 1fr) }
+      .examples h2 { grid-column: 1 / -1 }
+    }
+    @media (max-width: 48rem) {
+      body { max-width: 36rem }
+      header { padding: .85rem 0 }
+      .pair { grid-template-columns: minmax(0, 1fr) }
+      .control, #report, .reading { padding: 1rem }
+      #report { grid-row: 1; border-radius: 1.3rem 1.3rem 0 0 }
+      .pair:last-child .reading { border-radius: 0 0 1.3rem 1.3rem }
+      .examples { grid-template-columns: repeat(2, 1fr); align-items: stretch }
+      .examples button { padding: .5rem .32rem; font-size: .87rem }
+      .reading { gap: .65rem; border-left: 0 }
+      .reading svg { width: 2rem; height: 2rem; padding: .35rem }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <strong class="brand">
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 24 24"><path d="M3 8l9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+      JoeDesk
+    </strong>
+    <span class="local">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4"/></svg>
+      Offline guide
+    </span>
+  </header>
+  <main>
+    <div class="intro">
+      <p class="eyebrow">Settings → Data &amp; broker checks</p>
+      <h1 id="title">Current checks, missing records?</h1>
+      <p id="intro">The headline counts how many of the five checks are current. History and Results describe what was recorded. <strong>A fresh update alone can’t fill a gap.</strong></p>
+    </div>
+
+    <section class="examples" aria-labelledby="examples">
+      <h2 id="examples">Try an example</h2>
+      <button type="button" id="gap">Fresh with a gap</button>
+      <button type="button" id="continuous">Fresh, no gaps</button>
+      <button type="button" id="empty">Incomplete, empty</button>
+      <button type="button" id="late">History late</button>
+      <button type="button" id="stopped">Results stopped</button>
+      <button type="button" id="out">Signed out</button>
+    </section>
+
+    <div class="sheet">
+      <div class="pair">
+        <div class="control">
+          <div class="bar">
+            <h2>Match the labels</h2>
+            <button type="button" id="reset">
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+              Reset
+            </button>
+          </div>
+          <p class="hint" id="hint">Use the wording you see. All figures here are examples.</p>
+        </div>
+        <div id="report" role="status" aria-live="polite" aria-atomic="true">
+          <p id="source" class="eyebrow"></p>
+          <h2 id="summary"></h2>
+          <p id="meaning"></p>
+        </div>
+      </div>
+
+      <div class="pair choice">
+        <div class="control">
+          <label class="label" for="update">Update row</label>
+          <select id="update" aria-describedby="age">
+            <option value="history-fresh">History · Fresh</option>
+            <option value="history-late">History · Late</option>
+            <option value="history-stopped">History · Stopped</option>
+            <option value="results-fresh">Results · Fresh</option>
+            <option value="results-late">Results · Late</option>
+            <option value="results-stopped">Results · Stopped</option>
+          </select>
+        </div>
+        <div class="reading">
+          <svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <div><h3 id="row"></h3><p id="age"></p></div>
+        </div>
+      </div>
+
+      <div class="pair choice">
+        <div class="control">
+          <label class="label" for="history">History coverage</label>
+          <select id="history" aria-describedby="intervals">
+            <option value="gap">2 days · 1 gap</option>
+            <option value="continuous">1 day · no gaps</option>
+            <option value="single">1 day · one reading</option>
+            <option value="unknown">Dates unavailable</option>
+          </select>
+        </div>
+        <div class="reading">
+          <svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4M17 3v4M3 10h18M7 15h3M14 15h3"/></svg>
+          <div><h3 id="historyLabel"></h3><p class="dates" id="historyDates"></p><p id="intervals"></p></div>
+        </div>
+      </div>
+
+      <div class="pair choice">
+        <div class="control">
+          <fieldset aria-describedby="closes">
+            <legend>Results coverage</legend>
+            <label class="option"><input type="radio" name="results" value="close"><span>Results · 1 closed paper trade</span></label>
+            <label class="option"><input type="radio" name="results" value="none"><span>Results · No closed paper trades yet.</span></label>
+            <label class="option"><input type="radio" name="results" value="partial"><span>Results incomplete · 1 closed paper trade recorded</span></label>
+            <label class="option"><input type="radio" name="results" value="missing"><span>Results incomplete
+              No closed paper trades recorded. Some may be missing.</span></label>
+            <label class="option"><input type="radio" name="results" value="unknown"><span>Trade count unavailable</span></label>
+          </fieldset>
+        </div>
+        <div class="reading">
+          <svg aria-hidden="true" width="40" height="40" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg>
+          <div><h3 id="resultsLabel"></h3><p class="dates" id="resultsDates"></p><p id="closes"></p></div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <footer>
+    <p id="checks">The five checks are Board data, History, Results, Fleet settings and Broker check.</p>
+    <p>Paper dashboard · No board access</p>
+  </footer>
+
+  <script>
+    'use strict';
+    const byId = id => document.getElementById(id);
+    const update = byId('update');
+    const historyLine = byId('history');
+    const results = [...document.querySelectorAll('input[name="results"]')];
+    const title = byId('title').textContent;
+
+    // Only a complete example supplies a headline and sample dates.
+    const all = 'All 5 checks current.';
+    const examples = {
+      gap:        { summary: all, update: 'history-fresh', history: 'gap', results: 'partial' },
+      continuous: { summary: all, update: 'history-fresh', history: 'continuous', results: 'close' },
+      empty:      { summary: all, update: 'results-fresh', history: 'gap', results: 'missing' },
+      late:       { summary: '4 of 5 checks current. History late.', update: 'history-late', history: 'continuous', results: 'close' },
+      stopped:    { summary: '4 of 5 checks current. Results stopped.', update: 'results-stopped', history: 'gap', results: 'partial' },
+      out:        { summary: 'Signed out' }
+    };
+
+    const ages = {
+      fresh: 'Fresh means this feed advanced recently. That alone can’t restore missing records.',
+      late: 'Late means the update is overdue. Its age alone tells you nothing about gaps.',
+      stopped: 'Stopped means the update is further overdue than Late. The reason for the delay is unknown.'
+    };
+    const intervals = {
+      gap: 'History counts Vienna dates with readings, including partial days. Across one interval between readings, continuity is unknown.',
+      continuous: 'The readings fall on one Vienna date. No gaps are reported between them. This says nothing about when History last advanced.',
+      single: 'One reading marks one Vienna date. It takes two readings to tell anything about the interval between them.',
+      unknown: 'The dates and continuity are unknown. This doesn’t mean there were zero readings.'
+    };
+    const closes = {
+      close: {
+        summary: 'Results shows one recorded close.',
+        detail: 'The count covers recorded closes. The dates run from the first to the last recorded close in Vienna, even if both fall on one day.'
+      },
+      none: {
+        summary: 'Results shows no recorded closes.',
+        detail: 'The record shows zero closes with no incomplete warning. This says nothing about other activity.'
+      },
+      partial: {
+        summary: 'Results records one close and could be missing others.',
+        detail: 'The count and date range cover only recorded closes. Missing coverage could hide other closes, so the actual total is unknown.'
+      },
+      missing: {
+        summary: 'No closes are recorded, but some may be missing.',
+        detail: 'The record shows zero closes. Missing coverage can hide activity, so the actual total is unknown.'
+      },
+      unknown: {
+        summary: 'The Results count is unknown.',
+        detail: 'The number of recorded closes is unavailable. A missing count is different from zero.'
+      }
+    };
+
+    function meaning(name, age, history, result) {
+      const recent = age === 'fresh';
+      const timing = 'The ' + name + ' update is ' + (recent ? 'recent' : 'overdue');
+      const coverage = {
+        gap: recent ? ', yet History has a gap.' : '. History also has a gap.',
+        continuous: recent ? '. History reports no gaps.' : ', even though History reports no gaps.',
+        single: '. History has just one reading.',
+        unknown: '. History dates are unavailable.'
+      };
+      return timing + coverage[history] + ' ' + closes[result].summary;
+    }
+
+    function show(example) {
+      const sample = examples[example];
+      const out = example === 'out';
+      for (const id of Object.keys(examples)) {
+        byId(id).hidden = out && id !== 'out';
+        byId(id).setAttribute('aria-pressed', String(id === example));
+      }
+      byId('title').textContent = out ? 'Reading the checks' : title;
+      for (const el of document.querySelectorAll('#intro, #hint, .choice, #checks')) el.hidden = out;
+      if (sample) {
+        update.value = sample.update ?? '';
+        historyLine.value = sample.history ?? '';
+        for (const radio of results) radio.checked = radio.value === sample.results;
+      }
+      if (out) {
+        byId('source').textContent = 'Settings label';
+        byId('summary').textContent = sample.summary;
+        byId('meaning').textContent = 'Settings hides both coverage lines. There is no coverage to interpret.';
+        for (const el of document.querySelectorAll('.reading h3, .reading p')) el.textContent = '';
+        return;
+      }
+
+      const row = update.selectedOptions[0].textContent;
+      const [feed, age] = update.value.split('-');
+      const name = feed === 'history' ? 'History' : 'Results';
+      const history = historyLine.value;
+      const radio = results.find(input => input.checked);
+      const result = radio.value;
+      byId('source').textContent = sample ? 'Example headline' : 'One row · Five-check total unknown';
+      byId('summary').textContent = sample?.summary ?? row;
+      byId('meaning').textContent = meaning(name, age, history, result);
+      byId('row').textContent = row;
+      byId('age').textContent = ages[age];
+      byId('historyLabel').textContent = (history === 'unknown' ? 'History\n' : 'History · ') + historyLine.selectedOptions[0].textContent;
+      byId('historyDates').textContent = sample ? (history === 'gap' ? '13 Oct 2026 – 14 Oct 2026' : '14 Oct 2026') : '';
+      byId('intervals').textContent = intervals[history];
+      byId('resultsLabel').textContent = (result === 'unknown' ? 'Results\n' : '') + radio.parentElement.querySelector('span').textContent;
+      byId('resultsDates').textContent = sample && (result === 'close' || result === 'partial') ? '1 desk · 14 Oct 2026' : '';
+      byId('closes').textContent = closes[result].detail;
+    }
+
+    for (const id of Object.keys(examples)) byId(id).onclick = () => show(id);
+    byId('reset').onclick = () => show('gap');
+    for (const control of [update, historyLine, ...results]) control.onchange = () => show();
+    show('gap');
+  </script>
+</body>
+</html>
