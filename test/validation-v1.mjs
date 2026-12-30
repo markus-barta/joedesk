@@ -4,6 +4,8 @@ import { validateFleetConfig } from '../fleet-config.mjs';
 import { validateHouseholdSnapshot } from '../validate.mjs';
 import fleet from '../public/joe/fleet-config.example.json' with { type: 'json' };
 import household from '../docs/examples/joe-data.sample.json' with { type: 'json' };
+// The package job discovers the browser link check through test/contracts.mjs.
+import './browser-entry-links.mjs';
 
 const morning = { id: 'morning', days: ['mon'], from: '09:00', until: '11:00', desks: ['joe'] };
 
