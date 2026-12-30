@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { availableParallelism } from 'node:os';
 import { Worker } from 'node:worker_threads';
-import { signedOutCaseTags } from '../signed-out-plan.mjs';
+import { nativeAuthPaths, signedOutCaseTags } from '../signed-out-plan.mjs';
 
 export function parallelWidths(plan, cpus = availableParallelism()) {
   if (plan?.mode !== 'subset' || !Array.isArray(plan.views) || plan.views.length !== 2 ||
@@ -62,6 +62,66 @@ export function runWidth(width, part, script = new URL('./signed-out-pages.mjs',
   });
 }
 
+function validLabels(values) {
+  if (!Array.isArray(values) || !values.length) return false;
+  for (const value of values) if (typeof value !== 'string' || !value || value !== value.trim()) return false;
+  return true;
+}
+
+function assertScreenBlocks(rows, key, values, screens, label) {
+  assert.equal(rows.length, values.length * screens.length, `${label}: incomplete screen blocks`);
+  let index = 0;
+  for (const value of values) for (const screen of screens) {
+    const row = rows[index++];
+    assert.ok(row[key] === value && row.screen === screen, `${label}: expected ${value}/${screen} at #${index}`);
+  }
+}
+
+// JOED-179 selects the first declared shape on each path, in path priority
+// order. Matching reports alone cannot prove that the right work was selected.
+function assertSubsetCoverage(plan) {
+  const { shapes, screens, views } = plan;
+  assert.ok(validLabels(shapes) && shapes.every(shape => Object.hasOwn(nativeAuthPaths, shape)),
+    'signed-out subset requires classified native shapes');
+  assert.ok(validLabels(screens), 'signed-out subset requires screens');
+  const fullShapes = ['redirect', 'status', 'html-content-type', 'html-body']
+    .map(path => shapes.find(shape => nativeAuthPaths[shape] === path)).filter(Boolean);
+  assert.ok(fullShapes.length >= views.length, 'signed-out subset requires distinct full auth paths');
+  const samples = ['refresh_failed', 'feed_not_received'];
+
+  // Only the views carry the full reasons and endpoint order. Check the
+  // first width's dimensions, then require both widths to cover them exactly.
+  const sweep = views[0].matrix[shapes.indexOf(fullShapes[0])]?.reasons;
+  assert.ok(Array.isArray(sweep) && sweep[0] === null && validLabels(sweep.slice(1)) &&
+    samples.every(sample => sweep.includes(sample)),
+    `${views[0].width}px: full sweep requires a warm entry and both sampled reasons`);
+  const endpoints = [...new Set(views[0].opaque.map(row => row.endpoint))];
+  assert.ok(validLabels(endpoints), 'signed-out subset requires opaque endpoints');
+
+  for (const [i, view] of views.entries()) {
+    const { width, matrix } = view;
+    assert.equal(view.fullShape, fullShapes[i], `${width}px: wrong full signed-out shape`);
+    assert.equal(view.sampledReason, samples[i], `${width}px: wrong sampled reason`);
+    assert.equal(matrix.length, shapes.length, `${width}px: incomplete signed-out matrix`);
+    for (const [j, shape] of shapes.entries()) {
+      assert.equal(matrix[j].shape, shape, `${width}px: expected matrix shape ${shape} at #${j + 1}`);
+      assert.deepEqual(matrix[j].reasons, shape === fullShapes[i] ? sweep : [null, samples[i]],
+        `${width}px ${shape}: incomplete or reordered signed-out reasons`);
+    }
+    assertScreenBlocks(view.opaque, 'endpoint', endpoints, screens, `${width}px opaque`);
+    assertScreenBlocks(view.invariant, 'shape', shapes, screens, `${width}px invariant`);
+  }
+
+  const screenCases = views.length * screens.length;
+  const matrixCases = (sweep.length + 2 * (shapes.length - 1)) * screenCases;
+  const opaqueCases = endpoints.length * screenCases;
+  const invariantCases = shapes.length * screenCases;
+  assert.equal(plan.matrixCases, matrixCases, 'signed-out matrix count');
+  assert.equal(plan.opaqueCases, opaqueCases, 'signed-out opaque count');
+  assert.equal(plan.invariantCases, invariantCases, 'signed-out invariant count');
+  assert.equal(plan.caseCount, matrixCases + opaqueCases + invariantCases, 'signed-out subset total');
+}
+
 // Reserve two CPUs per browser. On six CPUs, the two 260-case matrices
 // overlap a third browser slot running the two 80-case comparisons in turn.
 // Run each width's preamble once. Both parts verify all shapes and transports.
@@ -74,14 +134,25 @@ export async function runSignedOutWidths(plan, run = runWidth, cpus = 4) {
   // proves its exact slice of the original order without a second merge.
   let position = 0;
   const parts = cpus < 6 ? ['all'] : ['matrix', 'comparisons'];
-  const jobs = plan.views.flatMap(({ width }) => parts.map(part => {
-    const planned = signedOutCaseTags(widthPlan(plan, width, part));
-    assert.ok(planned.length && planned.every((tag, i) => tag === expected[position + i]),
-      `${width}px ${part}: empty or reordered signed-out plan`);
-    position += planned.length;
-    return { width, part, planned };
-  }));
+  const jobs = [];
+  for (const { width, preamble } of plan.views) {
+    assert.notEqual(preamble, false, `${width}px: disabled signed-out preamble`);
+    let preambles = 0;
+    for (const part of parts) {
+      const slice = widthPlan(plan, width, part);
+      const enabled = slice.views[0].preamble !== false;
+      assert.equal(enabled, part !== 'matrix', `${width}px ${part}: wrong signed-out preamble`);
+      if (enabled) preambles++;
+      const planned = signedOutCaseTags(slice);
+      assert.ok(planned.length && planned.every((tag, i) => tag === expected[position + i]),
+        `${width}px ${part}: empty or reordered signed-out plan`);
+      position += planned.length;
+      jobs.push({ width, part, planned });
+    }
+    assert.equal(preambles, 1, `${width}px: expected one signed-out preamble`);
+  }
   assert.equal(position, plan.caseCount, 'widths must cover the original signed-out plan exactly');
+  assertSubsetCoverage(plan);
   let comparisons = Promise.resolve();
   const tasks = jobs.map(({ width, part, planned }) => {
     const check = async () => {
