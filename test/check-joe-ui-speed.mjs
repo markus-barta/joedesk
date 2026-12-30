@@ -141,3 +141,141 @@ const c = \`OPS-266\`;`);
     ]);
   });
 });
+
+async function rejectShell(board, html, problems) {
+  board.put('index.html', html);
+  const result = await board.run();
+  assert.equal(result.code, 1, problems[0][1]);
+  assert.equal(result.stdout, '');
+  const expected = problems.map(([attribute, reason]) => {
+    const at = html.indexOf(attribute);
+    assert.notEqual(at, -1, attribute);
+    const lines = html.slice(0, at).split('\n');
+    return `check-joe-ui: index.html:${lines.length}:${lines.at(-1).length + 1}: ${reason}\n`;
+  });
+  assert.equal(result.stderr, expected.join(''));
+}
+
+test('shell references reject duplicate IDs with and without a dangling link', async t => {
+  const board = fixture(t);
+  const html = board.read('index.html');
+  await rejectShell(board, html.replace('id="histFollowHelp"', 'id="histFollow"'), [
+    ['aria-describedby="histFollowHelp"', 'missing aria-describedby target'],
+    ['id="histFollow">', 'duplicate id'],
+  ]);
+  await rejectShell(board, html.replace('id="histLive"', 'id="histChart"'), [
+    ['id="histChart" aria-live', 'duplicate id'],
+  ]);
+});
+
+test('shell references reject broken accessible names, controls, labels and icons on the board', async t => {
+  const board = fixture(t);
+  const html = board.read('index.html');
+  for (const [from, to, reason] of [
+    ['aria-describedby="histFollowHelp"', 'aria-describedby="missingHelp"', 'missing aria-describedby target'],
+    ['aria-controls="histControls"', 'aria-controls="missingControls"', 'missing aria-controls target'],
+    ['aria-labelledby="privateTitle"', 'aria-labelledby="missingTitle"', 'missing aria-labelledby target'],
+    ['for="histAxisMin"', 'for="missingMin"', 'missing label for target'],
+    ['href="#i-logo"', 'href="#missingLogo"', 'missing use href target'],
+    ['href="#i-logo"', 'href="#histLive"', 'use href target is not an SVG symbol'],
+  ]) {
+    assert.ok(html.includes(from), from);
+    await rejectShell(board, html.replace(from, to), [[to, reason]]);
+  }
+});
+
+test('shell references accept the shipped Account heading, forward lists, repeated targets and benign lookalikes', async t => {
+  const { read, put, run } = fixture(t);
+  const html = read('index.html');
+  assert.match(html, /<section [^>]*id="acctHero" aria-labelledby="acctTitle"><\/section>/);
+  const clean = await run();
+  assert.equal(clean.code ?? 0, 0, clean.stderr);
+  assert.equal(clean.stderr, '');
+  const summary = JSON.parse(clean.stdout);
+  assert.equal(summary.ok, true);
+  assert.ok(summary.files > 0 && summary.terms > 0);
+
+  put('index.html', html.replace('id="acctHero" aria-labelledby="acctTitle"', "aria-labelledby='acctTitle'\n id='acctHero'") + `
+    <!-- <div id="histLive" aria-controls="missing"><use href="#unknown"> -->
+    <SCRIPT data-text=">">const x = '<p id="histLive" aria-describedby="missing">';</SCRIPT>
+    <style>.sample::before { content: '<label for="missing" id="histLive">'; }</style>
+    <div title='> <b id="histLive" aria-controls="missing">' data-id="histLive"
+         data-aria-labelledby="unknown" data-aria-describedby="unknown" data-aria-controls="unknown"
+         ARIA-LABELLEDBY = 'first  Second\tfirst' aria-describedby=" Second
+           first " aria-controls='first Second'></div>
+    <label data-for="missing" for = 'first'></label><input id="first"><p ID='Second'></p>
+    <label-extra for="missing"></label-extra><div for="missing"></div><a href="#missing"></a>
+    <svg><use data-href="#missing" href='#later'/><use href="other.svg#unknown"/>
+      <use-extra href="#missing"/><symbol id='later'/></svg>`);
+  const result = await run();
+  assert.equal(result.code ?? 0, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, clean.stdout);
+});
+
+test('shell references resolve every ARIA list member case-sensitively in source order', async t => {
+  const board = fixture(t);
+  await rejectShell(board, `<button title="a > b"
+    aria-labelledby = 'first Second last'
+    aria-describedby="FIRST\tfirst\n last missing"
+    aria-controls='first last hidden'></button>
+    <p id="first"></p><p id="second"></p><p id="last"></p>`, [
+    ['aria-labelledby', 'missing aria-labelledby target (item 2)'],
+    ['aria-describedby', 'missing aria-describedby target (item 1)'],
+    ['aria-describedby', 'missing aria-describedby target (item 4)'],
+    ['aria-controls', 'missing aria-controls target (item 3)'],
+  ]);
+});
+
+test('shell references limit the dynamic heading to the Account section and its naming attribute', async t => {
+  const board = fixture(t);
+  for (const [tag, id, attribute, reason] of [
+    ['div', 'acctHero', 'aria-labelledby="acctTitle"', 'missing aria-labelledby target'],
+    ['section', 'acctHero2', 'aria-labelledby="acctTitle"', 'missing aria-labelledby target'],
+    ['section', 'acctHero', 'aria-labelledby="accttitle"', 'missing aria-labelledby target'],
+    ['section', 'acctHero', 'aria-describedby="acctTitle"', 'missing aria-describedby target'],
+    ['section', 'acctHero', 'aria-controls="acctTitle"', 'missing aria-controls target'],
+    ['section', 'acctHero', 'aria-labelledby="acctTitle absent"', 'missing aria-labelledby target (item 2)'],
+  ]) {
+    await rejectShell(board, `<${tag} id="${id}" ${attribute}></${tag}>`, [[attribute, reason]]);
+  }
+});
+
+test('shell references reject empty declarations, lists, single targets and local fragments', async t => {
+  await rejectShell(fixture(t), `<p id=""></p><p id='  '></p><p id></p>
+    <label for=' '></label><div aria-labelledby="" aria-controls aria-describedby="\n "></div>
+    <svg><use href=""/><use href='#'/><use href="  "/></svg>`, [
+    ['id=""', 'empty id'], ["id='  '", 'empty id'], ['id>', 'empty id'],
+    ['for=', 'empty label for'], ['aria-labelledby', 'empty aria-labelledby'],
+    ['aria-controls', 'empty aria-controls'], ['aria-describedby', 'empty aria-describedby'],
+    ['href=""', 'empty use href'], ["href='#'", 'empty use href'], ['href="  "', 'empty use href'],
+  ]);
+});
+
+test('shell references ignore declarations in lookalikes, raw text and other sources', async t => {
+  const board = fixture(t);
+  board.put('probe.js', `const template = '<div id="fromJs"></div>';`);
+  await rejectShell(board, `<!-- <p id="comment"> -->
+    <script>const text = '<p id="script">';</script>
+    <style>p::after { content: '<p id="style">'; }</style>
+    <p data-id="data" title="> id='title'"></p>
+    <label for="fromJs"></label>
+    <div aria-controls="comment script style data title"></div>
+    <symbol id="outside"></symbol>
+    <svg><symbol-extra id="other"/><use href="#outside"/><use href="#other"/></svg>`, [
+    ['for="fromJs"', 'missing label for target'],
+    ...[1, 2, 3, 4, 5].map(i => ['aria-controls', `missing aria-controls target (item ${i})`]),
+    ['href="#outside"', 'use href target is not an SVG symbol'],
+    ['href="#other"', 'use href target is not an SVG symbol'],
+  ]);
+});
+
+test('shell references follow existing diagnostics without echoing source text', async t => {
+  const { put, run } = fixture(t);
+  put('index.html', '<!-- gridstack -->\n<label for="private > value">Bottom</label>');
+  const result = await run();
+  assert.equal(result.code, 1);
+  assert.equal(result.stdout, '');
+  assert.equal(result.stderr, 'check-joe-ui: no layout manager or layout storage\n' +
+    'check-joe-ui: index.html:2:8: missing label for target\n');
+});
