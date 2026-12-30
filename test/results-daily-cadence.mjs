@@ -5,6 +5,11 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
+// Package CI reaches the daily checks for Summary and Curve through desk-session.mjs.
+import './history-daily-moves.mjs';
+import './history-day-breadth.mjs';
+import './history-day-extremes.mjs';
+
 const M = await import('../public/joe/results-model.js');
 const { tradeProfileHtml } = await builders('results.js', ['tradeProfileHtml']);
 const mon = '2026-10-12', tue = '2026-10-13', today = '2026-10-14', week = M.periodOf('week', today, today);

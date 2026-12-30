@@ -5,6 +5,10 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
+// Package CI reaches the selected-desk checks for Summary and Curve through desk-session.mjs.
+import './history-desk-breakdown.mjs';
+import './history-drawdown.mjs';
+
 const [M, { tradeProfileHtml }] = await Promise.all([
   import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),
 ]);
