@@ -497,6 +497,10 @@ revision-9 digest in `release/contracts.json` before coordinated activation.
 
 ## Results v2 daily closes and missing summaries
 
+Download the raw [Results shortcuts](results-shortcuts.html) HTML file and
+open it locally in your browser. Choose a Vienna date and period once, then
+open All desks, J, Joe or Joel on your signed-in paper board.
+
 The rebuilt Results feed uses `inspr.joe.household.results.v2` and the shared
 `contracts/` package (manifest revision 7). Its producer sends `days[]` and
 `trades[]` to `POST /joe/inbox/results`; `receivedAt` and `missingDays` are
