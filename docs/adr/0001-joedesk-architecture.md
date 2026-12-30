@@ -3308,3 +3308,20 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 96: Resume every request paused by the P3 slow History check (r164-b) (#560). Skip the duplicate paint wait in frozen CI previews (r164-a) (#561). Reject stored Account starts that lose a cent on read (r163-c) (#556). Reject duplicate fields in stored History continuity (r164-c) (#559). Clarify paper Account start review errors on phone and desktop (r165-c) (#565). P5 reports stalled layout frames at its two-second deadline (r165-a) (#563). Catch hidden and unstyled fleet controls in P5 Settings and System (r165-b) (#564). Reject mismatched synthetic preview evidence (r166-b) (#568). Run 46 paper Results regressions in package CI (r167-b) (#571). Speed up strict History continuity timestamp validation (r166-a) (#567). Reject duplicate JSON members in saved paper Results (r166-c) (#569). Reuse known schema paths in the Results anonymizer (r167-a) (#573). Align public History health with the Settings receipt clock check (r167-c) (#572). Reuse the viewport for visible P5 desktop System screenshots (r168-a) (#577). Run 13 capture and cleanup regressions in package CI (r168-b) (#575). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 97 candidate
+
+Reserved `261230072037.0.0` at `2026-12-30T07:20:37Z` using `inspr-calver-3`, stable sequence 97.
+The release ticket is `null`. The base is `fc8d714d4b5cdf8c3166c555a4f256aeca8f05a2`.
+
+- #576 Offer the primary HTTPS board first on the privacy card (r168-c) (`856c23f2e09554d8f4be16ea28aecf2e52c16125`)
+- #580 Restore 34 paper Desk regressions to package CI (r169-b) (`2f815e6d348bee23683126a33b957143ba10618f`)
+- #581 Reject inherited filters and deferred budgets before the browser lock (r169-a) (`ae3e3bb860f966980bc7a6b8596ecc41c6ccca6e`)
+- #582 Add offline Vienna date shortcuts for paper Results (r169-c) (`0d84b6d6b8d95e067895228dcda674faba9b7919`)
+
+Sequence 96 (`261229204934.0.0`) was published on `main` at `6de15a0fbf8d62e3f9c05f06afa87400844e2192` by PR #578 and live on csb0 since 2026-12-30 00:27 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 97: Offer the primary HTTPS board first on the privacy card (r168-c) (#576). Restore 34 paper Desk regressions to package CI (r169-b) (#580). Reject inherited filters and deferred budgets before the browser lock (r169-a) (#581). Add offline Vienna date shortcuts for paper Results (r169-c) (#582). The contract set is unchanged.
+
+Publication and deployment require separate approval.
