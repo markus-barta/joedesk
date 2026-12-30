@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Which day is this reading from? · JoeDesk</title>
+  <style>
+    * { box-sizing: border-box }
+    :root {
+      color: #172f39;
+      background: #f5f7f6;
+      font: 100%/1.5 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      --muted: #475f68;
+      --line: #d7e1df;
+      --teal: #00645b;
+      --pad: clamp(14px, 3.2vw, 28px);
+    }
+    body { max-width: 60rem; margin: auto; padding: 0 clamp(14px, 4vw, 36px) 2rem }
+    header, .brand, .device, .examples, .summary, .city, .utc, button { display: flex; align-items: center }
+    header { padding: 1.25rem 0; justify-content: space-between; border-bottom: 1px solid var(--line) }
+    .brand { gap: .55rem; font-size: 1.18rem; font-weight: 750; letter-spacing: -.03em }
+    .brand svg { color: var(--teal) }
+    header small { color: var(--muted); font-weight: 600 }
+    h1, h2, h3, p, dl, dd { margin: 0 }
+    h1 {
+      margin-top: clamp(20px, 4vw, 36px);
+      font-size: clamp(1.85rem, 4.4vw, 2.5rem);
+      line-height: 1.12;
+      letter-spacing: -.04em;
+      text-wrap: balance;
+    }
+    h2 { font-size: 1.25rem; letter-spacing: -.02em }
+    .intro { color: var(--muted); margin: .55rem 0 1.25rem }
+    .tool {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      box-shadow: 0 5px 20px #173a3909;
+    }
+    .entry { padding: var(--pad) var(--pad) 1rem }
+    .fields {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 1.9fr;
+      gap: .85rem;
+      align-items: end;
+    }
+    label { display: block; font-size: .92rem; font-weight: 650; margin-bottom: .35rem }
+    .fields > *, input { min-width: 0 }
+    input, button {
+      font: inherit;
+      color: inherit;
+      background: white;
+      min-height: 48px;
+      border: 1px solid #80969b;
+      border-radius: 9px;
+      padding: .5rem .75rem;
+    }
+    input { width: 100% }
+    button { justify-content: center; gap: .4rem; cursor: pointer; font-weight: 650 }
+    button:hover { background: #edf5f4 }
+    .device { gap: .75rem }
+    #now { flex: none; background: var(--teal); color: white; border-color: var(--teal); padding-inline: 1rem }
+    #now:hover { background: #004d46 }
+    :focus-visible { outline: 3px solid #2057d0; outline-offset: 3px }
+    #device { color: var(--muted); font-size: .875rem; line-height: 1.4 }
+    .examples { flex-wrap: wrap; gap: .5rem; margin-top: 1rem; color: var(--muted); font-size: .92rem }
+    .examples button { color: var(--teal); min-height: 44px; padding-inline: .85rem; border-color: #658d88 }
+    .examples [aria-current] { background: #e3f5ef; border-color: var(--teal) }
+    #report { padding: 1.15rem var(--pad) var(--pad); border-top: 1px solid var(--line) }
+    #problem, input[aria-invalid] { color: #9c2920 }
+    input[aria-invalid] { border-color: currentColor }
+    .summary { justify-content: space-between; flex-wrap: wrap; gap: .25rem 1rem; margin-bottom: .9rem }
+    .summary p, .utc, #observed { color: var(--muted); font-size: .94rem }
+    h3 { margin: 1rem 0 .55rem; font-size: 1rem }
+    .pair + .pair { margin-top: 1.1rem; border-top: 1px solid var(--line) }
+    .clocks { display: grid; grid-template-columns: 1fr 1fr; gap: .85rem }
+    .city {
+      justify-content: space-between;
+      gap: .5rem;
+      background: #e4f5ef;
+      color: #00594f;
+      padding: 1.2rem;
+      border-radius: 12px;
+    }
+    .city + .city { color: #804211; background: #fff1df }
+    .city svg { width: 22%; max-width: 5rem }
+    .label { font-size: .92rem; font-weight: 650 }
+    .date, .time { color: #172f39; font-size: clamp(1.25rem, 2.9vw, 1.55rem); font-weight: 700; letter-spacing: -.025em }
+    .date { display: block; margin-top: .2rem }
+    .offset { margin-left: .35rem; font-size: .95rem; font-weight: 600 }
+    .utc { justify-content: center; flex-wrap: wrap; gap: .25rem .75rem; margin-top: 1rem }
+    .utc time, #observed strong { color: #172f39; font-weight: 650 }
+    #observed { margin-top: 1rem; border-top: 1px solid var(--line); padding-top: 1rem }
+    .guide { margin: 1.8rem 0 1.5rem }
+    dl { display: grid; grid-template-columns: auto 1fr; gap: .85rem 1.5rem; margin-top: 1rem }
+    dt { font-weight: 650 }
+    dd, footer { color: var(--muted) }
+    footer { border-top: 1px solid var(--line); padding-top: 1rem; font-size: .9rem }
+    @media (max-width: 45rem) {
+      header { padding: .85rem 0 }
+      .fields { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: .75rem .55rem }
+      input { padding-inline: .4rem }
+      .device { grid-column: 1 / -1 }
+      .examples { margin-top: .75rem }
+      .examples button { padding-inline: .65rem }
+      .clocks { grid-template-columns: 1fr; gap: .6rem }
+      .city { padding: .85rem 1rem }
+      .city svg { width: 21%; max-width: 4.5rem }
+      dl { grid-template-columns: 1fr; gap: .2rem }
+      dt:not(:first-child) { margin-top: .65rem }
+    }
+    @media (max-width: 21rem) {
+      .fields { grid-template-columns: 1fr }
+      .device { flex-wrap: wrap }
+      .examples span { width: 100% }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="35" height="28" viewBox="0 0 35 28" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+        <circle cx="22" cy="15" r="11" stroke="#a65414"/>
+        <circle cx="13" cy="13" r="11" fill="#f5f7f6"/>
+        <path d="M13 6v7l5 3" stroke-linecap="round"/>
+      </svg>
+      JoeDesk
+    </div>
+    <small>Paper dashboard · Offline</small>
+  </header>
+  <main>
+    <h1>Which day is this reading from?</h1>
+    <p class="intro">Enter the Vienna local time shown on JoeDesk. Supported years are 2000–2099.</p>
+    <div class="tool">
+      <div class="entry">
+        <div class="fields">
+          <div>
+            <label for="date">Vienna date</label>
+            <input id="date" type="date" min="2000-01-01" max="2099-12-31" required autocomplete="off" aria-describedby="problem">
+          </div>
+          <div>
+            <label for="time">Vienna time</label>
+            <input id="time" type="time" step="60" required autocomplete="off" aria-describedby="problem">
+          </div>
+          <div class="device">
+            <button type="button" id="now" aria-describedby="device">
+              <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="10" cy="10" r="8"/><path d="M10 5v5l3 2" stroke-linecap="round"/>
+              </svg>
+              Now
+            </button>
+            <p id="device">Now converts your device clock to Vienna time without contacting a server.</p>
+          </div>
+        </div>
+        <div class="examples" role="group" aria-labelledby="sample">
+          <span id="sample">Try 15 Oct 2026</span>
+          <button type="button" id="early">00:30</button>
+          <button type="button" id="morning">06:30</button>
+        </div>
+      </div>
+      <noscript>Enable JavaScript in your browser to compare the clocks offline.</noscript>
+      <div id="report" role="status" aria-live="polite" aria-atomic="true">
+        <p id="problem"></p>
+        <div id="results"></div>
+        <p id="observed" hidden>In this example, Desk showed <strong></strong> and Results → Day showed <strong>Today · Thu 15 Oct</strong>.</p>
+      </div>
+    </div>
+    <section class="guide">
+      <h2>Why Desk and Results can disagree</h2>
+      <dl>
+        <dt>Results → Day</dt>
+        <dd>The Results calendar uses Vienna dates. Daily account observations use the date in Vienna at the time of observation.</dd>
+        <dt>Desk Today</dt>
+        <dd>An exact Desk Today starts at New York midnight. Estimates can use a different baseline. Between midnight in Vienna and midnight in New York, New York is still on the previous date.</dd>
+        <dt>Desk headline</dt>
+        <dd>“Session closed” and “Last session” can name an earlier date even when the calendar dates match. Read the actual headline to identify the session. The accounting date alone can’t tell you which session it names.</dd>
+      </dl>
+    </section>
+  </main>
+  <footer>This tool explains reporting dates only. It works offline, reads no board data and saves no entries.</footer>
+
+  <template id="pair">
+    <div class="pair">
+      <h3 hidden></h3>
+      <div class="clocks"></div>
+      <p class="utc">UTC instant <time></time></p>
+    </div>
+  </template>
+  <template id="city">
+    <div class="city">
+      <div>
+        <div class="label"></div>
+        <time><span class="date"></span><span class="time"></span> <span class="offset"></span></time>
+      </div>
+      <svg viewBox="0 0 80 80" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+        <circle cx="40" cy="40" r="38" stroke-width="2" fill="white" fill-opacity=".5"/>
+        <circle cx="40" cy="40" r="32" pathLength="120" stroke-width="4" stroke-dasharray=".1 9.9"/>
+        <path class="hour" d="M40 40V22" stroke-width="5"/>
+        <path class="minute" d="M40 40V14" stroke-width="3"/>
+        <circle cx="40" cy="40" r="3" fill="currentColor"/>
+      </svg>
+    </div>
+  </template>
+  <script id="conversion">
+    const minute = 60000;
+    const day = 1440 * minute;
+    const zone = timeZone => new Intl.DateTimeFormat('en-GB', {
+      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
+    const vienna = zone('Europe/Vienna');
+    const newYork = zone('America/New_York');
+    const calendar = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
+    });
+
+    // Treat civil fields as coordinates on a UTC scale, independent of the device zone.
+    function civil(date, time) {
+      const [year, month, day] = date.split('-').map(Number);
+      const [hour, minute] = time.split(':').map(Number);
+      return Date.UTC(year, month - 1, day, hour, minute);
+    }
+
+    function clock(ms, formatter) {
+      const p = Object.fromEntries(formatter.formatToParts(ms).map(part => [part.type, part.value]));
+      const date = `${p.year}-${p.month}-${p.day}`, time = `${p.hour}:${p.minute}`;
+      return { date, time, offset: (civil(date, time) - ms) / minute };
+    }
+
+    function compare(date, time) {
+      if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < '2000-01-01' ||
+          date > '2099-12-31' || new Date(civil(date, '00:00')).toISOString().slice(0, 10) !== date) {
+        return { field: 'date', error: 'Enter a valid Vienna date from 2000 to 2099.' };
+      }
+      if (typeof time !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+        return { field: 'time', error: 'Enter a complete Vienna time with hours and minutes.' };
+      }
+      const target = civil(date, time);
+      // Sample both sides of any Vienna clock change. Only offsets that reproduce
+      // the entire input count, giving zero, one or two distinct instants.
+      const offsets = new Set([target - day, target, target + day].map(ms => clock(ms, vienna).offset));
+      const readings = [];
+      for (const ms of [...offsets].map(offset => target - offset * minute).sort((a, b) => a - b)) {
+        const local = clock(ms, vienna);
+        if (local.date === date && local.time === time) {
+          readings.push({ instant: new Date(ms).toISOString(), vienna: local, newYork: clock(ms, newYork) });
+        }
+      }
+      if (!readings.length) {
+        return { field: 'time', error: `${time} does not exist in Vienna on this date. The clocks jump forward. Choose another time.` };
+      }
+      return { readings };
+    }
+
+    function isoOffset(minutes) {
+      const two = n => String(n).padStart(2, '0');
+      const n = Math.abs(minutes);
+      return `${minutes < 0 ? '-' : '+'}${two(Math.floor(n / 60))}:${two(n % 60)}`;
+    }
+
+    const dateText = date => calendar.format(civil(date, '00:00')).replace(',', '');
+  </script>
+  <script>
+    const byId = id => document.getElementById(id);
+    const dateInput = byId('date'), timeInput = byId('time');
+    const results = byId('results'), observed = byId('observed');
+    const copy = id => byId(id).content.firstElementChild.cloneNode(true);
+
+    function city(label, local) {
+      const node = copy('city');
+      const offset = isoOffset(local.offset);
+      node.querySelector('.label').textContent = label;
+      node.querySelector('time').dateTime = `${local.date}T${local.time}${offset}`;
+      node.querySelector('.date').textContent = dateText(local.date);
+      node.querySelector('.time').textContent = local.time;
+      node.querySelector('.offset').textContent = 'UTC' + offset.replace('-', '−');
+      const [hour, minute] = local.time.split(':').map(Number);
+      node.querySelector('.hour').setAttribute('transform', `rotate(${hour % 12 * 30 + minute / 2} 40 40)`);
+      node.querySelector('.minute').setAttribute('transform', `rotate(${minute * 6} 40 40)`);
+      return node;
+    }
+
+    function pair(reading, occurrence) {
+      const node = copy('pair');
+      if (occurrence) {
+        const title = node.querySelector('h3');
+        title.hidden = false;
+        title.textContent = occurrence;
+      }
+      node.querySelector('.clocks').append(city('Vienna reporting date', reading.vienna),
+        city('New York accounting date', reading.newYork));
+      const utc = node.querySelector('.utc time');
+      utc.dateTime = reading.instant;
+      utc.textContent = `${dateText(reading.instant.slice(0, 10))} · ${reading.instant.slice(11, 16)} UTC`;
+      return node;
+    }
+
+    function update(example, deviceInstant) {
+      results.replaceChildren();
+      observed.hidden = true;
+      for (const button of document.querySelectorAll('.examples button')) button.removeAttribute('aria-current');
+      for (const input of [dateInput, timeInput]) input.removeAttribute('aria-invalid');
+      const { readings, field, error } = compare(dateInput.value, timeInput.value);
+      byId('problem').textContent = error || '';
+      if (error) {
+        byId(field).setAttribute('aria-invalid', 'true');
+        return;
+      }
+
+      const summary = document.createElement('div');
+      summary.className = 'summary';
+      const title = document.createElement('h2'), detail = document.createElement('p');
+      const repeated = readings.length > 1;
+      if (repeated) {
+        title.textContent = `${timeInput.value} occurs twice in Vienna`;
+        detail.textContent = 'Match the UTC offset or instant to your reading.';
+      } else {
+        const { vienna, newYork } = readings[0];
+        title.textContent = vienna.date === newYork.date ? 'Same date' : 'Different dates';
+        detail.textContent = `New York is ${(vienna.offset - newYork.offset) / 60} hours behind Vienna.`;
+      }
+      summary.append(title, detail);
+      results.append(summary);
+      readings.forEach((reading, index) => {
+        let label = '';
+        if (repeated) {
+          label = index ? 'Later occurrence' : 'Earlier occurrence';
+          if (reading.instant === deviceInstant) label += ' · Device clock';
+        }
+        results.append(pair(reading, label));
+      });
+      if (example) {
+        example.setAttribute('aria-current', 'true');
+        observed.querySelector('strong').textContent = example === byId('early')
+          ? 'Wed 14 Oct · session closed' : 'Last session · Wed 14 Oct';
+        observed.hidden = false;
+      }
+    }
+
+    function showExample(button) {
+      dateInput.value = '2026-10-15';
+      timeInput.value = button.textContent;
+      update(button);
+    }
+
+    for (const input of [dateInput, timeInput]) input.addEventListener('input', () => update());
+    for (const button of document.querySelectorAll('.examples button')) {
+      button.addEventListener('click', () => showExample(button));
+    }
+    byId('now').addEventListener('click', () => {
+      const ms = Math.floor(Date.now() / minute) * minute;
+      const local = clock(ms, vienna);
+      dateInput.value = local.date;
+      timeInput.value = local.time;
+      update(null, new Date(ms).toISOString());
+    });
+    showExample(byId('early'));
+  </script>
+</body>
+</html>

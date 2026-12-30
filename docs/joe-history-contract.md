@@ -196,6 +196,10 @@ closing valuations**. Weekends may have entries if exact observations arrive.
 The current day remains provisional. DST and NY/Vienna offset mismatches do
 not change this rule.
 
+To compare a reading’s Vienna reporting date with its New York accounting
+date, save the [offline clock comparison](board-clocks.html) and open the
+HTML file locally in your browser.
+
 A day's entry is:
 
 ```json
