@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261230141016.0.0",
+    APP_VERSION: "261230191424.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 98,
+    RELEASE_SEQUENCE: 99,
     VERSION_HISTORY: [
+      {
+        version: "261230191424.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-30",
+        title: "Release 99 · #599, #598, #600, #602, #603, #604, #605, #606, #607",
+        changes: [
+          "Release 99: Catch broken paper dashboard startup tags in package CI (r174-a) (#599). Run 48 paper Settings regressions in package CI (r174-b) (#598). Add offline Curve keyboard practice for the paper dashboard (r174-c) (#600). Run 42 offline dashboard reader tests in package CI (r175-b) (#602). Catch broken browser imports in the package job (r175-a) (#603). Explain Account’s three drops in an offline example (r175-c) (#604). Exercise 12 Desk concentration and position cache regressions in package CI (r176-b) (#605). Check Appearance palettes and recover five package UI tests (r176-a) (#606). Explain Week totals across months in an offline Results example (r176-c) (#607). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261230141016.0.0",
         versionScheme: "inspr-calver-3",

@@ -3351,3 +3351,25 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 98: Reject invalid P3, P4 and P5 check rows before merging reports (r171-b) (#588). Check Results report destinations before launching P4 zones (r171-a) (#589). Explain fresh checks and incomplete records in an offline paper guide (r171-c) (#590). Restore 50 Account chart and daily summary tests to package CI (r172-b) (#592). Catch syntax errors in CI browser entry points during static checks (r172-a) (#593). Add a local bookmark finder for the paper dashboard (r172-c) (#594). Retry signed-out readiness reads across reloads (r173-a) (#595). Check dashboard IDs and references during UI preflight (r173-b) (#596). Explain why Curve can show +€110 and +€10 for the same desk (r173-c) (#597). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 99 candidate
+
+Reserved `261230191424.0.0` at `2026-12-30T19:14:24Z` using `inspr-calver-3`, stable sequence 99.
+The release ticket is `null`. The base is `5423fa0064734450c0a4350e180224daa6e1a262`.
+
+- #599 Catch broken paper dashboard startup tags in package CI (r174-a) (`bce9e59e30b53cbf3830bf00641b3ec5a1f2c093`)
+- #598 Run 48 paper Settings regressions in package CI (r174-b) (`e365c722e5a24ed621ef923224ab2c74f445de50`)
+- #600 Add offline Curve keyboard practice for the paper dashboard (r174-c) (`4e9bf2d26f143f451d226f945adf279e087cadc4`)
+- #602 Run 42 offline dashboard reader tests in package CI (r175-b) (`658fa4ef603a02ca6e23770bbb018af72bb7c906`)
+- #603 Catch broken browser imports in the package job (r175-a) (`ec6be7cb4e8ef0c09998f121f8e8b1e364797acf`)
+- #604 Explain Account’s three drops in an offline example (r175-c) (`4871b39c5777a630e057bcbd4f9664d8cdd858a7`)
+- #605 Exercise 12 Desk concentration and position cache regressions in package CI (r176-b) (`ed0d022a03118dae0b945b8c7cd1843e014fe713`)
+- #606 Check Appearance palettes and recover five package UI tests (r176-a) (`805cbf416127664d9c938b79f228bf43cfa3fa00`)
+- #607 Explain Week totals across months in an offline Results example (r176-c) (`f763ca221b0e478d1390e0143ce1df1c9093ddfe`)
+
+Sequence 98 (`261230141016.0.0`) was published on `main` at `cf50747b65d81f141d7521d9a5adc332f97f836f` by PR #601 and live on csb0 since 2026-12-30 19:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 99: Catch broken paper dashboard startup tags in package CI (r174-a) (#599). Run 48 paper Settings regressions in package CI (r174-b) (#598). Add offline Curve keyboard practice for the paper dashboard (r174-c) (#600). Run 42 offline dashboard reader tests in package CI (r175-b) (#602). Catch broken browser imports in the package job (r175-a) (#603). Explain Account’s three drops in an offline example (r175-c) (#604). Exercise 12 Desk concentration and position cache regressions in package CI (r176-b) (#605). Check Appearance palettes and recover five package UI tests (r176-a) (#606). Explain Week totals across months in an offline Results example (r176-c) (#607). The contract set is unchanged.
+
+Publication and deployment require separate approval.
