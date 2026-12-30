@@ -12,6 +12,23 @@ if [[ -z "${1:-}" || "$1" = --shared || ( "$1" = -c && -z "${2:-}" ) ]]; then
   echo '::error::Browser host lock requires a step script or -c command.' >&2
   exit 2
 fi
+
+# These jobs have no later budget pass. Reject local filters before queuing.
+reject_selection() {
+  printf '::error::Required browser job cannot use %s.\n' "$1" >&2
+  exit 2
+}
+case "${GITHUB_ACTIONS:-}:${GITHUB_WORKFLOW:-}/${GITHUB_JOB:-}" in
+  true:ci/browser|true:results-nightly/results)
+    if [[ "${GITHUB_JOB:-}" = browser ]]; then
+      [[ -z "${JOED_P3_ONLY:-}" ]] || reject_selection JOED_P3_ONLY
+      [[ -z "${JOED_P5_ONLY:-}" ]] || reject_selection JOED_P5_ONLY
+    fi
+    [[ -z "${JOED_P4_ONLY:-}" ]] || reject_selection JOED_P4_ONLY
+    [[ "${JOED_DEFER_BUDGET:-}" != 1 ]] || reject_selection JOED_DEFER_BUDGET
+    ;;
+esac
+
 export JOED_BROWSER_LOCK_REASON=''
 export JOED_BROWSER_LOCK_WAIT_STARTED_AT=unavailable JOED_BROWSER_LOCK_ACQUIRED_AT=unavailable JOED_BROWSER_LOCK_WAIT_SECONDS=0
 
