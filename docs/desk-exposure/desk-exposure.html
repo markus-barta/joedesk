@@ -1,0 +1,382 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Follow one cent · JoeDesk paper dashboard</title>
+  <style>
+    :root {
+      --ink: #162f32;
+      --muted: #506568;
+      --line: #d7e0dd;
+      --green: #08695f;
+      --mint: #e6f4ee;
+      --amber: #85430a;
+      --cream: #fff0ce;
+      font: 100%/1.5 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+      background: #f5f7f4;
+    }
+    * { box-sizing: border-box }
+    body { max-width: 1160px; margin: auto; padding: 0 32px 36px }
+    h1, h2, p, fieldset { margin: 0 }
+    h1 { font-size: clamp(2rem, 4vw, 3rem); line-height: 1.12; letter-spacing: -.045em; text-wrap: balance }
+    h2 { font-size: 1.25rem; line-height: 1.3; letter-spacing: -.02em }
+    p { color: var(--muted) }
+    [hidden] { display: none !important }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
+    .line, header, .tools, .lead, .reset, .toggle {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+    }
+    .line { justify-content: space-between }
+    header { padding: 20px 0; border-bottom: 1px solid var(--line); font-size: .9rem; color: var(--muted) }
+    .brand { display: flex; align-items: center; gap: 9px; color: var(--ink); font-size: 1.2rem; letter-spacing: -.04em }
+    .brand svg { color: var(--green) }
+    .paper { padding-left: 12px; border-left: 1px solid #becdc7 }
+    .offline { margin-left: auto }
+    .lead { gap: 12px 20px; margin: 30px 0 10px }
+    .warning { background: var(--cream); color: var(--amber); border: 1px solid #efcd87; border-radius: 6px; padding: 5px 10px; font-size: .9rem }
+    .warning::before { content: "!"; display: inline-block; margin-right: 7px; width: 1.1em; line-height: 1.1; border: 1.5px solid; border-radius: 50%; text-align: center }
+    [data-intro] { font-size: 1.1rem; text-wrap: pretty }
+    .tools { margin: 24px 0 0; gap: 12px 22px; font-size: .94rem; font-weight: 600 }
+    fieldset { min-width: 0; display: flex; border: 1px solid #c8d6d0; background: white; border-radius: 10px; padding: 3px }
+    label, button, input { cursor: pointer }
+    fieldset label { display: flex; position: relative; flex: auto }
+    fieldset span, .toggle, button { min-height: 44px }
+    fieldset span { display: grid; place-items: center; padding: 6px 17px; width: 100%; text-align: center; border-radius: 7px; line-height: 1.3 }
+    fieldset input:checked + span { background: var(--green); color: white; text-decoration: underline; text-underline-offset: .2em }
+    .toggle { margin-left: auto; gap: 9px }
+    .toggle input { margin: 0; width: 20px; height: 20px; accent-color: var(--green) }
+    .reset { font: inherit; color: var(--ink); background: transparent; gap: 7px; padding: 0 12px; border: 1px solid #bccdc6; border-radius: 8px }
+    .reset:hover, fieldset input:not(:checked) + span:hover { background: var(--mint) }
+    fieldset input:focus-visible + span, .toggle:has(:focus-visible), button:focus-visible { outline: 3px solid #2853c0; outline-offset: 3px }
+    .compare, .evidence { display: grid; margin-top: 20px; background: white; border: 1px solid var(--line); border-radius: 16px }
+    .compare { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    .evidence { grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr) }
+    .panel { padding: 24px 28px; min-width: 0 }
+    .panel + .panel { border-left: 1px solid var(--line) }
+    .amount { font-size: 1.7rem; letter-spacing: -.035em; line-height: 1.2 }
+    .chart { margin-top: 18px }
+    .bar, .key { display: flex; gap: 3px }
+    .bar { height: 16px; overflow: hidden; border-radius: 5px }
+    .key { margin: 10px 0 16px; font-size: .91rem; gap: 8px }
+    .key > div { flex: 1; font-weight: 650 }
+    .key span { display: block; color: var(--muted); font-weight: 500; white-space: nowrap }
+    .key b::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px }
+    .stage :is(.bar, .key) > :nth-child(2) { --fill: #62869c }
+    .stage :is(.bar, .key) > :nth-child(3) { --fill: #deb05c }
+    .stage :is(.bar, .key) > :nth-child(4) { --fill: #a76a86 }
+    .all :is(.bar, .key) > :nth-child(2) { --fill: repeating-linear-gradient(120deg, #cddbd6 0 4px, #e1eae6 4px 7px) }
+    .bar i, .key b::before { background: var(--fill, var(--green)) }
+    .explain, .terms, .detail, .count { font-size: .94rem }
+    .calculation { border-top: 1px solid var(--line); padding-top: 15px; margin-top: 16px }
+    .terms { margin: 3px 0 12px; text-wrap: pretty }
+    .math { margin-top: 10px; gap: 2px 8px }
+    .math span { font-size: .96rem }
+    .calculation > :empty { display: none }
+    [hidden] + .explain { margin-top: 12px }
+    .finding { margin-top: 15px; padding: 12px 15px; border-radius: 8px; background: var(--mint); color: #184e46; font-size: .94rem }
+    .count { color: var(--muted) }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; text-align: right; font-size: .95rem }
+    thead { color: var(--muted); font-size: .85rem }
+    th, td { padding: 8px 0 8px 6px; border-bottom: 1px solid #e6ebe9 }
+    th { font-weight: 600 }
+    th:first-child { padding-left: 0; text-align: left }
+    tbody tr:last-child > * { border-bottom: 0 }
+    tbody th { font-weight: 400 }
+    tbody th b { display: inline-block; min-width: 3em }
+    tbody th span { color: var(--muted) }
+    td { white-space: nowrap }
+    .results .line { margin: 8px 0 }
+    .results h2 + p { margin: 10px 0 16px; color: var(--green); font-weight: 650 }
+    .results .detail { margin-top: 12px }
+    footer { color: var(--muted); font-size: .87rem; margin-top: 20px }
+    @media (max-width: 980px) {
+      body { padding-inline: 20px }
+      .panel { padding: 22px 18px }
+      .tools { gap: 10px 14px }
+      fieldset span { padding-inline: 10px }
+      .evidence { grid-template-columns: 1.35fr 1fr }
+    }
+    @media (max-width: 820px) {
+      .compare, .evidence { grid-template-columns: minmax(0, 1fr) }
+      .panel + .panel { border: 0; border-top: 1px solid var(--line) }
+      fieldset { flex: 0 0 100% }
+      .toggle { margin: 0 auto 0 0 }
+    }
+    @media (max-width: 520px) {
+      body { padding-inline: 14px }
+      header { gap: 6px 9px; padding: 13px 0; font-size: .8rem }
+      .brand { font-size: 1.05rem; gap: 6px }
+      .paper { padding-left: 9px }
+      .lead { margin-top: 21px }
+      [data-intro] { font-size: 1rem }
+      .tools { margin-top: 17px; font-size: .88rem }
+      fieldset label { flex: 1 }
+      fieldset span { padding-inline: 4px; text-wrap: balance; min-height: 52px }
+      .compare, .evidence { margin-top: 14px; border-radius: 12px }
+      .panel { padding: 18px 14px }
+      h2 { font-size: 1.12rem }
+      .amount { font-size: 1.4rem }
+      .key { flex-wrap: wrap; font-size: .85rem }
+      .key > div { flex: 1 1 40% }
+      .math { flex-direction: column; align-items: start }
+      .math span { font-size: .91rem }
+      table { font-size: .84rem }
+      thead { font-size: .79rem }
+      tbody th span { display: block }
+      tbody th b { min-width: 0 }
+      th, td { padding-left: 4px }
+      td:last-child { padding-left: 10px }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <strong class="brand">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="currentColor" aria-hidden="true">
+        <path d="M1 3h10v20H1zM14 3h11v6H14zM14 12h11v11H14z"/>
+      </svg>
+      JoeDesk
+    </strong>
+    <span class="paper">Paper dashboard</span>
+    <span class="offline">Offline example</span>
+  </header>
+  <main>
+    <div class="lead">
+      <h1 data-title>How can € 35,01 be over 35 %?</h1>
+      <strong class="warning" data-warning>First stage concentrated</strong>
+    </div>
+    <p data-intro>The € 1.000,00 gross value includes OLD. The Desk measures ALP’s share against just the € 100,00 in the first stage.</p>
+
+    <div class="tools" hidden>
+      <fieldset>
+        <legend class="sr">First-stage example</legend>
+        <label><input class="sr" type="radio" name="example" value="exact"><span>Exactly 35 %</span></label>
+        <label><input class="sr" type="radio" name="example" value="over" checked><span>One cent over</span></label>
+        <label><input class="sr" type="radio" name="example" value="missing"><span>Missing BIR value</span></label>
+      </fieldset>
+      <label class="toggle"><input type="checkbox" checked>Include OLD (legacy)</label>
+      <button class="reset" type="button">
+        <svg width="17" height="17" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 3v5h5M2 8a7 7 0 1 1 1.5 5.5"/>
+        </svg>
+        Reset
+      </button>
+    </div>
+    <div class="sr" role="status" aria-atomic="true"></div>
+    <div class="compare">
+      <section class="panel">
+        <div class="line"><h2 data-total-label>Gross value</h2><strong class="amount" data-total>€ 1.000,00</strong></div>
+        <div class="chart all">
+          <div class="bar" aria-hidden="true"><i style="flex:10000"></i><i style="flex:90000"></i></div>
+          <div class="key">
+            <div><b>First stage</b><span>€ 100,00</span></div>
+            <div><b>OLD (legacy)</b><span>€ 900,00</span></div>
+          </div>
+        </div>
+        <p class="explain" data-gross-note>Gross adds absolute values, so −€ 15,00 adds € 15,00. Net exposure subtracts the short amount from the long amount.</p>
+        <div class="calculation">
+          <div class="line" data-long><b>Long (3)</b> <strong>€ 950,00</strong></div>
+          <p class="terms" data-longs>ALP (J) € 20,01 + CED € 29,99 + OLD € 900,00</p>
+          <div class="line" data-short><b>Short (3)</b> <strong>€ 50,00</strong></div>
+          <p class="terms" data-shorts>ALP (Joe) € 15,00 + BIR € 33,00 + DOT € 2,00</p>
+          <div class="line math" data-add><b>Gross value</b> <span>€ 950,00 + € 50,00 = <strong>€ 1.000,00</strong></span></div>
+          <div class="line math"><b>Net exposure</b> <span data-net>€ 950,00 − € 50,00 = <strong>+€ 900,00</strong></span></div>
+        </div>
+      </section>
+      <section class="panel">
+        <div class="line"><h2 data-scope>First stage</h2><strong class="amount" data-stage>€ 100,00</strong></div>
+        <div class="chart stage">
+          <div class="bar" aria-hidden="true"><i style="flex:3501"></i><i style="flex:3300"></i><i style="flex:2999"></i><i style="flex:200"></i></div>
+          <div class="key">
+            <div><b>ALP</b><span>€ 35,01</span></div>
+            <div><b>BIR</b><span>€ 33,00</span></div>
+            <div><b>CED</b><span>€ 29,99</span></div>
+            <div><b>DOT</b><span>€ 2,00</span></div>
+          </div>
+        </div>
+        <p class="explain" data-stage-note>The Desk combines long and short rows by symbol. The four symbol totals add up to the first-stage denominator.</p>
+        <div class="calculation">
+          <div class="line" data-largest><b>Largest ALP</b> <strong>€ 35,01 (&gt;35 %)</strong></div>
+          <p class="terms" data-alp>J € 20,01 + Joe € 15,00 = € 35,01</p>
+          <div class="line math" data-base><b>First stage</b> <span>€ 35,01 + € 33,00 + € 29,99 + € 2,00 = <strong>€ 100,00</strong></span></div>
+          <div class="line math" data-share><b>Exact share</b> <span>€ 35,01 ÷ € 100,00 = <strong>35,01 %</strong></span></div>
+          <p class="finding" data-boundary>One cent shifts from CED to ALP on J. Gross stays the same. The Desk checks for strictly more than 35 % before rounding, so it shows &gt;35 %.</p>
+        </div>
+      </section>
+    </div>
+
+    <div class="evidence">
+      <section class="panel">
+        <div class="line"><h2>Reported rows</h2><span class="count" data-count>6 open across 5 symbols</span></div>
+        <table aria-label="Synthetic open paper positions">
+          <thead><tr><th scope="col">Position</th><th scope="col">Market value</th><th scope="col">Open result</th><th scope="col">Age</th></tr></thead>
+          <tbody>
+            <tr data-cents="2000" data-move="1"><th scope="row"><b>ALP</b> J <span>Long</span></th><td>€ 20,01</td><td>+€ 3,00</td><td>2 h</td></tr>
+            <tr data-cents="-1500"><th scope="row"><b>ALP</b> Joe <span>Short</span></th><td>−€ 15,00</td><td>−€ 4,00</td><td>3 h</td></tr>
+            <tr data-cents="-3300"><th scope="row"><b>BIR</b> Joel <span>Short</span></th><td>−€ 33,00</td><td>−€ 1,00</td><td>3 days</td></tr>
+            <tr data-cents="3000" data-move="-1"><th scope="row"><b>CED</b> J <span>Long</span></th><td>€ 29,99</td><td>+€ 2,00</td><td>6 h</td></tr>
+            <tr data-cents="-200"><th scope="row"><b>DOT</b> Joe <span>Short</span></th><td>−€ 2,00</td><td>€ 0,00</td><td>1 h</td></tr>
+            <tr data-cents="90000" data-legacy><th scope="row"><b>OLD</b> Legacy <span>Long</span></th><td>€ 900,00</td><td>€ 0,00</td><td>7 days</td></tr>
+          </tbody>
+        </table>
+      </section>
+      <section class="panel results">
+        <h2>Open result</h2>
+        <p data-breadth>2 up · 2 down · 2 flat</p>
+        <div data-movers>
+          <div class="line"><b>Best ALP</b> <strong>+€ 3,00</strong></div>
+          <div class="line"><b>Worst ALP</b> <strong>−€ 4,00</strong></div>
+        </div>
+        <p class="detail">The Desk compares open results row by row. ALP on J is best and ALP on Joe is worst. Each desk reports its result separately.</p>
+        <h2 class="calculation">First-stage age</h2>
+        <div class="line" data-oldest><b>Oldest BIR (Joel)</b> <span>· 3 days</span></div>
+        <p class="detail" data-age-note>OLD has been open for seven days. Only first-stage opening times count here.</p>
+      </section>
+    </div>
+    <noscript>
+      <p class="finding">At € 20,00 on J and € 30,00 for CED, ALP totals € 35,00 out of € 100,00. Exactly 35 % gives no warning. Without OLD, gross is € 100,00 and net is € 0,00. If BIR’s market value is missing, the Desk withholds the totals, side amounts, net, ranking and warning. The counts, ages and open results still stand.</p>
+    </noscript>
+  </main>
+  <footer>Fixed, synthetic paper positions. This read-only example works offline. All values are in euros.</footer>
+  <script>
+    const find = selector => document.querySelector(selector);
+    const field = name => find(`[data-${name}]`);
+    const over = find('[value="over"]');
+    const missing = find('[value="missing"]');
+    const legacy = find('[type="checkbox"]');
+    const old = field('legacy');
+    const initial = {};
+    for (const key of ['gross-note', 'stage-note', 'age-note', 'boundary']) initial[key] = field(key).textContent;
+
+    // The table stores the inputs for exactly 35 % in cents. Only two long rows move.
+    function readRows() {
+      if (!legacy.checked) old.remove();
+      else if (!find('tbody').contains(old)) find('tbody').insertBefore(old, null);
+      return Array.from(document.querySelectorAll('tbody tr'), tr => {
+        const symbol = tr.querySelector('b').textContent;
+        const side = tr.querySelector('span').textContent;
+        const change = over.checked ? Number(tr.dataset.move || 0) : 0;
+        const cents = missing.checked && symbol === 'BIR' ? null : Number(tr.dataset.cents) + change;
+        const cell = tr.querySelector('td');
+        cell.textContent = cents === null ? '—' : money(cents);
+        if (cents === null) cell.setAttribute('aria-label', 'Market value unavailable, position update is old');
+        else cell.removeAttribute('aria-label');
+        return { symbol, side, cents, stage: tr !== old };
+      });
+    }
+
+    function decimal(size) {
+      return Math.floor(size / 100).toLocaleString('de-DE') + ',' + String(size % 100).padStart(2, '0');
+    }
+
+    function money(cents, signed = false) {
+      const sign = cents < 0 ? '−' : signed && cents > 0 ? '+' : '';
+      return sign + '€ ' + decimal(Math.abs(cents));
+    }
+
+    function chart(selector, parts) {
+      const chart = find(selector);
+      chart.hidden = !parts.length;
+      chart.querySelector('.bar').innerHTML = parts.map(([, size]) => `<i style="flex:${size}"></i>`).join('');
+      chart.querySelector('.key').innerHTML = parts.map(([label, size]) =>
+        `<div><b>${label}</b><span>${money(size)}</span></div>`).join('');
+    }
+
+    function render() {
+      const rows = readRows();
+      const incomplete = rows.some(row => row.cents === null);
+      const stage = rows.filter(row => row.stage);
+      const withOld = legacy.checked;
+      const sum = group => group.reduce((total, row) => total + Math.abs(row.cents), 0);
+      const side = name => {
+        const group = rows.filter(row => row.side === name);
+        const key = name.toLowerCase();
+        const total = incomplete ? null : sum(group);
+        field(key).querySelector('b').textContent = `${name} (${group.length})`;
+        field(key).querySelector('strong').textContent = incomplete ? '' : money(total);
+        field(key + 's').textContent = group.map(row => {
+          const label = row.symbol === 'ALP' ? name === 'Long' ? 'ALP (J)' : 'ALP (Joe)' : row.symbol;
+          return incomplete ? label : label + ' ' + money(Math.abs(row.cents));
+        }).join(incomplete ? ' · ' : ' + ');
+        return total;
+      };
+      const long = side('Long'), short = side('Short');
+      field('count').textContent = `${rows.length} open across ${new Set(rows.map(row => row.symbol)).size} symbols`;
+      field('breadth').textContent = '2 up · 2 down · ' + (withOld ? 2 : 1) + ' flat';
+      field('age-note').textContent = withOld ? initial['age-note'] : 'BIR opened first. Its opening time is independent of its market value.';
+      field('add').hidden = incomplete;
+      field('total-label').textContent = incomplete ? 'Total unavailable · missing values' : 'Gross value';
+      const status = find('[role="status"]');
+      if (incomplete) {
+        field('title').textContent = 'What if BIR’s value is missing?';
+        field('intro').textContent = 'BIR’s position update is old (position_stale). Only its market value is missing. The dash means unknown, never zero.';
+        field('warning').textContent = '';
+        field('warning').hidden = true;
+        chart('.all', []);
+        chart('.stage', []);
+        field('total').textContent = '';
+        field('stage').textContent = 'Unavailable';
+        field('gross-note').textContent = 'Without BIR’s value the Desk withholds gross, both side amounts and net exposure. It still counts each long and short.';
+        field('add').querySelector('span').textContent = '';
+        field('net').textContent = 'unavailable';
+        field('stage-note').textContent = 'One missing value leaves the first-stage total unknown. The Desk cannot rank the symbols, calculate shares or check the warning.';
+        field('largest').textContent = '';
+        field('alp').textContent = '';
+        field('base').textContent = '';
+        field('share').textContent = '';
+        field('boundary').textContent = 'BIR still has a side, an opening time and a separately reported open result. It remains the oldest first-stage row and one of the two with a loss.';
+        status.textContent = `BIR value missing. ${rows.length} open. Totals and ranking unavailable.`;
+        return;
+      }
+
+      const gross = long + short, base = sum(stage);
+      const symbols = new Map();
+      for (const { symbol, cents } of stage) symbols.set(symbol, (symbols.get(symbol) || 0) + Math.abs(cents));
+      const [largest, size] = [...symbols].sort((a, b) => b[1] - a[1])[0];
+      // Compare integer products before formatting the whole-percent Desk label.
+      const warn = size * 100 > base * 35;
+      const hundredths = size * 10000 / base; // Exact for the fixed €100 first stage.
+      const share = decimal(hundredths) + ' %';
+      const rounded = Math.round(hundredths / 100);
+      const label = (warn && rounded === 35 ? '>' : '') + rounded + ' %';
+      const warning = warn ? withOld ? 'First stage concentrated' : 'Concentrated' : '';
+      field('title').textContent = warn ? `How can ${money(size)} be over 35 %?` : 'What happens at exactly 35 %?';
+      field('intro').textContent = withOld
+        ? `The ${money(gross)} gross value includes OLD. The Desk measures ALP’s share against just the ${money(base)} in the first stage.`
+        : `All five rows belong to the first stage. Its ${money(base)} total is also the gross value, and the two sides balance.`;
+      field('warning').textContent = warning;
+      field('warning').hidden = !warn;
+      field('total').textContent = money(gross);
+      field('stage').textContent = money(base);
+      chart('.all', withOld ? [['First stage', base], ['OLD (legacy)', gross - base]] : [['First stage', base]]);
+      chart('.stage', [...symbols]);
+      field('gross-note').textContent = initial['gross-note'];
+      field('stage-note').textContent = initial['stage-note'];
+      field('add').querySelector('span').innerHTML = `${money(long)} + ${money(short)} = <strong>${money(gross)}</strong>`;
+      field('net').innerHTML = `${money(long)} − ${money(short)} = <strong>${money(long - short, true)}</strong>`;
+      field('largest').innerHTML = `<b>Largest ${largest}</b> <strong>${money(size)} (${label})</strong>`;
+      const [j, joe] = stage.filter(row => row.symbol === largest);
+      field('alp').textContent = `J ${money(j.cents)} + Joe ${money(Math.abs(joe.cents))} = ${money(size)}`;
+      const terms = [...symbols.values()].map(value => money(value)).join(' + ');
+      field('base').innerHTML = `<b>First stage</b> <span>${terms} = <strong>${money(base)}</strong></span>`;
+      field('share').innerHTML = `<b>Exact share</b> <span>${money(size)} ÷ ${money(base)} = <strong>${share}</strong></span>`;
+      field('boundary').textContent = warn ? initial.boundary
+        : 'No warning at exactly 35 %. The Desk tests for strictly more than 35 % before rounding. Compare “One cent over” to see what changes.';
+      status.textContent = `Gross ${money(gross)}. ALP ${share}. ${warning || 'No warning'}.`;
+    }
+    function reset() {
+      over.checked = true;
+      legacy.checked = true;
+      render();
+    }
+    for (const input of document.querySelectorAll('input')) input.onchange = render;
+    find('button').onclick = reset;
+    reset();
+    find('.tools').hidden = false;
+  </script>
+</body>
+</html>
