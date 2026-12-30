@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { valid } from '../scripts/browser/board.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+// Package CI reaches this file through ui-modules.mjs → position-claims.mjs.
+import './desk-browser-regressions.mjs';
 
 const { positionsHtml } = await import('../public/joe/desk.js');
 const { openSummary } = await builders('desk.js', ['openSummary']);
