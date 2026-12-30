@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Curve keyboard practice · JoeDesk</title>
+  <style>
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    :root {
+      --ink: #172f32;
+      --muted: #4c6365;
+      --rule: #cddbd6;
+      --teal: #09685f;
+      --tint: #e9f6f1;
+      --rust: #a53b0e;
+      --paper: #f7f8f4;
+      font: 100%/1.5 system-ui, sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+      font-variant-numeric: tabular-nums;
+    }
+    body { width: min(70rem, 92%); margin: 0 auto 3rem }
+    header, .brand, .offline, .headline, .label, .reset { display: flex; align-items: center }
+    header {
+      gap: 1rem;
+      padding: 1.1rem 0;
+      border-bottom: 1px solid var(--rule);
+      font-size: .9rem;
+      color: var(--muted);
+    }
+    .brand { gap: .55rem; font-size: 1.125rem; font-weight: 750; letter-spacing: -.04em; color: var(--ink) }
+    .path { border-left: 1px solid var(--rule); padding-left: 1rem }
+    .offline { gap: .5rem; margin-left: auto }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: clamp(2rem, 4vw, 2.8rem); line-height: 1.1; letter-spacing: -.045em; margin: .65em 0 .25em }
+    .lead { font-size: 1.1rem; color: var(--muted); margin-bottom: 1.4rem }
+    .lead strong { color: var(--ink) }
+    .columns { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(23rem, 1fr); gap: 3rem; align-items: start }
+    .practice {
+      background: white;
+      border: 1px solid var(--rule);
+      border-radius: 1.1rem;
+      padding: 1.25rem;
+      box-shadow: 0 4px 14px #10352b08;
+    }
+    .start { font-size: .94rem }
+    .instructions, .data, .reference p { color: var(--muted); font-size: .9rem }
+    .instructions { margin: .25rem 0 1rem }
+    button {
+      font: inherit;
+      color: inherit;
+      background: white;
+      border: 1px solid #adbfbb;
+      border-radius: .6rem;
+      cursor: pointer;
+      min-height: 46px;
+      touch-action: manipulation;
+    }
+    button:focus-visible { outline: 3px solid #234bc6; outline-offset: 3px }
+    .target { display: block; width: 100%; padding: .8rem 1rem; text-align: left; margin-bottom: .85rem }
+    .target[aria-pressed="true"] { border-color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal); background: #f6fcf9 }
+    .headline { justify-content: space-between; gap: .25rem .75rem; flex-wrap: wrap }
+    .label { gap: .5rem; font-weight: 700 }
+    .label::before {
+      content: "";
+      width: 1rem;
+      height: 1rem;
+      border: 1.5px solid #748987;
+      border-radius: 50%;
+    }
+    [aria-pressed="true"] .label::before { border-color: var(--teal); background: var(--teal); box-shadow: inset 0 0 0 3px white }
+    .reading { color: var(--rust); font-size: 1.125rem; font-weight: 700 }
+    .reading.empty { font-size: .9rem; font-weight: 500; color: var(--muted) }
+    .follow { font-size: .8rem; font-weight: 600; color: var(--muted); margin-left: .5rem }
+    .follow.on { color: var(--teal) }
+    .graph, .track { position: relative; display: block; color: var(--muted); font-size: .8rem }
+    .graph {
+      margin: 1.25rem 1.4rem 1.8rem 3.8rem;
+      height: 7rem;
+      background: linear-gradient(to right, #dce8e5 1px, transparent 1px) left / 16.66667% 100%,
+        linear-gradient(to bottom, var(--rule) 1px, transparent 1px) top / 100% 50%;
+      box-shadow: inset -1px -1px var(--rule);
+    }
+    .graph svg, .track svg { width: 100%; height: 100%; display: block; overflow: visible }
+    polyline { fill: none; stroke: var(--teal); stroke-width: 3; vector-effect: non-scaling-stroke }
+    .price, .tick { position: absolute; white-space: nowrap }
+    .price { right: calc(100% + .65rem); transform: translateY(-50%) }
+    .tick { top: calc(100% + .45rem); transform: translateX(-50%) }
+    .cursor { position: absolute; top: 0; height: 100%; border-left: 2px dashed var(--rust); transform: translateX(-1px) }
+    .point {
+      position: absolute;
+      left: -1px;
+      transform: translate(-50%, -50%);
+      width: .9rem;
+      height: .9rem;
+      background: var(--rust);
+      border-radius: 50%;
+      border: 2px solid white;
+      box-shadow: 0 0 0 1px var(--rust);
+    }
+    .track {
+      margin: .8rem 1.4rem 1.8rem;
+      height: 2.6rem;
+      background: repeating-linear-gradient(90deg, #d1deda 0 1px, transparent 1px 5.55556%), #edf2ef;
+      box-shadow: inset -1px 0 #d1deda;
+    }
+    .track polyline { stroke: #607e79; stroke-width: 1.5 }
+    .band {
+      position: absolute;
+      inset-block: -2px;
+      border: 2px solid var(--teal);
+      border-radius: 4px;
+      background: #36b69933;
+      display: grid;
+      place-items: center;
+    }
+    .band::after { content: ""; width: .45rem; height: .9rem; border-inline: 3px solid var(--teal) }
+    .keys { display: grid; grid-template-columns: repeat(6, auto); gap: .55rem; margin: 1.1rem 0 .9rem }
+    .keys button { font-size: .9rem; font-weight: 650; box-shadow: 0 2px #cddbd6; padding: .4rem }
+    .keys .reset { justify-content: center; gap: .3rem; color: var(--teal); border-color: transparent; box-shadow: none }
+    @media (hover: hover) {
+      button:hover, .keys button:hover { border-color: var(--teal); background: var(--tint) }
+    }
+    .keys button:active { background: var(--teal); color: white; box-shadow: none }
+    .result { min-height: 4.3rem; display: flex; align-items: center; padding: .65rem 1rem; border-radius: .6rem; background: var(--tint); font-size: .96rem }
+    .data { margin-top: .8rem; font-size: .83rem }
+    h2 { font-size: 1.35rem; letter-spacing: -.025em; margin-bottom: .35rem }
+    table { border-collapse: collapse; width: 100%; margin: .85rem 0; text-align: left; font-size: .93rem }
+    th, td { padding: .55rem .4rem .55rem 0; border-bottom: 1px solid var(--rule) }
+    th:last-child, td:last-child { padding-right: 0 }
+    thead th { color: var(--teal); border-bottom-color: #93aca7 }
+    tbody th { font-weight: 650 }
+    td span { display: block; font-size: .88rem; color: var(--muted) }
+    .challenge { border-left: 3px solid var(--rust); margin-top: 1.25rem; padding-left: 1rem }
+    .challenge h2 { font-size: 1.05rem; color: var(--rust) }
+    @media (max-width: 70rem) {
+      .columns { gap: 2rem }
+      .keys { grid-template-columns: repeat(3, 1fr) }
+    }
+    @media (max-width: 58rem) {
+      body { max-width: 40rem }
+      .columns { grid-template-columns: 1fr }
+      .paper { display: none }
+    }
+    @media (max-width: 32rem) {
+      body { width: calc(100% - 1.75rem) }
+      header { gap: .65rem; padding: .8rem 0; font-size: .8rem }
+      .path { padding-left: .65rem }
+      .offline svg { display: none }
+      h1 { font-size: clamp(1.55rem, 7.4vw, 1.8rem) }
+      .lead { margin-bottom: 1rem; font-size: .95rem }
+      .practice { padding: .8rem }
+      .start, .instructions, .result, .headline, .keys button, table { font-size: .86rem }
+      .target { padding: .7rem .6rem }
+      .headline { gap: .25rem }
+      .label { gap: .35rem }
+      .reading { font-size: .96rem }
+      .follow { display: block; margin: 0; text-align: right }
+      .graph { height: 5rem; margin-left: 3.4rem }
+      .graph, .track { font-size: .75rem }
+      .keys { margin: .85rem 0 }
+      .keys button { padding: .25rem }
+      .result { min-height: 5rem; padding: .5rem .75rem }
+      td span { font-size: .8rem }
+    }
+    @media (forced-colors: active) {
+      [aria-pressed="true"] .label::before { outline: 2px solid ButtonText; outline-offset: 2px }
+      .point, .band, .cursor { border-color: ButtonText }
+      polyline, .track polyline { stroke: ButtonText }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="brand">
+      <svg width="30" height="30" viewBox="0 0 30 30" aria-hidden="true">
+        <rect width="30" height="30" rx="8" fill="#09685f"/>
+        <path d="M6 20l6-7 5 4 7-9" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="24" cy="8" r="2.5" fill="#ffca86"/>
+      </svg>
+      JoeDesk
+    </span>
+    <span class="path"><span class="paper">Paper dashboard &nbsp; / &nbsp; </span>Results → Curve</span>
+    <span class="offline">
+      <svg width="22" height="16" viewBox="0 0 22 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <rect x="1" y="1" width="20" height="14" rx="3"/>
+        <path d="M4 5h14M4 8h14" stroke-dasharray="2 2"/><path d="M7 11h8"/>
+      </svg>
+      Offline
+    </span>
+  </header>
+  <main>
+    <h1>Curve keyboard practice</h1>
+    <p class="lead"><strong>Page Up</strong> goes <strong>earlier</strong> on the plot and moves the window <strong>later</strong> on the slider.</p>
+    <div class="columns">
+      <section class="practice" aria-label="Try the keys">
+        <p class="start"><strong>Starting view</strong> · 10:30–11:00 · Follow off · Plot at 10:45 (€4,945)</p>
+        <noscript><p>Read the outcomes for this view below. Enable JavaScript to try the keys.</p></noscript>
+        <div class="interactive" hidden>
+          <p class="instructions">Tab to a target or tap it, then press or tap a key. Each key or target switch starts from this view.</p>
+          <button type="button" class="target plot" aria-pressed="true" aria-keyshortcuts="PageUp PageDown Home End Shift+ArrowLeft">
+            <span class="headline">
+              <span class="label">Main plot</span>
+              <span class="reading"></span>
+            </span>
+            <span class="graph" aria-hidden="true">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline/></svg>
+              <span class="price" style="top:0"></span>
+              <span class="price" style="top:50%"></span>
+              <span class="price" style="top:100%"></span>
+              <span class="tick" style="left:0"></span>
+              <span class="tick" style="left:50%"></span>
+              <span class="tick" style="left:100%"></span>
+              <span class="cursor"><span class="point"></span></span>
+            </span>
+          </button>
+          <button type="button" class="target slider" aria-pressed="false" aria-keyshortcuts="PageUp PageDown Home End Shift+ArrowLeft">
+            <span class="headline">
+              <span class="label">Shown window</span>
+              <span><strong class="interval"></strong> <span class="follow"></span></span>
+            </span>
+            <span class="track" aria-hidden="true">
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none"><polyline/></svg>
+              <span class="band"></span>
+              <span class="tick" style="left:0">10:00</span>
+              <span class="tick" style="left:33.33333%">10:30</span>
+              <span class="tick" style="left:66.66667%">11:00</span>
+              <span class="tick" style="left:100%">11:30</span>
+            </span>
+          </button>
+          <div class="keys" role="group">
+            <button type="button" data-key="PageUp">Page Up</button>
+            <button type="button" data-key="PageDown">Page Down</button>
+            <button type="button" data-key="Home">Home</button>
+            <button type="button" data-key="End">End</button>
+            <button type="button" data-key="Shift+ArrowLeft">Shift + Left</button>
+            <button type="button" class="reset">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M2 2v5h5M2 7a6 6 0 1 1 1 5"/>
+              </svg>
+              Reset
+            </button>
+          </div>
+          <p class="result" role="status" aria-live="polite" aria-atomic="true"></p>
+        </div>
+        <p class="data">Desk J · 91 synthetic readings, one per minute from €4,900 to €4,990.<br>14 October 2026 · 10:00–11:30 Vienna time · 90 minutes</p>
+      </section>
+
+      <section class="reference" aria-label="Key comparison">
+        <h2>Same key, different focus</h2>
+        <p>Focus the middle of the Shown window slider, between the two edge handles. Follow turns on when the window reaches 11:30.</p>
+        <table>
+          <thead>
+            <tr><th scope="col">Key</th><th scope="col">Main plot</th><th scope="col">Shown window</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Page Up</th><td>Earlier point <span>10:35</span></td><td>Later window <span>11:00–11:30</span></td></tr>
+            <tr><th scope="row">Page Down</th><td>Later point <span>10:55</span></td><td>Earlier window <span>10:00–10:30</span></td></tr>
+            <tr><th scope="row">Home</th><td>First point <span>10:30</span></td><td>Oldest window <span>10:00–10:30</span></td></tr>
+            <tr><th scope="row">End</th><td>Last point <span>11:00</span></td><td>Newest window <span>11:00–11:30</span></td></tr>
+            <tr><th scope="row">Shift + Left</th><td>Pan earlier <span>10:27–10:57</span></td><td>Narrow <span>10:35–10:55</span></td></tr>
+          </tbody>
+        </table>
+        <p>On this plot, Page Up and Page Down move 10 of 31 stops, or 10 minutes. The step is 10 stops or a tenth of the visible stops rounded up, whichever is larger. It stops at either edge. The slider moves by one window width, 30 minutes here.</p>
+        <div class="challenge">
+          <h2>Find the newest window</h2>
+          <p>Try End on the plot, then on Shown window. Look for 11:00–11:30 and Follow on. Can you reach the same window with Page Up?</p>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script>
+    (() => {
+      const find = selector => document.querySelector(selector);
+      const plot = find('.plot'), slider = find('.slider');
+      const keys = new Map(Array.from(document.querySelectorAll('[data-key]'), button => [button.dataset.key, button]));
+      const readings = Array.from({ length: 91 }, (_, minute) => ({
+        minute, euros: 4900 + minute,
+        time: (10 + Math.floor(minute / 60)) + ':' + String(minute % 60).padStart(2, '0')
+      }));
+      const last = readings.length - 1;
+      const money = i => '€' + readings[i].euros.toLocaleString('en-GB');
+      const time = i => readings[i].time;
+      const position = (value, low, high) => 100 * (value - low) / (high - low);
+
+      // Both lines and the cursor share the same time and money scales.
+      function draw(line, from, to, point) {
+        const x = row => position(row.minute, from, to);
+        const y = row => position(row.euros, readings[to].euros, readings[from].euros);
+        const rows = readings.slice(from, to + 1);
+        line.setAttribute('points', rows.map(row => x(row) + ',' + y(row)).join(' '));
+        if (point != null) {
+          find('.cursor').style.left = x(readings[point]) + '%';
+          find('.point').style.top = y(readings[point]) + '%';
+        }
+      }
+      draw(find('.track polyline'), 0, last);
+
+      let target = plot;
+      // Each trial starts here, even when comparing two successive keys.
+      function replay(key, reset = false) {
+        const inspecting = target === plot;
+        let from = 30, to = 60, point = inspecting ? 45 : null;
+        const width = to - from;
+        let change = '';
+        if (key === 'Shift+ArrowLeft') {
+          if (inspecting) {
+            from -= width / 10;
+            to -= width / 10;
+            change = 'panned 3 minutes earlier';
+          } else {
+            const middle = (from + to) / 2;
+            from = middle - width / 3;
+            to = middle + width / 3;
+            change = 'narrowed the window to 20 minutes';
+          }
+        } else if (key && inspecting) {
+          const step = Math.max(10, Math.ceil((width + 1) / 10));
+          if (key === 'PageUp') point = Math.max(from, point - step);
+          if (key === 'PageDown') point = Math.min(to, point + step);
+          if (key === 'Home') point = from;
+          if (key === 'End') point = to;
+          change = { PageUp: 'moved 10 readings earlier to', PageDown: 'moved 10 readings later to',
+            Home: 'selected the first visible point at', End: 'selected the last visible point at' }[key];
+        } else if (key) {
+          if (key === 'PageUp') from = Math.min(last - width, from + width);
+          if (key === 'PageDown') from = Math.max(0, from - width);
+          if (key === 'Home') from = 0;
+          if (key === 'End') from = last - width;
+          to = from + width;
+          change = { PageUp: 'moved the window 30 minutes later', PageDown: 'moved the window 30 minutes earlier',
+            Home: 'found the oldest window', End: 'found the newest window' }[key];
+        }
+
+        const interval = time(from) + '–' + time(to);
+        const follow = to === last ? 'Follow on' : 'Follow off';
+        const reading = inspecting ? time(point) + ' · ' + money(point) : 'No point selected';
+        const name = target.querySelector('.label').textContent;
+        plot.setAttribute('aria-pressed', String(inspecting));
+        slider.setAttribute('aria-pressed', String(!inspecting));
+        find('.keys').setAttribute('aria-label', 'Keys for ' + name);
+        find('.reading').textContent = reading;
+        find('.reading').classList.toggle('empty', !inspecting);
+        find('.interval').textContent = interval;
+        find('.follow').textContent = follow;
+        find('.follow').classList.toggle('on', to === last);
+        find('.cursor').hidden = !inspecting;
+        draw(find('.graph polyline'), from, to, point);
+        const ticks = [from, (from + to) / 2, to];
+        document.querySelectorAll('.graph .tick').forEach((tick, i) => { tick.textContent = time(ticks[i]); });
+        document.querySelectorAll('.price').forEach((label, i) => { label.textContent = money(ticks[2 - i]); });
+        find('.band').style.left = position(from, 0, last) + '%';
+        find('.band').style.width = position(to - from, 0, last) + '%';
+
+        let message = (reset ? 'Reset. ' : '') + name + ' selected. ' + (inspecting ? reading : interval + ', ' + follow);
+        if (key) {
+          const action = keys.get(key).textContent + ' ' + change;
+          message = inspecting && key !== 'Shift+ArrowLeft' ? action + ' ' + reading
+            : action + '. Showing ' + interval + ', ' + follow;
+        }
+        find('.result').textContent = message + '.';
+      }
+
+      for (const control of [plot, slider]) {
+        control.addEventListener('focus', () => {
+          if (target === control) return;
+          target = control;
+          replay();
+        });
+        control.addEventListener('click', () => control.focus({ preventScroll: true }));
+        control.addEventListener('keydown', event => {
+          if (event.target !== control || document.activeElement !== control || event.defaultPrevented ||
+              event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+          const key = (event.shiftKey ? 'Shift+' : '') + event.key;
+          if (!keys.has(key)) return;
+          event.preventDefault();
+          replay(key);
+        });
+      }
+      for (const [key, button] of keys) button.addEventListener('click', () => replay(key));
+      find('.reset').addEventListener('click', () => {
+        target = plot;
+        replay(null, true);
+        plot.focus();
+      });
+      replay();
+      find('.interactive').hidden = false;
+    })();
+  </script>
+</body>
+</html>
