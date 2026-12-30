@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fixture, preflightSnapshot, valid } from '../scripts/browser/board.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+// Include mounted Positions updates in the package UI selection.
+import './desk-live-patch.mjs';
 
 const { positionsHtml } = await import('../public/joe/desk.js');
 const { openSummary } = await builders('desk.js', ['openSummary']);
