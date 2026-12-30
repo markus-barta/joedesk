@@ -141,7 +141,7 @@ function checkRunners(workflow, name) {
   assert.ok(!triggers.includes('pull_request_target'), `${name}: pull_request_target is forbidden`);
   assert.ok(workflow.jobs && Object.keys(workflow.jobs).length, `${name}: jobs required`);
   for (const [id, job] of Object.entries(workflow.jobs)) {
-    if (name === 'ci.yml' && ['docker', 'release-set'].includes(id)) {
+    if (name === 'ci.yml' && ['docker', 'release-set', 'publish'].includes(id)) {
       assert.equal(job['runs-on'], 'ubuntu-latest', `${name}/${id} must always run hosted`);
     } else {
       assert.equal(job['runs-on'], GUARDED_RUNNER, `${name}/${id}: exact fork-safe, opt-in runner expression required`);
@@ -157,9 +157,9 @@ for (const [name, workflow] of workflows) test(`workflow ${name}: only guarded s
   checkRunners(workflow, name);
 });
 
-test('only docker and release-set in ci.yml require a fixed hosted runner', () => {
+test('only docker, release-set and publish in ci.yml require a fixed hosted runner', () => {
   const fixture = (id, runner) => JSON.stringify({ on: 'push', jobs: { [id]: { 'runs-on': runner } } });
-  for (const id of ['docker', 'release-set']) {
+  for (const id of ['docker', 'release-set', 'publish']) {
     const hosted = fixture(id, 'ubuntu-latest');
     assert.doesNotThrow(() => runnerPolicy(hosted, 'ci.yml'));
     assert.throws(() => runnerPolicy(hosted, 'other.yml'), /exact fork-safe/);
@@ -211,11 +211,12 @@ const ci = workflows.get('ci.yml'), nightly = workflows.get('results-nightly.yml
 const browser = ci.jobs.browser;
 const runBrowser = "steps.paths.outputs.skip != 'true'";
 
-test('CI actions are pinned and no job can override read-only workflow permissions', () => {
+test('CI actions are pinned and only the release publisher can write packages', () => {
   for (const [name, workflow] of workflows) {
     assert.deepEqual(workflow.permissions, { contents: 'read' }, name);
     for (const [id, job] of Object.entries(workflow.jobs)) {
-      assert.equal(job.permissions, undefined, `${name}/${id}: unexpected permission override`);
+      const publisher = name === 'ci.yml' && id === 'publish';
+      assert.deepEqual(job.permissions, publisher ? { contents: 'read', packages: 'write' } : undefined, `${name}/${id}`);
       for (const step of job.steps) {
         if (step.uses) assert.match(step.uses, /^[\w.-]+\/[\w.-]+@[a-f0-9]{40}$/, `${name}/${id}: pin action to a full commit`);
       }
@@ -303,8 +304,62 @@ test('release-set requires all three successful jobs and verifies the downloaded
   assert.ok(job.steps.indexOf(download) < job.steps.indexOf(verify) && job.steps.indexOf(verify) < job.steps.indexOf(upload));
 });
 
+test('release detection compares a merge with its first parent and requires both version and sequence to advance', async t => {
+  const { docker } = ci.jobs, detect = docker.steps.find(step => step.id === 'release');
+  const checkout = docker.steps.find(step => step.uses?.startsWith('actions/checkout@'));
+  assert.equal(checkout.with['fetch-depth'], "${{ github.event_name == 'push' && 2 || 1 }}");
+  assert.equal(docker.outputs.release_version, '${{ steps.release.outputs.version }}');
+  const dir = scratch('joed-release-merge-');
+  t.after(() => discard(dir, 'release merge fixture'));
+  mkdirSync(join(dir, 'release'));
+  copyFileSync(new URL('../release/versioning.mjs', import.meta.url), join(dir, 'release/versioning.mjs'));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', ...args],
+    { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  function commit(release, ...parents) {
+    writeFileSync(join(dir, 'release.json'), JSON.stringify(release));
+    git('add', 'release.json');
+    return git('commit-tree', git('write-tree'), '-m', 'fixture', ...parents.flatMap(id => ['-p', id]));
+  }
+  const prior = { version_scheme: 'inspr-calver-3', release_channel: 'stable', version: '261201000000.0.0', release_sequence: 90 };
+  const next = { ...prior, version: '261202000000.0.0', release_sequence: 91 };
+  const base = commit(prior), head = commit(next, base);
+  for (const [current, parents, expected] of [
+    [next, [base, head], `version=${next.version}\n`],
+    [{ ...next, note: 'ordinary' }, [head], ''],
+    [prior, [head], ''],
+    [{ ...next, version: prior.version }, [base], ''],
+    [{ ...prior, version: next.version }, [base], ''],
+  ]) {
+    const sha = commit(current, ...parents), output = join(dir, sha);
+    const result = await workflowShell(detect.run, { ...process.env, GITHUB_SHA: sha, GITHUB_OUTPUT: output }, dir);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(readFileSync(output, 'utf8'), expected);
+  }
+});
+
+test('only a new main push can publish the checked OCI artifact after release-set succeeds', () => {
+  const { publish, docker } = ci.jobs;
+  assert.deepEqual(publish.needs, ['docker', 'release-set']);
+  assert.equal(publish.if, "github.event_name == 'push' && github.ref == 'refs/heads/main' && " +
+    "github.repository == 'markus-barta/joedesk' && needs.docker.outputs.release_version != ''");
+  const build = docker.steps.find(step => step.run?.includes('docker buildx build'));
+  assert.equal(build.env.RELEASE_VERSION, docker.outputs.release_version);
+  assert.ok(build.run.includes('--label "org.opencontainers.image.version=$RELEASE_VERSION"'));
+  assert.ok(build.run.includes('--label "org.opencontainers.image.revision=$GITHUB_SHA"'));
+  const [, download, login, push] = publish.steps;
+  assert.equal(download.with.name, 'joedesk-oci-image');
+  assert.match(login.uses, /^docker\/login-action@/);
+  assert.deepEqual(login.with, { registry: 'ghcr.io', username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' });
+  assert.equal(push.env.VERSION, '${{ needs.docker.outputs.release_version }}');
+  assert.ok(push.run.includes('ghcr.io/markus-barta/joedesk:$VERSION'));
+  assert.ok(push.run.includes('oci-archive:first.oci.tar'));
+  assert.ok(push.run.includes('--preserve-digests'));
+  assert.ok(push.run.includes('container-version put joe-board'));
+});
+
 test('browser is one required job and a server-only skip gates the suite without renaming the check', () => {
-  assert.deepEqual(Object.keys(ci.jobs), ['package', 'browser', 'docker', 'release-set']);
+  assert.deepEqual(Object.keys(ci.jobs), ['package', 'browser', 'docker', 'release-set', 'publish']);
   assert.equal(browser.needs, undefined);
   assert.equal(browser.if, undefined);
   assert.equal(browser.strategy, undefined);
@@ -427,7 +482,8 @@ test('CI preserves push/PR triggers, offers manual dispatch and keeps host packa
     assert.equal(result.status, 0, result.stderr);
     assert.equal(readFileSync(output, 'utf8'), `TMPDIR=${dir}\nTMP=${dir}\nTEMP=${dir}\nNPM_CONFIG_CACHE=${dir}/npm-cache\n`);
     const checkouts = job.steps.filter(step => step.uses?.startsWith('actions/checkout@'));
-    assert.ok(checkouts.length, `${id}: checkout required`);
+    if (id === 'publish') assert.equal(checkouts.length, 0, 'the publisher only needs the verified artifact');
+    else assert.ok(checkouts.length, `${id}: checkout required`);
     for (const step of checkouts) {
       assert.equal(step.with.clean, true, `${id}: clean checkout required`);
       assert.equal(step.with['persist-credentials'], false, `${id}: checkout must not persist credentials`);

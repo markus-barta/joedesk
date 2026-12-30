@@ -60,6 +60,20 @@ function put(m, path, value) {
   obj[last] = value;
 }
 
+test('published release-set hashes cover contracts/ and the exact release/contracts.json bytes', () => {
+  const entries = [...fixtureBlobs.keys()].filter(name => name.startsWith('contracts/')).sort().map(path => {
+    const bytes = fixtureBlobs.get(path);
+    return { path, size: bytes.length, sha256: sha256(bytes) };
+  });
+  const declaration = fixtureBlobs.get('release/contracts.json'), published = goodFixture.contracts;
+  // Complement the set, revision and participant pins in test/release.mjs with the published byte hash from T100.
+  assert.equal(published.contracts_json_sha256, '2d1285a27a74db80df8d843aec98209a6376dd2ea0b742800ad95e073e14c973');
+  assert.equal(published.contracts_json_sha256, sha256(declaration));
+  assert.equal(published.manifest_revision, JSON.parse(fixtureBlobs.get('contracts/manifest.json')).revision);
+  assert.equal(published.contract_set_sha256, sha256(JSON.stringify(entries)));
+  assert.equal(published.contract_set_sha256, JSON.parse(declaration).contract_set_sha256);
+});
+
 test('release-set good fixture verifies the exact commit and stable key order; PR merge is the source', () => {
   const m = good();
   assert.equal(verifyReleaseSet(m, { root, commit }), m);
