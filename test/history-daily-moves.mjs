@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 import { builders } from './fixtures/preview-dom.mjs';
 
+// Package CI discovers these Account daily summary tests through test/desk-session.mjs.
+import './account-daily-cadence.mjs';
+import './account-daily-change.mjs';
+import './account-day-averages.mjs';
+
 const { DESK_IDS, toColumns, transferables, windowDailyMoves } = await import('../public/joe/history-model.js');
 const start = Date.parse('2026-10-10T12:00:00Z');
 const at = day => start + day * 864e5;

@@ -5,6 +5,11 @@ import { panelState } from '../contracts/panel-state.mjs';
 import { builders } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
+// Package CI discovers these Account chart tests through test/desk-session.mjs.
+import './account-window.mjs';
+import './account-from-high.mjs';
+import './account-max-drawdown.mjs';
+
 const { DESK_IDS, GAP_MS, observedInterval, toColumns, transferables, windowDrawdown } = await import('../public/joe/history-model.js');
 const start = Date.parse('2026-10-14T16:00:00Z');
 const at = minute => start + minute * 60000;
