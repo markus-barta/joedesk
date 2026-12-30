@@ -144,17 +144,99 @@ if (JSON.stringify([...serverModules].sort()) !== JSON.stringify([...UI_MODULES]
 const shipped = publicFiles.filter(name => /^joe\/[^/]+\.(m?js|css|html)$/.test(name)).map(name => name.slice(4));
 const unlisted = shipped.filter(name => !STATIC_ROUTES.includes(name));
 if (unlisted.length) fail(`public/joe files without a route or check: ${unlisted.join(", ")}`);
-const maps = [...markup.matchAll(/<script\b[^>]*\stype\s*=\s*(["'])importmap\1[^>]*>/gi)];
+
+// Only inspect the shell's startup tags. Consume quoted attributes on every
+// tag and skip raw text even inside templates, where it can mimic </template>.
+function startupTags(html) {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const attributes = /\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?|\s*\/?>/y;
+  const result = [];
+  let depth = 0, tag;
+  while ((tag = tags.exec(html))) {
+    if (!tag[2]) continue; // comment
+    const name = tag[2].toLowerCase();
+    if (name === "template") {
+      depth = tag[1] ? Math.max(0, depth - 1) : depth + 1;
+      continue;
+    }
+    if (tag[1]) continue;
+    let body;
+    if (["script", "style", "title", "textarea", "noscript"].includes(name)) {
+      const end = new RegExp(`</${name}\\s*>`, "gi");
+      end.lastIndex = tags.lastIndex;
+      const close = end.exec(html);
+      if (!close) break;
+      body = html.slice(tags.lastIndex, close.index);
+      tags.lastIndex = end.lastIndex;
+    }
+    if (depth || !["base", "link", "script"].includes(name)) continue;
+    // Read consecutive attributes, keeping the first value so the import
+    // map checks still take precedence over later shell diagnostics.
+    const attrs = Object.create(null);
+    attributes.lastIndex = 1 + name.length;
+    let attr, problem;
+    while ((attr = attributes.exec(tag[0])) && attr[1]) {
+      const key = attr[1].toLowerCase();
+      if (key in attrs) problem = "duplicate attributes";
+      else attrs[key] = attr[2] ?? attr[3] ?? attr[4] ?? "";
+    }
+    if (!attr) problem = "invalid attributes";
+    result.push({ name, attrs, at: tag.index, body, problem, url: name === "script" ? attrs.src : attrs.href });
+  }
+  return result;
+}
+
+const startup = startupTags(indexHtml);
+const maps = startup.filter(tag => tag.name === "script" && tag.attrs.type?.toLowerCase() === "importmap");
 if (maps.length !== 1) fail("index.html needs exactly one import map");
-const importMap = parseJSON(markup.match(/<script type="importmap">([\s\S]*?)<\/script>/)?.[1] ?? "null", "index.html import map");
+if ("src" in maps[0].attrs) fail("index.html import map must be inline");
+const importMap = parseJSON(maps[0].body, "index.html import map");
 if (!importMap?.imports) fail("index.html needs an import map");
 const versioned = [...UI_MODULES, ...VENDOR_FILES, "time.mjs", "market-calendar.json", ...CONTRACT_MODULES.map(name => `contracts/${name}`)];
 for (const name of versioned) {
   if (importMap.imports[`/joe/${name}`] !== `/joe/${name}?v=${pkg.version}`) fail(`import map must pin /joe/${name} to version ${pkg.version}`);
 }
 if (Object.keys(importMap.imports).length !== versioned.length) fail("import map lists an unknown module");
-for (const asset of ["app.css", "app.js"]) {
-  if (!markup.includes(`./${asset}?v=${pkg.version}`)) fail(`index.html must load ./${asset}?v=${pkg.version}`);
+
+const invalid = startup.find(tag => tag.problem);
+if (invalid) fail(`index.html <${invalid.name}> has ${invalid.problem}`);
+const bases = startup.filter(tag => tag.name === "base");
+if (bases.length !== 1 || bases[0].attrs.href !== "/joe/" ||
+    startup.some(tag => tag.at < bases[0].at && tag.url && !/^(?:[a-z][\w+.-]*:|[\/#])/i.test(tag.url.trim()))) {
+  fail('index.html needs one <base href="/joe/"> before relative loads');
+}
+
+function startupAsset(name, file) {
+  const url = `./${file}?v=${pkg.version}`;
+  // Also count stale or unversioned copies of the same asset.
+  const matches = startup.filter(tag => {
+    if (tag.name !== name || !tag.url) return false;
+    const [path] = tag.url.trim().split(/[?#]/, 1);
+    return path === file || path.endsWith(`/${file}`);
+  });
+  if (!matches.some(tag => tag.url === url)) fail(`index.html must load ${url}`);
+  if (matches.length !== 1) fail(`index.html needs exactly one ${file} ${name}`);
+  return matches[0];
+}
+const css = startupAsset("link", "app.css").attrs;
+if (css.rel?.trim().toLowerCase() !== "stylesheet" || "disabled" in css ||
+    (css.type && css.type.toLowerCase() !== "text/css") ||
+    (css.media && !["all", "screen"].includes(css.media.trim().toLowerCase()))) {
+  fail("index.html needs an enabled app.css stylesheet link");
+}
+const versionScript = startupAsset("script", "joe-version.js");
+const classic = versionScript.attrs;
+if (!("defer" in classic) || "async" in classic || "nomodule" in classic ||
+    !["", "text/javascript", "application/javascript"].includes(classic.type?.toLowerCase() ?? "")) {
+  fail("index.html needs a deferred classic joe-version.js script");
+}
+const moduleScript = startupAsset("script", "app.js");
+const moduleAttrs = moduleScript.attrs;
+if (moduleAttrs.type?.toLowerCase() !== "module" || "async" in moduleAttrs || "nomodule" in moduleAttrs) {
+  fail("index.html needs an app.js module script without async or nomodule");
+}
+if (moduleScript.at < maps[0].at || moduleScript.at < versionScript.at) {
+  fail("index.html app.js must follow the import map and joe-version.js");
 }
 if (/serviceWorker/.test(shipped.join(" ")) || /navigator\.serviceWorker/.test(app)) {
   fail("no service worker may ship");
