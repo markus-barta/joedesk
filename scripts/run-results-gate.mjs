@@ -2,9 +2,9 @@
 // One browser suite at a time. Positional zones retain the full matrix;
 // --full/--subset choose which complete views repeat in other zones.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createP4Views, createP4Summarizer, inZoneSubset, parseResultsGateArgs, selectP4Views, P4_DATE_PATHS } from './results-gate-plan.mjs';
 import { realResultsFixtureNames } from './results-fixtures.mjs';
@@ -36,6 +36,51 @@ export function planZoneRuns(zones, allViews, { only = [], deferBudget = false }
   return { plan, subset };
 }
 
+// Check only the paths this plan will publish. Inspect each directory before
+// looking inside it, leaving platform aliases above the QA root alone.
+function preflightReports(qaRoot, plan) {
+  if (!qaRoot) throw new Error('Results gate root directory is empty');
+  const root = resolve(qaRoot);
+  const claimed = new Map();
+  const options = { bigint: true, throwIfNoEntry: false };
+
+  function claim(path, entry, owner) {
+    // Missing zone directories have only their planned path for now.
+    const key = entry ? `${entry.dev}:${entry.ino}` : path;
+    if (claimed.has(key)) throw new Error(`shared with ${claimed.get(key)}`);
+    claimed.set(key, owner);
+  }
+
+  function check(owner, dir) {
+    let component = 'directory';
+    try {
+      let directory = lstatSync(dir, options);
+      if (!directory && dir === root) {
+        mkdirSync(dir, { recursive: true });
+        directory = lstatSync(dir, { bigint: true });
+      }
+      if (directory && !directory.isDirectory()) throw new Error('expected a plain directory');
+      claim(dir, directory, owner);
+      if (!directory) return;
+      accessSync(dir, constants.W_OK | constants.X_OK);
+
+      component = 'index.md';
+      const path = join(dir, component);
+      const report = lstatSync(path, options);
+      if (!report) return;
+      if (!report.isFile() || report.nlink !== 1n) throw new Error('expected a regular file with a single link');
+      claim(path, report, owner);
+      accessSync(path, constants.W_OK);
+    } catch (error) {
+      error.message = `Results gate ${owner} ${component} in ${dir}: ${error.message}`;
+      throw error;
+    }
+  }
+
+  check('root', root);
+  for (const run of plan) check(run.timeZone, join(root, run.directory));
+}
+
 export function runResultsGate(args, {
   env = process.env,
   qaRoot = env.JOED_QA_DIR ?? join(homedir(), '.local/share/joedesk-qa/p4'),
@@ -47,7 +92,7 @@ export function runResultsGate(args, {
     only: env.JOED_P4_ONLY ? env.JOED_P4_ONLY.split(',') : [],
     deferBudget: env.JOED_DEFER_BUDGET === '1',
   });
-  mkdirSync(qaRoot, { recursive: true });
+  preflightReports(qaRoot, plan);
   const header = `# Results gate · zone runs
 
 ${env.JOED_P4_ONLY ? 'Focused by JOED_P4_ONLY.\n' : ''}

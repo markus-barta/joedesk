@@ -10,6 +10,8 @@ import { discard, scratch } from '../scripts/browser/scratch.mjs';
 import { functionalWaits, screenshot, setPointer, waitFor } from '../scripts/browser/shots.mjs';
 import { readPreviewFiles, runPreviewCaptures } from '../scripts/browser/preview-pair.mjs';
 import { SECTIONS, assertValueFree, capture, passed, restrictOrigin, serializeSummary } from '../scripts/preview-capture.mjs';
+// Include Results report preflight in the browser scheduling checks.
+import './browser-results-output.mjs';
 
 function temporary(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'joed-capture-'));
