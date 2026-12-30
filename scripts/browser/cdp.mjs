@@ -265,10 +265,19 @@ function evaluationResult(reply, cause) {
   return reply.result;
 }
 
+// Chrome can reject the DOM read on a retry across navigation. Match the
+// entire waitFor wrapper and only the three signed-out generation predicates.
+const generationWait = new RegExp(
+  String.raw`^Boolean\(globalThis\.document\?\.readyState !== 'loading' && \(window\.__pageGeneration > (0|[1-9]\d{0,15})` +
+  String.raw` && document\.documentElement\.dataset\.ready === '1'` +
+  String.raw`(?: && !?document\.getElementById\('app'\)\.hasAttribute\('data-last-known'\))?\)\)$`);
+
 // Chrome's side-effect check rejects even registering a frame callback.
 // Only exempt complete action-free waits from shots.mjs and signed-out-pages.
 // A settle() with an action may have clicked a control before losing its reply.
 function isPageWait(expression) {
+  const generation = generationWait.exec(expression);
+  if (generation) return Number.isSafeInteger(Number(generation[1]));
   if (expression === 'document.fonts.ready.then(() => true)') return true;
   if (/^new Promise\(done => setTimeout\(done, \d+\)\)$/.test(expression)) return true;
   if (expression === `(async () => {
