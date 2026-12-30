@@ -5,6 +5,8 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { ingress, NOW, preflightSnapshot, valid } from '../scripts/browser/board.mjs';
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits, unitsDecimal } from '../contracts/decimal.mjs';
+// Package CI discovers the compact Desk row tests through desk-session.mjs.
+import './desk-last-trade.mjs';
 
 const { boardStates } = await import('../public/joe/board-state.js');
 const { indexResults } = await import('../public/joe/results-model.js');

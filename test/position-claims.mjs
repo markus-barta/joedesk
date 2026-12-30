@@ -8,6 +8,11 @@ import phaseB from '../fixtures/phase-b.json' with { type: 'json' };
 import empty from '../fixtures/results/empty.json' with { type: 'json' };
 import decimals from '../fixtures/results/exact-decimals.json' with { type: 'json' };
 import valid from '../fixtures/valid.json' with { type: 'json' };
+// Package CI discovers these open-position summaries through ui-modules.mjs.
+import './desk-open-exposure.mjs';
+import './desk-open-pnl.mjs';
+import './desk-open-breadth.mjs';
+import './desk-directional-exposure.mjs';
 
 const [{ boardStates }, { positionsHtml, keptHtml, renderDesk }, { accountSkeleton }, { indexResults },
   { quantity }, { resultsView, dayContent, dayNote }] = await Promise.all([
