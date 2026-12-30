@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import { decimalUnits } from '../contracts/decimal.mjs';
 import { fixture, preflightSnapshot, valid } from '../scripts/browser/board.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
+// Package CI discovers both suites through position-claims.mjs.
+import './desk-open-concentration.mjs';
+import './desk-positions-refresh.mjs';
 
 const { openExposure, positionsHtml } = await import('../public/joe/desk.js');
 const { boardStates } = await import('../public/joe/board-state.js');
