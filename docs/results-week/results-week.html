@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>One week, two months · JoeDesk paper results</title>
+  <style>
+    :root {
+      --ink: #192541;
+      --muted: #52617a;
+      --line: #dce2ed;
+      --accent: #493ab7;
+      --paper: #f5f7fb;
+      font: 100%/1.5 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+      background: var(--paper);
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body, ol, h1, h2, h3, p { margin: 0 }
+    header, main { width: min(66rem, 94%); margin: auto }
+    header, .brand, .controls, .group, button, .heading, .scale, summary {
+      display: flex;
+      align-items: center;
+      gap: .6rem;
+    }
+    header, .heading { justify-content: space-between }
+    header { padding: 1.25rem 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: .9rem }
+    .brand b { font-size: 1.2rem; letter-spacing: -.04em; color: var(--ink) }
+    .brand svg { width: 2rem; height: 2rem }
+    .brand span { border-left: 1px solid #bec7da; padding-left: .7rem; margin-left: .2rem }
+    main { padding: 1.7rem 0 3rem }
+    h1 { font-size: clamp(1.8rem, 4vw, 2.65rem); line-height: 1.16; letter-spacing: -.045em }
+    #answer { margin: .55rem 0 1.4rem; font-size: 1.1rem; color: #394860 }
+    h2 { font-size: 1.4rem; letter-spacing: -.03em }
+    h3 { font-size: 1.12rem; letter-spacing: -.02em }
+    .panel {
+      background: white;
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      padding: 1.35rem;
+      box-shadow: 0 3px 8px #19254105;
+    }
+    button, summary {
+      font: inherit;
+      font-weight: 650;
+      color: var(--accent);
+      cursor: pointer;
+      min-height: 2.8rem;
+      touch-action: manipulation;
+    }
+    button {
+      font-size: .95rem;
+      justify-content: center;
+      padding: .5rem .85rem;
+      border: 1px solid #c6cee0;
+      border-radius: .6rem;
+      background: white;
+      gap: .4rem;
+    }
+    button svg { width: 1.15rem; height: 1.15rem; flex: none }
+    button:focus-visible, summary:focus-visible {
+      outline: 3px solid #045bd3;
+      outline-offset: 3px;
+      box-shadow: 0 0 0 3px white;
+    }
+    @media (hover: hover) {
+      button:hover, summary:hover { background-color: #f1efff; border-color: var(--accent) }
+    }
+    .controls { gap: 2rem; padding-bottom: 1.15rem; border-bottom: 1px solid var(--line) }
+    .group { gap: .5rem; font-size: .9rem; font-weight: 600; color: var(--muted) }
+    .group button { color: var(--ink) }
+    .months [aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: white }
+    .desks [aria-pressed="true"] { background: #efedff; border-color: #b6aeef; color: #3829a0 }
+    .desks button::before {
+      content: "";
+      border-radius: .25rem;
+      width: 1rem;
+      height: 1rem;
+      border: 1px solid #7d89a2;
+    }
+    .desks [aria-pressed="true"]::before {
+      content: "✓";
+      font-size: .8rem;
+      line-height: 1rem;
+      font-weight: 800;
+      color: white;
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    #reset { margin-left: auto; border-color: transparent; padding-inline: .5rem }
+    #status:not(.notice) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+    .notice { margin-top: .8rem; color: var(--accent); font-weight: 600 }
+    .heading { margin: 1rem 0; flex-wrap: wrap }
+    .heading p, .note, .caption, details p { font-size: .925rem; color: var(--muted) }
+    #reveal { background: #f5f3ff; border-color: #c6bff5 }
+    #reveal[aria-expanded="true"] { border-color: var(--accent) }
+    .calendar { display: grid; grid-template-columns: repeat(8, 1fr); list-style: none; padding: 0; gap: .45rem }
+    .calendar li { display: flex; flex-direction: column; min-width: 0; text-align: center; gap: .4rem }
+    .dow { color: var(--muted); font-size: .82rem; font-weight: 650 }
+    .tile {
+      display: flex;
+      align-items: center;
+      flex-direction: column;
+      flex: 1;
+      min-height: 7rem;
+      border: 1px solid transparent;
+      border-radius: .65rem;
+      padding: .6rem .1rem;
+      color: var(--muted);
+      background: var(--paper);
+      font-size: .83rem;
+      font-weight: 550;
+    }
+    .tile strong, .total strong { font-weight: 700 }
+    .tile strong { margin: .15rem 0; font-size: 1.32rem }
+    .tile small { font-size: .8rem }
+    .tile.out { border: 1px dashed #8290a8; background: repeating-linear-gradient(-45deg, #f8f9fc 0 6px, #edf0f6 6px 8px) }
+    .tile.neighbor { outline: 2px dashed currentColor; outline-offset: -4px }
+    .tile.week { background: var(--ink); color: white; justify-content: center }
+    .week strong { font-size: 1.5rem }
+    .g1 { background: #e0f6ee; color: #085944 }
+    .g2 { background: #ade9d5; color: #084f3e }
+    .g3 { background: #60d1b3; color: #073f33 }
+    .g4 { background: #087360; color: white }
+    .l1 { background: #ffeaeb; color: #952441 }
+    .l2 { background: #ffbdc7; color: #78213b }
+    .l3 { background: #ff93a6; color: #5a112a }
+    .l4 { background: #ac294b; color: white }
+    .flat { background: #e3e7f1; color: #35425d }
+    .caption { margin-top: .85rem }
+    .math { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1rem 0 }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr auto minmax(5.5rem, 25%);
+      align-items: center;
+      gap: .5rem;
+      margin-top: .6rem;
+    }
+    .row span { color: var(--muted); font-size: .9rem }
+    .row strong { text-align: right }
+    .extra { justify-self: end; padding: 0 .4rem; border-radius: .35rem }
+    .row.total { border-top: 1px solid var(--line); padding-top: .65rem; font-weight: 700 }
+    .total strong { font-size: 1.28rem }
+    .note { margin-top: .85rem }
+    .scale { gap: 1.5rem }
+    .sample { display: grid; justify-items: center; min-width: 7rem; padding: .8rem; border-radius: .65rem; font-size: .9rem }
+    .sample strong { font-size: 1.3rem }
+    .scale .note { margin-top: .3rem }
+    details { margin-top: 1rem; border-block: 1px solid var(--line); padding: .5rem 0 }
+    summary { gap: .8rem }
+    summary::before { content: "+"; font-size: 1.2rem }
+    details[open] summary::before { content: "−" }
+    table { text-align: right; border-collapse: collapse; width: 100%; margin: .5rem 0 }
+    th:first-child { text-align: left }
+    td, th { border-bottom: 1px solid var(--line); padding: .6rem .25rem }
+    details p { margin: .75rem 0 }
+    footer { margin-top: 1rem; color: var(--muted); font-size: .85rem }
+    @media (max-width: 55rem) {
+      .controls { flex-wrap: wrap; gap: .75rem }
+      .group button { padding-inline: .65rem }
+      .calendar { grid-template-columns: repeat(12, 1fr) }
+      .calendar li { grid-column: span 3 }
+      .calendar li:nth-child(-n+3) { grid-column: span 4 }
+      .calendar li:last-child, .tile.week { flex-direction: row; align-items: center }
+      .calendar li:last-child {
+        grid-column: 1 / -1;
+        background: var(--ink);
+        border-radius: .65rem;
+        padding-inline: .9rem;
+      }
+      .calendar li:last-child .dow { color: white; font-size: 1rem }
+      .tile.week { min-height: 3.2rem; padding: .3rem 0; gap: 1rem; justify-content: end }
+      .row { grid-template-columns: 1fr auto 4.5rem }
+    }
+    @media (max-width: 46rem) {
+      header { padding-block: .8rem; font-size: .8rem }
+      .brand { gap: .35rem }
+      .brand b { font-size: 1.03rem }
+      .brand span { padding-left: .5rem }
+      .brand svg { width: 1.6rem; height: 1.6rem }
+      main { padding-top: 1.1rem }
+      #answer { font-size: 1rem; margin: .5rem 0 1rem }
+      .panel { padding: .9rem }
+      .controls { padding-bottom: .85rem }
+      .months { width: 100% }
+      .months button { flex: 1 }
+      .group > span { display: none }
+      .group { gap: .4rem }
+      .group button, button { padding-inline: .55rem; font-size: .88rem }
+      #reset { padding-inline: .15rem }
+      h2 { font-size: 1.1rem }
+      .heading { margin: .8rem 0 }
+      .heading p { font-size: .82rem }
+      .calendar { gap: .3rem }
+      .tile { min-height: 6rem; padding: .5rem 0; font-size: .8rem; line-height: 1.4 }
+      .tile strong { font-size: 1.08rem }
+      .tile small { font-size: .75rem }
+      .week strong { font-size: 1.25rem }
+      .math { grid-template-columns: 1fr; gap: .75rem; margin: .75rem 0 }
+      .scale { flex-wrap: wrap; gap: .65rem }
+      .sample { display: flex; gap: .8rem; padding: .4rem .8rem }
+      table { font-size: .875rem }
+    }
+    @media (max-width: 22rem) {
+      .brand span, #reset svg { display: none }
+      .panel { padding: .65rem }
+      .group button { padding-inline: .4rem }
+    }
+    @media (forced-colors: active) {
+      button[aria-pressed="true"] { outline: 2px solid ButtonText; outline-offset: -5px }
+      button:focus-visible { outline: 3px solid Highlight; outline-offset: 2px }
+      .tile.out { border-style: dashed }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#493ab7"/>
+        <path d="M7 10h18v15H7zM7 14h18M12 7v4m8-4v4" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+        <path d="M10 19h5m2 0h5" stroke="white" stroke-width="3"/>
+      </svg>
+      <b>JoeDesk</b><span>Paper results</span>
+    </div>
+    <span>Offline example</span>
+  </header>
+  <main>
+    <h1>One week, two months</h1>
+    <p id="answer">Both October weekdays are positive (+€30 together). Week also counts −€50 from September, so it ends at −€20.</p>
+
+    <section class="panel" aria-labelledby="title">
+      <div class="controls" id="controls" hidden>
+        <div class="group months" role="group" aria-label="Calendar month">
+          <span>Month</span>
+          <button type="button" data-month="September" aria-pressed="false">September</button>
+          <button type="button" data-month="October" aria-pressed="true">October</button>
+        </div>
+        <div class="group desks" role="group" aria-label="Desks, choose at least one">
+          <span>Desks</span>
+          <button type="button" data-desk="J" aria-pressed="true">J</button>
+          <button type="button" data-desk="Joe" aria-pressed="true">Joe</button>
+          <button type="button" data-desk="Joel" aria-pressed="true">Joel</button>
+        </div>
+        <button type="button" id="reset">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M3 4v6h6M4 10a8.5 8.5 0 1 1 1 7"/>
+          </svg>
+          Reset
+        </button>
+      </div>
+      <p role="status" id="status" aria-atomic="true"></p>
+      <div class="heading">
+        <div>
+          <h2 id="title">October 2026</h2>
+          <p id="balance">+€29 over 3 days</p>
+        </div>
+        <button type="button" id="reveal" aria-controls="calendar" aria-expanded="false" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+          <span id="action">Reveal dates</span>
+        </button>
+      </div>
+      <ol class="calendar" id="calendar" aria-label="Monday 28 September to Sunday 4 October 2026">
+        <li><span class="dow">Mon</span><div class="tile out" aria-hidden="true"></div></li>
+        <li><span class="dow">Tue</span><div class="tile out" aria-hidden="true"></div></li>
+        <li><span class="dow">Wed</span><div class="tile out" aria-hidden="true"></div></li>
+        <li><span class="dow">Thu</span><div class="tile g1"><time datetime="2026-10-01">1 Oct</time><strong>+€20</strong><small>J</small></div></li>
+        <li><span class="dow">Fri</span><div class="tile g1"><time datetime="2026-10-02">2 Oct</time><strong>+€10</strong><small>Joe +€5</small><small>Joel +€5</small></div></li>
+        <li><span class="dow">Sat</span><div class="tile we"><time datetime="2026-10-03">3 Oct</time><strong>—</strong><small>Weekend</small></div></li>
+        <li><span class="dow">Sun</span><div class="tile we"><time datetime="2026-10-04">4 Oct</time><strong>—</strong><small>Weekend</small></div></li>
+        <li><span class="dow">Week</span><div class="tile week"><strong>−€20</strong><span>5 days</span></div></li>
+      </ol>
+      <p class="caption" id="rule">Week runs from Mon 28 Sep to Sun 4 Oct, including the dashed September cells. October counts only its own dates.</p>
+      <noscript>
+        <p class="note">The blank cells are Mon 28 Sep (Joe −€80), Tue 29 Sep (J +€30) and Wed 30 Sep (J +€10 and Joe −€10). Together they add −€50 to Week. This view shows all desks.</p>
+        <p class="note">September also counts 24 Sep (J +€8 and Joe +€2). That +€10 brings September to −€40 over four days.</p>
+      </noscript>
+    </section>
+
+    <div class="math">
+      <section class="panel" aria-labelledby="week-heading">
+        <h3 id="week-heading">Full week</h3>
+        <div id="week-math">
+          <div class="row">28–30 Sep<span>3 days</span><strong>−€50</strong></div>
+          <div class="row">1–2 Oct<span>2 days</span><strong>+€30</strong></div>
+          <div class="row total">Week<span>5 days</span><strong>−€20</strong></div>
+        </div>
+        <p class="note" id="count">On 30 Sep, J’s +€10 and Joe’s −€10 cancel. That flat €0 day counts once. A dash means no close, so the weekend adds no days.</p>
+      </section>
+      <section class="panel" aria-labelledby="month-heading">
+        <h3 id="month-heading">October only</h3>
+        <div id="month-math">
+          <div class="row">1–2 Oct<span>2 days</span><strong>+€30</strong></div>
+          <div class="row">5 Oct<span>1 day</span><strong class="extra l1">−€1</strong></div>
+          <div class="row total">October<span>3 days</span><strong>+€29</strong></div>
+        </div>
+        <p class="note" id="other">5 Oct falls in the next week. J −€4 and Joel +€3 give −€1 for that day.</p>
+      </section>
+    </div>
+
+    <section class="panel scale" aria-labelledby="shade-heading">
+      <div class="sample g1" id="sample">1 Oct<strong>+€20</strong><span>g1</span></div>
+      <div>
+        <h3 id="shade-heading">Why the shade changes</h3>
+        <p class="note" id="shade">For these desks, the largest daily gain or loss across all tracked dates is −€80 on 28 Sep. Each sign gets four shades. The +€20 on 1 Oct falls in the first quarter of €80 (g1).</p>
+        <p class="note">Compare 1 Oct with all desks and J alone. The same +€20 goes from a quarter of €80 (g1) to two thirds of €30 (g3).</p>
+      </div>
+    </section>
+
+    <details>
+      <summary>Check one desk at a time</summary>
+      <table aria-label="Expected totals with just one desk selected">
+        <thead><tr><th scope="col">Desk</th><th scope="col">Sep</th><th scope="col">Week</th><th scope="col">Oct</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">J</th><td>+€48</td><td>+€60</td><td>+€16</td></tr>
+          <tr><th scope="row">Joe</th><td>−€88</td><td>−€85</td><td>+€5</td></tr>
+          <tr><th scope="row">Joel</th><td>No trades</td><td>+€5</td><td>+€8</td></tr>
+        </tbody>
+      </table>
+      <p>Joel has no September trades. His +€5 on Friday 2 Oct still gives the last week on September’s calendar one recorded day.</p>
+    </details>
+    <footer>Synthetic paper results · Net euros by Vienna date · 10 Sep – 14 Oct 2026</footer>
+  </main>
+  <script>
+    (() => {
+      // One close per listed desk, in whole net euros on the Vienna date.
+      const examples = [
+        ['2026-09-24', { J: 8, Joe: 2 }],
+        ['2026-09-28', { Joe: -80 }],
+        ['2026-09-29', { J: 30 }],
+        ['2026-09-30', { J: 10, Joe: -10 }],
+        ['2026-10-01', { J: 20 }],
+        ['2026-10-02', { Joe: 5, Joel: 5 }],
+        ['2026-10-03', {}],
+        ['2026-10-04', {}],
+        ['2026-10-05', { J: -4, Joel: 3 }]
+      ];
+      const byId = id => document.getElementById(id);
+      const months = document.querySelectorAll('[data-month]');
+      const desks = document.querySelectorAll('[data-desk]');
+      const all = ['J', 'Joe', 'Joel'];
+      let selected = new Set(all);
+      let month = 'October';
+      let revealed = false;
+
+      const euros = n => n === null ? '—' : (n < 0 ? '−' : n > 0 ? '+' : '') + '€' + Math.abs(n);
+      const count = n => n === 1 ? '1 day' : n + ' days';
+      const sum = amounts => amounts.length ? amounts.reduce((a, b) => a + b) : null;
+      function dayResult([date, closes]) {
+        const parts = Object.entries(closes).filter(([desk]) => selected.has(desk));
+        const name = date.startsWith('2026-09') ? 'September' : 'October';
+        const label = Number(date.slice(-2)) + ' ' + name.slice(0, 3);
+        const net = sum(parts.map(([, value]) => value));
+        return { date, month: name, label, net, parts, weekend: !Object.keys(closes).length };
+      }
+      function total(days) {
+        const amounts = days.filter(day => day.net !== null).map(day => day.net);
+        return { net: sum(amounts), days: amounts.length };
+      }
+      function tint(day, max) {
+        if (day.net === null) return day.weekend ? 'we' : 'none';
+        if (day.net === 0) return 'flat';
+        return (day.net > 0 ? 'g' : 'l') + Math.ceil(4 * Math.abs(day.net) / max);
+      }
+      function cell(day, weekday) {
+        const title = `<span class="dow">${weekday}</span>`;
+        const outside = day.month !== month;
+        if (outside && !revealed) return `<li>${title}<div class="tile out" aria-hidden="true"></div></li>`;
+        const parts = day.parts.map(([desk, value]) =>
+          `<small>${desk}${day.parts.length > 1 ? ' ' + euros(value) : ''}</small>`).join('');
+        const note = parts || `<small>${day.weekend ? 'Weekend' : 'No close'}</small>`;
+        return `<li>${title}<div class="tile ${day.tint}${outside ? ' neighbor' : ''}">` +
+          `<time datetime="${day.date}">${day.label}</time><strong>${euros(day.net)}</strong>${note}</div></li>`;
+      }
+      function row(label, result, { last = false, extra = '' } = {}) {
+        const shade = extra ? ` class="extra ${extra}"` : '';
+        return `<div class="row${last ? ' total' : ''}">${label}<span>${count(result.days)}</span>` +
+          `<strong${shade}>${euros(result.net)}</strong></div>`;
+      }
+      function answer(sep, oct, week) {
+        if (sep.net === null) return `Joel has no September trades. His ${euros(oct.net)} on 2 Oct still counts in Week on both calendars.`;
+        if (month === 'September') {
+          return `The September part of the week totals ${euros(sep.net)}. October adds ${euros(oct.net)}, so Week totals ${euros(week.net)} on both calendars.`;
+        }
+        const start = oct.days === 2
+          ? `Both October weekdays are positive (${euros(oct.net)} together).`
+          : `One October weekday has a close (${euros(oct.net)}).`;
+        return `${start} Week also counts ${euros(sep.net)} from September, so it ends at ${euros(week.net)}.`;
+      }
+      function dayCount(wed) {
+        if (wed.net === 0) return 'On 30 Sep, J’s +€10 and Joe’s −€10 cancel. That flat €0 day counts once.';
+        if (wed.net === null) return 'There is no close on 30 Sep for Joel.';
+        return `30 Sep counts as one day with ${euros(wed.net)}.`;
+      }
+      function otherDate(day) {
+        const when = month === 'September' ? 'previous' : 'next';
+        const start = `${day.label} falls in the ${when} week.`;
+        if (!day.parts.length) return `${start} The selected desks have no close that day.`;
+        if (day.parts.length === 1) return `${start} ${day.parts[0][0]} contributes ${euros(day.net)} that day.`;
+        const parts = day.parts.map(([desk, net]) => `${desk} ${euros(net)}`);
+        return `${start} ${parts.join(' and ')} give ${euros(day.net)} for that day.`;
+      }
+      function explainShade(sample, biggest) {
+        const quarter = ['first', 'second', 'third', 'fourth'][Number(sample.tint[1]) - 1];
+        byId('sample').setAttribute('class', 'sample ' + sample.tint);
+        byId('sample').innerHTML = `${sample.label}<strong>${euros(sample.net)}</strong><span>${sample.tint}</span>`;
+        byId('shade').textContent = `For these desks, the largest daily gain or loss across all tracked dates is ${euros(biggest.net)} on ${biggest.label}. ` +
+          `Each sign gets four shades. The ${euros(sample.net)} on ${sample.label} falls in the ${quarter} quarter of €${Math.abs(biggest.net)} (${sample.tint}).`;
+      }
+
+      function render() {
+        const days = examples.map(dayResult);
+        const biggest = days.filter(day => day.net !== null).reduce((a, b) => Math.abs(b.net) > Math.abs(a.net) ? b : a);
+        for (const day of days) day.tint = tint(day, Math.abs(biggest.net));
+
+        // The entire Monday–Sunday row contributes before any cells are hidden.
+        const week = days.slice(1, -1);
+        const full = total(week);
+        const current = total(days.filter(day => day.month === month));
+        const sep = total(week.slice(0, 3)), oct = total(week.slice(3, 5));
+        const september = month === 'September';
+        const neighbor = september ? 'October' : 'September';
+        const other = september ? days[0] : days.at(-1);
+        const [,, wed, thu, fri] = week;
+        const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
+        for (const button of months) button.setAttribute('aria-pressed', button.dataset.month === month);
+        for (const button of desks) button.setAttribute('aria-pressed', selected.has(button.dataset.desk));
+        byId('reveal').setAttribute('aria-expanded', revealed);
+        byId('action').textContent = revealed ? 'Hide dates' : 'Reveal dates';
+        byId('title').textContent = month + ' 2026';
+        const balance = current.net === null ? 'No trades this month' : `${euros(current.net)} over ${count(current.days)}`;
+        byId('balance').textContent = balance;
+        byId('answer').textContent = answer(sep, oct, full);
+        byId('calendar').innerHTML = week.map((day, i) => cell(day, weekdays[i])).join('') +
+          `<li><span class="dow">Week</span><div class="tile week"><strong>${euros(full.net)}</strong><span>${count(full.days)}</span></div></li>`;
+        byId('rule').textContent = `Week runs from Mon 28 Sep to Sun 4 Oct, including the dashed ${neighbor} cells. ${month} counts only its own dates.`;
+
+        const fromSep = row('28–30 Sep', sep), fromOct = row('1–2 Oct', oct);
+        byId('week-math').innerHTML = fromSep + fromOct + row('Week', full, { last: true });
+        byId('count').textContent = dayCount(wed) + ' A dash means no close, so the weekend adds no days.';
+        byId('month-heading').textContent = month + ' only';
+        byId('month-math').innerHTML = (september ? fromSep : fromOct) +
+          row(other.label, total([other]), { extra: other.tint }) + row(month, current, { last: true });
+        byId('other').textContent = current.net === null ? 'No trades this month. Joel’s first close is on 2 Oct.' : otherDate(other);
+        explainShade(thu.net === null ? fri : thu, biggest);
+
+        byId('status').classList.remove('notice');
+        byId('status').textContent = `${Array.from(selected).join(', ')}. ${month}. ${balance}. ` +
+          `Week ${euros(full.net)} over ${count(full.days)}. ${neighbor} dates ${revealed ? 'revealed' : 'hidden'}.`;
+      }
+
+      for (const button of months) button.addEventListener('click', () => {
+        month = button.dataset.month;
+        render();
+      });
+      for (const button of desks) button.addEventListener('click', () => {
+        const desk = button.dataset.desk;
+        if (selected.has(desk) && selected.size === 1) {
+          byId('status').classList.add('notice');
+          byId('status').textContent = 'Keep at least one desk selected. Choose another before removing ' + desk + '.';
+          return;
+        }
+        if (selected.has(desk)) selected.delete(desk);
+        else selected.add(desk);
+        render();
+      });
+      byId('reveal').addEventListener('click', () => {
+        revealed = !revealed;
+        render();
+      });
+      byId('reset').addEventListener('click', () => {
+        selected = new Set(all);
+        month = 'October';
+        revealed = false;
+        render();
+      });
+      render();
+      byId('controls').hidden = byId('reveal').hidden = false;
+    })();
+  </script>
+</body>
+</html>
