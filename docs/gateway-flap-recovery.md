@@ -10,3 +10,5 @@ Use this when JoeDesk reports a late Gateway heartbeat, a Gateway outage, or sto
 6. **Verify the return.** Confirm new `generatedAt` and `lastSeenAt` values advance through more than one refresh, the Gateway status is `ok`, and the traffic light reflects current data. If the light stays yellow/red, keep the incident open and tell Amy what failed.
 
 JoeDesk reads `/joe/data.json` every 15 seconds. Its freshness threshold comes from `safety.staleAfterSeconds`; a failed fetch is yellow while the last snapshot is recent, and a snapshot older than three thresholds is red. This is a display rule, not an automatic Gateway action.
+
+**For readers** — To see why current checks can coexist with gaps in History or incomplete Results, save the [offline guide to Data & broker checks](board-reading.html) as an HTML file and open it locally in a browser.
