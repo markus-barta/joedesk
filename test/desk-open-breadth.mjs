@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { valid } from '../scripts/browser/board.mjs';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
+// Settings uses the same per-desk row counts. Package CI reaches both via ui-modules.mjs → position-claims.mjs.
+import './settings-status.mjs';
 
 const { positionsHtml } = await import('../public/joe/desk.js');
 const money = (amount, currency = 'EUR') => ({ amount, currency });
