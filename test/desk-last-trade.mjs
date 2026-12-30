@@ -5,6 +5,11 @@ import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { at, ingress, NOW, preflightSnapshot, valid } from '../scripts/browser/board.mjs';
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { calendarDays, marketSession, NY, viennaDay, zonedInstant } from '../time.mjs';
+// Desk's last recorded close relies on the last good Results when a refresh fails.
+// Package CI finds these feed and recovery checks via desk-session.mjs → desk-recent-trades.mjs.
+import './signed-out-fix7.mjs';
+import './signed-out-fix15.mjs';
+import './signed-out-fix16.mjs';
 
 const { boardStates } = await import('../public/joe/board-state.js');
 const { indexResults } = await import('../public/joe/results-model.js');
