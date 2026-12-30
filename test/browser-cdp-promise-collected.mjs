@@ -157,6 +157,106 @@ test('a fresh readiness poll cannot hide a page exception or bypass the side-eff
   }
 });
 
+const navigated = 'Runtime.evaluate: Inspected target navigated or closed';
+const blocked = 'EvalError: Possible side-effect in debug-evaluate';
+const generationReady = n => `window.__pageGeneration > ${n} && document.documentElement.dataset.ready === '1'`;
+const lastKnown = "document.getElementById('app').hasAttribute('data-last-known')";
+const wrapped = predicate => `Boolean(globalThis.document?.readyState !== 'loading' && (${predicate}))`;
+
+function assertEvaluations(calls, expression, count, guarded = false) {
+  assert.equal(calls.length, count);
+  for (const [i, { expression: actual, ...options }] of calls.entries()) {
+    assert.ok(actual === expression, 'the entire readiness expression must be unchanged');
+    const expected = { returnByValue: true, awaitPromise: true, userGesture: true };
+    if (guarded && i > 0) expected.throwOnSideEffect = true;
+    assert.deepEqual(options, expected);
+  }
+}
+
+for (const [name, previous, marked] of [
+  ['probe recovery', 350, false], ['cross-shape reload', 351], ['manual Reload', 12, true], ['initial navigation', 0],
+]) {
+  test(`signed-out generation wait survives navigation during ${name} and still requires a fresh document`, async t => {
+    t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+    const predicate = generationReady(previous) + (marked === undefined ? '' : ` && ${marked ? '' : '!'}${lastKnown}`);
+    const fresh = { generation: previous + 1, readyState: 'interactive', ready: '1', marked };
+    const documents = [{ ...fresh, generation: previous }, { ...fresh, readyState: 'loading' }, { ...fresh, ready: '0' }];
+    if (marked !== undefined) documents.push({ ...fresh, marked: !marked });
+    documents.push(fresh);
+    const { page, calls } = await fixture(({ expression, throwOnSideEffect }, attempt) => {
+      if (attempt === 1) throw Error(navigated);
+      if (throwOnSideEffect) return { exceptionDetails: { text: blocked } };
+      const current = documents[attempt - 2];
+      if (!current) return { exceptionDetails: { text: 'unexpected extra poll' } };
+      const window = { __pageGeneration: current.generation };
+      const document = {
+        readyState: current.readyState, documentElement: { dataset: { ready: current.ready } },
+        getElementById: id => id === 'app' ? { hasAttribute: key => key === 'data-last-known' && current.marked } : null,
+      };
+      return value(runInNewContext(expression, { window, document }));
+    });
+    await waitFor(page, predicate);
+    assertEvaluations(calls, wrapped(predicate), 1 + documents.length);
+  });
+}
+
+test('signed-out generation wait keeps page exceptions terminal even when they resemble protocol failures', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  const predicate = `${generationReady(350)} && !${lastKnown}`;
+  for (const description of ['Error: Assertion failed', navigated, blocked]) for (const cause of [undefined, Error(navigated)]) {
+    const { page, calls } = await fixture((params, attempt) => {
+      if (cause && attempt === 1) throw cause;
+      return { exceptionDetails: { exception: { description } } };
+    });
+    await assert.rejects(waitFor(page, predicate), error => error.message === 'evaluate: ' + description && error.cause === cause);
+    assertEvaluations(calls, wrapped(predicate), cause ? 2 : 1);
+  }
+});
+
+test('signed-out generation wait preserves the three attempts, backoff and last cause at the deadline', async t => {
+  const delays = [], last = Error(navigated), predicate = generationReady(351);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { delays.push(ms); queueMicrotask(fn); });
+  const { page, calls } = await fixture((params, attempt) => { throw attempt === 3 ? last : Error(navigated); });
+  await assert.rejects(waitFor(page, predicate, 0), error =>
+    error.cause?.message === navigated + ' after 3 attempts' && error.cause.cause === last);
+  assertEvaluations(calls, wrapped(predicate), 3);
+  assert.deepEqual(delays, [10, 20]);
+});
+
+test('signed-out generation wait stops on detach during navigation backoff', async t => {
+  const predicate = generationReady(351);
+  const { page, calls, detach } = await fixture(() => { throw Error(navigated); });
+  t.mock.method(globalThis, 'setTimeout', fn => { detach(); queueMicrotask(fn); });
+  await assert.rejects(waitFor(page, predicate), { message: 'Runtime.evaluate: browser session detached' });
+  assertEvaluations(calls, wrapped(predicate), 1);
+});
+
+test('signed-out generation wait keeps fragments, actions and near matches guarded', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  const ready = generationReady(351);
+  const checkGuard = async (expression, run) => {
+    const lost = Error(navigated);
+    const { page, calls } = await fixture(({ throwOnSideEffect }, attempt) => {
+      if (attempt === 1) throw lost;
+      return throwOnSideEffect ? { exceptionDetails: { text: blocked } } : value(true);
+    });
+    await assert.rejects(run(page), error => error.message === 'evaluate: ' + blocked && error.cause === lost);
+    assertEvaluations(calls, expression, 2, true);
+  };
+  for (const predicate of [
+    'window.__pageGeneration > 351', `${ready} && document.hidden`, `${ready} && !${lastKnown} && location.reload()`,
+    `${ready} && ${lastKnown} && document.querySelector('button').click()`, `${ready} && setTimeout(() => location.reload(), 0)`,
+    `${ready} && window.__joedesk.refresh()`, `${ready} || true`, `${ready} /* extra */`,
+    `${ready} && document.getElementById('app').hasAttribute('data-other')`,
+    ...['(location.reload(), 351)', '0351', '-1', '3.51e2', '1.5', '9007199254740992', '12345678901234567'].map(generationReady),
+  ]) {
+    await checkGuard(wrapped(predicate), page => waitFor(page, predicate));
+  }
+  for (const expression of [ready, `location.reload(); ${wrapped(ready)}`, `${wrapped(ready)}; action()`]) {
+    await checkGuard(expression, page => page.evaluate(expression));
+  }
+});
+
 test('a collected promise and a missing navigation context recover on the same session with bounded backoff', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const { page, calls } = await fixture((params, attempt) => {
