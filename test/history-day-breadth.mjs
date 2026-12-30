@@ -4,6 +4,9 @@ import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
+// Package CI discovers the Curve comparison checks here through results-daily-cadence.mjs.
+import './history-compare-coordinates.mjs';
+
 const { DESK_IDS, dailyEquityCloses, toColumns, visibleDayBreadth, visibleDaySummary, windowDailyMoves } = await import('../public/joe/history-model.js');
 const start = Date.parse('2026-10-10T12:00:00Z');
 const at = day => start + day * 864e5;
