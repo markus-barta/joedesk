@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { at, now, boardFeeds as sample } from './board-http-fixture.mjs';
+// Package CI reaches this suite via ui-modules → position-claims → desk-open-breadth → settings-status.
+import './board-reader-tools.mjs';
 
 const { freshnessRows, freshnessSummary } = await import('../public/joe/settings-model.js');
 const { boardStates } = await import('../public/joe/board-state.js');
