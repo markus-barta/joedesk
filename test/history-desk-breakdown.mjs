@@ -4,6 +4,9 @@ import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 
+// Package CI imports this via desk-session → desk-trade-comparison → results-desk-breakdown.
+import './history-results-worker-transfers.mjs';
+
 const { DESK_IDS, toColumns, transferables, sharedWindowCompare, windowDeskBreakdown, dailyEquityCloses, basisNotice } = await import('../public/joe/history-model.js');
 const start = Date.parse('2026-10-14T16:00:00Z');
 const at = minute => start + minute * 60000;
