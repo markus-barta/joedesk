@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261229204934.0.0",
+    APP_VERSION: "261230084158.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 96,
+    RELEASE_SEQUENCE: 97,
     VERSION_HISTORY: [
+      {
+        version: "261230084158.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-30",
+        title: "Release 97 · #576, #580, #581, #582, #583, #584, #585, #586",
+        changes: [
+          "Release 97: Offer the primary HTTPS board first on the privacy card (r168-c) (#576). Restore 34 paper Desk regressions to package CI (r169-b) (#580). Reject inherited filters and deferred budgets before the browser lock (r169-a) (#581). Add offline Vienna date shortcuts for paper Results (r169-c) (#582). Restore 51 paper Results → Curve regressions to package CI (r170-b) (#583). Reject incomplete signed-out subsets before browser workers start (r170-a) (#584). Explain Vienna and New York reporting dates with an offline clock comparison (r170-c) (#585). Publish verified JoeDesk release images to GHCR (#586). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261229204934.0.0",
         versionScheme: "inspr-calver-3",
