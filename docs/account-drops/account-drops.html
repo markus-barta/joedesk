@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Why does Account show three different drops? | JoeDesk</title>
+  <style>
+    :root {
+      --ink: #172f32;
+      --quiet: #516467;
+      --rule: #cdd7d4;
+      --teal: #076660;
+      --pair: #a23c18;
+      --tint: #fff3e8;
+      font: 16px/1.45 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
+      background: #f5f6f2;
+      color: var(--ink);
+    }
+    * { box-sizing: border-box }
+    [hidden] { display: none !important }
+    body, h1, h2, p { margin: 0 }
+    main { width: min(1120px, 100% - 64px); margin: auto; padding: 26px 0 }
+    header, .brand, .controls, label, .chart-heading, .math { display: flex; align-items: center }
+    header, .chart-heading { justify-content: space-between; flex-wrap: wrap; gap: 6px }
+    header { color: var(--quiet); font-size: .9rem; border-bottom: 1px solid var(--rule); padding-bottom: 16px }
+    .brand { gap: 9px }
+    .brand b { font-size: 1.15rem; color: var(--ink); letter-spacing: -.03em }
+    .brand svg { color: var(--teal) }
+    h1 { margin: 22px 0 6px; font: bold clamp(2rem, 3.6vw, 2.85rem)/1.1 Georgia, serif; letter-spacing: -.03em }
+    .intro, .rule, #window, #lesson, footer { color: var(--quiet) }
+    .controls { flex-wrap: wrap; gap: 12px; margin-top: 24px }
+    label { gap: 8px; font-size: .94rem; font-weight: 600 }
+    select, button {
+      font: inherit;
+      color: inherit;
+      background: white;
+      border: 1px solid #9aaca9;
+      border-radius: 8px;
+      min-height: 44px;
+      padding: 8px 14px;
+    }
+    select { font-size: 1rem; min-width: 100px }
+    button { font-weight: 600 }
+    select, button:enabled:not([aria-disabled="true"]) { cursor: pointer }
+    :focus-visible { outline: 3px solid #2749cd; outline-offset: 3px }
+    #extend { background: var(--teal); color: white; border-color: var(--teal) }
+    #extend[aria-disabled="true"] { background: #e1efea; color: var(--teal); border-color: #9dc5bb }
+    #reset { margin-left: auto }
+    .metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 18px 0 }
+    .metric {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 3px 8px;
+      text-align: left;
+      padding: 16px 19px;
+      border: 1px solid var(--rule);
+      border-radius: 13px;
+      font-weight: 400;
+      color: var(--ink);
+      opacity: 1;
+    }
+    .metric[aria-pressed="true"] { background: var(--tint); border-color: var(--pair); box-shadow: inset 0 0 0 1px var(--pair) }
+    .name { font-weight: 700; font-size: 1.1rem }
+    .metric::after {
+      content: "";
+      grid-area: 1 / 2;
+      align-self: center;
+      justify-self: end;
+      width: 16px;
+      height: 16px;
+      border: 1px solid #879999;
+      border-radius: 50%;
+    }
+    .metric[aria-pressed="true"]::after { border-color: var(--pair); background: var(--pair); box-shadow: inset 0 0 0 3px white }
+    .rule, .amount, .times { grid-column: 1 / -1 }
+    .rule, #window, #lesson, footer { font-size: .92rem }
+    .amount { margin: 6px 0 2px; font-weight: 500 }
+    .amount strong { font-size: 1.5rem; letter-spacing: -.03em }
+    .times { font-size: .94rem; font-weight: 600; color: var(--quiet) }
+    .metric[aria-pressed="true"] :is(.times, strong) { color: var(--pair) }
+    @media (hover: hover) {
+      .metric:enabled:hover { border-color: var(--pair) }
+      #reset:hover, select:hover { background: #e5eeeb }
+      #extend[aria-disabled="false"]:hover { background: #064e49 }
+    }
+    .sheet {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(330px, 1fr);
+      background: white;
+      border: 1px solid var(--rule);
+      border-radius: 14px;
+    }
+    .chart, .observations { padding: 20px 24px }
+    h2 { font-size: 1.15rem; letter-spacing: -.02em }
+    .plot { position: relative; margin: 32px 22px 48px 56px; height: 200px; font-size: .84rem; color: var(--quiet) }
+    .plot svg, .band, .grid { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible }
+    .band {
+      inset: -14px auto 0;
+      height: auto;
+      width: auto;
+      margin-inline: -12px;
+      background: #e9f4f0;
+      border-inline: 1px solid #a6cac0;
+    }
+    .grid { display: flex; flex-direction: column; justify-content: space-between }
+    .grid span { height: 0; border-top: 1px solid #ccdbd8; line-height: 0 }
+    .grid span b { position: absolute; right: calc(100% + 18px); font-weight: 400 }
+    polyline { fill: none; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke }
+    .context { stroke: #859393; stroke-width: 2; stroke-dasharray: 4 6 }
+    #visible { stroke: var(--teal); stroke-width: 3 }
+    #trace { stroke: var(--pair); stroke-width: 4 }
+    #trace.tie { stroke-dasharray: 4 6; stroke-width: 2 }
+    .tick { position: absolute; left: calc(var(--minute) * 100% / 60); height: 100%; width: 0 }
+    .tick span, .tick b { position: absolute; transform: translateX(-50%) }
+    .tick span { top: calc(100% + 12px) }
+    .tick b {
+      display: grid;
+      place-items: center;
+      bottom: calc(var(--equity) * 100% / 400);
+      transform: translate(-50%, 50%);
+      border-radius: 50%;
+      background: var(--teal);
+      border: 2px solid white;
+      width: 13px;
+      height: 13px;
+      color: white;
+    }
+    .tick.outside b { background: white; border-color: #718384; width: 10px; height: 10px }
+    .tick.marked { color: var(--pair); font-weight: 700 }
+    .tick.marked b { width: 26px; height: 26px; background: var(--pair) }
+    .math { border-top: 1px solid var(--rule); padding-top: 13px; gap: 8px; flex-wrap: wrap; font-weight: 650 }
+    #lesson { margin-top: 5px }
+    .observations { border-left: 1px solid var(--rule) }
+    table { border-collapse: collapse; width: 100%; font-size: .94rem; margin-top: 8px; white-space: nowrap }
+    th, td { padding: 9px 8px; text-align: left; font-weight: 500 }
+    th:nth-child(2), td:nth-child(2) { text-align: right; padding-right: 14px }
+    thead th { color: var(--quiet); font-size: .84rem }
+    tr + tr, tbody { border-top: 1px solid #e1e7e5 }
+    tbody tr.marked { background: var(--tint); color: var(--pair) }
+    tbody .marked > * { font-weight: 700 }
+    tbody tr.outside { color: var(--quiet) }
+    td:last-child { width: 44% }
+    footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 14px }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+    @media (max-width: 940px) {
+      main { width: calc(100% - 36px) }
+      .metric { padding: 14px }
+      .amount strong { font-size: 1.25rem }
+      .chart, .observations { padding: 18px }
+      .sheet { grid-template-columns: minmax(0, 1fr) 310px }
+    }
+    @media (max-width: 800px) {
+      .sheet { display: block }
+      .observations { border: 0; border-top: 1px solid var(--rule) }
+      .metrics { display: flex; flex-direction: column; gap: 9px }
+      .metric { grid-template-columns: 1fr auto auto; padding: 10px 14px; gap: 2px 9px }
+      .metric::after { grid-area: 1 / 3 }
+      .times { grid-area: 1 / 2; align-self: center }
+      .amount { grid-row: 2; margin: 0 }
+      .rule { grid-row: 3 }
+    }
+    @media (max-width: 640px) {
+      main { width: calc(100% - 28px); padding: 12px 0 }
+      header { font-size: .82rem; padding-bottom: 8px; gap: 2px 8px }
+      h1 { margin: 12px 0 5px; font-size: 1.85rem }
+      .intro, .math { font-size: .94rem }
+      .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin-top: 12px }
+      .controls button { padding-inline: 8px }
+      label { justify-content: space-between; gap: 6px }
+      select { flex: 1; padding-inline: 8px; min-width: 0 }
+      #reset { margin: 0 }
+      .metrics { margin: 10px 0; gap: 8px }
+      .metric { padding: 8px 11px; line-height: 1.28; row-gap: 1px }
+      .name { font-size: 1rem }
+      .times, .rule, #window { font-size: .85rem }
+      .amount strong { font-size: 1.16rem }
+      .chart, .observations { padding: 12px }
+      .plot { height: 148px; margin: 25px 16px 42px 47px; font-size: .75rem }
+      .band { margin-inline: -7px }
+      .chart-heading { gap: 2px 7px }
+      h2 { font-size: 1rem }
+      th, td { padding-inline: 6px }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true">
+        <rect width="26" height="26" rx="6" fill="currentColor"/>
+        <path d="M5 10l5 6 6-10 5 5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M6 20h14" stroke="#baddcc" stroke-width="2"/>
+      </svg>
+      <b>JoeDesk</b> / Paper dashboard
+    </div>
+    <span>14 October 2026 · Vienna time</span>
+  </header>
+  <h1>Why does Account show three different drops?</h1>
+  <p class="intro">Divide each loss by its starting high to get the percentage. <span id="hint" hidden>Select a figure to trace it.</span></p>
+  <div class="controls" id="controls" role="group" aria-label="Visible window in Vienna time" hidden>
+    <label>Start <select id="start" autocomplete="off"></select></label>
+    <label>End <select id="end" autocomplete="off"></select></label>
+    <button id="extend" type="button">Extend to 11:00</button>
+    <button id="reset" type="button">Reset</button>
+  </div>
+  <div class="metrics" role="group" aria-label="Highlight a figure">
+    <button type="button" class="metric" id="max" aria-pressed="true" disabled>
+      <span class="name">Max drawdown</span>
+      <span class="rule">Largest percentage loss</span>
+      <span class="amount"><strong>−50,00 %</strong><span> · −€ 50,00</span></span>
+      <span class="times">10:00 → 10:10</span>
+    </button>
+    <button type="button" class="metric" id="biggest" aria-pressed="false" disabled>
+      <span class="name">Biggest drop</span>
+      <span class="rule">Largest loss in euros</span>
+      <span class="amount"><strong>−€ 60,00</strong><span> · −20,00 %</span></span>
+      <span class="times">10:20 → 10:30</span>
+    </button>
+    <button type="button" class="metric" id="from" aria-pressed="false" disabled>
+      <span class="name">From high</span>
+      <span class="rule">Window high to last value</span>
+      <span class="amount"><strong>−€ 10,00</strong><span> · −2,50 %</span></span>
+      <span class="times">10:40 → 10:50</span>
+    </button>
+  </div>
+  <div class="sheet">
+    <section class="chart" aria-labelledby="heading">
+      <div class="chart-heading">
+        <h2 id="heading">Account equity</h2>
+        <span id="window">10:00–10:50 · 6 snapshots</span>
+      </div>
+      <div class="plot" role="img" aria-label="10:00–10:50 · 6 snapshots. Max drawdown, 10:00 → 10:10. All seven values are in the table.">
+        <div class="band" style="left:0%;right:16.6667%"></div>
+        <div class="grid"><span><b>€400</b></span><span><b>€300</b></span><span><b>€200</b></span><span><b>€100</b></span><span><b>€0</b></span></div>
+        <svg viewBox="0 0 60 400" preserveAspectRatio="none" aria-hidden="true">
+          <polyline class="context" points="0,300 10,350 20,100 30,160 40,0 50,10 60,0"/>
+          <polyline id="visible" points="0,300 10,350 20,100 30,160 40,0 50,10"/>
+          <polyline id="trace" points="0,300 10,350"/>
+        </svg>
+        <div class="tick marked" style="--minute:0;--equity:100"><b>A</b><span>10:00</span></div>
+        <div class="tick marked" style="--minute:10;--equity:50"><b>B</b><span>10:10</span></div>
+        <div class="tick" style="--minute:20;--equity:300"><b></b><span>10:20</span></div>
+        <div class="tick" style="--minute:30;--equity:240"><b></b><span>10:30</span></div>
+        <div class="tick" style="--minute:40;--equity:400"><b></b><span>10:40</span></div>
+        <div class="tick" style="--minute:50;--equity:390"><b></b><span>10:50</span></div>
+        <div class="tick outside" style="--minute:60;--equity:400"><b></b><span>11:00</span></div>
+      </div>
+      <p class="math" id="math">Max drawdown · −€50 ÷ €100 = −50,00 %</p>
+      <p id="lesson">Losing €50 from €100 halves the account. Losing €60 from €300 costs only a fifth.</p>
+      <noscript><p>At 11:00 the account returns to €400. From high shows “At high · 0 %”. Max drawdown and Biggest drop stay the same. Enable JavaScript to change the window.</p></noscript>
+    </section>
+    <section class="observations" aria-labelledby="snapshots">
+      <h2 id="snapshots">Snapshots</h2>
+      <table aria-labelledby="snapshots">
+        <thead><tr><th scope="col">Time</th><th scope="col">Equity</th><th scope="col">In window</th></tr></thead>
+        <tbody>
+          <tr class="marked"><th scope="row">10:00</th><td>€100</td><td>A · Peak</td></tr>
+          <tr class="marked"><th scope="row">10:10</th><td>€50</td><td>B · Trough</td></tr>
+          <tr><th scope="row">10:20</th><td>€300</td><td>Yes</td></tr>
+          <tr><th scope="row">10:30</th><td>€240</td><td>Yes</td></tr>
+          <tr><th scope="row">10:40</th><td>€400</td><td>Yes</td></tr>
+          <tr><th scope="row">10:50</th><td>€390</td><td>Yes</td></tr>
+          <tr class="outside"><th scope="row">11:00</th><td>€400</td><td>Outside</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+  <footer>
+    <span>A high must come before a fall. Equal highs keep the first time.</span>
+    <span>Synthetic snapshots · Offline example</span>
+  </footer>
+  <p id="status" class="sr" role="status" aria-atomic="true"></p>
+</main>
+<script>
+  'use strict';
+  const get = selector => document.querySelector(selector);
+  const ticks = [...document.querySelectorAll('.tick')];
+  // The seven whole-euro observations in the worked example are the only inputs.
+  const points = [...document.querySelectorAll('tbody tr')].map((row, i) => {
+    const time = row.querySelector('th').textContent;
+    const [hour, minute] = time.split(':').map(Number);
+    const [equity, role] = row.querySelectorAll('td');
+    return { time, minute: (hour - 10) * 60 + minute, euros: Number(equity.textContent.slice(1)), row, role, tick: ticks[i] };
+  });
+  const times = points.map(p => p.time);
+  const metrics = [...document.querySelectorAll('.metric')];
+  const start = get('#start'), end = get('#end'), extend = get('#extend');
+  let first = 0, last = 5, selected = 'max';
+
+  function drops(visible) {
+    let high = visible[0], max = null, biggest = null;
+    for (const point of visible.slice(1)) {
+      if (point.euros > high.euros) high = point;
+      const loss = high.euros - point.euros;
+      if (!loss) continue;
+      const fall = { high, point, loss };
+      // Compare ratios before rounding. All products here are small integers.
+      if (!max || loss * max.high.euros > max.loss * high.euros) max = fall;
+      if (!biggest || loss > biggest.loss) biggest = fall;
+    }
+    const point = visible.at(-1);
+    const from = visible.length < 2 ? null : { high, point, loss: high.euros - point.euros };
+    return { max, biggest, from };
+  }
+
+  const decimal = n => n.toFixed(2).replace('.', ',');
+  const percent = fall => decimal(Math.round(fall.loss * 10000 / fall.high.euros) / 100) + ' %';
+  function figures(id, fall) {
+    if (first === last) return ['—', '', ''];
+    if (!fall) return id === 'max' ? ['0,00 %', '€ 0,00', 'No fall'] : ['None', '0 %', 'No fall'];
+    const { high, point, loss } = fall;
+    const pair = high === point ? point.time + ' high & last' : high.time + ' → ' + point.time;
+    if (!loss) return ['At high', '0 %', pair];
+    const euros = '−€ ' + decimal(loss), pct = '−' + percent(fall);
+    return id === 'max' ? [pct, euros, pair] : [euros, pct, pair];
+  }
+
+  const coordinate = p => p.minute + ',' + (400 - p.euros);
+  function highlight(visible, fall) {
+    const a = fall?.high, b = fall?.point;
+    const band = get('.band');
+    band.style.left = visible[0].minute / 60 * 100 + '%';
+    band.style.right = (60 - visible.at(-1).minute) / 60 * 100 + '%';
+    get('#visible').setAttribute('points', visible.map(coordinate).join(' '));
+    const trace = get('#trace');
+    trace.setAttribute('points', a !== b ? [a, b].map(coordinate).join(' ') : '');
+    trace.classList.toggle('tie', a !== b && fall.loss === 0);
+    for (const p of points) {
+      const outside = !visible.includes(p);
+      const mark = p === a ? 'A' : p === b ? 'B' : '';
+      for (const element of [p.tick, p.row]) {
+        element.classList.toggle('outside', outside);
+        element.classList.toggle('marked', !!mark);
+      }
+      p.tick.querySelector('b').textContent = mark;
+      if (!mark) p.role.textContent = outside ? 'Outside' : 'Yes';
+      else if (a === b) p.role.textContent = 'A · High & last';
+      else if (selected === 'from') p.role.textContent = mark === 'A' ? 'A · High' : 'B · Last';
+      else p.role.textContent = mark === 'A' ? 'A · Peak' : 'B · Trough';
+    }
+  }
+
+  function explain({ max, biggest, from }, name, fall) {
+    const math = get('#math'), lesson = get('#lesson');
+    if (!from) {
+      math.textContent = times[first] + ' · €' + points[first].euros;
+      lesson.textContent = 'Widen the window to compare two snapshots.';
+      return;
+    }
+    let calculation = 'No fall in this window';
+    if (fall) {
+      const change = fall.loss ? '−€' + fall.loss : '€0';
+      const share = fall.loss ? '−' + percent(fall) : '0 %';
+      calculation = change + ' ÷ €' + fall.high.euros + ' = ' + share;
+    }
+    math.textContent = name + ' · ' + calculation;
+    if (!biggest) {
+      lesson.textContent = 'The value only rises. The last snapshot sets the high, so From high is zero.';
+    } else if (from.high !== from.point && !from.loss) {
+      lesson.textContent = 'At 11:00 the account matches the €400 high set at 10:40. From high goes to zero. Max drawdown and Biggest drop stay the same.';
+    } else if (!from.loss) {
+      lesson.textContent = 'The last value sets a new high. From high is zero, but earlier drops still count.';
+    } else if (selected === 'from' && from.point !== biggest.point) {
+      lesson.textContent = 'At 10:50 the account is €10 below its €400 high. Extend to 11:00 to see what changes.';
+    } else if (max !== biggest) {
+      lesson.textContent = 'Losing €50 from €100 halves the account. Losing €60 from €300 costs only a fifth.';
+    } else if (biggest.point === from.point) {
+      lesson.textContent = 'All three figures use the same pair. The largest loss ends at the last snapshot.';
+    } else {
+      lesson.textContent = 'The same fall leads in euros and percentage. From high uses the later €400 high and the last value.';
+    }
+  }
+
+  function render(announce = true) {
+    start.value = times[first];
+    end.value = times[last];
+    start.querySelectorAll('option').forEach((option, i) => option.disabled = i > last);
+    end.querySelectorAll('option').forEach((option, i) => option.disabled = i < first);
+    const included = last === points.length - 1;
+    extend.setAttribute('aria-disabled', String(included));
+    extend.textContent = included ? '11:00 included' : 'Extend to 11:00';
+
+    const visible = points.slice(first, last + 1), result = drops(visible);
+    const range = first === last ? times[first] + ' · 1 snapshot'
+      : times[first] + '–' + times[last] + ' · ' + visible.length + ' snapshots';
+    get('#window').textContent = range + (first === last ? ' · Drops need 2 values' : '');
+    for (const button of metrics) {
+      const [primary, detail, pair] = figures(button.id, result[button.id]);
+      button.setAttribute('aria-pressed', String(button.id === selected));
+      button.querySelector('strong').textContent = primary;
+      button.querySelector('.amount span').textContent = detail ? ' · ' + detail : '';
+      button.querySelector('.times').textContent = pair;
+    }
+    const button = get('#' + selected), name = button.querySelector('.name').textContent;
+    const pair = button.querySelector('.times').textContent || 'Drops need 2 values';
+    const summary = range + '. ' + name + ', ' + pair + '.';
+    get('.plot').setAttribute('aria-label', summary + ' All seven values are in the table.');
+    highlight(visible, result[selected]);
+    explain(result, name, result[selected]);
+    if (announce) {
+      const recovery = selected !== 'from' && result.from?.loss === 0 && result.from.high !== result.from.point;
+      get('#status').textContent = summary + ' ' + button.querySelector('.amount').textContent + (recovery ? '. From high is zero.' : '');
+    }
+  }
+
+  for (const select of [start, end]) {
+    select.innerHTML = times.map(time => '<option>' + time + '</option>').join('');
+    select.addEventListener('change', () => {
+      const left = times.indexOf(start.value), right = times.indexOf(end.value);
+      if (left >= 0 && left <= right) { first = left; last = right; }
+      render();
+    });
+  }
+  for (const button of metrics) {
+    button.disabled = false;
+    button.addEventListener('click', () => { selected = button.id; render(); });
+  }
+  extend.addEventListener('click', () => {
+    if (last < points.length - 1) { last = points.length - 1; render(); }
+  });
+  get('#reset').addEventListener('click', () => { first = 0; last = 5; selected = 'max'; render(); });
+  render(false);
+  get('#controls').hidden = get('#hint').hidden = false;
+</script>
+</body>
+</html>
