@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { after, test } from 'node:test';
+import { after, describe, test } from 'node:test';
 import { on, once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -24,13 +24,12 @@ const { createBoardFreeze } = await import('../public/joe/presentation.js');
 const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 
-// Amortize thread startup and module dependencies over the serial cases.
-// A private port and a fresh worker module isolate each board's pending reads,
-// ordering floor and frozen latch. Finish closing the port before switching self.
-let thread;
+// Keep the handshake and all replies on the board's own port. The next
+// module gets a fresh ordering floor and frozen latch only after close.
 async function serveBoards() {
-  let instance = 0;
-  for await (const [port] of on(parentPort, 'message')) {
+  const fetch = globalThis.fetch;
+  const messageError = error => { throw error; };
+  for await (const [{ port, board }] of on(parentPort, 'message')) {
     const closed = once(port, 'close'), requests = new Map();
     let serial = 0;
     globalThis.self = { postMessage: (data, transfer) => port.postMessage(data, transfer) };
@@ -39,23 +38,114 @@ async function serveBoards() {
       requests.set(id, resolve);
       port.postMessage({ request: id, url: String(url) });
     });
-    await import(`../public/joe/history-worker.js?board=${++instance}`);
-    port.on('message', data => {
+    const receive = data => {
       if (data.response) {
         requests.get(data.response)(new Response(data.body, { status: data.status, headers: data.headers }));
         requests.delete(data.response);
       } else self.onmessage({ data });
-    });
-    parentPort.postMessage('ready');
-    await closed;
+    };
+    try {
+      await import(`../public/joe/history-worker.js?board=${board}`);
+      port.on('message', receive);
+      port.on('messageerror', messageError);
+      port.postMessage('ready');
+      await closed;
+      // Local port close can precede a thread's error/exit. Report a live
+      // peer closing separately, tagged in case the next board has started.
+      parentPort.postMessage({ closed: board });
+    } finally {
+      port.off('message', receive);
+      port.off('messageerror', messageError);
+      port.close();
+      requests.clear();
+      globalThis.fetch = fetch;
+      delete globalThis.self;
+    }
   }
 }
 
-async function board(t, kind, { cold = false, mode = 'worker' } = {}) {
+// A loaded CI host can take nearly a second to start the thread. Stay well
+// below the feed's 30 s page fallback, which can independently pass these tests.
+const WORKER_TIMEOUT_MS = 5000;
+function workerFixture() {
+  let thread, broken, pending, sequence = 0;
+  const fail = error => {
+    broken ??= error;
+    pending?.reject(broken);
+  };
+  const exited = code => fail(new Error(`thread exited early (code ${code})`));
+  after(async () => {
+    if (!thread) return;
+    thread.off('exit', exited);
+    try { await thread.terminate(); }
+    finally { thread.off('error', fail); thread.off('messageerror', fail); }
+  });
+
+  // Only one operation is in flight. Once the thread stops responding,
+  // never give a later board another deadline or reuse its global self.
+  async function wait(kind, phase, run) {
+    const label = `${kind} worker ${phase}`;
+    if (broken) throw new Error(`${label}: shared thread unavailable after ${broken.message}`, { cause: broken });
+    pending = Promise.withResolvers();
+    const timer = setTimeout(() => fail(new Error(`timed out after ${WORKER_TIMEOUT_MS} ms`)), WORKER_TIMEOUT_MS);
+    try {
+      return await Promise.race([pending.promise, run()]);
+    } catch (cause) {
+      const error = new Error(`${label}: ${cause.message}`, { cause });
+      if (broken === cause) broken = error;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      pending = undefined;
+    }
+  }
+
+  function connect(t, kind, receive) {
+    return wait(kind, 'ready', async () => {
+      if (!thread) {
+        thread = new NodeWorker(new URL(import.meta.url), { workerData: 'fix7' });
+        thread.on('error', fail).on('messageerror', fail).on('exit', exited);
+      }
+      const { port1: port, port2 } = new MessageChannel();
+      const board = ++sequence, lifetime = new AbortController();
+      const premature = ({ closed }) => {
+        if (closed === board) fail(new Error('board port closed prematurely'));
+      };
+      const message = data => {
+        try { receive(data); } catch (error) { fail(error); }
+      };
+      const close = () => {
+        if (lifetime.signal.aborted) return;
+        lifetime.abort();
+        thread.off('message', premature);
+        port.off('messageerror', fail);
+        port.off('message', message);
+        port.close();
+      };
+      t.after(close);
+      thread.on('message', premature);
+      port.on('messageerror', fail);
+      try { thread.postMessage({ port: port2, board }, [port2]); }
+      catch (error) { port2.close(); throw error; }
+      assert.deepEqual(await once(port, 'message', { signal: lifetime.signal }), ['ready']);
+      port.on('message', message);
+      return { port, close, wait: (phase, run) => wait(kind, phase, run) };
+    });
+  }
+  return (t, kind, options) => createBoard(t, kind, connect, options);
+}
+
+async function createBoard(t, kind, connect, { cold = false, mode = 'worker' } = {}) {
   const path = `/joe/${kind}.json`, sidecar = '/joe/history-continuity.json';
-  const session = createBoardSession(), messages = [], ports = [];
-  let transform = data => data, activeWorker;
+  const session = createBoardSession(), messages = [];
+  let transform = data => data, activeWorker, expectWorker = mode !== 'disabled';
   let response = { status: 200, payload: valid[kind] }, continuity = { status: 200, payload: { schema: 'joedesk.history-continuity.v1', historySeq: valid.history.seq, intervals: [] } };
+  const channel = expectWorker && await connect(t, kind, data => {
+    if (data.request) {
+      const r = data.url.endsWith('history-continuity.json') ? continuity : response;
+      channel.port.postMessage({ response: data.request, status: r.status, body: r.body ?? JSON.stringify(r.payload), headers: { 'X-Joe-Server-Now': valid[kind].receivedAt, ...r.headers } });
+    } else { messages.push(data); activeWorker.onmessage({ data: transform(data) }); }
+  });
   t.mock.method(globalThis, 'fetch', async url => {
     const route = String(url).split('/').at(-1);
     const r = route === 'history-continuity.json' ? continuity : route === `${kind}.json` ? response
@@ -68,51 +158,49 @@ async function board(t, kind, { cold = false, mode = 'worker' } = {}) {
     constructor() {
       if (mode === 'disabled') throw new Error('Module workers unavailable');
       activeWorker = this;
-      thread ??= new NodeWorker(new URL(import.meta.url), { workerData: 'fix7' });
-      const { port1, port2 } = new MessageChannel();
-      this.ready = once(thread, 'message');
-      thread.postMessage(port2, [port2]);
-      this.port = port1;
-      ports.push(port1);
-      this.port.on('message', data => {
-        if (data.request) {
-          const r = data.url.endsWith('history-continuity.json') ? continuity : response;
-          this.port.postMessage({ response: data.request, status: r.status, body: r.body ?? JSON.stringify(r.payload), headers: { 'X-Joe-Server-Now': valid[kind].receivedAt, ...r.headers } });
-        } else { messages.push(data); this.onmessage?.({ data: transform(data) }); }
-      });
-      this.port.on('messageerror', e => { throw e; });
     }
-    postMessage(data) { this.port.postMessage(data); }
-    terminate() { this.port.close(); }
+    postMessage(data) { channel.port.postMessage(data); }
+    terminate() { channel.close(); }
   };
   t.after(() => {
-    for (const port of ports) port.close();
     if (old) Object.defineProperty(globalThis, 'Worker', old);
     else delete globalThis.Worker;
   });
   const feed = createFeed(() => {}, () => {}, '', { session }); t.after(feed.stop);
   const doc = htmlDocument(indexHtml);
   const freeze = createBoardFreeze(doc, session); t.after(freeze.stop);
-  const refresh = () => kind === 'history' ? feed.refreshHistory() : feed.refreshResults();
+  const read = kind === 'history' ? feed.refreshHistory : feed.refreshResults;
+  const refresh = async () => {
+    if (!expectWorker) return read();
+    const before = messages.length;
+    await channel.wait('refresh', read);
+    assert.equal(feed.usesWorker(), true, `${kind} worker refresh unexpectedly fell back`);
+    assert.equal(messages.length, before + 1, `${kind} worker refresh must receive one reply`);
+  };
   assert.equal(feed.usesWorker(), mode !== 'disabled');
-  // Even a cold crash must wait for the other end to observe port closure.
-  if (activeWorker) assert.deepEqual(await activeWorker.ready, ['ready']);
   if (!cold) {
     await refresh();
     assert.equal(messages[0]?.kind, kind, 'the first worker read must publish a fresh document');
   }
   feed.select(); freeze.rendered(valid[kind].receivedAt);
   return { feed, session, doc, messages, refresh, path,
-    fallback: async () => { activeWorker.onerror(); await feed.whenIdle(); assert.equal(feed.usesWorker(), false); },
+    fallback: async () => {
+      expectWorker = false;
+      activeWorker.onerror();
+      await channel.wait('fallback idle', feed.whenIdle);
+      assert.equal(feed.usesWorker(), false);
+    },
     set: r => { response = r; }, sidecar: r => { continuity = r; },
     transform: fn => { transform = fn; },
     expire: () => session.observe(path, { auth: true }),
   };
 }
+// Async discovery through desk-session can finish file hooks while the
+// selected case is still starting. Own the thread in the serial suite.
 if (workerData === 'fix7') {
   await serveBoards();
-} else {
-  after(async () => { await thread?.terminate(); });
+} else describe('History and Results feed workers', { concurrency: false }, () => {
+  const board = workerFixture();
   for (const kind of ['history', 'results']) for (const mode of ['worker', 'fallback', 'disabled'])
   test(`JOED-173 fix9 ${kind} cold ${mode} retains validated rejected bodies and equal re-serves`, async t => {
     const b = await board(t, kind, { cold: true, mode });
@@ -178,4 +266,4 @@ if (workerData === 'fix7') {
     assert.equal(b.feed.select().states[kind].reason, 'refresh_failed');
     assert.equal(b.session.signedOut(), false);
   });
-}
+});
