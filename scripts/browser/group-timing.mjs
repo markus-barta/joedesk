@@ -49,9 +49,36 @@ export function createGroupTiming({ results, shots, now = () => performance.now(
   };
 }
 
-// Check the worker's timing rows against the actual logs before accepting
-// any of its evidence. Repeated blocks must already be summed into one row.
-export function reportedGroups({ timing, results, shots }) {
+function validCheckName(name) {
+  return typeof name === 'string' && name.trim() !== '';
+}
+
+// Only workers supply names for compact passing AC strings. Failed checks
+// stay in the log as records and do not consume a name.
+function validateChecks(results, passedNames) {
+  if (!Array.isArray(passedNames)) throw new Error('Invalid browser check names');
+  let passed = 0;
+  for (let i = 0; i < results.length; i++) {
+    // The gates' filter(r => !r.ok) skips holes and can see inherited slots.
+    const row = Object.hasOwn(results, i) ? results[i] : undefined;
+    if (typeof row === 'string') {
+      if (!Object.hasOwn(passedNames, passed) || !validCheckName(passedNames[passed])) {
+        throw new Error('Invalid browser check names');
+      }
+      passed++;
+    } else if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        !Object.hasOwn(row, 'ok') || typeof row.ok !== 'boolean' ||
+        !Object.hasOwn(row, 'name') || !validCheckName(row.name)) {
+      throw new Error(`Invalid browser check at index ${i}`);
+    }
+  }
+  if (passed !== passedNames.length) throw new Error('Invalid browser check names');
+}
+
+// Check local and worker timing rows against the actual logs before accepting
+// any evidence. Repeated blocks must already be summed into one row.
+export function reportedGroups(report) {
+  const { timing, results, shots } = report;
   if (!Array.isArray(timing?.groups) || !Array.isArray(results) || !Array.isArray(shots) ||
       !Number.isFinite(timing.totalMs) || timing.totalMs < 0) throw new Error('Invalid browser worker report');
   const names = new Set();
@@ -70,6 +97,7 @@ export function reportedGroups({ timing, results, shots }) {
   // Rows partition the same monotonic clock. Allow sub-microsecond
   // floating point differences when repeated blocks are summed and sorted.
   if (Math.abs(elapsed - timing.totalMs) > 0.001) throw new Error('Browser worker times do not match its total');
+  validateChecks(results, Object.hasOwn(report, 'passedNames') ? report.passedNames : []);
   return names;
 }
 
