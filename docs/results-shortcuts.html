@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="x-dns-prefetch-control" content="off">
+  <meta name="referrer" content="no-referrer">
+  <title>Results shortcuts · JoeDesk</title>
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100svh;
+      display: grid;
+      place-items: center;
+      padding: 1rem;
+      background: #edf3f3;
+      color: #142e39;
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+    main {
+      width: min(100%, 34rem);
+      min-width: 0;
+      padding: clamp(1.25rem, 5vw, 2.25rem);
+      border: 1px solid #cedddd;
+      border-radius: 1.25rem;
+      box-shadow: 0 .75rem 2.5rem #142e3910;
+      background: white;
+    }
+    p, h1, h2 { margin: 0 }
+    p { color: #435d66 }
+    header {
+      display: flex;
+      align-items: center;
+      gap: .6rem;
+      color: #075c54;
+    }
+    header span {
+      padding-left: .6rem;
+      border-left: 1px solid #b5caca;
+      color: #435d66;
+      font-size: .875rem;
+    }
+    h1 { margin: 1rem 0 .4rem; font-size: clamp(1.65rem, 6vw, 2.125rem); line-height: 1.15; letter-spacing: -.035em }
+    .fields, nav { display: grid; gap: .75rem }
+    .fields { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); margin: 1.5rem 0 }
+    label, h2 { font-size: .9375rem; font-weight: 650 }
+    input, select, a {
+      border-radius: .625rem;
+      min-height: 3rem;
+      min-width: 0;
+      font: inherit;
+    }
+    input, select {
+      display: block;
+      width: 100%;
+      margin-top: .375rem;
+      padding: .5rem .75rem;
+      border: 1px solid #70878e;
+      background: white;
+      color: inherit;
+      font-size: 1rem;
+      font-weight: 500;
+    }
+    :focus-visible { outline: 3px solid #1756c0; outline-offset: 3px }
+    [aria-invalid="true"] { border-color: #aa2821 }
+    .selection {
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: .25rem .75rem;
+      border-top: 1px solid #dfe8e8;
+      padding-top: 1.25rem;
+      margin-bottom: .625rem;
+    }
+    #status, footer { font-size: .9rem }
+    #status.error { color: #9c211c; font-weight: 600 }
+    nav { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+    a {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: .75rem 1rem;
+      border: 1px solid #99c9bf;
+      background: #e6f6f1;
+      color: #075449;
+      font-weight: 650;
+      text-decoration: none;
+    }
+    a[href]::after { content: "↗" / ""; font-size: 1.125rem }
+    a[href]:is(:hover, :focus-visible) { background: #075c54; color: white; border-color: #075c54 }
+    a:not([href]) { color: #53656c; background: #f0f3f4; border-color: #d7dfe1 }
+    footer { margin-top: 1.25rem }
+    footer p + p { margin-top: .625rem }
+    @media (max-width: 26rem) {
+      .fields { grid-template-columns: minmax(0, 1fr) }
+      a { padding-inline: .75rem }
+    }
+    @media (max-width: 20rem) {
+      nav { grid-template-columns: minmax(0, 1fr) }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <rect x="3" y="5" width="18" height="16" rx="3"/>
+        <path d="M7 3v4m10-4v4M3 10h18m-14 5h3m4 0h3"/>
+      </svg>
+      <strong>JoeDesk</strong><span>Paper dashboard</span>
+    </header>
+    <h1>Results shortcuts</h1>
+    <p>Choose a date and period once for all four links.</p>
+    <div class="fields">
+      <label for="date">Vienna date
+        <input id="date" type="date" required aria-describedby="status">
+      </label>
+      <label for="period">Period
+        <select id="period">
+          <option value="day">Day</option>
+          <option value="week">Week</option>
+          <option value="month">Month</option>
+          <option value="year">Year</option>
+          <option value="all">All time</option>
+        </select>
+      </label>
+    </div>
+    <div class="selection">
+      <h2 id="desks">Desk links</h2>
+      <p id="status" role="status"></p>
+    </div>
+    <noscript>Enable JavaScript in your browser to build the links locally.</noscript>
+    <nav aria-labelledby="desks">
+      <a id="all" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">All desks</a>
+      <a id="j" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">J</a>
+      <a id="joe" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Joe</a>
+      <a id="joel" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Joel</a>
+    </nav>
+    <footer>
+      <p>Each link opens your signed-in board in a new tab. You can also copy the link address.</p>
+      <p>Dates outside the board’s record may open a different day. A link to today follows the board’s current date while open.</p>
+    </footer>
+  </main>
+  <script>
+    const date = document.getElementById('date');
+    const period = document.getElementById('period');
+    const status = document.getElementById('status');
+    const vienna = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Europe/Vienna', year: 'numeric', month: '2-digit', day: '2-digit'
+    });
+    const display = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'
+    });
+
+    function today() {
+      const { year, month, day } = Object.fromEntries(vienna.formatToParts(new Date()).map(p => [p.type, p.value]));
+      return `${year}-${month}-${day}`;
+    }
+
+    function update() {
+      date.max = today();
+      const value = date.value;
+      // Round-trip in UTC only to reject rollover dates. The link keeps the original calendar day.
+      const day = new Date(value + 'T00:00:00Z');
+      const valid = /^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(day.getTime()) &&
+        day.toISOString().slice(0, 10) === value;
+      const dateError = !valid ? 'Enter a valid Vienna date.' : value > date.max ? 'Choose today or earlier in Vienna.' : '';
+      const periodError = ['day', 'week', 'month', 'year', 'all'].includes(period.value) ? '' : 'Choose a period.';
+      const error = dateError || periodError;
+      date.setAttribute('aria-invalid', String(Boolean(dateError)));
+      period.setAttribute('aria-invalid', String(Boolean(periodError)));
+      status.classList.toggle('error', Boolean(error));
+      const message = error || display.format(day);
+      if (status.textContent !== message) status.textContent = message;
+      for (const desk of ['all', 'j', 'joe', 'joel']) {
+        const link = document.getElementById(desk);
+        if (error) link.removeAttribute('href');
+        else link.setAttribute('href', `https://cs0.barta.cm/joe/#results?period=${period.value}&date=${value}&desk=${desk}`);
+      }
+    }
+
+    date.value = today();
+    for (const control of [date, period]) {
+      control.addEventListener('input', update);
+      control.addEventListener('change', update);
+    }
+    date.addEventListener('focus', update);
+    window.addEventListener('pageshow', update);
+    update();
+  </script>
+</body>
+</html>
