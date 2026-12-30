@@ -131,6 +131,8 @@ async function staticChecks(t) {
     'fleet-config.mjs', 'validate.mjs', 'server.mjs', 'time.mjs', 'market-calendar.json', 'contracts', 'public/joe',
     'docs/examples', 'docs/joe-fleet-config-secrets.md', 'docs/fleet-config-human.md', 'docs/fleet-config-scatter-map.md',
     ...['static', 'package', 'fleet-config', 'joe-ui', 'position-contract'].map(check => 'scripts/check-' + check + '.mjs')]);
+  for (const entry of ['browser-p3', 'browser/signed-out-pages', 'run-results-gate', 'browser-p4', 'browser-p5',
+    'preview-capture', 'preview-capture-ci', 'browser-p6']) write(join(checkout, 'scripts', entry + '.mjs'), 'export {};');
   const check = () => cli('check-static', [], { checkout, cwd: root });
   const ok = await check();
   assert.equal(ok.status, 0, ok.stderr);

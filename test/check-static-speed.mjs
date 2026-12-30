@@ -9,6 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const checks = ['package', 'joe-ui', 'fleet-config', 'position-contract'];
+const browserEntries = [
+  'scripts/browser-p3.mjs', 'scripts/browser/signed-out-pages.mjs', 'scripts/run-results-gate.mjs',
+  'scripts/browser-p4.mjs', 'scripts/browser-p5.mjs', 'scripts/preview-capture.mjs',
+  'scripts/preview-capture-ci.mjs', 'scripts/browser-p6.mjs',
+];
 const sample = 'docs/examples/joe-data.sample.json';
 const fleet = 'public/joe/fleet-config.schema.json', actions = 'public/joe/fleet-config-actions.schema.json';
 
@@ -23,6 +28,10 @@ function fixture(t, { validatorsOnly = false } = {}) {
     'docs/joe-fleet-config-secrets.md', 'docs/fleet-config-human.md', 'docs/fleet-config-scatter-map.md',
     ...['static', ...checks].map(name => 'scripts/check-' + name + '.mjs')]) {
     fs.cpSync(join(root, name), file(name), { recursive: true });
+  }
+  if (!validatorsOnly) {
+    fs.mkdirSync(file('scripts/browser'));
+    for (const name of browserEntries) fs.writeFileSync(file(name), 'export const entry = 1;\n');
   }
   async function run(check, { fail, preload } = {}) {
     const options = preload ? ['--import', 'data:text/javascript;base64,' + Buffer.from(preload).toString('base64')] : [];
@@ -52,6 +61,116 @@ function fixture(t, { validatorsOnly = false } = {}) {
 
 // Overlap isolated CLIs. Mutations of the same fixture stay sequential.
 describe('Static checks', { concurrency: 4 }, () => {
+  test('browser entry syntax accepts independent modules without linking or executing them', async t => {
+    const { file, run } = fixture(t);
+    fs.appendFileSync(file('scripts/browser-p3.mjs'), 'throw new Error("ENTRY_EXECUTED");');
+    fs.writeFileSync(file('scripts/browser-p6.mjs'), `#!/usr/bin/env node
+      import data from './absent.json' with { type: 'json' };
+      export const entry = await Promise.resolve(data);
+    `);
+    const clean = await run('static');
+    fs.unlinkSync(file('scripts/browser/signed-out-pages.mjs'));
+    let output = '';
+    for (const check of checks) output += (await run(check)).stdout;
+    assert.equal(clean.stdout, output);
+    const missing = await run('static', {
+      fail: /^check-browser-syntax: missing or unreadable required file: scripts\/browser\/signed-out-pages\.mjs \(ENOENT\)\n$/,
+    });
+    assert.equal(missing.stdout, output);
+  });
+
+  test('browser entry syntax rejects broken final declarations in order without revealing source', async t => {
+    const { file, run } = fixture(t);
+    for (const name of browserEntries) fs.appendFileSync(file(name), 'const PRIVATE_SYNTAX_SENTINEL = ;\n');
+    for (const name of browserEntries) {
+      const result = await run('static', { fail: /invalid module syntax/ });
+      assert.equal(result.stderr, `check-browser-syntax: ${name}: invalid module syntax\n`);
+      fs.writeFileSync(file(name), 'export {};');
+    }
+  });
+
+  test('browser entry syntax rejects empty, malformed, linked and nonregular inputs', async t => {
+    const { file, run } = fixture(t);
+    const target = file('scripts/preview-capture.mjs');
+    const invalid = /^check-browser-syntax: nonempty regular file required: scripts\/preview-capture\.mjs\n$/;
+    fs.writeFileSync(target, '');
+    await run('static', { fail: invalid });
+    fs.writeFileSync(target, Buffer.from([47, 47, 255]));
+    await run('static', { fail: /^check-browser-syntax: scripts\/preview-capture\.mjs: invalid UTF-8\n$/ });
+    fs.unlinkSync(target);
+    fs.symlinkSync(file('scripts/preview-capture-ci.mjs'), target);
+    await run('static', { fail: invalid });
+    fs.unlinkSync(target);
+    fs.mkdirSync(target);
+    await run('static', { fail: invalid });
+    fs.rmdirSync(target);
+    fs.writeFileSync(target, 'export {};');
+    fs.linkSync(target, target + '.alias');
+    await run('static', { fail: /^check-browser-syntax: linked file: scripts\/preview-capture\.mjs\n$/ });
+    fs.unlinkSync(target + '.alias');
+    const directory = file('scripts/browser');
+    fs.renameSync(directory, directory + '-real');
+    fs.symlinkSync(directory + '-real', directory);
+    await run('static', {
+      fail: /^check-browser-syntax: scripts\/browser\/signed-out-pages\.mjs: real directory required: scripts\/browser\n$/,
+    });
+  });
+
+  test('browser entry syntax parses the single checked read of every entry', async t => {
+    const { run } = fixture(t);
+    const result = await run('static', { fail: /^check-browser-syntax: scripts\/browser-p6\.mjs: invalid module syntax\n$/, preload: `
+      import fs from 'node:fs';
+      import io from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { dirname, relative } from 'node:path';
+      const root = dirname(dirname(process.argv[1])), reads = [], read = io.readFile;
+      io.readFile = (file, ...args) => {
+        if (typeof file === 'string') {
+          const rel = relative(root, file);
+          if (rel.startsWith('scripts/')) reads.push(rel);
+          if (rel === 'scripts/browser-p6.mjs') return Promise.resolve(Buffer.from('const PRIVATE_SENTINEL = ;'));
+        }
+        return read(file, ...args);
+      };
+      syncBuiltinESMExports();
+      process.on('exit', () => fs.writeSync(3, JSON.stringify(reads)));
+    ` });
+    assert.deepEqual(JSON.parse(result.output[3]).sort(), [...browserEntries].sort());
+  });
+
+  test('browser entry syntax fails closed on an unfinished read or unavailable parser', async t => {
+    const { run } = fixture(t);
+    await run('static', { fail: /^check-browser-syntax: check did not finish\n$/, preload: `
+      import io from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      const read = io.readFile;
+      io.readFile = (file, ...args) => typeof file === 'string' && file.endsWith('/scripts/browser-p6.mjs')
+        ? new Promise(() => {}) : read(file, ...args);
+      syncBuiltinESMExports();
+    ` });
+    await run('static', { fail: /^check-browser-syntax: scripts\/browser-p3\.mjs: module parser failed\n$/, preload: `
+      process.execPath = process.argv[1] + '.MISSING_PARSER_SENTINEL';
+    ` });
+  });
+
+  test('browser entry syntax requires a complete response from a bounded parser even on exit zero', async t => {
+    const { run } = fixture(t);
+    const result = await run('static', { fail: /^check-browser-syntax: scripts\/browser-p3\.mjs: module parser failed\n$/, preload: `
+      import child from 'node:child_process';
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const spawn = child.spawnSync;
+      child.spawnSync = (file, args, options) => {
+        fs.writeSync(3, JSON.stringify({ timeout: options.timeout, killSignal: options.killSignal }));
+        return spawn(file, ['-e', 'process.stdin.resume(); console.error("PRIVATE_PARSER_SENTINEL");'], options);
+      };
+      syncBuiltinESMExports();
+    ` });
+    const { timeout, killSignal } = JSON.parse(result.output[3]);
+    assert.ok(timeout > 0 && timeout < 10000);
+    assert.equal(killSignal, 'SIGKILL');
+  });
+
   test('one ordered static run overlaps independent reads, checks each required asset once and shares package metadata', async t => {
     const { run } = fixture(t);
     let output = '';
