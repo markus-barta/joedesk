@@ -173,5 +173,85 @@ const end = desk.indexOf("const chartKeys", kept);
 required(kept >= 0 && row >= kept && marker > row && end > marker && desk.startsWith("data-keep=", marker) &&
   !/<button|<a |term\(|title=|href=|tabindex|role=/.test(desk.slice(row, end)), "kept rows stay inert");
 
+function checkShellReferences(html) {
+  const ids = new Set();
+  const symbols = new Set();
+  const references = [];
+  const problems = [];
+  const report = (at, reason) => problems.push({ at, reason });
+
+  // Scan the shell's start tags, consuming quoted text whole in both passes.
+  // Script and style can have IDs of their own, but their bodies are raw text.
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/gi;
+  const attributes = /\s([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'<>]+)))?/g;
+  const ariaLists = new Set(['aria-labelledby', 'aria-describedby', 'aria-controls']);
+  let svgDepth = 0;
+  let tag;
+  while ((tag = tags.exec(html))) {
+    if (!tag[2]) continue; // comment
+    const name = tag[2].toLowerCase();
+    if (tag[1]) {
+      if (name === 'svg' && svgDepth) svgDepth--;
+      continue;
+    }
+    if (name === 'svg' && !tag[0].endsWith('/>')) svgDepth++;
+    if (name === 'script' || name === 'style') {
+      const end = name === 'script' ? /<\/script\s*>/gi : /<\/style\s*>/gi;
+      end.lastIndex = tags.lastIndex;
+      tags.lastIndex = end.exec(html) ? end.lastIndex : html.length;
+    }
+
+    const owner = { name };
+    let attr;
+    while ((attr = attributes.exec(tag[0]))) {
+      const key = attr[1].toLowerCase();
+      const value = attr[2] ?? attr[3] ?? attr[4] ?? '';
+      const at = tag.index + attr.index + 1;
+      if (key === 'id') {
+        owner.id = value;
+        if (!value.trim()) report(at, 'empty id');
+        else if (ids.has(value)) report(at, 'duplicate id');
+        else {
+          ids.add(value);
+          if (name === 'symbol' && svgDepth) symbols.add(value);
+        }
+      } else if (ariaLists.has(key)) {
+        references.push({ at, owner, kind: key, targets: value.trim().split(/\s+/) });
+      } else if (name === 'label' && key === 'for') {
+        references.push({ at, kind: 'label for', targets: [value] });
+      } else if (name === 'use' && key === 'href') {
+        const href = value.trim();
+        if (!href || href.startsWith('#')) references.push({ at, kind: 'use href', targets: [href.slice(1)] });
+      }
+    }
+  }
+
+  // Resolve only after all IDs and each referring element's own ID are known.
+  for (const { at, owner, kind, targets } of references) {
+    for (const [i, id] of targets.entries()) {
+      // account.js renders this section's heading into the empty shell.
+      if (kind === 'aria-labelledby' && owner.name === 'section' && owner.id === 'acctHero' && id === 'acctTitle') continue;
+      if (!id.trim()) report(at, `empty ${kind}`);
+      else if (!ids.has(id)) {
+        const item = targets.length > 1 ? ` (item ${i + 1})` : '';
+        report(at, `missing ${kind} target${item}`);
+      } else if (kind === 'use href' && !symbols.has(id)) report(at, 'use href target is not an SVG symbol');
+    }
+  }
+
+  // Only locate failures, in source order, without printing attribute values.
+  if (!problems.length) return;
+  let line = 1, start = 0, next = html.indexOf('\n');
+  for (const { at, reason } of problems.sort((a, b) => a.at - b.at)) {
+    while (next !== -1 && next < at) {
+      line++;
+      start = next + 1;
+      next = html.indexOf('\n', start);
+    }
+    failures.push(`index.html:${line}:${at - start + 1}: ${reason}`);
+  }
+}
+checkShellReferences(files['index.html']);
+
 if (failures.length) { console.error(failures.map(f => `check-joe-ui: ${f}`).join("\n")); process.exit(1); }
 console.log(JSON.stringify({ ok: true, files: names.length, terms: used.size }, null, 2));
