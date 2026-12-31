@@ -774,7 +774,8 @@ dialog.dlg::backdrop { background: var(--scrim); }
 #feeGap .i, .trade-report .i { margin-top: 2px; }
 #feeReport table { margin-top: 8px; width: 100%; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 #feeReport :is(th, td) { text-align: right; padding: 8px 0 8px 6px; font-weight: 500; }
-#feeReport th:first-child { padding-left: 0; text-align: left; }
+#feeReport th:first-child { padding-left: 6px; text-align: left; }
+#feeReport :is(th, td):last-child { padding-right: 6px; }
 #feeReport :is(tbody, tfoot) tr { border-top: 1px solid var(--line); color: var(--ink); }
 #feeReport :is(tbody, tfoot) th, #feeReport td:last-child, #feeReport tfoot td { font-weight: 650; }
 #feeReport th span { color: var(--ink-3); font-weight: 400; font-size: 12px; margin-left: 6px; }

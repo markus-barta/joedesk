@@ -336,14 +336,24 @@ function howSection() {
 }
 
 function sourceSection() {
+  const sources = Object.entries(M.SOURCES);
+  // Hide the closed content box explicitly so the mounted cells still
+  // expose their innerText in Chrome (the AC-27 source inventory).
   return `<section class="set-sec" id="set-source" aria-labelledby="h-src">
     ${secHead('file', 'h-src', 'Where this is defined', 'The file and version JoeDesk reads.')}
     <dl class="facts-dl src-dl" id="srcFacts"></dl>
-    <h3 class="src-h">One home per setting</h3>
-    <p class="sub">Each setting comes from one key. The last column is for reference only.</p>
-    <table class="tbl src-tbl"><thead><tr><th>Setting</th><th>Read from</th><th>Not an input</th></tr></thead><tbody>
-      ${Object.entries(M.SOURCES).map(([k, note]) => `<tr><td>${esc(M.FIELD[k].label)}</td><td><code>${breakable(`fleet-config.json#${k}`)}</code></td><td class="ink2">${esc(note).replaceAll('/', '/<wbr>')}</td></tr>`).join('')}
-    </tbody></table>
+    <style>
+      #set-source details:not([open])::details-content { display: none; }
+      #set-source summary { width: 100%; padding-inline: 8px; outline-offset: -2px; scroll-margin-block: 114px; }
+      #set-source .src-h { display: inline; margin: 0; }
+    </style>
+    <details class="ver-more">
+      <summary><h3 class="src-h" id="h-sources">One home per setting (${sources.length})</h3></summary>
+      <p class="sub" id="source-note">Each setting comes from one key. The last column is for reference only.</p>
+      <table class="tbl src-tbl" aria-labelledby="h-sources" aria-describedby="source-note"><thead><tr><th>Setting</th><th>Read from</th><th>Not an input</th></tr></thead><tbody>
+        ${sources.map(([k, note]) => `<tr><td>${esc(M.FIELD[k].label)}</td><td><code>${breakable(`fleet-config.json#${k}`)}</code></td><td class="ink2">${esc(note).replaceAll('/', '/<wbr>')}</td></tr>`).join('')}
+      </tbody></table>
+    </details>
   </section>`;
 }
 

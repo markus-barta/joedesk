@@ -1084,6 +1084,97 @@ function syncAxisControls(force = false) {
   }
   setText($('#histAxisError'), '');
 }
+
+const controlsActive = button => !boardSession.signedOut() && !document.hidden &&
+  !button.closest('[hidden], [inert]') && button.getClientRects().length;
+
+function trackControls(button, pop, form, close) {
+  const foot = pop.parentElement, header = $('header.top'), nav = $('.bottom-nav'), view = window.visualViewport;
+  const listeners = new AbortController(), { signal } = listeners;
+  const original = pop.getAttribute('style');
+  const inset = 8, gap = 6; // Match the CSS gap above the footer.
+  let frame = null, up = null;
+  function place() {
+    frame = null;
+    if (pop.hidden || !controlsActive(button)) { close(); return; }
+    const bar = nav.getBoundingClientRect();
+    const top = Math.max(view?.offsetTop ?? 0, header.getBoundingClientRect().bottom) + inset;
+    const bottom = Math.min(view ? view.offsetTop + view.height : innerHeight, bar.height ? bar.top : innerHeight) - inset;
+    const left = (view?.offsetLeft ?? 0) + inset, right = left + (view?.width ?? innerWidth) - 2 * inset;
+    // Leave the CSS placement alone while the complete panel fits. For
+    // overflow, lift the same group above the card's stacking context so
+    // the Desk changes fields cannot paint over the controls below it.
+    if (pop.showPopover && !pop.hasAttribute('popover')) {
+      const box = pop.getBoundingClientRect();
+      if (box.top >= top && box.bottom <= bottom && box.left >= left && box.right <= right &&
+          pop.scrollHeight <= pop.clientHeight) { up = true; return; }
+      pop.popover = 'manual';
+      Object.assign(pop.style, { position: 'fixed', inset: 'auto', margin: '0', border: '0', color: 'inherit' });
+      pop.showPopover();
+    }
+
+    // Measure the usual CSS anchor, unaffected by the pressed transform.
+    const r = foot.getBoundingClientRect();
+    const parent = pop.showPopover ? { top: 0, left: 0, bottom: document.documentElement.clientHeight } : r;
+    const end = Math.min(r.top - gap, bottom), start = Math.max(r.bottom + gap, top);
+    const above = Math.floor(end - top), below = Math.floor(bottom - start);
+    // Account for wrapping in a zoomed viewport. Compare all the content,
+    // never the height left by the last placement.
+    const edge = Math.min(r.right, right);
+    pop.style.maxWidth = `${Math.min(r.width, edge - left)}px`;
+    up ??= above >= below || above >= pop.scrollHeight;
+    pop.style.left = `${edge - parent.left - pop.getBoundingClientRect().width}px`;
+    pop.style.top = up ? 'auto' : `${start - parent.top}px`;
+    pop.style.bottom = up ? `${parent.bottom - end}px` : 'auto';
+    pop.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+
+    // Reveal the bounds, Apply and any error together if they fit. Moving
+    // just this scroll box keeps the chart in place when the keyboard opens.
+    const focus = document.activeElement;
+    if (!pop.contains(focus) || pop.scrollHeight <= pop.clientHeight) return;
+    const target = form?.contains(focus) && form.offsetHeight + 2 * gap <= pop.clientHeight ? form : focus;
+    const box = pop.getBoundingClientRect(), field = target.getBoundingClientRect();
+    const dy = Math.min(0, field.top - box.top - gap) || Math.max(0, field.bottom - box.bottom + gap);
+    if (dy) pop.scrollTop += dy;
+  }
+  const update = () => { frame ??= requestAnimationFrame(place); };
+  const moved = () => { up = null; update(); };
+  for (const target of [window, view]) {
+    target?.addEventListener('scroll', moved, { passive: true, signal });
+    target?.addEventListener('resize', moved, { signal });
+  }
+  const sizes = new ResizeObserver(update);
+  for (const el of [header, nav, foot, ...pop.children]) sizes.observe(el);
+  // Leaving Curve by keyboard, Back or sign-out can hide the panel directly.
+  const hidden = new MutationObserver(() => { if (pop.hidden) close(); });
+  hidden.observe(pop, { attributeFilter: ['hidden'] });
+  window.addEventListener('pagehide', () => close(), { signal });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) close(); }, { signal });
+  pop.addEventListener('focusin', update, { signal });
+  document.addEventListener('pointerdown', e => {
+    if (!pop.contains(e.target) && !button.contains(e.target)) close();
+  }, { capture: true, signal });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || pop.hidden) return;
+    const inside = pop.contains(document.activeElement) || document.activeElement === button;
+    if (inside) e.preventDefault();
+    close(inside);
+  }, { signal });
+  pop.scrollTop = 0;
+  place();
+  return {
+    update,
+    stop() {
+      listeners.abort();
+      sizes.disconnect(); hidden.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+      pop.removeAttribute('popover');
+      if (original === null) pop.removeAttribute('style');
+      else pop.setAttribute('style', original);
+    },
+  };
+}
+
 export function initHistoryControls({ schedule }) {
   const legend = $('#histLegend');
   if (legend) legend.onclick = e => {
@@ -1094,25 +1185,21 @@ export function initHistoryControls({ schedule }) {
   };
   const button = $('#histCtl'), pop = $('#histControls'), form = $('#histAxisForm');
   if (!button || !pop) return;
-  const isOpen = () => !pop.hidden;
+  let placement;
   const close = (focus = false) => {
-    if (!isOpen()) return;
+    placement?.stop();
+    placement = null;
     pop.hidden = true; button.setAttribute('aria-expanded', 'false');
     if (focus) button.focus({ preventScroll: true });
   };
   button.addEventListener('click', () => {
-    if (isOpen()) { close(); return; }
+    if (!pop.hidden) { close(); return; }
+    if (!controlsActive(button)) return;
     syncAxisControls(true);
     pop.hidden = false; button.setAttribute('aria-expanded', 'true');
+    placement = trackControls(button, pop, form, close);
   });
-  document.addEventListener('pointerdown', e => { if (isOpen() && !pop.contains(e.target) && !button.contains(e.target)) close(); }, true);
-  document.addEventListener('keydown', e => {
-    if (e.key !== 'Escape' || !isOpen()) return;
-    const inside = pop.contains(document.activeElement) || document.activeElement === button;
-    if (inside) e.preventDefault();
-    close(inside);
-  });
-  const applied = () => { syncAxisControls(true); schedule('history-axis'); };
+  const applied = () => { syncAxisControls(true); placement?.update(); schedule('history-axis'); };
   $('#histAxis')?.addEventListener('click', e => {
     const b = e.target.closest('[data-axis]');
     if (!b) return;
@@ -1124,7 +1211,7 @@ export function initHistoryControls({ schedule }) {
       yAxis.setAxisMode({ mode: 'custom', min: lo, max: hi > lo ? hi : lo + 1 });
     }
     applied();
-    $('#histAxisMin')?.focus();
+    $('#histAxisMin')?.focus({ preventScroll: true });
   });
   form?.addEventListener('submit', e => {
     e.preventDefault();
@@ -1134,7 +1221,8 @@ export function initHistoryControls({ schedule }) {
       markBound(min, result.field === 'min');
       markBound(max, result.field === 'max');
       setText($('#histAxisError'), result.error);
-      (result.field === 'min' ? min : max).focus();
+      (result.field === 'min' ? min : max).focus({ preventScroll: true });
+      placement?.update();
       return;
     }
     // Both fields are valid again and show the bounds as read, the focused one included.
