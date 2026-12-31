@@ -161,6 +161,14 @@ test('Find symbol reveals a fee page without changing the report or writing to t
   await toggle('#symbolFees');
   assert.deepEqual(await table(), expected(0));
 
+  // With the first row already in view, tapping Find should leave the controls in place.
+  await type('SYM00', true);
+  await settle(page, 'window.scrollBy(0, -100)');
+  const beforeFind = await read('scrollY');
+  await submit(true);
+  await marked('SYM00', 1);
+  assert.equal(await read('scrollY'), beforeFind, 'Find scrolled an already visible row');
+
   for (const view of views) for (const theme of ['light', 'dark']) {
     await configure(page, view, theme);
     await settle(page);

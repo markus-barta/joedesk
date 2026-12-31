@@ -703,7 +703,8 @@ function initFeeFind() {
     row.focus({ preventScroll: true });
     const top = $('#symbolFees').getBoundingClientRect().top - $('header.top').getBoundingClientRect().bottom - 12;
     const bottom = row.getBoundingClientRect().bottom - (viewport?.height ?? innerHeight) + $('.bottom-nav').offsetHeight + 12;
-    scrollBy(0, Math.max(top, bottom) - (viewport?.offsetTop ?? 0));
+    if (bottom > (viewport?.offsetTop ?? 0) || row.getBoundingClientRect().top < $('header.top').getBoundingClientRect().bottom + 12)
+      scrollBy(0, Math.max(top, bottom) - (viewport?.offsetTop ?? 0));
   };
 }
 
