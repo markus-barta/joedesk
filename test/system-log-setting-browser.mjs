@@ -57,6 +57,7 @@ async function inspect(page, action = '') {
       targets, fits: document.documentElement.scrollWidth <= innerWidth &&
         [list, ...rows, ...controls, ...document.querySelectorAll('#logFilter, #logCount, #logSettingName, #log .keys')].every(fits),
       viewport: [innerWidth, innerHeight, getComputedStyle(document.documentElement).colorScheme],
+      buttonPosition: toggle && [toggle.offsetLeft, toggle.offsetTop], listTop: list.offsetTop,
       open: toggle?.getAttribute('aria-expanded'), visible: !!options?.getClientRects().length,
       setting: $('#logSettingName')?.innerText, label: $('#logSettingLabel')?.innerText,
       names: controls.filter(b => b.hasAttribute('data-log-setting')).map(b => b.innerText),
@@ -84,7 +85,7 @@ test('System narrows 200 sends by setting on touch and keyboard without writes o
   await board.push(snapshot);
   const page = await openIsolatedPage(browser, { headers: { 'x-auth-request-user': ACTOR } });
   await page.s('Page.addScriptToEvaluateOnNewDocument', { source: 'window.elapsedMs = 0; performance.now = () => window.elapsedMs;' });
-  for (const [width, height] of [[390, 844], [360, 800], [430, 932], [1024, 768], [1440, 900]]) {
+  for (const [width, height] of [[390, 844], [360, 800], [430, 932], [900, 768], [1024, 768], [1440, 900]]) {
     const mobile = width < 500;
     const press = (selector, tabs) => activate(page, mobile, selector, tabs);
     const setting = (key, tabs) => press(`[data-log-setting="${key}"]`, tabs);
@@ -177,6 +178,8 @@ test('System narrows 200 sends by setting on touch and keyboard without writes o
       await setting(long, 4);
       const picked = await inspect(page);
       assert.equal(picked.setting, 'When capacity is plentiful');
+      assert.deepEqual(picked.buttonPosition, initial.buttonPosition);
+      assert.equal(picked.listTop, initial.listTop);
       assert.match(picked.last, /When capacity is plentiful, Old documentation folder/);
       await shot('long');
       seed(entries.slice(1, 21));

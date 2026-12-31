@@ -731,14 +731,14 @@ function addLogFilter(list) {
     <div class="seg" role="group" aria-labelledby="logFilterLabel" style="max-width:100%;flex-wrap:wrap">
       ${Object.entries(choices).map(([outcome, label]) => `<button type="button" data-log-outcome="${outcome}" aria-controls="log" style="min-width:44px;min-height:44px">${label}</button>`).join('')}
     </div>
-    <div style="display:flex;align-items:center;gap:8px;max-width:100%">
+    <div style="display:flex;align-items:center;gap:8px;max-width:100%;flex-basis:100%">
       <strong id="logSettingLabel">Setting</strong>
       <button type="button" class="btn" id="logSetting" aria-labelledby="logSettingLabel logSettingName"
         aria-expanded="false" aria-controls="logSettings" style="${logSettingStyle}">
         <span id="logSettingName"></span>${icon('chev-d')}
       </button>
     </div>
-    <span class="sub" id="logCount" role="status" aria-atomic="true"></span>
+    <span class="sub" id="logCount" role="status" aria-atomic="true" style="flex-basis:100%"></span>
     <div id="logSettings" role="group" aria-labelledby="logSettingLabel" hidden
       style="display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:6px;
         padding:5px;scroll-padding:5px;max-height:32vh;overflow:auto"></div>
