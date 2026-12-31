@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261231164327.0.0",
+    APP_VERSION: "261231185646.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 103,
+    RELEASE_SEQUENCE: 104,
     VERSION_HISTORY: [
+      {
+        version: "261231185646.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-31",
+        title: "Release 104 · #640, #638, #639",
+        changes: [
+          "Release 104: Show the Vienna window on Results → Curve and lighten hidden desk samples (r184-a) (#640). Find a symbol across Results fee pages in the existing order (r184-b) (#638). Keep the current System setting visible and cover phone Sections corners (r184-c) (#639). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261231164327.0.0",
         versionScheme: "inspr-calver-3",

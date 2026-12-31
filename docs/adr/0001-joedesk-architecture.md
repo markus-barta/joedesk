@@ -3446,3 +3446,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 103: Polish wrapping and keyboard focus for paper Desk shortcuts (r183-a) (#634). Add Today to the paper Results calendar and steady date errors (r183-b) (#633). Filter the read-only System change log by setting name (r183-c) (#635). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 104 candidate
+
+Reserved `261231185646.0.0` at `2026-12-31T18:56:46Z` using `inspr-calver-3`, stable sequence 104.
+The release ticket is `null`. The base is `281310aff97b80eaee880b5593f704c02642672a`.
+
+- #640 Show the Vienna window on Results → Curve and lighten hidden desk samples (r184-a) (`62783530ba9918e0c1cafa39029db8b36d86b205`)
+- #638 Find a symbol across Results fee pages in the existing order (r184-b) (`706122b00a54f14041428a358bfbd1f9e61468ce`)
+- #639 Keep the current System setting visible and cover phone Sections corners (r184-c) (`31d1ecf9619c1b658920efc0d837fc8a5b58dd3d`)
+
+Sequence 103 (`261231164327.0.0`) was published on `main` at `ecbedc0ec3d9026c925f64f97d9f134b31fc40ba` by PR #637 and live on csb0 since 2026-12-31 19:42 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 104: Show the Vienna window on Results → Curve and lighten hidden desk samples (r184-a) (#640). Find a symbol across Results fee pages in the existing order (r184-b) (#638). Keep the current System setting visible and cover phone Sections corners (r184-c) (#639). The contract set is unchanged.
+
+Publication and deployment require separate approval.
