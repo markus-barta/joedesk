@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261230191424.0.0",
+    APP_VERSION: "261231013149.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 99,
+    RELEASE_SEQUENCE: 100,
     VERSION_HISTORY: [
+      {
+        version: "261231013149.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-31",
+        title: "Release 100 · #608, #609, #610, #612, #613, #614, #615, #616",
+        changes: [
+          "Release 100: Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (#608). Catch silent History and Results worker copies in package CI (r177-a) (#609). Explain paper Desk exposure and the one-cent warning offline (r177-c) (#610). Guard paper Desk Positions refreshes in package CI (r178-b) (#612). Compare paper desks with offline Results Curve links (r178-c) (#613). Catch silent History and Results workers before the page fallback (r178-a) (#614). Restore 49 Desk and browser helper tests to package CI (r179-a) (#615). Reject P3 Curve changes that conflict with plotted amounts (r179-b) (#616). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261230191424.0.0",
         versionScheme: "inspr-calver-3",
