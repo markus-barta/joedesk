@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261230191424.0.0` (`inspr-calver-3`, stable sequence 99), reserved once at `2026-12-30T19:14:24Z`. Catch broken paper dashboard startup tags in package CI (r174-a) (#599). Run 48 paper Settings regressions in package CI (r174-b) (#598). Add offline Curve keyboard practice for the paper dashboard (r174-c) (#600). Run 42 offline dashboard reader tests in package CI (r175-b) (#602). Catch broken browser imports in the package job (r175-a) (#603). Explain Account’s three drops in an offline example (r175-c) (#604). Exercise 12 Desk concentration and position cache regressions in package CI (r176-b) (#605). Check Appearance palettes and recover five package UI tests (r176-a) (#606). Explain Week totals across months in an offline Results example (r176-c) (#607). No release-99 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261231013149.0.0` (`inspr-calver-3`, stable sequence 100), reserved once at `2026-12-31T01:31:49Z`. Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (#608). Catch silent History and Results worker copies in package CI (r177-a) (#609). Explain paper Desk exposure and the one-cent warning offline (r177-c) (#610). Guard paper Desk Positions refreshes in package CI (r178-b) (#612). Compare paper desks with offline Results Curve links (r178-c) (#613). Catch silent History and Results workers before the page fallback (r178-a) (#614). Restore 49 Desk and browser helper tests to package CI (r179-a) (#615). Reject P3 Curve changes that conflict with plotted amounts (r179-b) (#616). No release-100 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261230141016.0.0` / sequence 98,
-published on `main` at `cf50747b65d81f141d7521d9a5adc332f97f836f` by PR #601 and
-live on csb0 since 2026-12-30 19:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 98, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261230191424.0.0` / sequence 99,
+published on `main` at `7deec7e343b93db1443361bb74159867579388cb` by PR #611 and
+live on csb0 since 2026-12-30 23:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 99, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 98 (`261230141016.0.0`) was published on `main` at `cf50747b65d81f141d7521d9a5adc332f97f836f` by PR #601 and
+live on csb0 since 2026-12-30 19:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 97 (`261230084158.0.0`) was published on `main` at `2ef6dbb8a293832cd13cef370fc7de16bc1fe5d0` by PR #591 and
 live on csb0 since 2026-12-30 14:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 96 (`261229204934.0.0`) was published on `main` at `6de15a0fbf8d62e3f9c05f06afa87400844e2192` by PR #578 and
@@ -184,14 +186,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-99 candidate has not been published. The candidate
+cutover**. The sequence-100 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -241,7 +243,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. Retain the **full source
 SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261230191424.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261231013149.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -4987,5 +4989,26 @@ Sequence 98 (`261230141016.0.0`) was published on `main` at `cf50747b65d81f141d7
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 99: Catch broken paper dashboard startup tags in package CI (r174-a) (#599). Run 48 paper Settings regressions in package CI (r174-b) (#598). Add offline Curve keyboard practice for the paper dashboard (r174-c) (#600). Run 42 offline dashboard reader tests in package CI (r175-b) (#602). Catch broken browser imports in the package job (r175-a) (#603). Explain Account’s three drops in an offline example (r175-c) (#604). Exercise 12 Desk concentration and position cache regressions in package CI (r176-b) (#605). Check Appearance palettes and recover five package UI tests (r176-a) (#606). Explain Week totals across months in an offline Results example (r176-c) (#607). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 100 candidate
+
+Reserved `261231013149.0.0` at `2026-12-31T01:31:49Z` using `inspr-calver-3`, stable sequence 100.
+The release ticket is `null`. The base is `3ebb080ac1cffca1e22b36772dd902980cdc0e76`.
+
+- #608 Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (`4f689f35ed6e437dd1630e0a90328f3dd008fd01`)
+- #609 Catch silent History and Results worker copies in package CI (r177-a) (`269adc98e7cc3390c6c36fd39620768c885042e3`)
+- #610 Explain paper Desk exposure and the one-cent warning offline (r177-c) (`a0cc96e35a2add934a7943fcce0d0dcc263350cc`)
+- #612 Guard paper Desk Positions refreshes in package CI (r178-b) (`8fad993df7caf3ae7f03a0ea7016366dd5c9026c`)
+- #613 Compare paper desks with offline Results Curve links (r178-c) (`af9b8f41c7f15e05635a1c7b071c96596ade9a55`)
+- #614 Catch silent History and Results workers before the page fallback (r178-a) (`5fe904da1dcf3af4dbc6d6c8bb8b00cecbbe3b14`)
+- #615 Restore 49 Desk and browser helper tests to package CI (r179-a) (`18b5a578864ad01a197aa70314803be9d411e927`)
+- #616 Reject P3 Curve changes that conflict with plotted amounts (r179-b) (`a2fcf3d2ec4d7d9bb39933775e4818fa9481e529`)
+
+Sequence 99 (`261230191424.0.0`) was published on `main` at `7deec7e343b93db1443361bb74159867579388cb` by PR #611 and live on csb0 since 2026-12-30 23:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 100: Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (#608). Catch silent History and Results worker copies in package CI (r177-a) (#609). Explain paper Desk exposure and the one-cent warning offline (r177-c) (#610). Guard paper Desk Positions refreshes in package CI (r178-b) (#612). Compare paper desks with offline Results Curve links (r178-c) (#613). Catch silent History and Results workers before the page fallback (r178-a) (#614). Restore 49 Desk and browser helper tests to package CI (r179-a) (#615). Reject P3 Curve changes that conflict with plotted amounts (r179-b) (#616). The contract set is unchanged.
 
 Publication and deployment require separate approval.

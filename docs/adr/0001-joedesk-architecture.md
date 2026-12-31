@@ -3373,3 +3373,24 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 99: Catch broken paper dashboard startup tags in package CI (r174-a) (#599). Run 48 paper Settings regressions in package CI (r174-b) (#598). Add offline Curve keyboard practice for the paper dashboard (r174-c) (#600). Run 42 offline dashboard reader tests in package CI (r175-b) (#602). Catch broken browser imports in the package job (r175-a) (#603). Explain Account’s three drops in an offline example (r175-c) (#604). Exercise 12 Desk concentration and position cache regressions in package CI (r176-b) (#605). Check Appearance palettes and recover five package UI tests (r176-a) (#606). Explain Week totals across months in an offline Results example (r176-c) (#607). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 100 candidate
+
+Reserved `261231013149.0.0` at `2026-12-31T01:31:49Z` using `inspr-calver-3`, stable sequence 100.
+The release ticket is `null`. The base is `3ebb080ac1cffca1e22b36772dd902980cdc0e76`.
+
+- #608 Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (`4f689f35ed6e437dd1630e0a90328f3dd008fd01`)
+- #609 Catch silent History and Results worker copies in package CI (r177-a) (`269adc98e7cc3390c6c36fd39620768c885042e3`)
+- #610 Explain paper Desk exposure and the one-cent warning offline (r177-c) (`a0cc96e35a2add934a7943fcce0d0dcc263350cc`)
+- #612 Guard paper Desk Positions refreshes in package CI (r178-b) (`8fad993df7caf3ae7f03a0ea7016366dd5c9026c`)
+- #613 Compare paper desks with offline Results Curve links (r178-c) (`af9b8f41c7f15e05635a1c7b071c96596ade9a55`)
+- #614 Catch silent History and Results workers before the page fallback (r178-a) (`5fe904da1dcf3af4dbc6d6c8bb8b00cecbbe3b14`)
+- #615 Restore 49 Desk and browser helper tests to package CI (r179-a) (`18b5a578864ad01a197aa70314803be9d411e927`)
+- #616 Reject P3 Curve changes that conflict with plotted amounts (r179-b) (`a2fcf3d2ec4d7d9bb39933775e4818fa9481e529`)
+
+Sequence 99 (`261230191424.0.0`) was published on `main` at `7deec7e343b93db1443361bb74159867579388cb` by PR #611 and live on csb0 since 2026-12-30 23:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 100: Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (#608). Catch silent History and Results worker copies in package CI (r177-a) (#609). Explain paper Desk exposure and the one-cent warning offline (r177-c) (#610). Guard paper Desk Positions refreshes in package CI (r178-b) (#612). Compare paper desks with offline Results Curve links (r178-c) (#613). Catch silent History and Results workers before the page fallback (r178-a) (#614). Restore 49 Desk and browser helper tests to package CI (r179-a) (#615). Reject P3 Curve changes that conflict with plotted amounts (r179-b) (#616). The contract set is unchanged.
+
+Publication and deployment require separate approval.
