@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261231134439.0.0",
+    APP_VERSION: "261231164327.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 102,
+    RELEASE_SEQUENCE: 103,
     VERSION_HISTORY: [
+      {
+        version: "261231164327.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-31",
+        title: "Release 103 · #634, #633, #635",
+        changes: [
+          "Release 103: Polish wrapping and keyboard focus for paper Desk shortcuts (r183-a) (#634). Add Today to the paper Results calendar and steady date errors (r183-b) (#633). Filter the read-only System change log by setting name (r183-c) (#635). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261231134439.0.0",
         versionScheme: "inspr-calver-3",

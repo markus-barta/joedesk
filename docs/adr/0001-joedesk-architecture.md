@@ -3430,3 +3430,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 102: Separate record coverage from update age in Settings (r182-c) (#628). Put the plot and dates first on Results → Curve (r182-b) (#629). Simplify paper Board status details and add Close (r182-a) (#630). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 103 candidate
+
+Reserved `261231164327.0.0` at `2026-12-31T16:43:27Z` using `inspr-calver-3`, stable sequence 103.
+The release ticket is `null`. The base is `f49ccf3db94cd7edab901ce0f4e752b0bb96377d`.
+
+- #634 Polish wrapping and keyboard focus for paper Desk shortcuts (r183-a) (`dc2788cfea91ad225f94d1c3e8b2452466091f23`)
+- #633 Add Today to the paper Results calendar and steady date errors (r183-b) (`df70615c071703e20e373dd57369ecb4a114eef3`)
+- #635 Filter the read-only System change log by setting name (r183-c) (`6ef0613ac7b1b71737a6e285bad7fda9a21341e2`)
+
+Sequence 102 (`261231134439.0.0`) was published on `main` at `bb16072f827216114eae73f5ad9180ac8d6083bc` by PR #632 and live on csb0 since 2026-12-31 17:29 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 103: Polish wrapping and keyboard focus for paper Desk shortcuts (r183-a) (#634). Add Today to the paper Results calendar and steady date errors (r183-b) (#633). Filter the read-only System change log by setting name (r183-c) (#635). The contract set is unchanged.
+
+Publication and deployment require separate approval.
