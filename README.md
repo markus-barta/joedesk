@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261231095647.0.0` (`inspr-calver-3`, stable sequence 101), reserved once at `2026-12-31T09:56:47Z`. Explain how ALP can be the best trade and worst symbol in Results (r179-c) (#617). Jump from expanded Desk guidance to the matching paper position (r180-a) (#619). Make Curve legend swatches accessible line toggles (r180-b) (#620). Make Settings and System section links usable on phones and short desktops (r180-c) (#621). Search all recorded Desk changes in Results → Curve (r181-c) (#622). Add Latest to the paper account chart without resetting zoom (r181-b) (#623). Jump to a Vienna date from Results → Summary (r181-a) (#624). No release-101 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `261231134439.0.0` (`inspr-calver-3`, stable sequence 102), reserved once at `2026-12-31T13:44:39Z`. Separate record coverage from update age in Settings (r182-c) (#628). Put the plot and dates first on Results → Curve (r182-b) (#629). Simplify paper Board status details and add Close (r182-a) (#630). No release-102 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261231013149.0.0` / sequence 100,
-published on `main` at `0b51014004a0a99ba70f93c584822961180dcc89` by PR #618 and
-live on csb0 since 2026-12-31 10:26 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 100, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261231095647.0.0` / sequence 101,
+published on `main` at `f5dd04411656c5f1009e76fdd38c06c11742e2fb` by PR #627 and
+live on csb0 since 2026-12-31 14:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 101, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 100 (`261231013149.0.0`) was published on `main` at `0b51014004a0a99ba70f93c584822961180dcc89` by PR #618 and
+live on csb0 since 2026-12-31 10:26 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 99 (`261230191424.0.0`) was published on `main` at `7deec7e343b93db1443361bb74159867579388cb` by PR #611 and
 live on csb0 since 2026-12-30 23:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 98 (`261230141016.0.0`) was published on `main` at `cf50747b65d81f141d7521d9a5adc332f97f836f` by PR #601 and
@@ -188,14 +190,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-101 candidate has not been published. The candidate
+cutover**. The sequence-102 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -245,7 +247,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. Retain the **full source
 SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261231095647.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v261231134439.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -5032,5 +5034,21 @@ Sequence 100 (`261231013149.0.0`) was published on `main` at `0b51014004a0a99ba7
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 101: Explain how ALP can be the best trade and worst symbol in Results (r179-c) (#617). Jump from expanded Desk guidance to the matching paper position (r180-a) (#619). Make Curve legend swatches accessible line toggles (r180-b) (#620). Make Settings and System section links usable on phones and short desktops (r180-c) (#621). Search all recorded Desk changes in Results → Curve (r181-c) (#622). Add Latest to the paper account chart without resetting zoom (r181-b) (#623). Jump to a Vienna date from Results → Summary (r181-a) (#624). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 102 candidate
+
+Reserved `261231134439.0.0` at `2026-12-31T13:44:39Z` using `inspr-calver-3`, stable sequence 102.
+The release ticket is `null`. The base is `6a5c4407f74f233555768756b92cb72bea00179d`.
+
+- #628 Separate record coverage from update age in Settings (r182-c) (`234d8ed857553d307344e20b00fd398346ce0c36`)
+- #629 Put the plot and dates first on Results → Curve (r182-b) (`6ac16ab33716e8b68a27ee57afd19b5f237af5a9`)
+- #630 Simplify paper Board status details and add Close (r182-a) (`c0ee3f20b4088c9f8c2af94734f2bf3181934829`)
+
+Sequence 101 (`261231095647.0.0`) was published on `main` at `f5dd04411656c5f1009e76fdd38c06c11742e2fb` by PR #627 and live on csb0 since 2026-12-31 14:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 102: Separate record coverage from update age in Settings (r182-c) (#628). Put the plot and dates first on Results → Curve (r182-b) (#629). Simplify paper Board status details and add Close (r182-a) (#630). The contract set is unchanged.
 
 Publication and deployment require separate approval.

@@ -3414,3 +3414,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 101: Explain how ALP can be the best trade and worst symbol in Results (r179-c) (#617). Jump from expanded Desk guidance to the matching paper position (r180-a) (#619). Make Curve legend swatches accessible line toggles (r180-b) (#620). Make Settings and System section links usable on phones and short desktops (r180-c) (#621). Search all recorded Desk changes in Results → Curve (r181-c) (#622). Add Latest to the paper account chart without resetting zoom (r181-b) (#623). Jump to a Vienna date from Results → Summary (r181-a) (#624). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 102 candidate
+
+Reserved `261231134439.0.0` at `2026-12-31T13:44:39Z` using `inspr-calver-3`, stable sequence 102.
+The release ticket is `null`. The base is `6a5c4407f74f233555768756b92cb72bea00179d`.
+
+- #628 Separate record coverage from update age in Settings (r182-c) (`234d8ed857553d307344e20b00fd398346ce0c36`)
+- #629 Put the plot and dates first on Results → Curve (r182-b) (`6ac16ab33716e8b68a27ee57afd19b5f237af5a9`)
+- #630 Simplify paper Board status details and add Close (r182-a) (`c0ee3f20b4088c9f8c2af94734f2bf3181934829`)
+
+Sequence 101 (`261231095647.0.0`) was published on `main` at `f5dd04411656c5f1009e76fdd38c06c11742e2fb` by PR #627 and live on csb0 since 2026-12-31 14:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 102: Separate record coverage from update age in Settings (r182-c) (#628). Put the plot and dates first on Results → Curve (r182-b) (#629). Simplify paper Board status details and add Close (r182-a) (#630). The contract set is unchanged.
+
+Publication and deployment require separate approval.
