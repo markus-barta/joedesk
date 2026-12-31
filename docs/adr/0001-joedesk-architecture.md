@@ -3394,3 +3394,23 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 100: Run 102 signed-out feed and recovery tests in Desk package CI (r177-b) (#608). Catch silent History and Results worker copies in package CI (r177-a) (#609). Explain paper Desk exposure and the one-cent warning offline (r177-c) (#610). Guard paper Desk Positions refreshes in package CI (r178-b) (#612). Compare paper desks with offline Results Curve links (r178-c) (#613). Catch silent History and Results workers before the page fallback (r178-a) (#614). Restore 49 Desk and browser helper tests to package CI (r179-a) (#615). Reject P3 Curve changes that conflict with plotted amounts (r179-b) (#616). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 101 candidate
+
+Reserved `261231095647.0.0` at `2026-12-31T09:56:47Z` using `inspr-calver-3`, stable sequence 101.
+The release ticket is `null`. The base is `6caa196d8908eccd4c5c45ca25962b6ef2b6bb72`.
+
+- #617 Explain how ALP can be the best trade and worst symbol in Results (r179-c) (`2001832ec449419f6388bea6bd4fada1ac76820c`)
+- #619 Jump from expanded Desk guidance to the matching paper position (r180-a) (`d341c8ac5a971bf99326742065ab229b67578230`)
+- #620 Make Curve legend swatches accessible line toggles (r180-b) (`aba25a7c5f68141005ba337eb063a1ca2c3e3b15`)
+- #621 Make Settings and System section links usable on phones and short desktops (r180-c) (`6c1a98bd024c1a3666c942f5e804d44df8a2efc5`)
+- #622 Search all recorded Desk changes in Results → Curve (r181-c) (`7f64b3084f3586ead349794e502883b251823393`)
+- #623 Add Latest to the paper account chart without resetting zoom (r181-b) (`c7ef587d21dc5912304bea0903916609ab0a1127`)
+- #624 Jump to a Vienna date from Results → Summary (r181-a) (`7b80db5df02943253e5a80b94c12e9c24aa9c3b7`)
+
+Sequence 100 (`261231013149.0.0`) was published on `main` at `0b51014004a0a99ba70f93c584822961180dcc89` by PR #618 and live on csb0 since 2026-12-31 10:26 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 101: Explain how ALP can be the best trade and worst symbol in Results (r179-c) (#617). Jump from expanded Desk guidance to the matching paper position (r180-a) (#619). Make Curve legend swatches accessible line toggles (r180-b) (#620). Make Settings and System section links usable on phones and short desktops (r180-c) (#621). Search all recorded Desk changes in Results → Curve (r181-c) (#622). Add Latest to the paper account chart without resetting zoom (r181-b) (#623). Jump to a Vienna date from Results → Summary (r181-a) (#624). The contract set is unchanged.
+
+Publication and deployment require separate approval.

@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261231013149.0.0",
+    APP_VERSION: "261231095647.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 100,
+    RELEASE_SEQUENCE: 101,
     VERSION_HISTORY: [
+      {
+        version: "261231095647.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-31",
+        title: "Release 101 · #617, #619, #620, #621, #622, #623, #624",
+        changes: [
+          "Release 101: Explain how ALP can be the best trade and worst symbol in Results (r179-c) (#617). Jump from expanded Desk guidance to the matching paper position (r180-a) (#619). Make Curve legend swatches accessible line toggles (r180-b) (#620). Make Settings and System section links usable on phones and short desktops (r180-c) (#621). Search all recorded Desk changes in Results → Curve (r181-c) (#622). Add Latest to the paper account chart without resetting zoom (r181-b) (#623). Jump to a Vienna date from Results → Summary (r181-a) (#624). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261231013149.0.0",
         versionScheme: "inspr-calver-3",
