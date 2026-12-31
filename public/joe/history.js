@@ -590,6 +590,7 @@ export function historyChart(ctx) {
   const endAt = Date.parse(ctx.now), thin = thinnedOf(cell);
   const m = historyModel(cols, endAt);
   const desks = m.models.map(d => d.id);
+  const selection = desks.length ? `Showing ${desks.map(id => LABEL[id]).join(', ')}` : 'No desks selected';
   const range = keptRange(cols, endAt);
   const gaps = m.models.map(d => gapsAt(d, endAt));
   const bands = missingBands(gaps);
@@ -668,7 +669,7 @@ export function historyChart(ctx) {
     zero: change, axis: yAxis, maxValues: most?.[HS.measure] ?? null, ease: 180, easeKey: HS.measure, again: () => input.schedule?.('history-anim'),
     vlines: dates.map(({ x }) => ({ x, dashed: true })), xLabels: axisLabels(x0, x1, pw, 56 + DRAWN_SLACK, dates), bands, now: endAt,
     empty: !HS.desks.length, emptyText: 'Choose a desk to draw its line',
-    label: chartLabel(range, [x0, x1], yAxis),
+    label: `${chartLabel(range, [x0, x1], yAxis)}. ${selection}.`,
     isPanning: () => Boolean(ctx.panning?.() || input.blocksTip()), isPinned: () => input.pinned,
     inspect: { ...inspection, points },
     hitTest, tipFmt,
@@ -1052,6 +1053,13 @@ function syncAxisControls(force = false) {
   setText($('#histAxisError'), '');
 }
 export function initHistoryControls({ schedule }) {
+  const legend = $('#histLegend');
+  if (legend) legend.onclick = e => {
+    const key = e.target.closest('button[data-line-desk]');
+    if (!key || boardSession.signedOut()) return;
+    chooseHistoryDesk(key.dataset.lineDesk, true);
+    schedule('history-desks');
+  };
   const button = $('#histCtl'), pop = $('#histControls'), form = $('#histAxisForm');
   if (!button || !pop) return;
   const isOpen = () => !pop.hidden;
@@ -1170,11 +1178,24 @@ function eventsHtml(ctx) {
 }
 
 const hatch = '<svg viewBox="0 0 22 10" aria-hidden="true"><defs><pattern id="ht-lg" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="var(--ink-3)" stroke-width="1.2"/></pattern></defs><rect x="1" y="0.5" width="20" height="9" rx="2" fill="url(#ht-lg)"/></svg>';
+const lineKeys = DESK_IDS.map(id => `<button type="button" data-line-desk="${id}" aria-controls="histChart"
+  style="padding-inline:8px"><span class="lg">${swatch(`var(--desk-${id})`, '', 2.4)}${LABEL[id]}</span>${icon('ring')}</button>`).join('');
+// Leave space for the glossary's enlarged touch targets when it wraps below the keys.
+const legendHtml = `<span class="seg" role="group" aria-label="Show desk lines" style="gap:4px">${lineKeys}</span>
+  <span style="display:inline-flex;flex-wrap:wrap;gap:inherit;padding-block:10px">
+    <span class="lg">${swatch('var(--est)', '5 4', 1.6)}${term('estimate')}</span><span class="lg">${hatch}${term('nodata')}</span>
+  </span>`;
+
 export function renderHistory(ctx) {
   patch($('#histDesks'), deskPicker(HS.desks, 'hdesk'));
   for (const b of $$('#histMeasure [data-measure]')) setAttrs(b, { 'aria-pressed': b.dataset.measure === HS.measure });
-  const desks = DESK_IDS.map(id => `<span class="lg">${swatch(`var(--desk-${id})`, '', 2.4)}${LABEL[id]}</span>`).join('');
-  patch($('#histLegend'), `${desks}<span style="display:inline-flex;flex-wrap:wrap;gap:inherit"><span class="lg">${swatch('var(--est)', '5 4', 1.6)}${term('estimate')}</span><span class="lg">${hatch}${term('nodata')}</span></span>`);
+  // Keep the keys and glossary anchors in place through selection changes and refreshes.
+  patch($('#histLegend'), legendHtml);
+  for (const key of $$('#histLegend [data-line-desk]')) {
+    const shown = HS.desks.includes(key.dataset.lineDesk);
+    setAttrs(key, { 'aria-pressed': shown });
+    setAttrs($('use', key), { href: shown ? '#i-ok' : '#i-ring' });
+  }
   patch($('#histCompareSize'), compareSizing());
   const hint = $('#histHint');
   patch(hint, chartHintHtml());
