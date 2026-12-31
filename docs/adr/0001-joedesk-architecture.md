@@ -3462,3 +3462,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 104: Show the Vienna window on Results → Curve and lighten hidden desk samples (r184-a) (#640). Find a symbol across Results fee pages in the existing order (r184-b) (#638). Keep the current System setting visible and cover phone Sections corners (r184-c) (#639). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 105 candidate
+
+Reserved `261231224818.0.0` at `2026-12-31T22:48:18Z` using `inspr-calver-3`, stable sequence 105.
+The release ticket is `null`. The base is `647b88d6dd8a8411fa34c1592a8857188eb2f3e8`.
+
+- #643 Keep fee rows and pager focus visible in Results (r185-a) (`ab7886fac23630b035f302fc6dd8054d3819deb3`)
+- #645 Keep Results → Curve Controls readable near the header (r185-b) (`05265af978ff8ed1e6a86862dca82cab13f4646e`)
+- #644 Collapse the counted setting reference in System → Where this is defined (r185-c) (`fd54b7b3849cf9a58e6b3fda8f88b39ab8a214ea`)
+
+Sequence 104 (`261231185646.0.0`) was published on `main` at `61411874626d26f19e88d28f6f0848997bbc9c97` by PR #642 and live on csb0 since 2026-12-31 23:28 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 105: Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). The contract set is unchanged.
+
+Publication and deployment require separate approval.
