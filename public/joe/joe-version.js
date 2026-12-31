@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261231185646.0.0",
+    APP_VERSION: "261231224818.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 104,
+    RELEASE_SEQUENCE: 105,
     VERSION_HISTORY: [
+      {
+        version: "261231224818.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-31",
+        title: "Release 105 · #643, #645, #644",
+        changes: [
+          "Release 105: Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261231185646.0.0",
         versionScheme: "inspr-calver-3",

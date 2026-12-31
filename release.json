@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261231185646.0.0",
+  "version": "261231224818.0.0",
   "release_channel": "stable",
-  "release_sequence": 104,
+  "release_sequence": 105,
   "status": "candidate",
-  "note": "Release 104: Show the Vienna window on Results → Curve and lighten hidden desk samples (r184-a) (#640). Find a symbol across Results fee pages in the existing order (r184-b) (#638). Keep the current System setting visible and cover phone Sections corners (r184-c) (#639). The contract set is unchanged."
+  "note": "Release 105: Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). The contract set is unchanged."
 }
