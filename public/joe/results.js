@@ -270,7 +270,7 @@ let last = null;
 let feeTable = null;
 let tradeRequest = null;
 // Keep the page across a resize, but release the old index with the chart.
-const feePage = { key: null, number: 0 };
+const feePage = { key: null, number: 0, hit: null };
 export const forgetResults = () => { last = feeTable = tradeRequest = null; };
 
 export function renderResults(ctx) {
@@ -618,22 +618,98 @@ function renderSymbolFees(view, per, desks, problem) {
   if (problem !== '') {
     feeTable = null;
     feePage.key = null;
+    resetFeeFind();
     $('#feePages').hidden = true;
     patch($('#feeReport'), problem ? `<p>${esc(problem)}</p>` : '');
     return;
   }
   // Only group the selected closes on demand. A quote refresh or paging
   // through symbols never needs to scan the record again.
-  const key = tradeReportKey(per, desks, view.today);
+  const key = tradeReportKey(per, desks, view.today) + '|' + view.trackingStart;
   if (feePage.key === key && feeTable?.ix === view.ix) return;
-  if (feePage.key !== key) { feePage.key = key; feePage.number = 0; }
   const report = M.feesBySymbol(view.ix, per, desks, view.today);
+  if (feePage.key !== key || report.rows.length <= FEE_PAGE_SIZE) resetFeeFind();
+  if (feePage.key !== key) { feePage.key = key; feePage.number = 0; }
   feeTable = { ix: view.ix, scope: tradeScope(desks, per, report.start), report };
-  stepFeePage(0);
+  if (report.rows.length > FEE_PAGE_SIZE && !$('#feeFind')) initFeeFind();
+  // A refresh can change the ranking. Never follow a moving target or
+  // mark the row that took its place.
+  const { hit } = feePage;
+  stepFeePage(0, hit && report.rows[hit.index]?.symbol === hit.symbol ? hit : null);
 }
 
-function feeRow(row) {
-  return `<tr>
+function resetFeeFind() {
+  feePage.hit = null;
+  $('#feeFind')?.remove();
+}
+
+function findFeeSymbol(rows, value) {
+  const query = value.trim().toUpperCase();
+  if (!query) return { error: 'Enter a symbol.' };
+  const index = rows.findIndex(row => row.symbol.toUpperCase() === query);
+  return index < 0 ? { error: 'No exact match in this report.' } : { index, symbol: rows[index].symbol };
+}
+
+function feeFeedback(message, invalid = false) {
+  const field = $('#feeSymbol'), status = $('#feeFindStatus');
+  if (invalid) field.setAttribute('aria-invalid', 'true');
+  else field.removeAttribute('aria-invalid');
+  status.className = invalid ? 'ctl-err' : 'ctl-note';
+  const text = message || 'Full symbol · all pages';
+  if (status.textContent !== text) status.textContent = text;
+}
+
+function feeControlsActive() {
+  const panel = $('#symbolFees');
+  return feeTable && panel.open && !document.hidden && !resultsRoutePending() && location.hash === summaryLink(RS.sel) &&
+    !panel.closest('[hidden], [inert]') && panel.getClientRects().length && !$('dialog[open]');
+}
+
+function initFeeFind() {
+  // Keep the field and its selection outside the table patch. No name or
+  // form data: Enter and the touch button share one local submit handler.
+  $('#feeReport').insertAdjacentHTML('beforebegin', `<form id="feeFind" autocomplete="off"
+    style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;max-width:360px;margin:4px 0 12px">
+    <div style="grid-column:1/-1;display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:2px 8px">
+      <label class="ctl-h" for="feeSymbol">Find symbol</label>
+      <span id="feeFindStatus" role="status" aria-atomic="true"></span>
+    </div>
+    <input class="inp" id="feeSymbol" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off"
+      spellcheck="false" aria-describedby="feeFindStatus" style="min-width:0;font-size:16px;scroll-margin-block:84px">
+    <button class="btn" type="submit" style="min-width:64px;scroll-margin-block:84px">Find</button>
+  </form>`);
+  const form = $('#feeFind'), field = $('#feeSymbol');
+  field.oninput = () => {
+    if (!feePage.hit && !field.hasAttribute('aria-invalid')) return;
+    if (!form.isConnected || !feeControlsActive()) return;
+    if (feePage.hit) stepFeePage(0);
+    else feeFeedback();
+  };
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!form.isConnected || !feeControlsActive()) return;
+    const hit = findFeeSymbol(feeTable.report.rows, field.value);
+    if (hit.error) {
+      if (feePage.hit) stepFeePage(0);
+      feeFeedback(hit.error, true);
+      field.focus();
+      field.select();
+      return;
+    }
+    stepFeePage(Math.floor(hit.index / FEE_PAGE_SIZE) - feePage.number, hit);
+    // Leave the text field (and dismiss the phone keyboard) before scrolling.
+    // Keep the finder in reach when it and the entire row fit together.
+    const row = $('#feeMatch'), viewport = window.visualViewport;
+    row.focus({ preventScroll: true });
+    const top = $('#symbolFees').getBoundingClientRect().top - $('header.top').getBoundingClientRect().bottom - 12;
+    const bottom = row.getBoundingClientRect().bottom - (viewport?.height ?? innerHeight) + $('.bottom-nav').offsetHeight + 12;
+    scrollBy(0, Math.max(top, bottom) - (viewport?.offsetTop ?? 0));
+  };
+}
+
+function feeRow(row, hit) {
+  const marker = hit ? ' id="feeMatch" aria-current="true" tabindex="-1" style="background:var(--accent-tint);outline:2px solid var(--focus);outline-offset:2px"' : '';
+  return `<tr${marker}>
     <th scope="row">${esc(row.symbol ?? 'Total')} <span>${plural(row.count, 'trade')}</span></th>
     <td class="${tone(row.gross)}">${eur(row.gross, true)}</td>
     <td>${eur(-row.fees)}</td>
@@ -641,7 +717,7 @@ function feeRow(row) {
   </tr>`;
 }
 
-function feeReportHtml({ rows, total, incomplete }, scope, offset) {
+function feeReportHtml({ rows, total, incomplete }, scope, offset, hitIndex) {
   const notice = incomplete ? `<p id="feeGap">${tradeGap()}</p>` : '';
   const heading = `<p id="feeScope">Closed paper trades <span>${esc(scope)}</span></p>${notice}`;
   if (!rows.length) return `${heading}<p>No closed trades recorded.</p>`;
@@ -649,23 +725,26 @@ function feeReportHtml({ rows, total, incomplete }, scope, offset) {
     <p id="feeOrder">Highest fees first. Totals use unrounded amounts for all symbols.</p>
     <table aria-labelledby="feeScope" aria-describedby="feeOrder${incomplete ? ' feeGap' : ''}">
       <thead><tr><th scope="col">Symbol</th><th scope="col">Gross</th><th scope="col">Fees</th><th scope="col">Net</th></tr></thead>
-      <tbody>${rows.slice(offset, offset + FEE_PAGE_SIZE).map(feeRow).join('')}</tbody>
+      <tbody>${rows.slice(offset, offset + FEE_PAGE_SIZE).map((row, i) => feeRow(row, offset + i === hitIndex)).join('')}</tbody>
       <tfoot>${feeRow(total)}</tfoot>
     </table>`;
 }
 
-export function stepFeePage(dir) {
-  if (!feeTable) return;
+export function stepFeePage(dir, hit = null) {
+  if (!feeTable || (dir && !feeControlsActive())) return;
   const { report, scope } = feeTable, count = report.rows.length;
   const lastPage = Math.ceil(count / FEE_PAGE_SIZE) - 1;
   feePage.number = Math.max(0, Math.min(lastPage, feePage.number + dir));
+  feePage.hit = hit;
   const offset = feePage.number * FEE_PAGE_SIZE;
-  patch($('#feeReport'), feeReportHtml(report, scope, offset));
+  patch($('#feeReport'), feeReportHtml(report, scope, offset, hit?.index));
   $('#feePages').hidden = lastPage < 1;
   if (lastPage < 1) return;
+  feeFeedback(hit && `Found ${hit.symbol} · ${hit.index + 1} of ${count}`);
   $('#prevFees').disabled = feePage.number === 0;
   $('#nextFees').disabled = feePage.number === lastPage;
-  $('#feeRange').textContent = `${offset + 1}–${Math.min(offset + FEE_PAGE_SIZE, count)} of ${count}`;
+  const range = `${offset + 1}–${Math.min(offset + FEE_PAGE_SIZE, count)} of ${count}`;
+  if ($('#feeRange').textContent !== range) $('#feeRange').textContent = range;
 }
 
 // Every desk and All desks on one scale; the row of the chosen desks is tinted.
