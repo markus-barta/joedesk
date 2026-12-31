@@ -1151,6 +1151,11 @@ body:has(.editbar:not([hidden])) #scr-settings .set-index { --rail-bottom: 74px;
 .tbl td code { overflow-wrap: anywhere; }
 .tbl th:first-child, .tbl td:first-child { padding-left: 0; }
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
+#logSettings {
+  position: relative; display: grid; width: 100%; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  grid-auto-rows: max-content; gap: 6px; padding: 5px; scroll-padding: 5px; max-height: 32vh; overflow: auto; overscroll-behavior: contain;
+}
+#logSettings button { padding-block: 4px; border-radius: 22px; }
 .log { list-style: none; margin: 12px 0 0; padding: 0; }
 .log li { display: grid; grid-template-columns: 104px 136px 200px minmax(0, 1fr); gap: 2px 16px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 13px; align-items: center; }
 .log li:first-child { border-top: 0; }
@@ -1285,6 +1290,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
   div.set-index { display: contents; }
   .set-index > #fleetNotice { order: -1; }
   .set-nav { position: sticky; top: 54px; z-index: 20; max-height: none; overflow: visible; padding: 5px 0; background: var(--canvas); }
+  .set-nav:has(.set-jump[aria-expanded="true"])::before { content: ""; position: absolute; top: 100%; left: 0; right: 0; height: 14px; background: var(--canvas); }
   .set-jump { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 4px 12px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); font-size: 14px; line-height: 1.3; }
   .set-jump span { color: var(--ink-2); font-weight: 500; }
   .set-jump strong { margin-left: auto; font-weight: 600; overflow-wrap: anywhere; }
