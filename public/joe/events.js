@@ -109,12 +109,15 @@ function hasKind(row, kind) {
   return row.kind === kind || (Array.isArray(row.contextKinds) && row.contextKinds.includes(kind));
 }
 
-function matches(row, { deskId = 'all', kind = 'all' }) {
-  return row && (deskId === 'all' || row.deskId === deskId) && (kind === 'all' || hasKind(row, kind));
+const searchText = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
+function matches(row, { deskId = 'all', kind = 'all', query }) {
+  return row && (deskId === 'all' || row.deskId === deskId) && (kind === 'all' || hasKind(row, kind)) &&
+    (!query || row.summary?.toLowerCase().includes(query));
 }
 
 export function filterTimeline(rows, filters = {}) {
-  return rows.filter(row => matches(row, filters));
+  const selection = { ...filters, query: searchText(filters.query) };
+  return rows.filter(row => matches(row, selection));
 }
 
 const emptyCounts = () => ({ moments: 0, decisions: 0, issues: 0, learning: 0 });
@@ -135,8 +138,9 @@ export function timelineCounts(rows) {
   return counts;
 }
 
-function summaryText({ rows, counts: { moments, decisions, issues, learning } }, desk, kind, newest) {
+function summaryText({ rows, counts: { moments, decisions, issues, learning } }, desk, kind, newest, query) {
   if (!rows.length) {
+    if (query) return ['No matching changes.', 'Try different text or clear the search.'];
     const what = { decisions: 'decisions', issues: 'issues', learning: 'learning updates' }[kind] ?? 'changes';
     const who = desk === 'all' ? '' : ` for ${capital(desk)}`;
     const reset = [desk !== 'all' && 'All desks', kind !== 'all' && 'All events'].filter(Boolean);
@@ -150,7 +154,8 @@ function summaryText({ rows, counts: { moments, decisions, issues, learning } },
 
 // Filter and page changes happen between History renders. Patch the same escaped
 // markup immediately so the next History tick leaves the list in place.
-function filteredRowsHtml(rows) {
+function filteredRowsHtml(rows, baseline) {
+  if (!rows.length) return `<li class="ev-empty"><span class="ev">${icon('info')}</span><div>${baseline ? 'Baseline recorded. No desk changes yet.' : 'Waiting for the first snapshot.'}</div></li>`;
   const icons = { state: 'work', action: 'work', learning: 'learning', issues: 'warn' };
   const words = { state: 'state', action: 'what it does', learning: 'learning', issues: 'problem' };
   return rows.map(e => {
@@ -161,7 +166,7 @@ function filteredRowsHtml(rows) {
 }
 
 const timelineViews = new WeakMap();
-function timelineView(list, select) {
+function timelineView(list, select, markup) {
   const panel = list?.parentElement;
   if (!panel) return;
   timelineViews.get(list)?.dispose();
@@ -185,16 +190,43 @@ function timelineView(list, select) {
   const [desk, kind] = controls.querySelectorAll('select');
   const status = controls.querySelector('[role="status"]');
   const headline = status.querySelector('strong'), description = status.querySelector('span');
+  let search, clear, query = '';
+  const filters = () => ({ deskId: desk.value, kind: kind.value, query });
   function show(end) {
     if (controls.closest('[inert]')) return;
     // At the end of the page, an empty result would clamp the scroll
     // position. Keep the visible part of the panel under the filters.
     const box = panel.getBoundingClientRect();
     if (box.height) panel.style.minHeight = `${Math.min(box.height, Math.max(0, innerHeight - box.top))}px`;
-    const rows = select({ deskId: desk.value, kind: kind.value }, end);
-    patch(list, filteredRowsHtml(rows));
+    select(filters(), end);
+    patch(list, markup());
   }
-  controls.onchange = () => show(null);
+  // A search field also fires change on blur. Only the selects reset paging here.
+  controls.onchange = event => { if (!event || event.target === desk || event.target === kind) show(null); };
+  function addSearch() {
+    controls.insertAdjacentHTML('afterbegin', `<div style="grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center">
+      <label class="sub" for="eventsQuery" style="grid-column:1/-1">Search changes recorded in this browser</label>
+      <input id="eventsQuery" type="search" class="inp" aria-controls="events" placeholder="Word, phrase or symbol"
+        autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="min-width:0;scroll-margin-block:100px">
+      <button type="button" class="btn" aria-label="Clear search" aria-controls="eventsQuery" disabled>Clear</button>
+    </div>`);
+    search = controls.querySelector('#eventsQuery');
+    clear = search.parentElement.querySelector('button');
+    search.oninput = () => {
+      if (controls.closest('[inert]')) return;
+      clear.disabled = !search.value;
+      const next = searchText(search.value);
+      if (query === next) return;
+      query = next;
+      show(null);
+    };
+    clear.onclick = () => {
+      if (controls.closest('[inert]')) return;
+      search.value = '';
+      search.oninput();
+      search.focus({ preventScroll: true });
+    };
+  }
 
   let pages;
   function removePages() {
@@ -233,7 +265,7 @@ function timelineView(list, select) {
     // At either end, keep keyboard focus on a usable paging control.
     if (pages.contains(active) && active.disabled) (older.disabled ? newer : older).focus({ preventScroll: true });
   }
-  function update(view, end) {
+  function update(view, end, total) {
     // Short diagnostic-only logs keep the original Desk changes view.
     // Once shown, filters stay available through empty selections.
     if (controls.hidden && !view.counts.decisions && view.rows.length <= SHOWN_EVENTS) return;
@@ -241,8 +273,9 @@ function timelineView(list, select) {
       controls.hidden = false;
       if (subtitle) subtitle.textContent = 'This browser · Vienna time · Newest first';
     }
+    if (!search && total > SHOWN_EVENTS) addSearch();
     list.hidden = !view.rows.length;
-    const [summary, detail] = summaryText(view, desk.value, kind.value, end === view.rows.length);
+    const [summary, detail] = summaryText(view, desk.value, kind.value, end === view.rows.length, query);
     if (headline.textContent !== summary) headline.textContent = summary;
     if (description.textContent !== detail) description.textContent = detail;
     updatePages(end, view.rows.length);
@@ -251,6 +284,11 @@ function timelineView(list, select) {
     if (timelineViews.get(list) !== api) return;
     timelineViews.delete(list);
     controls.onchange = null;
+    if (search) {
+      search.oninput = clear.onclick = null;
+      search.value = query = '';
+      select(filters(), null);
+    }
     removePages();
     controls.remove();
     panel.style.minHeight = minHeight;
@@ -267,16 +305,18 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
   list = globalThis.document?.getElementById?.('events')) {
   let memory = null, lastAt = null, timeline = null, encoded = null;
   const previous = new Map(), views = new Map();
-  let selected = null, filters = { deskId: 'all', kind: 'all' };
+  let selected = null, filters = { deskId: 'all', kind: 'all', query: '' };
   // An exclusive end in the oldest-first matches stays put across appends.
   // Only the newest page (null) follows the growing end of the array.
   let pageEnd = null;
-  const panel = timelineView(list, (next, end) => {
+  function select(next, end) {
+    // Keep only the current text selection, alongside the bounded desk/kind views.
+    if (next.query !== filters.query || next.deskId !== filters.deskId || next.kind !== filters.kind) views.delete('search');
     filters = next;
     pageEnd = end;
     selected = null;
-    return recent();
-  });
+  }
+  const panel = timelineView(list, select, () => filteredRowsHtml(recent(), lastAt !== null));
   function load() {
     if (memory) return memory;
     try {
@@ -309,7 +349,7 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
     timeline ??= decisionTimeline(load());
     // Each filter scans each projected row once. A moment's rows are
     // contiguous, so counts need no second copy of all moment keys.
-    const key = `${filters.deskId}|${filters.kind}`;
+    const key = filters.query ? 'search' : `${filters.deskId}|${filters.kind}`;
     if (!views.has(key)) views.set(key, { rows: [], counts: emptyCounts(), scanned: 0 });
     const view = views.get(key);
     if (selected !== view || view.scanned < timeline.length) {
@@ -324,7 +364,7 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
       selected = view;
       // The visible controls can predate a replay that shortened the list.
       if (pageEnd !== null && (pageEnd <= 0 || pageEnd >= view.rows.length || view.rows.length <= SHOWN_EVENTS)) pageEnd = null;
-      if (panel && timelineViews.get(list) === panel) panel.update(view, pageEnd ?? view.rows.length);
+      if (panel && timelineViews.get(list) === panel) panel.update(view, pageEnd ?? view.rows.length, timeline.length);
     }
     // History calls recent() on every tick. Explicit limits always read
     // from the newest match, independently of the visible page.

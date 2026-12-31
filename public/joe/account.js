@@ -12,7 +12,7 @@ import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
 import { accountStart, boardSettingsState } from './board-settings.js';
 import { drawChart, chartAxis, chartDots, axis, finiteExtent, eurAxis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, chartZoomKey, chartHintHtml, chartHintSeen, dismissChartHint, createAxisMode } from './chart.js';
-import { panWindow, zoomWindow, placeWindow, endsAtNewest, atLiveEdge, easeOut, lerpWindow, toStrip, fromStrip } from './history-model.js';
+import { panWindow, zoomWindow, placeWindow, followWindow, endsAtNewest, atLiveEdge, easeOut, lerpWindow, toStrip, fromStrip } from './history-model.js';
 import { zonedInstant, VIENNA } from './time.mjs';
 import * as M from './account-model.js';
 import { readJSON, readFailure, boardSession } from './transport.js';
@@ -477,6 +477,9 @@ function draw() {
   AS.full = full;
   const [x0, x1] = frameWindow(target);
   AS.shown = [x0, x1];
+  // Follow stops even a pixel from the edge. A clamped window can already
+  // be there, and an empty stretch of a valid window can have no scale.
+  $('#acctLatest')?.toggleAttribute('hidden', !size.w || !size.h || AS.follow || endsAtNewest(full, AS.shown));
   // The change line stays visible with the chart collapsed. It must use
   // the latest store and window even when there is no SVG to draw.
   if (!size.w || !size.h) { last.scale = null; syncWindowParts(); return; }
@@ -515,6 +518,12 @@ function draw() {
   el.classList.toggle('pannable', canPan());
   drawStrip(series, full, [x0, x1], settled);
   syncWindowParts();
+  // A redraw clears the chart's live region while focus is on Controls.
+  // Wait for the vertical axis to settle, then announce the time span once.
+  if (input.announceLatest && !last.frame) {
+    input.announceLatest = false;
+    inspect.live.textContent = `Showing the latest chart window, ${spanLabel(AS.shown, source, false)} Vienna time`;
+  }
 }
 
 // ---------- The overview strip (not on a phone) ----------
@@ -848,13 +857,14 @@ function moveLive() {
 // History's model: a drag or a sideways wheel pans, ⌘ or Ctrl with the wheel
 // and a pinch zoom at the pointer, a plain vertical wheel scrolls the page,
 // double-click shows everything loaded; keys on the chart and the strip.
-const input = { drag: null, touch: null, pinned: false, lastTap: null, announceChange: false };
+const input = { drag: null, touch: null, pinned: false, lastTap: null, announceChange: false, announceLatest: false };
 const canPan = () => Boolean(AS.full && AS.shown && AS.shown[1] - AS.shown[0] < (AS.full[1] - AS.full[0]) * 0.999);
 const current = () => (motion.from || !AS.full || !AS.shown ? AS.shown : M.accountWindow(AS.full, AS));
 function seen() { if (dismissChartHint()) syncWindowParts(); }
 function setView(next) {
   if (!AS.full) return;
   AS.view = next; AS.follow = endsAtNewest(AS.full, next);
+  input.announceLatest = false;
   last.scale?.setWindowAnnouncement(null);
   seen(); requestDraw();
 }
@@ -891,7 +901,8 @@ const unpin = () => { if (input.pinned) { input.pinned = false; last.scale?.rele
 function resetInput() {
   clearTimeout(input.touch?.timer);
   motion.from = null;
-  input.announceChange = false;
+  input.announceChange = input.announceLatest = false;
+  $('#acctLatest')?.toggleAttribute('hidden', true);
   last.scale?.setWindowAnnouncement(null);
   input.touch = input.drag = input.lastTap = null; input.pinned = false;
   input.cancelPointers?.();
@@ -1018,7 +1029,7 @@ function bindChart(chart, track) {
     const next = e.shiftKey && e.key === 'ArrowLeft' ? panWindow(AS.full, shown, -w * 0.1)
       : e.shiftKey && e.key === 'ArrowRight' ? panWindow(AS.full, shown, w * 0.1)
         : e.shiftKey && e.key === 'Home' ? placeWindow(AS.full, w, AS.full[0], 0)
-          : e.shiftKey && e.key === 'End' ? placeWindow(AS.full, w, AS.full[1], 1)
+          : e.shiftKey && e.key === 'End' ? followWindow(AS.full, shown)
             : e.key === '+' || e.key === '=' ? zoomBy(shown, 1 / 1.5, anchor)
               : e.key === '-' || e.key === '_' ? zoomBy(shown, 1.5, anchor) : null;
     if (e.key === '0') { e.preventDefault(); fitAll(); announceWindow(); return; }
@@ -1184,6 +1195,17 @@ function openControls(open) {
 function bindControls() {
   const button = $('#acctCtl'), pop = $('#acctPop'), foot = $('#acctHero .acct-foot');
   if (!button || !pop || !foot) return;
+  const latest = $('#acctLatest');
+  latest.addEventListener('click', () => {
+    if (boardSession.signedOut() || latest.hidden || $('#wholeDetail')?.hidden || !AS.full || !AS.shown || AS.follow) return;
+    const next = followWindow(AS.full, current());
+    if (!pop.hidden) openControls(false);
+    // Keep focus in the same row without starting a new point inspection.
+    if (document.activeElement === latest) button.focus({ preventScroll: true });
+    resetInput();
+    setView(next);
+    input.announceLatest = true;
+  });
   button.addEventListener('click', () => openControls(pop.hidden));
   // The vertical axis inside: its three choices and Custom's form (filled on first open).
   pop.addEventListener('click', e => { const b = e.target?.closest?.('[data-axis]'); if (b) chooseAxis(b.dataset.axis); });
@@ -1200,6 +1222,8 @@ function bindControls() {
 export function accountSkeleton() {
   const ranges = M.RANGES.map(r => `<button type="button" data-acct-range="${r}" aria-pressed="${r === AS.range}" title="${esc(M.RANGE_TITLE[r])}"><span class="mono">${r}</span></button>`).join('');
   // Use the range and chart top margins for one reserved line on phones.
+  // The phone footer has 4 px above it and 14 px below. Use that space
+  // for a third notice line and a 44 px target, keeping both pills aligned.
   return `<div class="acct-eyebrow">${icon('keep')}<h2 class="acct-title" id="acctTitle">Whole paper account</h2><span class="acct-chip mono">EUR</span>${scopeInfo('paperacct', { id: 'acctDetailsBtn', label: 'Account details' })}</div>
     <div class="acct-value" id="acctValue"></div>
     <div class="acct-change" id="acctChange"></div>
@@ -1220,7 +1244,12 @@ export function accountSkeleton() {
     </div>
     <p class="vh" id="acctMiniHelp">Left and Right move the shown window by a tenth, Page Up and Page Down by its width, Home and End to the oldest and newest values; Shift with Left and Right makes it narrower or wider. On an edge, Left and Right move that edge.</p>
     <div class="acct-keys" id="acctWindow">${emptyWindow}</div>
-    <div class="acct-foot"><p class="acct-note" id="acctNote" style="text-wrap:balance"></p><button type="button" class="acct-ctl" id="acctCtl" aria-expanded="false" aria-controls="acctPop">${icon('sliders')}Controls</button>
+    <div class="acct-foot">
+      <p class="acct-note" id="acctNote" style="text-wrap:balance;height:auto;min-height:30px;align-self:safe center;margin-block:-4px"></p>
+      <button type="button" id="acctLatest" hidden aria-controls="acctChart" aria-label="Latest — move the account chart window to the end at this zoom" title="Move to the latest time at this zoom"
+        style="flex:none;height:44px;margin:6px -6px 0;padding:0 0 6px;border:0;background:transparent;outline-offset:-2px">
+        <span class="acct-ctl" style="pointer-events:none;color:var(--accent-ink);padding-inline:6px;gap:2px">Latest${icon('arrow')}</span></button>
+      <button type="button" class="acct-ctl" id="acctCtl" aria-expanded="false" aria-controls="acctPop">${icon('sliders')}Controls</button>
       <div class="acct-pop" id="acctPop" role="group" aria-label="Chart controls" hidden></div></div>`;
 }
 export function initAccount() {
