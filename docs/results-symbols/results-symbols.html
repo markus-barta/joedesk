@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Paper Results · JoeDesk</title>
+<style>
+  :root {
+    --ink: #18243a;
+    --muted: #53627a;
+    --line: #dce2ed;
+    --blue: #324fc5;
+    --tint: #eef2ff;
+    --green: #087352;
+    --red: #b13644;
+    color: var(--ink);
+    background: #f5f7fb;
+    font: 100%/1.45 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body, h1, h2, p { margin: 0 }
+  main, header > div { width: min(1152px, 94%); margin: auto }
+  header { background: white; border-bottom: 1px solid var(--line) }
+  header > div, .brand, .date, .filters, .group, .caption, .reset {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  header > div, .caption { justify-content: space-between }
+  header > div { min-height: 68px; flex-wrap: wrap; padding: 12px 0 }
+  .brand { font-size: 1.125rem; font-weight: 720; letter-spacing: -.03em }
+  .brand svg { color: var(--blue) }
+  .brand span { color: #a3adbf; font-weight: 400 }
+  .date, .caption span, .note, .key { font-size: .875rem; color: var(--muted) }
+  .date b { color: #544016; background: #fff3d4; font-size: .8125rem; padding: 4px 10px; border-radius: 6px }
+  main { padding: 30px 0 42px }
+  h1 { font-size: clamp(1.75rem, 3.2vw, 2.5rem); line-height: 1.14; letter-spacing: -.04em; text-wrap: balance }
+  #answer { color: #354660; margin-top: 10px; font-size: 1.0625rem; text-wrap: pretty }
+  .filters { margin: 24px 0 20px; gap: 28px }
+  .group { gap: 5px }
+  .group > span { margin-right: 7px; color: var(--muted); font-weight: 600 }
+  button, summary {
+    cursor: pointer;
+    min-height: 44px;
+    min-width: 44px;
+    color: inherit;
+    font: inherit;
+    font-variant-numeric: inherit;
+    touch-action: manipulation;
+  }
+  button { border: 0; background: none; padding: 0 }
+  button:disabled { cursor: default; opacity: 1 }
+  .filters button {
+    background: white;
+    border: 1px solid #c5cedf;
+    border-radius: 9px;
+    font-size: .9375rem;
+    font-weight: 650;
+    padding: 0 15px;
+  }
+  .filters [aria-pressed="true"] { border-color: var(--blue); background: var(--blue); color: white }
+  .filters [aria-pressed="true"]::before { content: "✓"; margin-right: 6px }
+  .filters [data-symbol][aria-pressed="true"] { background: #e4eaff; color: #273f9e; box-shadow: inset 0 0 0 1px }
+  .filters .reset { margin-left: auto; gap: 7px }
+  @media (hover: hover) {
+    .filters button[aria-pressed="false"]:hover, .reset:hover, .close:enabled:hover { background: #e7ecfa }
+    summary:hover { color: var(--blue) }
+  }
+  :focus-visible { outline: 3px solid #8a4000; outline-offset: 2px; position: relative; z-index: 1 }
+  .columns { display: grid; grid-template-columns: 1.12fr 1fr; align-items: start; gap: 20px }
+  .ledger, details {
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: white;
+    padding: 0 20px;
+    box-shadow: 0 2px 6px #1c376008;
+  }
+  .caption { margin-top: 18px; flex-wrap: wrap; column-gap: 6px; row-gap: 0 }
+  .caption strong { margin-left: 8px }
+  h2, summary { font-size: 1.125rem; letter-spacing: -.025em; font-weight: 700 }
+  .note { margin: 4px 0 10px }
+  .ledger .note { margin-bottom: 16px }
+  .line {
+    display: grid;
+    grid-template-columns: 1fr repeat(3, 18%);
+    align-items: center;
+    text-align: right;
+    width: 100%;
+    padding: 0 10px;
+    gap: 2px;
+  }
+  .who { display: grid; grid-template-columns: 25px 1.1fr .85fr 1fr; align-items: center; text-align: left }
+  .who::before { content: "" }
+  .key { font-weight: 600; padding-bottom: 8px; font-size: .8125rem }
+  .close { border-top: 1px solid var(--line); min-height: 53px; font-size: .9375rem }
+  .close .who::before {
+    border: 1.5px solid #8b97ab;
+    width: 15px;
+    height: 15px;
+    border-radius: 50%;
+  }
+  .marked { background: var(--tint) }
+  .marked b { color: #273f9e; text-decoration: underline 2px; text-underline-offset: .2em }
+  .close[aria-pressed="true"] { box-shadow: inset 3px 0 var(--blue); background: #e2e9ff }
+  .close[aria-pressed="true"] .who::before {
+    content: "✓";
+    background: var(--blue);
+    border-color: var(--blue);
+    text-align: center;
+    color: white;
+    font: bold 12px/15px system-ui, sans-serif;
+  }
+  .gain { color: var(--green) }
+  .loss { color: var(--red) }
+  .trace { margin: 18px 0 20px; padding: 18px; border-radius: 12px; background: var(--tint) }
+  .trace h2 { color: #273f9e }
+  #rank { margin-top: 4px; font-size: .9375rem }
+  #sum { margin-top: 10px; font-weight: 600 }
+  mark { color: #273f9e; background: white; border-bottom: 2px solid var(--blue); padding: 1px 3px }
+  .math {
+    display: flex;
+    justify-content: space-between;
+    align-items: end;
+    gap: 4px;
+    border-top: 1px solid #c9d3f0;
+    margin-top: 16px;
+    padding-top: 12px;
+    font-size: 1.25rem;
+  }
+  .math small { display: block; font-size: .8125rem; color: var(--muted); margin-bottom: 3px }
+  details + details { margin-top: 14px }
+  details[open] { padding-bottom: 12px }
+  summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; list-style: none }
+  summary::-webkit-details-marker { display: none }
+  summary::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-right: 2px solid;
+    border-bottom: 2px solid;
+    transform: rotate(45deg);
+    margin-right: 5px;
+  }
+  [open] summary::after { transform: rotate(225deg) }
+  details .note { margin-top: -3px }
+  .ranks p {
+    display: grid;
+    grid-template-columns: 1.25fr .65fr 1.1fr 4.5rem;
+    align-items: center;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: .9375rem;
+  }
+  .ranks strong { text-align: right }
+  .ranks span:nth-child(3), th small { color: var(--muted); font-size: .875rem; font-weight: 400 }
+  .ranks .empty { display: block; color: var(--muted) }
+  table { width: 100%; border-collapse: collapse; text-align: right; font-size: .9375rem }
+  th, td { padding: 7px 10px }
+  th:first-child { text-align: left }
+  th small { margin-left: 5px }
+  thead th { padding-top: 0; font-size: .8125rem; font-weight: 600; color: var(--muted) }
+  tbody tr, tfoot { border-top: 1px solid var(--line) }
+  tfoot { font-weight: 700; border-width: 2px }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  @media (max-width: 1050px) {
+    .ledger, details { padding-inline: 14px }
+    .columns { gap: 14px }
+    th, td { padding-inline: 5px }
+    .close, table { font-size: .875rem }
+    .filters { gap: 15px }
+    .filters button { padding: 0 11px }
+  }
+  @media (max-width: 900px) {
+    main, header > div { max-width: 680px }
+    .columns { grid-template-columns: 1fr }
+    .filters { display: grid; grid-template-columns: 1fr auto; gap: 8px }
+    .filters .reset { grid-column: 2; grid-row: 1 }
+    .group > span { width: 62px }
+    header > div { gap: 8px }
+  }
+  @media (max-width: 540px) {
+    main, header > div { width: calc(100% - 28px) }
+    main { padding-top: 20px }
+    .date { font-size: .75rem; width: 100%; justify-content: space-between; gap: 4px }
+    .date b { font-size: inherit; padding: 3px 6px }
+    #answer { font-size: .9375rem }
+    .filters { margin: 18px 0 14px; grid-template-columns: 1fr auto; gap: 8px 4px }
+    .group { gap: 4px; grid-column: 1 / -1; font-size: .875rem }
+    .group > span { width: 58px; margin-right: 0 }
+    .filters button { padding: 0 8px; font-size: .875rem; flex: 1 }
+    .filters [data-desk="All desks"] { flex: 1.9; white-space: nowrap }
+    .filters [aria-pressed="true"]::before { margin-right: 3px }
+    .group + .group { grid-column: 1 }
+    .filters .reset { grid-row: 2; gap: 4px }
+    .ledger, details { padding-inline: 10px; border-radius: 12px }
+    .caption { margin-top: 12px }
+    .caption span { font-size: .8125rem }
+    .caption strong { margin-left: 4px }
+    .line { grid-template-columns: 1fr repeat(3, 22%); padding-inline: 4px; font-size: .8125rem }
+    .who { grid-template-columns: 21px auto 1fr; column-gap: 3px }
+    .who::before { grid-row: 1 / 3 }
+    .who > :first-child { grid-column: 2 / 4 }
+    .key .who > :not(:first-child) { display: none }
+    .trace { margin: 12px 0 10px; padding: 12px }
+    .math { font-size: 1.0625rem }
+    #sum { font-size: .875rem }
+    h2, summary { font-size: 1rem }
+    .ranks p { padding: 7px 4px; font-size: .875rem }
+    .ranks span:nth-child(3), th small, table { font-size: .8125rem }
+    th small { display: block; margin: 0 }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="brand">
+      <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none">
+        <rect width="32" height="32" rx="9" fill="currentColor"/>
+        <path d="M9 22v-6m7 6V9m7 13v-9" stroke="white" stroke-width="3.5" stroke-linecap="round"/>
+      </svg>
+      JoeDesk <span>/</span> Results
+    </div>
+    <div class="date"><b>Synthetic paper closes</b> <time datetime="2026-10-14">14 October 2026 · Vienna time</time></div>
+  </div>
+</header>
+<main>
+  <h1 id="question">How can ALP be my best trade and my worst symbol?</h1>
+  <p id="answer">J’s +€12.00 ALP close is the best trade, but Joe’s −€9.00 and Joel’s −€8.00 bring ALP to −€5.00, the lowest symbol net.</p>
+  <div class="filters" id="controls" hidden>
+    <div class="group" role="group" aria-label="Desk">
+      <span>Desk</span>
+      <button data-desk="All desks">All desks</button>
+      <button data-desk="J">J</button>
+      <button data-desk="Joe">Joe</button>
+      <button data-desk="Joel">Joel</button>
+    </div>
+    <div class="group" role="group" aria-label="Trace a symbol">
+      <span>Symbol</span>
+      <button data-symbol="ALP">ALP</button>
+      <button data-symbol="BIR">BIR</button>
+      <button data-symbol="CED">CED</button>
+    </div>
+    <button class="reset" id="reset">
+      <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 3v5h5M3 8a7 7 0 1 1 1 6"/>
+      </svg>
+      Reset
+    </button>
+  </div>
+  <noscript><p class="note">This is the All desks view. Enable JavaScript to change desks or trace another close.</p></noscript>
+  <p id="status" class="sr" role="status" aria-atomic="true"></p>
+
+  <div class="columns">
+    <section class="ledger" aria-labelledby="closed">
+      <div class="caption">
+        <h2 id="closed">Closed trades</h2>
+        <span><span id="scope">All desks · 5 closes</span> <strong id="desk-net" class="loss">−€1.00 net</strong></span>
+      </div>
+      <p class="note" id="hint" hidden>Choose a close. Underlined symbols show which rows belong together.</p>
+      <div class="line key">
+        <span class="who"><span>Vienna</span> <span>Desk</span> <span>Symbol</span></span>
+        <span>Gross</span> <span>Fee cost</span> <span>Net</span>
+      </div>
+      <div role="group" aria-label="Paper closes in Vienna time">
+        <button class="line close marked" data-gross="1300" data-cost="100" aria-pressed="true" disabled>
+          <span class="who"><time>15:00</time> <span>J</span> <b>ALP</b></span>
+          <span>+€13.00</span> <span>−€1.00</span> <strong class="gain">+€12.00</strong>
+        </button>
+        <button class="line close marked" data-gross="-700" data-cost="200" aria-pressed="false" disabled>
+          <span class="who"><time>16:00</time> <span>Joe</span> <b>ALP</b></span>
+          <span>−€7.00</span> <span>−€2.00</span> <strong class="loss">−€9.00</strong>
+        </button>
+        <button class="line close marked" data-gross="-400" data-cost="400" aria-pressed="false" disabled>
+          <span class="who"><time>17:00</time> <span>Joel</span> <b>ALP</b></span>
+          <span>−€4.00</span> <span>−€4.00</span> <strong class="loss">−€8.00</strong>
+        </button>
+        <button class="line close" data-gross="350" data-cost="50" aria-pressed="false" disabled>
+          <span class="who"><time>18:00</time> <span>J</span> <b>BIR</b></span>
+          <span>+€3.50</span> <span>−€0.50</span> <strong class="gain">+€3.00</strong>
+        </button>
+        <button class="line close" data-gross="150" data-cost="50" aria-pressed="false" disabled>
+          <span class="who"><time>19:00</time> <span>Joe</span> <b>CED</b></span>
+          <span>+€1.50</span> <span>−€0.50</span> <strong class="gain">+€1.00</strong>
+        </button>
+      </div>
+
+      <section class="trace" aria-labelledby="tracing">
+        <h2 id="tracing">ALP · 3 closes</h2>
+        <p id="rank">J at 15:00 ranks 1 of 5 by net. ALP ranks 3 of 3 by combined net.</p>
+        <p id="sum"><mark>+€12.00</mark> − €9.00 − €8.00 = −€5.00</p>
+        <div class="math">
+          <span><small>Gross</small><strong id="gross">+€2.00</strong></span>
+          <span>−</span>
+          <span><small>Fee cost</small><strong id="cost">€7.00</strong></span>
+          <span>=</span>
+          <span><small>Net</small><strong id="net" class="loss">−€5.00</strong></span>
+        </div>
+      </section>
+    </section>
+
+    <section aria-label="Results disclosures">
+      <details open>
+        <summary>Trade profile</summary>
+        <p class="note">Compare individual closes by net after fees.</p>
+        <div id="trades" class="ranks">
+          <p class="marked"><span>Best trade</span> <b>ALP</b> <span>J · 15:00</span> <strong class="gain">+€12.00</strong></p>
+          <p><span>Worst trade</span> <b>ALP</b> <span>Joe · 16:00</span> <strong class="loss">−€9.00</strong></p>
+        </div>
+      </details>
+      <details open>
+        <summary>Best and worst symbols</summary>
+        <p class="note">Add each symbol’s closes, then compare the net totals.</p>
+        <div id="symbols" class="ranks">
+          <p><span>Best</span> <b>BIR</b> <span>1 close</span> <strong class="gain">+€3.00</strong></p>
+          <p class="marked"><span>Worst</span> <b>ALP</b> <span>3 closes</span> <strong class="loss">−€5.00</strong></p>
+        </div>
+      </details>
+      <details open>
+        <summary>Gross, fees and net by symbol</summary>
+        <p class="note">Highest fee cost first. Equal costs sort by symbol.</p>
+        <table aria-label="Symbol totals in descending order of fee cost">
+          <thead><tr><th>Symbol</th><th>Gross</th><th>Fee cost</th><th>Net</th></tr></thead>
+          <tbody id="fees">
+            <tr class="marked"><th scope="row"><b>ALP</b> <small>3 closes</small></th><td>+€2.00</td><td>−€7.00</td><td><strong class="loss">−€5.00</strong></td></tr>
+            <tr><th scope="row"><b>BIR</b> <small>1 close</small></th><td>+€3.50</td><td>−€0.50</td><td><strong class="gain">+€3.00</strong></td></tr>
+            <tr><th scope="row"><b>CED</b> <small>1 close</small></th><td>+€1.50</td><td>−€0.50</td><td><strong class="gain">+€1.00</strong></td></tr>
+          </tbody>
+          <tfoot id="total">
+            <tr><th scope="row"><b>All desks</b> <small>5 closes</small></th><td>+€7.00</td><td>−€8.00</td><td><strong class="loss">−€1.00</strong></td></tr>
+          </tfoot>
+        </table>
+      </details>
+    </section>
+  </div>
+</main>
+<script>
+  const byId = id => document.getElementById(id);
+  const desks = document.querySelectorAll('[data-desk]');
+  const symbols = document.querySelectorAll('[data-symbol]');
+  const all = 'All desks';
+  const opening = [byId('question').textContent, byId('answer').textContent];
+  const stories = {
+    BIR: ['Why is BIR the best symbol?',
+      'BIR’s single +€3.00 close beats CED’s +€1.00 and ALP’s combined −€5.00, even though ALP has the best trade.'],
+    CED: ['Where does CED fit in the rankings?',
+      'CED’s only close nets +€1.00, between BIR at +€3.00 and ALP at −€5.00, so CED appears at neither extreme.'],
+    J: ['How can my worst trade still be a gain?',
+      'On J, BIR’s +€3.00 is the smaller of two gains, so it ranks last as a trade but there are no losing symbols.'],
+    Joe: ['Why do the trade and symbol rankings match?',
+      'Joe closed each symbol once, so CED leads both rankings at +€1.00 and ALP comes last at −€9.00.'],
+    Joel: ['Why is there no trade comparison?',
+      'Joel’s only close puts ALP at −€8.00 with no winning symbol, and Trade profile needs two closes to compare.']
+  };
+
+  // The five printed rows are the source. Keep all calculations in integer cents.
+  const closes = Array.from(document.querySelectorAll('.close'), button => {
+    const time = button.querySelector('time').textContent;
+    const desk = button.querySelector('.who span').textContent;
+    const symbol = button.querySelector('b').textContent;
+    const gross = Number(button.dataset.gross), cost = Number(button.dataset.cost);
+    return { button, time, desk, symbol, gross, cost, net: gross - cost };
+  });
+  const count = rows => rows.length + (rows.length === 1 ? ' close' : ' closes');
+  const euros = n => '€' + (Math.abs(n) / 100).toFixed(2);
+  const signed = n => (n < 0 ? '−' : '+') + euros(n);
+  const tone = n => n < 0 ? 'loss' : 'gain';
+  const amount = n => '<strong class="' + tone(n) + '">' + signed(n) + '</strong>';
+  const byNet = (a, b) => b.net - a.net;
+
+  function totals(symbol, rows) {
+    const gross = rows.reduce((sum, r) => sum + r.gross, 0);
+    const cost = rows.reduce((sum, r) => sum + r.cost, 0);
+    return { symbol, rows, gross, cost, net: gross - cost };
+  }
+
+  function extreme(label, row, detail, selected) {
+    return `<p${row === selected ? ' class="marked"' : ''}><span>${label}</span> <b>${row.symbol}</b>
+      <span>${detail}</span> ${amount(row.net)}</p>`;
+  }
+
+  function feeRow(row, selected) {
+    return `<tr${row === selected ? ' class="marked"' : ''}>
+      <th scope="row"><b>${row.symbol}</b> <small>${count(row.rows)}</small></th>
+      <td>${signed(row.gross)}</td><td>${signed(-row.cost)}</td><td>${amount(row.net)}</td></tr>`;
+  }
+
+  function trace(close, group, trades, groups) {
+    const name = close.desk + ' at ' + close.time;
+    byId('tracing').textContent = group.symbol + ' · ' + count(group.rows);
+    byId('rank').textContent = trades.length === 1 ? name + ' is the only close.' :
+      `${name} ranks ${trades.indexOf(close) + 1} of ${trades.length} by net. ` +
+      `${group.symbol} ranks ${groups.indexOf(group) + 1} of ${groups.length} by combined net.`;
+    byId('sum').innerHTML = group.rows.length === 1 ? '' : group.rows.map((r, i) => {
+      const term = i ? (r.net < 0 ? '− ' : '+ ') + euros(r.net) : signed(r.net);
+      return r === close ? '<mark>' + term + '</mark>' : term;
+    }).join(' ') + ' = ' + signed(group.net);
+    byId('gross').textContent = signed(group.gross);
+    byId('cost').textContent = euros(group.cost);
+    byId('net').textContent = signed(group.net);
+    byId('net').setAttribute('class', tone(group.net));
+  }
+
+  let scope = all, active = closes[0];
+  function show(desk, preferred) {
+    scope = desk;
+    const rows = closes.filter(r => desk === all || r.desk === desk);
+    active = rows.includes(preferred) ? preferred : rows.find(r => r.symbol === preferred.symbol) ?? rows[0];
+    const trades = [...rows].sort(byNet);
+    const names = [...new Set(rows.map(r => r.symbol))];
+    const groups = names.map(name => totals(name, rows.filter(r => r.symbol === name))).sort(byNet);
+    const group = groups.find(g => g.symbol === active.symbol);
+    const total = totals(desk, rows);
+
+    for (const button of desks) button.setAttribute('aria-pressed', button.dataset.desk === desk);
+    for (const button of symbols) {
+      button.hidden = !names.includes(button.dataset.symbol);
+      button.setAttribute('aria-pressed', button.dataset.symbol === active.symbol);
+    }
+    for (const r of closes) {
+      r.button.hidden = !rows.includes(r);
+      r.button.classList.toggle('marked', group.rows.includes(r));
+      r.button.setAttribute('aria-pressed', r === active);
+    }
+    const [question, answer] = stories[desk === all ? active.symbol : desk] ?? opening;
+    byId('question').textContent = question;
+    byId('answer').textContent = answer;
+    byId('scope').textContent = desk + ' · ' + count(rows);
+    byId('desk-net').textContent = signed(total.net) + ' net';
+    byId('desk-net').setAttribute('class', tone(total.net));
+    trace(active, group, trades, groups);
+
+    // Individual extremes need two closes. Symbol extremes each need their own sign.
+    const trade = (label, r) => extreme(label, r, r.desk + ' · ' + r.time, active);
+    byId('trades').innerHTML = trades.length < 2 ?
+      '<p class="empty">Only one close. A comparison needs at least two closes.</p>' :
+      trade('Best trade', trades[0]) + trade('Worst trade', trades.at(-1));
+    const best = groups[0], worst = groups.at(-1);
+    byId('symbols').innerHTML =
+      (best.net > 0 ? extreme('Best', best, count(best.rows), group) : '<p class="empty">No winning symbols.</p>') +
+      (worst.net < 0 ? extreme('Worst', worst, count(worst.rows), group) : '<p class="empty">No losing symbols.</p>');
+    groups.sort((a, b) => b.cost - a.cost || a.symbol.localeCompare(b.symbol, 'en'));
+    byId('fees').innerHTML = groups.map(g => feeRow(g, group)).join('');
+    byId('total').innerHTML = feeRow(total);
+    byId('status').textContent = `${desk}, ${signed(total.net)} net. ${active.desk} at ${active.time}, ${signed(active.net)}. ` +
+      `${group.symbol}, ${count(group.rows)}, ${signed(group.net)} net.`;
+  }
+
+  for (const button of desks) button.onclick = () => show(button.dataset.desk, active);
+  for (const button of symbols) button.onclick = () => {
+    if (active.symbol !== button.dataset.symbol) show(scope, { symbol: button.dataset.symbol });
+  };
+  for (const r of closes) {
+    r.button.removeAttribute('disabled');
+    r.button.setAttribute('aria-label', `${r.time} ${r.desk} ${r.symbol}, gross ${signed(r.gross)}, fee cost ${euros(r.cost)}, net ${signed(r.net)}`);
+    r.button.onclick = () => show(scope, r);
+  }
+  byId('reset').onclick = () => {
+    for (const panel of document.querySelectorAll('details')) panel.open = true;
+    show(all, closes[0]);
+  };
+  show(all, closes[0]);
+  byId('controls').hidden = byId('hint').hidden = false;
+</script>
+</body>
+</html>
