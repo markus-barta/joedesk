@@ -1286,22 +1286,51 @@ function lastTradeText(facts, id) {
   return facts.gaps[id] ? `${text} Some trades may be missing.` : text;
 }
 
+const positionId = (desk, symbol) => `position-${desk}-${symbol}`;
+
 // Results and positions refresh independently. Use Desk's own open rows,
 // never a past close, to decide what the reader can check next.
-function deskSummary(facts, id) {
+function deskSummary(facts, id, mode) {
+  const plain = text => `<p class="desk-summary" style="text-wrap:balance">${esc(text)}</p>`;
   const { view } = facts;
   const history = tradesUnavailable(view) ? 'unavailable' : summaryIssue(view.cell);
   const positions = view.clock ? summaryIssue(view.positionsCell) : 'unavailable';
-  if (history && history === positions) return `Trade history and positions are ${history}. Check for an update.`;
+  if (history && history === positions) return plain(`Trade history and positions are ${history}. Check for an update.`);
 
   const happened = history ? `Trade history is ${history}.` : lastTradeText(facts, id);
-  if (positions) return `${happened} Positions are ${positions}. Check for an update.`;
+  if (positions) return plain(`${happened} Positions are ${positions}. Check for an update.`);
   const open = openPositionRows(view.positionsCell).filter(row => row.desk === id);
-  if (open.some(row => row.reasons?.quantity === 'position_stale')) return `${happened} Position sizes are stale. Check for an update.`;
-  if (open.some(row => row.quantity == null)) return `${happened} Position sizes are incomplete. Check for an update.`;
-  if (!open.length) return `${happened} No open positions. ${history ? 'Check for an update.' : 'Watch for new trades in Results.'}`;
+  if (open.some(row => row.reasons?.quantity === 'position_stale')) return plain(`${happened} Position sizes are stale. Check for an update.`);
+  if (open.some(row => row.quantity == null)) return plain(`${happened} Position sizes are incomplete. Check for an update.`);
+  if (!open.length) return plain(`${happened} No open positions. ${history ? 'Check for an update.' : 'Watch for new trades in Results.'}`);
   const what = open.length === 1 ? `open ${open[0].symbol} position` : `${open.length} open positions`;
-  return `${happened} Next, check the ${what}.`;
+  const text = `${happened} Next, check the ${what}.`;
+  // The accepted view excludes kept symbols and non-desk holdings. Only
+  // link when the whole claim corresponds to known paper rows.
+  if (mode !== 'PAPER' || open.some(row => unknownQuantity(row) || row.symbol === '—') ||
+      view.positions.filter(row => row.desk === id).length !== open.length) return plain(text);
+  const target = open.length === 1 ? positionId(id, open[0].symbol) : 'positions';
+  const name = `${LABEL[id]} · ${text} Go to Positions.`;
+  const arrow = `<span style="color:var(--accent-ink);background:var(--accent-tint);border-radius:50%;padding:1px;transform:rotate(90deg)">${icon('arrow')}</span>`;
+  return `<button type="button" class="desk-summary" id="jump-${id}-${esc(target)}" data-position-jump="${id}"
+    aria-controls="${esc(target)}" aria-label="${esc(name)}"
+    style="text-wrap:balance;text-align:left;border:0;display:flex;align-items:center;gap:8px">${esc(text)}${arrow}</button>`;
+}
+
+export function jumpToPosition(button, render) {
+  expanded.add('positions');
+  // Consume any pending refresh before resolving the advice. A different
+  // symbol or a withdrawn summary must not inherit the original click.
+  if (!render('disclosure') || !document.getElementById(button.id)) return;
+  const panel = $('#positions'), target = button.getAttribute('aria-controls');
+  for (const row of panel.querySelectorAll('.prow[id]')) {
+    if (row.dataset.desk !== button.dataset.positionJump || (target !== panel.id && target !== row.id)) continue;
+    if (!row.getClientRects().length) continue;
+    row.focus({ preventScroll: true, focusVisible: true });
+    if (document.activeElement !== row) continue;
+    row.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return;
+  }
 }
 
 function tradePeriodRow(label, { count, won, lost, net }) {
@@ -1400,7 +1429,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
   const go = `<a class="card-go" href="${resultsHref('week', today, id)}" aria-label="${esc(`Results for ${LABEL[id]}`)}">Results${icon('chev-r')}</a>`;
   const name = esc(desk?.label ?? LABEL[id]);
   const quietSince = noTradesSinceStart(ctx, facts, id), feed = feedMark(facts.view);
-  const summary = `<p class="desk-summary" style="text-wrap:balance">${esc(deskSummary(facts, id))}</p>`;
+  const summary = deskSummary(facts, id, data?.mode);
   // Every number that is not fresh gets its own line, age and reason; numbers
   // that share all three share a line, and a reason the whole snapshot shares
   // is on the hero's line instead. A not-exact Today that is the card's only
@@ -1888,7 +1917,10 @@ function positionPanel(ctx, summary, concentration, track) {
         result.arrow && updated && !updatedNotes.get(r.updatedAt)) {
       updates.push({ row: r, opened, notes, quantity, mark, worth, width, result, updated });
     }
-    return `<div class="prow" data-desk="${esc(r.desk ?? '')}" style="padding-inline:0">
+    // A rebuild can restore focus by desk and symbol, never by row index.
+    const destination = summary && knownDesk && r.scope === 'stage0' && !unknownQuantity(r)
+      ? ` id="${esc(positionId(r.desk, r.symbol))}" tabindex="-1"` : '';
+    return `<div class="prow" data-desk="${esc(r.desk ?? '')}"${destination} style="padding-inline:0">
       ${symBadge(badge, knownDesk ? r.desk : null)}
       <div class="name"><b>${esc(r.symbol)}</b>${r.company ? ` · ${esc(r.company)}` : ''}<span${deskLabel ? ` title="${esc(deskLabel)}" aria-label="${esc(deskLabel)}"` : ''}>${deskLabel ? esc(deskLabel) : knownDesk ? `${inlineMark(r.desk)} ${LABEL[r.desk]}` : 'No desk'}${opened}${legacy}${updatedNotes.get(r.updatedAt) ?? ''}</span>${mobile}${notes}</div>
       <div class="side c-side">${side ? icon(r.side) + side : 'Side unknown'} ${quantity}</div>
