@@ -64,8 +64,8 @@ function controls(t, { layer = true, visual = true } = {}) {
   return { button, click, events, focus, foot, frames, nav, observers, paint, pop, view };
 }
 
-test('Curve prefers an exact fit above, then the larger space as contents grow and shrink', t => {
-  const { click, foot, observers, paint, pop } = controls(t);
+test('Curve prefers an exact fit above and keeps its side until scroll or resize', t => {
+  const { click, foot, observers, paint, pop, view } = controls(t);
   Object.assign(foot, { top: 198, bottom: 242 });
   pop.clientHeight = pop.scrollHeight = 130; // 198 - 6 - (54 + 8). There is much more room below.
   click();
@@ -75,9 +75,15 @@ test('Curve prefers an exact fit above, then the larger space as contents grow a
   pop.scrollHeight = 730;
   observers.get('size')();
   paint();
+  assert.deepEqual(bounds(), ['auto', '652px', '130px'], 'growing content stays above');
+  view.dispatchEvent(new Event('scroll'));
+  paint();
   assert.deepEqual(bounds(), ['248px', 'auto', '519px']);
   pop.scrollHeight = 129;
   observers.get('size')();
+  paint();
+  assert.deepEqual(bounds(), ['248px', 'auto', '519px'], 'shrinking content stays below');
+  window.dispatchEvent(new Event('resize'));
   paint();
   assert.deepEqual(bounds(), ['auto', '652px', '130px']);
   Object.assign(foot, { top: 392.5, bottom: 436.5 });

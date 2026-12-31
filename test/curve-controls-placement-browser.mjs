@@ -122,9 +122,9 @@ async function typeBound(page, text) {
   await page.s('Input.insertText', { text });
 }
 
-async function invalidBounds(page, mobile, start) {
+async function invalidBounds(page, mobile, start, above = false) {
   const custom = await activate(page, mobile, start.custom);
-  checkPanel(custom, false, start);
+  checkPanel(custom, above, start);
   assert.equal(custom.mode, 'custom');
   assert.equal(custom.focus, 'histAxisMin');
   assert.ok(custom.min.visible && custom.max.visible && custom.apply.visible, JSON.stringify(custom));
@@ -133,7 +133,7 @@ async function invalidBounds(page, mobile, start) {
   assert.equal((await read(page)).focus, 'histAxisMax');
   await typeBound(page, '30,5');
   const bad = await activate(page, mobile, custom.apply);
-  checkPanel(bad, false, start);
+  checkPanel(bad, above, start);
   assert.deepEqual(bad.invalid, ['true', 'false']);
   assert.match(bad.message, /without grouping/);
   assert.equal(bad.focus, 'histAxisMin');
@@ -195,14 +195,15 @@ async function regular(page, screen, theme) {
     above: above.panel, customError: bad.panel, scroll: bad.scroll, content: bad.content };
 }
 
-// On this desktop both sides have around 390px. Auto fits above even
-// though there is more space below. Adding the form changes that decision.
+// Auto fits above even though there is more space below. Adding the form
+// and its validation error should scroll the panel on the same side.
 async function growInPlace(page) {
   const before = await position(page, 450);
   const above = await activate(page, false, before.trigger);
   checkOpening(above, true, before, false);
   assert.ok(above.clean);
-  const bad = await invalidBounds(page, false, above);
+  const bad = await invalidBounds(page, false, above, true);
+  assert.ok(bad.content > bad.height && bad.scroll > 0);
   const settled = await read(page);
   assert.deepEqual(settled.panel, bad.panel);
   assert.equal(settled.scroll, bad.scroll);

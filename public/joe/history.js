@@ -1093,7 +1093,7 @@ function trackControls(button, pop, form, close) {
   const listeners = new AbortController(), { signal } = listeners;
   const original = pop.getAttribute('style');
   const inset = 8, gap = 6; // Match the CSS gap above the footer.
-  let frame = null;
+  let frame = null, up = null;
   function place() {
     frame = null;
     if (pop.hidden || !controlsActive(button)) { close(); return; }
@@ -1107,7 +1107,7 @@ function trackControls(button, pop, form, close) {
     if (pop.showPopover && !pop.hasAttribute('popover')) {
       const box = pop.getBoundingClientRect();
       if (box.top >= top && box.bottom <= bottom && box.left >= left && box.right <= right &&
-          pop.scrollHeight <= pop.clientHeight) return;
+          pop.scrollHeight <= pop.clientHeight) { up = true; return; }
       pop.popover = 'manual';
       Object.assign(pop.style, { position: 'fixed', inset: 'auto', margin: '0', border: '0', color: 'inherit' });
       pop.showPopover();
@@ -1122,7 +1122,7 @@ function trackControls(button, pop, form, close) {
     // never the height left by the last placement.
     const edge = Math.min(r.right, right);
     pop.style.maxWidth = `${Math.min(r.width, edge - left)}px`;
-    const up = above >= below || above >= pop.scrollHeight;
+    up ??= above >= below || above >= pop.scrollHeight;
     pop.style.left = `${edge - parent.left - pop.getBoundingClientRect().width}px`;
     pop.style.top = up ? 'auto' : `${start - parent.top}px`;
     pop.style.bottom = up ? `${parent.bottom - end}px` : 'auto';
@@ -1138,9 +1138,10 @@ function trackControls(button, pop, form, close) {
     if (dy) pop.scrollTop += dy;
   }
   const update = () => { frame ??= requestAnimationFrame(place); };
+  const moved = () => { up = null; update(); };
   for (const target of [window, view]) {
-    target?.addEventListener('scroll', update, { passive: true, signal });
-    target?.addEventListener('resize', update, { signal });
+    target?.addEventListener('scroll', moved, { passive: true, signal });
+    target?.addEventListener('resize', moved, { signal });
   }
   const sizes = new ResizeObserver(update);
   for (const el of [header, nav, foot, ...pop.children]) sizes.observe(el);
