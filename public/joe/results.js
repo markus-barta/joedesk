@@ -742,10 +742,34 @@ export function stepFeePage(dir, hit = null) {
   $('#feePages').hidden = lastPage < 1;
   if (lastPage < 1) return;
   feeFeedback(hit && `Found ${hit.symbol} · ${hit.index + 1} of ${count}`);
-  $('#prevFees').disabled = feePage.number === 0;
-  $('#nextFees').disabled = feePage.number === lastPage;
+  const prev = $('#prevFees'), next = $('#nextFees');
+  const source = dir < 0 ? prev : next, focused = document.activeElement === source;
+  prev.disabled = feePage.number === 0;
+  next.disabled = feePage.number === lastPage;
   const range = `${offset + 1}–${Math.min(offset + FEE_PAGE_SIZE, count)} of ${count}`;
   if ($('#feeRange').textContent !== range) $('#feeRange').textContent = range;
+  // Only Previous and Next step without a match. Find handles its own focus.
+  if (dir && !hit) {
+    if (focused && source.disabled) (source === prev ? next : prev).focus({ preventScroll: true });
+    revealFeePage();
+  }
+}
+
+function revealFeePage() {
+  const { offsetTop = 0, height = innerHeight } = window.visualViewport ?? {};
+  const top = Math.max(offsetTop, $('header.top').getBoundingClientRect().bottom) + 4;
+  const bottom = Math.min(offsetTop + height, innerHeight - $('.bottom-nav').offsetHeight);
+  const pager = $('#feePages').getBoundingClientRect(); // Includes space below the focus ring.
+  if (pager.bottom > bottom) return scrollBy(0, pager.bottom - bottom);
+
+  const table = $('#feeReport table'), first = table.tBodies[0].getBoundingClientRect().top;
+  if (first >= top) return;
+  // Include headings if they fit. On an unusually tall page protect the pager
+  // and leave the reader free to scroll back through the rows.
+  const earliest = pager.bottom - (bottom - top);
+  const heading = table.getBoundingClientRect().top;
+  const start = heading >= earliest ? heading : first >= earliest ? first : pager.top;
+  if (start < top) scrollBy(0, start - top);
 }
 
 // Every desk and All desks on one scale; the row of the chosen desks is tinted.
