@@ -37,6 +37,7 @@ function start() {
   const { signal } = lifetime;
   const freeze = createBoardFreeze(document, boardSession, { cancelInteractions: () => {
     explainResultsSignIn(context());
+    $('#healthPop').removeEventListener('pointerover', keepPopTip);
     cancelAccountInteractions(); cancelHistoryInteractions(); cancelBarInteractions(); tips.cancel();
   } });
   // Keep reading/scrolling available, but a frozen board cannot edit a draft,
@@ -139,7 +140,7 @@ function start() {
     if (alertText.textContent !== head.alert) alertText.textContent = head.alert;
     if (alertText.title !== head.alert) alertText.title = head.alert;
     fitStatusLine(btn, alert);
-    patch($('#healthPop'), healthPop(ctx, health));
+    patchPop(healthPop(ctx, health));
     if (announcedStatus !== head.announcementKey) {
       $('#statusAnnouncement').textContent = head.announcement;
       announcedStatus = head.announcementKey;
@@ -296,11 +297,34 @@ function start() {
 
   // The board details are a dialog: opening moves focus into it, Tab stays
   // inside. Escape returns focus; outside clicks keep their own destination.
-  let popFrom = $('#hdrHealth');
+  let popFrom = $('#hdrHealth'), showCalculations = false;
+  function keepPopTip(event) {
+    // When patch replaces the children under a stationary mouse, Chrome
+    // reports a new hover from the dialog itself. Leave a focused tip alone.
+    // The shared pointermove handler still follows actual mouse movement.
+    if (event.relatedTarget === event.currentTarget && document.activeElement.matches('#healthPop [data-term][aria-describedby="tip"]'))
+      event.stopPropagation();
+  }
+  function patchPop(html) {
+    const pop = $('#healthPop');
+    if (!pop.classList.contains('on')) return patch(pop, html);
+    // A snapshot without routine notes can temporarily remove the disclosure.
+    showCalculations = $('details', pop)?.open ?? showCalculations;
+    const top = pop.scrollTop, focused = pop.contains(document.activeElement);
+    if (!patch(pop, html)) return;
+    // patch hands focus and tips back by identity. If that control vanished
+    // (e.g. check-ins stopped being reported), keep focus in the dialog.
+    if (showCalculations) $('details', pop)?.setAttribute('open', '');
+    if (focused && !pop.contains(document.activeElement)) pop.focus({ preventScroll: true });
+    pop.scrollTop = top;
+  }
   function openPop(from = $('#hdrHealth')) {
     tips.hide();
     popFrom = from;
+    showCalculations = false;
     const pop = $('#healthPop');
+    $('details', pop)?.removeAttribute('open');
+    pop.addEventListener('pointerover', keepPopTip, { signal });
     pop.classList.add('on');
     pop.setAttribute('aria-modal', 'true');
     pop.scrollTop = 0;
@@ -311,6 +335,7 @@ function start() {
   function closePop(returnFocus = false) {
     const pop = $('#healthPop');
     const wasOpen = pop.classList.contains('on');
+    pop.removeEventListener('pointerover', keepPopTip);
     pop.classList.remove('on');
     if (wasOpen) tips.hide(pop);
     pop.removeAttribute('aria-modal');
@@ -321,7 +346,8 @@ function start() {
       from.focus({ preventScroll: true });
     }
   }
-  const focusables = el => $$('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])', el).filter(n => !n.disabled && n.getClientRects().length);
+  const focusables = el => $$('button, summary, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])', el)
+    .filter(n => !n.disabled && n.getClientRects().length && getComputedStyle(n).visibility !== 'hidden');
 
   document.addEventListener('click', e => {
     if (e.target.closest('[data-sign-in-reload]')) { location.reload(); return; }
@@ -343,6 +369,7 @@ function start() {
     const route = linkRoute(e, e.target.closest('a[href]'));
     if (route) { e.preventDefault(); go(route.screen, { anchor: route.anchor, query: route.query, push: true }); return; }
     const pop = $('#healthPop');
+    if (e.target.closest('#healthClose')) { closePop(true); return; }
     const statusControl = e.target.closest('#hdrHealth, #statusAlertControl');
     if (statusControl) {
       if (pop.classList.contains('on')) closePop(true); else openPop(statusControl);

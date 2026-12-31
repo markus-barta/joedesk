@@ -370,13 +370,18 @@ function openMethodLabel(source) {
   return source.method === 'ib-unrealized-pnl' ? 'Valued by Interactive Brokers' : source.method === 'owned-lots-current-mark-fx' ? 'Valued from the desks’ own purchases at the last price' : null;
 }
 
+function statusRows(rows) {
+  if (!rows.length) return '';
+  return `<dl style="grid-template-columns:min(40%,150px) minmax(0,1fr);overflow-wrap:anywhere">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+}
+
 export function healthPop(ctx, health) {
   const { states, feeds, now } = ctx;
   const data = feeds.data?.value;
   const problems = boardDiagnostics(states, feeds, now);
   const executor = executorProblem(data);
   if (executor) problems.push(executor);
-  const rows = [];
+  const rows = [], calculations = [];
   if (data) {
     const { receipt } = dataAge(feeds, now);
     const gateway = data.safety?.gateway;
@@ -387,19 +392,24 @@ export function healthPop(ctx, health) {
     if (carriesCheckIns(data)) rows.push([term('heartbeat'), boardDesks(data).filter(desk => DESKS.includes(desk?.id)).map(desk => {
       const ms = heartbeatAge(ctx, desk);
       const missing = desk.heartbeatAt && receipt == null ? 'age unknown' : 'not reported';
-      return `${esc(desk.label ?? LABEL[desk.id])}: ${ms == null ? missing : ageSpan(`pop.hb.${desk.id}`, `${age(ms / 1000)} ago`)}`;
+      return `<span style="display:inline-block;max-width:100%">${esc(desk.label ?? LABEL[desk.id])}: ${ms == null ? missing : ageSpan(`pop.hb.${desk.id}`, `${age(ms / 1000)} ago`)}</span>`;
     }).join(' · ')]);
     const days = classifyDays(states, data), ownDay = dayChannels(data, 'today');
     const ownDayReasons = [ownDay.moneyReason, ownDay.source?.reason].filter(Boolean);
     // A fault inherited from a desk changes the household caption, while the
     // existing per-desk row still explains its original not-exact total.
     const inheritedDayFault = DESKS.some(id => days[id].kind === 'fault') && ownDayReasons.length > 0 && ownDayReasons.every(reason => NOT_EXACT_REASONS.has(reason));
-    rows.push(['Today’s result', esc(days.today.reason === 'family_projection_unavailable' ? `Not available · ${cellReason(days.today.reason)}`
+    // Even on a green board a desk may have an estimate or a missing value.
+    // Only move the method and its conversions together for an exact Today.
+    const method = dayMethodLabel(ownDay.source);
+    const knownStart = ownDay.source?.method !== 'sod-virtual-equity' || validInstant(ownDay.source.periodStart);
+    const dayRows = method && knownStart && Object.values(days).every(day => day.kind === 'exact' && !day.estimated) ? calculations : rows;
+    dayRows.push(['Today’s result', esc(days.today.reason === 'family_projection_unavailable' ? `Not available · ${cellReason(days.today.reason)}`
       : days.today.kind === 'notExact' || inheritedDayFault ? dayBreakdown(states, data)
-      : dayMethodLabel(data.pnlSources?.day) ?? `Not available · ${cellReason(data.pnlSources?.day?.reason ?? states['today.dayPnl']?.reason ?? 'feed_not_received')}`)]);
+      : method ?? `Not available · ${cellReason(ownDay.source?.reason ?? states['today.dayPnl']?.reason ?? 'feed_not_received')}`)]);
     for (const id of DESKS) {
       const fx = dayChannels(data, id).source?.fx;
-      if (days[id].kind === 'exact' && validInstant(fx?.start?.observedAt) && validInstant(fx?.end?.observedAt)) rows.push([`${LABEL[id]} Today conversion`,
+      if (days[id].kind === 'exact' && validInstant(fx?.start?.observedAt) && validInstant(fx?.end?.observedAt)) dayRows.push([`${LABEL[id]} Today conversion`,
         esc(`converted at the start-of-day rate from ${timeHM(fx.start.observedAt, VIENNA)} and the current rate from ${timeHM(fx.end.observedAt, VIENNA)}`)]);
     }
     // Before the open Desk's first figure is the last session's, from Results.
@@ -408,20 +418,33 @@ export function healthPop(ctx, health) {
       const feed = feedMark(deskResults(ctx));
       rows.push(['Last session', esc(`${sessionDayName(label.day)} from Results · Day: closed trades plus still-open movement, after fees${feed ? ` · ${feed.text}` : ''}`)]);
     }
-    rows.push(['Open positions', esc(Object.values(classifyCells(states, data, 'openPnl')).every(open => open.kind === 'exact')
-      ? openMethodLabel(data.pnlSources?.open) ?? 'Each desk exact' : openBreakdown(states, data))]);
-    rows.push(['Source', `${esc(data.source?.label ?? 'Not reported')} · paper only`]);
+    const opens = Object.values(classifyCells(states, data, 'openPnl'));
+    const exactOpen = opens.every(open => open.kind === 'exact');
+    const valuation = openMethodLabel(data.pnlSources?.open);
+    const openRows = exactOpen && valuation && !opens.some(open => open.estimated) ? calculations : rows;
+    openRows.push(['Open positions', esc(exactOpen ? valuation ?? 'Each desk exact' : openBreakdown(states, data))]);
+    const source = data.source?.label;
+    (source ? calculations : rows).push(['Source', `${esc(source ?? 'Not reported')} · paper only`]);
   }
-  const notes = { since: startsDiffer(feeds) };
-  return `<h3>${icon(TONE_ICON[health.statusTone])}Board status details</h3>
-    <p class="status-sentence">${esc(statusPresentation(ctx, health).sentence)}</p>
+  const since = startsDiffer(feeds);
+  // Keep the first Tab on the broker term and Shift+Tab on Close.
+  return `<div style="padding-right:56px">
+      <h3>${icon(TONE_ICON[health.statusTone])}Board status details</h3>
+      <p class="status-sentence">${esc(statusPresentation(ctx, health).sentence)}</p>
+    </div>
     ${healthFacts(ctx, health)}
     <p>${problems.length ? esc(problems.join(' ')) : 'No current problems.'}</p>
     ${deskValuesNotExact(states) ? `<p>${st('none', 'Desk values are not exact', 'info')}</p>` : ''}
-    ${notes.since ? `<p>${st('warn', esc(notes.since))}</p>` : ''}
-    ${rows.length ? `<dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
+    ${since ? `<p class="pstate">${st('warn', esc(since))}</p>` : ''}
+    ${statusRows(rows)}
     <p>If a light turns yellow or red: reload once. If it stays, tell Amy what the light says and how old the data is.</p>
-    <p><button type="button" class="btn quiet link" data-go="history" data-anchor="j-accounting">${icon('book')}J’s bookkeeping${icon('chev-r')}</button></p>`;
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin-top:8px">
+      ${calculations.length ? `<details class="more-stats" style="flex:1 0 auto;max-width:100%">
+        <summary>How figures are calculated</summary>${statusRows(calculations)}
+      </details>` : ''}
+      <button type="button" class="btn quiet link" data-go="history" data-anchor="j-accounting">${icon('book')}J’s bookkeeping${icon('chev-r')}</button>
+    </div>
+    <button type="button" class="icon-btn" id="healthClose" aria-label="Close" style="position:absolute;top:16px;right:18px;width:44px;height:44px">${icon('x')}</button>`;
 }
 
 export function headerHealth(ctx, health) {
