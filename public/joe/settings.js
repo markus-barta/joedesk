@@ -704,6 +704,25 @@ function logHtml(ctx, rows = ctx.actions?.entries) {
   }).join('');
 }
 
+const logSettingName = key => key ? esc(M.keyName(key)) : 'All settings';
+const logSettingStyle = 'min-width:44px;min-height:44px;height:auto;white-space:normal;overflow-wrap:anywhere';
+
+// Use the full accepted log, even when the current outcome has no matches.
+function renderLogOptions(entries, setting) {
+  const options = $('#logSettings');
+  if (options.hidden) return;
+  const keys = [...new Set(entries?.flatMap(e => e.changedKeys))];
+  keys.sort((a, b) => M.keyName(a).localeCompare(M.keyName(b), 'en'));
+  const focused = document.activeElement?.dataset.logSetting;
+  const changed = patch(options, ['', ...keys].map(key => `<button type="button" class="btn${key === setting ? ' primary' : ''}"
+    data-log-setting="${esc(key)}" aria-current="${key === setting}" aria-controls="log"
+    style="${logSettingStyle};justify-content:flex-start;text-align:left">${logSettingName(key)}</button>`).join(''));
+  if (changed && focused != null) {
+    const same = $$('button', options).find(button => button.dataset.logSetting === focused);
+    (same ?? $('#logSetting')).focus({ preventScroll: true });
+  }
+}
+
 function addLogFilter(list) {
   const section = list.parentElement;
   const choices = { all: 'All', success: 'Sent', failure: 'Not sent', pending: 'Pending' };
@@ -712,26 +731,61 @@ function addLogFilter(list) {
     <div class="seg" role="group" aria-labelledby="logFilterLabel" style="max-width:100%;flex-wrap:wrap">
       ${Object.entries(choices).map(([outcome, label]) => `<button type="button" data-log-outcome="${outcome}" aria-controls="log" style="min-width:44px;min-height:44px">${label}</button>`).join('')}
     </div>
+    <div style="display:flex;align-items:center;gap:8px;max-width:100%">
+      <strong id="logSettingLabel">Setting</strong>
+      <button type="button" class="btn" id="logSetting" aria-labelledby="logSettingLabel logSettingName"
+        aria-expanded="false" aria-controls="logSettings" style="${logSettingStyle}">
+        <span id="logSettingName"></span>${icon('chev-d')}
+      </button>
+    </div>
     <span class="sub" id="logCount" role="status" aria-atomic="true"></span>
+    <div id="logSettings" role="group" aria-labelledby="logSettingLabel" hidden
+      style="display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:6px;
+        padding:5px;scroll-padding:5px;max-height:32vh;overflow:auto"></div>
   </div>`);
   const filter = section.firstElementChild;
   section.insertBefore(filter, list);
+  const toggle = $('#logSetting'), options = $('#logSettings');
+  const active = () => !boardSession.signedOut() && document.body.dataset.screen === 'system';
+  function disclose(open) {
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.querySelector('svg').style.transform = open ? 'rotate(180deg)' : '';
+    toggle.focus({ preventScroll: true });
+    options.hidden = !open;
+    if (open) {
+      renderLogOptions(lastCtx.actions?.entries, filter.dataset.setting ?? '');
+      options.scrollTop = 0;
+    } else patch(options, '');
+  }
   filter.onclick = event => {
-    const button = event.target.closest('[data-log-outcome]');
-    if (!button || boardSession.signedOut() || document.body.dataset.screen !== 'system') return;
+    const button = event.target.closest('button');
+    if (!button || !active()) return;
+    if (button === toggle) return disclose(options.hidden);
+    if (button.hasAttribute('data-log-setting')) {
+      if (options.hidden) return;
+      filter.dataset.setting = button.dataset.logSetting;
+      disclose(false);
+    }
     renderLog(lastCtx, button.dataset.logOutcome);
+  };
+  filter.onkeydown = event => {
+    if (event.key !== 'Escape' || options.hidden || !active()) return;
+    event.preventDefault();
+    disclose(false);
   };
   return filter;
 }
 
-// Keep the choice on the buttons. Ticks and new reads can replace the rows
+// Keep both choices on the filter. Ticks and new reads can replace the rows
 // without moving focus or going through the Settings edit flow.
 function renderLog(ctx, choice) {
   const list = $('#log'), entries = ctx.actions?.entries;
   let filter = $('#logFilter');
-  const outcome = choice ?? filter?.querySelector('[aria-pressed="true"]')?.dataset.logOutcome ?? 'all';
-  const filtered = outcome !== 'all';
-  const rows = filtered ? entries?.filter(e => e.outcome === outcome) : entries;
+  const outcome = choice ?? filter?.querySelector('[data-log-outcome][aria-pressed="true"]')?.dataset.logOutcome ?? 'all';
+  const setting = filter?.dataset.setting ?? '';
+  const filtered = outcome !== 'all' || !!setting;
+  const rows = filtered ? entries?.filter(e => (outcome === 'all' || e.outcome === outcome) &&
+    (!setting || e.changedKeys.includes(setting))) : entries;
   patch(list, logHtml(ctx, rows));
   if (!filtered && (entries?.length ?? 0) <= 20) {
     if (filter?.contains(document.activeElement)) $('#h-log').focus({ preventScroll: true });
@@ -739,13 +793,17 @@ function renderLog(ctx, choice) {
     return;
   }
   filter ??= addLogFilter(list);
-  for (const button of $$('button', filter)) {
+  for (const button of $$('[data-log-outcome]', filter)) {
     const pressed = String(button.dataset.logOutcome === outcome);
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
   }
+  patch($('#logSettingName'), logSettingName(setting));
+  renderLogOptions(entries, setting);
   const count = entries ? `Showing ${rows.length} of ${entries.length}.` : '';
   const empty = entries?.length && !rows.length ? 'No matches.' : '';
-  patch($('#logCount'), [count, empty, filtered && 'Choose All to clear.'].filter(Boolean).join(' '));
+  const clear = !setting ? 'Choose All to clear.' : outcome === 'all' ? 'Choose All settings to clear.'
+    : 'Reset with All (outcome) or All settings.';
+  patch($('#logCount'), [count, empty, filtered && clear].filter(Boolean).join(' '));
 }
 
 // ---------- The edit bar ----------
