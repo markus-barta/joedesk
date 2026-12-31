@@ -168,14 +168,14 @@ export function resultsCoverageSummary(resultsState) {
     const label = incomplete
       ? 'Results incomplete\nNo closed paper trades recorded. Some may be missing.'
       : 'Results · No closed paper trades yet.';
-    return { count: 0, deskCount: 0, from: null, to: null, label };
+    return { count: 0, deskCount: 0, from: null, to: null, incomplete, label };
   }
   const deskCount = desks.size, from = viennaDate(first), to = viennaDate(last);
   const total = `${digits(count, 0)}${NB}closed paper trade${count === 1 ? '' : 's'}`;
   const scope = `${deskCount}${NB}desk${deskCount === 1 ? '' : 's'}`;
   const detail = incomplete ? `Results incomplete · ${total} recorded` : `Results · ${total}`;
   const label = `${detail}\n${scope} · ${coverageRange(from, to)}`;
-  return { count, deskCount, from, to, label };
+  return { count, deskCount, from, to, incomplete, label };
 }
 
 const DESK_STATE = {

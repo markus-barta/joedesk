@@ -111,9 +111,12 @@ function freshnessSection() {
     ${secHead('feed', 'h-freshness', 'Data &amp; broker checks', '<span class="res-state" id="freshnessSummary"></span>')}
     <dl class="facts-dl src-dl" id="freshnessRows" style="${columns}"></dl>
     <p class="sub">Fleet settings stay current until replaced.</p>
-    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21em),1fr));gap:8px;margin-top:12px">
-      <div class="res-state" id="historyCoverage"></div>
-      <div class="res-state" id="resultsCoverage"></div>
+    <div role="group" id="recordCoverage" aria-labelledby="h-record-coverage">
+      <h3 class="src-h" id="h-record-coverage" style="margin:16px 0 8px">Record coverage</h3>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,21em),1fr));gap:8px">
+        <div class="res-state" id="historyCoverage"></div>
+        <div class="res-state" id="resultsCoverage"></div>
+      </div>
     </div>
   </section>
   <section class="card hcard" aria-labelledby="h-desk-status">
@@ -136,7 +139,7 @@ function cachedCoverage(state, cache, summarize) {
 function coverageHtml(tone, label) {
   const [detail, range] = label.split('\n');
   const dates = range ? `\n<span class="sub" style="display:block">${esc(range)}</span>` : '';
-  return `<div style="background:var(--sunken);border-radius:10px;padding:8px 10px;min-height:calc(2lh + 16px)">
+  return `<div style="background:var(--sunken);border-radius:10px;padding:8px 10px;min-height:calc(2lh + 16px);height:100%;text-wrap:balance">
     ${st(tone, `<strong>${esc(detail)}</strong>${dates}`)}
   </div>`;
 }
@@ -151,12 +154,15 @@ function renderFreshness(ctx) {
   const detail = issues ? `<span class="vh"> ${esc(issues.join(', '))}.</span>` : '';
   patch($('#freshnessSummary'), st(tone, esc(summary)) + detail);
   const signedOut = M.signedOut(ctx.feeds, ctx.states);
+  const group = $('#recordCoverage');
+  if (group && group.hidden !== signedOut) group.hidden = signedOut;
   const history = signedOut ? null : cachedCoverage(ctx.states?.history ?? ctx.feeds?.history, historyCoverage, M.historyCoverageSummary);
   const results = signedOut ? null : cachedCoverage(ctx.states?.results ?? ctx.feeds?.results, resultsCoverage, M.resultsCoverageSummary);
   // Both slots keep their two lines while the independent reads arrive.
   const historyTone = !history ? 'none' : history.gapCount ? 'warn' : 'ok';
+  const resultsTone = results?.incomplete ? 'warn' : results?.count ? 'ok' : 'none';
   patch($('#historyCoverage'), signedOut ? '' : coverageHtml(historyTone, history?.label ?? 'History\nDates unavailable'));
-  patch($('#resultsCoverage'), signedOut ? '' : coverageHtml(results?.count ? 'ok' : 'none', results?.label ?? 'Results\nTrade count unavailable'));
+  patch($('#resultsCoverage'), signedOut ? '' : coverageHtml(resultsTone, results?.label ?? 'Results\nTrade count unavailable'));
   patch($('#freshnessRows'), rows.map(row => {
     const when = ageSpan(`freshness.${row.key}`, row.age);
     const why = row.reason ? ` <span class="ink2" style="flex-basis:100%">${esc(row.reason)}</span>` : '';
