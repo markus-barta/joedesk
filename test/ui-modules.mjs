@@ -2215,10 +2215,10 @@ test('JOED-145 history: a now marker stands at the newest time; a window parked 
 test('JOED-145 history: the chart says what it shows: all kept history, the last day, or a zoomed span', t => {
   const points = threeDays();
   const label = options => historyPointer(t, points, options).el.getAttribute('aria-label');
-  assert.equal(label({ range: 'all' }), 'Each desk’s money, all kept history');
-  assert.equal(label({ range: '1w' }), 'Each desk’s money, all kept history', 'a Week longer than three kept days shows all of them');
-  assert.equal(label({ range: '1d' }), 'Each desk’s money, last day');
-  assert.match(label({ zoom: [T0 + 864e5, T0 + 864e5 + 3600e3] }), /^Each desk’s money, zoomed: .+ to .+ Vienna time$/);
+  assert.equal(label({ range: 'all' }), 'Each desk’s money, all kept history. Showing J, Joe, Joel.');
+  assert.equal(label({ range: '1w' }), 'Each desk’s money, all kept history. Showing J, Joe, Joel.', 'a Week longer than three kept days shows all of them');
+  assert.equal(label({ range: '1d' }), 'Each desk’s money, last day. Showing J, Joe, Joel.');
+  assert.match(label({ zoom: [T0 + 864e5, T0 + 864e5 + 3600e3] }), /^Each desk’s money, zoomed: .+ to .+ Vienna time\. Showing J, Joe, Joel\.$/);
 });
 
 test('History pointer tooltip dates a snapped observed value at its observation, not at the pointer', t => {
@@ -2593,7 +2593,7 @@ test('JOED-154 history: Auto re-fits as the window moves; Max holds everything k
     for (const h of max) {
       assert.deepEqual(svgRange(h), first, `${measure}: Max never rescales`);
       assert.equal(h.el.querySelector(':scope > svg').getAttribute('data-axis'), 'max');
-      assert.match(h.el.getAttribute('aria-label'), /; vertical axis fixed to all kept history$/);
+      assert.match(h.el.getAttribute('aria-label'), /; vertical axis fixed to all kept history\. Showing J, Joe, Joel\.$/);
       // Nothing is cut: every drawn point inside the plot lies inside the axis.
       for (const id of hm.DESK_IDS) for (const [x, y] of pathPoints(h.el.querySelector(`path[stroke="var(--desk-${id})"]`).getAttribute('d'))) {
         if (x >= h.scale.pad.l && x <= h.scale.pad.l + h.scale.pw) assert.ok(y >= h.scale.pad.t - 0.1 && y <= h.scale.pad.t + h.scale.ph + 0.1, `${measure} ${id}: ${y} inside the plot`);
@@ -2607,7 +2607,7 @@ test('JOED-154 history: Auto re-fits as the window moves; Max holds everything k
   const h = draw(windows[2], 'change');
   assert.deepEqual(svgRange(h), [-5, 5]);
   assert.deepEqual([h.el.querySelector(':scope > svg').getAttribute('data-axis'), h.el.querySelector(':scope > svg').getAttribute('data-zero')], ['custom', null]);
-  assert.match(h.el.getAttribute('aria-label'), /; custom vertical axis from −€.5,00 to \+€.5,00$/);
+  assert.match(h.el.getAttribute('aria-label'), /; custom vertical axis from −€.5,00 to \+€.5,00\. Showing J, Joe, Joel\.$/);
   assert.ok(h.el.querySelectorAll('[data-axis-note]').some(n => /some values lie above it/.test(n.textContent)), 'the cut lines are named');
   assert.equal(svgRange(draw(windows[2], 'money'))[0] > 4000, true, 'Money keeps its own choice (Max here), Change its custom one');
 });

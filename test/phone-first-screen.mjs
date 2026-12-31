@@ -481,7 +481,7 @@ test('native disclosure clicks use the real tooltip API and toggle the matching 
   t.after(tips.cancel);
   const listeners = [];
   let renders = 0;
-  runInNewContext(click, { signal: new AbortController().signal, document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
+  runInNewContext(click, { screen: 'desk', signal: new AbortController().signal, document: { addEventListener: (_name, fn) => listeners.push(fn) }, tips, toggleDeskDisclosure,
     render: () => { renders++; syncDeskDisclosures(); } });
   syncDeskDisclosures();
   for (const open of [true, false]) {

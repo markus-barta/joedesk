@@ -8,7 +8,7 @@ import { createFeed } from './feed.js';
 import { boardSession, startAuthProbe } from './transport.js';
 import { createBoardFreeze } from './presentation.js';
 import { createObservedEvents } from './events.js';
-import { renderDesk, headerHealth, healthPop, forgetCharts, toggleDeskDisclosure, initBarTaps, cancelBarInteractions } from './desk.js';
+import { renderDesk, headerHealth, healthPop, forgetCharts, toggleDeskDisclosure, jumpToPosition, initBarTaps, cancelBarInteractions } from './desk.js';
 import { initAccount, renderAccount, pollAccountHistory, cancelInteractions as cancelAccountInteractions } from './account.js';
 import { renderHistory, historyChart, HS, chooseHistoryDesk, historyPreset, toggleFollow, initHistoryInput, initHistoryControls, historyQuery, readHistoryRoute, cancelInteractions as cancelHistoryInteractions } from './history.js';
 import { renderResults, showResultsView, RS, stepPeriod, stepFeePage, choosePeriod, chooseDesk, selectDay, showMonth, initCalendarKeys, resultsView, openDaySheet, toggleDayReasons, forgetResults, copyDayText, requestResultsRoute, resultsUrl, explainResultsSignIn } from './results.js';
@@ -325,6 +325,12 @@ function start() {
 
   document.addEventListener('click', e => {
     if (e.target.closest('[data-sign-in-reload]')) { location.reload(); return; }
+    const jump = e.target.closest('[data-position-jump]');
+    if (screen === 'desk' && jump) {
+      tips.hide();
+      jumpToPosition(jump, render);
+      return;
+    }
     const disclosure = e.target.closest('[data-desk-disclosure]');
     if (disclosure) {
       tips.hide();
