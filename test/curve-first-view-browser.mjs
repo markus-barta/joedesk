@@ -68,6 +68,8 @@ function measure() {
 const read = (page, action = '') => readAfterPaint(page, action, `(${measure})()`);
 const inside = (a, b) => a.top >= b.top && a.bottom <= b.bottom && a.left >= b.left && a.right <= b.right;
 const apart = (a, b) => a.top >= b.bottom || a.bottom <= b.top || a.left >= b.right || a.right <= b.left;
+const dateLabels = s => s.labels.filter(t => t.top >= s.plot.bottom);
+const moneyLabels = s => s.labels.filter(t => t.right <= s.plot.left);
 
 function checkWeek(s, view, theme, mode) {
   const { width, height, mobile } = view;
@@ -90,8 +92,7 @@ function checkWeek(s, view, theme, mode) {
   assert.ok(inside(s.plot, chart) && s.plot.bottom - s.plot.top >= 180);
   assert.equal(s.plot.left - chart.left, 64);
   assert.equal(chart.right - s.plot.right, 14);
-  const dates = s.labels.filter(t => t.top >= s.plot.bottom);
-  const money = s.labels.filter(t => t.right <= s.plot.left);
+  const dates = dateLabels(s), money = moneyLabels(s);
   assert.ok(dates.filter(t => /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d+$/.test(t.text)).length >= 2 && money.length >= 2, tag);
   assert.ok(dates.every(t => t.left >= s.plot.left && t.right <= s.plot.right && t.bottom < bottom), tag);
   assert.ok(s.labels.every(t => inside(t, chart) && t.bottom > t.top && t.right > t.left && t.size >= 10.5), tag);
@@ -208,6 +209,7 @@ async function keyboard(page, view) {
 
 // Fail just one feed after a good read. The warning and Retry must fit before the retained plot.
 async function retry(browser, page, board, view) {
+  const fresh = await read(page);
   const fail = m => {
     if (m.method === 'Fetch.requestPaused' && page.owns(m.sessionId)) {
       return browser.send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 503 }, m.sessionId);
@@ -219,6 +221,10 @@ async function retry(browser, page, board, view) {
     await page.evaluate("window.__joedesk.refresh('history')");
     const s = await read(page);
     assert.match(s.status, /Showing the last good history/);
+    assert.deepEqual(s.layout, fresh.layout, `${view.width} after a failed history refresh`);
+    assert.deepEqual(dateLabels(s), dateLabels(fresh));
+    assert.deepEqual(s.lines, fresh.lines);
+    assert.ok(moneyLabels(s).length >= 2, 'Retry leaves room for the retained plot’s scale');
     assert.ok(inside(s.retry, s.layout.chart) && s.retry.bottom < s.plot.top);
     if (view.mobile) assert.ok(s.retry.bottom - s.retry.top >= 44 && s.retry.right - s.retry.left >= 44);
     await capture(page, 'retry-' + view.width);
@@ -228,7 +234,9 @@ async function retry(browser, page, board, view) {
   }, 'History error and route cleanup failed');
   await activate(page, '#histRetry', view.mobile);
   await waitFor(page, "document.querySelector('#histStatus:empty') && document.querySelector('#histChart > svg')");
-  checkWeek(await read(page), view, 'dark', 'change');
+  const recovered = await read(page);
+  assert.deepEqual(recovered.layout, fresh.layout, `${view.width} after Retry`);
+  checkWeek(recovered, view, 'dark', 'change');
 }
 
 test('Curve shows the Week plot and dates first and keeps controls steady on one loopback board', async t => {
