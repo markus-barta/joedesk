@@ -190,6 +190,13 @@ function dateJumpUrl(date, bounds) {
   return summaryLink(date);
 }
 
+function todayJumpUrl(bounds) {
+  if (!bounds || !RS.sel || !RS.cal) return null;
+  const [year, month] = M.ymOf(bounds.max);
+  const browsing = RS.cal[0] !== year || RS.cal[1] !== month;
+  return browsing || M.compareDates(RS.sel, bounds.max) < 0 ? dateJumpUrl(bounds.max, bounds) : null;
+}
+
 const D = '<span class="bn muted">—</span>';
 const deskSet = () => (RS.desk === 'all' ? DESKS.slice() : [RS.desk]);
 const whoOf = desks => (desks.length === 3 ? 'All desks' : LABEL[desks[0]]);
@@ -691,14 +698,17 @@ function renderBreakdown(view, per, desks, rows) {
 
 // ---------- Calendar ----------
 // Mount once with the calendar, outside the month arrows and roving day stop.
-// Refresh only the limits, leaving even an incomplete native edit alone.
+// Keep both button slots when hidden so the heading and grid stay put.
 let syncDateJump;
 function initDateJump(cal, signal) {
   const card = cal.closest('.calcard'), heading = card?.previousElementSibling;
   if (!heading || $('#dateJump')) return;
   heading.classList.add('set-head');
-  heading.insertAdjacentHTML('beforeend', `<button type="button" class="btn" id="dateJump" disabled
-    aria-haspopup="dialog" aria-controls="dateJumpDialog" style="visibility:hidden;scroll-margin-block:84px">Go to date</button>`);
+  heading.insertAdjacentHTML('beforeend', `<div style="display:flex;gap:8px;margin-left:auto">
+    <button type="button" class="btn" id="calToday" disabled style="visibility:hidden;scroll-margin-block:84px">Today</button>
+    <button type="button" class="btn" id="dateJump" disabled
+      aria-haspopup="dialog" aria-controls="dateJumpDialog" style="visibility:hidden;scroll-margin-block:84px">Go to date</button>
+  </div>`);
   card.insertAdjacentHTML('afterend', `<dialog class="dlg" id="dateJumpDialog" aria-labelledby="dateJumpTitle" style="max-width:min(440px,100%);margin-inline:auto">
     <form class="dlg-in" method="dialog" novalidate autocomplete="off">
       <div class="dlg-h"><h2 id="dateJumpTitle">Go to date</h2></div>
@@ -708,7 +718,7 @@ function initDateJump(cal, signal) {
           <span class="ctl-note" id="dateJumpRange"></span>
         </div>
         <input class="inp" id="viennaDate" type="date" required autocomplete="off" aria-describedby="dateJumpRange dateJumpError" style="min-width:0;font-size:16px">
-        <p class="ctl-err" id="dateJumpError" role="alert" style="margin-top:6px"></p>
+        <p class="ctl-err" id="dateJumpError" role="alert" style="display:block;min-height:1lh;margin-top:6px;overflow-wrap:anywhere"></p>
       </div>
       <div class="dlg-f" style="padding-bottom:calc(16px + var(--safe-bottom))">
         <button type="button" class="btn quiet">Cancel</button>
@@ -716,7 +726,8 @@ function initDateJump(cal, signal) {
       </div>
     </form>
   </dialog>`);
-  const button = $('#dateJump'), dialog = $('#dateJumpDialog'), field = $('#viennaDate'), error = $('#dateJumpError');
+  const todayButton = $('#calToday'), dateButton = $('#dateJump'), dialog = $('#dateJumpDialog');
+  const field = $('#viennaDate'), error = $('#dateJumpError');
   let bounds;
   const clearError = () => {
     field.removeAttribute('aria-invalid');
@@ -727,13 +738,20 @@ function initDateJump(cal, signal) {
     error.textContent = field.validity.rangeUnderflow ? `Choose ${startText(bounds.min)} or later.`
       : field.validity.rangeOverflow ? `Choose ${startText(bounds.max)} or earlier.` : 'Enter a complete, valid date.';
   };
+  const setDisabled = (control, disabled) => {
+    if (control.disabled === disabled) return;
+    control.disabled = disabled;
+    control.style.visibility = disabled ? 'hidden' : '';
+  };
   syncDateJump = view => {
     const next = dateJumpBounds(view);
+    // Selection and the browsed month can change with identical bounds.
+    setDisabled(todayButton, !todayJumpUrl(next));
     if (bounds?.min === next?.min && bounds?.max === next?.max) return;
     bounds = next;
-    button.disabled = !bounds;
-    button.style.visibility = bounds ? '' : 'hidden';
+    setDisabled(dateButton, !bounds);
     if (!bounds) { dialog.close(); return; }
+    // Refresh only the limits, leaving even an incomplete native edit alone.
     field.min = bounds.min;
     field.max = bounds.max;
     $('#dateJumpRange').textContent = `${startText(bounds.min)} – ${startText(bounds.max)}`;
@@ -741,11 +759,19 @@ function initDateJump(cal, signal) {
       if (field.validity.valid) clearError(); else showError();
     }
   };
-  button.addEventListener('click', () => {
-    if (dialog.open || !bounds || resultsRoutePending() || button.closest('[inert]') || !button.getClientRects().length) return;
+  // A new address can already be waiting for the shell's hashchange event.
+  const active = control => bounds && !resultsRoutePending() && location.hash === summaryLink(RS.sel) &&
+    !control.closest('[hidden], [inert]') && control.getClientRects().length;
+  todayButton.addEventListener('click', () => {
+    if (!active(todayButton) || $('dialog[open]')) return;
+    const href = todayJumpUrl(bounds);
+    if (href) jump(bounds.max, href);
+  }, { signal });
+  dateButton.addEventListener('click', () => {
+    if (!active(dateButton) || $('dialog[open]')) return;
     field.value = RS.sel;
     clearError();
-    button.focus({ preventScroll: true }); // Native Cancel and Escape return here, including after a tap.
+    dateButton.focus({ preventScroll: true }); // Native Cancel and Escape return here, including after a tap.
     openDialog(dialog);
   }, { signal });
   $('button[type="button"]', dialog).addEventListener('click', () => dialog.close(), { signal });
@@ -755,14 +781,18 @@ function initDateJump(cal, signal) {
   field.addEventListener('input', clearError, { signal });
   dialog.addEventListener('submit', event => {
     event.preventDefault();
-    if (!dialog.open || !bounds || dialog.closest('[hidden], [inert]')) return;
+    if (!dialog.open || !active(dialog)) return;
     const date = field.value, href = dateJumpUrl(date, bounds);
     if (!href) { showError(); field.focus(); return; }
+    jump(date, href);
+  }, { signal });
+
+  function jump(date, href) {
     // Let the document's Summary link handler close the dialog, restore the
     // month (even at the same address) and make the single history decision.
     const link = document.createElement('a');
     link.href = href;
-    dialog.append(link);
+    (dialog.open ? dialog : heading).append(link);
     link.click();
     link.remove();
     const day = $('[data-day][aria-pressed="true"]', cal);
@@ -773,7 +803,7 @@ function initDateJump(cal, signal) {
     const top = heading.getBoundingClientRect().top - $('header.top').getBoundingClientRect().bottom - 16;
     const bottom = day.getBoundingClientRect().bottom - innerHeight + $('.bottom-nav').offsetHeight + 16;
     scrollBy(0, Math.max(top, bottom));
-  }, { signal });
+  }
 }
 
 const enabledDay = cell => cell?.matches('button[data-day]:not([disabled])');

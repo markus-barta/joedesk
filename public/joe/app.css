@@ -1602,6 +1602,8 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 #scr-desk :is(.scope-row, .acct-eyebrow, .desks-eyebrow) .scope-info::after { inset: 0; }
 #chartDetail, #positionsDetail, #keptDetail { padding: 0 16px 12px; }
 #scr-desk .prow { padding-block: 7px; }
+/* Use the card gutter for focus without moving the position columns. */
+#positions .prow[tabindex="-1"]:focus-visible { outline-offset: 4px; }
 #scr-desk .prow .name :is(.position-notes, .position-mobile, .position-summary), #scr-desk :is(.pstate, .keep-cap) { min-height: 0; }
 #scr-desk .position-notes:empty { display: none; }
 #scr-desk .acct-hero { margin: 12px 0 0; padding: 0 16px; }
@@ -1716,6 +1718,7 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 .desk-detail { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px 14px; container-type: inline-size; }
 .desk-summary { min-width: 0; padding: 8px 12px; border-radius: 8px; background: var(--sunken); color: var(--ink); font-size: 13px; line-height: 19px; white-space: normal; overflow-wrap: anywhere; }
 .drow .desk-summary { grid-column: 1 / -1; margin-top: 8px; }
+@container (max-width: 639px) { #desks button[data-position-jump] { padding-inline: 8px; } }
 /* Allow longer summaries to grow while keeping room for feed changes. */
 @container (max-width: 639px) { .desk-summary { min-height: calc(2lh + 16px); } }
 @container (max-width: 349px) { .desk-summary { min-height: calc(3lh + 16px); } }
@@ -1900,6 +1903,9 @@ body:not([data-screen="settings"]) .toast, body:has(.editbar[hidden]) .toast { b
 /* One footer line: the first-visit hint or a note about the history, then Controls. */
 .acct-foot { position: relative; display: flex; align-items: center; gap: 12px; height: 30px; margin-top: 6px; }
 .acct-note { display: flex; align-items: center; flex: 1; min-width: 0; height: 30px; font-size: 11.5px; line-height: 15px; color: var(--ink-3); }
+/* Rounding the button alone cuts the corners off its 44px hit area. */
+#acctLatest:focus-visible { position: relative; border-radius: 999px; }
+#acctLatest:focus-visible::after { content: ""; position: absolute; inset: 0; }
 .acct-ctl { position: relative; display: inline-flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink-2); font-size: 12px; font-weight: 600; }
 .acct-ctl .i { width: 15px; height: 15px; }
 .acct-ctl[aria-expanded="true"] { color: var(--accent-ink); background: var(--row-hover); box-shadow: inset 0 0 0 1px var(--accent-line); }
