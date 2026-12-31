@@ -707,8 +707,36 @@ function logHtml(ctx, rows = ctx.actions?.entries) {
 const logSettingName = key => key ? esc(M.keyName(key)) : 'All settings';
 const logSettingStyle = 'min-width:44px;min-height:44px;height:auto;white-space:normal;overflow-wrap:anywhere';
 
+function fitLogOptions(options, target) {
+  if (!options.clientHeight) return;
+  const inset = options.firstElementChild.offsetTop;
+  const limit = Math.round(parseFloat(getComputedStyle(options).maxHeight));
+  // Leave the top third of the next row showing. Grid offsets include gaps,
+  // wrapped labels and any buttons sharing a row. Short lists size naturally.
+  let height = 0;
+  if (options.scrollHeight > limit) {
+    for (const button of options.children) {
+      const edge = button.offsetTop + Math.floor(button.offsetHeight / 3);
+      if (edge > limit) break;
+      if (button.offsetTop > inset) height = edge;
+    }
+  }
+  options.style.height = height ? `${height}px` : '';
+  if (!target) return;
+  // Move just the grid, leaving room for the focus outline on either side.
+  const top = target.offsetTop - inset, bottom = target.offsetTop + target.offsetHeight + inset;
+  if (top < options.scrollTop) options.scrollTop = top;
+  else if (bottom > options.scrollTop + options.clientHeight) options.scrollTop = bottom - options.clientHeight;
+}
+
+function resizeLogOptions() {
+  if (boardSession.signedOut()) return;
+  const options = $('#logSettings');
+  if (options && !options.hidden) fitLogOptions(options, $(':focus', options));
+}
+
 // Use the full accepted log, even when the current outcome has no matches.
-function renderLogOptions(entries, setting) {
+function renderLogOptions(entries, setting, opening = false) {
   const options = $('#logSettings');
   if (options.hidden) return;
   const keys = [...new Set(entries?.flatMap(e => e.changedKeys))];
@@ -717,10 +745,14 @@ function renderLogOptions(entries, setting) {
   const changed = patch(options, ['', ...keys].map(key => `<button type="button" class="btn${key === setting ? ' primary' : ''}"
     data-log-setting="${esc(key)}" aria-current="${key === setting}" aria-controls="log"
     style="${logSettingStyle};justify-content:flex-start;text-align:left">${logSettingName(key)}</button>`).join(''));
-  if (changed && focused != null) {
-    const same = $$('button', options).find(button => button.dataset.logSetting === focused);
-    (same ?? $('#logSetting')).focus({ preventScroll: true });
+  if (!changed) return;
+  let target;
+  if (opening) target = $('[aria-current="true"]', options) ?? options.firstElementChild;
+  else if (focused != null) {
+    target = $$('button', options).find(button => button.dataset.logSetting === focused);
+    (target ?? $('#logSetting')).focus({ preventScroll: true });
   }
+  fitLogOptions(options, target);
 }
 
 function addLogFilter(list) {
@@ -739,9 +771,7 @@ function addLogFilter(list) {
       </button>
     </div>
     <span class="sub" id="logCount" role="status" aria-atomic="true" style="flex-basis:100%"></span>
-    <div id="logSettings" role="group" aria-labelledby="logSettingLabel" hidden
-      style="display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:6px;
-        padding:5px;scroll-padding:5px;max-height:32vh;overflow:auto"></div>
+    <div id="logSettings" role="group" aria-labelledby="logSettingLabel" hidden></div>
   </div>`);
   const filter = section.firstElementChild;
   section.insertBefore(filter, list);
@@ -753,9 +783,12 @@ function addLogFilter(list) {
     toggle.focus({ preventScroll: true });
     options.hidden = !open;
     if (open) {
-      renderLogOptions(lastCtx.actions?.entries, filter.dataset.setting ?? '');
-      options.scrollTop = 0;
-    } else patch(options, '');
+      renderLogOptions(lastCtx.actions?.entries, filter.dataset.setting ?? '', true);
+      document.defaultView?.addEventListener('resize', resizeLogOptions);
+    } else {
+      document.defaultView?.removeEventListener('resize', resizeLogOptions);
+      patch(options, '');
+    }
   }
   filter.onclick = event => {
     const button = event.target.closest('button');
@@ -789,6 +822,7 @@ function renderLog(ctx, choice) {
   patch(list, logHtml(ctx, rows));
   if (!filtered && (entries?.length ?? 0) <= 20) {
     if (filter?.contains(document.activeElement)) $('#h-log').focus({ preventScroll: true });
+    if (filter) document.defaultView?.removeEventListener('resize', resizeLogOptions);
     filter?.remove();
     return;
   }

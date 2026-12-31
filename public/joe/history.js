@@ -4,7 +4,7 @@
 // with the shown window, its Controls, J's bookkeeping with its captured
 // results, and the desk changes this browser saw.
 import { $, $$, icon, term, st, pl, deskPicker, swatch, ageSpan, patch, statePhrase, stateCaption, isPhone } from './ui.js';
-import { esc, amountOf, eur, age, dayDDM, dayDM, viennaTimeHM, timeHMS, money, digits, isZero, tone, MINUS, NB } from './format.js';
+import { esc, amountOf, eur, age, dayDDM, dayDM, localDay, viennaTimeHM, timeHMS, money, digits, isZero, tone, MINUS, NB } from './format.js';
 import { decimalUnits, UNIT } from './contracts/decimal.mjs';
 import { cellReason } from './health.js';
 import { exactCell, percentOf } from './performance.js';
@@ -521,6 +521,35 @@ function frameWindow(target) {
 
 // ---------- The chart ----------
 const when = ms => { const at = new Date(Math.round(ms)).toISOString(); return `${dayDDM(at)}, ${viennaTimeHM(at)}`; };
+// The plot's edges, even across a gap or an estimated tail. Keep each
+// endpoint together when the range wraps beside Controls.
+function windowCaption([x0, x1]) {
+  const a = new Date(Math.round(x0)).toISOString(), b = new Date(Math.round(x1)).toISOString();
+  const from = localDay(a), to = localDay(b);
+  const years = from.slice(0, 4) !== to.slice(0, 4);
+  const date = (iso, day) => dayDM(iso) + (years ? NB + day.slice(0, 4) : '') + NB;
+  const clock = iso => viennaTimeHM(iso).replace(' ', NB);
+  return `Vienna${NB}· ${date(a, from)}${clock(a)} to${NB}${from === to ? '' : date(b, to)}${clock(b)}`;
+}
+function showWindowCaption(bounds) {
+  let caption = $('#histWindowCaption');
+  const hint = $('#histHint');
+  if (!HS.view || !bounds || bounds[1] <= bounds[0] || !hint?.hasAttribute('data-seen')) {
+    setText(caption, '');
+    return;
+  }
+  if (!caption) {
+    // Share one cell with the retired hint. Its hidden text still sizes
+    // the row, and Controls keeps its natural width without measuring it.
+    const foot = hint.parentElement;
+    Object.assign(foot.style, { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto' });
+    hint.style.gridArea = '1 / 1';
+    foot.insertAdjacentHTML('afterbegin', `<p id="histWindowCaption" class="muted"
+      style="grid-area:1/1;font-size:13.5px;line-height:1.25;text-wrap:balance;overflow-wrap:anywhere"></p>`);
+    caption = foot.firstElementChild;
+  }
+  setText(caption, windowCaption(bounds));
+}
 function spanText(ms) {
   if (ms >= 2 * DAY) return `${digits(ms / DAY, ms >= 10 * DAY || Math.abs(ms / DAY - Math.round(ms / DAY)) < 0.05 ? 0 : 1)}${NB}days`;
   if (ms >= 2 * HOUR) return `${Math.round(ms / HOUR)}${NB}h`;
@@ -576,6 +605,7 @@ export function historyChart(ctx) {
   if (!Number.isFinite(Date.parse(ctx.now))) {
     cancelInteractions();
     HS.full = null; HS.shown = null; overviewOff();
+    showWindowCaption(null);
     return (lastScale = drawChart(el, { series: [], xDomain: [0, 1], empty: true, inspect: inspection, pad: { t: 12 + top }, emptyText: 'Waiting for the board server’s clock', label: 'Each desk’s money: the board server’s time is not known yet' }));
   }
   const cell = ctx.states.history;
@@ -681,6 +711,8 @@ export function historyChart(ctx) {
   if (svg) { svg.dataset.x0 = String(Math.round(x0)); svg.dataset.x1 = String(Math.round(x1)); svg.dataset.measure = HS.measure; }
   if (HS.desks.length && range[1] > range[0]) drawOverview(m, range, gaps, bands, [x0, x1]);
   else overviewOff();
+  // An empty history also draws a placeholder range. Only label a real plot.
+  showWindowCaption(scale && m.last ? HS.shown : null);
   return scale;
 }
 
@@ -1194,6 +1226,7 @@ export function renderHistory(ctx) {
   for (const key of $$('#histLegend [data-line-desk]')) {
     const shown = HS.desks.includes(key.dataset.lineDesk);
     setAttrs(key, { 'aria-pressed': shown });
+    setAttrs($('line', key), { 'stroke-opacity': shown ? 1 : 0.78, 'stroke-width': shown ? 2.4 : 2 });
     setAttrs($('use', key), { href: shown ? '#i-ok' : '#i-ring' });
   }
   patch($('#histCompareSize'), compareSizing());
