@@ -427,10 +427,16 @@ export function healthPop(ctx, health) {
     (source ? calculations : rows).push(['Source', `${esc(source ?? 'Not reported')} · paper only`]);
   }
   const since = startsDiffer(feeds);
-  // Keep the first Tab on the broker term and Shift+Tab on Close.
-  return `<div style="padding-right:56px">
-      <h3>${icon(TONE_ICON[health.statusTone])}Board status details</h3>
-      <p class="status-sentence">${esc(statusPresentation(ctx, health).sentence)}</p>
+  // The healthy sentence is a ticking age. Patch its text in place.
+  const sentence = statusPresentation(ctx, health).sentence;
+  // Extend the opaque heading through the dialog padding while it scrolls.
+  return `<div style="position:sticky;top:-16px;z-index:1;background:var(--surface);margin:-16px -18px -8px;padding:16px 18px 8px;
+      display:flex;justify-content:space-between;align-items:flex-start;gap:12px">
+      <div>
+        <h3>${icon(TONE_ICON[health.statusTone])}Board status details</h3>
+        <p class="status-sentence">${health.tone === 'green' ? ageSpan('pop.updated', sentence) : esc(sentence)}</p>
+      </div>
+      <button type="button" class="icon-btn" id="healthClose" aria-label="Close" style="width:44px;height:44px">${icon('x')}</button>
     </div>
     ${healthFacts(ctx, health)}
     <p>${problems.length ? esc(problems.join(' ')) : 'No current problems.'}</p>
@@ -438,13 +444,12 @@ export function healthPop(ctx, health) {
     ${since ? `<p class="pstate">${st('warn', esc(since))}</p>` : ''}
     ${statusRows(rows)}
     <p>If a light turns yellow or red: reload once. If it stays, tell Amy what the light says and how old the data is.</p>
-    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:0 12px;margin-top:8px">
-      ${calculations.length ? `<details class="more-stats" style="flex:1 0 auto;max-width:100%">
+    <div style="margin-top:8px">
+      ${calculations.length ? `<details class="more-stats">
         <summary>How figures are calculated</summary>${statusRows(calculations)}
       </details>` : ''}
       <button type="button" class="btn quiet link" data-go="history" data-anchor="j-accounting">${icon('book')}J’s bookkeeping${icon('chev-r')}</button>
-    </div>
-    <button type="button" class="icon-btn" id="healthClose" aria-label="Close" style="position:absolute;top:16px;right:18px;width:44px;height:44px">${icon('x')}</button>`;
+    </div>`;
 }
 
 export function headerHealth(ctx, health) {

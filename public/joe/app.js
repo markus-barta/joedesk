@@ -308,6 +308,9 @@ function start() {
   function patchPop(html) {
     const pop = $('#healthPop');
     if (!pop.classList.contains('on')) return patch(pop, html);
+    // :active includes a press on any child. Keep the original click target
+    // until release, then the next tick applies the latest snapshot.
+    if (pop.matches(':active')) return;
     // A snapshot without routine notes can temporarily remove the disclosure.
     showCalculations = $('details', pop)?.open ?? showCalculations;
     const top = pop.scrollTop, focused = pop.contains(document.activeElement);
@@ -325,6 +328,7 @@ function start() {
     const pop = $('#healthPop');
     $('details', pop)?.removeAttribute('open');
     pop.addEventListener('pointerover', keepPopTip, { signal });
+    pop.style.scrollbarGutter = 'stable';
     pop.classList.add('on');
     pop.setAttribute('aria-modal', 'true');
     pop.scrollTop = 0;
@@ -386,10 +390,13 @@ function start() {
     const items = focusables(pop);
     const active = document.activeElement;
     if (!items.length) { e.preventDefault(); pop.focus(); return; }
-    const first = items[0], last = items[items.length - 1];
-    if (!pop.contains(active)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
-    else if (e.shiftKey && (active === first || active === pop)) { e.preventDefault(); last.focus(); }
-    else if (!e.shiftKey && active === last) { e.preventDefault(); first.focus(); }
+    const [close, firstTerm = close] = items, last = items.at(-1);
+    // Let native focus scrolling clear the heading, even when its text wraps.
+    pop.style.scrollPaddingTop = `${close.parentElement.offsetHeight}px`;
+    // Close now precedes the terms in the DOM. Keep the first Tab on the broker.
+    if (active === pop || !pop.contains(active)) { e.preventDefault(); (e.shiftKey ? close : firstTerm).focus(); }
+    else if (e.shiftKey && active === close) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && active === last) { e.preventDefault(); close.focus(); }
   }, { signal });
 
   $('#themeBtn').addEventListener('click', () => { toggleTheme(); schedule('theme'); }, { signal });

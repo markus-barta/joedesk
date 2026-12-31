@@ -25,15 +25,17 @@ async function center(page, selector) {
   return point;
 }
 
-async function activate(page, selector, mobile) {
+async function activate(page, selector, mobile, whilePressed) {
   const point = await center(page, selector);
   if (mobile) {
     await page.s('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
     await page.s('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
   } else {
-    for (const type of ['mousePressed', 'mouseReleased']) {
-      await page.s('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
-    }
+    const mouse = type => page.s('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+    await withCleanup(async () => {
+      await mouse('mousePressed');
+      await whilePressed?.();
+    }, () => mouse('mouseReleased'), 'Status mouse press and release failed');
   }
   await settle(page);
 }
@@ -52,12 +54,38 @@ async function closed(page, opener) {
   if (opener) await focused(page, opener);
 }
 
+// Force a render between native down and up, independent of host timing.
+// The header keeps ticking even if the dialog defers its own update.
+async function mouseRefresh(page, refresh) {
+  await configure(page, { width: 1440, height: 900, mobile: false }, 'light');
+  await settle(page);
+  const age = async () => {
+    await refresh(1, 'age');
+    assert.equal(await page.evaluate(`document.querySelector('#hdrHealth').title`), 'Updated 1\u00a0s ago');
+  };
+  const snapshot = () => refresh(1, 'fresh');
+  const data = `document.querySelector('[data-age="pop.data"]').closest('dd').innerText`;
+  for (const [expand, dismiss] of [[age, snapshot], [snapshot, age]]) {
+    await activate(page, header, false);
+    const before = await page.evaluate(data);
+    await activate(page, summary, false, expand);
+    assert.ok(await page.evaluate(`document.querySelector('#healthPop details').open`), 'press across refresh opens notes');
+    await waitFor(page, `${data} !== ${JSON.stringify(before)}`);
+    await focused(page, summary);
+    await activate(page, close, false, dismiss);
+    await closed(page, header);
+  }
+  await refresh(1, 'fresh');
+}
+
 // Read the rendered boxes, including both halves of each definition. A long
 // list can scroll, but the diagnosis must be legible before any interaction.
 function inspect() {
   const pop = document.querySelector('#healthPop.on[role="dialog"][aria-modal="true"]');
   const box = pop.getBoundingClientRect(), button = pop.querySelector('#healthClose');
   const target = button.getBoundingClientRect(), heading = pop.querySelector('h3').getBoundingClientRect();
+  const disclosure = pop.querySelector('summary').getBoundingClientRect();
+  const bookkeeping = pop.querySelector('[data-go="history"]').getBoundingClientRect();
   const nav = document.querySelector('.bottom-nav').getBoundingClientRect();
   const elements = [...pop.querySelectorAll('h3, p, .health-facts .st, dt, dd, summary, #healthClose, [data-go]')]
     .filter(node => node.getClientRects().length);
@@ -73,7 +101,9 @@ function inspect() {
     height: box.height, scroll: pop.scrollTop, pageY: scrollY, expanded: pop.querySelector('details').open,
     width: innerWidth, theme: getComputedStyle(document.documentElement).colorScheme,
     unique: ids.length === new Set(ids).size,
-    target: Math.min(target.width, target.height), beside: heading.right < target.left && target.top < heading.bottom,
+    target: [target.width, target.height], beside: heading.right < target.left && target.top < heading.bottom,
+    header: [heading.x, heading.y, target.x, target.y], disclosure: [disclosure.x, disclosure.y],
+    stacked: bookkeeping.top >= disclosure.bottom && bookkeeping.left === disclosure.left,
     fits: box.top >= document.querySelector('.top').getBoundingClientRect().bottom && box.bottom <= (nav.top || innerHeight) &&
       box.left >= 0 && box.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth &&
       pop.scrollWidth <= pop.clientWidth && elements.every(el => el.scrollWidth <= el.clientWidth) &&
@@ -91,7 +121,8 @@ async function layout(page, width, theme) {
   const ui = await page.evaluate(`(${inspect})()`);
   assert.deepEqual([ui.width, ui.theme, ui.unique, ui.fits, ui.beside, ui.diagnosis],
     [width, theme, true, true, true, true], JSON.stringify(ui));
-  assert.ok(ui.target >= 44);
+  assert.deepEqual(ui.target, [44, 44]);
+  assert.ok(ui.stacked, 'bookkeeping starts its own line below the notes');
   return ui;
 }
 
@@ -110,6 +141,23 @@ async function checkViews(page, t, stale) {
       assert.match(first.text, /The data is 3 min old/);
       assert.match(first.rows.Data, /3 min old/);
       assert.match(first.rows['Open positions'], /stale|unavailable|last good/);
+      if (width === 390) {
+        // Put the first term behind the heading. Tab must reveal its target.
+        await settle(page, 'document.querySelector("#healthPop").scrollTop = 100');
+        await press(page, 'Tab');
+        await focused(page, broker);
+        await center(page, broker);
+        await press(page, 'Escape');
+      }
+      await settle(page, 'const pop = document.querySelector("#healthPop"); pop.scrollTop = pop.scrollHeight');
+      const scrolled = await page.evaluate(`(${inspect})()`);
+      if (width === 390) assert.ok(scrolled.scroll > 0, 'stopped updates require scrolling');
+      assert.deepEqual(scrolled.header, first.header, 'heading and Close stay put while scrolling');
+      await activate(page, summary, mobile);
+      const expanded = await page.evaluate(`(${inspect})()`);
+      assert.ok(expanded.expanded);
+      assert.deepEqual(expanded.header, first.header);
+      assert.deepEqual(expanded.disclosure, scrolled.disclosure);
     } else {
       assert.ok(first.allInView);
       // The uncollapsed October board used 708 and 508 CSS pixels respectively.
@@ -128,6 +176,8 @@ async function checkViews(page, t, stale) {
       await activate(page, summary, mobile);
       const expanded = await layout(page, width, theme);
       assert.ok(expanded.expanded && expanded.height > first.height);
+      assert.deepEqual(expanded.header, first.header);
+      assert.deepEqual(expanded.disclosure, first.disclosure);
       assert.deepEqual(expanded.rows, { ...first.rows,
         'Today’s result': 'Counted from 06:00 (midnight in New York)',
         'Open positions': 'Valued from the desks’ own purchases at the last price',
@@ -252,6 +302,7 @@ test('Board status details on the paper Desk with touch, keyboard and live refre
   await keyboard(page, refresh, 360, 800);
   await keyboard(page, refresh, 390, 844);
   await keyboard(page, refresh, 1440, 900);
+  await mouseRefresh(page, refresh);
   await refresh(180, 'stale');
   await checkViews(page, t, true);
   await press(page, 'Enter');
