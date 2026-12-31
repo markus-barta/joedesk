@@ -32,13 +32,13 @@ test('An empty record has no closed trades even when it includes daily readings'
   const payload = { ...valid.results, trades: [] };
   for (const results of [payload, { value: payload }, indexed(payload)])
     assert.deepEqual(resultsCoverageSummary(results), {
-      count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.',
+      count: 0, deskCount: 0, from: null, to: null, incomplete: false, label: 'Results · No closed paper trades yet.',
     });
 });
 
 test('One close names one desk and one Vienna day', () => {
   assert.deepEqual(resultsCoverageSummary(indexed(valid.results)), {
-    count: 1, deskCount: 1, from: '2026-10-14', to: '2026-10-14',
+    count: 1, deskCount: 1, from: '2026-10-14', to: '2026-10-14', incomplete: false,
     label: 'Results · 1 closed paper trade\n1 desk · 14 Oct 2026',
   });
   const trades = [{ desk: 'joe', closedAt: '2026-10-13T22:00:00.000Z' }, { desk: 'joe', closedAt: now }];
@@ -53,7 +53,7 @@ test('Unsorted closes span Vienna dates and count each desk once, independent of
   ] };
   const before = structuredClone(payload);
   const expected = {
-    count: 3, deskCount: 2, from: '2025-12-31', to: '2026-01-01',
+    count: 3, deskCount: 2, from: '2025-12-31', to: '2026-01-01', incomplete: false,
     label: 'Results · 3 closed paper trades\n2 desks · 31 Dec 2025 – 1 Jan 2026',
   };
   for (const results of [payload, { value: payload }, indexed(payload), { trades: payload.trades.toReversed() }])
@@ -67,7 +67,7 @@ test('Raw and indexed coverage runs from Vienna midnight through the earlier of 
   const after = close('rt-after', 'joel', at(now, 0.001));
   const trades = [after, close('rt-start', 'j', midnight), before, close('rt-end', 'j', now)];
   const expected = {
-    count: 2, deskCount: 1, from: '2026-10-14', to: '2026-10-14',
+    count: 2, deskCount: 1, from: '2026-10-14', to: '2026-10-14', incomplete: false,
     label: 'Results · 2 closed paper trades\n1 desk · 14 Oct 2026',
   };
   const later = at(now, 60);
@@ -87,8 +87,8 @@ test('Raw and indexed coverage runs from Vienna midnight through the earlier of 
 test('A gap can hide every close, even on a day without any recorded activity', () => {
   const start = valid.results.trackingStart, today = '2026-10-14';
   const payload = { ...valid.results, trades: [], days: [partial(today)] };
-  const empty = { count: 0, deskCount: 0, from: null, to: null, label: 'Results · No closed paper trades yet.' };
-  const incomplete = { ...empty, label: 'Results incomplete\nNo closed paper trades recorded. Some may be missing.' };
+  const empty = { count: 0, deskCount: 0, from: null, to: null, incomplete: false, label: 'Results · No closed paper trades yet.' };
+  const incomplete = { ...empty, incomplete: true, label: 'Results incomplete\nNo closed paper trades recorded. Some may be missing.' };
   assertCoverage(payload, empty);
   assertCoverage({ ...payload, days: [partial(today, [])] }, empty);
   assertCoverage({ ...payload, missingDays: [start] }, incomplete);
@@ -101,7 +101,7 @@ test('Incomplete counts retain only the observed desks and dates, including sing
   const day = '2026-10-14';
   const gap = { ...valid.results, missingDays: ['2026-10-13'] };
   const single = {
-    count: 1, deskCount: 1, from: day, to: day,
+    count: 1, deskCount: 1, from: day, to: day, incomplete: true,
     label: 'Results incomplete · 1 closed paper trade recorded\n1 desk · 14 Oct 2026',
   };
   assertCoverage(gap, single);
@@ -111,11 +111,11 @@ test('Incomplete counts retain only the observed desks and dates, including sing
 
   const trades = Array.from({ length: 1000 }, (_, i) => close(`rt-${i}`, 'joe', now));
   const complete = {
-    count: 1000, deskCount: 1, from: day, to: day,
+    count: 1000, deskCount: 1, from: day, to: day, incomplete: false,
     label: 'Results · 1.000 closed paper trades\n1 desk · 14 Oct 2026',
   };
   assertCoverage({ ...valid.results, trades }, complete);
-  assertCoverage({ ...gap, trades }, { ...complete,
+  assertCoverage({ ...gap, trades }, { ...complete, incomplete: true,
     label: 'Results incomplete · 1.000 closed paper trades recorded\n1 desk · 14 Oct 2026' });
 });
 
@@ -127,10 +127,10 @@ test('Only flags inside the inclusive Vienna window matter, through the earlier 
     close('first', 'j', midnight), close('too-early', 'joel', at(midnight, -0.001)),
   ];
   const complete = {
-    count: 2, deskCount: 2, from: start, to: end,
+    count: 2, deskCount: 2, from: start, to: end, incomplete: false,
     label: 'Results · 2 closed paper trades\n2 desks · 14 Oct 2026 – 15 Oct 2026',
   };
-  const incomplete = { ...complete,
+  const incomplete = { ...complete, incomplete: true,
     label: 'Results incomplete · 2 closed paper trades recorded\n2 desks · 14 Oct 2026 – 15 Oct 2026' };
   for (const [generatedAt, receivedAt] of [[cutoff, later], [later, cutoff], [cutoff, undefined], [undefined, cutoff]]) {
     const payload = { ...valid.results, trackingStart: start, generatedAt, receivedAt, trades, days: [partial(end)] };
@@ -171,10 +171,12 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   const { freshnessSection, renderFreshness, renderSettings } = await builders('settings.js', ['freshnessSection', 'renderFreshness'], 'results', 'feed = {};');
   doc.innerHTML = freshnessSection();
   const line = doc.querySelector('#resultsCoverage');
+  const group = doc.querySelector('#recordCoverage');
   const feeds = { history: { value: valid.history } };
   const render = (time = now) => renderFreshness({ feeds, states: boardStates(feeds, time), now: time });
   render();
   assert.equal(line.querySelector('.st.none').textContent, 'Results\nTrade count unavailable');
+  assert.equal(line.querySelector('use').getAttribute('href'), '#i-ring');
   const accepted = indexed(valid.results);
   const { index } = accepted.value;
   const expectedLabel = resultsCoverageSummary(valid.results).label;
@@ -192,9 +194,25 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
     assert.equal(line.querySelector('.st.ok').textContent, expectedLabel);
   }
   assert.equal(reads, 1);
+  const gap = { ...valid.results, missingDays: [valid.results.trackingStart] };
+  feeds.results = { value: { ...gap, trades: [] } };
+  render();
+  assert.equal(line.querySelector('.st.warn').textContent, 'Results incomplete\nNo closed paper trades recorded. Some may be missing.');
+  assert.equal(line.querySelector('use').getAttribute('href'), '#i-half');
+  assert.equal(doc.querySelector('#freshnessSummary').textContent, '2 of 5 checks current.');
+  feeds.results = indexed(gap);
+  render();
+  assert.equal(line.querySelector('.st.warn').textContent, resultsCoverageSummary(gap).label);
+  assert.equal(line.querySelector('use').getAttribute('href'), '#i-half');
+  assert.equal(doc.querySelector('#freshnessSummary').textContent, '2 of 5 checks current.');
+  feeds.results = accepted;
+  render();
+  assert.equal(line.querySelector('.st.ok').textContent, expectedLabel);
+  assert.equal(line.querySelector('use').getAttribute('href'), '#i-ok');
   feeds.results = { value: { ...valid.results, trades: [] } };
   render();
   assert.equal(line.querySelector('.st.none').textContent, 'Results · No closed paper trades yet.');
+  assert.equal(line.querySelector('use').getAttribute('href'), '#i-ring');
   feeds.results = { value: null, reason: 'feed_not_received' };
   render();
   assert.equal(line.querySelector('.st.none').textContent, 'Results\nTrade count unavailable');
@@ -203,13 +221,16 @@ test('Settings caches coverage across ticks, updates it on reads and retains it 
   assert.ok(line.textContent);
   renderFreshness({ feeds, states: { session: 'signed-out' }, now });
   assert.equal(line.textContent, '');
+  assert.equal(group.hidden, true);
   feeds.history.reason = 'auth_required';
   render();
   assert.equal(line.textContent, '');
+  assert.equal(group.hidden, true);
 
   // Expiry freezes the populated page before another freshness render.
   feeds.history.reason = null;
   render();
+  assert.equal(group.hidden, false);
   const history = doc.querySelector('#historyCoverage');
   assert.ok(line.textContent && history.textContent);
   const resultsBefore = line.innerHTML, historyBefore = history.innerHTML;
