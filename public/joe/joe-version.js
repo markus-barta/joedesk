@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261231095647.0.0",
+    APP_VERSION: "261231134439.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 101,
+    RELEASE_SEQUENCE: 102,
     VERSION_HISTORY: [
+      {
+        version: "261231134439.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2026-12-31",
+        title: "Release 102 · #628, #629, #630",
+        changes: [
+          "Release 102: Separate record coverage from update age in Settings (r182-c) (#628). Put the plot and dates first on Results → Curve (r182-b) (#629). Simplify paper Board status details and add Close (r182-a) (#630). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261231095647.0.0",
         versionScheme: "inspr-calver-3",
