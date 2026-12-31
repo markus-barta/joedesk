@@ -378,7 +378,11 @@ function aboutSection() {
 
 function buildSkeleton() {
   for (const { nav, main, sections } of Object.values(pages)) {
-    $(nav).innerHTML = sections.map((s, i) => `<a href="#${s.screen}/${s.id}" data-sec="${s.id}"${i === 0 ? ' class="on" aria-current="true"' : ''}>${icon(s.icon)}<span>${esc(s.nav)}</span></a>`).join('');
+    const root = $(nav), list = `${root.id}Links`;
+    const links = sections.map((s, i) => `<a href="#${s.screen}/${s.id}" data-sec="${s.id}"${i === 0 ? ' class="on" aria-current="true"' : ''}>${icon(s.icon)}<span>${esc(s.nav)}</span></a>`).join('');
+    root.innerHTML = `<button type="button" class="set-jump" aria-expanded="false" aria-controls="${list}" hidden>
+      <span>Sections</span><strong>${esc(sections[0].nav)}</strong>${icon('chev-d')}</button>
+      <div class="set-links" id="${list}">${links}</div>`;
     $(main).innerHTML = sections.map(s => s.render()).join('');
   }
 }
@@ -861,8 +865,8 @@ export function syncTheme() {
 // Keep the section under the sticky header until the next one reaches the
 // top fifth of the space below it. Stop at the first visible section start
 // so a short section reached by a link can't be skipped.
-function sectionInView(sections) {
-  const headerBottom = $('header.top').getBoundingClientRect().bottom;
+function sectionInView(sections, nav) {
+  const headerBottom = $(isPhone() ? nav : 'header.top').getBoundingClientRect().bottom;
   const line = headerBottom + (innerHeight - headerBottom) / 5;
   let current = sections[0].id;
   for (const { id } of sections) {
@@ -873,6 +877,18 @@ function sectionInView(sections) {
   return current;
 }
 
+// Scroll only the shallow rail. A reader tabbing through it keeps their place
+// even when a different section becomes current in the main column.
+function revealSectionLink(link) {
+  const rail = link.closest('.set-index');
+  if (!rail || rail.scrollHeight <= rail.clientHeight) return;
+  const box = rail.getBoundingClientRect(), item = link.getBoundingClientRect();
+  if (item.top < box.top + 4) rail.scrollTop += item.top - box.top - 4;
+  else if (item.bottom > box.bottom - 4) rail.scrollTop += item.bottom - box.bottom + 4;
+}
+
+const atPageEnd = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+
 export function markSection() {
   if (boardSession.signedOut()) return;
   const page = pages[document.body.dataset.screen];
@@ -880,15 +896,20 @@ export function markSection() {
   const { sections, nav } = page;
   // Several links can land at the same scroll limit. Honour a chosen link
   // there, and let the next change of position decide everywhere else.
-  const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 2;
+  const atEnd = atPageEnd();
   if (!atEnd || (pinnedSec && settingsScreen(pinnedSec) !== document.body.dataset.screen)) pinnedSec = null;
-  const cur = pinnedSec ?? (atEnd && scrollY > 0 ? sections.at(-1).id : sectionInView(sections));
-  for (const a of $$(`${nav} a`)) {
-    const on = a.dataset.sec === cur;
-    a.classList.toggle('on', on);
-    if (on) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
-  }
+  const cur = pinnedSec ?? (atEnd && scrollY > 0 ? sections.at(-1).id : sectionInView(sections, nav));
+  const root = $(nav), before = $('a.on', root);
+  if (before.dataset.sec === cur) return;
+  before.classList.remove('on');
+  before.removeAttribute('aria-current');
+  const link = $(`a[data-sec="${cur}"]`, root);
+  link.classList.add('on');
+  link.setAttribute('aria-current', 'true');
+  $('.set-jump strong', root).textContent = link.textContent;
+  if (!isPhone() && !root.contains(document.activeElement)) revealSectionLink(link);
 }
+
 // Going to a section takes the reader there, not only the page: its heading
 // gets focus, so the next Tab goes on from there and a screen reader says the
 // section, as a link to a place on a page does. The heading shows the page's
@@ -900,6 +921,94 @@ export function showSection(id) {
   el.scrollIntoView({ block: 'start' });
   el.querySelector('h2[tabindex="-1"]')?.focus({ preventScroll: true });
   markSection();
+}
+
+// A narrower page can grow past the old scroll limit. Keep the chosen
+// destination through that reflow without taking focus away from the list.
+function alignPinnedSection() {
+  if (!pinnedSec || boardSession.signedOut() || settingsScreen(pinnedSec) !== document.body.dataset.screen || atPageEnd()) return;
+  const section = document.getElementById(pinnedSec);
+  if (document.activeElement === $('h2', section) || document.activeElement?.closest('.set-nav'))
+    section.scrollIntoView({ block: 'start' });
+}
+
+function fitSectionNav() {
+  if (boardSession.signedOut()) return;
+  const phone = isPhone();
+  for (const { nav } of Object.values(pages)) {
+    const root = $(nav), button = $('.set-jump', root), list = $('.set-links', root);
+    const current = $('a.on', root), wasPhone = !button.hidden;
+    // Transfer focus before hiding its old target at the breakpoint.
+    if (phone !== wasPhone) {
+      if (scrollY && root.contains(document.activeElement)) pinnedSec = current.dataset.sec;
+      if (phone) {
+        button.hidden = false;
+        if (list.contains(document.activeElement)) button.focus({ preventScroll: true });
+        list.hidden = true;
+      } else {
+        list.hidden = false;
+        if (document.activeElement === button) current.focus({ preventScroll: true });
+        button.hidden = true;
+        button.setAttribute('aria-expanded', 'false');
+      }
+    }
+    if (!phone) revealSectionLink(list.contains(document.activeElement) ? document.activeElement : current);
+  }
+  alignPinnedSection();
+}
+
+function initSectionNav() {
+  fitSectionNav();
+  for (const { nav } of Object.values(pages)) {
+    const root = $(nav), button = $('.set-jump', root);
+    const list = $('.set-links', root);
+    const open = () => !button.hidden && !list.hidden;
+    const expand = on => {
+      button.setAttribute('aria-expanded', String(on));
+      list.hidden = !on;
+      // On short phones the button can start just above the bottom bar.
+      if (on) {
+        const bottom = $('.bottom-nav').getBoundingClientRect().top || innerHeight;
+        const over = list.getBoundingClientRect().bottom + 6 - bottom;
+        if (over > 0) scrollBy(0, over);
+      }
+    };
+    root.addEventListener('click', e => {
+      if (!button.hidden && button.contains(e.target)) {
+        expand(!open());
+        button.focus({ preventScroll: true });
+        return;
+      }
+      const link = e.target.closest('a[data-sec]');
+      if (!link || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      showSection(link.dataset.sec);
+    });
+    root.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || !open()) return;
+      e.preventDefault();
+      button.focus({ preventScroll: true });
+      expand(false);
+    });
+    // A successful jump focuses the heading, just like tabbing out of the list.
+    const dismiss = e => {
+      if (open() && !root.contains(e.target)) expand(false);
+    };
+    document.addEventListener('click', dismiss);
+    document.addEventListener('focusin', dismiss);
+  }
+
+  // Scroll covers wheel, touch, keyboard, scrollbar and scripted movement.
+  let frame = 0;
+  const queueMark = () => {
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; markSection(); });
+  };
+  addEventListener('scroll', queueMark, { passive: true });
+  addEventListener('resize', () => { fitSectionNav(); queueMark(); });
+  // The phone's visual viewport can finish fitting after the window resize.
+  globalThis.visualViewport?.addEventListener('resize', () => {
+    if (pinnedSec) requestAnimationFrame(alignPinnedSection);
+  });
 }
 
 // ---------- The edit flow ----------
@@ -1103,14 +1212,9 @@ export function initSettings(options) {
     $('#accountStartEdit').setAttribute('aria-expanded', 'false');
     $('#accountStartEdit').focus();
   });
-  const main = $('#scr-settings');
+  initSectionNav();
 
-  for (const { nav } of Object.values(pages)) $(nav).addEventListener('click', e => {
-    const link = e.target.closest('a[data-sec]');
-    if (!link || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    e.preventDefault();
-    showSection(link.dataset.sec);
-  });
+  const main = $('#scr-settings');
   main.addEventListener('input', e => {
     const t = e.target;
     if (!editing()) return;
@@ -1153,14 +1257,6 @@ export function initSettings(options) {
       if (added >= 0) $(`[data-ww="${added}"][data-wk="id"]`)?.focus({ preventScroll: true });
     }
   });
-
-  // Scroll covers wheel, touch, keyboard, scrollbar and scripted movement.
-  let frame = 0;
-  const queueMark = () => {
-    if (!frame) frame = requestAnimationFrame(() => { frame = 0; markSection(); });
-  };
-  addEventListener('scroll', queueMark, { passive: true });
-  addEventListener('resize', () => { pinnedSec = null; queueMark(); });
 
   // Edit bar.
   $('#discardBtn').addEventListener('click', discardDraft);
