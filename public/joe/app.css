@@ -297,6 +297,23 @@ code, .mono { font-family: var(--mono); font-size: 11.5px; }
 .hcard { padding: 18px 20px 14px; margin-top: 12px; }
 .hcard .lg { white-space: normal; }
 .hist-chart { height: 340px; margin-top: 8px; }
+/* Place the comparison and its sizing copy after the keys, plot and overview.
+   The controls stay in source order and longer text can grow the row. */
+#resultsCurve .hcard { display: grid; grid-template-columns: minmax(0, 1fr); }
+#resultsCurve .hcard > .hist-compare { grid-row: 4; }
+@media (max-width: 480px) {
+  /* Match the SVG's whole-pixel height. Notices keep the full chart height
+     and shorter screens can scroll. */
+  #resultsCurve .hcard > .hist-chart:has(> .hist-status:empty) {
+    --above-bar: calc(100svh - var(--nav-h) - var(--safe-bottom));
+    height: clamp(220px, round(up, var(--above-bar) * .3, 1px), 260px);
+  }
+  /* Leave room for the focus outline above the bar and the popover above Controls. */
+  #resultsCurve .hcard :is(.hist-chart, .hist-status button, [role="slider"], .hist-ctl) {
+    scroll-margin-bottom: calc(var(--nav-h) + var(--safe-bottom) + 4px);
+  }
+  #resultsCurve .hcard .hist-ctl { scroll-margin-top: min(72vh, 600px); }
+}
 /* Reserve the measured rows during selection and feed changes. Longer
    amounts and repeated-hour time zones can always wrap onto another line. */
 .hist-drawdown {
