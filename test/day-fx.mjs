@@ -11,6 +11,8 @@ import { boardStoreFactory } from './board-http-fixture.mjs';
 import valid from '../fixtures/valid.json' with { type: 'json' };
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { nyDay, viennaDay, zonedInstant, NY } from '../time.mjs';
+// Package CI discovers the Node checks for Board status details and phone crops here.
+import './board-status-captures.mjs';
 const { boardStates, classifyDays } = await import('../public/joe/board-state.js');
 const { boardHealthPresentation } = await import('../public/joe/health.js');
 const { healthPop, heroLeft, compactDesk } = await import('../public/joe/desk.js');
