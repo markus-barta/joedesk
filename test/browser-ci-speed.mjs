@@ -14,6 +14,10 @@ import { verifySettingsGroups, verifySettingsSweep } from '../scripts/settings-s
 import { planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
 import { nativeAuthShapes, reasons, screens, widths } from './fixtures/signed-out-cases.mjs';
 import './ci-release-verification.mjs';
+// Package CI discovers the standalone P5 and report checks through this scheduling entry.
+import './browser-p5-batching.mjs';
+import './browser-p5-speed.mjs';
+import './browser-check-rows.mjs';
 
 const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'results.json',
   'fleet-config.json', 'fleet-config/actions.json', 'board-settings.json', 'account-history.json'];
