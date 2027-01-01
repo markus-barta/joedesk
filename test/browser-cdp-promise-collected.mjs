@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { reloadSignedOut } from '../scripts/browser/board-run.mjs';
 import { openPage } from '../scripts/browser/cdp.mjs';
 import { clickAndPaint, readAfterPaint } from '../scripts/browser/gate.mjs';
 import { functionalWaits, settle, waitFor } from '../scripts/browser/shots.mjs';
@@ -172,6 +173,141 @@ function assertEvaluations(calls, expression, count, guarded = false) {
     assert.deepEqual(options, expected);
   }
 }
+
+const p3Ready = `!window.__p3Reloading && performance.getEntriesByType('navigation')[0]?.type === 'reload' &&
+    document.documentElement.dataset.ready === '1' && typeof window.__joedesk?.refresh === 'function' &&
+    !document.getElementById('signedOutBanner').hidden`;
+
+function p3Document({ readyState = 'interactive', type = 'reload', ready = '1', installed = true, hidden = false } = {}) {
+  return {
+    window: { __joedesk: installed ? { refresh() { assert.fail('unexpected refresh'); } } : {} },
+    performance: { getEntriesByType: key => key === 'navigation' ? [{ type }] : [] },
+    document: {
+      readyState, documentElement: { dataset: { ready } },
+      getElementById: id => id === 'signedOutBanner' ? { hidden } : null,
+    },
+  };
+}
+
+async function p3Fixture(read, lostClick) {
+  let clicks = 0, clickExpression;
+  const previous = p3Document();
+  previous.setTimeout = (fn, delay) => { assert.equal(delay, 0); fn(); };
+  previous.document.querySelector = selector => {
+    assert.equal(selector, '#signedOutBanner [data-sign-in-reload]');
+    return { click() { clicks++; } };
+  };
+  const { page, calls, detach } = await fixture(({ expression, throwOnSideEffect }, n) => {
+    if (throwOnSideEffect) return { exceptionDetails: { text: blocked } };
+    if (n === 1) clickExpression = expression;
+    if (expression !== clickExpression) return read(expression, n - 1, previous);
+    const result = runInNewContext(expression, previous);
+    if (lostClick && n === 1) throw lostClick;
+    return value(result);
+  });
+  const check = count => {
+    assert.equal(clicks, 1);
+    assert.equal(previous.window.__p3Reloading, true);
+    const clickAttempts = lostClick ? 2 : 1;
+    assertEvaluations(calls.slice(0, clickAttempts), clickExpression, clickAttempts, Boolean(lostClick));
+    assertEvaluations(calls.slice(clickAttempts), wrapped(p3Ready), count);
+  };
+  return { page, detach, check };
+}
+
+for (const lost of [false, true]) {
+  const name = lost ? 'only the read repeats after navigation' : 'one click and one read on success';
+  test(`P3 reload readiness: ${name}`, async t => {
+    t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+    const { page, check } = await p3Fixture((expression, attempt) => {
+      const ready = runInNewContext(expression, p3Document());
+      if (lost && attempt === 1) throw Error(navigated);
+      return value(ready);
+    });
+    await reloadSignedOut(page);
+    check(lost ? 2 : 1);
+  });
+}
+
+test('P3 reload readiness: recovery still requires a fresh, parsed and fully started signed-out reload', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  const documents = [
+    p3Document({ readyState: 'loading' }), p3Document({ type: 'navigate' }), p3Document({ ready: '0' }),
+    p3Document({ installed: false }), p3Document({ hidden: true }), p3Document(),
+  ];
+  const results = [];
+  const { page, check } = await p3Fixture((expression, attempt, previous) => {
+    if (attempt === 1) throw Error(navigated);
+    const current = attempt === 2 ? previous : documents[attempt - 3];
+    if (!current) return { exceptionDetails: { text: 'unexpected extra poll' } };
+    const ready = runInNewContext(expression, current);
+    results.push(ready);
+    return value(ready);
+  });
+  await reloadSignedOut(page);
+  assert.deepEqual(results, [false, false, false, false, false, false, true]);
+  check(2 + documents.length);
+});
+
+test('P3 reload readiness: permanent loss keeps three attempts, backoff and the last cause at the deadline', async t => {
+  let now = 0;
+  const delays = [], last = Error(navigated);
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { delays.push(ms); now += ms; queueMicrotask(fn); });
+  const { page, check } = await p3Fixture((expression, attempt) => {
+    if (attempt === 3) { now = 15000; throw last; }
+    throw Error(navigated);
+  });
+  await assert.rejects(reloadSignedOut(page), error => error.message === `timed out waiting for ${p3Ready}` &&
+    error.cause?.message === navigated + ' after 3 attempts' && error.cause.cause === last);
+  check(3);
+  assert.deepEqual(delays, [10, 20]);
+});
+
+test('P3 reload readiness: detach during navigation backoff stops all sends', async t => {
+  const { page, check, detach } = await p3Fixture(() => { throw Error(navigated); });
+  t.mock.method(globalThis, 'setTimeout', fn => { detach(); queueMicrotask(fn); });
+  await assert.rejects(reloadSignedOut(page), { message: 'Runtime.evaluate: browser session detached' });
+  check(1);
+});
+
+test('P3 reload readiness: page exceptions stay terminal even when they resemble navigation', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  for (const description of ['Error: Assertion failed', navigated, blocked]) for (const cause of [undefined, Error(navigated)]) {
+    const { page, check } = await p3Fixture((expression, attempt) => {
+      if (cause && attempt === 1) throw cause;
+      return { exceptionDetails: { exception: { description } } };
+    });
+    await assert.rejects(reloadSignedOut(page), error => error.message === 'evaluate: ' + description && error.cause === cause);
+    check(cause ? 2 : 1);
+  }
+});
+
+test('P3 reload readiness: a lost click reply cannot schedule a second click', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  const lost = Error(navigated);
+  const { page, check } = await p3Fixture(() => value(true), lost);
+  await assert.rejects(reloadSignedOut(page), error => error.message === 'evaluate: ' + blocked && error.cause === lost);
+  check(0);
+});
+
+test('P3 reload readiness: fragments, changed reads and extra actions stay guarded', async t => {
+  t.mock.method(globalThis, 'setTimeout', fn => queueMicrotask(fn));
+  for (const expression of [
+    p3Ready, wrapped('!window.__p3Reloading'), wrapped(p3Ready.replace('!window.__p3Reloading && ', '')),
+    wrapped(p3Ready.replace('signedOutBanner', 'otherBanner')), wrapped(p3Ready + ' || true'),
+    wrapped(p3Ready + ' && window.__joedesk.refresh()'), wrapped(p3Ready + ' && document.querySelector("button").click()'),
+    `location.reload(); ${wrapped(p3Ready)}`, `${wrapped(p3Ready)}; window.__p3Reloading = true`, `${wrapped(p3Ready)} `,
+  ]) {
+    const lost = Error(navigated);
+    const { page, calls } = await fixture(({ throwOnSideEffect }, attempt) => {
+      if (attempt === 1) throw lost;
+      return throwOnSideEffect ? { exceptionDetails: { text: blocked } } : value(true);
+    });
+    await assert.rejects(page.evaluate(expression), error => error.message === 'evaluate: ' + blocked && error.cause === lost);
+    assertEvaluations(calls, expression, 2, true);
+  }
+});
 
 for (const [name, previous, marked] of [
   ['probe recovery', 350, false], ['cross-shape reload', 351], ['manual Reload', 12, true], ['initial navigation', 0],
