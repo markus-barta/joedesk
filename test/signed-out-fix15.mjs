@@ -3,6 +3,11 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import './fixtures/preview-dom.mjs';
+// Include signed-out interactions and History reply order in the Desk session suite.
+import './signed-out-fix5.mjs';
+import './signed-out-fix6.mjs';
+import './signed-out-fix14.mjs';
+
 const { createBoardSession, startAuthProbe, readJSON, PROBE_RELOAD_KEY } = await import('../public/joe/transport.js');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const payload = { serverNow: valid.data.receivedAt, feeds: { data: { value: valid.data } } };
