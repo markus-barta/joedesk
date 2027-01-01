@@ -1416,12 +1416,24 @@ function recentTradesHtml(facts, id, feed) {
   </section>`;
 }
 
+function stateSinceText(desk, generatedAt, now) {
+  if (desk?.state !== 'sit-out' && desk?.state !== 'stuck') return '';
+  const start = desk.stateSince;
+  if (!validInstant(start) || !validInstant(generatedAt) || !validInstant(now)) return '';
+  // A later receipt cannot establish a state change after this snapshot was made.
+  if (Date.parse(start) > Math.min(Date.parse(generatedAt), Date.parse(now))) return '';
+  const day = localDay(start), today = localDay(now), time = viennaTimeHM(start);
+  if (day === today) return ` since ${time}`;
+  const year = day.slice(0, 4) === today.slice(0, 4) ? '' : ` ${day.slice(0, 4)}`;
+  return ` since ${dayDM(start)}${year}, ${time}`;
+}
+
 function deskCard(ctx, id, facts = deskFacts(ctx)) {
   const { states, feeds, now } = ctx;
   const data = feeds.data?.value;
   const desk = deskFor(data, id);
   const info = STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
-  const since = validInstant(desk?.stateSince) && desk.state !== 'working' ? ` since ${timeHM(desk.stateSince)}` : '';
+  const since = stateSinceText(desk, data?.generatedAt, now);
   const hbMs = heartbeatAge(ctx, desk);
   const snapshotAge = dataAge(feeds, now).receipt;
   const hb = hbMs != null ? hbMs / 1000 >= STALE_AFTER_S
