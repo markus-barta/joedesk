@@ -2,7 +2,7 @@
 // state, action, learning and issues, compared between later snapshots).
 import { CELL_REASON, capital } from './health.js';
 import { validInstant } from './contracts/schema-validator.mjs';
-import { dayDDM, esc, NB, viennaTimeHM } from './format.js';
+import { dayDDM, esc, localDay, NB, viennaTimeHM } from './format.js';
 import { icon, patch } from './ui.js';
 
 export const OBSERVED_EVENTS_KEY = 'joe-board-observed-events-v1';
@@ -110,9 +110,9 @@ function hasKind(row, kind) {
 }
 
 const searchText = value => typeof value === 'string' ? value.trim().toLowerCase() : '';
-function matches(row, { deskId = 'all', kind = 'all', query }) {
+function matches(row, { deskId = 'all', kind = 'all', query, day }) {
   return row && (deskId === 'all' || row.deskId === deskId) && (kind === 'all' || hasKind(row, kind)) &&
-    (!query || row.summary?.toLowerCase().includes(query));
+    (!query || row.summary?.toLowerCase().includes(query)) && (!day || localDay(row.snapshotAt) === day);
 }
 
 export function filterTimeline(rows, filters = {}) {
@@ -138,8 +138,9 @@ export function timelineCounts(rows) {
   return counts;
 }
 
-function summaryText({ rows, counts: { moments, decisions, issues, learning } }, desk, kind, newest, query) {
+function summaryText({ rows, counts: { moments, decisions, issues, learning } }, { deskId: desk, kind, query, day }, newest) {
   if (!rows.length) {
+    if (day) return ['No matching changes.', 'Try another Vienna date or choose All dates.'];
     if (query) return ['No matching changes.', 'Try different text or clear the search.'];
     const what = { decisions: 'decisions', issues: 'issues', learning: 'learning updates' }[kind] ?? 'changes';
     const who = desk === 'all' ? '' : ` for ${capital(desk)}`;
@@ -191,7 +192,8 @@ function timelineView(list, select, markup) {
   const status = controls.querySelector('[role="status"]');
   const headline = status.querySelector('strong'), description = status.querySelector('span');
   let search, clear, query = '';
-  const filters = () => ({ deskId: desk.value, kind: kind.value, query });
+  let dayInput, allDates, day = '';
+  const filters = () => ({ deskId: desk.value, kind: kind.value, query, day });
   function show(end) {
     if (controls.closest('[inert]')) return;
     // At the end of the page, an empty result would clamp the scroll
@@ -203,8 +205,9 @@ function timelineView(list, select, markup) {
   }
   // A search field also fires change on blur. Only the selects reset paging here.
   controls.onchange = event => { if (!event || event.target === desk || event.target === kind) show(null); };
+  const fieldStyle = 'grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center';
   function addSearch() {
-    controls.insertAdjacentHTML('afterbegin', `<div style="grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;align-items:center">
+    controls.insertAdjacentHTML('afterbegin', `<div style="${fieldStyle}">
       <label class="sub" for="eventsQuery" style="grid-column:1/-1">Search changes recorded in this browser</label>
       <input id="eventsQuery" type="search" class="inp" aria-controls="events" placeholder="Word, phrase or symbol"
         autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" style="min-width:0;scroll-margin-block:100px">
@@ -225,6 +228,28 @@ function timelineView(list, select, markup) {
       search.value = '';
       search.oninput();
       search.focus({ preventScroll: true });
+    };
+  }
+  function addDay() {
+    controls.insertAdjacentHTML('afterbegin', `<div style="${fieldStyle}">
+      <label class="sub" for="eventsDay" style="grid-column:1/-1">Vienna date</label>
+      <input id="eventsDay" type="date" class="inp" aria-controls="events" autocomplete="off" style="min-width:0;scroll-margin-block:100px">
+      <button type="button" class="btn" aria-controls="eventsDay" disabled>All dates</button>
+    </div>`);
+    controls.insertBefore(controls.firstElementChild, desk);
+    dayInput = controls.querySelector('#eventsDay');
+    allDates = dayInput.parentElement.querySelector('button');
+    dayInput.oninput = dayInput.onchange = () => {
+      if (controls.closest('[inert]') || dayInput.value === day) return;
+      day = dayInput.value;
+      allDates.disabled = !day;
+      show(null);
+    };
+    allDates.onclick = () => {
+      if (controls.closest('[inert]')) return;
+      dayInput.value = '';
+      dayInput.oninput();
+      dayInput.focus({ preventScroll: true });
     };
   }
 
@@ -265,7 +290,7 @@ function timelineView(list, select, markup) {
     // At either end, keep keyboard focus on a usable paging control.
     if (pages.contains(active) && active.disabled) (older.disabled ? newer : older).focus({ preventScroll: true });
   }
-  function update(view, end, total) {
+  function update(view, end, timeline) {
     // Short diagnostic-only logs keep the original Desk changes view.
     // Once shown, filters stay available through empty selections.
     if (controls.hidden && !view.counts.decisions && view.rows.length <= SHOWN_EVENTS) return;
@@ -273,9 +298,13 @@ function timelineView(list, select, markup) {
       controls.hidden = false;
       if (subtitle) subtitle.textContent = 'This browser · Vienna time · Newest first';
     }
-    if (!search && total > SHOWN_EVENTS) addSearch();
+    if (timeline.length > SHOWN_EVENTS) {
+      if (!search) addSearch();
+      // The unfiltered timeline is ordered, even across a repeated hour.
+      if (!dayInput && localDay(timeline[0].snapshotAt) !== localDay(timeline.at(-1).snapshotAt)) addDay();
+    }
     list.hidden = !view.rows.length;
-    const [summary, detail] = summaryText(view, desk.value, kind.value, end === view.rows.length, query);
+    const [summary, detail] = summaryText(view, filters(), end === view.rows.length);
     if (headline.textContent !== summary) headline.textContent = summary;
     if (description.textContent !== detail) description.textContent = detail;
     updatePages(end, view.rows.length);
@@ -284,6 +313,10 @@ function timelineView(list, select, markup) {
     if (timelineViews.get(list) !== api) return;
     timelineViews.delete(list);
     controls.onchange = null;
+    if (dayInput) {
+      dayInput.oninput = dayInput.onchange = allDates.onclick = null;
+      dayInput.value = day = '';
+    }
     if (search) {
       search.oninput = clear.onclick = null;
       search.value = query = '';
@@ -305,13 +338,14 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
   list = globalThis.document?.getElementById?.('events')) {
   let memory = null, lastAt = null, timeline = null, encoded = null;
   const previous = new Map(), views = new Map();
-  let selected = null, filters = { deskId: 'all', kind: 'all', query: '' };
+  let selected = null, filters = { deskId: 'all', kind: 'all', query: '', day: '' };
   // An exclusive end in the oldest-first matches stays put across appends.
   // Only the newest page (null) follows the growing end of the array.
   let pageEnd = null;
   function select(next, end) {
-    // Keep only the current text selection, alongside the bounded desk/kind views.
-    if (next.query !== filters.query || next.deskId !== filters.deskId || next.kind !== filters.kind) views.delete('search');
+    // Keep one combined text/date selection alongside the bounded desk/kind views.
+    if (next.query !== filters.query || next.day !== filters.day ||
+        next.deskId !== filters.deskId || next.kind !== filters.kind) views.delete('search');
     filters = next;
     pageEnd = end;
     selected = null;
@@ -349,7 +383,7 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
     timeline ??= decisionTimeline(load());
     // Each filter scans each projected row once. A moment's rows are
     // contiguous, so counts need no second copy of all moment keys.
-    const key = filters.query ? 'search' : `${filters.deskId}|${filters.kind}`;
+    const key = filters.query || filters.day ? 'search' : `${filters.deskId}|${filters.kind}`;
     if (!views.has(key)) views.set(key, { rows: [], counts: emptyCounts(), scanned: 0 });
     const view = views.get(key);
     if (selected !== view || view.scanned < timeline.length) {
@@ -364,7 +398,7 @@ export function createObservedEvents(storage = (() => { try { return globalThis.
       selected = view;
       // The visible controls can predate a replay that shortened the list.
       if (pageEnd !== null && (pageEnd <= 0 || pageEnd >= view.rows.length || view.rows.length <= SHOWN_EVENTS)) pageEnd = null;
-      if (panel && timelineViews.get(list) === panel) panel.update(view, pageEnd ?? view.rows.length, timeline.length);
+      if (panel && timelineViews.get(list) === panel) panel.update(view, pageEnd ?? view.rows.length, timeline);
     }
     // History calls recent() on every tick. Explicit limits always read
     // from the newest match, independently of the visible page.
