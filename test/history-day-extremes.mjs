@@ -4,6 +4,11 @@ import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 import { emptyContinuity } from '../public/joe/history-continuity.js';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
+// Package CI discovers these Curve tests through desk-session.mjs.
+import './curve-controls-placement.mjs';
+import './curve-legend.mjs';
+import './curve-window-caption.mjs';
+
 const { DESK_IDS, GAP_MS, toColumns, visibleDayExtremes, windowDailyMoves } = await import('../public/joe/history-model.js');
 const firstDay = Date.parse('2026-10-10T12:00:00Z');
 const at = day => firstDay + day * 864e5;
