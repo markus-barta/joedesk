@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { body, close, iso, MIN, point, SNAP, words } from './fixtures/account-fixtures.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
+// Package discovery for the offline Account companion. Chrome runs separately.
+import './account-daily-gaps.mjs';
 
 const { acceptAccountHistory, dailyChanges, emptySeries, withLive } = await import('../public/joe/account-model.js');
 const { windowHtml } = await builders('account.js', ['windowHtml']);

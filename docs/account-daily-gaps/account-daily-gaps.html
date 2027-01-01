@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Account · Daily changes across a gap | JoeDesk</title>
+<style>
+  :root {
+    --ink: #172f32;
+    --muted: #516568;
+    --rule: #d6dfdb;
+    --teal: #075e55;
+    --wash: #e7f4ef;
+    --loss: #ab3832;
+    --gap: #895014;
+  }
+  * { box-sizing: border-box }
+  body {
+    margin: 0;
+    background: #f5f6f1;
+    color: var(--ink);
+    font: 16px/1.45 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  main { width: min(1100px, 94%); margin: auto; padding: 16px 0 }
+  h1, h2, p { margin: 0 }
+  h1 { margin: 18px 0 8px; font: bold clamp(2rem, 4vw, 3.35rem)/1.08 Georgia, serif; letter-spacing: -.035em }
+  #question { display: inline-block }
+  h2 { font-size: 1.16rem; letter-spacing: -.025em }
+  svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+  .line, .brand, button { display: flex; align-items: center; gap: 8px }
+  .line { justify-content: space-between; flex-wrap: wrap }
+  header { padding-bottom: 12px; border-bottom: 1px solid #becdc7 }
+  .brand { font-size: 1.08rem; letter-spacing: -.02em }
+  .brand svg { color: var(--teal) }
+  .brand b { padding-right: 12px; margin-right: 3px; border-right: 1px solid #adbdb7 }
+  .tag { background: #e3ebe5; padding: 5px 10px; border-radius: 6px; font-size: .82rem; font-weight: 600 }
+  #answer { max-width: 97ch; font-size: 1.07rem; text-wrap: pretty }
+  .controls { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px 24px; align-items: center; margin: 18px 0 16px }
+  .label { font-size: .88rem; font-weight: 700 }
+  #windows, #readings { grid-row: 2 }
+  .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px }
+  button {
+    justify-content: center;
+    font: inherit;
+    font-size: .9rem;
+    font-weight: 600;
+    color: var(--ink);
+    background: #fff;
+    border: 1px solid #bbc9c4;
+    border-radius: 7px;
+    min-height: 46px;
+    padding: 6px 10px;
+    cursor: pointer;
+    line-height: 1.25;
+  }
+  button:hover:enabled { border-color: var(--teal); box-shadow: inset 0 0 0 1px var(--teal) }
+  button[aria-pressed=true]:enabled { background: var(--teal); border-color: var(--teal); color: white }
+  .choices button[aria-pressed=true] { text-decoration: underline; text-underline-offset: 4px }
+  button:focus-visible { outline: 3px solid #234fce; outline-offset: 2px; position: relative; z-index: 1 }
+  #reset { background: transparent; padding-inline: 16px; grid-area: 2 / 3 }
+  .sheet { display: grid; grid-template-columns: 1.16fr 1fr; gap: 18px; align-items: start }
+  section { background: white; border: 1px solid var(--rule); border-radius: 14px; padding: 18px 22px }
+  .trace { grid-row: span 2 }
+  .small, .note, footer, th { font-size: .88rem; color: var(--muted) }
+  .note { margin-top: 6px }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0 }
+  th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--rule) }
+  th { font-weight: 600 }
+  tbody th { color: inherit; height: 59px }
+  td:nth-child(2), thead th:nth-child(2) { text-align: right; white-space: nowrap }
+  td:last-child, thead th:last-child { padding-left: 16px; width: 46% }
+  td:last-child { font-size: .9rem; color: var(--muted) }
+  time { white-space: nowrap }
+  .mark { display: block; font-size: .78rem; font-weight: 700 }
+  .edge { background: var(--wash) }
+  .edge th { box-shadow: inset 3px 0 var(--teal) }
+  .edge .mark { color: var(--teal) }
+  .missing td:nth-child(2) {
+    background: repeating-linear-gradient(130deg, #fff8e9 0 6px, #f8edda 6px 8px);
+    color: var(--gap); font-size: .9rem; font-weight: 600; white-space: normal;
+  }
+  .gain { color: var(--teal) }
+  .loss { color: var(--loss) }
+  .pair { justify-content: space-between; width: 100%; gap: 3px }
+  .pair[data-state="gap"] { border-style: dashed; color: var(--gap) }
+  .pair[aria-pressed=true]:enabled b { color: inherit }
+  .pair:disabled { border-color: transparent; background: transparent; color: var(--muted); cursor: default }
+  .pair span { font-weight: 500 }
+  .pair b { white-space: nowrap }
+  #detail { background: var(--wash); padding: 12px 14px; border-radius: 8px; font-size: .92rem }
+  #detail b { display: block; margin-bottom: 3px }
+  #result { margin: 10px 0 0; display: flex; align-items: baseline; gap: 12px; font-size: 1.1rem; font-weight: 600 }
+  #amount { font-size: 2.15rem; letter-spacing: -.02em }
+  #balance { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: .93rem }
+  #counts { font-weight: 600 }
+  #extremes p { display: grid; grid-template-columns: 1fr auto; margin: 10px 0; align-items: center }
+  #extremes .small { display: block }
+  #extremes p > span:last-child { text-align: right }
+  #averages, #cadence { font-size: .92rem; text-wrap: balance }
+  #averages { border-top: 1px solid var(--rule); padding-top: 12px }
+  #cadence { margin-top: 5px }
+  #explanation { margin-top: 10px }
+  footer { margin-top: 12px; display: flex; align-items: flex-start; gap: 9px }
+  footer svg { margin-top: 1px }
+  [hidden] { display: none }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  @media (max-width: 1000px) {
+    .sheet { grid-template-columns: 1.1fr 1fr; gap: 12px }
+    section { padding: 16px }
+    .controls { column-gap: 12px }
+    .choices button { padding-inline: 3px }
+    .pair { flex-direction: column; font-size: .85rem }
+    td:last-child, thead th:last-child { width: 32%; padding-left: 8px }
+  }
+  @media (max-width: 800px) {
+    main { width: min(94%, 600px); padding-top: 14px }
+    .sheet { display: flex; flex-direction: column; align-items: stretch }
+    .range { order: -1 }
+    .controls { grid-template-columns: 1fr auto; margin: 12px 0 16px }
+    .choices { grid-column: 1 / -1 }
+    #readings { grid-row: 4 }
+    #reading-label { grid-row: 3; margin-top: 6px }
+    #reset { grid-area: 1 / 2; padding-inline: 10px }
+    .pair { flex-direction: row }
+    td:last-child, thead th:last-child { width: 44% }
+  }
+  @media (max-width: 500px) {
+    .brand { font-size: .94rem; gap: 6px }
+    .brand b { padding-right: 8px; margin-right: 1px }
+    .tag { font-size: .74rem; padding: 4px 6px }
+    h1 { margin-top: 16px; text-wrap: balance }
+    #answer { font-size: .97rem }
+    button { font-size: .83rem }
+    section { padding: 14px 12px }
+    th, td { font-size: .84rem; padding: 5px }
+    .pair { flex-direction: column; padding: 5px 2px }
+    td:last-child, thead th:last-child { width: 34%; padding-left: 5px }
+    .small, .note, .missing td:nth-child(2), td:last-child { font-size: .82rem }
+    #amount { font-size: 1.85rem }
+    #averages b { white-space: nowrap }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="line">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="2" y="4" width="20" height="18" rx="4"/><path d="M7 2v4m10-4v4M2 9h20M7 13h1m8 0h1M7 17h1m3.5 0h1m3.5 0h1"/>
+      </svg>
+      <b>JoeDesk</b> Account
+    </div>
+    <span class="tag">Synthetic paper data</span>
+  </header>
+  <h1>Down <span class="loss" id="fall">€40</span> with <span id="question">2 up and 0 down?</span></h1>
+  <p id="answer">The range compares the first and last closes. It includes a €70 fall from 24 to 26 Oct. With no reading on 25 Oct, we can’t split that fall by day. Only two gains totalling €30 appear in Daily changes.</p>
+
+  <div class="controls" id="controls" hidden>
+    <div class="label" id="window-label">Visible window · Oct 2026</div>
+    <div class="choices" id="windows" role="group" aria-labelledby="window-label">
+      <button data-window="23-27">23–27 Oct</button>
+      <button data-window="23-26">23–26 Oct</button>
+      <button data-window="24-27">24–27 Oct</button>
+    </div>
+    <div class="label" id="reading-label">Sunday, 25 Oct</div>
+    <div class="choices" id="readings" role="group" aria-labelledby="reading-label">
+      <button data-reading="missing">No reading</button>
+      <button data-reading="cash">€42 cash only</button>
+      <button data-reading="exact">€1,000 equity</button>
+    </div>
+    <button id="reset">
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+      Reset
+    </button>
+  </div>
+  <noscript><p class="note">This example shows 23–27 October 2026. Enable JavaScript to change the window or the Sunday reading.</p></noscript>
+
+  <div class="sheet">
+    <section class="trace">
+      <div class="line"><h2>Trace a day</h2><span class="small">20:00 Vienna · Oct 2026</span></div>
+      <p class="note"><span id="hint" hidden>Select a pair. </span>Both closes must be exact, on consecutive dates in the window.</p>
+      <table>
+        <caption class="sr">Daily changes between consecutive Vienna dates</caption>
+        <thead><tr><th scope="col">Vienna date</th><th scope="col">Equity</th><th scope="col">Daily pair</th></tr></thead>
+        <tbody>
+          <tr id="day23">
+            <th scope="row"><time datetime="2026-10-23T20:00:00+02:00">Fri 23 Oct</time><span class="mark"></span></th>
+            <td>€&nbsp;1.000,00</td><td id="first">Window start</td>
+          </tr>
+          <tr id="day24">
+            <th scope="row"><time datetime="2026-10-24T20:00:00+02:00">Sat 24 Oct</time><span class="mark"></span></th>
+            <td>€&nbsp;1.020,00</td>
+            <td><button class="pair" disabled><span>23–24 Oct</span><b class="gain">+€&nbsp;20,00</b></button></td>
+          </tr>
+          <tr id="day25" class="missing">
+            <th scope="row"><time datetime="2026-10-25T20:00:00+01:00">Sun 25 Oct</time><span class="mark"></span></th>
+            <td id="sunday">No reading</td>
+            <td><button class="pair" data-state="gap" disabled><span>24–25 Oct</span><b>Gap</b></button></td>
+          </tr>
+          <tr id="day26" class="edge">
+            <th scope="row"><time datetime="2026-10-26T20:00:00+01:00">Mon 26 Oct</time><span class="mark">From</span></th>
+            <td>€&nbsp;950,00</td>
+            <td><button class="pair" data-state="gap" disabled><span>25–26 Oct</span><b>Gap</b></button></td>
+          </tr>
+          <tr id="day27" class="edge">
+            <th scope="row"><time datetime="2026-10-27T20:00:00+01:00">Tue 27 Oct</time><span class="mark">To</span></th>
+            <td>€&nbsp;960,00</td>
+            <td><button class="pair" disabled><span>26–27 Oct</span><b class="gain">+€&nbsp;10,00</b></button></td>
+          </tr>
+        </tbody>
+      </table>
+      <div id="detail">
+        <b id="pair-title">26–27 Oct · Counted</b>
+        <span id="pair-math">€&nbsp;960,00 − €&nbsp;950,00 = +€&nbsp;10,00 (+1,05&nbsp;%)</span>
+      </div>
+    </section>
+    <section class="range">
+      <div class="line"><h2>Visible window</h2><span id="dates">23 Oct – 27 Oct</span></div>
+      <p class="loss" id="result"><strong id="amount">−€40,00</strong> <span id="percent">−4,00&nbsp;%</span></p>
+      <div class="line">
+        <p id="equation">€&nbsp;960,00 − €&nbsp;1.000,00 = −€&nbsp;40,00</p>
+        <span class="small" id="values">4 daily values</span>
+      </div>
+      <div id="balance">
+        <p class="line">Measured days <b id="total" class="gain">+€&nbsp;30,00</b></p>
+        <p class="line" id="gap">Gap · 24–26 Oct <b class="loss">−€&nbsp;70,00</b></p>
+      </div>
+    </section>
+    <section>
+      <div class="line"><h2>Daily changes</h2><span id="counts">2 up · 0 down</span></div>
+      <div id="extremes">
+        <p><span>Best day <span class="small">24 Oct 2026</span></span> <span><b class="gain">+€&nbsp;20,00</b> <span class="small">+2,00&nbsp;%</span></span></p>
+        <p><span>Worst day <span class="small">27 Oct 2026</span></span> <span><b class="gain">+€&nbsp;10,00</b> <span class="small">+1,05&nbsp;%</span></span></p>
+      </div>
+      <p id="averages">Average up day <b class="gain">+€&nbsp;15,00</b></p>
+      <p id="cadence">Up 2 of 2 days</p>
+      <p class="note" id="explanation">Worst day means the smallest measured change. Both were gains, and the gap breaks the run.</p>
+    </section>
+  </div>
+  <footer>
+    <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+    <p><b>Vienna’s clock change.</b> The 20:00 closes shift from 18:00 UTC on 23–24 Oct to 19:00 UTC on 25–27 Oct. Saturday and Sunday are consecutive dates, so an exact Sunday close counts even though the readings are 25 hours apart.</p>
+  </footer>
+  <p id="status" role="status" aria-live="polite" aria-atomic="true" class="sr"></p>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const abs = value => value < 0n ? -value : value;
+const sign = value => value < 0n ? '−' : '+';
+const tone = value => value < 0n ? 'loss' : 'gain';
+const rounded = (value, divisor) => (abs(value) + divisor / 2n) / divisor * (value < 0n ? -1n : 1n);
+const digits = value => `${(abs(value) / 100n).toLocaleString('de-DE')},${String(abs(value) % 100n).padStart(2, '0')}`;
+const money = (cents, signed = false) => (signed ? sign(cents) : '') + '€\u00a0' + digits(cents);
+const percent = ({ change, start }) => sign(change) + digits(rounded(change * 10000n, start)) + '\u00a0%';
+const equation = ({ start, end, change }) => `${money(end)} − ${money(start)} = ${money(change, true)}`;
+const move = (start, end) => ({ start, end, change: end - start });
+const sum = pairs => pairs.reduce((total, pair) => total + pair.change, 0n);
+
+// The five keys are Vienna dates within October 2026. A calendar step here
+// is one date, including the 25-hour step. All amounts are integer cents.
+const dates = [23, 24, 25, 26, 27];
+function calculate(windowKey, reading) {
+  const [from, to] = windowKey.split('-').map(Number);
+  const equity = { 23: 100000n, 24: 102000n, 25: reading === 'exact' ? 100000n : null, 26: 95000n, 27: 96000n };
+  const pairs = dates.slice(1).map(day => {
+    if (day - 1 < from || day > to) return { day, state: 'outside' };
+    const start = equity[day - 1], end = equity[day];
+    if (start === null || end === null) return { day, state: 'gap' };
+    return { day, state: 'counted', ...move(start, end) };
+  });
+  const counted = pairs.filter(pair => pair.state === 'counted');
+  const up = counted.filter(pair => pair.change > 0n);
+  const down = counted.filter(pair => pair.change < 0n);
+  const best = counted.reduce((a, b) => a.change >= b.change ? a : b);
+  const worst = counted.reduce((a, b) => a.change <= b.change ? a : b);
+  let run = 1;
+  for (let i = counted.length - 1; i > 0; i--) {
+    const a = counted[i - 1], b = counted[i];
+    if (a.day + 1 !== b.day || sign(a.change) !== sign(b.change)) break;
+    run++;
+  }
+  return { from, to, equity, pairs, counted, up, down, best, worst, run, range: move(equity[from], equity[to]) };
+}
+
+function showWindow({ from, to, range, equity, counted, up, down }, reading) {
+  const fall = equity[24] - equity[26];
+  const gains = up.length === 2 ? `two gains totalling €${sum(up) / 100n} appear` : `one gain of €${sum(up) / 100n} appears`;
+  const cause = reading === 'cash' ? 'The €42 on 25 Oct is cash only. Without an equity close' : 'With no reading on 25 Oct';
+  byId('fall').textContent = `€${abs(range.change) / 100n}`;
+  byId('question').textContent = `${up.length} up and ${down.length} down?`;
+  byId('answer').textContent = reading === 'exact'
+    ? `Sunday’s €1,000 equity close splits the €${fall / 100n} fall from 24 to 26 Oct into €${abs(down[0].change) / 100n} on Sunday and €${abs(down[1].change) / 100n} on Monday. Every pair inside the window counts.`
+    : `The range compares the first and last closes. It includes a €${fall / 100n} fall from 24 to 26 Oct. ${cause}, we can’t split that fall by day. Only ${gains} in Daily changes.`;
+  byId('dates').textContent = `${from} Oct – ${to} Oct`;
+  byId('amount').textContent = money(range.change, true).replace('\u00a0', '');
+  byId('percent').textContent = percent(range);
+  byId('equation').textContent = equation(range);
+  const values = dates.filter(day => day >= from && day <= to && equity[day] !== null);
+  byId('values').textContent = values.length + ' daily values';
+  const total = sum(counted);
+  byId('total').textContent = money(total, true);
+  byId('total').className = tone(total);
+  byId('gap').hidden = equity[25] !== null;
+  byId('gap').innerHTML = byId('gap').hidden ? '' : `Gap · 24–26 Oct <b class="loss">${money(-fall, true)}</b>`;
+}
+
+function showDaily({ counted, best, worst, up, down, run }) {
+  const extreme = (label, pair) => `<p><span>${label} <span class="small">${pair.day} Oct 2026</span></span>
+    <span><b class="${tone(pair.change)}">${money(pair.change, true)}</b> <span class="small">${percent(pair)}</span></span></p>`;
+  const average = (name, group) => {
+    const mean = rounded(sum(group), BigInt(group.length));
+    return `Average ${name} day <b class="${tone(mean)}">${money(mean, true)}</b>`;
+  };
+  const single = counted.length === 1;
+  byId('counts').textContent = `${up.length} up · ${down.length} down`;
+  byId('extremes').innerHTML = single ? extreme('Best and worst day', best) : extreme('Best day', best) + extreme('Worst day', worst);
+  byId('averages').hidden = byId('cadence').hidden = single;
+  byId('averages').innerHTML = single ? '' : average('up', up) + (down.length ? ' · ' + average('down', down) : '');
+  const direction = counted.at(-1).change < 0n ? 'down' : 'up';
+  const streak = run > 1 ? ` · ${run} ${direction} in a row` : '';
+  byId('cadence').textContent = single ? '' : `Up ${up.length} of ${counted.length} days${streak}`;
+  byId('explanation').textContent = single ? 'Only one pair counts. It supplies both extremes, with no average or run.'
+    : !down.length ? 'Worst day means the smallest measured change. Both were gains, and the gap breaks the run.'
+    : 'Each percentage uses the previous close. A run needs consecutive moves in the same direction at the end of the window.';
+}
+
+function showPairs({ from, to, equity, pairs }, reading, selected) {
+  const sunday = reading === 'cash' ? 'Cash only' : 'No reading';
+  byId('sunday').textContent = equity[25] === null ? sunday : money(equity[25]);
+  byId('day25').classList.toggle('missing', equity[25] === null);
+  byId('first').textContent = from === 23 ? 'Window start' : '';
+  for (const day of dates) {
+    const row = byId('day' + day);
+    const marker = day === selected - 1 ? 'From' : day === selected ? 'To' : '';
+    row.classList.toggle('edge', Boolean(marker));
+    row.querySelector('.mark').textContent = day < from || day > to ? 'Outside' : marker;
+  }
+  for (const pair of pairs) {
+    const button = byId('day' + pair.day).querySelector('button');
+    button.setAttribute('data-state', pair.state);
+    button.toggleAttribute('disabled', pair.state === 'outside');
+    button.setAttribute('aria-pressed', pair.day === selected);
+    const result = button.querySelector('b');
+    result.textContent = pair.state === 'counted' ? money(pair.change, true) : pair.state === 'gap' ? 'Gap' : 'Outside';
+    result.className = pair.state === 'counted' ? tone(pair.change) : '';
+  }
+  const pair = pairs.find(p => p.day === selected);
+  const counted = pair.state === 'counted';
+  byId('pair-title').textContent = `${selected - 1}–${selected} Oct · ${counted ? 'Counted' : 'Not counted'}`;
+  byId('pair-math').textContent = counted ? `${equation(pair)} (${percent(pair)})`
+    : reading === 'cash' ? '25 Oct has no equity close. The €42 cash balance cannot replace it.'
+    : 'With no reading on 25 Oct, we can only measure the change from 24 to 26 Oct.';
+}
+
+let windowKey, reading, selected;
+function render() {
+  const data = calculate(windowKey, reading);
+  if (selected <= data.from || selected > data.to) selected = data.counted.at(-1).day;
+  for (const button of document.querySelectorAll('[data-window]')) button.setAttribute('aria-pressed', button.dataset.window === windowKey);
+  for (const button of document.querySelectorAll('[data-reading]')) button.setAttribute('aria-pressed', button.dataset.reading === reading);
+  showWindow(data, reading);
+  showDaily(data);
+  showPairs(data, reading, selected);
+  const sunday = reading === 'cash' ? '€42 cash only, no equity close' : byId('sunday').textContent;
+  byId('status').textContent = [byId('dates').textContent, '25 Oct ' + sunday,
+    'Range ' + byId('amount').textContent + ' ' + byId('percent').textContent,
+    'Daily changes ' + byId('counts').textContent, byId('pair-title').textContent, byId('pair-math').textContent].join('. ');
+}
+function reset() {
+  windowKey = '23-27';
+  reading = 'missing';
+  selected = 27;
+  render();
+}
+for (const button of document.querySelectorAll('[data-window]')) button.onclick = () => { windowKey = button.dataset.window; render(); };
+for (const button of document.querySelectorAll('[data-reading]')) button.onclick = () => { reading = button.dataset.reading; render(); };
+for (const day of dates.slice(1)) byId('day' + day).querySelector('button').onclick = () => { selected = day; render(); };
+byId('reset').onclick = reset;
+reset();
+byId('controls').hidden = byId('hint').hidden = false;
+</script>
+</body>
+</html>
