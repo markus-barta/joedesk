@@ -4,8 +4,8 @@ import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { body, close, ctxFor, HOUR, iso, MIN, point, SNAP, words } from './fixtures/account-fixtures.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
-const { acceptAccountHistory, windowFigures } = await import('../public/joe/account-model.js');
-const { maxDrawdownHtml } = await builders('account.js', ['maxDrawdownHtml']);
+const { acceptAccountHistory, windowFigures, windowSummary, withLive } = await import('../public/joe/account-model.js');
+const { maxDrawdownHtml, drawdownDetails } = await builders('account.js', ['maxDrawdownHtml', 'drawdownDetails']);
 const snapshots = (...amounts) => acceptAccountHistory(body(amounts.map((amount, i) => point(SNAP + i * MIN, amount)), [])).short;
 const drawdown = (s, shown = [-Infinity, Infinity]) => windowFigures(s, shown).maxDrawdown;
 const figure = s => htmlDocument(maxDrawdownHtml(drawdown(s)));
@@ -108,4 +108,117 @@ test('the reserved hero line follows daily closes, snapshots and the live value 
   assert.equal(render(ctx), '−12,50 % · −€ 4.000,00');
   assert.equal(render(ctxFor({ mutate: data => { data.brokerAccount.equity.amount = '32000'; } })), '0,00 % · € 0,00');
   assert.equal(read.mock.callCount(), 1);
+});
+
+const full = [-Infinity, Infinity];
+const detailed = (s, shown = full) => windowFigures(s, shown, { intervals: true });
+const pair = (peak, trough) => ({ peak, trough });
+const both = (peak, trough) => ({ maxDrawdown: pair(peak, trough), biggestDrop: pair(peak, trough) });
+const neither = { maxDrawdown: null, biggestDrop: null };
+const explanation = (s, stats = detailed(s)) => htmlDocument(drawdownDetails(s, stats))
+  .querySelectorAll('p').map(p => words(p.textContent)).join(' ');
+
+test('Account drawdown times keep two different falls through recovery without changing the original results', () => {
+  const start = Date.parse('2026-10-14T08:00:00Z');
+  const points = ['100', '50', '300', '240', '400', '390'].map((amount, i) => point(start + 10 * i * MIN, amount));
+  const s = withLive(acceptAccountHistory(body(points, [])).short, { t: SNAP, observedAt: iso(SNAP - 3000), amount: '390' });
+  const { intervals, ...figures } = detailed(s);
+  assert.deepEqual(intervals, { maxDrawdown: pair(0, 1), biggestDrop: pair(2, 3) });
+  assert.deepEqual(figures, {
+    summary: { count: 7, high: { t: s.t[4], u: units('400') }, low: { t: s.t[1], u: units('50') },
+      drawdown: { change: units('-60'), pct: -2000n } },
+    maxDrawdown: { change: units('-50'), pct: -5000n },
+    fromHigh: { t: SNAP, highAt: s.t[4], change: units('-10'), pct: -250n },
+  });
+  assert.deepEqual(windowFigures(s, full), figures);
+  assert.deepEqual(windowSummary(s, full), figures.summary);
+  const text = explanation(s);
+  assert.match(text, /Peak to trough \(Vienna time\) Max drawdown 14 Oct 2026, 10:00 to 10:10 Biggest drop 14 Oct 2026, 10:20 to 10:30/);
+  assert.match(text, /largest percentage fall from a positive high.*same fall.*Biggest drop ranks falls by euros/);
+});
+
+test('Account drawdown times retain the first equal peaks, troughs, euro falls and ratios', () => {
+  const tied = snapshots('100', '100', '50', '50', '100', '50', '200', '150', '200');
+  assert.deepEqual(detailed(tied).intervals, both(0, 2));
+  assert.deepEqual(detailed(tied, [tied.t[1], Infinity]).intervals, both(1, 2));
+  assert.equal(detailed(tied).fromHigh.change, 0n);
+  assert.deepEqual(detailed(snapshots('100', '90', '100', '50', '200', '100')).intervals,
+    { maxDrawdown: pair(0, 3), biggestDrop: pair(4, 5) });
+});
+
+test('Account drawdown times rank tiny differences before percentage rounding or loss of drawing precision', () => {
+  const s = snapshots('100', '90', '200', '179.99999999', '400', '360');
+  assert.deepEqual(detailed(s).intervals, { maxDrawdown: pair(2, 3), biggestDrop: pair(4, 5) });
+  const tiny = snapshots('123456789012345678901.00000001', '123456789012345678901.00000003',
+    '123456789012345678901.00000002', '123456789012345678901.00000001');
+  assert.equal(new Set(tiny.v).size, 1);
+  assert.deepEqual(detailed(tiny).intervals, both(1, 3));
+  assert.deepEqual(detailed(tiny).maxDrawdown, { change: -2n, pct: 0n });
+  assert.doesNotMatch(explanation(tiny), /No fall/);
+});
+
+test('Account drawdown times use inclusive edges and skip missing or inexact rows across a gap', () => {
+  const s = snapshots('900', '120', null, '800', '1', '80', '0');
+  s.u[3] = null;
+  s.v[4] = NaN;
+  s.t[5] += HOUR;
+  s.t[6] += HOUR;
+  for (const shown of [[s.t[1], s.t[5]], [s.t[0] + 1, s.t[6] - 1]]) {
+    const stats = detailed(s, shown);
+    assert.equal(stats.summary.count, 2);
+    assert.deepEqual(stats.intervals, both(1, 5));
+  }
+  for (const shown of [[s.t[1] + 1, s.t[5]], [s.t[1], s.t[5] - 1], [s.t[2], s.t[4]], [NaN, Infinity], null]) {
+    const stats = detailed(s, shown);
+    assert.deepEqual(stats.intervals, neither);
+    assert.match(explanation(s, stats), /Both drops need two exact values/);
+    assert.doesNotMatch(explanation(s, stats), /\d{4}|\d\d:\d\d/);
+  }
+  assert.equal(explanation(s, null), explanation(snapshots()));
+});
+
+test('Account drawdown times distinguish no fall from an unavailable percentage and keep real euro drops', () => {
+  for (const s of [snapshots('5', '5'), snapshots('1', '2', '3')]) {
+    assert.deepEqual(detailed(s).intervals, neither);
+    assert.match(explanation(s), /Max drawdown No fall Biggest drop No fall/);
+  }
+  for (const high of ['0', '-1']) {
+    const s = snapshots(high, '-5', '2');
+    const stats = detailed(s);
+    assert.deepEqual(stats.intervals, { maxDrawdown: null, biggestDrop: pair(0, 1) });
+    assert.equal(stats.summary.drawdown.pct, null);
+    assert.match(explanation(s), /Max drawdown Needs a positive high and a later value Biggest drop 14 Oct 2026, \d\d:\d\d to \d\d:\d\d/);
+  }
+  const mixed = snapshots('0', '-10', '2', '-1');
+  assert.deepEqual(detailed(mixed).intervals, { maxDrawdown: pair(2, 3), biggestDrop: pair(0, 1) });
+  const rising = snapshots('0', '-10', '2', '3');
+  assert.deepEqual(detailed(rising).intervals, { maxDrawdown: null, biggestDrop: pair(0, 1) });
+  assert.match(explanation(rising), /Max drawdown No fall Biggest drop 14 Oct 2026/);
+});
+
+test('Account drawdown times show Vienna years across midnight and disambiguate both 02:30 instants', () => {
+  for (const [from, to, expected] of [
+    ['2025-12-31T22:59:00Z', '2025-12-31T23:01:00Z', '31 Dec 2025, 23:59 to 1 Jan 2026, 00:01'],
+    ['2026-10-25T00:30:00Z', '2026-10-25T01:30:00Z', '25 Oct 2026, 02:30 CEST to 02:30 CET'],
+    ['2026-10-25T00:30:12Z', '2026-10-25T00:30:42Z', '25 Oct 2026, 02:30:12 CEST to 02:30:42 CEST'],
+    ['2026-10-25T01:30:12.020Z', '2026-10-25T01:30:12.021Z', '25 Oct 2026, 02:30:12.020 CET to 02:30:12.021 CET'],
+  ]) {
+    const { short } = acceptAccountHistory(body([point(Date.parse(from), '40'), point(Date.parse(to), '20')], []));
+    assert.deepEqual(detailed(short).intervals, both(0, 1));
+    assert.ok(explanation(short).includes(`Max drawdown ${expected} Biggest drop ${expected}`));
+  }
+});
+
+test('Account drawdown times use sparse recorded dates and replace the live Vienna day before ranking', () => {
+  const { daily } = acceptAccountHistory(body([], [
+    close('2025-12-29', '2025-12-29T20:00:00.000Z', '200'),
+    close('2026-01-01', '2025-12-31T23:10:00.000Z', '300'),
+  ]));
+  const live = withLive(daily, { t: Date.parse('2026-01-01T23:00:02Z'), observedAt: '2026-01-01T22:59:59.000Z', amount: '150' });
+  assert.deepEqual(detailed(daily).intervals, neither);
+  assert.deepEqual(detailed(live).intervals, both(0, 1));
+  assert.deepEqual(detailed(live).maxDrawdown, { change: units('-50'), pct: -2500n });
+  const text = explanation(live);
+  assert.match(text, /Vienna dates\) Max drawdown 29 Dec 2025 to 1 Jan 2026 Biggest drop 29 Dec 2025 to 1 Jan 2026/);
+  assert.doesNotMatch(text, /\d\d:\d\d|2 Jan/);
 });

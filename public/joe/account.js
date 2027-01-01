@@ -6,7 +6,7 @@
 // History's natural input and, on wider screens, an overview strip.
 // Read-only: nothing here can trade, and kept holdings are never actionable.
 import { $, $$, icon, scopeInfo, setTermDetails, term, bn, statePhrase, patch, dashWords, moneyNoWrap, NOT_EXACT } from './ui.js';
-import { esc, money, digits, dayDM, dayDDM, dayFull, localDay, viennaTimeHM, age, MINUS, NB, cashAmount } from './format.js';
+import { esc, money, digits, dayDM, dayDDM, dayFull, localDay, viennaTimeHM, timeHMS, age, MINUS, NB, cashAmount } from './format.js';
 import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
 import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
@@ -636,6 +636,29 @@ function maxDrawdownHtml(point) {
   const tone = point.change < 0n ? ' loss' : '';
   return `${windowFigure(windowPct(point), tone)} · ${windowFigure(windowMoney(point.change), tone)}`;
 }
+function drawdownDetails(series, stats) {
+  const definition = '<p>Max drawdown is the largest percentage fall from a positive high to a later value in the visible window. The euro amount shows the same fall. Biggest drop ranks falls by euros.</p>';
+  if (!stats?.summary.drawdown) return '<p>Both drops need two exact values in this window.</p>' + definition;
+  const interval = ({ peak, trough }) => {
+    if (series.day) return `${startDate(series.day[peak])} to ${startDate(series.day[trough])}`;
+    const from = new Date(series.t[peak]).toISOString(), to = new Date(series.t[trough]).toISOString();
+    const endDay = localDay(from) === localDay(to) ? '' : `${windowDate(to)}, `;
+    // Two snapshots can share a minute. Keep the repeated-hour suffix
+    // after any seconds or milliseconds needed to tell them apart.
+    const time = at => {
+      const hm = viennaTimeHM(at);
+      if (from.slice(0, 16) !== to.slice(0, 16)) return hm;
+      const fraction = from.slice(0, 19) === to.slice(0, 19) ? at.slice(19, -1) : '';
+      return timeHMS(at) + fraction + hm.slice(5);
+    };
+    return `${windowDate(from)}, ${time(from)} to ${endDay}${time(to)}`;
+  };
+  const { maxDrawdown, biggestDrop } = stats.intervals;
+  const heading = maxDrawdown || biggestDrop ? `<p>Peak to trough (Vienna ${series.day ? 'dates' : 'time'})</p>` : '';
+  const relative = maxDrawdown ? interval(maxDrawdown) : stats.maxDrawdown ? 'No fall' : 'Needs a positive high and a later value';
+  return `${heading}<p><b>Max drawdown</b> ${esc(relative)}</p>
+    <p><b>Biggest drop</b> ${esc(biggestDrop ? interval(biggestDrop) : 'No fall')}</p>${definition}`;
+}
 function cadenceHtml({ up, days, streak }) {
   const run = streak.count < 2 ? '' : ` · ${streak.count} ${streak.direction} in a row`;
   return `<span id="acctCadence" class="ink2" style="flex-basis:100%">Up ${up} of ${days} days${run}</span>`;
@@ -716,10 +739,11 @@ function syncWindowParts() {
   if (!ctx) return;
   const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
   const series = last.series ?? seriesFor(source, null), clock = Date.parse(ctx.now), now = Number.isFinite(clock) ? clock : null;
-  const stats = AS.shown && M.windowFigures(series, AS.shown);
+  const stats = AS.shown && M.windowFigures(series, AS.shown, { intervals: true });
   // Keep the row's height even before there is a chart window to describe.
   $('#acctMaxDrawdown > span')?.toggleAttribute('hidden', !stats);
   patch($('#acctDrawdownValue'), maxDrawdownHtml(stats?.maxDrawdown));
+  setTermDetails($('#acctMaxDrawdown .term'), drawdownDetails(series, stats));
   // Keep the phone disclosure open across range changes and live updates.
   const open = $('#acctDays')?.open, daily = source === 'daily' ? series : seriesFor('daily', last.live);
   if (patch($('#acctWindow'), stats ? windowHtml(series, AS.shown, daily, phone(), stats) : emptyWindow) && open) {
@@ -1256,7 +1280,6 @@ export function initAccount() {
   const root = $('#acctHero');
   if (!root) return;
   root.innerHTML = accountSkeleton();
-  setTermDetails($('#acctMaxDrawdown .term'), '<p>Max drawdown is the largest percentage fall from a positive high to a later value in the visible window. The euro amount shows the same fall. Biggest drop ranks falls by euros.</p>');
   watchSizes();
   // The board's own read-only hooks: read the account history now, and
   // whether a worker reads it (the browser budget checks both).
