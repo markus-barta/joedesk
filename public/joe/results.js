@@ -473,11 +473,16 @@ function tradePeriodProblem(view, per) {
   return '';
 }
 
-function tradeScope(desks, per, start) {
+function tradeScope(desks, per, start, today) {
+  // Use the same Vienna window as the report, even in a week that ends next year.
+  const end = M.compareDates(per.end, today) > 0 ? today : per.end;
+  const showYear = M.ymOf(start)[0] !== M.ymOf(end)[0];
+  let label = per.lab;
+  if (per.p === 'all' && showYear) label = `All time · since ${startText(start)}`;
   // A midyear start supersedes the period label's “since 1 Jan”.
-  if (per.p === 'ytd' && start !== per.start) return `${whoOf(desks)} · ${M.ymOf(start)[0]} · tracked from ${M.fmtDM(start)}`;
-  const from = start === per.start ? '' : ` · tracking from ${M.fmtDay(start)}`;
-  return `${whoOf(desks)} · ${per.lab}${from}`;
+  else if (per.p === 'ytd' && start !== per.start) label = `${M.ymOf(start)[0]} · tracked from ${M.fmtDM(start)}`;
+  else if (start !== per.start) label += ` · tracking from ${M.fmtDay(start)}`;
+  return { label: `${whoOf(desks)} · ${label}`, showYear };
 }
 
 const tradeGap = () => st('warn', 'Some trades may be missing. Only recorded trades are shown.', 'half');
@@ -515,7 +520,8 @@ function drawTradeReport(panel, read, html) {
   if (!panel.open) { patch(body, ''); return; }
   const { ix, per, desks, today } = tradeRequest;
   const report = read(ix, per, desks, today);
-  patch(body, html(report, tradeScope(desks, per, report.start)));
+  const { label, showYear } = tradeScope(desks, per, report.start, today);
+  patch(body, html(report, label, showYear));
 }
 
 function symbolMoversHtml({ symbols, best, worst, flat, incomplete }, scope) {
@@ -534,9 +540,10 @@ function symbolMoversHtml({ symbols, best, worst, flat, incomplete }, scope) {
     </div>`;
 }
 
-function tradeExtremesHtml({ best, worst }) {
+function tradeExtremesHtml({ best, worst }, showYear) {
   const row = (label, t) => {
-    const closed = `${M.fmtDM(t.date)}${NB}${viennaTimeHM(new Date(t.closedAt).toISOString())}`;
+    const date = showYear ? startText(t.date) : M.fmtDM(t.date);
+    const closed = `${date}${NB}${viennaTimeHM(new Date(t.closedAt).toISOString())}`;
     return `<p><strong>${label}</strong> · ${tradeName(t)} · ${profileAmount(t.units.net)} · ${closed}</p>`;
   };
   return `<section class="trade-comparison trade-head" id="tradeExtremes" aria-label="Best and worst paper trades after fees, Vienna time">
@@ -588,7 +595,7 @@ function tradeOutcomesHtml({ avgWinCents, avgLossCents, winRun, lossRun }) {
 }
 
 function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak,
-  outcomes, tradeExtremes, cadence, sides, byDesk }, scope) {
+  outcomes, tradeExtremes, cadence, sides, byDesk }, scope, showYear = false) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
@@ -606,7 +613,7 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
     </dl>
     ${outcomes ? tradeOutcomesHtml(outcomes) : ''}
     <p>Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
-    ${tradeExtremes ? tradeExtremesHtml(tradeExtremes) : ''}
+    ${tradeExtremes ? tradeExtremesHtml(tradeExtremes, showYear) : ''}
     ${cadence ? dailyCadenceHtml(cadence) : ''}
     ${sides ? sideSplitHtml(sides) : ''}
     ${byDesk ? deskBreakdownHtml(byDesk) : ''}`;
@@ -630,7 +637,7 @@ function renderSymbolFees(view, per, desks, problem) {
   const report = M.feesBySymbol(view.ix, per, desks, view.today);
   if (feePage.key !== key || report.rows.length <= FEE_PAGE_SIZE) resetFeeFind();
   if (feePage.key !== key) { feePage.key = key; feePage.number = 0; }
-  feeTable = { ix: view.ix, scope: tradeScope(desks, per, report.start), report };
+  feeTable = { ix: view.ix, scope: tradeScope(desks, per, report.start, view.today).label, report };
   if (report.rows.length > FEE_PAGE_SIZE && !$('#feeFind')) initFeeFind();
   // A refresh can change the ranking. Never follow a moving target or
   // mark the row that took its place.
