@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "270101075441.0.0",
+    APP_VERSION: "270101134117.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 106,
+    RELEASE_SEQUENCE: 107,
     VERSION_HISTORY: [
+      {
+        version: "270101134117.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-01",
+        title: "Release 107 · #653, #654, #655, #656, #657, #658",
+        changes: [
+          "Release 107: Retry only the P3 signed-out readiness read after navigation (r187-a) (#653). Run 16 Desk and Account Node tests in package CI (r187-b) (#654). Explain daily gaps in a paper Account companion (r187-c) (#655). Index only the eight retained classes in signed-out Node snapshots (r188-a) (#656). Restore 45 signed-out paper display checks in package CI (r188-b) (#657). Show Vienna years in multi-year paper trade reports (r188-c) (#658). The contract set is unchanged.",
+        ],
+      },
       {
         version: "270101075441.0.0",
         versionScheme: "inspr-calver-3",
