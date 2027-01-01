@@ -11,6 +11,12 @@ import { withCleanup } from '../scripts/browser/shots.mjs';
 import { mergeSignedOutShards, prepareSignedOutMerge, parseSignedOutOptions, planSignedOutMatrix, shardSignedOutPlan, signedOutCaseTags } from '../scripts/signed-out-plan.mjs';
 import { nativeAuthShapes, pageFixture, reasons, screens, widths } from './fixtures/signed-out-cases.mjs';
 
+// Package CI discovers these Node-only harness checks through this file.
+import './browser-subset-integrity.mjs';
+import './browser-signed-out-speed.mjs';
+import './browser-signed-out-nav-speed.mjs';
+import './browser-retained-document.mjs';
+
 const endpoints = ['state.json', 'history.json', 'history-continuity.json', 'results.json',
   'fleet-config.json', 'fleet-config/actions.json', 'board-settings.json', 'account-history.json'];
 const subset = planSignedOutMatrix({ mode: 'subset', shapes: nativeAuthShapes, widths, reasons, screens, endpoints });
