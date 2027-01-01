@@ -112,6 +112,156 @@ test('P4 partial calendars and handoffs match standalone reads of each render, i
   assert.equal(moved.outerMoved.at(-1).key, 'slot#0');
 });
 
+function periodHintDriver(page) {
+  const block = script.slice(script.indexOf("if (run('period-hint'))"), script.indexOf("if (run('partial-days'))"));
+  const probes = block.slice(block.indexOf('const fixed ='), block.indexOf('const crop ='));
+  const start = block.indexOf('for (const [period, count]');
+  const loop = block.slice(start, block.indexOf('await selectResults(', start));
+  return runInNewContext(`${layout}
+    ${script.match(/^const DESK_CHOICES = .+$/m)[0]}
+    ${probes}
+    ({ baselineRead, hintRead, chartRead, hintLayoutRead, cropRead, clickDeskAndRead,
+       rectangles: rectSource(fixed), sweep: async (geometry, check) => { ${loop} } })`,
+    { page, click: clickAndPaint, baseline: { seq: 1 }, RES: 'null', viewport: VIEWPORTS[0], tag: 'vm' });
+}
+
+function periodHintPage(failAt) {
+  const events = [], clicks = [], state = { top: 1, hint: null, month: null };
+  const failure = new Error(failAt === 'reply' ? 'Runtime.evaluate: Promise was collected' : failAt);
+  const record = step => { events.push(step); if (step === failAt) throw failure; };
+  const box = { top: 0, left: 4, right: 304, bottom: 36, width: 300, height: 36 };
+  const bounds = { getBoundingClientRect: () => box, getClientRects: () => [box] };
+  const warning = text => text && {
+    ...bounds, textContent: text, previousSibling: { textContent: 'Result ' },
+    getBoundingClientRect: () => ({ ...box, top: 18, height: 18 }),
+    querySelector: key => key === 'svg' && { querySelector: key => key === 'use[href="#i-half"]' },
+  };
+  const context = {
+    document: {
+      createRange: () => ({ ...bounds, selectNodeContents() {} }),
+      getElementById: () => ({ ...bounds, textContent: 'Month', querySelector: () => warning(state.month) }),
+      querySelector(selector) {
+        if (selector === '#curve > svg') { record('chart'); return { outerHTML: `<svg height="${state.top}"/>` }; }
+        if (selector === '#tiles' || selector === '#breakdown') return { textContent: '' };
+        if (selector === '#rheroL .say') {
+          record('sentence');
+          const hint = warning(state.hint);
+          return { ...bounds, parentElement: bounds, firstChild: {}, querySelector: () => hint,
+            textContent: hint ? 'Result ' + hint.textContent : 'Result.' };
+        }
+        return { click() {
+          clicks.push(selector);
+          record('click');
+          queueMicrotask(() => events.push('microtask'));
+        } };
+      },
+    },
+    getComputedStyle: () => ({ lineHeight: '18px', whiteSpace: 'nowrap', color: 'rgb(0,0,0)', backgroundColor: 'rgb(255,255,255)' }),
+    __audit: { rects(keys) {
+      record('geometry');
+      return keys.map((key, i) => ({ key: key + '#0', top: state.top + i, left: 4, width: 300, height: 36 }));
+    } },
+    requestAnimationFrame(fn) {
+      record('request');
+      queueMicrotask(() => { events.push('frame'); fn(); });
+    },
+    setTimeout(fn, ms) {
+      assert.equal(ms, 0);
+      record('timer');
+      queueMicrotask(() => { events.push('task'); state.paint?.(clicks.at(-1)); fn(); });
+    },
+  };
+  const driver = periodHintDriver({
+    async evaluate(source, options) {
+      record('evaluate');
+      assert.equal(options?.retrySafe ?? false, false);
+      const value = await runInNewContext(source, context);
+      record('reply');
+      return structuredClone(value);
+    },
+  });
+  const read = source => structuredClone(runInNewContext(source, context));
+  return { driver, state, read, events, clicks, failure };
+}
+
+test('P4 period-hint baseline, paired reads and 1024 wrap match standalone fields on each render', () => {
+  const { driver, state, read, events } = periodHintPage();
+  const partial = 'incl. 2 partial days';
+  for (const [hint, month] of [[null, null], [partial, partial], [null, partial]]) {
+    Object.assign(state, { hint, month, top: state.top + 1 });
+    const reserve = read(driver.hintRead), geometry = read(driver.rectangles), baselineChart = read(driver.chartRead);
+    assert.equal(reserve.monthHint, month);
+    assert.equal(reserve.contrast, hint ? 21 : null);
+    assert.equal(reserve.hintLine, hint ? 2 : null);
+    events.length = 0;
+    assert.deepEqual(read(driver.baselineRead), { geometry, reserve, baselineChart });
+    assert.deepEqual(events.splice(0), ['geometry', 'sentence', 'chart']);
+    assert.deepEqual(read(driver.hintLayoutRead), [reserve, geometry]);
+    assert.deepEqual(events.splice(0), ['sentence', 'geometry']);
+    assert.deepEqual(read(driver.cropRead({ name: '1024' })), { chart: baselineChart, wrapped: reserve });
+    assert.deepEqual(events.splice(0), ['chart', 'sentence']);
+    assert.deepEqual(read(driver.cropRead({ name: '390' })), { chart: baselineChart });
+    assert.deepEqual(events, ['chart']);
+  }
+});
+
+const hintPaint = ['evaluate', 'click', 'request', 'microtask', 'frame', 'timer', 'task'];
+const periodEvents = [...hintPaint, 'reply'];
+const deskEvents = [...hintPaint, 'sentence', 'geometry', 'reply'];
+
+test('P4 period-hint sweep keeps five separate period paints and one evaluation per desk with all 120 checks', async () => {
+  const { driver, read, state, events, clicks } = periodHintPage();
+  const geometry = read(driver.rectangles);
+  events.length = 0;
+  state.paint = selector => {
+    if (selector.startsWith('#periodSeg')) state.month = state.hint = selector.includes('"day"') ? null : 'incl. 2 partial days';
+  };
+  let checks = 0;
+  await driver.sweep(geometry, (group, name, ok) => {
+    assert.equal(group, 'period-hint');
+    assert.ok(ok, name);
+    checks++;
+  });
+  assert.equal(checks, 120);
+  for (const period of ['month', 'day', 'week', 'ytd', 'all']) {
+    assert.equal(clicks.shift(), `#periodSeg [data-period="${period}"]`);
+    assert.deepEqual(events.splice(0, periodEvents.length), periodEvents);
+    for (const desk of ['all', 'j', 'joe', 'joel']) {
+      assert.equal(clicks.shift(), `#deskSeg [data-desk="${desk}"]`);
+      assert.deepEqual(events.splice(0, deskEvents.length), deskEvents);
+    }
+  }
+  assert.deepEqual([clicks, events], [[], []]);
+});
+
+test('P4 repeated desk clicks read fresh wording and geometry only after the post-paint task', async () => {
+  const { driver, state, read, events, clicks } = periodHintPage();
+  const selector = '#deskSeg [data-desk="joe"]';
+  state.paint = () => { state.top++; state.hint = state.hint ? null : 'incl. 2 partial days'; };
+  for (const top of [2, 3]) {
+    const result = await driver.clickDeskAndRead(selector);
+    assert.deepEqual(events.splice(0), deskEvents);
+    assert.equal(result[0].hint, top === 2 ? 'incl. 2 partial days' : null);
+    assert.equal(result[1][0].top, top);
+    assert.deepEqual(result, [read(driver.hintRead), read(driver.rectangles)]);
+    events.length = 0;
+  }
+  assert.deepEqual(clicks, [selector, selector]);
+});
+
+test('P4 period-hint click, paint, read and lost reply failures reject without replaying the desk action', async () => {
+  const selector = '#deskSeg [data-desk="joel"]';
+  for (const step of ['evaluate', 'click', 'request', 'timer', 'sentence', 'geometry', 'reply']) {
+    const { driver, failure, events, clicks } = periodHintPage(step);
+    await assert.rejects(driver.clickDeskAndRead(selector), error => error === failure);
+    assert.deepEqual(clicks, step === 'evaluate' ? [] : [selector]);
+    const expected = deskEvents.slice(0, deskEvents.indexOf(step) + 1);
+    // The click already queued its microtask when frame registration fails.
+    if (step === 'request') expected.push('microtask');
+    assert.deepEqual(events, expected);
+  }
+});
+
 test('retained-midnight gets the same independent DATA as a new Friday scenario before Joe edits', async () => {
   const setup = script.slice(script.indexOf('const partialNow ='), script.indexOf('const { dates, baseline, partial, empty, missing, large'));
   const { freshSnapshot, board } = await runInNewContext(`(async () => { ${setup} return { freshSnapshot, board }; })()`, {

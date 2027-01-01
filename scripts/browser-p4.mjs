@@ -2009,13 +2009,12 @@ try {
     // Keep two lines at 1440 wherever they fit; otherwise allow three in the
     // existing column. Narrow desktop and phones may also use three lines.
     const lineLimit = (viewport, p) => viewport.width === 1440 && p.contentHeight <= 2 * p.lineHeight + 1 ? 2 : 3;
-    const chart = () => page.evaluate('document.querySelector("#curve > svg")?.outerHTML');
     let seq = baseline.seq;
     const push = async record => {
       check('period-hint', 'the dedicated snapshot accepts through real ingress', (await board.pushResults({ ...record, seq: ++seq })).status === 200);
       await refreshResults();
     };
-    const probe = () => page.evaluate(`(${(() => {
+    function inspectHint() {
       const say = document.querySelector('#rheroL .say'), box = say.getBoundingClientRect(), cs = getComputedStyle(say);
       const range = document.createRange(); range.selectNodeContents(say);
       const content = range.getBoundingClientRect(), hint = say.querySelector('.st');
@@ -2050,7 +2049,23 @@ try {
         icon: Boolean(svg?.querySelector('use[href="#i-half"]')), fg, bg, contrast: fg ? (Math.max(x, y) + .05) / (Math.min(x, y) + .05) : null,
         otherHints: /incl\./.test(document.querySelector('#tiles').textContent + document.querySelector('#breakdown').textContent),
       };
-    }).toString()})()`);
+    }
+    const hintRead = `(${inspectHint})()`;
+    const fixedRead = rectSource(fixed);
+    const chartRead = 'document.querySelector("#curve > svg")?.outerHTML';
+    const baselineRead = `({ geometry: ${fixedRead}, reserve: ${hintRead}, baselineChart: ${chartRead} })`;
+    const hintLayoutRead = `[${hintRead}, ${fixedRead}]`;
+    const cropRead = viewport => viewport.name === '1024'
+      ? `({ chart: ${chartRead}, wrapped: ${hintRead} })`
+      : `({ chart: ${chartRead} })`;
+    // Keep clickAndPaint's single frame and post-paint task. Await each
+    // separately so either scheduling failure rejects the same evaluation.
+    const clickDeskAndRead = selector => page.evaluate(`(async () => {
+      document.querySelector(${JSON.stringify(selector)}).click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return ${hintLayoutRead};
+    })()`, { retrySafe: false });
     const crop = async (viewport, theme, suffix) => {
       const clip = await page.evaluate(`(() => { const r = document.getElementById('rhero').getBoundingClientRect();
         return { x: r.left + scrollX, y: r.top + scrollY, width: r.width, height: r.height, scale: 1 }; })()`);
@@ -2072,7 +2087,7 @@ try {
       await selectResults('month', 'all');
       await waitFor(page, 'document.querySelector("#tiles .tval .num")');
       await clickAndSettle(page, '#tiles summary');
-      const geometry = await rects(page, fixed), reserve = await probe(), baselineChart = await chart();
+      const { geometry, reserve, baselineChart } = await page.evaluate(baselineRead);
       check('period-hint', `${tag}: baseline has no hint and no clipping`, !reserve.hint && !reserve.clipped, reserve);
       // JOED-151: the design's 300 px hero column (280 px up to 1180 px); up
       // to 900 px the chart sits under the figures and the sentence spans the hero.
@@ -2082,12 +2097,12 @@ try {
       requireView('period-hint', 'partial', viewport, theme);
       await push(partial);
       await waitFor(page, 'document.querySelector("#rheroL .say .st")?.textContent === "incl. 2 partial days"');
-      check('period-hint', `${tag}: adding the hint leaves the chart SVG unchanged`, Boolean(baselineChart) && baselineChart === await chart());
+      check('period-hint', `${tag}: adding the hint leaves the chart SVG unchanged`, Boolean(baselineChart) && baselineChart === await page.evaluate(chartRead));
       for (const [period, count] of [['month', 2], ['day', 0], ['week', 2], ['ytd', 2], ['all', 2]]) {
         await click(page, `#periodSeg [data-period="${period}"]`);
         for (const desk of DESK_CHOICES) {
-          await click(page, `#deskSeg [data-desk="${desk}"]`);
-          const p = await probe(), next = await rects(page, fixed), maxLines = lineLimit(viewport, p);
+          const [p, next] = await clickDeskAndRead(`#deskSeg [data-desk="${desk}"]`);
+          const maxLines = lineLimit(viewport, p);
           check('period-hint', `${tag} ${period} ${desk}: correct whole-day hint; no tile or By-desk hints`,
             p.hint === (count ? 'incl. 2 partial days' : null) && !p.otherHints && (!count || p.icon), p);
           check('period-hint', `${tag} ${period} ${desk}: tiles, split rows, legend, chart and calendar move exactly 0 px`,
@@ -2103,9 +2118,9 @@ try {
         }
       }
       await selectResults('month', 'all');
-      check('period-hint', `${tag}: the full-hero crop includes the unchanged chart`, baselineChart === await chart());
+      const { chart, wrapped } = await page.evaluate(cropRead(viewport));
+      check('period-hint', `${tag}: the full-hero crop includes the unchanged chart`, baselineChart === chart);
       if (viewport.name === '1024') {
-        const wrapped = await probe();
         check('period-hint', `${tag}: the hint wraps to line 2 and starts flush with line 1 within 0.5 px`,
           wrapped.hintLine === 2 && Math.abs(wrapped.hintLeft - wrapped.firstLineLeft) <= .5, wrapped);
       }
@@ -2118,7 +2133,7 @@ try {
       if (view('period-hint', 'literal-wording', viewport, theme)) {
         for (const sentence of ['Down €\u00a0999.999,99 in September 2025', 'Down €\u00a0999.999,99 in the week of 21\u00a0Sep']) {
           await page.evaluate(`document.querySelector('#rheroL .say').firstChild.textContent = ${JSON.stringify(sentence + ' ')}`);
-          const p = await probe(), next = await rects(page, fixed), maxLines = lineLimit(viewport, p);
+          const [p, next] = await page.evaluate(hintLayoutRead), maxLines = lineLimit(viewport, p);
           check('period-hint', `${tag}: longest realistic result sentence fits at most ${maxLines} lines and the hint never splits`,
             p.hint === 'incl. 2 partial days' && !p.clipped && p.hintUnbroken && p.noMiddleDot && p.contentHeight <= maxLines * p.lineHeight + 1, p);
           check('period-hint', `${tag}: long result wording moves hero children and tiles exactly 0 px`,
@@ -2134,7 +2149,7 @@ try {
         await push(empty);
         const prefix = 'No trades recorded this month. Paper results start on 30\u00a0Sep 2026';
         await waitFor(page, `document.querySelector('#rheroL .say').textContent.startsWith(${JSON.stringify(prefix)})`);
-        const p = await probe(), next = await rects(page, fixed), maxLines = lineLimit(viewport, p);
+        const [p, next] = await page.evaluate(hintLayoutRead), maxLines = lineLimit(viewport, p);
         check('period-hint', `${tag}: widest real no-trade sentence fits at most ${maxLines} lines without clipping or splitting the hint`,
           p.hint === 'incl. 2 partial days' && !p.clipped && p.hintUnbroken && p.noMiddleDot && p.height >= 2 * p.lineHeight &&
           p.height <= maxLines * p.lineHeight && p.contentHeight <= maxLines * p.lineHeight + 1, p);
@@ -2144,7 +2159,7 @@ try {
         // phrase. No Sunday-money probe applies: that unknown form has no hint.
         const olderWeek = 'No trades recorded in the week of 21\u00a0Sep. Paper results start on 30\u00a0Sep 2026';
         await page.evaluate(`document.querySelector('#rheroL .say').firstChild.textContent = ${JSON.stringify(olderWeek + ' ')}`);
-        const older = await probe(), olderGeometry = await rects(page, fixed), olderMax = lineLimit(viewport, older);
+        const [older, olderGeometry] = await page.evaluate(hintLayoutRead), olderMax = lineLimit(viewport, older);
         check('period-hint', `${tag}: widest older-week no-trade wording fits at most ${olderMax} lines without clipping or splitting the hint`,
           older.hint === 'incl. 2 partial days' && !older.clipped && older.hintUnbroken && older.noMiddleDot &&
           older.height <= olderMax * older.lineHeight && older.contentHeight <= olderMax * older.lineHeight + 1, older);
@@ -2155,7 +2170,7 @@ try {
         // Toggle the warning alone for that widest phrase; even the third
         // line must leave the split, chart, legend and tiles fixed.
         await page.evaluate(`document.querySelector('#rheroL .say').textContent = ${JSON.stringify(olderWeek + '.')}`);
-        const olderPlain = await probe(), olderPlainGeometry = await rects(page, fixed);
+        const [olderPlain, olderPlainGeometry] = await page.evaluate(hintLayoutRead);
         check('period-hint', `${tag}: removing the widest older-week hint moves hero children and tiles exactly 0 px`,
           !olderPlain.hint && !olderPlain.clipped && sameGeometry(olderGeometry, olderPlainGeometry),
           { splitTopDeltaPx: splitDelta(olderGeometry, olderPlainGeometry), sentence: olderPlain, before: olderGeometry, after: olderPlainGeometry });
@@ -2164,14 +2179,14 @@ try {
         requireView('period-hint', 'no-hint', viewport, theme);
         await push(noHint);
         await waitFor(page, 'document.querySelector("#rheroL .say").textContent.startsWith("No trades this month.")');
-        const plain = await probe(), plainGeometry = await rects(page, fixed), plainMax = lineLimit(viewport, plain);
+        const [plain, plainGeometry] = await page.evaluate(hintLayoutRead), plainMax = lineLimit(viewport, plain);
         check('period-hint', `${tag}: removing empty-period coverage keeps the full stop, fits ${plainMax} lines and moves hero children and tiles exactly 0 px`,
           !plain.hint && !plain.clipped && plain.sentence.endsWith('.') && plain.contentHeight <= plainMax * plain.lineHeight + 1 &&
           sameGeometry(next, plainGeometry), { sentence: plain, before: next, after: plainGeometry });
         requireView('period-hint', 'unknown', viewport, theme);
         await push(unknown);
         await waitFor(page, 'document.querySelector("#rheroL .say").textContent.startsWith("The result this month cannot be established:")');
-        const unknownCovered = await probe(), unknownGeometry = await rects(page, fixed);
+        const [unknownCovered, unknownGeometry] = await page.evaluate(hintLayoutRead);
         check('period-hint', `${tag}: unknown money has no hero hint while the month line counts partial dates`,
           !unknownCovered.hint && unknownCovered.sentence.endsWith('.') && unknownCovered.monthHint === 'incl. 2 partial days', unknownCovered);
         const unknownFull = withTradeSummaries(structuredClone(unknown));
@@ -2179,7 +2194,7 @@ try {
         requireView('period-hint', 'unknown-full', viewport, theme);
         await push(unknownFull);
         await waitFor(page, '!document.querySelector("#calSum .st")');
-        const unknownPlain = await probe(), unknownPlainGeometry = await rects(page, fixed);
+        const [unknownPlain, unknownPlainGeometry] = await page.evaluate(hintLayoutRead);
         check('period-hint', `${tag}: unknown-money coverage toggles leave the explanation and hero children and tiles unchanged at exactly 0 px`,
           !unknownPlain.hint && unknownPlain.sentence === unknownCovered.sentence && sameGeometry(unknownGeometry, unknownPlainGeometry),
           { sentence: unknownPlain, before: unknownGeometry, after: unknownPlainGeometry });
