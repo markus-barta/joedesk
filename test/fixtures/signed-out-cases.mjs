@@ -79,23 +79,30 @@ export function retainedDocument(document, { markOnly = false } = {}) {
     // original positional reads there and the plain-object preview path.
     const tag = node.tagName;
     const names = tag === 'FORM' ? null : node.getAttributeNames?.();
-    let attrs = names;
+    let attrs = names, pairs;
     if (!attrs) {
       const raw = node.attributes;
-      attrs = raw?.[Symbol.iterator] ? raw : Object.entries(raw ?? {}).map(([name, value]) => ({ name, value }));
+      if (raw?.[Symbol.iterator]) attrs = raw;
+      else {
+        // Each preview capture can compact its own fresh entries in place.
+        pairs = Object.entries(raw ?? {});
+        attrs = pairs;
+      }
     }
-    const attributes = names ?? [];
+    const attributes = names ?? pairs ?? [];
     const motion = !names || names.includes('data-frozen-motion');
     let written = 0;
     for (let i = 0, count = attrs.length; i < count; i++) {
       // Different namespaces can share a qualified name. Switch to
       // positional reads at the first collision, before overwriting it.
       if (attrs === names && names.indexOf(names[i], i + 1) !== -1) attrs = node.attributes;
-      const attr = attrs[i], name = attrs === names ? attr : attr.name;
+      const attr = attrs[i];
+      const name = attrs === names ? attr : pairs ? attr[0] : attr.name;
       if (name === 'data-frozen' || name === 'data-frozen-motion' ||
           ((name === 'data-last-known' || name === 'inert') && node.id === 'app')) continue;
       // A null-namespace lookup preserves case even on HTML elements.
-      let value = attrs === names ? node.getAttributeNS(null, name) ?? node.attributes[i].value : attr.value;
+      let value = attrs === names ? node.getAttributeNS(null, name) ?? node.attributes[i].value
+        : pairs ? attr[1] : attr.value;
       if (name === 'class' && motion) {
         const original = node.getAttribute('data-frozen-motion');
         if (original !== null && value === original.split(/\s+/).filter(c => !['dot-live', 'live-dot', 'draw-in', 'fade-in'].includes(c)).join(' ')) value = original;
@@ -104,7 +111,10 @@ export function retainedDocument(document, { markOnly = false } = {}) {
         value = value.split(/\s+/).filter(v => v !== 'lastKnownLabel').join(' ');
         if (!value) continue;
       }
-      attributes[written++] = [name, value];
+      if (pairs) {
+        attr[1] = value;
+        pairs[written++] = attr;
+      } else attributes[written++] = [name, value];
     }
     if (written !== attributes.length) attributes.length = written;
     // Follow sibling links, including text and comments, without asking
