@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
-import { test, beforeEach } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import { htmlDocument, builders } from './fixtures/preview-dom.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
-beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
+
+function test(name, run) {
+  return nodeTest(name, t => {
+    t.after(freshPageSession());
+    return run(t);
+  });
+}
+
 const { createBoardSession, boardSession } = await import('../public/joe/transport.js');
 const { createBoardFreeze } = await import('../public/joe/presentation.js');
 const { createBoardSettings } = await import('../public/joe/board-settings-write.js');

@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
-import { test, beforeEach } from 'node:test';
+import { test as nodeTest } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { htmlDocument, builders } from './fixtures/preview-dom.mjs';
 import { freshPageSession } from './fixtures/board-session.mjs';
-beforeEach(t => { const restore = freshPageSession(); t.after(restore); });
+
+function test(name, run) {
+  return nodeTest(name, t => {
+    t.after(freshPageSession());
+    return run(t);
+  });
+}
+
 const { createBoardSession, boardSession } = await import('../public/joe/transport.js');
 const { createBoardFreeze } = await import('../public/joe/presentation.js');
 const { sendFleetDraft } = await import('../public/joe/fleet-write.js');
@@ -14,6 +21,17 @@ const source = file => process.env.JOED_PRESENTATION_BASELINE
   : readFileSync(new URL(`../public/joe/${file}`, import.meta.url), 'utf8');
 const valid = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url)));
 const shellHtml = source('index.html');
+function accountDocument(t, account) {
+  const doc = htmlDocument(`<div id="acctHero">${account.accountSkeleton()}</div><button id="outside"></button>`);
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, 'document', old);
+    else delete globalThis.document;
+  });
+  Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+  return doc;
+}
+
 function shell(t) {
   const doc = htmlDocument(shellHtml);
   const session = createBoardSession(), freeze = createBoardFreeze(doc, session);
@@ -73,11 +91,13 @@ test('JOED-173 fix15 validated responses cannot remove stale marking or inert st
 for (const file of ['account.js', 'history.js']) test(`JOED-173 fix5 pre-expiry touch/long-press timer is cancelled: ${file}`, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const m = await builders(file, ['input'], 'fix5-cancel');
+  if (file === 'account.js') accountDocument(t, m);
   let inspected = false;
   m.input.touch = { timer: setTimeout(() => { inspected = true; }, 350) };
   assert.equal(typeof m.cancelInteractions, 'function');
   m.cancelInteractions(); t.mock.timers.tick(500);
-  assert.equal(inspected, false); assert.equal(m.input.touch, null);
+  assert.equal(inspected, false);
+  assert.equal(m.input.touch, null);
 });
 for (const shape of ['401', 'opaque redirect', 'HTML']) test(`JOED-173 fix5 fleet write auth freezes before submission error UI: ${shape}`, async t => {
   t.after(() => boardSession.observe('/joe/fleet-config.json', { evidence: 'AUTHENTICATED', auth: false }));
@@ -132,14 +152,28 @@ for (const kind of ['history', 'results']) test(`JOED-173 fix5 ${kind} worker di
 });
 
 test('JOED-173 fix5 account focusout cannot change retained Controls after expiry', async t => {
-  const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  const doc = htmlDocument('<div id="acctHero"><div class="acct-foot"><button id="acctCtl" aria-expanded="true"></button><div id="acctPop"></div></div></div><button id="outside"></button>');
-  globalThis.document = doc;
-  t.after(() => { if (old) Object.defineProperty(globalThis, 'document', old); else delete globalThis.document; boardSession.observe('focusout', { evidence: 'AUTHENTICATED', auth: false }); });
+  const A = await builders('account.js', ['bindControls'], 'fix5-focusout');
+  const doc = accountDocument(t, A);
+  t.after(() => boardSession.observe('focusout', { evidence: 'AUTHENTICATED', auth: false }));
+  const foot = doc.querySelector('.acct-foot'), outside = doc.getElementById('outside');
+  const button = doc.getElementById('acctCtl'), pop = doc.getElementById('acctPop');
+  assert.ok(outside);
+  assert.equal(foot.contains(outside), false);
   for (const node of [doc, ...doc.querySelectorAll('*')]) node.addEventListener = (type, fn) => { (node.listeners ??= {})[type] = fn; };
-  const A = await builders('account.js', ['bindControls'], 'fix5-focusout'); A.bindControls();
+  A.bindControls();
+  const focusout = t.mock.method(foot.listeners, 'focusout');
+  button.listeners.click();
+  assert.equal(pop.hidden, false);
+  foot.listeners.focusout({ relatedTarget: outside });
+  assert.equal(pop.hidden, true);
+
+  button.listeners.click();
+  assert.equal(pop.hidden, false);
+  assert.equal(button.getAttribute('aria-expanded'), 'true');
   boardSession.observe('focusout', { auth: true });
-  doc.querySelector('.acct-foot').listeners.focusout({ relatedTarget: doc.getElementById('outside') });
+  assert.equal(boardSession.signedOut(), true);
+  foot.listeners.focusout({ relatedTarget: outside });
+  assert.equal(focusout.mock.callCount(), 2);
   assert.equal(doc.getElementById('acctPop').hidden, false);
   assert.equal(doc.getElementById('acctCtl').getAttribute('aria-expanded'), 'true');
 });
