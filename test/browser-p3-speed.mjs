@@ -11,6 +11,8 @@ import { openResultsBoard } from '../scripts/browser/results.mjs';
 import { functionalWaits, load as loadPage, MOUSE, pointerMedia, runBoth, settle, TOUCH, withCleanup } from '../scripts/browser/shots.mjs';
 // The package job runs this entry point. Include the independent route and method cases too.
 import './browser-p3-requests.mjs';
+import './browser-board-speed.mjs';
+import './browser-term-focus.mjs';
 
 const p3 = readFileSync(new URL('../scripts/browser-p3.mjs', import.meta.url), 'utf8');
 const filter = p3.slice(p3.indexOf('const ONLY ='), p3.indexOf('const joeDirectory ='));
