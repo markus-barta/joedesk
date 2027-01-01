@@ -103,6 +103,36 @@ function snapshot(doc, width) {
   return renderedSnapshot(snapshotDocument(doc, elements), shown);
 }
 const indexHtml = readFileSync(new URL('../public/joe/index.html', import.meta.url), 'utf8');
+
+// Keep only the unchanged shell's read-only description in this isolate.
+// Even the first preview needs its own nodes and element-bound class lists.
+function createDocumentBuilder(parse) {
+  let shell;
+  function describeNode(node) {
+    if (typeof node === 'string') return node;
+    return Object.freeze({
+      Element: node.constructor, tagName: node.tagName,
+      attributes: Object.freeze(node.attributes),
+      children: Object.freeze(node.children.map(describeNode)),
+    });
+  }
+  function instantiate(source, parent) {
+    const node = new source.Element(source.tagName, { ...source.attributes }, parent);
+    for (const child of source.children) node.children.push(typeof child === 'string' ? child : instantiate(child, node));
+    return node;
+  }
+  return html => {
+    if (html !== indexHtml) return parse(html);
+    shell ??= describeNode(parse(html));
+    const doc = instantiate(shell, null);
+    // Match htmlDocument without invoking the parsing innerHTML setter.
+    doc.html = html;
+    doc.activeElement = null;
+    return doc;
+  };
+}
+const previewDocument = createDocumentBuilder(htmlDocument);
+
 const hashesURL = new URL('./fixtures/presentation-pages-non-auth.json', import.meta.url);
 let settings, hashes;
 const expectedHashes = () => hashes ??= JSON.parse(readFileSync(hashesURL));
@@ -156,7 +186,7 @@ async function openPreview(width, shape, populated, html, cleanup) {
       else delete globalThis[key];
     }
   });
-  const doc = htmlDocument(html);
+  const doc = previewDocument(html);
   doc.getElementById = id => findId(doc, String(id));
   if (!populated) {
     // The historical oracle includes the Mac chart hint (⌘ rather than Ctrl).
@@ -326,6 +356,71 @@ if (workerData?.pageMatrix) {
   parentPort.postMessage(await runPageMatrix(width, shape));
 } else {
   await import('./preview-dom-speed.mjs');
+
+  test('preview shell parses once and sends every changed or malformed input to the parser', t => {
+    const parse = t.mock.fn(htmlDocument);
+    const build = createDocumentBuilder(parse);
+    const first = build(indexHtml);
+    assert.notEqual(first, parse.mock.calls[0].result);
+    const version = first.getElementById('appVersion').dataset.productVersion;
+    const changed = indexHtml.replaceAll(version, '261031052151.0.0');
+    const custom = [changed, '<body><i title="A &amp; B">unclosed', changed];
+    for (const html of custom) {
+      const doc = build(html);
+      assert.equal(doc, parse.mock.calls.at(-1).result);
+      assert.equal(doc.innerHTML, html);
+    }
+    assert.notEqual(build(indexHtml), first);
+    assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]), [indexHtml, ...custom]);
+  });
+
+  test('preview shell matches a fresh parse and isolates deep edits from sibling and later copies', () => {
+    const fresh = htmlDocument(indexHtml), seen = new Set();
+    function tree(node, parent = null) {
+      if (typeof node === 'string') return node;
+      const { parentElement, attributes, children, classList, ...state } = node;
+      assert.equal(parentElement, parent);
+      assert.equal(node.constructor, fresh.constructor);
+      for (const part of [node, attributes, children, classList, node.style, node.dataset]) {
+        assert.ok(!seen.has(part), `shared state on ${node.tagName}`);
+        seen.add(part);
+      }
+      return { ...state, hidden: node.hidden, attributes: Object.entries(attributes), children: children.map(child => tree(child, node)) };
+    }
+    const expected = tree(fresh);
+    const check = doc => {
+      assert.deepEqual(tree(doc), expected);
+      assert.equal(doc.innerHTML, indexHtml);
+      assert.equal(doc.textContent, fresh.textContent);
+    };
+    const first = previewDocument(indexHtml), sibling = previewDocument(indexHtml);
+    check(first);
+    const input = first.getElementById('histAxisMin');
+    first.activeElement = input;
+    Object.assign(input, { hidden: true, value: 'draft', checked: true, clientWidth: 42, clientHeight: 17 });
+    input.style.color = 'red';
+    input.dataset.draft = 'yes';
+    input.classList.add('edited');
+    assert.equal(first.querySelector('.edited'), input);
+    input.parentElement.insertAdjacentHTML('afterbegin', '<input id="histAxisMin">');
+    const duplicate = first.getElementById('histAxisMin');
+    assert.notEqual(duplicate, input);
+    duplicate.remove();
+    assert.equal(first.getElementById('histAxisMin'), input);
+    first.getElementById('appVersion').textContent = 'changed';
+    check(sibling);
+    check(previewDocument(indexHtml));
+  });
+
+  test('preview shell recovers after custom setup fails with the document installed', async t => {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const html = indexHtml.replace('id="acctHero"', 'id="missingHero"');
+    await assert.rejects(preview(null, 390, '401', true, { html }), /innerHTML/);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, 'document'), previous);
+    const p = await preview(t, 390);
+    assert.equal(p.doc.innerHTML, indexHtml);
+    assert.ok(p.doc.getElementById('acctHero').firstElementChild);
+  });
 
   test('a failed preview setup restores the session, globals and Results selection immediately', async () => {
     const session = boardSession.signedOut, selection = { ...R.RS };
