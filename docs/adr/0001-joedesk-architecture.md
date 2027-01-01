@@ -3494,3 +3494,22 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 106: Run 26 existing Summary and Curve checks in package CI (r186-a) (#648). Reject stale P5 phone header crops and restore package checks (r186-b) (#649). Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (#650). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 107 candidate
+
+Reserved `270101134117.0.0` at `2027-01-01T13:41:17Z` using `inspr-calver-3`, stable sequence 107.
+The release ticket is `null`. The base is `9a4c0d1e75762df6d6a4eae81e144e65a3914c15`.
+
+- #653 Retry only the P3 signed-out readiness read after navigation (r187-a) (`0660485d73db1e5fc0782dd9b4a4d49d1a399603`)
+- #654 Run 16 Desk and Account Node tests in package CI (r187-b) (`1b77305e7da9bb0fcc97c4b9a3e6f7a16ecfd80a`)
+- #655 Explain daily gaps in a paper Account companion (r187-c) (`b53258eb11c9f01482c58250e5ed0a8d8bd2259c`)
+- #656 Index only the eight retained classes in signed-out Node snapshots (r188-a) (`e6e499099d2cee49a64c4180835cad94d01b9668`)
+- #657 Restore 45 signed-out paper display checks in package CI (r188-b) (`87f8df771b30d6c8724dca59a2e3a07221496695`)
+- #658 Show Vienna years in multi-year paper trade reports (r188-c) (`6282031be9f1cc4b8adc554480016f5e08cbde63`)
+
+Sequence 106 (`270101075441.0.0`) was published on `main` at `f38c4e2165815f5e32f02955defac3ff58e75c45` by PR #652 and live on csb0 since 2027-01-01 14:23 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 107: Retry only the P3 signed-out readiness read after navigation (r187-a) (#653). Run 16 Desk and Account Node tests in package CI (r187-b) (#654). Explain daily gaps in a paper Account companion (r187-c) (#655). Index only the eight retained classes in signed-out Node snapshots (r188-a) (#656). Restore 45 signed-out paper display checks in package CI (r188-b) (#657). Show Vienna years in multi-year paper trade reports (r188-c) (#658). The contract set is unchanged.
+
+Publication and deployment require separate approval.
