@@ -164,8 +164,8 @@
     },
     {
       "path": "public/joe/events.js",
-      "size": 20983,
-      "sha256": "5feca753cb8fc7e4cae4d8115e84b877f7159a76d58353358a68c84c4a60c1cc"
+      "size": 22614,
+      "sha256": "0c2cb56bbebe16419e85b2af17b4473c9333fb162d37053ed7fb7dac2b3089e7"
     },
     {
       "path": "public/joe/feed.js",
