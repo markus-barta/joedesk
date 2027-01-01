@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "261231224818.0.0",
+    APP_VERSION: "270101075441.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 105,
+    RELEASE_SEQUENCE: 106,
     VERSION_HISTORY: [
+      {
+        version: "270101075441.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-01",
+        title: "Release 106 · #648, #649, #650",
+        changes: [
+          "Release 106: Run 26 existing Summary and Curve checks in package CI (r186-a) (#648). Reject stale P5 phone header crops and restore package checks (r186-b) (#649). Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (#650). The contract set is unchanged.",
+        ],
+      },
       {
         version: "261231224818.0.0",
         versionScheme: "inspr-calver-3",
