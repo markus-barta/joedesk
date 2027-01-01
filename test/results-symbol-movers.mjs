@@ -5,6 +5,12 @@ import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/bro
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
 
+// Package CI discovers these Summary tests through desk-session.mjs.
+import './results-calendar-keyboard.mjs';
+import './results-calendar-today.mjs';
+import './results-date-jump.mjs';
+import './results-find-symbol.mjs';
+
 const [M, { resultsView, feeProblem, renderTradeReports, symbolMoversHtml }] = await Promise.all([
   import('../public/joe/results-model.js'), builders('results.js', ['feeProblem', 'renderTradeReports', 'symbolMoversHtml']),
 ]);

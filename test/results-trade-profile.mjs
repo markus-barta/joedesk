@@ -4,6 +4,8 @@ import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 import { NOW, at, ingress, preflightSnapshot, read, valid } from '../scripts/browser/board.mjs';
 import { withTradeSummaries } from '../scripts/browser/results.mjs';
 import { decimalUnits as units, unitsDecimal } from '../contracts/decimal.mjs';
+// Package CI discovers the offline Results companion through desk-session.
+import './results-reconciliation.mjs';
 
 const [M, { tradeProfileHtml }] = await Promise.all([
   import('../public/joe/results-model.js'), builders('results.js', ['tradeProfileHtml']),

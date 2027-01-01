@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Calendar and Result · JoeDesk Results → Summary</title>
+<style>
+  :root {
+    --ink: #172f36;
+    --muted: #50656b;
+    --line: #d7e1e2;
+    --teal: #096459;
+    --green: #08684d;
+    --red: #ad3b2d;
+    --amber: #825000;
+    --focus: #1857cd;
+    font: 16px/1.45 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    color: var(--ink);
+    background: #f5f8f8;
+  }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body, h1, h2, p, fieldset { margin: 0 }
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .wrap { max-width: 1032px; margin: auto; width: calc(100% - 64px) }
+  header { background: white; border-bottom: 1px solid var(--line) }
+  header .wrap, .brand, .paper, h2, .controls, label, button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  header .wrap { min-height: 68px; color: var(--muted); font-size: .9rem; font-weight: 550 }
+  .brand { color: var(--ink); font-size: 1.24rem; font-weight: 760; letter-spacing: -.04em }
+  .brand svg { width: 31px; height: 31px; color: var(--teal) }
+  .path { padding-left: 20px; margin-left: 10px; border-left: 1px solid var(--line) }
+  .paper { margin-left: auto; gap: 7px; font-size: .84rem }
+  svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round }
+  main.wrap { padding: 38px 0 42px }
+  .date { color: var(--teal); font-weight: 650; font-size: .93rem }
+  .date span::before { content: " / "; padding: 0 6px; color: #788f91 }
+  h1 { margin: 8px 0; font-size: clamp(2rem,4vw,2.85rem); line-height: 1.16; letter-spacing: -.045em }
+  #answer { color: var(--muted); font-size: 1.08rem }
+  .controls { margin: 26px 0 18px; gap: 22px; flex-wrap: wrap }
+  fieldset {
+    display: grid;
+    grid-template-columns: minmax(7rem,auto) repeat(3,1fr);
+    border: 0;
+    min-width: 0;
+    padding: 4px;
+    background: #e4ebec;
+    border-radius: 12px;
+  }
+  label, button { font: inherit; font-size: .94rem; font-weight: 600; cursor: pointer; min-height: 44px }
+  input { cursor: pointer }
+  fieldset label { position: relative }
+  fieldset input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; margin: 0 }
+  fieldset span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 44px;
+    min-width: 76px;
+    padding: 0 14px;
+    border-radius: 9px;
+  }
+  fieldset label:hover span { background: #f6f9fa }
+  fieldset input:checked + span { background: var(--teal); color: white }
+  fieldset input:checked + span::before {
+    content: "";
+    width: 9px;
+    height: 5px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    transform: translateY(-1px) rotate(-45deg);
+  }
+  .toggle { margin-left: auto; border-radius: 5px }
+  #missing { width: 20px; height: 20px; accent-color: var(--teal); margin: 0 }
+  button { padding: 0 13px; border: 1px solid #becdce; border-radius: 10px; background: white; color: var(--ink); gap: 7px }
+  button:hover { border-color: var(--teal); background: #eef7f5 }
+  button:focus-visible, fieldset input:focus-visible + span, .toggle:has(:focus-visible) {
+    outline: 3px solid var(--focus);
+    outline-offset: 3px;
+  }
+  .toggle:has(:focus-visible) input { outline: none }
+  noscript { display: block; margin: 18px 0; color: var(--muted) }
+  .calculations { display: grid; grid-template-columns: 1fr 1fr; gap: 18px }
+  .card, .ledger { border: 1px solid var(--line); background: white; border-radius: 16px }
+  .card { padding: 20px 24px 23px }
+  h2 { font-size: 1.17rem; letter-spacing: -.025em }
+  h2 svg { color: var(--teal); width: 22px; height: 22px }
+  h2 small { margin-left: auto; font-size: .87rem; font-weight: 500; color: var(--muted); letter-spacing: normal }
+  .equation {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr auto 1.08fr;
+    align-items: center;
+    text-align: center;
+    gap: 6px;
+    font-size: .87rem;
+    color: var(--muted);
+  }
+  .card .equation { margin-top: 17px }
+  .amount { display: block; font-size: 1.65rem; line-height: 1.3; letter-spacing: -.04em; font-weight: 680; color: var(--ink) }
+  .operator { font-size: 1.35rem; line-height: 1; font-weight: 500; transform: translateY(-.45em) }
+  .total { background: #eef2f4; border-radius: 10px; padding: 12px 0; font-weight: 600; color: var(--ink) }
+  .total .amount { color: inherit }
+  .gain { color: var(--green) }
+  .loss { color: var(--red) }
+  .total:has(.gain) { background: #e4f6ed; color: var(--green) }
+  .total:has(.loss) { background: #ffede9; color: var(--red) }
+  .unknown { color: var(--amber); font-size: 1.25rem; line-height: 1.7 }
+  .total:has(.unknown) { background: #fff3d8; color: var(--amber) }
+  .split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 36px;
+    align-items: center;
+    margin: 18px 0 26px;
+    background: #143a3d;
+    color: white;
+    border-radius: 16px;
+    padding: 21px 24px;
+  }
+  .split .equation { color: #d2e7e5 }
+  .split .amount { color: white; font-size: 1.5rem }
+  .split .unknown { color: #ffdc97; font-size: 1.25rem; line-height: 1.55 }
+  .split p { border-left: 1px solid #527174; padding-left: 30px; font-size: .96rem }
+  .incomplete .requires-close .operator { visibility: hidden }
+  .ledger { padding: 19px 24px 17px }
+  #sum { margin-left: auto; font-size: 1.05rem }
+  table { width: 100%; border-collapse: collapse; text-align: right; margin: 10px 0; font-size: .98rem }
+  th, td { padding: 9px 0; border-bottom: 1px solid var(--line); font-weight: 600 }
+  thead th { color: var(--muted); font-size: .85rem; font-weight: 500 }
+  tr > :first-child, .time { text-align: left }
+  .symbol { display: inline-block; min-width: 4em; font-weight: 720 }
+  .time, .desk { color: var(--muted); font-weight: 500 }
+  #notes { color: var(--muted); font-size: .92rem }
+  @media (max-width: 970px) {
+    .wrap { width: calc(100% - 40px) }
+    .card, .split { padding: 16px 14px }
+    .amount { font-size: 1.38rem }
+    .equation { font-size: .79rem; gap: 3px }
+    .unknown, .split .unknown { font-size: 1.04rem }
+    .split { gap: 20px }
+    .split p { padding-left: 20px }
+    .controls { gap: 14px }
+    fieldset span { min-width: 62px; padding: 0 10px }
+  }
+  @media (max-width: 780px) {
+    .wrap { width: calc(100% - 32px); max-width: 580px }
+    header .wrap { flex-wrap: wrap; gap: 4px; padding: 12px 0; font-size: .82rem }
+    .brand { font-size: 1.1rem; gap: 7px }
+    .brand svg { width: 25px; height: 25px }
+    .path { order: 1; flex-basis: 100%; padding: 0; margin: 0; border: 0 }
+    .paper { font-size: .76rem; gap: 5px }
+    main.wrap { padding: 21px 0 24px }
+    .date { font-size: .8rem }
+    .date span::before { padding: 0 2px }
+    h1 { font-size: clamp(1.6rem, 7.3vw, 2rem) }
+    #answer { font-size: .96rem }
+    .controls { margin: 18px 0 12px; gap: 10px; justify-content: space-between }
+    fieldset { flex-basis: 100%; grid-template-columns: 1.6fr repeat(3,1fr) }
+    fieldset span { min-width: 44px; padding: 0 4px }
+    label, button { font-size: .88rem }
+    .toggle { margin-left: 0; gap: 7px }
+    .calculations, .split { grid-template-columns: 1fr; gap: 12px }
+    .card, .split, .ledger { padding: 13px 12px; border-radius: 13px }
+    h2 { font-size: 1.05rem; gap: 7px }
+    h2 small { font-size: .78rem }
+    .card .equation { margin-top: 9px }
+    .equation { font-size: clamp(.74rem,3.35vw,.9rem) }
+    .amount, .split .amount { font-size: clamp(1.1rem,5.45vw,1.45rem) }
+    .unknown, .split .unknown { font-size: clamp(.9rem,4.2vw,1.15rem) }
+    .operator { font-size: 1.05rem }
+    .total { padding: 9px 0 }
+    .split { margin: 12px 0 18px }
+    .split p { border: 0; border-top: 1px solid #527174; padding: 11px 1px 0; font-size: .91rem }
+    #sum { font-size: .92rem }
+    table { font-size: .9rem; table-layout: fixed }
+    thead th { font-size: .76rem; line-height: 1.25 }
+    thead th:last-child { padding-left: 8px }
+    .symbol { display: block; min-width: 0 }
+    .desk, #notes { font-size: .83rem }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 32 32"><rect width="32" height="32" rx="9" fill="currentColor" stroke="none"/><path d="M8 22v-6m8 6V7m8 15V12" stroke="white" stroke-width="4"/></svg>
+      JoeDesk
+    </div>
+    <div class="path">Results → Summary</div>
+    <div class="paper">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6m-6 4h4"/></svg>
+      Synthetic paper data
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <p class="date"><time datetime="2026-10-13">Tuesday 13 October 2026</time> · Vienna <span id="scope">All desks</span></p>
+  <h1 id="question">Why +€8 on a −€3 day?</h1>
+  <p id="answer">The calendar counts closed trades after fees, while Result also includes the €11 loss on open positions.</p>
+
+  <div class="controls" id="controls" hidden>
+    <fieldset>
+      <legend class="sr">Desk</legend>
+      <label><input id="all" type="radio" name="desk" value="All desks" checked><span>All desks</span></label>
+      <label><input id="j" type="radio" name="desk" value="J"><span>J</span></label>
+      <label><input id="joe" type="radio" name="desk" value="Joe"><span>Joe</span></label>
+      <label><input id="joel" type="radio" name="desk" value="Joel"><span>Joel</span></label>
+    </fieldset>
+    <label class="toggle"><input id="missing" type="checkbox">Hide J’s equity close</label>
+    <button id="reset" type="button">
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+      Reset
+    </button>
+  </div>
+  <noscript>Showing All desks. Enable JavaScript to switch desks or hide J’s closing equity.</noscript>
+  <p id="status" role="status" aria-live="polite" aria-atomic="true" class="sr"></p>
+
+  <div class="calculations">
+    <section class="card">
+      <h2>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h2m4 0h2"/></svg>
+        Calendar <small id="count">2 trades</small>
+      </h2>
+      <div class="equation">
+        <div><b id="gross" class="amount">+€11</b>Before fees</div>
+        <span class="operator">−</span>
+        <div><b id="fees" class="amount">€3</b>Fees (cost)</div>
+        <span class="operator">=</span>
+        <div class="total"><b id="closed" class="amount gain">+€8</b>Closed trades</div>
+      </div>
+    </section>
+    <section class="card">
+      <h2>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h15V8m0 4h-5v4h5"/></svg>
+        Result <small>Change in desk equity</small>
+      </h2>
+      <div class="equation requires-close">
+        <div><b id="end" class="amount">€14,997</b><span class="sr">End equity, </span>13 Oct close</div>
+        <span class="operator">−</span>
+        <div><b id="start" class="amount">€15,000</b><span class="sr">Start equity, </span>12 Oct close</div>
+        <span class="operator">=</span>
+        <div class="total"><b id="result" class="amount loss">−€3</b>Result</div>
+      </div>
+    </section>
+  </div>
+
+  <section class="split" aria-label="Result split">
+    <div class="equation requires-close">
+      <div><b class="amount" id="splitClosed">+€8</b>Closed trades</div>
+      <span class="operator">+</span>
+      <div><b class="amount" id="open">−€11</b>Still open</div>
+      <span class="operator">=</span>
+      <div><b class="amount" id="splitResult">−€3</b>Result</div>
+    </div>
+    <p>Still open measures the day’s movement on open positions. <span id="explain">Subtract Closed trades from Result to find it.</span></p>
+  </section>
+
+  <section class="ledger">
+    <h2>Paper trades <span id="sum">+€12 − €4 = +€8</span></h2>
+    <table id="trades">
+      <caption class="sr">Closed paper trades on Tuesday 13 October 2026</caption>
+      <thead>
+        <tr><th scope="col">Symbol / desk</th><th scope="col" class="time">Closed (Vienna)</th><th scope="col">Before fees</th><th scope="col">Fees (cost)</th><th scope="col">After fees</th></tr>
+      </thead>
+      <tbody id="rows">
+        <tr><th scope="row"><span class="symbol">ALP</span> <span class="desk">J</span></th><td class="time">16:00</td><td>+€14</td><td>€2</td><td class="gain">+€12</td></tr>
+        <tr><th scope="row"><span class="symbol">BIR</span> <span class="desk">Joe</span></th><td class="time">17:00</td><td>−€3</td><td>€1</td><td class="loss">−€4</td></tr>
+      </tbody>
+    </table>
+    <p id="notes">The calendar adds the amounts after fees. Each fee has already been deducted once.</p>
+  </section>
+</main>
+<script>
+'use strict';
+// All amounts in these two paper records are exact whole euros.
+const desks = [
+  { name: 'J', start: 5000n, end: 4993n },
+  { name: 'Joe', start: 5000n, end: 5006n },
+  { name: 'Joel', start: 5000n, end: 4998n }
+];
+const trades = [
+  { desk: 'J', symbol: 'ALP', time: '16:00', gross: 14n, fees: 2n },
+  { desk: 'Joe', symbol: 'BIR', time: '17:00', gross: -3n, fees: 1n }
+];
+const total = values => values.reduce((sum, value) => sum + value, 0n);
+function reconcile(scope, missing) {
+  const includes = name => scope === 'All desks' || scope === name;
+  const selected = desks.filter(d => includes(d.name));
+  const rows = trades.filter(t => includes(t.desk)).map(t => ({ ...t, net: t.gross - t.fees }));
+  const gross = total(rows.map(t => t.gross));
+  const fees = total(rows.map(t => t.fees));
+  const closed = total(rows.map(t => t.net));
+  const start = total(selected.map(d => d.start));
+  const closes = selected.map(d => missing && d.name === 'J' ? null : d.end);
+  const end = closes.includes(null) ? null : total(closes);
+  const result = end === null ? null : end - start;
+  const open = result === null ? null : result - closed;
+  return { rows, gross, fees, closed, start, end, result, open };
+}
+
+const byId = id => document.getElementById(id);
+const write = (id, value) => { byId(id).textContent = value; };
+const money = amount => amount === null ? 'Unknown' : '€' + (amount < 0n ? -amount : amount).toLocaleString('en-GB');
+const signed = amount => amount === null ? 'Unknown' : (amount > 0n ? '+' : amount < 0n ? '−' : '') + money(amount);
+const tone = amount => amount === null ? 'unknown' : amount > 0n ? 'gain' : amount < 0n ? 'loss' : '';
+const radios = [...document.querySelectorAll('input[name="desk"]')];
+const missing = byId('missing');
+
+function render() {
+  const scope = radios.find(radio => radio.checked).value;
+  const { rows, gross, fees, closed, start, end, result, open } = reconcile(scope, missing.checked);
+  const count = rows.length === 0 ? 'no trades' : rows.length === 1 ? '1 trade' : rows.length + ' trades';
+  const unknown = result === null;
+  write('scope', scope);
+  write('count', count);
+  if (unknown) {
+    write('question', `Why ${signed(closed)} but no Result?`);
+    write('answer', 'The calendar still counts closed trades after fees, but J’s exact equity close is missing for Tue 13 Oct.');
+  } else if (rows.length) {
+    write('question', `Why ${signed(closed)} on a ${signed(result)} day?`);
+    write('answer', `The calendar counts closed trades after fees, while Result also includes the ${money(open)} ${open < 0n ? 'loss' : 'gain'} on open positions.`);
+  } else {
+    write('question', `Why ${signed(result)} with no trades?`);
+    write('answer', `No trades closed, so the entire ${money(result)} drop in desk equity came from open positions.`);
+  }
+  write('explain', unknown ? 'Without the ending equity, both Result and Still open are unknown.' :
+    'Subtract Closed trades from Result to find it.');
+  document.querySelector('main').classList.toggle('incomplete', unknown);
+  for (const [id, value] of Object.entries({ gross, fees, closed, end, start, result, splitClosed: closed, open, splitResult: result })) {
+    write(id, ['fees', 'end', 'start'].includes(id) ? money(value) : signed(value));
+    const color = value === null || id === 'closed' || id === 'result' ? tone(value) : '';
+    byId(id).setAttribute('class', color ? 'amount ' + color : 'amount');
+  }
+
+  byId('trades').hidden = !rows.length;
+  byId('rows').innerHTML = rows.map(t => `<tr>
+    <th scope="row"><span class="symbol">${t.symbol}</span> <span class="desk">${t.desk}</span></th>
+    <td class="time">${t.time}</td><td>${signed(t.gross)}</td><td>${money(t.fees)}</td><td class="${tone(t.net)}">${signed(t.net)}</td>
+  </tr>`).join('');
+  const terms = rows.map(({ net }, i) => i === 0 ? signed(net) : (net < 0n ? '− ' : '+ ') + money(net));
+  write('sum', terms.length > 1 ? `${terms.join(' ')} = ${signed(closed)}` : '');
+  write('notes', rows.length ? 'The calendar adds the amounts after fees. Each fee has already been deducted once.' :
+    `${scope} closed no trades. The calendar says “no trades” and the Closed trades total is exactly ${signed(closed)}.`);
+  const calendar = rows.length ? `${signed(closed)} from ${count}` : count;
+  const evidence = unknown ? 'J’s exact equity close is missing for Tue 13 Oct. ' :
+    missing.checked ? 'J’s close is hidden and does not affect this desk. ' : '';
+  write('status', `${scope}, Tue 13 Oct 2026, Vienna. ${evidence}Calendar ${calendar}. ` +
+    `Before fees ${signed(gross)}. Fees cost ${money(fees)}. Closed trades ${signed(closed)}. ` +
+    `Start equity ${money(start)}. End equity ${money(end)}. Still open ${signed(open)}. Result ${signed(result)}.`);
+}
+
+function reset() {
+  byId('all').checked = true;
+  missing.checked = false;
+  render();
+}
+for (const input of [...radios, missing]) input.addEventListener('change', render);
+byId('reset').addEventListener('click', reset);
+reset();
+byId('controls').hidden = false;
+</script>
+</body>
+</html>
