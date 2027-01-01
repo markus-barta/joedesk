@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import { decimalUnits as units } from '../contracts/decimal.mjs';
 import { MIN, SNAP, body, close, iso, point } from './fixtures/account-fixtures.mjs';
 
+// Package CI discovers the Account Latest tests through desk-session.mjs.
+import './account-latest.mjs';
+
 const { acceptAccountHistory, accountWindow, emptySeries, keptRange, rangeChange, windowSummary, withLive } = await import('../public/joe/account-model.js');
 const time = i => SNAP + i * MIN;
 const snapshots = (...amounts) => acceptAccountHistory(body(amounts.map((amount, i) => point(time(i), amount)), [])).short;

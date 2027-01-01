@@ -4,6 +4,10 @@ import { decimalUnits } from '../contracts/decimal.mjs';
 import { at, NOW, valid } from '../scripts/browser/board.mjs';
 import { builders, htmlDocument } from './fixtures/preview-dom.mjs';
 
+// Package CI discovers the row jump and search tests through ui-modules.mjs.
+import './desk-position-jump.mjs';
+import './desk-changes-search.mjs';
+
 const { openConcentration, positionsHtml } = await import('../public/joe/desk.js');
 const { positionsFor } = await builders('desk.js', ['positionsFor']);
 const { boardStates } = await import('../public/joe/board-state.js');
