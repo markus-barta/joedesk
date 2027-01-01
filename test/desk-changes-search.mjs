@@ -222,3 +222,211 @@ test('inert controls cannot search or clear, and remount and dispose retire the 
   assert.equal(panel.querySelector('input'), null);
   assert.deepEqual(page.writes, []);
 });
+
+function chooseDay(page, day) {
+  const field = page.controls.querySelector('#eventsDay');
+  assert.ok(field, 'Long, multi-day logs offer a Vienna date');
+  field.value = day;
+  field.oninput();
+  assert.equal(page.render(), false, 'History keeps the filtered rows in place');
+  return field;
+}
+
+test('Desk changes Vienna day finds both 1 January decisions four pages back', t => {
+  const boundary = ['2025-12-31T22:59:59.000Z', '2025-12-31T23:00:00.000Z', '2026-01-01T22:59:59.000Z'];
+  const raw = Array.from({ length: 83 }, (_, i) => ({
+    ...entry(i, `Watching ALP ${i + 1}.`),
+    snapshotAt: boundary[i] ?? new Date(Date.parse('2026-01-01T23:00Z') + (i - 3) * 1000).toISOString(),
+  }));
+  const page = mount(t, raw);
+  page.find('2026-01-01');
+  assert.ok(page.list.hidden);
+  page.find('alp');
+  assert.equal(page.range(), 'Entries 1–20 of 83');
+  for (let i = 0; i < 4; i++) page.turn('Older');
+  assert.deepEqual(page.summaries(), ['Watching ALP 3.', 'Watching ALP 2.', 'Watching ALP 1.']);
+  chooseDay(page, '2026-01-01');
+  assert.equal(page.range(), undefined);
+  assert.deepEqual(page.summaries(), ['Watching ALP 3.', 'Watching ALP 2.']);
+  assert.equal(page.status(), '2 desk updates\n2 decisions · 0 issues · 0 learning items');
+  chooseDay(page, '2026-01-02');
+  assert.equal(page.range(), 'Entries 1–20 of 80');
+  page.turn('Older');
+  chooseDay(page, '2025-12-31');
+  assert.deepEqual(page.summaries(), ['Watching ALP 1.']);
+  assert.deepEqual(page.writes, []);
+});
+
+test('Desk changes Vienna day distinguishes years and includes the full spring and autumn transition days', t => {
+  const stamps = [
+    '2025-10-25T01:30:00',
+    '2026-03-28T22:59:59', '2026-03-28T23:00:00', '2026-03-29T00:59:59',
+    '2026-03-29T01:00:00', '2026-03-29T21:59:59', '2026-03-29T22:00:00',
+    '2026-10-24T21:59:59', '2026-10-24T22:00:00', '2026-10-25T00:30:00',
+    '2026-10-25T01:30:00', '2026-10-25T22:59:59', '2026-10-25T23:00:00',
+  ];
+  const raw = stamps.map((stamp, i) => ({ ...entry(i), snapshotAt: stamp + '.000Z' }));
+  const page = mount(t, [...raw, ...entries(21)]);
+  for (const [day, expected, times] of [
+    ['2026-03-29', raw.slice(2, 6), ['23:59', '03:00', '01:59', '00:00']],
+    ['2026-10-25', raw.slice(8, 12), ['23:59', '02:30 CET', '02:30 CEST', '00:00']],
+    ['2025-10-25', raw.slice(0, 1), ['03:30']],
+  ]) {
+    assert.deepEqual(filterTimeline([...raw, { snapshotAt: day }], { day }), expected);
+    chooseDay(page, day);
+    assert.deepEqual(page.summaries(), expected.map(e => e.summary).reverse());
+    const meta = page.list.querySelectorAll('.m');
+    times.forEach((time, i) => assert.ok(meta[i].textContent.includes(`, ${time} · `), meta[i].textContent));
+  }
+});
+
+test('Desk changes Vienna day intersects literal text, desk and grouped context and clears independently', t => {
+  const text = 'Check [ALP].*? on 2026-01-01';
+  const issue = entry(0, text, 'issues');
+  const page = mount(t, [
+    entry(0, 'Waiting'), entry(0, 'Repeat', 'learning'), issue, entry(-1, text, 'issues', 'joe'),
+    entry(-2, text), entry(-3, 'Slow', 'issues'), { ...issue, snapshotAt: '2026-10-14T22:00:00.000Z' }, ...entries(21),
+  ]);
+  const expected = `Waiting\nIssue · ${text}\nLearning · Repeat`;
+  const field = chooseDay(page, '2026-10-14');
+  const all = field.parentElement.querySelector('button');
+  page.find('2026-01-01');
+  page.choose('j', 'issues');
+  assert.deepEqual(page.summaries(), [expected]);
+  assert.equal(page.status(), '1 desk update\n1 decision · 1 issue · 1 learning item');
+  page.choose('j', 'learning');
+  page.find(' [alp].*? ');
+  assert.deepEqual(page.summaries(), [expected]);
+  page.choose('j', 'issues');
+  page.reset();
+  assert.equal(field.value, '2026-10-14');
+  assert.deepEqual(page.summaries(), [expected, 'Slow']);
+  page.find(' [alp].*? ');
+  chooseDay(page, '2026-10-16');
+  assert.ok(page.list.hidden);
+  assert.match(page.status(), /No matching changes.*\n.*Vienna date.*All dates/);
+  assert.equal(all.disabled, false);
+  field.focus = () => { document.activeElement = field; };
+  all.onclick();
+  assert.equal(document.activeElement, field);
+  assert.equal(all.disabled, true);
+  assert.deepEqual([field.value, page.input().value, page.desk.value, page.kind.value], ['', ' [alp].*? ', 'j', 'issues']);
+  assert.deepEqual(page.summaries(), [text, expected]);
+  assert.deepEqual(page.writes, []);
+});
+
+test('Desk changes Vienna day waits for more than 20 grouped rows even when the selection is empty', t => {
+  const prior = { ...entry(0, 'Yesterday'), snapshotAt: '2026-10-13T21:59:59.000Z' };
+  const page = mount(t, [...entries(19), entry(1, 'Check', 'issues'), prior]);
+  assert.equal(page.events.recent(Infinity).length, 20);
+  assert.equal(page.controls.querySelector('#eventsDay'), null);
+  page.choose('joel', 'learning');
+  page.events.observe(snapshot(20, 'Baseline'));
+  page.events.observe(snapshot(21, 'Arrived'));
+  page.render();
+  assert.ok(page.list.hidden);
+  chooseDay(page, '2026-10-13');
+  page.choose('all', 'all');
+  assert.deepEqual(page.summaries(), ['Yesterday']);
+});
+
+test('Desk changes Vienna day appears at local midnight without replacing an active single-day search', t => {
+  const page = mount(t, [
+    ...entries(20), { ...entry(0), snapshotAt: '2026-10-13T22:00:00.000Z' }, { ...entry(21), snapshotAt: '2025-01-01' },
+  ]);
+  const input = page.input();
+  page.find('arrival');
+  assert.equal(page.controls.querySelector('#eventsDay'), null);
+  page.events.observe(snapshot(22, 'Baseline'));
+  page.events.observe({ ...snapshot(23, 'Arrival'), generatedAt: '2026-10-14T22:00:00.000Z' });
+  page.render();
+  assert.equal(page.input(), input);
+  assert.equal(input.value, 'arrival');
+  chooseDay(page, '2026-10-14');
+  assert.ok(page.list.hidden);
+  chooseDay(page, '2026-10-15');
+  assert.deepEqual(page.summaries(), ['Arrival']);
+});
+
+test('Desk changes Vienna day keeps older pages anchored and scans only arrivals', t => {
+  const prior = { ...entry(0), snapshotAt: '2026-10-13T21:59:59.000Z' };
+  const page = mount(t, [prior, ...entries(43)]);
+  page.choose('j', 'decisions');
+  page.find('watching');
+  const oldest = page.events.recent(Infinity).at(-1);
+  let reads = 0;
+  Object.defineProperty(oldest, 'snapshotAt', { get() { reads++; return prior.snapshotAt; } });
+  const field = chooseDay(page, '2026-10-14');
+  assert.equal(reads, 1);
+  assert.equal(page.status(), '43 desk updates · Newest 20 entries shown\n43 decisions · 0 issues · 0 learning items');
+  page.turn('Older');
+  const middle = page.summaries();
+  field.onchange(); // Native change after input must not reset the page.
+  page.events.observe(snapshot(44, 'Baseline'));
+  page.events.observe(snapshot(45, 'Waiting'));
+  assert.equal(page.render(), false);
+  assert.equal(page.range(), 'Entries 21–40 of 43');
+  page.events.observe(snapshot(46, 'Watching arrival'));
+  assert.equal(page.render(), false);
+  assert.deepEqual(page.summaries(), middle);
+  assert.equal(page.range(), 'Entries 22–41 of 44');
+  assert.equal(page.events.recent(1)[0].summary, 'Watching arrival');
+  page.turn('Newest');
+  page.events.observe(snapshot(47, 'Watching late'));
+  page.render();
+  assert.equal(page.summaries()[0], 'Watching late');
+  page.events.observe({ ...snapshot(48, 'Watching tomorrow'), generatedAt: '2026-10-14T22:00:00.000Z' });
+  assert.equal(page.render(), false);
+  assert.equal(page.range(), 'Entries 1–20 of 45');
+  assert.equal(reads, 1);
+  chooseDay(page, '2026-10-15');
+  assert.deepEqual(page.summaries(), ['Watching tomorrow']);
+  chooseDay(page, '2026-10-14');
+  assert.equal(reads, 3, 'Only the current combined selection is cached');
+  assert.equal(page.range(), 'Entries 1–20 of 45');
+});
+
+test('Desk changes Vienna day regroups an older replay and recounts ambiguous rows as one moment', t => {
+  const page = mount(t, [...entries(21), { ...entry(0), snapshotAt: '2025-10-14T12:00:00.000Z' }]);
+  chooseDay(page, '2026-10-14');
+  page.choose('j', 'decisions');
+  page.turn('Older');
+  page.events.observe(snapshot(0, 'Baseline'));
+  page.events.observe(snapshot(1, 'Replayed'));
+  page.render();
+  assert.equal(page.range(), undefined);
+  assert.equal(page.status(), '20 desk updates\n20 decisions · 0 issues · 0 learning items');
+  page.choose('j', 'all');
+  page.turn('Older');
+  assert.equal(page.range(), 'Entries 21–22 of 22');
+  assert.equal(page.status(), '21 desk updates\n20 decisions · 0 issues · 0 learning items');
+  assert.deepEqual(page.summaries(), ['Replayed', 'Watching setup 1.']);
+});
+
+test('Desk changes Vienna day ignores inert input and clears the selection and handlers on remount and disposal', t => {
+  const page = mount(t, [...entries(21), { ...entry(0), snapshotAt: '2025-10-14T12:00:00.000Z' }]);
+  const field = chooseDay(page, '2025-10-14'), all = field.parentElement.querySelector('button');
+  const panel = page.list.parentElement;
+  panel.setAttribute('inert', '');
+  all.onclick();
+  assert.equal(field.value, '2025-10-14');
+  field.value = '2026-10-14';
+  field.oninput();
+  field.onchange();
+  assert.deepEqual(page.events.recent().map(e => e.summary), ['Watching setup 0.']);
+  panel.removeAttribute('inert');
+  const next = createObservedEvents(page.storage, page.list);
+  t.after(next.dispose);
+  patch(page.list, eventsHtml({ events: next }));
+  assert.deepEqual([field.value, field.oninput, field.onchange, all.onclick], ['', null, null, null]);
+  assert.equal(page.events.recent(Infinity).length, 22);
+  assert.equal(next.recent(Infinity).length, 22);
+  page.events.dispose();
+  const dates = panel.querySelectorAll('input[type="date"]');
+  assert.equal(dates.length, 1);
+  const button = dates[0].parentElement.querySelector('button');
+  next.dispose();
+  assert.deepEqual([dates[0].oninput, dates[0].onchange, button.onclick], [null, null, null]);
+  assert.equal(panel.querySelector('input'), null);
+  assert.deepEqual(page.writes, []);
+});
