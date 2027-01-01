@@ -1,9 +1,9 @@
 {
   "product": "JoeDesk",
   "version_scheme": "inspr-calver-3",
-  "version": "261231224818.0.0",
+  "version": "270101075441.0.0",
   "release_channel": "stable",
-  "release_sequence": 105,
+  "release_sequence": 106,
   "status": "candidate",
-  "note": "Release 105: Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). The contract set is unchanged."
+  "note": "Release 106: Run 26 existing Summary and Curve checks in package CI (r186-a) (#648). Reject stale P5 phone header crops and restore package checks (r186-b) (#649). Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (#650). The contract set is unchanged."
 }

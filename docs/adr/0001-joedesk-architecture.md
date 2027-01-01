@@ -3478,3 +3478,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 105: Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 106 candidate
+
+Reserved `270101075441.0.0` at `2027-01-01T07:54:41Z` using `inspr-calver-3`, stable sequence 106.
+The release ticket is `null`. The base is `934d0cc9f6ccc0039f66555bd906051a6d60d5b5`.
+
+- #648 Run 26 existing Summary and Curve checks in package CI (r186-a) (`dd5ef46f20447ec7d1561298cd79b91eaeff9683`)
+- #649 Reject stale P5 phone header crops and restore package checks (r186-b) (`39eb3d8dc26839ff3f60f5a91b6ce42dbe30ef02`)
+- #650 Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (`7e6e31f521a2bbe68914c7de3801c9c9381f2ed0`)
+
+Sequence 105 (`261231224818.0.0`) was published on `main` at `4f5b29c64fb2c1158566a3866f1c27e4faf7b11b` by PR #647 and live on csb0 since 2027-01-01 08:20 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 106: Run 26 existing Summary and Curve checks in package CI (r186-a) (#648). Reject stale P5 phone header crops and restore package checks (r186-b) (#649). Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (#650). The contract set is unchanged.
+
+Publication and deployment require separate approval.

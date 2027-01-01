@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `261231224818.0.0` (`inspr-calver-3`, stable sequence 105), reserved once at `2026-12-31T22:48:18Z`. Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). No release-105 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `270101075441.0.0` (`inspr-calver-3`, stable sequence 106), reserved once at `2027-01-01T07:54:41Z`. Run 26 existing Summary and Curve checks in package CI (r186-a) (#648). Reject stale P5 phone header crops and restore package checks (r186-b) (#649). Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (#650). No release-106 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `261231185646.0.0` / sequence 104,
-published on `main` at `61411874626d26f19e88d28f6f0848997bbc9c97` by PR #642 and
-live on csb0 since 2026-12-31 23:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 104, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `261231224818.0.0` / sequence 105,
+published on `main` at `4f5b29c64fb2c1158566a3866f1c27e4faf7b11b` by PR #647 and
+live on csb0 since 2027-01-01 08:20 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 105, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 104 (`261231185646.0.0`) was published on `main` at `61411874626d26f19e88d28f6f0848997bbc9c97` by PR #642 and
+live on csb0 since 2026-12-31 23:28 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 103 (`261231164327.0.0`) was published on `main` at `ecbedc0ec3d9026c925f64f97d9f134b31fc40ba` by PR #637 and
 live on csb0 since 2026-12-31 19:42 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 102 (`261231134439.0.0`) was published on `main` at `bb16072f827216114eae73f5ad9180ac8d6083bc` by PR #632 and
@@ -196,14 +198,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-105 candidate has not been published. The candidate
+cutover**. The sequence-106 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -253,7 +255,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. Retain the **full source
 SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v261231224818.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v270101075441.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -5104,5 +5106,21 @@ Sequence 104 (`261231185646.0.0`) was published on `main` at `61411874626d26f19e
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 105: Keep fee rows and pager focus visible in Results (r185-a) (#643). Keep Results → Curve Controls readable near the header (r185-b) (#645). Collapse the counted setting reference in System → Where this is defined (r185-c) (#644). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 106 candidate
+
+Reserved `270101075441.0.0` at `2027-01-01T07:54:41Z` using `inspr-calver-3`, stable sequence 106.
+The release ticket is `null`. The base is `934d0cc9f6ccc0039f66555bd906051a6d60d5b5`.
+
+- #648 Run 26 existing Summary and Curve checks in package CI (r186-a) (`dd5ef46f20447ec7d1561298cd79b91eaeff9683`)
+- #649 Reject stale P5 phone header crops and restore package checks (r186-b) (`39eb3d8dc26839ff3f60f5a91b6ce42dbe30ef02`)
+- #650 Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (`7e6e31f521a2bbe68914c7de3801c9c9381f2ed0`)
+
+Sequence 105 (`261231224818.0.0`) was published on `main` at `4f5b29c64fb2c1158566a3866f1c27e4faf7b11b` by PR #647 and live on csb0 since 2027-01-01 08:20 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 106: Run 26 existing Summary and Curve checks in package CI (r186-a) (#648). Reject stale P5 phone header crops and restore package checks (r186-b) (#649). Explain why the calendar shows +€8 on a −€3 day in Results (r186-c) (#650). The contract set is unchanged.
 
 Publication and deployment require separate approval.
