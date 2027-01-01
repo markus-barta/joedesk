@@ -54,18 +54,22 @@ function visible(node, width) {
 // preview DOM otherwise walks the whole tree once per ID and once per class
 // in each selector list. Rebuild after every interaction, even when frozen.
 function snapshotDocument(doc, elements = doc.querySelectorAll('*')) {
-  const ids = new Map(), classes = new Map(), dialogs = [], frozen = [];
+  const ids = new Map(), dialogs = [], frozen = [];
+  // Only retainedDocument's motion and header selectors need class lists.
+  const classes = new Map([
+    ['dot-live', []], ['live-dot', []], ['draw-in', []], ['fade-in', []],
+    ['sec-h', []], ['sec-head', []], ['scr-h', []], ['desk-disclosure', []],
+  ]);
+  // Match whole tokens using the preview selector engine's /\s+/ boundaries.
+  const tokens = new RegExp('(?<!\\S)(?:' + [...classes.keys()].join('|') + ')(?!\\S)', 'g');
   for (const node of elements) {
-    if (node.tagName === 'dialog' && node.hasAttribute('open')) dialogs.push(node);
-    if (node.hasAttribute('data-frozen')) frozen.push(node);
-    const id = node.id;
+    const attrs = node.attributes;
+    if (node.tagName === 'dialog' && attrs.open != null) dialogs.push(node);
+    if (attrs['data-frozen'] != null) frozen.push(node);
+    const id = attrs.id;
     if (id && !ids.has(id)) ids.set(id, node);
-    const names = node.getAttribute('class');
-    if (!names) continue;
-    for (const name of names.split(/\s+/)) {
-      if (!classes.has(name)) classes.set(name, []);
-      classes.get(name).push(node);
-    }
+    const names = attrs.class?.match(tokens);
+    if (names) for (const name of names) classes.get(name).push(node);
   }
   return {
     body: doc.body,
@@ -75,9 +79,13 @@ function snapshotDocument(doc, elements = doc.querySelectorAll('*')) {
       if (selector === 'dialog[open]') return dialogs;
       if (selector === '[data-frozen]') return frozen;
       // Preserve the preview DOM's selector-list order and deduplication.
-      if (!/^#app \.[\w-]+(?:, #app \.[\w-]+)*$/.test(selector)) return doc.querySelectorAll(selector);
-      const matches = selector.split(', ').flatMap(part => classes.get(part.slice('#app .'.length)) ?? []);
-      return [...new Set(matches)].filter(node => node.parentElement?.closest('#app'));
+      const matches = new Set(), prefix = '#app .';
+      for (const part of selector.split(', ')) {
+        const nodes = part.startsWith(prefix) && classes.get(part.slice(prefix.length));
+        if (!nodes) return doc.querySelectorAll(selector);
+        for (const node of nodes) matches.add(node);
+      }
+      return [...matches].filter(node => node.parentElement?.closest('#app'));
     },
   };
 }
@@ -349,6 +357,88 @@ if (workerData?.pageMatrix) {
     dialog.removeAttribute('open');
     dialog.removeAttribute('data-frozen');
     check();
+  });
+
+  test('preview snapshot index retains the complete live document across edits and expiry', async () => {
+    for (const width of widths) for (const screen of screens) {
+      const p = await preview(null, width);
+      try {
+        const tag = `${width}/${screen}`;
+        const check = () => {
+          const capture = p.capture();
+          assert.deepEqual(capture, retainedDocument(p.doc), tag);
+          return capture;
+        };
+        p.render(p.context(null), screen);
+        const before = check();
+        const input = p.doc.querySelector('input');
+        input.hidden = true;
+        input.value = 'hidden draft';
+        input.checked = true;
+        const edited = check();
+        assert.notEqual(edited.dom, before.dom, tag);
+        await p.signOut();
+        const frozen = check();
+        assertSignedOutPage(frozen, edited, tag);
+        input.value = 'later edit';
+        assert.notEqual(check().dom, frozen.dom, tag);
+      } finally { p.close(); }
+    }
+  });
+
+  test('preview snapshot index preserves selector order, scope and fallback after replacements', () => {
+    const doc = htmlDocument(`<body>
+      <div id="signedOutBanner"><strong>Banner</strong></div><b id="lastKnownLabel">Label</b>
+      <i class="sec-h dot-live">outside</i>
+      <div id="app" class="sec-head live-dot"><main id="main">
+        <b id="same" class="sec-h\tdot-live sec-h">first</b>
+        <dialog id="same" class="other" open data-frozen>second</dialog>
+        <i hidden class="live-dot\nsec-head\fsec-h\rdraw-in&nbsp;fade-in">both</i>
+        <i open class="x-sec-h sec-head-extra live-dotty">misleading</i>
+      </main></div></body>`);
+    doc.body = doc.querySelector('body');
+    const check = () => {
+      const index = snapshotDocument(doc);
+      assert.deepEqual(retainedDocument(index), retainedDocument(doc));
+      assert.equal(index.getElementById('same'), doc.getElementById('same'));
+      for (const selector of [
+        '#app .sec-head, #app .sec-h, #app .sec-head', '#app .sec-h, #app .sec-head',
+        '#app .draw-in', '#app .fade-in', '#app .other', '#app .sec-h, #app .other', '#app .other, #app .sec-h',
+        '.sec-h', 'dialog[open]', '[data-frozen]',
+      ]) {
+        const live = doc.querySelectorAll(selector), indexed = index.querySelectorAll(selector);
+        assert.equal(indexed.length, live.length, selector);
+        live.forEach((node, i) => assert.equal(indexed[i], node, selector));
+      }
+      assert.throws(() => index.querySelectorAll('#app .sec-h, #app .other:unknown'), /Unsupported test DOM selector/);
+    };
+    const [first, dialog] = doc.querySelectorAll('#same');
+    check();
+    dialog.removeAttribute('open');
+    dialog.removeAttribute('data-frozen');
+    first.setAttribute('class', 'other scr-h');
+    check();
+    first.remove();
+    check();
+    doc.getElementById('main').innerHTML = '<div id="same" class="desk-disclosure sec-head" data-frozen>replacement</div>';
+    check();
+  });
+
+  test('preview snapshot index extracts only requested tokens on a class-heavy tree', () => {
+    const names = ['dot-live', 'live-dot', 'draw-in', 'fade-in', 'sec-h', 'sec-head', 'scr-h', 'desk-disclosure'];
+    const noise = Array.from({ length: 256 }, (_, i) => `<i class="row-${i} card padded x-dot-live sec-head-${i}"></i>`).join('');
+    const hits = names.map(name => `<b class="before ${name} after"></b>`).join('');
+    const doc = htmlDocument(`<main id="app">${noise}${hits}</main>`);
+    // Count tokens materialized by this tree alone, including any full splits or live rescans.
+    let tokens = 0;
+    class CountedClasses extends String {
+      match(pattern) { const result = super.match(pattern); tokens += result?.length ?? 0; return result; }
+      split(pattern) { const result = super.split(pattern); tokens += result.length; return result; }
+    }
+    for (const node of doc.querySelectorAll('[class]')) node.attributes.class = new CountedClasses(node.attributes.class);
+    const index = snapshotDocument(doc);
+    assert.deepEqual(index.querySelectorAll(names.map(name => `#app .${name}`).join(', ')), doc.querySelectorAll('b'));
+    assert.equal(tokens, names.length, 'only the eight matches out of 1,304 tokens need indexing');
   });
 
   test('JOED-181: signed-out matrix loop gives progress callbacks a turn for every case', async t => {
