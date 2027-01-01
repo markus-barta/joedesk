@@ -3513,3 +3513,21 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 107: Retry only the P3 signed-out readiness read after navigation (r187-a) (#653). Run 16 Desk and Account Node tests in package CI (r187-b) (#654). Explain daily gaps in a paper Account companion (r187-c) (#655). Index only the eight retained classes in signed-out Node snapshots (r188-a) (#656). Restore 45 signed-out paper display checks in package CI (r188-b) (#657). Show Vienna years in multi-year paper trade reports (r188-c) (#658). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 108 candidate
+
+Reserved `270101180929.0.0` at `2027-01-01T18:09:29Z` using `inspr-calver-3`, stable sequence 108.
+The release ticket is `null`. The base is `46cb751f441cc57a63ce64c057dcb8a8b064321d`.
+
+- #661 Parse the signed-out Node preview shell once per isolate (r189-a) (`aa8ed58ff41f7cf0e545b357aae13e7f91ef896f`)
+- #662 Restore 35 signed-out harness checks to package CI (r189-b) (`1b8920d17da7e1edc6c7f71fe6bbbbec88710504`)
+- #663 Filter Desk changes by Vienna date in Results → Curve (r189-c) (`9ded34665f74662340c388edf8cb8971f6450fc8`)
+- #665 Run 42 Settings sweep, scheduling and report checks in package CI (r190-b) (`8c80a21486a5af35371c1a8765f4edfd96c094d7`)
+- #666 Speed up P4 Results period-hint checks (r190-a) (`6d3c8b0252f4ed29dfaaad9a79496663d2829244`)
+
+Sequence 107 (`270101134117.0.0`) was published on `main` at `30412ddc76439170a1cc84cec1ddb10d5e750f50` by PR #660 and live on csb0 since 2027-01-01 18:25 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 108: Parse the signed-out Node preview shell once per isolate (r189-a) (#661). Restore 35 signed-out harness checks to package CI (r189-b) (#662). Filter Desk changes by Vienna date in Results → Curve (r189-c) (#663). Run 42 Settings sweep, scheduling and report checks in package CI (r190-b) (#665). Speed up P4 Results period-hint checks (r190-a) (#666). The contract set is unchanged.
+
+Publication and deployment require separate approval.
