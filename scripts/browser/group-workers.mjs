@@ -99,6 +99,8 @@ export function startGroupWorkers(script, batches, { timing, results, shots, cpu
       finished = true;
       const local = timing.finish();
       if (assigned) {
+        // Compaction would hide malformed records and inherited entries.
+        reportedGroups({ timing: local, results, shots });
         // Avoid cloning a separate object per passing sweep check. Send its
         // AC in place and the names in order. Keep failed rows intact.
         const passedNames = [];
