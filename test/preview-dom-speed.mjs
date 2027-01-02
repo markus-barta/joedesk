@@ -78,6 +78,95 @@ test('a class list reads each class once and an ID lookup stops at the first mat
   assert.deepEqual(reads, ['class', 'class', 'class']);
 });
 
+function checkMixed(root, selector, expected) {
+  compareQueries(root, selector);
+  const actual = root.querySelectorAll(selector);
+  assert.equal(actual.length, expected.length, selector);
+  expected.forEach((node, i) => assert.equal(actual[i], node, selector));
+}
+
+test('Preview mixed lists keep the first matching selector, then tree order within each selector', () => {
+  const doc = htmlDocument('<b class="hit"></b><i class="next\t on on\nhit" data-n></i>' +
+    '<i class="on\u00a0next"></i><b data-n="0"></b><u class="next"></u>');
+  const [early, both, late, attr, partial] = doc.children;
+  checkMixed(doc, ' .absent, .next.on.on ,\n[data-n], .hit, .next.on.on, .next, b ', [both, late, attr, early, partial]);
+  checkMixed(doc, '[data-n], .next.on, .hit, [data-n]', [both, attr, late, early]);
+});
+
+test('Preview mixed chains restrict results to descendants but can match ancestors above the root', () => {
+  const doc = htmlDocument('<main class="outer"><section class="zone" data-show><b class="digit"></b>' +
+    '<div class="tile on"><i class="digit"></i><em><b class="digit hot"></b></em></div></section>' +
+    '<b class="digit" data-show></b></main>');
+  const root = doc.firstElementChild.firstElementChild;
+  const [plain, tile] = root.children, [inner, wrapper] = tile.children, deep = wrapper.firstElementChild;
+  checkMixed(root, '.outer\t.zone  .tile.on\n b, .tile .digit, .digit, [data-show]', [deep, inner, plain]);
+  checkMixed(root, '[data-show] em .digit.hot, .tile .tile b, .missing', [deep]);
+  checkMixed(root, '.tile .tile b, .missing .digit, [data-show]', []);
+});
+
+test('Preview mixed queries see edits, removal and replacement independently in each document', () => {
+  const html = '<div class="box"><i class="row on"></i><b data-x></b></div>';
+  const a = htmlDocument(html), b = htmlDocument(html), box = a.firstElementChild;
+  const [first, second] = box.children, [other, sibling] = b.firstElementChild.children;
+  const selector = '.box .row.on, [data-x]';
+  checkMixed(a, selector, [first, second]);
+  checkMixed(b, selector, [other, sibling]);
+  first.classList.remove('on');
+  second.removeAttribute('data-x');
+  checkMixed(a, selector, []);
+  first.setAttribute('data-x', '');
+  second.classList.add('row', 'on');
+  checkMixed(a, selector, [second, first]);
+  second.remove();
+  checkMixed(a, selector, [first]);
+  a.innerHTML = html;
+  const [replacement, next] = a.firstElementChild.children;
+  assert.notEqual(replacement, first);
+  checkMixed(a, selector, [replacement, next]);
+  checkMixed(b, selector, [other, sibling]);
+});
+
+test('Preview mixed fallback keeps child, scope, negation and lazy selector failures', () => {
+  const doc = htmlDocument('<div><svg></svg><b class="skip"></b><b data-x="yes"></b></div><svg></svg>');
+  const [parent, direct] = doc.children, [nested, skip, keep] = parent.children;
+  checkMixed(doc, ':scope > svg, div > b, svg', [direct, skip, keep, nested]);
+  checkMixed(doc, 'b:not(.skip), [data-x="yes"], .skip', [keep, skip]);
+  checkMixed(doc, '.skip, ', [skip, parent, nested, keep, direct]);
+  checkMixed(doc, '.bad:unknown .missing, [absent]', []);
+  for (const [selector, invalid] of [
+    ['.skip, .bad:unknown', '.bad:unknown'], ['.bad:unknown b, [data-x]', '.bad:unknown'], ['b, [broken', '[broken'],
+  ]) {
+    const message = `Unsupported test DOM selector: ${invalid}`;
+    assert.throws(() => doc.querySelectorAll(selector), { message });
+    assert.throws(() => doc.querySelector(selector), { message });
+    checkMixed(htmlDocument(''), selector, []);
+  }
+});
+
+test('Preview mixed lists still report a later read failure on an already matched node', () => {
+  const doc = htmlDocument('<b class="hit"></b>');
+  const failure = new Error('failed attribute read');
+  Object.defineProperty(doc.firstElementChild.attributes, 'data-x', { get() { throw failure; } });
+  assert.throws(() => doc.querySelectorAll('[data-x]'), failure);
+  assert.throws(() => doc.querySelectorAll('.hit, [data-x]'), failure);
+  assert.throws(() => doc.querySelector('.hit, [data-x]'), failure);
+});
+
+test('Preview mixed lists read each child collection once across all selectors', () => {
+  const doc = htmlDocument('<section class="row">text<i class="num on"></i><em><b data-x></b></em></section>');
+  const parts = ['.missing', '.num.on', '[data-x]', '.row .num', '.row em b', '.num', 'b'];
+  const expected = [...new Set(parts.flatMap(part => doc.querySelectorAll(part)))];
+  const nodes = [doc, ...doc.querySelectorAll('*')], reads = nodes.map(() => 0);
+  nodes.forEach((node, i) => {
+    const children = node.children;
+    Object.defineProperty(node, 'children', { get() { reads[i]++; return children; } });
+  });
+  const actual = doc.querySelectorAll(parts.join(', '));
+  assert.deepEqual(reads, nodes.map(() => 1));
+  assert.equal(actual.length, expected.length);
+  expected.forEach((node, i) => assert.equal(actual[i], node));
+});
+
 test('Preview element reads only own data values once and creates class lists on demand', () => {
   // Count factory calls in a private copy, without hooks on the shared preview.
   const built = [], reads = [];

@@ -73,6 +73,36 @@ export function findId(root, id) {
   return null;
 }
 
+function mixedQuery(root, parts) {
+  const groups = [];
+  for (const part of parts) {
+    const chain = part.split(/\s+/);
+    // Leave all other syntax to separate queries, including their lazy errors.
+    if (!chain.every(s => /^(?:[\w-]+|(?:\.[\w-]+)+|\[[\w-]+\])$/.test(s))) return null;
+    const target = chain.pop();
+    const classes = target.startsWith('.') ? target.slice(1).split('.') : null;
+    const attr = target.startsWith('[') ? target.slice(1, -1) : null;
+    groups.push({ target, classes, attr, ancestors: chain.reverse(), found: [] });
+  }
+  for (const node of root.querySelectorAll('*')) {
+    let names;
+    for (const { target, classes, attr, ancestors, found } of groups) {
+      if (classes) {
+        names ??= (node.getAttribute('class') ?? '').split(/\s+/);
+        if (!classes.every(name => names.includes(name))) continue;
+      } else if (attr ? node.getAttribute(attr) === null : node.tagName !== target) continue;
+      let match = node;
+      for (const ancestor of ancestors) {
+        match = match.parentElement?.closest(ancestor);
+        if (!match) break;
+      }
+      if (match) found.push(node);
+    }
+  }
+  // Evaluate even overlapping selectors, then keep the first occurrence in list order.
+  return [...new Set(groups.flatMap(group => group.found))];
+}
+
 const selectorCache = new Map();
 function compileSelector(selector) {
   if (selector === '*') return () => true;
@@ -189,7 +219,7 @@ class Element {
         }
         return [...new Set(found.flat())];
       }
-      return [...new Set(parts.flatMap(s => this.querySelectorAll(s)))];
+      return mixedQuery(this, parts) ?? [...new Set(parts.flatMap(s => this.querySelectorAll(s)))];
     }
     if (selector === ':scope > svg') return this.children.filter(n => n instanceof Element && n.tagName === 'svg');
     if (selector.includes(' > ')) {
