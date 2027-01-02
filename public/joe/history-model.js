@@ -424,9 +424,11 @@ function selectedEquity(cols, ids) {
 }
 
 // Compare calendar labels, not elapsed hours across a Vienna clock change.
+const adjacentDates = (from, to) => Date.parse(to) - Date.parse(from) === 864e5;
+
 // Every row between the two closes must also be on the solid line.
 function continuousDay(cols, equity, i, day, later) {
-  if (Date.parse(later.day) - Date.parse(day) !== 864e5) return false;
+  if (!adjacentDates(day, later.day)) return false;
   for (let j = i + 1; j <= later.row; j++) {
     if (!observedInterval(cols, j) || equity(j) === null) return false;
   }
@@ -434,7 +436,7 @@ function continuousDay(cols, equity, i, day, later) {
 }
 
 // Compare the last exact values on successive observed Vienna dates.
-// The later date owns the move. Walking backwards, ties keep the earlier day.
+// Walking backwards, ties keep the earlier pair of observations.
 function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
   const [from, to] = windowRows(cols, bounds, endAt);
   if (to - from < 2 || !validSelection(ids)) return null;
@@ -443,6 +445,7 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
   const equity = selectedEquity(cols, ids);
   const counts = { up: 0, down: 0, flat: 0 };
   let later = null, best = null, worst = null, totalUnits = 0n;
+  let bestFrom, worstFrom, skippedDate = false, crossesYear = false;
   // The newest visible Vienna day owns the streak. Its last shared reading
   // can precede an incomplete snapshot, but a day with no shared reading breaks the run.
   const dayAt = i => viennaDay(new Date(cols.t[i]).toISOString());
@@ -461,8 +464,13 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
     if (later && (!continuousOnly || continuousDay(cols, equity, i, day, later))) {
       const changeUnits = later.units - baseUnits;
       const move = { at: later.at, changeUnits, baseUnits };
-      if (!best || changeUnits >= best.changeUnits) best = move;
-      if (!worst || changeUnits <= worst.changeUnits) worst = move;
+      if (!best || changeUnits >= best.changeUnits) { best = move; bestFrom = cols.t[i]; }
+      if (!worst || changeUnits <= worst.changeUnits) { worst = move; worstFrom = cols.t[i]; }
+      // Even a flat or non-extreme comparison sets the scope of the whole row.
+      if (!continuousOnly) {
+        skippedDate ||= !adjacentDates(day, later.day);
+        crossesYear ||= day.slice(0, 4) !== later.day.slice(0, 4);
+      }
       const direction = changeUnits > 0n ? 'up' : changeUnits < 0n ? 'down' : 'flat';
       counts[direction]++;
       // Walking backwards, each step must end where the current run starts.
@@ -481,11 +489,17 @@ function dailyMoves(cols, ids, bounds, endAt, continuousOnly) {
   // Round the mean directly to cents, once, including flat days.
   const cent = UNIT / 100n;
   const moves = { best, worst, ...counts, averageUnits: divRound(totalUnits, BigInt(days) * cent) * cent };
-  return { moves, breadth: continuousOnly ? { ...counts, days, streak } : null };
+  if (continuousOnly) return { moves, breadth: { ...counts, days, streak } };
+  return { moves, intervals: skippedDate ? { bestFrom, worstFrom, crossesYear } : null };
+}
+
+// The fallback row needs both endpoints when observations skip dates.
+export function observedMoveSummary(cols, ids, bounds, endAt) {
+  return dailyMoves(cols, ids, bounds, endAt, false);
 }
 
 export function windowDailyMoves(cols, ids, bounds, endAt) {
-  return dailyMoves(cols, ids, bounds, endAt, false)?.moves ?? null;
+  return observedMoveSummary(cols, ids, bounds, endAt)?.moves ?? null;
 }
 
 // One pass for the counts, current streak, average and extremes, all on the
