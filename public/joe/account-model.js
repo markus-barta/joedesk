@@ -208,10 +208,12 @@ const exactAt = (s, i) => Number.isFinite(s.t[i]) && Number.isFinite(s.v[i]) && 
 // Only exact observations inside both edges count. The chart can draw a
 // line through an edge and rangeChange can look back before it. Neither
 // supplies a peak here. Keep the first occurrence of equal extremes.
-export function windowFigures(series, shown) {
+// The optional intervals name rows of this series, including its live edge.
+export function windowFigures(series, shown, options) {
   const { t, u } = series ?? {};
-  let count = 0, high = -1, low = -1, last = -1, drop = 0n, peak = 0n;
-  let relativeDrop = 0n, relativePeak = 0n;
+  let count = 0, high = -1, low = -1, last = -1;
+  let drop = 0n, peak = -1, trough = -1;
+  let relativeDrop = 0n, relativePeak = -1, relativeTrough = -1;
   const [start, end] = windowRows(t, shown);
   for (let i = start; i < end; i++) {
     if (!exactAt(series, i)) continue;
@@ -220,26 +222,33 @@ export function windowFigures(series, shown) {
     if (low < 0 || u[i] < u[low]) low = i;
     if (high < 0) { high = i; continue; }
     const previousHigh = u[high], change = u[i] - previousHigh;
-    if (change > 0n) high = i;
     // Biggest drop ranks euros. Max drawdown ranks the loss as a share
     // of its own positive peak. Compare exact ratios before rounding.
-    if (change < drop) { drop = change; peak = previousHigh; }
+    if (change < drop) { drop = change; peak = high; trough = i; }
     if (previousHigh > 0n) {
-      if (relativePeak === 0n) relativePeak = previousHigh;
-      if (change < 0n && change * relativePeak < relativeDrop * previousHigh) {
+      // A positive peak with a later value qualifies even without a fall.
+      if (relativePeak < 0) relativePeak = high;
+      if (change < 0n && change * u[relativePeak] < relativeDrop * previousHigh) {
         relativeDrop = change;
-        relativePeak = previousHigh;
+        relativePeak = high;
+        relativeTrough = i;
       }
     }
+    if (change > 0n) high = i;
   }
   const point = i => i < 0 ? null : { t: t[i], u: u[i] };
-  const pct = drop === 0n ? 0n : peak > 0n ? divRound(drop * 10000n, peak) : null;
+  const pct = drop === 0n ? 0n : u[peak] > 0n ? divRound(drop * 10000n, u[peak]) : null;
   const summary = { count, high: point(high), low: point(low), drawdown: count < 2 ? null : { change: drop, pct } };
-  if (count < 2) return { summary, maxDrawdown: null, fromHigh: null };
-  const maxDrawdown = relativePeak > 0n ? { change: relativeDrop, pct: divRound(relativeDrop * 10000n, relativePeak) } : null;
+  const maxDrawdown = relativePeak < 0 ? null : { change: relativeDrop, pct: divRound(relativeDrop * 10000n, u[relativePeak]) };
   // The latest value may have recovered some or all of the biggest drop.
-  const change = u[last] - u[high];
-  return { summary, maxDrawdown, fromHigh: { t: t[last], highAt: t[high], change, pct: u[high] > 0n ? divRound(change * 10000n, u[high]) : null } };
+  const change = count < 2 ? null : u[last] - u[high];
+  const fromHigh = change === null ? null : { t: t[last], highAt: t[high], change, pct: u[high] > 0n ? divRound(change * 10000n, u[high]) : null };
+  const figures = { summary, maxDrawdown, fromHigh };
+  if (options?.intervals) figures.intervals = {
+    maxDrawdown: relativeTrough < 0 ? null : { peak: relativePeak, trough: relativeTrough },
+    biggestDrop: trough < 0 ? null : { peak, trough },
+  };
+  return figures;
 }
 export const windowSummary = (series, shown) => windowFigures(series, shown).summary;
 
