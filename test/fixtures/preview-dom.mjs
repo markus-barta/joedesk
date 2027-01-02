@@ -209,9 +209,15 @@ class Element {
         // Read classes once per descendant, keeping results in selector-list
         // order just like separate queries, including compound classes.
         const groups = parts.map(s => s.slice(1).split('.'));
+        // Every match needs a group's first token. The validated names are
+        // literal outside character classes. Bound the pattern for long lists.
+        const firstClass = selector.length <= 1024
+          ? new RegExp(`(?:^|\\s)(?:${groups.map(group => group[0]).join('|')})(?:\\s|$)`) : null;
         const found = groups.map(() => []);
         for (const node of this.querySelectorAll('*')) {
-          const names = node.getAttribute('class')?.split(/\s+/);
+          const value = node.getAttribute('class');
+          if (typeof value === 'string' && firstClass && !firstClass.test(value)) continue;
+          const names = value?.split(/\s+/);
           if (!names) continue;
           for (let i = 0; i < groups.length; i++) {
             if (groups[i].every(name => names.includes(name))) found[i].push(node);
