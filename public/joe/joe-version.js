@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "270101134117.0.0",
+    APP_VERSION: "270101180929.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 107,
+    RELEASE_SEQUENCE: 108,
     VERSION_HISTORY: [
+      {
+        version: "270101180929.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-01",
+        title: "Release 108 · #661, #662, #663, #665, #666",
+        changes: [
+          "Release 108: Parse the signed-out Node preview shell once per isolate (r189-a) (#661). Restore 35 signed-out harness checks to package CI (r189-b) (#662). Filter Desk changes by Vienna date in Results → Curve (r189-c) (#663). Run 42 Settings sweep, scheduling and report checks in package CI (r190-b) (#665). Speed up P4 Results period-hint checks (r190-a) (#666). The contract set is unchanged.",
+        ],
+      },
       {
         version: "270101134117.0.0",
         versionScheme: "inspr-calver-3",
