@@ -152,7 +152,7 @@ prior.generatedAt = new Date(Date.parse(f.data.generatedAt) - 1000).toISOString(
 for (const desk of prior.desks) { desk.action = 'Working'; desk.issues = []; desk.learning = null; }
 observed.desks[0].issues = [blame];
 
-async function preview(t, width, shape = '401', populated = true, { html = indexHtml } = {}) {
+async function preview(t, width, shape = '401', populated = true, options = {}) {
   // Thousands of in-memory page cases otherwise chain only microtasks. Give
   // the test runner's reporter and pipe backpressure a turn between cases.
   await nextTurn();
@@ -165,7 +165,7 @@ async function preview(t, width, shape = '401', populated = true, { html = index
     if (failures.length) throw new AggregateError(failures, 'Signed-out preview cleanup failed');
   };
   t?.after(close);
-  try { return { ...await openPreview(width, shape, populated, html, cleanup), close }; }
+  try { return { ...await openPreview(width, shape, populated, options, cleanup), close }; }
   catch (error) {
     try { close(); }
     catch (failure) { throw new AggregateError([error, failure], 'Signed-out preview setup and cleanup failed'); }
@@ -173,7 +173,7 @@ async function preview(t, width, shape = '401', populated = true, { html = index
   }
 }
 
-async function openPreview(width, shape, populated, html, cleanup) {
+async function openPreview(width, shape, populated, { html = indexHtml, stringify = JSON.stringify }, cleanup) {
   cleanup.push(freshPageSession());
   const controls = { ...R.RS };
   cleanup.push(() => { Object.assign(R.RS, controls); R.forgetResults(); });
@@ -288,9 +288,37 @@ export function resetPreview() {
     ctx.actions = { entries: [], reason };
     return ctx;
   };
+  // Only the serializer's own arrays can belong to a snapshot. In particular,
+  // even a plain array in a live form or attribute slot belongs to the caller.
+  const scalar = value => value == null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value);
+  function safeNode(node) {
+    if (typeof node === 'string') return true;
+    if (node.length === 2) return (node[0] === 3 || node[0] === 8) && typeof node[1] === 'string';
+    return node.length === 6 && typeof node[0] === 'string' &&
+      node[1].every(pair => typeof pair[0] === 'string' && scalar(pair[1])) &&
+      scalar(node[2]) && scalar(node[3]) && scalar(node[4]) && node[5].every(safeNode);
+  }
+  function sameTree(saved, current) {
+    if (saved.length !== current.length) return false;
+    for (let i = 0; i < saved.length; i++) {
+      if (Object.is(saved[i], current[i])) continue;
+      // Descend only where the validated snapshot has structural arrays.
+      if (!Array.isArray(saved[i]) || !Array.isArray(current[i]) || !sameTree(saved[i], current[i])) return false;
+    }
+    return true;
+  }
+  let previous;
+  function encode(tree, ownedArrays) {
+    const plain = ownedArrays && Array.isArray(tree) && !('toJSON' in Array.prototype);
+    if (plain && previous && sameTree(previous.tree, tree)) return previous.json;
+    const safe = plain && safeNode(tree);
+    const json = stringify(tree);
+    previous = safe ? { tree, json } : undefined;
+    return json;
+  }
   return { doc, render, context, settings: S, renders: () => renders,
     deferPost() { let resolve; pendingPost = new Promise(done => { resolve = done; }); return resolve; },
-    capture: () => retainedDocument(snapshotDocument(doc)),
+    capture: () => retainedDocument(snapshotDocument(doc), { encode }),
     async signOut() { refused = true; await feed.refresh(); await refreshBoardSettings(); },
     async fail503() { failed503 = true; await feed.refresh(); await refreshBoardSettings(); },
     async recover() { refused = failed503 = false; await feed.refresh(); await refreshBoardSettings(); } };
@@ -452,6 +480,151 @@ if (workerData?.pageMatrix) {
     dialog.removeAttribute('open');
     dialog.removeAttribute('data-frozen');
     check();
+  });
+
+  async function countedPreview(t) {
+    let encodings = 0;
+    const p = await preview(t, 390, '401', true, {
+      stringify(tree) { encodings++; return JSON.stringify(tree); },
+    });
+    p.render(p.context(null), 'settings');
+    function check(expected) {
+      const current = p.capture();
+      assert.deepEqual(current, retainedDocument(p.doc));
+      assert.equal(encodings, expected, 'full preview encodings');
+      return current;
+    }
+    return { ...p, check };
+  }
+
+  test('Preview retained JSON reuses only the body across expiry and starts fresh in each preview', async t => {
+    const p = await countedPreview(t);
+    const before = p.check(1);
+    assert.deepEqual(p.check(1), before);
+    await p.signOut();
+    const frozen = p.check(1);
+    assertSignedOutPage(frozen, before, 'expiry');
+    p.render(p.context('refresh_failed'), 'settings');
+    assert.deepEqual(p.check(1), frozen);
+    await p.fail503();
+    assert.deepEqual(p.check(1), frozen);
+    await p.recover();
+    assert.deepEqual(p.check(1), frozen);
+    p.doc.getElementById('signedOutBanner').querySelector('strong').textContent = 'New headline';
+    assert.deepEqual(p.check(1), { ...frozen, headline: 'New headline' });
+    p.close();
+
+    const next = await countedPreview(t);
+    assert.equal(next.check(1).dom, before.dom);
+    assert.equal(next.check(1).dom, before.dom);
+  });
+
+  test('Preview retained JSON detects late hidden edits, ordered replacements and live form changes', async t => {
+    const p = await countedPreview(t);
+    const tail = htmlDocument('<div hidden><i a="1" b="2">tail-A</i><input><option></option></div>').firstElementChild;
+    p.doc.body.insertBefore(tail, null);
+    const before = p.check(1);
+    await p.signOut();
+    assertSignedOutPage(p.check(1), before, 'hidden');
+    const [label, input, option] = tail.children;
+    label.textContent = 'tail-B';
+    const edited = p.check(2);
+    assert.equal(edited.dom.length, before.dom.length);
+    const at = before.dom.lastIndexOf('tail-A') + 'tail-'.length;
+    assert.throws(() => assertSignedOutPage(edited, before, 'hidden'),
+      error => error.message.startsWith(`hidden: retained DOM differs at byte ${at};`) &&
+        error.message.includes('tail-A') && error.message.includes('tail-B'));
+    label.removeAttribute('a');
+    label.setAttribute('a', '1');
+    p.check(3);
+    tail.children.reverse();
+    p.check(4);
+    input.value = 'draft';
+    p.check(5);
+    input.checked = true;
+    p.check(6);
+    option.selected = true;
+    p.check(7);
+    label.innerHTML = '<b>tail-B</b>';
+    p.check(8);
+    label.innerHTML = '<b>tail-B</b>';
+    p.check(8);
+    label.innerHTML = '<u>tail-B</u>';
+    p.check(9);
+  });
+
+  test('Preview retained JSON reads getters, text and comments again after hits and failed reads', async t => {
+    const p = await countedPreview(t), input = p.doc.querySelector('input');
+    const text = { nodeType: 3, nodeValue: 'text' }, comment = { nodeType: 8, nodeValue: 'note' };
+    p.doc.body.children.push(text, comment);
+    const reads = [], failure = new Error('interrupted value');
+    let fail = false;
+    Object.defineProperty(input.attributes, 'extra', { enumerable: true, get() { reads.push('attribute'); return ''; } });
+    Object.defineProperty(input, 'value', { get() {
+      reads.push('value');
+      if (fail) throw failure;
+      return 'live';
+    } });
+    p.check(1);
+    reads.length = 0;
+    p.check(1);
+    assert.deepEqual(reads, ['attribute', 'value', 'attribute', 'value']);
+    fail = true;
+    assert.throws(() => p.capture(), error => error === failure);
+    assert.deepEqual(retainedDocument(p.doc, { markOnly: true, encode: assert.fail }), { marked: false });
+    fail = false;
+    comment.nodeValue = 'edit';
+    p.check(2);
+    text.nodeValue = 'more';
+    p.check(3);
+    p.check(3);
+  });
+
+  test('Preview retained JSON serializes mutable leaves and custom JSON every time and preserves errors', async t => {
+    const p = await countedPreview(t), input = p.doc.querySelector('input');
+    const values = ['one'];
+    input.value = values;
+    const first = p.check(1);
+    values[0] = 'two';
+    assert.notEqual(p.check(2).dom, first.dom);
+    input.value = 'safe';
+    const attr = { value: 'old' };
+    input.attributes.extra = attr;
+    p.check(3);
+    attr.value = 'new';
+    p.check(4);
+    input.attributes.extra = values;
+    p.check(5);
+    let result = 'custom';
+    values.toJSON = () => result;
+    p.check(6);
+    result = 'changed';
+    p.check(7);
+    delete input.attributes.extra;
+    p.check(8);
+    input.value = 1n;
+    assert.throws(() => p.capture(), TypeError);
+    assert.throws(() => p.capture(), TypeError);
+    input.value = 'recovered';
+    p.check(11);
+    p.check(11);
+  });
+
+  test('Preview retained JSON distinguishes equal encodings and never keeps borrowed attribute arrays', async t => {
+    const p = await countedPreview(t), input = p.doc.querySelector('input');
+    input.value = undefined;
+    const missing = p.check(1);
+    input.value = null;
+    assert.equal(p.check(2).dom, missing.dom);
+    input.value = undefined;
+    assert.equal(p.check(3).dom, missing.dom, 'only the previous tree is eligible');
+
+    const names = [];
+    input.getAttributeNames = () => names;
+    const borrowed = p.check(4);
+    p.check(5);
+    names.toJSON = () => [['late', 'change']];
+    assert.notEqual(p.check(6).dom, borrowed.dom);
   });
 
   test('preview snapshot index retains the complete live document across edits and expiry', async () => {

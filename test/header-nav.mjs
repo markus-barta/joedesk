@@ -11,6 +11,9 @@ import { afterEach, test } from 'node:test';
 import { createContext, runInContext, Script } from 'node:vm';
 import { htmlDocument } from './fixtures/preview-dom.mjs';
 import { checkHeaderFits } from '../scripts/browser/header-nav.mjs';
+import './route-section-arrival.mjs';
+import './board-entry-links.mjs';
+import './curve-links.mjs';
 
 // preview-dom already maps the browser time and contract URLs for Node.
 // Keep the simulated browser's address writer out of other UI tests.
