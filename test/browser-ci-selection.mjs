@@ -11,6 +11,13 @@ const hostLock = '/run/joedesk-browser/browser.lock';
 const wrapper = source.replace(`lock_path=${hostLock}`, 'lock_path=./browser.lock');
 assert.ok(wrapper !== source && !wrapper.includes(hostLock));
 
+// NixOS may have neither tool in /bin. Resolve both before isolating PATH.
+const binaries = spawnSync('bash', ['--noprofile', '--norc', '-ec', 'command -v bash; command -v date'],
+  { encoding: 'utf8' });
+assert.ifError(binaries.error);
+assert.equal(binaries.status, 0, binaries.stderr);
+const [bash, date] = binaries.stdout.trim().split('\n');
+
 const active = { JOED_P3_ONLY: 'design', JOED_P4_ONLY: 'vienna', JOED_P5_ONLY: 'missing', JOED_DEFER_BUDGET: '1' };
 const empty = { JOED_P3_ONLY: '', JOED_P4_ONLY: '', JOED_P5_ONLY: '', JOED_DEFER_BUDGET: '' };
 const step = `printf '%s\\0' "$JOED_BROWSER_LOCK_STATE" "$0" "$@" >> phase
@@ -23,12 +30,12 @@ const forms = [argv, ['--shared', '-c', step, ...argv]];
 function probe(t, env, args) {
   const dir = scratch('joed-browser-ci-selection-');
   t.after(() => discard(dir, 'browser CI selection test', { strict: true }));
-  symlinkSync('/bin/bash', join(dir, 'bash'));
-  symlinkSync('/bin/date', join(dir, 'date'));
+  symlinkSync(bash, join(dir, 'bash'));
+  symlinkSync(date, join(dir, 'date'));
   writeFileSync(join(dir, 'wrapper.sh'), wrapper);
   writeFileSync(join(dir, 'flock'), '#!/bin/sh\nprintf "%s\\0" "$@" >> queued\n', { mode: 0o700 });
   writeFileSync(join(dir, argv[0]), step);
-  const result = spawnSync('bash', ['wrapper.sh', ...args], {
+  const result = spawnSync(bash, ['wrapper.sh', ...args], {
     cwd: dir, encoding: 'utf8', timeout: 5000,
     env: { CI: 'true', PATH: dir, JOED_QA_ROOT: dir, JOED_QA_DIR: dir,
       GITHUB_STEP_SUMMARY: 'summary', STEP_EXIT: '0', ...env },
@@ -48,7 +55,7 @@ function launched(t, env) {
   for (const args of forms) {
     const mode = args[0] === '--shared' ? '--shared' : '--exclusive';
     const { dir, status, stdout, stderr } = probe(t, env, args);
-    assert.equal(status, Number(env.STEP_EXIT ?? 0));
+    assert.equal(status, Number(env.STEP_EXIT ?? 0), stderr);
     assert.equal(stderr, '');
     assert.equal(existsSync(join(dir, 'browser.lock')), self);
     assert.equal(existsSync(join(dir, 'queued')), self);
