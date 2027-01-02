@@ -49,7 +49,7 @@ function readRows(selector) {
     const readable = lines.length && cell.clientHeight <= 2 * lineHeight + 1 && [...cell.querySelectorAll('span, strong')].every(visible) &&
       lines.every(r => r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
         cell.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)));
-    const overlaps = innerWidth === 360 && previous && previous.getBoundingClientRect().bottom > cell.getBoundingClientRect().top;
+    const overlaps = innerWidth <= 390 && previous && previous.getBoundingClientRect().bottom > cell.getBoundingClientRect().top;
     if (!fits || !readable || overlaps) clipped.push(text(cell));
   }
   return { rows, clipped, overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
@@ -86,9 +86,19 @@ test('Results keeps the decided counts visible in By desk and the open Trade pro
         .map(el => el.innerText.replace(/\\s+/g, ' ').trim())
     ]`), [desk, 'week', outcomes, wins + ' · small sample']);
   }
+  // The open profile above the card changes height with the report. Measure
+  // from the card so we catch any movement caused by the desk facts alone.
+  const layout = () => page.evaluate(`(() => {
+    const top = document.querySelector('#breakdown').getBoundingClientRect().top;
+    return [...document.querySelectorAll('#breakdown .brow, #breakdown .track, #calTitle, #cal')].map(el => {
+      const box = el.getBoundingClientRect();
+      return [box.top - top, box.left, box.width, box.height];
+    });
+  })()`);
   let seq = 11;
-  for (const view of [phone, desktop]) {
+  for (const view of [phone, { ...phone, width: 320 }, { ...phone, width: 390 }, desktop]) {
     await configure(page, view, 'light');
+    let baseline;
     for (const swapped of [false, true]) {
       assert.equal((await board.pushResults(report(seq++, swapped))).status, 200);
       await page.evaluate('window.__joedesk.refresh("results")');
@@ -102,6 +112,8 @@ test('Results keeps the decided counts visible in By desk and the open Trade pro
       const profile = [`J · ${j} · +€ 3,00 net`, `Joe · ${joe} · +€ 3,00 net`];
       await checkHeadline('all', '4 won · 0 lost · 2 flat', '4 of 4');
       await checkRows(view, '#breakdown', facts);
+      if (!swapped) baseline = await layout();
+      else assert.deepEqual(await layout(), baseline, 'swapping the desks keeps the rows and calendar in place');
       if (process.env.JOED_QA_DIR) {
         const shot = await page.s('Page.captureScreenshot', { format: 'png' });
         writeFileSync(join(process.env.JOED_QA_DIR, `decided-${view.width}-${swapped ? 'B' : 'A'}.png`), screenshotBytes(shot.data));
@@ -121,9 +133,11 @@ test('Results keeps the decided counts visible in By desk and the open Trade pro
       assert.match(await page.evaluate("document.querySelector('#tradeProfile').innerText"), /No closed trades recorded/);
       assert.equal(await page.evaluate("document.querySelectorAll('#deskBreakdown, #breakdown .phone-only').length"), 0);
       assert.deepEqual(await page.evaluate("[...document.querySelectorAll('#breakdown .facts')].map(el => el.textContent)"), Array(4).fill('No trades'));
+      assert.deepEqual(await layout(), baseline, 'empty desks keep the rows and calendar in place');
       await click('#nextPer');
       await checkRows(view, '#deskBreakdown', profile);
       await checkRows(view, '#breakdown', facts);
+      assert.deepEqual(await layout(), baseline, 'restoring trades keeps the rows and calendar in place');
     }
   }
   assert.deepEqual(page.errors, []);

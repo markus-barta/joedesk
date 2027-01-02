@@ -808,7 +808,6 @@ function renderBreakdown(view, per, desks, rows) {
   const max = Math.max(...rows.map(x => (x.net === null || x.empty ? 0 : Math.abs(x.net))), 0.01);
   patch($('#breakdown'), list.map((r, i) => {
     const x = rows[i], shown = !x.empty && x.net !== null, w = shown ? Math.abs(x.net) / max * 50 : 0;
-    // Phones hide the facts column. Put the same trade details below the bar there.
     const facts = x.trades ? `${plural(x.trades, 'trade')} · ${deskWinRate(x)} · fees <span class="nw">${eur(x.units.fees)}</span>` : 'No trades';
     const bar = shown && Math.abs(x.net) >= 0.005 ? `<span class="b" data-v="${x.net}" style="${x.net > 0 ? `left:50%;width:${w.toFixed(3)}%` : `right:50%;width:${w.toFixed(3)}%`};background:${x.net > 0 ? 'var(--gain)' : 'var(--loss)'}"></span>` : '';
     return `
@@ -817,7 +816,7 @@ function renderBreakdown(view, per, desks, rows) {
       <div class="track" role="img" aria-label="${r.name}: ${x.empty ? 'no change' : x.cut ? 'bookkeeping basis changed' : x.net === null ? 'not known yet' : eur(x.units.net, true)}"><span class="z"></span>${bar}</div>
       <div class="val">${shown ? pl(x.units.net) : '<span class="muted">—</span>'}</div>
       <div class="facts">${facts}</div>
-    </div>${x.trades ? `<p class="phone-only sub"><span>${facts}</span></p>` : ''}`;
+    </div>`;
   }).join(''));
 }
 

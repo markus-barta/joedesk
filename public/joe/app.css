@@ -944,8 +944,12 @@ dialog.dlg::backdrop { background: var(--scrim); }
   .tval .pair-value { display: block; font-size: min(19px, calc((100cqw - 18px) / var(--characters) * 1.45)); line-height: 26px; }
   .tval .pair-value .sl { margin: 0 5px 0 0; }
   .tmean { line-height: 16px; white-space: normal; }
-  .brow { grid-template-columns: 96px minmax(0, 1fr) 92px; height: 48px; }
-  .brow .facts { display: none; }
+  /* Keep two lines below every bar so wrapping trade counts and empty
+     periods leave the other desks and the calendar in place. */
+  .brow { grid-template-columns: 96px minmax(0, 1fr) 92px; grid-template-rows: 36px auto; height: auto; padding-bottom: 4px; }
+  .brow .facts { grid-column: 1 / -1; min-height: 2lh; font-size: 13px; line-height: 18px; text-align: left; }
+  /* Only rows with trades contain a fee amount. Keep placeholders hidden on phones. */
+  .brow .facts:not(:has(.nw)) { visibility: hidden; }
   .calcard { padding: 14px 4px; }
   .cal { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
   .wk, .dow.wkh { display: none; }
