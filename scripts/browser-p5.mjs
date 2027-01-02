@@ -40,7 +40,7 @@ export async function resolve(specifier, context, next) { return next(mapped(spe
 const M = await import('../public/joe/settings-model.js');
 const { headerHealth } = await import('../public/joe/desk.js');
 const { REASON_COPY } = await import('../public/joe/health.js');
-const { age } = await import('../public/joe/format.js');
+const { age, dayDM, localDay, viennaTimeHM } = await import('../public/joe/format.js');
 
 const ONLY = (process.env.JOED_P5_ONLY ?? '').split(',').map(name => name.trim()).filter(Boolean);
 const parallelism = availableParallelism();
@@ -311,6 +311,15 @@ const systemFacts = (expected, extra = '{}') => onSystem(async () => {
   return ev(`({ ...${extra}, where: Object.fromEntries([...document.querySelectorAll('#srcFacts dt')].map(d => [d.innerText.trim(), d.nextElementSibling.innerText.trim()])),
     log: [...document.querySelectorAll('#log li')].map(l => l.innerText.replace(/\\s+/g, ' ').trim()) })`);
 });
+
+// A new send uses the server clock and may be in a different Vienna year from the fixture.
+function expectedLastSent(board, outcome) {
+  const { entries } = JSON.parse(readFileSync(join(board.dataDir, 'fleet-config-actions.json'), 'utf8'));
+  const { at } = entries.at(-1);
+  const year = localDay(at).slice(0, 4);
+  const showYear = entries.some(entry => localDay(entry.at).slice(0, 4) !== year);
+  return N(`${outcome} · ${dayDM(at)}${showYear ? ' ' + year : ''}, ${viennaTimeHM(at)} Vienna · version 13`);
+}
 
 // ---------- Checks shared by the screens ----------
 const SCREEN_KEYS = `({ keys: [...document.querySelectorAll('.screen.on .set-main [data-key]')].filter(__audit.visible)
@@ -1201,7 +1210,7 @@ try {
       check('AC-24', `${tag}: sent: the bar closes and the status says version 13 is saved and the desks' reload is not confirmed; the toast names the settings as the page does`, !after.bar && N(after.notice) === 'Sent version 13 · saved to the shared file. The desks’ reload is not confirmed.' &&
         /^Sent version 13 to the desks: (?!.*desks\.maxBusyDesks).*Busy desks at once.*\. Amy and the desks pick it up on their next read; this board cannot confirm that\.$/.test(N(tst)) && J(after.buttons) === J([false, false, false, false]), { after, tst });
       check('AC-24', `${tag}: the page shows version 13: values saved, the change log attributes the send, Where this is defined updates`, N(page2.sub) === 'Fleet settings version 13 · paper only' && page2.saved === '' && page2.busy === '6' &&
-        new RegExp(`^Sent .* Version 12 ?13 ${ACTOR} · `).test(N(log[0])) && /Busy desks at once/.test(log[0]) && /^Sent · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(where['Last sent'])) && N(where['Saved version']) === 'Version 13 · fc-000013 rev', { page2, log, where });
+        new RegExp(`^Sent .* Version 12 ?13 ${ACTOR} · `).test(N(log[0])) && /Busy desks at once/.test(log[0]) && N(where['Last sent']) === expectedLastSent(b, 'Sent') && N(where['Saved version']) === 'Version 13 · fc-000013 rev', { page2, log, where });
       const stored = await served(b);
       check('AC-24', `${tag}: the board server holds version 13, paper, with the reviewed changes`, stored.rev === 'fc-000013' && stored.mode === 'paper' && stored.desks.maxBusyDesks === 6 && J(stored.desks.keep) === J(['SXR8', 'TSLA', 'DEMO']), { rev: stored.rev });
       const afterLog = shifted(aboveLog, [...await rects(ABOVE_LOG), ...systemBoxes]);
@@ -1422,7 +1431,7 @@ try {
         !/Not sent|failed/.test(`${stored.text} ${storedToast}`), { stored, storedToast });
       const current = await served(b);
       check('AC-24', `${tag}: stored: the page reads version 13 back, the outcome stays, and the change log shows the send pending, attributed`, N(back.sub) === 'Fleet settings version 13 · paper only' && back.value === 'desk-watch-two' && back.saved === '' && N(back.note) === N(stored.notice) &&
-        new RegExp(`^Pending .* Version 12 ?13 · not confirmed ${ACTOR} · writing started; no outcome recorded · .*Desk watcher routine`).test(N(log[0])) && /^Pending · \d{1,2} [A-Z][a-z]{2}, \d\d:\d\d Vienna · version 13$/.test(N(where['Last sent'])) &&
+        new RegExp(`^Pending .* Version 12 ?13 · not confirmed ${ACTOR} · writing started; no outcome recorded · .*Desk watcher routine`).test(N(log[0])) && N(where['Last sent']) === expectedLastSent(b, 'Pending') &&
         current.rev === 'fc-000013' && current.cadence.deskWatch === 'desk-watch-two', back);
       const moved = shifted(aboveLog, [...await rects(ABOVE_LOG), ...systemBoxes]);
       check('no-shift', `${tag}: the stored outcome moves nothing above the change log (±0.5 px)`, !moved.length, moved.slice(0, 4));
