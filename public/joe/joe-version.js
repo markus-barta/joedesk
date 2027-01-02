@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "270101180929.0.0",
+    APP_VERSION: "270102064726.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 108,
+    RELEASE_SEQUENCE: 109,
     VERSION_HISTORY: [
+      {
+        version: "270102064726.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-02",
+        title: "Release 109 · #670, #671, #667, #672",
+        changes: [
+          "Release 109: Reuse plain attribute pairs in Node preview captures (r191-a) (#670). Run 27 Board, term focus and Results regressions in package CI (r191-b) (#671). Show Max drawdown and Biggest drop intervals in Account (r190-c) (#667). Date and validate state starts on expanded Desk cards (r191-c) (#672). The contract set is unchanged.",
+        ],
+      },
       {
         version: "270101180929.0.0",
         versionScheme: "inspr-calver-3",
