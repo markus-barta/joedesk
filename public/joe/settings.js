@@ -3,7 +3,7 @@
 // (dialog and review tick), Confirm, Send to the desks; fleet-write.js sends.
 // The LIVE gate never sends anything and cannot change the mode.
 import { $, $$, icon, term, learnBtn, st, ageSpan, patch, statePhrase, addTerms, openDialog, fromPointer, isPhone, cashCaption } from './ui.js';
-import { esc, age, money, amountOf, timeHMS, dayDM, dateTimeFull, ledgerSize, NB } from './format.js';
+import { esc, age, money, amountOf, timeHM, timeHMS, viennaTimeHM, localDay, dayDM, dateTimeFull, ledgerSize, NB } from './format.js';
 import { boardHealthPresentation, brokerState, brokerCheckAge, dataAge, cellReason, executorPresentation, STALE_AFTER_S } from './health.js';
 import { positionCounts } from './desk.js';
 import { panelState } from './contracts/panel-state.mjs';
@@ -672,6 +672,21 @@ function runtimeHtml(ctx) {
 }
 
 // ---------- Where this is defined, change log ----------
+// Both views use the whole accepted log, even when filters hide a year.
+const logYear = at => localDay(at).split('-')[0];
+function logSpansYears(entries) {
+  const year = logYear(entries[0].at);
+  return entries.some(e => logYear(e.at) !== year);
+}
+
+function logTimestamp(at, showYear, precision) {
+  const date = dayDM(at) + (showYear ? NB + logYear(at) : '');
+  const hm = viennaTimeHM(at);
+  const clock = precision === 'seconds' ? timeHMS(at) + hm.slice(timeHM(at).length) : hm;
+  // Wrap after the comma, keeping the repeated-hour suffix with its clock.
+  return `${date}, ${clock.replace(' ', NB)}`;
+}
+
 function sourceHtml(ctx) {
   const loaded = loadedConfig(ctx), c = state.config ?? loaded, src = ctx.fleetSource, log = ctx.actions;
   const replaced = c && state.readAvailable && M.vnum(loaded?.rev) > M.vnum(c.rev);
@@ -679,7 +694,7 @@ function sourceHtml(ctx) {
   const file = src?.path ? `<span class="mono">${breakable(src.path)}</span> · ${src.kind === 'example' ? 'the starter file; nothing has been sent yet' : src.kind === 'stored' ? 'the shared file' : 'kind not reported'}` : 'Not reported';
   const last = log?.entries?.[0];
   const lastText = log?.entries == null ? (log ? 'Unknown · the change log is unavailable' : 'Loading') : last
-    ? `${M.actionView(last).word} · ${dayDM(last.at)}, ${timeHMS(last.at).slice(0, 5)} Vienna · version ${M.vnum(last.revAfter ?? last.revBefore) ?? '—'}` : 'None recorded';
+    ? `${M.actionView(last).word} · ${logTimestamp(last.at, logSpansYears(log.entries), 'minutes')} Vienna · version ${M.vnum(last.revAfter ?? last.revBefore) ?? '—'}` : 'None recorded';
   return [
     ['State', c ? (!state.readAvailable ? 'Unavailable · showing last good' : replaced ? `Replaced · version ${M.vnum(loaded.rev)} is now saved` : 'Current · stays current until replaced') : na],
     ['Format', `${c ? `<span class="mono">${esc(c.$schema)}</span>` : na} ${keyCode('$schema')}`],
@@ -703,6 +718,7 @@ function logHtml(ctx, rows = ctx.actions?.entries) {
   if (log.entries == null) return `<li class="log-empty">${st('bad', `The change log is unavailable · ${esc(cellReason(log.reason))}`)}</li>`;
   const stale = log.reason ? `<li class="log-empty">${st('warn', `The change log could not be refreshed · ${esc(cellReason(log.reason))}; showing the last good log`)}</li>` : '';
   if (!log.entries.length) return `${stale}<li class="log-empty">Nothing has been sent to the desks yet.</li>`;
+  const showYear = logSpansYears(log.entries);
   const arrow = icon('arrow', 'i arr');
   return stale + rows.map(e => {
     const v = M.actionView(e);
@@ -710,7 +726,8 @@ function logHtml(ctx, rows = ctx.actions?.entries) {
     // .keys is a flex row: one element around the whole list keeps its commas inline.
     const keys = v.keys.length ? `<span>${v.keys.map(logKey).join(', ')}</span>` : '';
     const what = [v.what ? esc(v.what) : '', keys].filter(Boolean).join(' · ');
-    return `<li data-outcome="${esc(e.outcome)}">${st(v.tone, v.word)}<span class="num">${dayDM(e.at)}, ${timeHMS(e.at)}</span><span>${versions}</span><span class="keys">${esc(v.actor)}${what ? ` · ${what}` : ''}</span></li>`;
+    const when = logTimestamp(e.at, showYear, 'seconds');
+    return `<li data-outcome="${esc(e.outcome)}">${st(v.tone, v.word)}<span class="num" style="white-space:normal">${when}</span><span>${versions}</span><span class="keys">${esc(v.actor)}${what ? ` · ${what}` : ''}</span></li>`;
   }).join('');
 }
 
