@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "270102122417.0.0",
+    APP_VERSION: "270102180049.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 111,
+    RELEASE_SEQUENCE: 112,
     VERSION_HISTORY: [
+      {
+        version: "270102180049.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-02",
+        title: "Release 112 · #682, #686, #687, #688, #689, #690, #691",
+        changes: [
+          "Release 112: Show observed date ranges for Curve changes across missing dates (r193-c) (#682). Reuse retained JSON for unchanged signed-out Node preview trees (r194-a) (#686). Run the 15 missing navigation tests in package CI (r194-b) (#687). Show which paper trades count toward each desk’s win rate (r194-c) (#688). Run 15 existing navigation, System and Account start tests in the Settings entry (r195-c) (#689). Validate P3–P5 worker checks before compacting passes (r195-b) (#690). Walk mixed preview selector lists once per subtree (r195-a) (#691). The contract set is unchanged.",
+        ],
+      },
       {
         version: "270102122417.0.0",
         versionScheme: "inspr-calver-3",
