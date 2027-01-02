@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `270102122417.0.0` (`inspr-calver-3`, stable sequence 111), reserved once at `2027-01-02T12:24:17Z`. Show last-known board values calmly while the broker is off for nights and weekends (#683). Run History health clock and Results store ambiguity checks in package CI (r193-b) (#679). Reuse exact opening tags in the Node preview DOM (r193-a) (#681). No release-111 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `270102180049.0.0` (`inspr-calver-3`, stable sequence 112), reserved once at `2027-01-02T18:00:49Z`. Show observed date ranges for Curve changes across missing dates (r193-c) (#682). Reuse retained JSON for unchanged signed-out Node preview trees (r194-a) (#686). Run the 15 missing navigation tests in package CI (r194-b) (#687). Show which paper trades count toward each desk’s win rate (r194-c) (#688). Run 15 existing navigation, System and Account start tests in the Settings entry (r195-c) (#689). Validate P3–P5 worker checks before compacting passes (r195-b) (#690). Walk mixed preview selector lists once per subtree (r195-a) (#691). No release-112 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `270102092053.0.0` / sequence 110,
-published on `main` at `36df766b6cc980bd1837c21657ff29c43150b3e9` by PR #680 and
-live on csb0 since 2027-01-02 11:53 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 110, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `270102122417.0.0` / sequence 111,
+published on `main` at `9875185bb0ea2045f8c41dfbc170e4bd8f7ea478` by PR #685 and
+live on csb0 since 2027-01-02 14:23 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 111, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 110 (`270102092053.0.0`) was published on `main` at `36df766b6cc980bd1837c21657ff29c43150b3e9` by PR #680 and
+live on csb0 since 2027-01-02 11:53 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 109 (`270102064726.0.0`) was published on `main` at `9da34530ff941ced121b7271e72b008c90270495` by PR #677 and
 live on csb0 since 2027-01-02 09:31 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 108 (`270101180929.0.0`) was published on `main` at `9bb1ece0cb90ca68575c6f8298926dfc3f1ddc94` by PR #669 and
@@ -208,14 +210,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 111, 110, 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-111 candidate has not been published. The candidate
+cutover**. The sequence-112 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -265,7 +267,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. Retain the **full source
 SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v270102122417.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v270102180049.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -5218,5 +5220,25 @@ Sequence 110 (`270102092053.0.0`) was published on `main` at `36df766b6cc980bd18
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 111: Show last-known board values calmly while the broker is off for nights and weekends (#683). Run History health clock and Results store ambiguity checks in package CI (r193-b) (#679). Reuse exact opening tags in the Node preview DOM (r193-a) (#681). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 112 candidate
+
+Reserved `270102180049.0.0` at `2027-01-02T18:00:49Z` using `inspr-calver-3`, stable sequence 112.
+The release ticket is `null`. The base is `0adcedd8253621d62c1ccba3147c4ed537c05c03`.
+
+- #682 Show observed date ranges for Curve changes across missing dates (r193-c) (`8dfd0067a87762dd3ba11f2a43acd7e05533468f`)
+- #686 Reuse retained JSON for unchanged signed-out Node preview trees (r194-a) (`405b96f25a3bedfaf2a19d9c7dece1597d938a2f`)
+- #687 Run the 15 missing navigation tests in package CI (r194-b) (`5381b46841952a61efa2987c7022656ad0821dcd`)
+- #688 Show which paper trades count toward each desk’s win rate (r194-c) (`2f2169d2c0fc86dddbdc9ee6fcb417d0c7a36d74`)
+- #689 Run 15 existing navigation, System and Account start tests in the Settings entry (r195-c) (`90996127b134d442c1b9f037f2ecceeae9e8b8bf`)
+- #690 Validate P3–P5 worker checks before compacting passes (r195-b) (`ff69901b41504ee9eef6463583e65c8b7fb8eb5b`)
+- #691 Walk mixed preview selector lists once per subtree (r195-a) (`22f4e20f2326e1322d7b96a92cd826b7b815b68f`)
+
+Sequence 111 (`270102122417.0.0`) was published on `main` at `9875185bb0ea2045f8c41dfbc170e4bd8f7ea478` by PR #685 and live on csb0 since 2027-01-02 14:23 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 112: Show observed date ranges for Curve changes across missing dates (r193-c) (#682). Reuse retained JSON for unchanged signed-out Node preview trees (r194-a) (#686). Run the 15 missing navigation tests in package CI (r194-b) (#687). Show which paper trades count toward each desk’s win rate (r194-c) (#688). Run 15 existing navigation, System and Account start tests in the Settings entry (r195-c) (#689). Validate P3–P5 worker checks before compacting passes (r195-b) (#690). Walk mixed preview selector lists once per subtree (r195-a) (#691). The contract set is unchanged.
 
 Publication and deployment require separate approval.

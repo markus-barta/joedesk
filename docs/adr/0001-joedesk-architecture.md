@@ -3580,3 +3580,23 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 111: Show last-known board values calmly while the broker is off for nights and weekends (#683). Run History health clock and Results store ambiguity checks in package CI (r193-b) (#679). Reuse exact opening tags in the Node preview DOM (r193-a) (#681). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 112 candidate
+
+Reserved `270102180049.0.0` at `2027-01-02T18:00:49Z` using `inspr-calver-3`, stable sequence 112.
+The release ticket is `null`. The base is `0adcedd8253621d62c1ccba3147c4ed537c05c03`.
+
+- #682 Show observed date ranges for Curve changes across missing dates (r193-c) (`8dfd0067a87762dd3ba11f2a43acd7e05533468f`)
+- #686 Reuse retained JSON for unchanged signed-out Node preview trees (r194-a) (`405b96f25a3bedfaf2a19d9c7dece1597d938a2f`)
+- #687 Run the 15 missing navigation tests in package CI (r194-b) (`5381b46841952a61efa2987c7022656ad0821dcd`)
+- #688 Show which paper trades count toward each desk’s win rate (r194-c) (`2f2169d2c0fc86dddbdc9ee6fcb417d0c7a36d74`)
+- #689 Run 15 existing navigation, System and Account start tests in the Settings entry (r195-c) (`90996127b134d442c1b9f037f2ecceeae9e8b8bf`)
+- #690 Validate P3–P5 worker checks before compacting passes (r195-b) (`ff69901b41504ee9eef6463583e65c8b7fb8eb5b`)
+- #691 Walk mixed preview selector lists once per subtree (r195-a) (`22f4e20f2326e1322d7b96a92cd826b7b815b68f`)
+
+Sequence 111 (`270102122417.0.0`) was published on `main` at `9875185bb0ea2045f8c41dfbc170e4bd8f7ea478` by PR #685 and live on csb0 since 2027-01-02 14:23 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 112: Show observed date ranges for Curve changes across missing dates (r193-c) (#682). Reuse retained JSON for unchanged signed-out Node preview trees (r194-a) (#686). Run the 15 missing navigation tests in package CI (r194-b) (#687). Show which paper trades count toward each desk’s win rate (r194-c) (#688). Run 15 existing navigation, System and Account start tests in the Settings entry (r195-c) (#689). Validate P3–P5 worker checks before compacting passes (r195-b) (#690). Walk mixed preview selector lists once per subtree (r195-a) (#691). The contract set is unchanged.
+
+Publication and deployment require separate approval.
