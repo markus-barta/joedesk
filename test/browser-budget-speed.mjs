@@ -373,7 +373,7 @@ test('Board builds nine inputs once and observes five Desk and three History upd
       pending--;
       timings.push({ reason: 'history-worker', at: performance.now(), ms: 1 }, { reason: screen, ms: 1 });
     },
-    async refreshAccount() { timings.push({ reason: 'account-worker', ms: 1 }); },
+    async refreshAccount() { timings.push({ reason: 'account-worker', at: performance.now(), ms: 1 }); },
   };
   const page = {
     async s() { return { identifier: 'observer' }; },
