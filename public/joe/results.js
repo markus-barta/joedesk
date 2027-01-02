@@ -594,8 +594,14 @@ function tradeOutcomesHtml({ avgWinCents, avgLossCents, winRun, lossRun }) {
   </p>`;
 }
 
+function feesOnWinsText({ count, won, flat, lost }) {
+  if (!count) return 'No recorded wins before fees.';
+  return `${plural(count, 'recorded win')} before fees. After fees, ${won}${NB}stayed profitable, ` +
+    `${flat}${NB}finished flat and ${lost}${NB}became ${lost === 1 ? 'a loss' : 'losses'}.`;
+}
+
 function tradeProfileHtml({ count, small, incomplete, factor, best, worst, medianHoldMs, winStreak, lossStreak,
-  outcomes, tradeExtremes, cadence, sides, byDesk }, scope, showYear = false) {
+  outcomes, grossWins, tradeExtremes, cadence, sides, byDesk }, scope, showYear = false) {
   const sample = count ? ` · ${plural(count, 'closed paper trade')}${small ? ' · small sample' : ''}` : '';
   const header = `<p><strong>${esc(scope)}</strong>${sample}</p>${incomplete ? `<p>${tradeGap()}</p>` : ''}`;
   if (!count) return `${header}<p>No closed trades recorded.</p>`;
@@ -613,6 +619,7 @@ function tradeProfileHtml({ count, small, incomplete, factor, best, worst, media
     </dl>
     ${outcomes ? tradeOutcomesHtml(outcomes) : ''}
     <p>Streaks follow closing time. Flat trades neither break nor extend a streak.</p>
+    <p id="feesOnWins">${esc(feesOnWinsText(grossWins))}</p>
     ${tradeExtremes ? tradeExtremesHtml(tradeExtremes, showYear) : ''}
     ${cadence ? dailyCadenceHtml(cadence) : ''}
     ${sides ? sideSplitHtml(sides) : ''}
