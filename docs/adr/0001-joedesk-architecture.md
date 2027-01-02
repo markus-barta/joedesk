@@ -3548,3 +3548,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 109: Reuse plain attribute pairs in Node preview captures (r191-a) (#670). Run 27 Board, term focus and Results regressions in package CI (r191-b) (#671). Show Max drawdown and Biggest drop intervals in Account (r190-c) (#667). Date and validate state starts on expanded Desk cards (r191-c) (#672). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 110 candidate
+
+Reserved `270102092053.0.0` at `2027-01-02T09:20:53Z` using `inspr-calver-3`, stable sequence 110.
+The release ticket is `null`. The base is `9a5a814c7fa42f0e3f0127a74caba6aa8ad3d2a5`.
+
+- #676 Show which paper trade wins stayed profitable after fees (r192-c) (`699d5a14be5af6c68897184faed2f9d2564ff5c4`)
+- #674 Run all 22 browser selection checks and catch workflow renames (r192-b) (`d6bf679f00e30633f9d682bbf1776109d33ad4aa`)
+- #675 Speed up element construction in the Node preview (r192-a) (`88fa452f38a8e462f5931f5efa6a56e76bd06d1a`)
+
+Sequence 109 (`270102064726.0.0`) was published on `main` at `9da34530ff941ced121b7271e72b008c90270495` by PR #677 and live on csb0 since 2027-01-02 09:31 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 110: Show which paper trade wins stayed profitable after fees (r192-c) (#676). Run all 22 browser selection checks and catch workflow renames (r192-b) (#674). Speed up element construction in the Node preview (r192-a) (#675). The contract set is unchanged.
+
+Publication and deployment require separate approval.

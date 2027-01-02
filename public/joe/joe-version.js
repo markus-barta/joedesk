@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "270102064726.0.0",
+    APP_VERSION: "270102092053.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 109,
+    RELEASE_SEQUENCE: 110,
     VERSION_HISTORY: [
+      {
+        version: "270102092053.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-02",
+        title: "Release 110 · #676, #674, #675",
+        changes: [
+          "Release 110: Show which paper trade wins stayed profitable after fees (r192-c) (#676). Run all 22 browser selection checks and catch workflow renames (r192-b) (#674). Speed up element construction in the Node preview (r192-a) (#675). The contract set is unchanged.",
+        ],
+      },
       {
         version: "270102064726.0.0",
         versionScheme: "inspr-calver-3",
