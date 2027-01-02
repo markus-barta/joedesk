@@ -87,12 +87,24 @@ function compileSelector(selector) {
       : value === undefined ? node.getAttribute(attr) !== null : node.getAttribute(attr) === value);
 }
 class Element {
+  #classList;
   constructor(tagName = 'document', attributes = {}, parentElement = null) {
-    const dataset = Object.fromEntries(Object.entries(attributes).filter(([key]) => key.startsWith('data-'))
-      .map(([key, value]) => [key.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase()), value]));
-    Object.assign(this, { tagName, attributes, dataset, parentElement, children: [], style: {}, clientWidth: 0, clientHeight: 0 });
-    this.classList = classList(this);
+    this.tagName = tagName;
+    this.attributes = attributes;
+    this.dataset = {};
+    for (const key in attributes) {
+      if (!key.startsWith('data-') || !Object.hasOwn(attributes, key)) continue;
+      const name = key.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+      // Define an ordinary own property even for data-__proto__.
+      Object.defineProperty(this.dataset, name, { value: attributes[key], writable: true, enumerable: true, configurable: true });
+    }
+    this.parentElement = parentElement;
+    this.children = [];
+    this.style = {};
+    this.clientWidth = 0;
+    this.clientHeight = 0;
   }
+  get classList() { return this.#classList ??= classList(this); }
   get id() { return this.getAttribute('id'); }
   get hidden() { return this.hasAttribute('hidden'); }
   set hidden(value) { this.toggleAttribute('hidden', value); }
