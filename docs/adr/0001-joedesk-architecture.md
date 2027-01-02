@@ -3531,3 +3531,20 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 108: Parse the signed-out Node preview shell once per isolate (r189-a) (#661). Restore 35 signed-out harness checks to package CI (r189-b) (#662). Filter Desk changes by Vienna date in Results → Curve (r189-c) (#663). Run 42 Settings sweep, scheduling and report checks in package CI (r190-b) (#665). Speed up P4 Results period-hint checks (r190-a) (#666). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 109 candidate
+
+Reserved `270102064726.0.0` at `2027-01-02T06:47:26Z` using `inspr-calver-3`, stable sequence 109.
+The release ticket is `null`. The base is `d6ef9b8ffecbee3b000c32b3614a178a664902ed`.
+
+- #670 Reuse plain attribute pairs in Node preview captures (r191-a) (`a85e919f189299c2206450b3450083ed6b430d50`)
+- #671 Run 27 Board, term focus and Results regressions in package CI (r191-b) (`6546c3c8d5c1ec33ec0c1598029ae4c95bf979fa`)
+- #667 Show Max drawdown and Biggest drop intervals in Account (r190-c) (`d76889a1407bc44c4b22e5aad7299a7b28944845`)
+- #672 Date and validate state starts on expanded Desk cards (r191-c) (`c0009290a61d9c2ab36604848773dddaf1a81d67`)
+
+Sequence 108 (`270101180929.0.0`) was published on `main` at `9bb1ece0cb90ca68575c6f8298926dfc3f1ddc94` by PR #669 and live on csb0 since 2027-01-02 07:24 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 109: Reuse plain attribute pairs in Node preview captures (r191-a) (#670). Run 27 Board, term focus and Results regressions in package CI (r191-b) (#671). Show Max drawdown and Biggest drop intervals in Account (r190-c) (#667). Date and validate state starts on expanded Desk cards (r191-c) (#672). The contract set is unchanged.
+
+Publication and deployment require separate approval.
