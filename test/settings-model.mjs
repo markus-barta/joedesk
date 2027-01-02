@@ -2247,3 +2247,10 @@ test('Fleet send locks controls, rejects mismatched receipts and keeps another t
   page.discardDraft();
   assert.equal(store.get(M.PREVIEW_KEY), other);
 });
+
+// Register these in order after the Settings tests. The section tests temporarily
+// replace addEventListener and need to restore the function installed above.
+await import('./settings-section-jump.mjs');
+await import('./system-log-setting.mjs');
+await import('./system-source-disclosure.mjs');
+await import('./account-review-guidance.mjs');
