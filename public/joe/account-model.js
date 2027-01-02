@@ -205,6 +205,21 @@ function windowRows(t, shown) {
 // that an observation is usable, including after a worker transfer.
 const exactAt = (s, i) => Number.isFinite(s.t[i]) && Number.isFinite(s.v[i]) && typeof s.u?.[i] === 'bigint';
 
+// Neither the selected chart range nor a gap at the tail should hide the
+// last observed balance. The two stores may have advanced independently.
+export function lastAccountBalance(history, now) {
+  let latest = null;
+  for (const series of [history.short, history.daily]) {
+    for (let i = upper(series.t, now) - 1; i >= 0; i--) {
+      if (!exactAt(series, i)) continue;
+      const t = series.t[i];
+      if (!latest || t > latest.t) latest = { t, units: series.u[i] };
+      break;
+    }
+  }
+  return latest;
+}
+
 // Only exact observations inside both edges count. The chart can draw a
 // line through an edge and rangeChange can look back before it. Neither
 // supplies a peak here. Keep the first occurrence of equal extremes.

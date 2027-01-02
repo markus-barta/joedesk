@@ -8,6 +8,7 @@ import { panelStates, panelState, DATA_PANELS, MONEY_FIELDS } from '../contracts
 import { gatewayCheckAgeMs } from '../contracts/gateway.mjs';
 import { checkSchema, validInstant } from '../contracts/schema-validator.mjs';
 import { viennaDay } from '../contracts/vienna-date.mjs';
+import { brokerOffPeriod } from '../time.mjs';
 import { atomicWrite, readJson } from './storage.mjs';
 import { appendHistory, historyEnvelope, HISTORY_CAP, HISTORY_POINTS,
   storedHistory, historyRead, retainedContinuity } from './history.mjs';
@@ -137,6 +138,22 @@ function normalizeDeskReasons(candidate) {
 // previously verified observation can fill that unavailable current input.
 function policyPanels(feeds, now, previous = {}) {
   const selected = panelStates(feeds, now, previous);
+  // During a scheduled break the selector can still return quantity-only
+  // rows (or []). They must not overwrite the last priced lists on disk.
+  if (selected.gateway.reason === 'gateway_unconfirmed' && selected.halt.state === 'fresh' &&
+      selected.halt.value === false && !selected.executor.value?.halt && brokerOffPeriod(now)) {
+    for (const name of ['positions', 'kept']) {
+      const prior = previous[name];
+      if (prior?.value || !selected[name].value?.length) {
+        selected[name] = panelState(feeds.data, null, 'gateway_unconfirmed', now, prior?.value, prior?.valueReceivedAt);
+      } else {
+        // On cold start only quantities may be known. Keep their observation
+        // time across later empty snapshots instead of dating them anew.
+        const at = feeds.data.value.positions.observedAt;
+        if (at <= feeds.data.value.generatedAt && at <= now) selected[name].valueReceivedAt = at;
+      }
+    }
+  }
   for (const name of DATA_PANELS) if (fieldReasons(feeds.data?.value, name).some(reason =>
     reason === 'retained_values' || (name.startsWith('desks.') && reason === 'desk_unmapped'))) {
     const prior = previous[name];

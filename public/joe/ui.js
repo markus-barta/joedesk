@@ -478,6 +478,7 @@ export function patch(el, html) {
 // `held` names a retained value ("last good value", "last good positions").
 export function statePhrase(cell, key, held = 'last good value', sharedReason = null) {
   const state = cell?.state ?? 'not reported';
+  if (cell?.recorded) return { tone: 'none', icon: 'clock', text: esc(cell.recorded), state };
   const why = cell?.reason ? cellReason(cell.reason) : null;
   const localWhy = why !== sharedReason ? why : null;
   const suffix = localWhy ? ` · ${esc(localWhy)}` : '';

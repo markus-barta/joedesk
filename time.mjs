@@ -62,6 +62,17 @@ export function marketSession(instant) {
 }
 export const isRTH = instant => marketSession(instant).rth;
 
+// The paper gateway's weekday break is on the Vienna clock. A closed
+// exchange alone (pre-market, early close, etc.) is not a scheduled break.
+export function brokerOffPeriod(instant) {
+  if (!validInstant(instant)) return null;
+  const session = marketSession(instant);
+  if (session.rth || session.reason === 'calendar_unavailable') return null;
+  if (session.reason === 'market_closed') return calendar.holidays.includes(session.day) ? 'holiday' : 'weekend';
+  const local = wall(instant, VIENNA).slice(11, 16);
+  return local >= '22:55' || local < '08:00' ? 'overnight' : null;
+}
+
 // A wall-clock date and time in an explicit zone, as a UTC instant. Converges on
 // the zone's own offset rather than assuming one; the session's 09:30 and close
 // are never inside a DST gap or a repeated hour.
