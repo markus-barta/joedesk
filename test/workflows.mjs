@@ -13,6 +13,7 @@ import { APP_ORIGIN_HEADER, PROTECTED_READS, smokeRelease } from '../scripts/smo
 // Both lightweight suites join the existing contracts/CI path.
 import './results-gate.mjs';
 import './browser-lock.mjs';
+import './browser-ci-selection.mjs';
 import './browser-board-sweep-integrity.mjs';
 
 const GUARDED_RUNNER = '${{ (vars.JOEDESK_AGM2 == \'on\' && (github.event_name != \'pull_request\' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON(\'["self-hosted","agm2"]\') || \'ubuntu-latest\' }}';
@@ -210,6 +211,12 @@ test('runner expression stays hosted by default and for fork PRs even when opted
 const ci = workflows.get('ci.yml'), nightly = workflows.get('results-nightly.yml');
 const browser = ci.jobs.browser;
 const runBrowser = "steps.paths.outputs.skip != 'true'";
+
+test('Browser selection binds to required workflow names', () => {
+  assert.equal(ci.name, 'ci', 'ci.yml: with-browser-lock.sh matches ci/browser to reject local overrides');
+  assert.equal(nightly.name, 'results-nightly',
+    'results-nightly.yml: with-browser-lock.sh matches results-nightly/results to reject local overrides');
+});
 
 test('CI actions are pinned and only the release publisher can write packages', () => {
   for (const [name, workflow] of workflows) {
