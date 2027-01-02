@@ -86,6 +86,32 @@ function compileSelector(selector) {
     prefix === '#' ? node.id === name : prefix === '.' ? (node.getAttribute('class') ?? '').split(/\s+/).includes(name)
       : value === undefined ? node.getAttribute(attr) !== null : node.getAttribute(attr) === value);
 }
+
+const openingTags = new Map();
+function parseOpeningTag(token) {
+  const cacheable = token.length <= 256;
+  if (cacheable) {
+    const cached = openingTags.get(token);
+    if (cached) return cached;
+    // Copy before matching so neither the key nor its fields can pin a whole
+    // HTML fragment. UTF-16 preserves every code unit, including lone surrogates.
+    token = Buffer.from(token, 'utf16le').toString('utf16le');
+  }
+  const tag = token.match(/^<([\w-]+)/)?.[1];
+  if (!tag) return;
+  const selfClosing = token.endsWith('/>');
+  const attributes = {};
+  for (const [, key, double, single, bare] of token.slice(tag.length + 1, selfClosing ? -2 : -1)
+    .matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) attributes[key] = decode(double ?? single ?? bare ?? '');
+  const parsed = { tagName: tag.toLowerCase(), attributes, selfClosing };
+  if (cacheable) {
+    if (openingTags.size >= 2048) openingTags.clear();
+    Object.freeze(attributes);
+    openingTags.set(token, Object.freeze(parsed));
+  }
+  return parsed;
+}
+
 class Element {
   constructor(tagName = 'document', attributes = {}, parentElement = null) {
     this.tagName = tagName;
@@ -128,14 +154,11 @@ class Element {
       .matchAll(/<(?:[^>"']|"[^"]*"|'[^']*')*>|[^<]+/g)) {
       if (!token.startsWith('<')) { parent.children.push(token); continue; }
       if (token.startsWith('</')) { parent = parent.parentElement ?? this; continue; }
-      const tag = token.match(/^<([\w-]+)/)?.[1];
-      if (!tag) continue;
-      const attributes = {};
-      for (const [, key, double, single, bare] of token.slice(tag.length + 1, token.endsWith('/>') ? -2 : -1)
-        .matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) attributes[key] = decode(double ?? single ?? bare ?? '');
-      const node = new Element(tag.toLowerCase(), attributes, parent);
+      const parsed = parseOpeningTag(token);
+      if (!parsed) continue;
+      const node = new Element(parsed.tagName, { ...parsed.attributes }, parent);
       parent.children.push(node);
-      if (!voids.has(node.tagName) && !token.endsWith('/>')) parent = node;
+      if (!voids.has(node.tagName) && !parsed.selfClosing) parent = node;
     }
   }
   getAttribute(key) { return this.attributes[key] ?? null; }
