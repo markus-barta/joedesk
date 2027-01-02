@@ -198,3 +198,122 @@ test('Desk dates disappear and recover without changing figures, ranking or Resu
     }
   }
 });
+
+function stateSnapshot(generatedAt, stateSince, state = 'sit-out') {
+  // An empty Results record can prove a quiet desk back to 14 Oct.
+  const snapshot = accountingSnapshot(generatedAt, []);
+  const joe = snapshot.desks.find(d => d.id === 'joe');
+  joe.state = state;
+  if (stateSince === undefined) delete joe.stateSince;
+  else joe.stateSince = stateSince;
+  return snapshot;
+}
+
+function stateLine(html, quiet = false) {
+  const line = htmlDocument(html).querySelector(`${quiet ? '.drow' : 'header'} .state > span`);
+  assert.ok(line);
+  if (!quiet) assert.equal(line.title, line.textContent);
+  return line.textContent.replace(/\s+/g, ' ');
+}
+
+function stateAt(data, now) {
+  const feeds = { data };
+  return stateLine(deskCard({ feeds, now, states: boardStates(feeds, now) }, 'joe'));
+}
+
+test('Desk state since dates Sitting out and Stuck in both layouts without changing other facts', () => {
+  for (const [state, word, detail] of [
+    ['sit-out', 'Sitting out', 'no positions'],
+    ['stuck', 'Stuck', 'its trading activity can’t be confirmed'],
+  ]) {
+    for (const quiet of [false, true]) {
+      const report = start => context({ data: stateSnapshot(NOW, start, state), trades: quiet ? [] : null });
+      const base = report(), card = deskCard(base, 'joe'), compact = compactDesk(base, 'joe');
+      const prefix = quiet ? word.toLowerCase() : word;
+      const suffix = quiet ? 'no trades since 14 Oct · no positions' : detail;
+      assert.equal(stateLine(card, quiet), `${prefix} · ${suffix}`);
+      for (const [start, when] of [
+        ['2026-10-14T14:02:00.000Z', '16:02'],
+        ['2026-10-13T14:02:00.000Z', '13 Oct, 16:02'],
+        ['2025-10-14T14:02:00.000Z', '14 Oct 2025, 16:02'],
+        ['2025-10-26T00:15:00.000Z', '26 Oct 2025, 02:15 CEST'],
+        ['2025-10-26T01:15:00.000Z', '26 Oct 2025, 02:15 CET'],
+        [null], [at(NOW, 0.001)], ['2026-10-15T14:02:00.000Z'],
+      ]) {
+        const ctx = report(start), html = deskCard(ctx, 'joe');
+        const since = when ? ` since ${when}` : '';
+        assert.equal(stateLine(html, quiet), `${prefix}${since} · ${suffix}`, start);
+        // All other markup, including money, warnings, actions and links, stays put.
+        const plain = html.replaceAll('\u00a0', ' ');
+        assert.equal(since ? plain.replaceAll(since, '') : plain, card.replaceAll('\u00a0', ' '));
+        assert.equal(compactDesk(ctx, 'joe'), compact);
+      }
+    }
+  }
+});
+
+test('Desk state since rolls over with the Vienna day and year even while UTC stays on the same date', () => {
+  for (const [midnight, previous] of [
+    ['2026-10-14T22:00:00.000Z', '14 Oct'],
+    ['2026-12-31T23:00:00.000Z', '31 Dec 2026'],
+  ]) {
+    const last = at(midnight, -0.001);
+    const data = preflightSnapshot('data', stateSnapshot(last, last), null, last);
+    assert.equal(stateAt(data, last), 'Sitting out since 23:59 · no positions');
+    assert.equal(stateAt(data, midnight), `Sitting out since ${previous}, 23:59 · no positions`);
+  }
+  const now = '2026-10-15T00:10:00.000Z';
+  const data = preflightSnapshot('data', stateSnapshot(now, '2026-10-14T22:02:00.000Z'), null, now);
+  assert.equal(stateAt(data, now), 'Sitting out since 00:02 · no positions');
+});
+
+test('Desk state since distinguishes both readings of the same Vienna autumn hour today', () => {
+  const now = '2026-10-25T01:15:00.000Z';
+  for (const [start, zone] of [[at(now, -3600), 'CEST'], [now, 'CET']]) {
+    const data = preflightSnapshot('data', stateSnapshot(now, start, 'stuck'), null, now);
+    assert.equal(stateAt(data, now), `Stuck since 02:15 ${zone} · its trading activity can’t be confirmed`);
+  }
+});
+
+test('Desk state since needs valid evidence and never dates Working or an unknown state', () => {
+  const ctx = context({ data: stateSnapshot(NOW, NOW, 'working'), trades: null });
+  const data = ctx.feeds.data.value, joe = data.desks.find(d => d.id === 'joe');
+  const line = () => stateLine(deskCard(ctx, 'joe'));
+  assert.equal(line(), 'Working · no positions');
+  // Exercise incomplete render inputs without asking ingress to accept malformed reports.
+  joe.state = 'unknown';
+  assert.equal(line(), 'Not reported · no positions');
+  joe.state = 'sit-out';
+  for (const invalid of [undefined, '2026-10-13', '2026-02-30T00:00:00.000Z', 'invalid']) {
+    joe.stateSince = invalid;
+    assert.equal(line(), 'Sitting out · no positions');
+    joe.stateSince = NOW;
+    data.generatedAt = invalid;
+    assert.equal(line(), 'Sitting out · no positions');
+    data.generatedAt = NOW;
+  }
+  assert.equal(stateLine(deskCard({ ...ctx, now: null }, 'joe')), 'Sitting out · no positions');
+});
+
+test('Desk state since accepts equality and checks the board clock even when generation is ahead', () => {
+  const data = preflightSnapshot('data', stateSnapshot(NOW, NOW), null, NOW);
+  const before = at(NOW, -0.001);
+  assert.equal(stateAt(data, before), 'Sitting out · positions unavailable');
+  const earlier = preflightSnapshot('data', stateSnapshot(NOW, before), null, NOW);
+  assert.equal(stateAt(earlier, before), 'Sitting out since 19:42 · positions unavailable');
+  assert.equal(stateAt(data, NOW), 'Sitting out since 19:42 · no positions');
+  assert.equal(stateAt(data, at(NOW, 0.001)), 'Sitting out since 19:42 · no positions');
+});
+
+test('Desk state since stays hidden after a late receipt or stale resend and recovers on fresh evidence', () => {
+  const start = at(NOW, 0.001), later = at(NOW, 75);
+  const snapshot = stateSnapshot(NOW, start);
+  const first = preflightSnapshot('data', snapshot, null, NOW);
+  const resend = preflightSnapshot('data', { ...snapshot, seq: snapshot.seq + 1 }, first, later);
+  const fresh = preflightSnapshot('data', { ...stateSnapshot(later, start), seq: snapshot.seq + 2 }, resend, later);
+  assert.equal(stateAt(first, NOW), 'Sitting out · no positions');
+  assert.equal(stateAt(preflightSnapshot('data', snapshot, null, start), start), 'Sitting out · no positions');
+  assert.equal(stateAt(first, later), 'Sitting out · positions not current');
+  assert.equal(stateAt(resend, later), 'Sitting out · positions not current');
+  assert.equal(stateAt(fresh, later), 'Sitting out since 19:42 · no positions');
+});
