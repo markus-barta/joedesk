@@ -63,12 +63,13 @@ export function renderedSnapshot(document, visible) {
 // Serialize the entire retained body, including hidden markup and every live
 // form value. Only explicit freeze attributes and suppressed motion classes normalize.
 // This has no wording or value allow-list and runs unchanged in the browser.
-export function retainedDocument(document, { markOnly = false } = {}) {
+export function retainedDocument(document, { markOnly = false, encode } = {}) {
   const app = document.getElementById('app');
   const marked = app.hasAttribute('data-last-known') &&
     document.getElementById('main').getAttribute('aria-describedby')?.split(/\s+/).includes('lastKnownLabel');
   if (markOnly) return { marked };
 
+  let ownedArrays = true;
   const serialize = node => {
     if (typeof node === 'string') return node;
     if (node.nodeType === 3 || node.nodeType === 8) return [node.nodeType, node.nodeValue];
@@ -79,6 +80,8 @@ export function retainedDocument(document, { markOnly = false } = {}) {
     // original positional reads there and the plain-object preview path.
     const tag = node.tagName;
     const names = tag === 'FORM' ? null : node.getAttributeNames?.();
+    // A preview encoder cannot assume ownership of an array supplied by a node.
+    if (names != null) ownedArrays = false;
     let attrs = names, pairs;
     if (!attrs) {
       const raw = node.attributes;
@@ -135,7 +138,8 @@ export function retainedDocument(document, { markOnly = false } = {}) {
     return [tag, attributes, node.value, node.checked, node.selected, children];
   };
   const banner = document.getElementById('signedOutBanner');
-  return { dom: JSON.stringify(serialize(document.body)),
+  const tree = serialize(document.body);
+  return { dom: encode ? encode(tree, ownedArrays) : JSON.stringify(tree),
     headline: banner.querySelector('strong').textContent,
     reload: !banner.hidden && Boolean(banner.querySelector('[data-sign-in-reload]')),
     marked,
