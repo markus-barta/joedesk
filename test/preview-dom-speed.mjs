@@ -92,11 +92,18 @@ test('Preview element reads only own data values once and creates class lists on
   const first = new Element('i', attributes), second = new Element('b');
   assert.deepEqual(reads, ['id']);
   assert.deepEqual(Object.entries(first.dataset), [['rowId', '42']]);
+  // History's tooltip installs a stub before the first read.
+  const tip = new Element('div'), stub = { add() {}, remove() {} };
+  Object.assign(tip, { classList: stub });
+  assert.equal(tip.classList, stub);
   assert.deepEqual(built, []);
   const list = first.classList;
   assert.equal(first.classList, list);
   assert.deepEqual(built, [first]);
   assert.notEqual(second.classList, list);
+  first.classList = stub;
+  assert.equal(first.classList, stub);
+  assert.notEqual(second.classList, stub);
   assert.deepEqual(built, [first, second]);
 });
 

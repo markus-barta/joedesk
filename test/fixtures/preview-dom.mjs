@@ -87,7 +87,6 @@ function compileSelector(selector) {
       : value === undefined ? node.getAttribute(attr) !== null : node.getAttribute(attr) === value);
 }
 class Element {
-  #classList;
   constructor(tagName = 'document', attributes = {}, parentElement = null) {
     this.tagName = tagName;
     this.attributes = attributes;
@@ -104,7 +103,11 @@ class Element {
     this.clientWidth = 0;
     this.clientHeight = 0;
   }
-  get classList() { return this.#classList ??= classList(this); }
+  // The first read or a test stub installs the same writable own property.
+  get classList() { return this.classList = classList(this); }
+  set classList(value) {
+    Object.defineProperty(this, 'classList', { value, writable: true, enumerable: true, configurable: true });
+  }
   get id() { return this.getAttribute('id'); }
   get hidden() { return this.hasAttribute('hidden'); }
   set hidden(value) { this.toggleAttribute('hidden', value); }
