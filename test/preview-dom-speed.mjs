@@ -78,6 +78,57 @@ test('a class list reads each class once and an ID lookup stops at the first mat
   assert.deepEqual(reads, ['class', 'class', 'class']);
 });
 
+test('Preview class lists keep compound matches in selector order across live, independent trees', () => {
+  const html = '<main class="pop on"><b class="tapped"></b><i class="pre-pop pop-up on"></i>' +
+    '<div class="tapped\u00a0pop\u2003on on"><i class="on\tpop"></i></div><b class="pop only"></b></main>';
+  const a = htmlDocument(html).firstElementChild, b = htmlDocument(html).firstElementChild;
+  const selector = ' .pop.on, .tapped, .pop.on, .pop.on.on ';
+  compareQueries(a, selector);
+  compareQueries(b, selector);
+  const [early, lookalike, both, partial] = a.children;
+  early.removeAttribute('class');
+  lookalike.setAttribute('class', 'on\npop');
+  both.remove();
+  partial.classList.add('tapped');
+  compareQueries(a, selector);
+  compareQueries(b, selector);
+  a.innerHTML = '<i class="pop"></i><b class="on pop-up untapped"></b>';
+  compareQueries(a, selector);
+});
+
+test('Preview class lists keep oversized selectors and propagate a later class read failure', () => {
+  const name = 'x'.repeat(2048);
+  const doc = htmlDocument(`<b class="pop on"></b><i class="${name}"></i><em></em>`);
+  const failure = new Error('late class read');
+  const last = doc.children.at(-1);
+  const selectors = ['.pop.on, .tip', `.${name}, .pop.on, .tip`];
+  for (const selector of selectors) compareQueries(doc, selector);
+  Object.defineProperty(last.attributes, 'class', { get() { throw failure; } });
+  for (const selector of selectors) {
+    assert.throws(() => doc.querySelectorAll(selector), error => error === failure);
+    assert.throws(() => doc.querySelector(selector), error => error === failure);
+  }
+});
+
+test('Preview class lists skip splitting 512 misses and still check whole-token candidates', t => {
+  // Observe only the private Element's splits, leaving the test runner's strings alone.
+  const { Element, strings } = runInNewContext(`({ Element: (${htmlDocument('').constructor}), strings: String.prototype })`);
+  const root = new Element();
+  const misses = Array.from({ length: 512 }, (_, i) => `row ${i} pre-pop pop-up on tip-off pre-tip`);
+  const candidates = ['row tip', 'row pop only', 'row on\u2003pop'];
+  const classes = [...misses, ...candidates], reads = [];
+  root.children = classes.map(value => new Element('i', { get class() { reads.push(value); return value; } }, root));
+  const splits = t.mock.method(strings, 'split');
+  const actual = root.querySelectorAll('.pop.on, .tip');
+  const splitClasses = splits.mock.calls.map(call => call.this).filter(value => value.startsWith('row '));
+  assert.deepEqual(reads, classes);
+  assert.equal(splitClasses.length, candidates.length);
+  assert.deepEqual(splitClasses, candidates);
+  assert.equal(actual.length, 2);
+  assert.equal(actual[0], root.children.at(-1));
+  assert.equal(actual[1], root.children.at(-3));
+});
+
 function checkMixed(root, selector, expected) {
   compareQueries(root, selector);
   const actual = root.querySelectorAll(selector);
