@@ -1206,3 +1206,165 @@ test('unknown position desks have a neutral badge and incomplete money has a nam
     assert.match(cell.html, /aria-label="Today: [^"]+">—/);
   }
 });
+
+// AMY-27. The last session before New Year's Day and the weekend was Thursday.
+const thursday = '2026-12-31T21:50:00.000Z', saturday = '2027-01-02T10:00:00.000Z';
+function brokerGap(now = saturday, { prior = true, reason = 'gateway_unconfirmed', record = true, closes = true } = {}) {
+  const snapshot = snapshotAt(now);
+  snapshot.safety.gateway = { apiSessionReady: false, reason, checkedAt: null };
+  for (const desk of snapshot.desks) desk.state = 'stuck';
+  const feeds = { data: { value: snapshot } };
+  if (record) {
+    const value = JSON.parse(readFileSync(new URL('../fixtures/valid.json', import.meta.url))).results;
+    value.generatedAt = value.receivedAt = now;
+    const day = (date, balances) => ({ date, desks: Object.fromEntries(DESK_IDS.map((id, i) => [id, {
+      equityClose: balances ? money(balances[i]) : null, realisedNet: money(0), fees: money(0), trades: 0,
+    }])) });
+    value.days = [day('2026-12-30', closes !== null && [4990, 5000, 5000]), day('2026-12-31', closes && [4970, 4995, 5000])];
+    Object.assign(value.days[1].desks.j, { realisedNet: money(-1), fees: money('0.64'), trades: 1 });
+    Object.assign(value.trades[0], { openedAt: '2026-12-31T15:00:00.000Z', closedAt: '2026-12-31T17:39:00.000Z' });
+    const index = indexResults(value);
+    feeds.results = { value: { ...index.meta, index } };
+  }
+  const panels = prior ? boardStates({ data: { value: snapshotAt(thursday) } }, thursday) : {};
+  return { feeds, now, states: boardStates(feeds, now, panels) };
+}
+
+test('AMY-27: Saturday shows dated Thursday values and the actual last session, including on compact cards', () => {
+  const ctx = brokerGap(), { states, feeds, now } = ctx;
+  const health = boardHealthPresentation(states, feeds, now);
+  const header = desk.headerHealth(ctx, health);
+  assert.equal(health.statusTone, 'ok');
+  assert.equal(header.sentence, 'Market closed · broker off for the weekend');
+  assert.equal(header.compact, 'Market closed');
+  const summary = text(htmlDocument(desk.desksEyebrow(feeds.data.value, null, health.off)));
+  assert.match(summary, /Broker off for the weekend/);
+  assert.doesNotMatch(summary, /working/);
+  assert.doesNotMatch(header.announcement + desk.healthPop(ctx, health), /operator must check|is stuck|up to date/i);
+  const hero = visible(htmlDocument(desk.heroLeft(ctx)));
+  assert.match(text(hero), /Last session.*Thu 31\sDec/);
+  assert.equal(hero.querySelector('[data-cell="hero.day"] .bn').textContent, '−€25,00');
+  assert.equal(hero.querySelector('[data-cell="hero.since"] .bn').textContent, '−€1,00');
+  for (const name of ['since', 'equity']) assert.match(text(hero.querySelector(`[data-cell="hero.${name}"]`)), /as of 31\sDec 22:50/i);
+  for (const id of DESK_IDS) for (const render of [desk.compactDesk, deskCard]) {
+    const card = visible(htmlDocument(render(ctx, id)));
+    assert.match(text(card), /Market closed/i);
+    assert.doesNotMatch(text(card), /Stuck|operator must check|connection not confirmed/);
+    assert.match(text(card), /as of 31\sDec/i);
+    assert.equal(card.querySelectorAll('.bn').at(-1).textContent, id === 'j' ? '−€1,00' : '€0,00');
+  }
+  const holdings = text(htmlDocument(desk.keptHtml(ctx)));
+  assert.match(holdings, /SXR8.*600,00.*TSLA.*200,00/);
+  assert.match(holdings, /as of 31\sDec 22:50/i);
+  assert.match(text(htmlDocument(desk.positionsHtml(ctx).html)), /as of 31\sDec 22:50.*DEMO.*20,00/i);
+  assert.match(account.stateLine(states.paperAccount).text, /as of 31\sDec 22:50/i);
+  assert.match(text(htmlDocument(account.valueHtml(states.paperAccount))), /28\.000,00/);
+});
+
+test('AMY-27: only a scheduled, unconfirmed gap gets a calm header', () => {
+  for (const [now, expected] of [
+    ['2027-01-01T16:00:00.000Z', 'for the holiday'],
+    ['2027-01-04T21:55:00.000Z', 'overnight'],
+    ['2027-03-16T21:55:00.000Z', 'overnight'], // US and EU clocks change on different dates
+    ['2027-06-08T05:59:59.000Z', 'overnight'],
+    ['2027-06-08T06:00:00.000Z', null], ['2027-01-04T21:54:59.000Z', null],
+    ['2027-01-04T16:00:00.000Z', null], ['2029-01-06T16:00:00.000Z', null],
+  ]) {
+    const ctx = brokerGap(now, { record: false });
+    const health = boardHealthPresentation(ctx.states, ctx.feeds, now);
+    if (expected) assert.equal(desk.headerHealth(ctx, health).sentence, 'Market closed · broker off ' + expected);
+    else {
+      assert.equal(health.statusTone, 'bad', now);
+      assert.equal(ctx.states.paperAccount.value, null);
+      assert.match(text(htmlDocument(desk.compactDesk(ctx, 'j'))), /Stuck/);
+    }
+  }
+  for (const reason of ['gateway_down', 'gateway_degraded', 'upstream_lost']) {
+    const { states, feeds, now } = brokerGap(saturday, { reason });
+    assert.notEqual(boardHealthPresentation(states, feeds, now).statusTone, 'ok');
+  }
+  const { feeds, now } = brokerGap();
+  for (const [edit, reason] of [
+    [d => { d.value.safety.halt = true; }, 'halt_on'],
+    [d => { d.value.receivedAt = thursday; }, 'feed_disconnected'],
+    [d => { d.generatedAdvancedAt = thursday; }, 'producer_stuck'],
+  ]) {
+    const changed = structuredClone(feeds);
+    edit(changed.data);
+    assert.equal(boardHealthPresentation(boardStates(changed, now), changed, now).reason, reason);
+  }
+});
+
+test('AMY-27: actual closes supply Since start without a prior snapshot, even before NY midnight', () => {
+  for (const now of [saturday, '2026-12-31T22:00:00.000Z']) {
+    const ctx = brokerGap(now, { prior: false });
+    const facts = desk.deskFacts(ctx);
+    assert.equal(facts.last.all.units, decimalUnits('-25'));
+    const hero = visible(htmlDocument(desk.heroLeft(ctx, facts)));
+    assert.match(text(hero.querySelector('[data-cell="hero.since"]')), /−€35,00.*As of 31\sDec/);
+    assert.match(text(hero.querySelector('[data-cell="hero.equity"]')), /€14\.965,00.*As of 31\sDec/);
+    assert.match(text(htmlDocument(desk.compactDesk(ctx, 'j'))), /−€30,00.*as of 31\sDec/i);
+    assert.equal(ctx.states['today.equity'].value, null);
+  }
+});
+
+test('AMY-27: a trade-only record supplies a labelled net, never a balance or return percentage', () => {
+  const ctx = brokerGap(saturday, { prior: false, closes: null });
+  const hero = visible(htmlDocument(desk.heroLeft(ctx)));
+  for (const name of ['day', 'since']) {
+    const figure = hero.querySelector(`[data-cell="hero.${name}"]`);
+    assert.match(text(figure), /−€1,00.*Closed trades after fees/);
+    assert.equal(figure.querySelector('.pct-slot').textContent, '');
+  }
+  assert.equal(hero.querySelector('[data-cell="hero.equity"] .bn').textContent, '—');
+  assert.match(text(htmlDocument(desk.compactDesk(ctx, 'j'))), /Closed trades after fees · as of 31\sDec/);
+});
+
+test('AMY-27: missing Thursday closes use exact observations on that date or explicitly labelled closed trades', async () => {
+  const { toColumns } = await import('../public/joe/history-model.js');
+  const ctx = brokerGap(saturday, { prior: false, closes: false });
+  const first = () => visible(htmlDocument(desk.heroLeft(ctx))).querySelector('[data-cell="hero.day"]');
+  assert.match(text(first()), /−€1,00.*Closed trades after fees/);
+  assert.equal(first().querySelector('.pct-slot').textContent, '');
+  assert.doesNotMatch(text(first()), /still open|not known/);
+  assert.match(text(htmlDocument(desk.compactDesk(ctx, 'j'))), /Closed trades after fees/);
+  const observed = (t, balances) => ({ t, desks: Object.fromEntries(DESK_IDS.map((id, i) =>
+    [id, { money: { equity: balances ? money(balances[i]) : null } }])) });
+  const points = [
+    observed('2026-12-31T17:00:00.000Z', [4980, 5000, 5000]),
+    observed(thursday, ['4969.995', 4995, 5000]),
+    observed('2027-01-01T10:00:00.000Z', null),
+    observed('2027-01-03T10:00:00.000Z', [9000, 9000, 9000]),
+  ];
+  const history = { columns: toColumns(points) };
+  ctx.states.history = { value: history };
+  ctx.feeds.history = { value: history };
+  const facts = desk.deskFacts(ctx);
+  assert.equal(facts.last.all.units, decimalUnits('-25.005'));
+  assert.equal(facts.last.j.units, decimalUnits('-20.005'));
+  assert.match(text(first()), /−€25,01.*recorded observations/);
+  assert.match(text(htmlDocument(desk.heroLeft(ctx)).querySelector('[data-cell="hero.since"]')), /−€35,01.*As of 31\sDec/);
+  assert.equal(ctx.feeds.results.value.index.close.state[3], 2, 'the producer record remains unknown');
+});
+
+test('AMY-27: a cold gap stays calm and empty, and account history can only fill the paper account', async () => {
+  const { acceptAccountHistory, liveObservation } = await import('../public/joe/account-model.js');
+  const ctx = brokerGap(saturday, { prior: false, record: false });
+  const history = acceptAccountHistory({
+    schema: 'inspr.joe.account-history.v1',
+    points: [{ t: '2026-12-30T10:00:00.000Z', account: { equity: money(20000) } },
+      { t: saturday, account: { equity: null } }, { t: '2027-01-03T10:00:00.000Z', account: { equity: money(1) } }],
+    dailyCloses: { days: [{ day: '2026-12-31', equity: money('24000.01'), equityAt: thursday }] },
+  });
+  const cell = account.accountCell(ctx, history);
+  assert.equal(cell.value.amount, '24000.01');
+  assert.match(account.stateLine(cell).text, /As of 31\sDec 22:50/);
+  assert.equal(liveObservation(cell, ctx.feeds.data.value), null);
+  history.daily = acceptAccountHistory({ schema: 'inspr.joe.account-history.v1', points: [], dailyCloses: { days: [] } }).daily;
+  assert.equal(account.accountCell(ctx, history).value.amount, '20000');
+  const hero = visible(htmlDocument(desk.heroLeft(ctx)));
+  assert.match(text(hero), /No result recorded/);
+  assert.doesNotMatch(text(hero), /unavailable|not known|€|operator must check/i);
+  assert.match(account.stateLine(ctx.states.paperAccount).text, /No record/);
+  assert.equal(boardHealthPresentation(ctx.states, ctx.feeds, ctx.now).statusTone, 'ok');
+});

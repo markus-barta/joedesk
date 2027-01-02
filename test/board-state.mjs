@@ -986,6 +986,34 @@ function readStoredBytes(body, buffer, offset, length, position) {
       replaceState: value => files.set(`${options.dataDir}/data-state.json`, JSON.stringify(value)),
       cells: model => boardStates(model.feeds(), at(seconds), model.panels()) };
   }
+  test('AMY-27: repeated unconfirmed weekend snapshots keep the original priced rows and money across restart', t => {
+    const h = harness(t);
+    assert.ok(h.model.accept(ingress(fixture)).ok);
+    const gap = read('failures/a-missing-gateway.json').payload;
+    for (const seconds of [3 * 86400, 3 * 86400 + 30]) {
+      h.time(seconds);
+      gap.generatedAt = at(seconds);
+      gap.seq++;
+      for (const desk of gap.desks) desk.state = 'stuck';
+      assert.ok(h.model.accept(gap).ok);
+    }
+    const model = h.restart(), { feeds, panels, serverNow: now } = model.view();
+    const states = boardStates(feeds, now, panels);
+    assert.equal(statusPresentation({ states, feeds, now }).sentence, 'Market closed · broker off for the weekend');
+    for (const name of ['today.equity', 'today.totalPnl', 'desks.j.totalPnl', 'paperAccount', 'positions', 'kept']) {
+      const cell = states[name];
+      assert.equal(cell.valueReceivedAt, fixture.receivedAt, name);
+      assert.equal(cell.retained, true, name);
+      assert.equal(trustedCurrent(cell), false, name);
+      assert.equal(exactCell(cell), null, name);
+    }
+    assert.deepEqual(states.kept.value.map(p => [p.symbol, p.marketValue.amount]), [['SXR8', '600'], ['TSLA', '200']]);
+    assert.equal(states.positions.value[0].mark.amount, '20');
+    assert.equal(states.paperAccount.value.amount, '28000');
+    assert.equal(states['today.totalPnl'].value.amount, '-1');
+    assert.deepEqual(resultsView({ states, feeds, now }).todayUnits, [null, null, null]);
+    assert.equal(feeds.history.value.points.at(-1).totals.equity, null);
+  });
   async function fleetRead(server, headers = {}) {
     let status, responseHeaders, text;
     await server.listeners('request')[0]({ url: '/joe/fleet-config.json', method: 'GET',

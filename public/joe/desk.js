@@ -3,8 +3,8 @@
 // are shared once, while different ages and reasons stay beside their values.
 import { $, icon, term, scopeInfo, setTermDetails, st, bn, pl, deskMark, inlineMark, symBadge, ageSpan, patch, statePhrase, stateCaption, reservedCaption, interactionWithin, NOT_EXACT, dashWords } from './ui.js';
 import { esc, amountOf, money, currencySymbol, eur, age, quantity, sumByCurrency, timeHM, timeHMS, viennaTimeHM, updatedShort, dayDDM, dayDM, dateTimeFull, isZero, arrowOf, localDay, ledgerSize, digits, MINUS, NB, joinUnits } from './format.js';
-import { boardHealthPresentation, boardDiagnostics, brokerState, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
-import { sessionBounds, nextOpen, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
+import { boardHealthPresentation, boardDiagnostics, brokerState, brokerOffText, dataAge, cellReason, capital, deskValuesNotExact, STALE_AFTER_S, STUCK_REASON, statusPresentation, executorPresentation } from './health.js';
+import { sessionBounds, nextOpen, previousSession, zonedInstant, nyDay, viennaDay, wall, NY, VIENNA, sessionLabel, sessionDayName, zoneGap, USUAL_GAP_HOURS } from './time.mjs';
 import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { TERMS, termLabel } from './terms.js';
 import { drawChart } from './chart.js';
@@ -14,7 +14,7 @@ import { panelState } from './contracts/panel-state.mjs';
 import { decimalUnits, divRound, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { STARTING_MONEY, sinceStarts, exactCell, todayPercent, todayBase, sincePercent, percentOf, rankDesks } from './performance.js';
-import { boardDesks, NOT_EXACT_REASONS, notExactDash, waitingOnPrices, classifyDay, classifyDays, classifyCells, dayChannels, absentPnl, outageValue, trustedCurrent, withGenerationAge } from './board-state.js';
+import { boardDesks, NOT_EXACT_REASONS, notExactDash, waitingOnPrices, classifyDay, classifyDays, classifyCells, dayChannels, absentPnl, outageValue, trustedCurrent, withGenerationAge, scheduledBrokerOff } from './board-state.js';
 // Results' own view of the record (keep policy, money now, bookkeeping
 // cuts). results.js imports percentHtml from here; both modules only call
 // each other's functions at render time, so the cycle is safe.
@@ -50,6 +50,7 @@ const STATE = {
   working: { tone: 'ok', icon: 'work', word: 'Working' },
   'sit-out': { tone: 'none', icon: 'pause', word: 'Sitting out' },
   stuck: { tone: 'bad', icon: 'stop', word: 'Stuck' },
+  closed: { tone: 'none', icon: 'clock', word: 'Market closed' },
 };
 
 // The same reading order and disclosure choices at every width, for this visit only.
@@ -73,7 +74,7 @@ export function toggleDeskDisclosure(key) {
 export function sharedSectionReason(cells) {
   const counts = new Map();
   for (const cell of cells) {
-    if (!cell?.reason || cell.state === 'fresh') continue;
+    if (!cell?.reason || cell.state === 'fresh' || cell.recorded) continue;
     const reason = cellReason(cell.reason);
     counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
@@ -102,6 +103,7 @@ function figurePhrase(cell, key, label, held, sharedReason = null) {
 export function disclosureProblem(candidates) {
   const severity = { bad: 3, warn: 2, none: 1 };
   const problems = candidates.flatMap(([label, cell, caption]) => {
+    if (cell?.recorded) return [];
     // A figure's own marker (Results' Partial or Stale, the record's state, a
     // missing day's money), in its own words.
     if (cell?.mark) return [{ tone: cell.mark.tone, icon: cell.mark.icon, priority: cell.mark.priority ?? (cell.mark.tone === 'bad' ? 3 : severity[cell.mark.tone] ?? 2),
@@ -139,6 +141,16 @@ export function disclosureProblem(candidates) {
   return { ...summarize(problems), sharedReason,
     expanded: sharedReason ? summarize(problems.filter(p => p.why !== sharedReason)) : null };
 }
+function recordedNote(text) {
+  return text ? { tone: 'none', icon: 'clock', text, detail: text } : null;
+}
+function recordedSummary(cell) {
+  if (!cell?.recorded) return null;
+  const amount = moneyUnits(cell.value);
+  const text = amount === null ? capital(cell.recorded) : `${eur(amount)} · ${cell.recorded}`;
+  // The expanded panel already captions each figure.
+  return { ...recordedNote(text), sharedReason: cell.reason };
+}
 function problemHtml(problem) {
   const html = p => p ? `${icon(p.icon, `i tone-${p.tone}`)}<span class="summary-text" title="${esc(p.detail)}" aria-hidden="true">${esc(p.text)}</span><span class="vh">${esc(p.detail)}</span>` : '';
   return problem?.sharedReason ? `<span class="collapsed-summary">${html(problem)}</span><span class="expanded-summary">${html(problem.expanded)}</span>` : html(problem);
@@ -153,7 +165,7 @@ function disclosureButton(key, label, bodyId, problem = null) {
 // that went stale. Shared nulls are explained once in the scope popover.
 export function rowProblems(cell) {
   return (cell?.value ?? []).flatMap(row => Object.entries(row.reasons ?? {})
-    .filter(([field, reason]) => !(field === 'dayPnl' && NOT_EXACT_REASONS.has(reason)))
+    .filter(([field, reason]) => !(field === 'dayPnl' && NOT_EXACT_REASONS.has(reason)) && !(cell.recorded && reason === 'gateway_unconfirmed'))
     .map(([field, reason]) => [`${row.symbol} ${POSITION_FIELDS[field] ?? field}`, { state: 'broken', value: null, reason }]));
 }
 
@@ -183,12 +195,12 @@ function deskProblem(ctx, id, facts = null) {
   // arrived yet is the bars' own note in the session; before the open it is
   // the row's first figure, so the row says it then.
   const feed = facts?.view ? resultsFeedProblem(facts.view) : null;
-  const sayFeed = feed && (facts.label?.phase === 'last' || feed.state !== 'not reported');
+  const sayFeed = feed && (feed.state !== 'not reported' || (!facts.off && facts.label?.phase === 'last'));
   const cells = [...first, [termLabel('open'), ctx.states[`desks.${id}.openPnl`]], [sinceLabel(deskStarts(ctx.feeds).days[id]), ctx.states[`desks.${id}.totalPnl`]]];
-  if (desk?.state === 'stuck') cells.unshift(['Desk stuck', { state: 'broken', value: null }]);
+  if (!facts?.off && desk?.state === 'stuck') cells.unshift(['Desk stuck', { state: 'broken', value: null }]);
   if (desk?.learning?.status === 'blocked') cells.push(['Learning blocked', { state: 'broken', value: null }]);
   const heartbeat = heartbeatAge(ctx, desk);
-  if (desk && carriesCheckIns(ctx.feeds.data.value) && (heartbeat == null || heartbeat / 1000 >= STALE_AFTER_S)) cells.unshift(['Check-in', { state: heartbeat == null ? 'not reported' : 'stale', value: heartbeat }]);
+  if (!facts?.off && desk && carriesCheckIns(ctx.feeds.data.value) && (heartbeat == null || heartbeat / 1000 >= STALE_AFTER_S)) cells.unshift(['Check-in', { state: heartbeat == null ? 'not reported' : 'stale', value: heartbeat }]);
   if (sayFeed) cells.push(['Results', feed]);
   return disclosureProblem(cells);
 }
@@ -235,12 +247,12 @@ function deskOpenHtml({ count, total, currency }) {
 // session's weekday) and Since start; a tap opens the whole card.
 export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
   const desk = deskFor(ctx.feeds.data?.value, id);
-  const info = STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
+  const info = facts.off ? STATE.closed : STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
   const shared = sharedSectionReason(['dayPnl', 'openPnl', 'totalPnl'].map(name => ctx.states[`desks.${id}.${name}`]));
   const since = sinceLabel(deskStarts(ctx.feeds).days[id]);
   const first = deskFirst(ctx, facts, id);
   const figure = (name, label, shown = label) => {
-    const cell = ctx.states[`desks.${id}.${name}`], value = cellView(cell, `compact.${id}.${name}`, { label });
+    const cell = (facts.states ?? ctx.states)[`desks.${id}.${name}`], value = cellView(cell, `compact.${id}.${name}`, { label });
     const marker = cellIcon(cell, shared, name === 'openPnl' ? OPEN : null).replace('cell-state', 'compact-state');
     const characters = value.units === null ? 1 : eur(value.units, true).length;
     return `<span class="compact-figure" data-compact-value="${name}" style="--digits:${characters}"><span class="compact-label">${shown}${marker}${name === 'dayPnl' ? dayEstimateMark(ctx, id) : ''}</span>${value.html}</span>`;
@@ -257,8 +269,11 @@ export function compactDesk(ctx, id, facts = deskFacts(ctx)) {
   const open = ctx.now && ctx.feeds.data?.value?.mode === 'PAPER' ? deskOpen(ctx.states.positions, id) : null;
   const held = facts.label?.phase === 'live' ? 'open' : 'held';
   const count = open ? `${NB}· ${open.count}${NB}${held}` : '';
-  const problem = deskProblem(ctx, id, facts);
-  const trade = lastTradeAge(facts, id) ?? (problem ? '' : 'Last trade unavailable');
+  const total = facts.states?.[`desks.${id}.totalPnl`], dated = total?.recorded;
+  const note = total?.tradesOnly && first.last?.kind === 'trades' ? capital(dated)
+    : facts.off && [first.last?.caption, dated && `${since} · ${dated}`].filter(Boolean).join(' · ');
+  const problem = deskProblem(ctx, id, facts) ?? recordedNote(note);
+  const trade = facts.off ? '' : lastTradeAge(facts, id) ?? (problem ? '' : 'Last trade unavailable');
   // Warnings and the longer “Last recorded trade” need the whole line on
   // a narrow phone. Keep it visible when a shared warning moves to the card.
   const lineStyle = facts.gaps?.[id] && facts.recent[id].length && trade ? ' style="display:flex;font-size:min(11px,3cqw)"'
@@ -296,7 +311,7 @@ export function cellView(cell, key, { signed = true, caption = '', sharedReason 
   const units = moneyUnits(value);
   const n = units === null ? null : amountOf(value);
   const priceWait = label === OPEN && waitingOnPrices(cell);
-  const missingLabel = `${label}: ${priceWait ? 'waiting on prices' : dashWords(cell?.reason)}`;
+  const missingLabel = `${label}: ${cell?.recorded ?? (priceWait ? 'waiting on prices' : dashWords(cell?.reason))}`;
   const html = units === null && label ? `<span class="bn muted" role="img" title="${esc(missingLabel)}" aria-label="${esc(missingLabel)}">—</span>` : bn(units, value?.currency ?? 'EUR', signed);
   return { html, caption: priceWait ? 'Waiting on prices' : stateCaption(cell, key, caption, undefined, sharedReason), state: cell?.state ?? 'not reported', n, units };
 }
@@ -315,7 +330,7 @@ export function sharesBoardCaption(cell, board) {
     (cell.health?.available ?? (cell.value != null)) === (board.value != null));
 }
 function cellIcon(cell, sharedReason = null, figureLabel = null) {
-  if (!cell || cell.state === 'fresh') return '';
+  if (!cell || cell.state === 'fresh' || cell.recorded) return '';
   const p = figurePhrase(cell, '', figureLabel);
   if (figureLabel === OPEN && waitingOnPrices(cell)) return `<span class="cell-state tone-${p.tone}" role="img" aria-label="Waiting on prices">${icon(p.icon)}</span>`;
   // A not-exact dash names itself (dashWords); its info icon only marks it, with
@@ -338,7 +353,7 @@ function healthFacts(ctx, health) {
   if (data) {
     const broker = brokerState(states, data);
     const words = { OK: `checked ${ageSpan('strip.broker', `${age(states.gateway?.ageSeconds)} ago`)}`, degraded: 'unstable', down: 'down', unsure: 'has not checked in' };
-    facts.push(st(broker.tone, `${term('broker')} ${words[broker.word]}`));
+    facts.push(health.off ? st('none', `${term('broker')} off`, 'clock') : st(broker.tone, `${term('broker')} ${words[broker.word]}`));
     facts.push(states.halt?.value == null ? st('none', `${term('halt')} not reported`) : st(states.halt.value ? 'bad' : 'ok', `${term('halt')} ${states.halt.value ? 'on' : 'off'}`));
     const { receipt, frozen } = dataAge(feeds, now);
     const dated = validInstant(data.generatedAt);
@@ -387,7 +402,7 @@ export function healthPop(ctx, health) {
     const gateway = data.safety?.gateway;
     const broker = brokerState(states, data);
     rows.push(['Data', `${validInstant(data.generatedAt) ? dateTimeFull(data.generatedAt) : 'Data time unknown'} · ${ageSpan('pop.data', receipt == null ? 'age unknown' : `${age(receipt)} old`)} · refreshes every 15${NB}s`]);
-    rows.push(['Broker connection', `${broker.word === 'OK' ? 'Answering' : broker.word === 'down' ? 'Down' : broker.word === 'degraded' ? 'Unstable' : 'Not confirmed'}${gateway?.reason ? ` · ${esc(cellReason(gateway.reason))}` : ''}${validInstant(gateway?.checkedAt) ? ` · checked ${timeHMS(gateway.checkedAt)}` : ' · no check reported'}`]);
+    rows.push(['Broker connection', health.off ? 'Scheduled break · connection unconfirmed' : `${broker.word === 'OK' ? 'Answering' : broker.word === 'down' ? 'Down' : broker.word === 'degraded' ? 'Unstable' : 'Not confirmed'}${gateway?.reason ? ` · ${esc(cellReason(gateway.reason))}` : ''}${validInstant(gateway?.checkedAt) ? ` · checked ${timeHMS(gateway.checkedAt)}` : ' · no check reported'}`]);
     rows.push(['Emergency stop', data.safety?.halt == null ? 'Not reported' : data.safety.halt ? `On: ${esc(cellReason(data.safety.haltReason))}` : 'Off']);
     if (carriesCheckIns(data)) rows.push([term('heartbeat'), boardDesks(data).filter(desk => DESKS.includes(desk?.id)).map(desk => {
       const ms = heartbeatAge(ctx, desk);
@@ -404,7 +419,7 @@ export function healthPop(ctx, health) {
     const method = dayMethodLabel(ownDay.source);
     const knownStart = ownDay.source?.method !== 'sod-virtual-equity' || validInstant(ownDay.source.periodStart);
     const dayRows = method && knownStart && Object.values(days).every(day => day.kind === 'exact' && !day.estimated) ? calculations : rows;
-    dayRows.push(['Today’s result', esc(days.today.reason === 'family_projection_unavailable' ? `Not available · ${cellReason(days.today.reason)}`
+    if (!health.off) dayRows.push(['Today’s result', esc(days.today.reason === 'family_projection_unavailable' ? `Not available · ${cellReason(days.today.reason)}`
       : days.today.kind === 'notExact' || inheritedDayFault ? dayBreakdown(states, data)
       : method ?? `Not available · ${cellReason(ownDay.source?.reason ?? states['today.dayPnl']?.reason ?? 'feed_not_received')}`)]);
     for (const id of DESKS) {
@@ -414,7 +429,10 @@ export function healthPop(ctx, health) {
     }
     // Before the open Desk's first figure is the last session's, from Results.
     const label = now ? sessionLabel(now) : null;
-    if (label?.phase === 'last') {
+    if (health.off) {
+      const last = deskFacts(ctx).last?.all;
+      if (last) rows.push(['Last session', esc(`${sessionDayName(label.day)} · ${last.caption ?? last.reason ?? 'Recorded change after fees'}`)]);
+    } else if (label?.phase === 'last') {
       const feed = feedMark(deskResults(ctx));
       rows.push(['Last session', esc(`${sessionDayName(label.day)} from Results · Day: closed trades plus still-open movement, after fees${feed ? ` · ${feed.text}` : ''}`)]);
     }
@@ -422,7 +440,8 @@ export function healthPop(ctx, health) {
     const exactOpen = opens.every(open => open.kind === 'exact');
     const valuation = openMethodLabel(data.pnlSources?.open);
     const openRows = exactOpen && valuation && !opens.some(open => open.estimated) ? calculations : rows;
-    openRows.push(['Open positions', esc(exactOpen ? valuation ?? 'Each desk exact' : openBreakdown(states, data))]);
+    openRows.push(['Open positions', esc(states.positions?.recorded ? capital(states.positions.recorded)
+      : exactOpen ? valuation ?? 'Each desk exact' : openBreakdown(states, data))]);
     const source = data.source?.label;
     (source ? calculations : rows).push(['Source', `${esc(source ?? 'Not reported')} · paper only`]);
   }
@@ -714,6 +733,69 @@ export function resultsDay(view, k, desks) {
   return { units: day.units.net, closed: day.units.realised, open: day.units.unreal, trades: day.trades, base, percent: percentOf(day.units.net, base), warning };
 }
 
+// Use only the named session and its predecessor. A carried Wednesday
+// balance cannot prove Thursday's change, even if Thursday had trades.
+function recordedSession(view, label, desks, latest) {
+  const normal = resultsDay(view, label.day, desks);
+  if (['cut', 'start'].includes(normal.kind)) return normal;
+  const before = previousSession(label.openAt)?.day;
+  const end = latest?.day === label.day ? latest : RM.recordedEquity(view, desks, label.day, label.day);
+  const start = before && RM.recordedEquity(view, desks, before, before);
+  const cut = before && view.cuts.some(c => desks.includes(c.desk) && RM.viennaDate(c.at) > before && RM.viennaDate(c.at) <= label.day);
+  const warning = normal.warning;
+  if (start && end && !cut) {
+    const units = end.units - start.units;
+    if (!start.history && !end.history && (normal.units === units || (normal.kind === 'empty' && units === 0n))) return normal;
+    const base = desks.length === DESKS.length ? start.units : null;
+    const caption = start.history || end.history ? 'Change from recorded observations' : 'Change from recorded closes';
+    return { units, base, percent: percentOf(units, base), caption, warning };
+  }
+  const trades = view.ix && RM.dayResult(view.ix, label.day, desks);
+  if (trades?.count) return { units: trades.units, caption: 'Closed trades after fees', kind: 'trades', percent: null, warning };
+  return { units: null, kind: 'unrecorded', reason: 'no result recorded', warning };
+}
+
+// Without a single recorded valuation, the only result we can name is
+// the net of the recorded closes. Never use it to reconstruct equity.
+function recordedTrades(view) {
+  const { ix, nowMs, trackingStart } = view;
+  const cutoff = Math.min(nowMs, Date.parse(ix.meta.generatedAt), Date.parse(ix.meta.receivedAt));
+  const totals = {};
+  for (let k = ix.trades.n - 1; k >= 0; k--) {
+    const day = ix.dates[ix.trades.date[k]];
+    if (day < trackingStart || ix.trades.closedAt[k] > cutoff) continue;
+    for (const id of ['all', DESKS[ix.trades.desk[k]]]) {
+      totals[id] ??= { day, units: 0n };
+      totals[id].units += ix.trades.net[k];
+    }
+  }
+  return totals;
+}
+
+// Display only. The live cells and the Results index never receive a
+// backfilled value. Prefer an actual retained P&L over deriving it from
+// the corresponding equity and the Results ledger's starting capital.
+function recordedMoney(states, { latest, realised }, starts, view) {
+  const shown = { ...states };
+  const fill = (name, units, recorded, tradesOnly = false) => {
+    const cell = states[name];
+    if (cell?.recorded && !cell.value && recorded) shown[name] = { ...cell, recorded, tradesOnly,
+      state: 'stale', retained: true, value: { amount: unitsDecimal(units), currency: 'EUR' } };
+  };
+  for (const id of ['all', ...DESKS]) {
+    const all = id === 'all', ids = all ? DESKS : [id], prefix = all ? 'today' : `desks.${id}`;
+    const last = latest[id], equity = `${prefix}.equity`;
+    if (last) fill(equity, last.units, `as of ${RM.fmtDM(last.day)}`);
+    const cell = shown[equity], units = moneyUnits(cell?.value);
+    if (!cell?.recorded || ids.some(d => starts.differ.includes(d) || !starts.days[d]) ||
+        view.cuts.some(c => ids.includes(c.desk) && RM.viennaDate(c.at) >= starts.days[c.desk])) continue;
+    const name = `${prefix}.totalPnl`, trades = realised?.[id];
+    if (units !== null) fill(name, units - (all ? STARTING_MONEY : RM.START_EQUITY), cell.recorded);
+    else if (trades) fill(name, trades.units, `closed trades after fees · as of ${RM.fmtDM(trades.day)}`, true);
+  }
+  return shown;
+}
+
 // Keep the full counts for the quiet-desk proof. Use the indexed net amounts
 // for this week's totals and decode only the last few trades per desk.
 const RECENT_LIMIT = 3;
@@ -778,16 +860,26 @@ function tradeGap(view, from) {
 // and a check that alternates two (with and without a record) stays cheap.
 const factsMemos = [];
 export function deskFacts(ctx) {
-  const now = ctx.now ?? null, label = now ? sessionLabel(now) : null;
+  const now = ctx.now ?? null, session = now ? sessionLabel(now) : null;
+  const off = scheduledBrokerOff(ctx.states, ctx.feeds, now);
+  // After the close but before New York midnight, today's live cell is
+  // already gone. Use that finished session's record just as on Saturday.
+  const label = off && session?.phase === 'closed'
+    ? { ...session, phase: 'last', text: `Last session · ${sessionDayName(session.day)}` } : session;
   const view = deskResults(ctx);
+  if (off) view.cols = ctx.states.history?.value?.columns ?? null;
   const cuts = JSON.stringify(view.cuts.filter(c => !c.now).map(c => [c.desk, c.from, c.at]));
-  const starts = deskStarts(ctx.feeds).effective;
-  const key = [view.ix, view.cols, view.reason, view.today, view.trackingStart, label?.phase, label?.day, cuts, JSON.stringify(starts)];
+  const dates = deskStarts(ctx.feeds), starts = dates.effective;
+  const key = [view.ix, view.cols, view.reason, view.today, view.trackingStart, label?.phase, label?.day, cuts, JSON.stringify(starts), off];
   let memo = factsMemos.find(m => m.key.every((v, i) => v === key[i]));
   if (!memo) {
     const ts = view.trackingStart, { trades, recent, comparison } = closedTrades(view.ix);
+    const scopes = [['all', DESKS], ...DESKS.map(id => [id, [id]])];
+    const latest = off && Object.fromEntries(scopes.map(([k, ids]) =>
+      [k, RM.recordedEquity(view, ids, view.today, ts)]));
+    const realised = off && view.ix && Object.values(latest).some(v => !v) ? recordedTrades(view) : null;
     const last = label?.phase === 'last'
-      ? Object.fromEntries([['all', DESKS], ...DESKS.map(id => [id, [id]])].map(([k, ids]) => [k, resultsDay(view, label.day, ids)])) : null;
+      ? Object.fromEntries(scopes.map(([k, ids]) => [k, off ? recordedSession(view, label, ids, latest[k]) : resultsDay(view, label.day, ids)])) : null;
     const days = !label ? [] : label.phase === 'last' ? sessionDays(label.day, 10, ts) : [...sessionDays(RM.addDays(label.day, -1), 9, ts), label.day];
     const bars = Object.fromEntries(DESKS.map(id => [id, days.map(k => label.phase !== 'last' && k === label.day
       ? { day: k, today: true } : { day: k, ...resultsDay(view, k, [id]) })]));
@@ -797,11 +889,12 @@ export function deskFacts(ctx) {
       return [id, tradeGap(view, from)];
     }));
     const periods = comparison && { ...comparison, todayGap: tradeGap(view, view.today), weekGap: tradeGap(view, comparison.start) };
-    memo = { key, value: { last, days, bars, trades, recent, gaps, quiet, periods } };
+    memo = { key, value: { last, latest, realised, days, bars, trades, recent, gaps, quiet, periods } };
     factsMemos.unshift(memo);
     if (factsMemos.length > 4) factsMemos.pop();
   }
-  return { ...memo.value, label, view, now };
+  const states = off ? recordedMoney(ctx.states, memo.value, dates, view) : ctx.states;
+  return { ...memo.value, label, view, now, off, states };
 }
 
 // Use the same gross worth as Positions, limited to this desk's paper rows.
@@ -873,6 +966,7 @@ export function heroSentence(ctx, facts = deskFacts(ctx)) {
   if (held && counts?.all) extra.push(positionsText(counts.all, held));
   if (label?.phase === 'last') {
     const shown = DESKS.filter(id => facts.last[id].units !== null);
+    if (facts.off && !shown.length) return `No result recorded for ${weekdayOf(label.day)}.`;
     // A desk the record shows without a trade or a change is said as the
     // record says it, "no trades recorded" with the day's own coverage marker
     // (a capture gap can hide trades), never as € 0 or "no trades"; a desk
@@ -883,11 +977,11 @@ export function heroSentence(ctx, facts = deskFacts(ctx)) {
     // too, as beside the figure, so the sentence (and its tip) never stands
     // without it.
     const feed = feedMark(facts.view), source = feed ? [esc(feed.short)] : [];
-    if (days.today.kind === 'notExact') extra.push(`Today: ${householdDayReason(states, data)?.replace(/^Not exact/, NOT_EXACT) || NOT_EXACT}`);
+    if (!facts.off && days.today.kind === 'notExact') extra.push(`Today: ${householdDayReason(states, data)?.replace(/^Not exact/, NOT_EXACT) || NOT_EXACT}`);
     if (shown.length || (quiet.length && quiet.length < DESKS.length)) {
       const missing = DESKS.filter(id => !shown.includes(id) && !quiet.includes(id));
-      return `${weekdayOf(label.day)}: ${[...DESKS.flatMap(id => shown.includes(id) ? [amount(id, facts.last[id].units)] : quiet.includes(id) ? [`${LABEL[id]} no trades recorded${qualified(facts.last[id])}`] : []),
-        ...(missing.length ? [`${deskNames(missing)} not known`] : []), ...source, ...extra].join(' · ')}`;
+      return `${weekdayOf(label.day)}: ${[...DESKS.flatMap(id => shown.includes(id) ? [amount(id, facts.last[id].units) + (facts.last[id].kind === 'trades' ? ' closed trades after fees' : '')] : quiet.includes(id) ? [`${LABEL[id]} no trades recorded${qualified(facts.last[id])}`] : []),
+        ...(missing.length ? [`${deskNames(missing)} ${facts.off ? 'no result recorded' : 'not known'}`] : []), ...source, ...extra].join(' · ')}`;
     }
     const tail = [...source, ...extra];
     if (quiet.length) return `No trades recorded on ${weekdayOf(label.day)}${qualified(facts.last.all)}${tail.length ? ` · ${tail.join(' · ')}` : '.'}`;
@@ -935,6 +1029,9 @@ const marksText = marks => marks.map(m => ` · ${m.text}`).join('');
 // A dash's own name: its reason, then its markers' words, so a screen reader
 // hears the qualifications too.
 const lastDashName = (prefix, f, marks) => `${prefix}: ${f.reason}${marksText(marks)}`;
+const lastCaption = f => f.units === null ? esc(capital(f.reason)) : f.caption ? esc(f.caption)
+  : `closed ${signedMoney(f.closed)} · still open ${signedMoney(f.open)}`;
+const lastState = (f, marks) => f.kind === 'unrecorded' ? 'not reported' : f.units === null ? 'broken' : marks.length ? 'stale' : 'fresh';
 
 // A line that may end in an ellipsis on a phone (the session-dated label, a
 // phone row's words): its whole words are its title and its control's name.
@@ -954,10 +1051,8 @@ function heroFirst(ctx, facts, shared, board) {
     const value = f.units === null ? `<span class="bn muted" role="img" title="${esc(name)}" aria-label="${esc(name)}">—</span>`
       : figureLink(bn(f.units), resultsHref('day', label.day, 'all'), `${name}. Opens Results for that day.`);
     const pct = f.units === null ? '' : percentHtml(f.percent);
-    const split = `closed ${signedMoney(f.closed)} · still open ${signedMoney(f.open)}`;
-    const caption = f.units === null ? `${esc(capital(f.reason))}${marksHtml(marks)}`
-      : `${split}${marksHtml(marks)}`;
-    return { caption, html: `<div class="primary" data-cell="hero.day" data-phase="last" data-state="${f.units === null ? 'broken' : marks.length ? 'stale' : 'fresh'}"><div class="hero-k">${icon('clock')}${cutLabel(term('lastsession', label.text))}</div>
+    const caption = lastCaption(f) + marksHtml(marks);
+    return { caption, html: `<div class="primary" data-cell="hero.day" data-phase="last" data-state="${lastState(f, marks)}"><div class="hero-k">${icon('clock')}${cutLabel(term('lastsession', label.text))}</div>
         <div class="display">${value}</div><div class="pct-slot">${pct}</div><span class="c primary-caption">${caption}</span></div>` };
   }
   const dayCell = states['today.dayPnl'], source = data?.pnlSources?.day;
@@ -980,13 +1075,13 @@ function heroFirst(ctx, facts, shared, board) {
 }
 
 export function heroLeft(ctx, facts = deskFacts(ctx)) {
-  const { states, feeds } = ctx;
+  const { states = ctx.states } = facts, { feeds } = ctx;
   const data = feeds.data?.value;
   const dayCell = states['today.dayPnl'];
   const board = boardCaptionCell(ctx);
   const shared = data ? sharedSectionReason(['today.dayPnl', 'today.totalPnl', 'today.openPnl', 'today.equity'].map(name => states[name])) : null;
   // JOED-157: a household Open withheld because of desks names them, fault first.
-  const openFault = householdPnlReason(states, data, 'openPnl', shared) ??
+  const openFault = states['today.openPnl']?.recorded ? null : householdPnlReason(states, data, 'openPnl', shared) ??
     (data && absentPnl(states, data, 'openPnl') ? 'Unavailable' : null);
   const kpi = (termKey, label, name, key, opts) => {
     const v = cellView(states[name], key, { ...opts, sharedReason: shared, label: label ?? { open: OPEN, desksmoney: 'Desks’ money' }[termKey] });
@@ -1017,7 +1112,7 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
   }
   const sinceCell = states['today.totalPnl'], since = cellView(sinceCell, 'hero.since', { sharedReason: shared, label: sinceText });
   const sinceCaption = sharesBoardCaption(sinceCell, board) ? '' : since.caption;
-  const sincePct = sincePercent(states);
+  const sincePct = sinceCell?.tradesOnly ? null : sinceCell?.recorded ? percentOf(since.units, STARTING_MONEY) : sincePercent(states);
   const sinceValue = since.units === null ? since.html : figureLink(since.html, resultsHref('all', facts.view.today, 'all'), `${sinceText}: ${eur(since.units, true)}. Opens Results for all time.`);
   const sharedCell = shared ? Object.values(states).find(cell => cell?.reason && cellReason(cell.reason) === shared && cell.state !== 'fresh') : null;
   const boardText = [board ? st(statePhrase(board, '').tone, stateCaption(board, 'board.caption')) : '',
@@ -1035,7 +1130,7 @@ export function heroLeft(ctx, facts = deskFacts(ctx)) {
     <p class="board-caption">${boardText}</p></div>
     <div class="account-section" id="accountSection">${disclosureButton('account', 'Desks’ money', 'accountDetail', disclosureProblem([
       [OPEN, states['today.openPnl'], openFault], ['Desks’ money', states['today.equity']],
-    ]))}<div class="disclosure-body" id="accountDetail"><p class="pstate account-state"${shared ? '' : ' aria-hidden="true"'}>${shared ? st(statePhrase(sharedCell, '').tone, sharedSectionPhrase(sharedCell), statePhrase(sharedCell, '').icon) : ''}</p><dl class="kpis">
+    ]) ?? recordedSummary(states['today.equity']))}<div class="disclosure-body" id="accountDetail"><p class="pstate account-state"${shared ? '' : ' aria-hidden="true"'}>${shared ? st(statePhrase(sharedCell, '').tone, sharedSectionPhrase(sharedCell), statePhrase(sharedCell, '').icon) : ''}</p><dl class="kpis">
       ${kpi('open', null, 'today.openPnl', 'hero.open', { caption: openCaption, captions: [positionsText(999)] })}
       ${kpi('desksmoney', null, 'today.equity', 'hero.equity', { signed: false, caption: moneyCaptions[jIncomplete ? 1 : 0], captions: moneyCaptions, href: MONEY_HISTORY_HREF, goes: 'Opens History, the desks’ money this week.' })}
     </dl></div></div>`;
@@ -1061,7 +1156,7 @@ export function deskScopeDetails(ctx, facts = deskFacts(ctx)) {
   return paragraphs.map(scopeParagraph).join('');
 }
 
-export function desksEyebrow(data, details) {
+export function desksEyebrow(data, details, off = null) {
   // Count each of the board's cards once, even if a newer feed also
   // carries desks this release cannot display.
   const working = DESKS.filter(id => deskFor(data, id)?.state === 'working').length;
@@ -1069,7 +1164,8 @@ export function desksEyebrow(data, details) {
   // the fee sentence a second time. data-term keeps hover and focus support.
   const info = details ? `<button type="button" class="learn scope-info" data-term="deskscope" data-say="deskscope"
     data-learn="1" aria-expanded="false" aria-label="Learn about ${esc(termLabel('deskscope'))}">${icon('info')}<template data-clamp hidden>${details}<span class="t2">Term: ${esc(TERMS.deskscope[2])}</span></template></button>` : scopeInfo('deskscope');
-  return `${icon('desk')}<span>Desks</span>${info}<span class="sub" id="desksSub">${Array.isArray(data?.desks) ? `${working} of ${DESKS.length} working` : 'Waiting for the first valid snapshot'}</span>`;
+  const summary = off ? capital(brokerOffText(off)) : Array.isArray(data?.desks) ? `${working} of ${DESKS.length} working` : 'Waiting for the first valid snapshot';
+  return `${icon('desk')}<span>Desks</span>${info}<span class="sub" id="desksSub">${summary}</span>`;
 }
 
 // ---------- The desk cards (M5) and their last ten sessions (M4) ----------
@@ -1090,6 +1186,7 @@ function deskFirst(ctx, facts, id) {
 // where JOED-148 put it: on the dash's own name and title and, unless
 // Today's not-exact dash is the card's only problem, on the status line.
 function cardCaption(cell, designed, board, today = '', label = null) {
+  if (cell?.recorded) return capital(cell.recorded);
   // JOED-157's Open words, as the status line says them: a price wait is
   // waiting, never "Unavailable".
   if (label === OPEN && waitingOnPrices(cell)) return 'Waiting on prices';
@@ -1138,6 +1235,10 @@ function recordedQuiet(view, start, id, trades) {
 // What a desk holds, in words, from the fresh positions panel; otherwise the
 // panel's state, so a stale panel is said and never read as no positions.
 export function positionsWord(states, id, held = '') {
+  if (states.positions?.recorded) {
+    const rows = openPositionRows(states.positions)?.filter(row => row.desk === id);
+    return rows ? `${positionsText(rows.length)} ${states.positions.recorded}` : 'no positions record';
+  }
   const counts = positionCounts(states);
   if (counts) return positionsText(counts[id], held);
   const state = states.positions?.state ?? 'not reported';
@@ -1321,6 +1422,7 @@ const positionId = (desk, symbol) => `position-${desk}-${symbol}`;
 function deskSummary(facts, id, mode) {
   const plain = text => `<p class="desk-summary" style="text-wrap:balance">${esc(text)}</p>`;
   const { view } = facts;
+  if (facts.off) return plain(view.ix ? lastTradeText(facts, id) : 'No trade record available.');
   const history = tradesUnavailable(view) ? 'unavailable' : summaryIssue(view.cell);
   const positions = view.clock ? summaryIssue(view.positionsCell) : 'unavailable';
   if (history && history === positions) return plain(`Trade history and positions are ${history}. Check for an update.`);
@@ -1429,14 +1531,14 @@ function stateSinceText(desk, generatedAt, now) {
 }
 
 function deskCard(ctx, id, facts = deskFacts(ctx)) {
-  const { states, feeds, now } = ctx;
+  const { states = ctx.states } = facts, { feeds, now } = ctx;
   const data = feeds.data?.value;
   const desk = deskFor(data, id);
-  const info = STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
-  const since = stateSinceText(desk, data?.generatedAt, now);
+  const info = facts.off ? STATE.closed : STATE[desk?.state] ?? { tone: 'none', icon: 'ring', word: 'Not reported' };
+  const since = facts.off ? '' : stateSinceText(desk, data?.generatedAt, now);
   const hbMs = heartbeatAge(ctx, desk);
   const snapshotAge = dataAge(feeds, now).receipt;
-  const hb = hbMs != null ? hbMs / 1000 >= STALE_AFTER_S
+  const hb = facts.off ? '' : hbMs != null ? hbMs / 1000 >= STALE_AFTER_S
     ? `${term('heartbeat')} ${ageSpan(`hb.${id}`, `${age(hbMs / 1000)} ago`)}` : ''
     : snapshotAge != null && snapshotAge >= STALE_AFTER_S ? `Data ${ageSpan(`hb.${id}`, `${age(snapshotAge)} old`)}` : '';
   const board = boardCaptionCell(ctx), first = deskFirst(ctx, facts, id), today = facts.view.today;
@@ -1455,8 +1557,8 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
     const f = first.last, marks = lastMarks(facts.view, f);
     const name = f.units === null ? lastDashName(`${LABEL[id]} · ${first.label}`, f, marks) : `${LABEL[id]} · ${first.label}: ${eur(f.units, true)}${marksText(marks)}`;
     const html = f.units === null ? `<span class="bn muted" role="img" title="${esc(name)}" aria-label="${esc(name)}">—</span>` : figureLink(bn(f.units), resultsHref('day', first.day, id), `${name}. Opens Results for that day.`);
-    firstNum = num(term(first.termKey, first.label), html, null, f.units === null ? `${esc(capital(f.reason))}${marksHtml(marks)}` : `closed ${signedMoney(f.closed)} · still open ${signedMoney(f.open)}${marksHtml(marks)}`,
-      f.units === null ? 'broken' : marks.length ? 'stale' : 'fresh', f.units === null ? 1 : eur(f.units, true).length);
+    firstNum = num(term(first.termKey, first.label), html, null, lastCaption(f) + marksHtml(marks),
+      lastState(f, marks), f.units === null ? 1 : eur(f.units, true).length);
   } else {
     const v = cellView(first.cell, `d.${id}.day`, { label: first.label, sharedReason: shared });
     firstNum = num(term(first.termKey, first.label), linked(v, resultsHref('day', first.day, id), `${LABEL[id]} · ${first.label}: ${v.units === null ? '' : eur(v.units, true)}. Opens Results for that day.`), first.cell,
@@ -1485,11 +1587,11 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
       <div class="dnums">${firstNum}${sinceNum}</div><span class="hb warn">${hb}</span>${go}
       ${summary}<div class="drow-status"${cellStatus ? '' : ' aria-hidden="true"'}>${cellStatus}</div></div>`;
   }
-  const detail = desk?.state === 'stuck' ? STUCK_REASON : desk ? positionsWord(states, id, held) : '';
+  const detail = !facts.off && desk?.state === 'stuck' ? STUCK_REASON : desk ? positionsWord(states, id, held) : '';
   // Only a real activity sentence is shown; the pusher's valuation status
   // sentences say nothing about what the desk is doing (JOED-148 P0-5).
   const activity = !desk ? data ? 'Desk not reported in this snapshot.' : 'Waiting for the first valid snapshot.'
-    : !desk.action || PUSHER_STATUS.has(desk.action) ? '' : esc(desk.action);
+    : facts.off || !desk.action || PUSHER_STATUS.has(desk.action) ? '' : esc(desk.action);
   const bars = barsHtml(ctx, facts, id), learning = learningLine(desk?.learning);
   // The status lines cover the bars; when those come from an old record, the
   // record's state is one of the lines, as it is the bars' caption otherwise.
@@ -1516,7 +1618,7 @@ function deskCard(ctx, id, facts = deskFacts(ctx)) {
 export function cardStatus(id, cells, board = null, total = cells.length) {
   const groups = [];
   for (const [label, cell] of cells) {
-    if ((cell?.state ?? 'not reported') === 'fresh' || sharesBoardCaption(cell, board)) continue;
+    if (cell?.recorded || (cell?.state ?? 'not reported') === 'fresh' || sharesBoardCaption(cell, board)) continue;
     // Figures share a line only when they would say the same words on their
     // own (JOED-157: Open's price wait keeps "waiting on prices" beside a
     // Today with the same raw state), the same age and the same retention.
@@ -1542,6 +1644,10 @@ export function cardStatus(id, cells, board = null, total = cells.length) {
 // change of state moves nothing below it.
 function sectionState(cell, key, { fresh, held, missing, absent, sharedReason = null, detail = '' }) {
   const p = statePhrase(cell, key, held, sharedReason);
+  if (cell?.recorded) {
+    const prices = cell.value?.length && cell.value.every(r => r.mark == null && r.marketValue == null) ? ' · No prices recorded' : '';
+    return `<p class="pstate" data-state="${p.state}">${st(p.tone, capital(p.text) + prices + detail, p.icon)}</p>`;
+  }
   const text = sharedReason ? `Prices unavailable · ${esc(sharedReason)}${p.text ? ` · ${p.text}` : ''}` : p.state === 'fresh' ? fresh
     : cell?.value == null ? (p.state === 'not reported' ? absent : `${missing}: ${esc(cellReason(cell?.reason ?? 'feed_not_received'))}.`)
       : capital(p.text);
@@ -1578,16 +1684,18 @@ function positionValue(row, field, cell) {
   return missingPositionValue(row, field, cell);
 }
 function missingPositionValue(row, field, cell) {
-  const label = `${POSITION_FIELDS[field]}: ${dashWords(row.reasons?.[field] ?? cell?.reason ?? 'feed_not_received')}`;
+  const reason = row.reasons?.[field] ?? cell?.reason ?? 'feed_not_received';
+  const label = `${POSITION_FIELDS[field]}: ${cell?.recorded && reason === 'gateway_unconfirmed' ? 'no record' : dashWords(reason)}`;
   return `<span class="position-value" role="img" title="${esc(label)}" aria-label="${esc(label)}">—</span>`;
 }
 function positionReasons(row, cell, sharedReason = null) {
-  const missing = missingPositionFields(row).filter(([field]) => rowReason(row, field, cell) !== sharedReason);
+  const missing = missingPositionFields(row).filter(([field]) => rowReason(row, field, cell) !== sharedReason &&
+    !(cell?.recorded && (row.reasons?.[field] ?? cell.reason) === 'gateway_unconfirmed'));
   const reasons = missing.length ? `<span class="position-reasons">${missing.map(([field, label]) =>
     `${esc(label)}: ${esc(rowReason(row, field, cell))}`).join(' · ')}</span>` : '';
   // Today's result has no value column. Name a shared-reason null here,
   // while independent reasons keep their existing field list.
-  const day = sharedReason && presentNull(row, 'dayPnl') && rowReason(row, 'dayPnl', cell) === sharedReason
+  const day = !cell?.recorded && sharedReason && presentNull(row, 'dayPnl') && rowReason(row, 'dayPnl', cell) === sharedReason
     ? `<span class="position-day">Today’s result: ${positionValue(row, 'dayPnl', cell)}</span>` : '';
   return { day, reasons };
 }
@@ -2052,13 +2160,15 @@ export function keptHtml(ctx, dayNote = sharedDayNote(ctx.states.kept, ctx.state
   const shared = positionSectionReason(cell);
   const navUnits = exactCell(states.paperAccount), nav = navUnits === null ? '—' : eur(navUnits);
   const incomplete = rows?.filter(r => r.marketValue == null) ?? [];
-  const worth = !outageValue(cell) && rows?.length ? sumByCurrency(rows.map(r => r.marketValue))?.map(s => money(s.units, s.currency)).join(' and ') : null;
+  const worth = (!outageValue(cell) || cell?.recorded) && rows?.length ? sumByCurrency(rows.map(r => r.marketValue))?.map(s => money(s.units, s.currency)).join(' and ') : null;
   const worthReasons = [...new Set(incomplete.map(r => rowReason(r, 'marketValue', cell)))].filter(reason => reason !== shared);
   const unavailableWorth = `Worth not available${worthReasons.length ? ` · ${worthReasons.map(esc).join(' · ')}` : ''}`;
-  const caption = `<p class="keep-cap">${icon('keep')}<span>Included in paper account (${nav})</span></p>`;
+  const caption = `<p class="keep-cap">${icon('keep')}<span>Included in paper account${cell?.recorded ? '' : ` (${nav})`}</span></p>`;
   const p = statePhrase(cell, 'kept', 'last good values', shared);
   const fresh = incomplete.length ? unavailableWorth : worth ? `Worth ${worth} now.` : 'Up to date.';
-  const state = shared
+  const state = cell?.recorded
+    ? sectionState(cell, 'kept', { detail: worth ? ` · worth ${worth}` : '' })
+    : shared
     ? sectionState(cell, 'kept', { held: 'last good values', sharedReason: shared,
       detail: outageValue(cell) ? ' · worth —' : incomplete.length ? ' · worth not available' : worth ? ` · worth ${worth}` : '' })
     : incomplete.length
@@ -2201,7 +2311,7 @@ export function renderDesk(ctx) {
   const included = $('#acctIncludes'), symbols = accountIncludes(ctx.states.kept);
   if (included.textContent !== symbols) included.textContent = symbols;
   const eyebrow = $('#desksEyebrow');
-  patch(eyebrow, desksEyebrow(ctx.feeds.data?.value, deskScopeDetails(ctx, facts)));
+  patch(eyebrow, desksEyebrow(ctx.feeds.data?.value, deskScopeDetails(ctx, facts), facts.off));
   const hero = $('#deskHero');
   if (hero && hero.dataset.phase !== phase) hero.dataset.phase = phase;
   patch($('#heroL'), heroLeft(ctx, facts));
@@ -2229,8 +2339,8 @@ export function renderDesk(ctx) {
   const pos = positionsFor(ctx);
   patch($('#posSub'), ctx.states.positions?.value ? esc(pos.sub) : '— open');
   $('#keptTitle').textContent = `Kept holdings · ${ctx.states.kept?.value?.length ?? '—'} · Read-only`;
-  patch($('#positionsSummary'), problemHtml(disclosureProblem([['Positions', ctx.states.positions], ...rowProblems(ctx.states.positions)])));
-  patch($('#keptSummary'), problemHtml(disclosureProblem([['Kept holdings', ctx.states.kept], ...rowProblems(ctx.states.kept)])));
+  patch($('#positionsSummary'), problemHtml(disclosureProblem([['Positions', ctx.states.positions], ...rowProblems(ctx.states.positions)]) ?? recordedSummary(ctx.states.positions)));
+  patch($('#keptSummary'), problemHtml(disclosureProblem([['Kept holdings', ctx.states.kept], ...rowProblems(ctx.states.kept)]) ?? recordedSummary(ctx.states.kept)));
   syncDeskDisclosures();
   const currentOrder = [...grid.children].map(card => card.id.slice(5));
   // Re-ranking must not detach a focused row or a term's open tip.

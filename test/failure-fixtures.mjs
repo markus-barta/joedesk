@@ -8,6 +8,10 @@ import { validateContract } from '../contracts/index.mjs';
 import { healthProjection } from '../server/health.mjs';
 import release from '../release.json' with { type: 'json' };
 
+// Package CI runs this entry, so register both standalone suites here.
+import './history-health-clock.mjs';
+import './results-store-ambiguity.mjs';
+
 const read = file => JSON.parse(readFileSync(new URL(`../fixtures/${file}`, import.meta.url)));
 const valid = read('valid.json');
 const table = read('panel-state-table.json');

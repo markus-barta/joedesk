@@ -6,7 +6,7 @@ import { gatewayCheckAgeMs } from './contracts/gateway.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 import { isRTH } from './time.mjs';
 import { age } from './format.js';
-import { NOT_EXACT_REASONS, stoppedData, classifyDays, classifyCells, boardDesks } from './board-state.js';
+import { NOT_EXACT_REASONS, stoppedData, classifyDays, classifyCells, boardDesks, scheduledBrokerOff } from './board-state.js';
 
 // The contract's freshness bound: two 30-second producer cadences.
 export const STALE_AFTER_S = 60;
@@ -20,6 +20,7 @@ export const NOT_EXACT_TONE = 'green';
 export const REASON_COPY = Object.freeze({
   'signed-out': 'signed out — reload to sign in',
   board_ok: 'numbers are up to date',
+  market_closed: 'the board shows the last recorded values',
   values_not_exact: 'desk values are not exact',
   snapshot_stale: 'updates are late — reload; if still late, tell Amy',
   retained_values: 'numbers a bit old — carrying the last good values',
@@ -154,6 +155,8 @@ export function localBoardHealth(states, feeds, now) {
   if (broker.word === 'down') return { tone: 'red', reason: 'gateway_down' };
   if (receipt !== null && receipt >= FEED_STOPPED_S) return { tone: 'red', reason: 'feed_disconnected' };
   if (frozen !== null && frozen >= FEED_STOPPED_S) return { tone: 'red', reason: 'producer_stuck' };
+  const off = scheduledBrokerOff(states, feeds, now);
+  if (off) return { tone: 'green', reason: 'market_closed', off };
   const gatewayAge = brokerCheckAge(states, data);
   const briefBrokerGap = broker.word === 'unsure' && gatewayAge !== null && gatewayAge < FEED_STOPPED_S;
   const excused = cell => briefBrokerGap && !observation(cell).available && cell?.reason === 'gateway_unconfirmed';
@@ -188,7 +191,7 @@ export function localBoardHealth(states, feeds, now) {
 export function boardHealthPresentation(states, feeds, now) {
   const health = localBoardHealth(states, feeds, now);
   const { frozen } = dataAge(feeds, now);
-  const label = health.reason === 'signed-out' ? 'Signed out' : health.tone === 'green' ? 'Board OK'
+  const label = health.off ? 'Market closed' : health.reason === 'signed-out' ? 'Signed out' : health.tone === 'green' ? 'Board OK'
     : health.tone === 'red' ? 'Needs fix'
       : health.reason === 'snapshot_stale' ? `Stale ${age(frozen)}`
         : health.reason === 'gateway_unconfirmed' ? 'Broker unsure'
@@ -201,11 +204,17 @@ export function boardHealthPresentation(states, feeds, now) {
 // Keep the action from the existing reason copy in Details and the red line.
 export function statusSentence(health, { receipt = null, gatewayAge = null } = {}) {
   if (health.reason === 'signed-out') return 'Signed out — reload to sign in';
+  if (health.reason === 'market_closed') return `Market closed · ${brokerOffText(health.off)}`;
   if (health.tone === 'green') return `Updated ${age(receipt)} ago`;
   if (health.reason === 'halt_on') return 'Emergency stop is ON';
   if (health.reason === 'gateway_unconfirmed') return Number.isFinite(gatewayAge)
     ? `Broker unsure: last check ${age(gatewayAge)} ago` : 'Broker unsure: no check reported';
   return capital((REASON_COPY[health.reason] ?? FALLBACK_COPY).split(' — ')[0]);
+}
+
+export function brokerOffText(period) {
+  if (period === 'overnight') return 'broker off overnight';
+  return period ? `broker off for the ${period}` : 'broker off';
 }
 
 export function statusPresentation(ctx, health = boardHealthPresentation(ctx.states, ctx.feeds, ctx.now)) {
@@ -223,11 +232,11 @@ export function statusPresentation(ctx, health = boardHealthPresentation(ctx.sta
   };
   const control = health.tone === 'red' ? health.reason === 'halt_on' ? 'Emergency stop' : 'Problem' : sentence;
   return { ...health, sentence, control,
-    compact: health.tone === 'green' ? `Updated ${age(receipt)}` : health.tone === 'red' ? control : short[health.reason] ?? 'Check details',
+    compact: health.off ? 'Market closed' : health.tone === 'green' ? `Updated ${age(receipt)}` : health.tone === 'red' ? control : short[health.reason] ?? 'Check details',
     alert: `${sentence}${action ? ` · ${action}` : ''}`,
     // Receipt/check ages tick; announcements change only with the ranked state.
     announcementKey: `${health.tone}:${health.reason}`,
-    announcement: health.tone === 'green' ? 'Numbers are up to date.' : `${sentence}${action ? `. ${action}` : ''}` };
+    announcement: health.off ? `${sentence}. Last recorded values.` : health.tone === 'green' ? 'Numbers are up to date.' : `${sentence}${action ? `. ${action}` : ''}` };
 }
 
 const PNL_COPY = { day: 'Today’s result', open: 'The open result' };
@@ -249,6 +258,7 @@ export function boardDiagnostics(states, feeds, now) {
   }
   const gateway = data.safety?.gateway;
   const broker = brokerState(states, data);
+  if (scheduledBrokerOff(states, feeds, now)) return problems;
   const { receipt, frozen, reason: ageReason } = dataAge(feeds, now);
   if (states.halt?.value === true) problems.push(`The emergency stop is on${data.safety?.haltReason ? `: ${cellReason(data.safety.haltReason, states)}` : ''}.`);
   if (broker.word === 'down' || broker.word === 'degraded') problems.push(`The broker connection is ${broker.word === 'down' ? 'down' : 'unstable'}: ${cellReason(gateway.reason, states)}.`);

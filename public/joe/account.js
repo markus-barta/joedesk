@@ -9,7 +9,7 @@ import { $, $$, icon, scopeInfo, setTermDetails, term, bn, statePhrase, patch, d
 import { esc, money, digits, dayDM, dayDDM, dayFull, localDay, viennaTimeHM, timeHMS, age, MINUS, NB, cashAmount } from './format.js';
 import { decimalUnits, unitsDecimal, UNIT } from './contracts/decimal.mjs';
 import { cellReason, capital } from './health.js';
-import { outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
+import { asOf, outageValue, trustedCurrent, NOT_EXACT_REASONS } from './board-state.js';
 import { accountStart, boardSettingsState } from './board-settings.js';
 import { drawChart, chartAxis, chartDots, axis, finiteExtent, eurAxis, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, chartZoomKey, chartHintHtml, chartHintSeen, dismissChartHint, createAxisMode } from './chart.js';
 import { panWindow, zoomWindow, placeWindow, followWindow, endsAtNewest, atLiveEdge, easeOut, lerpWindow, toStrip, fromStrip } from './history-model.js';
@@ -56,12 +56,24 @@ export const accountAxis = () => yAxis;
 // browser (JOED-154's chartHintSeen and dismissChartHint).
 
 // ---------- The figures ----------
+// Account History includes kept holdings. It is evidence for this value
+// alone, never the desks' money or a new point at the live chart edge.
+export function accountCell(ctx, history = store.value) {
+  const cell = ctx.states.paperAccount;
+  if (!cell?.recorded || cell.value || !history) return cell;
+  const latest = M.lastAccountBalance(history, Date.parse(ctx.now));
+  if (!latest) return cell;
+  const at = new Date(latest.t).toISOString();
+  return { ...cell, state: 'stale', retained: true, recorded: asOf(at), valueReceivedAt: at,
+    value: { currency: 'EUR', amount: unitsDecimal(latest.units) } };
+}
+
 // The value, or a dash with the reason. A value that is not current and
 // exact keeps its state words in the change line, never shown as current.
 export function valueHtml(cell) {
   const n = cell?.value?.currency === 'EUR' ? units(cell.value) : null;
   if (n === null) {
-    const words = `Whole account: ${dashWords(cell?.reason ?? (cell?.state === 'not reported' ? 'feed_not_received' : null))}`;
+    const words = `Whole account: ${cell?.recorded ?? dashWords(cell?.reason ?? (cell?.state === 'not reported' ? 'feed_not_received' : null))}`;
     return `<span class="bn muted" role="img" title="${esc(words)}" aria-label="${esc(words)}">—</span>`;
   }
   return bn(n, 'EUR', false);
@@ -84,7 +96,8 @@ export function changeHtml(change, chip, chipTitle) {
 // Since start, against the account start in Settings. Until it is set the
 // board shows no figure and says where to set it.
 function sinceParts(cell, start, settings) {
-  const n = trustedCurrent(cell) && cell.value.currency === 'EUR' ? units(cell.value) : null;
+  const dated = cell?.recorded && cell.value && localDay(cell.valueReceivedAt) >= start?.date;
+  const n = (trustedCurrent(cell) || dated) && cell.value.currency === 'EUR' ? units(cell.value) : null;
   if (!start) {
     const reason = settings?.reason;
     const words = reason === 'loading' ? 'Account start loading' : reason === 'refresh_failed' ? 'Account start could not be checked'
@@ -110,7 +123,7 @@ export function cashPart(cash, shared = null) {
   const value = cash?.state === 'broken' && cash.retained ? null : cash?.value ?? null;
   const n = value ? units(value) : null;
   const reason = cash?.reason ?? (n === null ? 'feed_not_received' : null);
-  const why = reason ? cellReason(reason) : '', own = reason && reason !== shared ? why : '';
+  const why = cash?.recorded ?? (reason ? cellReason(reason) : ''), own = cash?.recorded ?? (reason && reason !== shared ? why : '');
   let shown, name;
   if (n !== null) {
     shown = `<b>${moneyNoWrap(n, value.currency)}</b>${own ? ` · ${esc(own)}` : ''}`;
@@ -120,7 +133,7 @@ export function cashPart(cash, shared = null) {
     name = `Cash: ${dashWords(cash.reason)}`;
   } else {
     shown = `<b class="muted">—</b>${own ? ` · ${esc(own)}` : ''}`;
-    name = `Cash ${dashWords(reason)}`;
+    name = `Cash ${cash?.recorded ?? dashWords(reason)}`;
   }
   return `<span class="acct-cash" data-cash="acct.cash" data-state="${esc(cash?.state ?? 'not reported')}" role="group" title="${esc(name)}" aria-label="${esc(name)}">Cash ${shown}</span>`;
 }
@@ -129,15 +142,15 @@ export function cashPart(cash, shared = null) {
 export function keptWorth(kept, shared) {
   const rows = kept?.value;
   const own = kept?.reason && kept.reason !== shared ? ` · ${esc(cellReason(kept.reason))}` : '';
-  if (!Array.isArray(rows) || rows.some(r => !r?.symbol || typeof r.symbol !== 'string') || outageValue(kept)) return { html: `<b>—</b>${own}`, rows: null };
+  if (!Array.isArray(rows) || rows.some(r => !r?.symbol || typeof r.symbol !== 'string') || (outageValue(kept) && !kept.recorded)) return { html: `<b>—</b>${own}`, rows: null };
   const list = [...rows].sort((a, b) => a.symbol.localeCompare(b.symbol)).map(r => {
     const n = units(r.marketValue);
     return `<b class="nowrap">${esc(r.symbol)} ${n === null ? '—' : esc(money(n, r.marketValue.currency))}</b>`;
   });
-  return { html: list.join(' · '), rows: rows.length };
+  return { html: list.join(' · ') + (kept.recorded ? ` · ${esc(kept.recorded)}` : ''), rows: rows.length };
 }
 export function subParts(ctx, start = accountStart(), settings = boardSettingsState()) {
-  const cell = ctx.states.paperAccount, shared = cell?.reason ?? null;
+  const cell = accountCell(ctx), shared = cell?.reason ?? null;
   const since = sinceParts(cell, start, settings), cash = cashPart(ctx.states.paperCash, shared), kept = keptWorth(ctx.states.kept, shared);
   const sep = '<span class="acct-sep" aria-hidden="true"></span>';
   const keptWide = kept.rows === 0 ? 'No kept holdings in this snapshot' : `Kept holdings ${kept.html}`;
@@ -737,7 +750,7 @@ function syncWindowParts() {
   if (boardSession.signedOut()) return;
   const ctx = last.ctx;
   if (!ctx) return;
-  const cell = ctx.states.paperAccount, state = stateLine(cell), source = M.sourceOf(AS.range);
+  const cell = accountCell(ctx), state = stateLine(cell), source = M.sourceOf(AS.range);
   const series = last.series ?? seriesFor(source, null), clock = Date.parse(ctx.now), now = Number.isFinite(clock) ? clock : null;
   const stats = AS.shown && M.windowFigures(series, AS.shown, { intervals: true });
   // Keep the row's height even before there is a chart window to describe.
@@ -790,8 +803,8 @@ export function renderAccount(ctx) {
   if (!root) return;
   if (!boardSession.signedOut() && !store.busy && performance.now() >= store.next && typeof fetch === 'function') refresh();
   // The value and its panel state (fresh, stale, broken or not reported).
-  const value = $('#acctValue'), state = ctx.states.paperAccount?.state ?? 'not reported';
-  patch(value, valueHtml(ctx.states.paperAccount));
+  const value = $('#acctValue'), cell = accountCell(ctx), state = cell?.state ?? 'not reported';
+  patch(value, valueHtml(cell));
   if (value.dataset.state !== state) value.dataset.state = state;
   const parts = subParts(ctx);
   patch($('#acctSub'), parts.wide);
