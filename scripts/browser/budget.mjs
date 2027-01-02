@@ -41,9 +41,19 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
       validDurations: timings.every(t => t.reason !== reason || validDuration(t.ms)),
       mainThread: timings.filter(t => t.reason === `${feed}-accept`).length };
   };
-  // Keep the receipt and its attribution without logging an invalid value.
-  const taskEvent = t => (t.reason === 'history-worker' || t.reason === 'account-worker') && !validDuration(t.ms)
-    ? { ...t, ms: null } : t;
+  // Validate before task attribution, even with no long tasks. A receipt can
+  // share either boundary with the adjacent slice. Cold has no upper bound.
+  const receiptEvidence = slices => {
+    const events = [], invalid = new Set();
+    for (const { timings, start = 0, end = Infinity } of slices) {
+      for (const t of timings) {
+        if (t.reason !== 'history-worker' && t.reason !== 'account-worker') events.push(t);
+        else if (!Number.isFinite(t.at) || t.at < start || t.at > end) invalid.add(t.reason);
+        else events.push(validDuration(t.ms) ? t : { ...t, ms: null });
+      }
+    }
+    return { events, historyWorkerTimestamps: !invalid.has('history-worker'), accountWorkerTimestamps: !invalid.has('account-worker') };
+  };
   const within = (ms, limit) => (limits.atMost ? ms <= limit : ms < limit);
   const displayMs = limit => Number.isInteger(limit) ? limit : limit.toFixed(1);
   const bound = limit => `${limits.atMost ? 'at most' : 'under'} ${displayMs(limit)} ms`;
@@ -132,7 +142,8 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     // Page start-up is not a poll; the tasks that count begin with History's arrival.
     const arrived = work.reads[0]?.at;
     if (!Number.isFinite(arrived) || arrived < 0) throw new Error('Missing or invalid History worker arrival time');
-    const details = attributeBudgetTasks(trace.tasks, trace.timings.map(taskEvent), [{ name: 'cold history', start: arrived, end: Infinity }]);
+    const { events, historyWorkerTimestamps } = receiptEvidence([{ timings: trace.timings }]);
+    const details = attributeBudgetTasks(trace.tasks, events, [{ name: 'cold history', start: arrived, end: Infinity }]);
     const tasks = taskEvidence(details, t => t.phases.length);
     const row = { viewport: viewport.name, phase: `cold ${full.history.points.length} points`, workerRead: work.worst, renders: renders.length, renderWorst: max(renders),
       mainThreadHistory: work.mainThread,
@@ -141,7 +152,7 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     return { row, checks: [
       { name: `${viewport.name}: the ${full.history.points.length}-point (8 MiB) history is read and validated in the worker and drawn`,
         conditions: { worker: trace.worker, historyRead: work.reads.length >= 1, historyWorkerDurations: work.validDurations,
-          noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
+          historyWorkerTimestamps, noMainThreadHistory: !row.mainThreadHistory, drawn: trace.lines >= 3 } },
       { name: `${viewport.name}: drawing the full 8 MiB history takes ${bound(timing.historyMs)} with no task on the page reaching ${displayMs(timing.taskMs)} ms (${limits.name})`,
         conditions: { measured: renders.length > 0, finite: renders.every(validDuration), renderBudget: within(row.renderWorst, timing.historyMs), taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
     ] };
@@ -222,12 +233,14 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
     const trace = await page.evaluate(`({ timings: window.__joedesk.timings.splice(0), end: performance.now(), tasks: window.__budgetTasks.snapshot(), worker: window.__joedesk.worker(),
       accountWorker: window.__joedesk.accountWorker?.() === true })`);
     const deskPhase = deskEnd.timings, histPhase = trace.timings;
-    const windows = [{ name: 'desk setup', start: 0, end: deskSetup.end },
-      { name: 'desk updates', start: deskSetup.end, end: deskEnd.end },
-      { name: 'history setup', start: deskEnd.end, end: historySetup.end },
-      { name: 'history updates', start: historySetup.end, end: trace.end }];
-    const allTimings = [...deskSetup.timings, ...deskPhase, ...historySetup.timings, ...histPhase];
-    const details = attributeBudgetTasks(trace.tasks, allTimings.map(taskEvent), windows);
+    const slices = [{ name: 'desk setup', start: 0, end: deskSetup.end, timings: deskSetup.timings },
+      { name: 'desk updates', start: deskSetup.end, end: deskEnd.end, timings: deskPhase },
+      { name: 'history setup', start: deskEnd.end, end: historySetup.end, timings: historySetup.timings },
+      { name: 'history updates', start: historySetup.end, end: trace.end, timings: histPhase }];
+    const windows = slices.map(({ name, start, end }) => ({ name, start, end }));
+    const allTimings = slices.flatMap(slice => slice.timings);
+    const { events, historyWorkerTimestamps, accountWorkerTimestamps } = receiptEvidence(slices);
+    const details = attributeBudgetTasks(trace.tasks, events, windows);
     const measured = task => task.phases.some(phase => phase === 'desk updates' || phase === 'history updates');
     // Reads and their worker time are not renders (P4 adds the closed-trade record's).
     const renders = list => list.filter(x => !/-(accept|worker)$/.test(x.reason)).map(x => x.ms);
@@ -255,10 +268,10 @@ export async function runBudget({ page, newBoard, check, limits, sampleLoad = ca
         conditions: { taskBudget: row.longTasks.every(ms => ms < timing.taskMs) } },
       { name: `${viewport.name}: history is read and validated in the worker, never on the page`,
         conditions: { worker: trace.worker, historyReads: row.workerReads >= 3, historyWorkerDurations: historyWork.validDurations,
-          noMainThreadHistory: !row.mainThreadHistory } },
+          historyWorkerTimestamps, noMainThreadHistory: !row.mainThreadHistory } },
       { name: `${viewport.name}: the whole account's largest history (${account.short.points.length} snapshots, ${account.daily.days.length} closes) is read and converted in its worker on every Desk update, never on the page; the task budget above covers its arrival`,
         conditions: { accountWorker: trace.accountWorker, accountReads: row.accountReads >= pushes, accountWorkerDurations: accountWork.validDurations,
-          noMainThreadAccount: !row.mainThreadAccount } },
+          accountWorkerTimestamps, noMainThreadAccount: !row.mainThreadAccount } },
       { name: `${viewport.name}: the live trace kept a near-maximum history (${kept.points.length} points, ${(kept.sizeBytes / 1048576).toFixed(2)} MiB, not compacted)`,
         conditions: { nearMaximum: kept.points.length > 7200, notCompacted: !kept.compactedThrough } },
     ] };

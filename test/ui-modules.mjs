@@ -3076,6 +3076,27 @@ test('browser budget: a larger valid maximum cannot mask a bad worker duration',
   }
 });
 
+test('browser budget: worker timestamp failures survive a valid maximum and an empty task list', async () => {
+  // The simulator appends historyUpdates to both cold and live snapshots.
+  for (const stamp of [{}, { at: -2 }, { at: NaN }, { at: Infinity }, { at: -Infinity }, { at: null }, { at: '150' }, { at: false }]) {
+    const history = { historyWorkerMs: 12, historyUpdates: [{ reason: 'history-worker', ms: 7, ...stamp }], taskMs: null };
+    const account = { accountWorkerMs: 12, deskUpdates: [{ reason: 'account-worker', ms: 7, ...stamp }], taskMs: null };
+    for (const [phase, worker, sample, field] of [
+      ['cold', 'history', { ...history, historyReads: 1 }, 'workerRead'],
+      ['live', 'history', { ...history, historyReads: 2 }, 'workerWorst'],
+      ['live', 'account', { ...account, accountReads: 4 }, 'accountWorst'],
+    ]) {
+      const run = await boardAtAllWidths({ [phase]: sample });
+      assertBoardWorkerFailures(run, phase, worker, `${worker}WorkerTimestamps`);
+      for (const { detail } of run.checks.filter(c => !c.ok)) {
+        assert.equal(detail[field], 12);
+        assert.equal(detail.longTaskDetails.length, 0);
+        if (phase === 'live') assert.deepEqual([detail.workerReads, detail.accountReads], [3, 5]);
+      }
+    }
+  }
+});
+
 for (const [slice, at] of [['deskSetup', 50], ['deskUpdates', 150], ['historySetup', 250], ['historyUpdates', 350]]) {
   for (const worker of ['history', 'account']) test(`browser budget: ${slice} rejects ${worker}-accept at every width`, async () => {
     const run = await boardAtAllWidths({ live: { [slice]: [{ reason: `${worker}-accept`, at, ms: 1 }] } });
@@ -3087,7 +3108,62 @@ for (const [slice, at] of [['deskSetup', 50], ['deskUpdates', 150], ['historySet
       assertBoardWorkerFailures(run, 'live', worker, `${worker}WorkerDurations`);
     }
   });
+  test(`browser budget: worker timestamp must belong to ${slice} for both feeds at every width`, async () => {
+    for (const worker of ['history', 'account']) {
+      for (const timestamp of [String(at), null, at - 100, at + 100]) {
+        const run = await boardAtAllWidths({ live: { [slice]: [{ reason: `${worker}-worker`, at: timestamp, ms: 7 }] } });
+        assertBoardWorkerFailures(run, 'live', worker, `${worker}WorkerTimestamps`);
+      }
+    }
+  });
 }
+
+test('browser budget: worker timestamp failures identify both feeds at the affected width', async () => {
+  const misplaced = { taskMs: 120,
+    accountReads: 4, deskUpdates: [{ reason: 'account-worker', at: 250, ms: 7 }],
+    historyReads: 2, historyUpdates: [{ reason: 'history-worker', at: 150, ms: 7 }] };
+  const run = await simulatedBudget({ viewports: boardWidths, cold: [{}, {}, {}], live: [{}, misplaced, {}] });
+  assert.equal(run.checks.length, 27);
+  assert.deepEqual(run.checks.filter(c => !c.ok).map(c => [c.detail.viewport, ...c.detail.failed]),
+    [['1024', 'historyWorkerTimestamps'], ['1024', 'accountWorkerTimestamps']]);
+  assert.equal(run.events.includes('wait-start'), false);
+  // Only the two valid Desk receipts belong to the 150–270 ms task.
+  const row = run.traces.find(r => r.phase === 'live' && r.viewport === '1024');
+  const workers = row.longTaskDetails[0].events.filter(t => t.reason.endsWith('-worker'));
+  assert.deepEqual(workers.map(t => [t.reason, t.at]), [['account-worker', 150], ['account-worker', 170]]);
+});
+
+test('browser budget: worker timestamp checks allow both ends of each slice and unordered cold arrivals from zero onwards', async () => {
+  const receipts = (...times) => times.flatMap(at => ['history-worker', 'account-worker'].map(reason => ({ reason, at, ms: 600 })));
+  const live = { deskSetup: receipts(0, 100), deskUpdates: receipts(100, 200),
+    historySetup: receipts(200, 300), historyUpdates: receipts(300, 400) };
+  const cold = { historyReads: 0, historyUpdates: [0, 10000, 0].map(at => ({ reason: 'history-worker', at, ms: 600 })) };
+  const run = await boardAtAllWidths({ cold, live });
+  assert.ok(run.checks.every(c => c.ok && !c.detail.inconclusive));
+  for (const row of run.traces.filter(r => r.phase === 'live')) {
+    assert.deepEqual([row.workerReads, row.accountReads, row.workerWorst, row.accountWorst], [7, 7, 600, 600]);
+    // The 150–210 ms task sees the receipts on both sides of the 200 ms cut.
+    assert.deepEqual(row.longTaskDetails[0].events.filter(t => t.ms === 600), receipts(200, 200));
+  }
+});
+
+test('browser budget: worker timestamp failure blocks a patch retry and remains final after a timing-only breach', async () => {
+  const bad = { accountReads: 4, deskUpdates: [{ reason: 'account-worker', ms: 7 }] };
+  const timing = { patchMs: 44.5 };
+  for (const [live, waits, failures] of [
+    [[{ ...timing, ...bad }, {}], 0, ['patchBudget', 'accountWorkerTimestamps']],
+    [[timing, bad], 1, ['accountWorkerTimestamps']],
+    [[timing, {}], 1, []],
+  ]) {
+    const run = await simulatedBudget({ live });
+    assert.equal(run.checks.length, 9);
+    assert.deepEqual(run.checks.filter(c => !c.ok).flatMap(c => c.detail.failed), failures);
+    assert.equal(run.events.filter(e => e === 'wait-start').length, waits);
+    assert.equal(run.loads.live, 1 + waits);
+    const patch = run.checks.find(c => 'patchBudget' in c.detail.conditions);
+    assert.deepEqual(Array.from(patch.detail.measurements, m => m.patchMs), waits ? [44.5, 10] : [44.5]);
+  }
+});
 
 test('browser budget: zero worker time and data-accept pass while setup stays outside measured work', async () => {
   const setup = at => ['history-worker', 'account-worker', 'data', 'history'].map(reason => ({ reason, at, ms: 600 }));
@@ -3122,6 +3198,10 @@ test('browser budget: busy attempts keep invalid worker evidence final even besi
     ['cold', { historyWorkerMs: [10, 'invalid-duration', 10] }, 'historyWorkerDurations'],
     ['live', { historyWorkerMs: [10, 'invalid-duration', 10] }, 'historyWorkerDurations'],
     ['live', { accountWorkerMs: [7, 7, 'invalid-duration', 7, 7] }, 'accountWorkerDurations'],
+    // Both numeric strings would coerce to times inside the offending task.
+    ['cold', { historyUpdates: [{ reason: 'history-worker', at: '230e0', ms: 7 }] }, 'historyWorkerTimestamps'],
+    ['live', { historyUpdates: [{ reason: 'history-worker', at: 150, ms: 7 }] }, 'historyWorkerTimestamps'],
+    ['live', { deskUpdates: [{ reason: 'account-worker', at: '170e0', ms: 7 }] }, 'accountWorkerTimestamps'],
     ['live', { deskSetup: [{ reason: 'history-accept', at: 50, ms: 1 }] }, 'noMainThreadHistory'],
     ['live', { historySetup: [{ reason: 'history-accept', at: 250, ms: 1 }] }, 'noMainThreadHistory'],
     ['live', { historySetup: [{ reason: 'account-accept', at: 250, ms: 1 }] }, 'noMainThreadAccount'],
@@ -3138,6 +3218,7 @@ test('browser budget: busy attempts keep invalid worker evidence final even besi
       assert.equal(task.detail.inconclusive, retry);
       assert.equal(task.ok, retry);
       assert.equal(JSON.stringify(run.checks).includes('invalid-duration'), false);
+      assert.doesNotMatch(JSON.stringify([run.checks, run.traces, run.logs]), /230e0|170e0/);
       if (condition.endsWith('Durations')) {
         const reason = condition === 'historyWorkerDurations' ? 'history-worker' : 'account-worker';
         assert.ok(failed.detail.offendingTasks[0].events.some(t => t.reason === reason && t.ms === null));
