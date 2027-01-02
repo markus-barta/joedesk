@@ -9,26 +9,42 @@ const script = readFileSync(new URL('../scripts/browser/signed-out-pages.mjs', i
 const waits = script.slice(script.indexOf('  const settle ='), script.indexOf('  const frozenVisuals ='));
 const driver = script.slice(script.indexOf('  // A case reads the whole body'), script.indexOf('  const prepareWidth ='));
 
-async function runCase(fault, crossShape = false) {
+async function runCase(fault, crossShape = false, { standalone = false, evaluations = [] } = {}) {
   const bodies = [], settlements = [], checks = [], tags = [], reads = [], paintedReads = [], expiry = [];
+  const initial = standalone ? 17 : 1;
+  const reloadWaits = [];
+  const record = event => evaluations.at(-1).push(event);
   let tab, refreshes = 0;
   function load(source, generation) {
     let snapshots = 0;
     const document = {
       dom: `document ${generation}`, marked: false,
       readBody() {
-        if (++snapshots === fault) this.dom += ' changed';
+        record('capture');
+        snapshots++;
+        if (snapshots === 4 && fault === 'failed capture') throw new Error('capture failed');
+        if (snapshots === fault || (snapshots === 4 && fault === 'body and age')) this.dom += ' changed';
         return this.dom;
       },
       getElementById(id) { return id === 'app' ? { hasAttribute: () => document.marked } : null; },
-      querySelectorAll() {
+      querySelectorAll(selector) {
+        assert.equal(selector, '[data-age]');
+        assert.equal(window.__boardTime, 125000);
+        assert.equal(page.feedState(), '503');
+        record('ages');
         if (fault === 'late mutation') document.dom += ' changed';
-        return [];
+        return ['first', 'hidden', 'last'].map(id => ({ id, getClientRects: () => id === 'hidden' ? [] : [{}] }));
       },
     };
     const window = {
-      __pageGeneration: generation, __boardTime: 0, __boardIntervals: new Map(),
+      get __pageGeneration() {
+        record(`generation ${generation}`);
+        if (fault === 'failed generation') throw new Error('generation failed');
+        return generation;
+      },
+      __boardTime: 0, __boardIntervals: new Map(),
       __joedesk: { renders: 0, async refresh(kind) {
+        record(kind ?? page.feedState());
         if (kind) {
           await Promise.resolve();
           expiry.push(kind);
@@ -37,17 +53,28 @@ async function runCase(fault, crossShape = false) {
         }
         assert.deepEqual(expiry, ['state'], 'await the first expired read before the rest of the feeds');
         refreshes++;
-        if (generation === 1) return;
+        if (generation === initial) return;
         if (fault === 'still marked') document.marked = true;
-        if (fault === 'late reload' && refreshes === 4) window.__pageGeneration++;
+        if (fault === 'late reload' && refreshes === 4) generation++;
         if (fault !== 'no render') window.__joedesk.renders++;
       } },
-      __probeTimers: new Map([[1, () => load(source, generation + (fault === 'double reload' ? 2 : 1))]]),
+      __probeTimers: new Map([[1, () => {
+        record('reload');
+        load(source, generation + (fault === 'double reload' ? 2 : 1));
+      }]]),
     };
     tab = {
-      document, window, location: {}, setTimeout: fn => fn(),
+      document, window, location: { set hash(value) { record(value); } }, setTimeout: fn => fn(),
+      getComputedStyle({ id }, pseudo) {
+        assert.equal(pseudo, '::after');
+        record(id);
+        if (fault === 'failed style') throw new Error('style failed');
+        const wrong = id === 'hidden' || (id === 'last' && (fault === 'wrong age' || fault === 'body and age'));
+        return { content: wrong ? 'none' : '" · last known"' };
+      },
       requestAnimationFrame(fn) {
         assert.equal(reads.length, 2 * refreshes, 'both additional feeds resolved before paint');
+        record('frame');
         settlements.push(generation); fn();
       },
       async readModule(path) {
@@ -60,33 +87,42 @@ async function runCase(fault, crossShape = false) {
   const page = {
     s(method, { source }) {
       assert.equal(method, 'Page.addScriptToEvaluateOnNewDocument');
-      load(source, 1);
+      load(source, initial);
     },
     async evaluate(expression, options) {
+      evaluations.push([]);
       if (expression.includes('__probeTimers')) assert.equal(options.awaitPromise, false);
-      if (expression.includes('refresh("state")')) {
+      if (!standalone && expression.includes('refresh("state")')) {
         assert.match(expression, /await window\.__joedesk\.refresh\("state"\); await Promise\.all.*return window\.__captureRetained\(\)/,
           'expire, refresh siblings and take the frozen snapshot in a single trip');
       }
       if (expression.includes('window.__recoveryState()')) assert.match(expression, /await Promise\.all/, 'measure and start refresh in one page task');
       if (expression.includes('Promise.all')) paintedReads.push(expression.includes('requestAnimationFrame'));
       const result = structuredClone(await runInNewContext(expression.replaceAll('import(', 'readModule('), tab));
-      if (result && Object.hasOwn(result, 'dom')) bodies.push(result.dom);
+      const snapshot = result?.snapshot ?? result;
+      if (snapshot && Object.hasOwn(snapshot, 'dom')) bodies.push(snapshot.dom);
+      if (result?.snapshot && fault === 'missing ages') delete result.timers;
+      if (result?.snapshot && fault === 'missing generation') delete result.generation;
+      if (result?.snapshot && fault === 'invalid generation') result.generation = 0;
       return result;
     },
   };
   const context = {
-    assert, page, tags, only: 'state.json',
+    assert, page, tags, standalone, only: 'state.json',
     compareFrozen: crossShape ? frozen => assert.equal(frozen.dom, 'document 1') : undefined,
-    retainedDocument: document => ({ dom: document.readBody(), marked: document.marked }),
+    retainedDocument: (document, { markOnly } = {}) => markOnly ? { marked: document.marked } : { dom: document.readBody(), marked: document.marked },
     waitFor(_, expression) {
-      if (fault === 'reload timeout' && expression.includes('__pageGeneration')) throw new Error('reload stalled');
+      if (!expression.includes('__pageGeneration')) return;
+      assert.equal(expression, `window.__pageGeneration > ${initial} && document.documentElement.dataset.ready === '1' && !document.getElementById('app').hasAttribute('data-last-known')`);
+      reloadWaits.push(evaluations.length);
+      if (fault === 'reload timeout') throw new Error('reload stalled');
     },
     interact() {}, frozenVisuals() {},
     assertSignedOutPage(after, before, tag) {
       if (after.dom !== before.dom) {
         assert.equal(before.dom, 'document 1');
         assert.equal(after.dom, 'document 1 changed');
+        assert.equal(after.original, crossShape ? undefined : 'document 1');
         assert.fail(`${tag}: both bodies available for the first differing byte`);
       }
       assert.deepEqual(after, { ...before, marked: true });
@@ -98,16 +134,31 @@ async function runCase(fault, crossShape = false) {
     const failures = [];
     page.errors = [];
     page.routing = { errors: 0 };
+    page.feedState = () => {
+      if (fail503) assert.ok(expired);
+      return fail503 ? '503' : expired ? 'expired' : 'authenticated';
+    };
     ${waits}
     ${driver}
-    await check('settings', 'case', compareFrozen);
+    if (standalone) {
+      expired = true;
+      await page.evaluate('window.__joedesk.refresh("state")');
+      await recover();
+    } else await check('settings', 'case', compareFrozen);
     return capture;
   })()`, context);
-  return { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry };
+  return { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry, evaluations, reloadWaits };
 }
 
 for (const crossShape of [true, false]) test(`${crossShape ? 'cross-shape' : 'same-document'} case retains every frozen comparison and probe without duplicate snapshots or post-render waits`, async () => {
-  const { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry } = await runCase(null, crossShape);
+  const { bodies, settlements, refreshes, reads, paintedReads, checks, tags, capture, expiry, evaluations, reloadWaits } = await runCase(null, crossShape);
+  assert.equal(evaluations.length, 12);
+  assert.deepEqual(evaluations, [
+    ['#settings'], ['frame', 'frame'], ['capture'], ['state', 'expired', 'capture'], ['capture'],
+    ['503', 'frame', 'frame'], ['capture', 'ages', 'first', 'last', 'generation 1'],
+    ['authenticated', 'frame', 'frame'], ['capture'], ['reload'], ['generation 2'], ['authenticated', 'generation 2'],
+  ]);
+  assert.deepEqual(reloadWaits, [10], 'wait for readiness between triggering and verifying the reload');
   assert.deepEqual(expiry, ['state']);
   assert.deepEqual(tags, ['case']);
   assert.deepEqual(checks, ['case', 'case/interactions', 'case/503 and paused timers']);
@@ -118,6 +169,44 @@ for (const crossShape of [true, false]) test(`${crossShape ? 'cross-shape' : 'sa
   assert.deepEqual(bodies, [crossShape ? 'document 1' : null, null, null, null, null]);
   assert.equal((await capture()).dom, 'document 2');
   assert.equal(bodies.at(-1), 'document 2', 'reading the recovery mark must not prime the next body comparison');
+});
+
+test('a changed paused body reports both versions before the visible age failure', async () => {
+  for (const crossShape of [true, false]) {
+    const evaluations = [];
+    await assert.rejects(runCase('body and age', crossShape, { evaluations }), {
+      message: 'case/503 and paused timers: both bodies available for the first differing byte',
+    });
+    assert.equal(evaluations.length, 7, 'stop at the paused sample');
+  }
+});
+
+test('a wrong visible age, missing evidence or a failed paused read stops before recovery', async () => {
+  for (const [fault, error] of [
+    ['wrong age', /case: paused ages show their frozen value plus last known/],
+    ['missing ages', /case: paused ages show their frozen value plus last known/],
+    ['missing generation', /case: 503 and timers: invalid pre-reload page generation/],
+    ['invalid generation', /case: 503 and timers: invalid pre-reload page generation/],
+    ['failed capture', /capture failed/],
+    ['failed style', /style failed/],
+    ['failed generation', /generation failed/],
+  ]) {
+    const evaluations = [];
+    await assert.rejects(runCase(fault, false, { evaluations }), error);
+    assert.equal(evaluations.length, 7, `${fault}: no fallback read or recovery refresh`);
+  }
+});
+
+test('standalone recovery samples its own live generation and settles the replacement page', async () => {
+  const { evaluations, reloadWaits, bodies, capture } = await runCase(null, false, { standalone: true });
+  assert.deepEqual(evaluations, [
+    ['state'], ['capture'], ['generation 17'], ['authenticated', 'frame', 'frame'], ['capture'],
+    ['reload'], ['generation 18'], ['authenticated', 'frame', 'frame'],
+  ]);
+  assert.deepEqual(reloadWaits, [6]);
+  assert.deepEqual(bodies, ['document 17', null]);
+  assert.equal((await capture()).dom, 'document 18');
+  await assert.rejects(runCase('double reload', false, { standalone: true }), /exactly one fresh page load/);
 });
 
 test('a late DOM change, extra reload, stale mark or stalled render still fails recovery', async () => {
