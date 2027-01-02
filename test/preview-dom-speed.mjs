@@ -164,3 +164,105 @@ test('Preview element datasets are ordered, independent snapshots with ordinary 
   assert.deepEqual(doc.children[1].dataset, {});
   assert.equal(data.__proto__, 'edited');
 });
+
+test('Preview tag repeats preserve attribute order, decoding and nesting in the original fragment', () => {
+  const tag = `<MiX-Box a=old title="A > &lt;&amp;&quot;&#39;&nbsp;&gt;" A='x " y' disabled a=new data-key=bare&amp;x>`;
+  const html = `<!Doctype html><!--${tag}--><ScRiPt>${tag}</ScRiPt><!bad>${tag}a&amp;<BR>b</MiX-Box>` +
+    `${tag.slice(0, -1)}/>tail${tag}unclosed`;
+  const doc = htmlDocument(html);
+  assert.equal(doc.innerHTML, html);
+  assert.equal(doc.textContent, 'a&btailunclosed');
+  const [first, closed, text, last] = doc.children;
+  assert.equal(text, 'tail');
+  assert.equal(first.children[1].tagName, 'br');
+  assert.equal(first.children[1].parentElement, first);
+  assert.deepEqual(closed.children, []);
+  assert.deepEqual(last.children, ['unclosed']);
+  for (const node of [first, closed, last]) {
+    assert.equal(node.tagName, 'mix-box');
+    assert.equal(node.parentElement, doc);
+    assert.deepEqual(Object.entries(node.attributes), [
+      ['a', 'new'], ['title', `A > <&"'\u00a0>`], ['A', 'x " y'], ['disabled', ''], ['data-key', 'bare&x'],
+    ]);
+  }
+});
+
+test('Preview tag siblings, documents, replacements and insertions own their live state', () => {
+  const tag = '<input id=field class=row data-field-name="A &amp; B" value=initial hidden>';
+  const a = htmlDocument(tag + tag), b = htmlDocument(tag);
+  const [first, sibling] = a.children, other = b.firstElementChild;
+  first.classList.add('edited');
+  first.dataset.fieldName = 'local';
+  first.setAttribute('value', 'changed');
+  first.hidden = false;
+  first.value = 'typed';
+  first.checked = true;
+  first.style.color = 'red';
+  a.insertAdjacentHTML('afterbegin', tag);
+  const inserted = a.firstElementChild;
+  assert.equal(a.querySelector('#field'), inserted);
+  assert.equal(inserted.parentElement, a);
+  assert.equal(other.parentElement, b);
+  b.innerHTML = tag;
+  const replacement = b.firstElementChild;
+  assert.equal(replacement.parentElement, b);
+  const nodes = [first, sibling, other, inserted, replacement];
+  for (const key of ['attributes', 'dataset', 'classList', 'children', 'style']) {
+    assert.equal(new Set(nodes.map(node => node[key])).size, nodes.length, key);
+  }
+  for (const node of [sibling, other, inserted, replacement]) {
+    assert.deepEqual(node.attributes, { id: 'field', class: 'row', 'data-field-name': 'A & B', value: 'initial', hidden: '' });
+    assert.deepEqual(node.dataset, { fieldName: 'A & B' });
+    assert.deepEqual([node.value, node.checked, node.style.color], [undefined, undefined, undefined]);
+  }
+  inserted.removeAttribute('id');
+  assert.equal(a.querySelector('#field'), first);
+  assert.equal(first.classList.contains('edited'), true);
+  assert.equal(first.value, 'typed');
+});
+
+// Count actual tag-name matches in an isolated DOM, without registering the
+// fixture's module hooks again or patching the test runner's String prototype.
+function tagProbe(t) {
+  const source = readFileSync(new URL('./fixtures/preview-dom.mjs', import.meta.url), 'utf8');
+  const dom = source.slice(source.indexOf('const decode =')).replaceAll('export function ', 'function ');
+  const { parse, cache, strings } = runInNewContext(`${dom}
+    ({ parse: htmlDocument, cache: openingTags, strings: String.prototype })`, { Buffer });
+  const matches = t.mock.method(strings, 'match');
+  return { parse, cache, parses: () => matches.mock.callCount() };
+}
+
+test('Preview tag reuse skips parsing only for exact tokens and keeps frozen descriptions', t => {
+  const { parse, cache, parses } = tagProbe(t);
+  const tokens = ['<x k="A">', '<X k="A">', '<x k="a">', "<x k='A'>", '<x k=A>', '<x  k="A">', '<x k="A"/>'];
+  for (const token of tokens) {
+    parse(token).firstElementChild.setAttribute('k', 'edited');
+    const next = parse(token).firstElementChild;
+    assert.equal(next.getAttribute('k'), token === '<x k="a">' ? 'a' : 'A');
+    const entry = cache.get(token);
+    assert.ok(Object.isFrozen(entry) && Object.isFrozen(entry.attributes));
+    assert.notEqual(entry.attributes, next.attributes);
+  }
+  assert.deepEqual([...cache.keys()], tokens);
+  assert.equal(parses(), tokens.length);
+});
+
+test('Preview tag cache bypasses oversized tokens and clears on the next miss at capacity', t => {
+  const { parse, cache, parses } = tagProbe(t);
+  const value = 'x'.repeat(246) + '\ud800';
+  const edge = `<i k="${value}"/>`, large = `<i k="${value}!"/>`;
+  assert.equal(edge.length, 256);
+  const doc = parse(' '.repeat(65536) + edge + edge + large + large);
+  assert.deepEqual(Array.from(doc.children.slice(1), n => n.attributes.k), [value, value, value + '!', value + '!']);
+  assert.deepEqual([...cache.keys()], [edge]);
+  assert.equal(parses(), 3);
+  for (let i = 1; i < 2048; i++) parse(`<i k=${i}>`);
+  assert.equal(cache.size, 2048);
+  parse(edge);
+  assert.equal(parses(), 2050);
+  parse('<i k=overflow>');
+  assert.deepEqual([...cache.keys()], ['<i k=overflow>']);
+  assert.equal(parse(edge).firstElementChild.attributes.k, value);
+  parse(edge);
+  assert.equal(parses(), 2052);
+});
