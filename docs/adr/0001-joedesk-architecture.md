@@ -3564,3 +3564,19 @@ The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a2
 - Release 110: Show which paper trade wins stayed profitable after fees (r192-c) (#676). Run all 22 browser selection checks and catch workflow renames (r192-b) (#674). Speed up element construction in the Node preview (r192-a) (#675). The contract set is unchanged.
 
 Publication and deployment require separate approval.
+
+## Release 111 candidate
+
+Reserved `270102122417.0.0` at `2027-01-02T12:24:17Z` using `inspr-calver-3`, stable sequence 111.
+The release ticket is `null`. The base is `7ed2467942d126e937f3c3b0f73503bd70c7fa3c`.
+
+- #683 Show last-known board values calmly while the broker is off for nights and weekends (`b9deb6015ed7bbb9238d5aacc7806f33ad91265c`)
+- #679 Run History health clock and Results store ambiguity checks in package CI (r193-b) (`0b33b7867105864f9451a011fb6f8ee225bb951e`)
+- #681 Reuse exact opening tags in the Node preview DOM (r193-a) (`8450663da04d04259f6166dbeead90139fbc7030`)
+
+Sequence 110 (`270102092053.0.0`) was published on `main` at `36df766b6cc980bd1837c21657ff29c43150b3e9` by PR #680 and live on csb0 since 2027-01-02 11:53 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 111: Show last-known board values calmly while the broker is off for nights and weekends (#683). Run History health clock and Results store ambiguity checks in package CI (r193-b) (#679). Reuse exact opening tags in the Node preview DOM (r193-a) (#681). The contract set is unchanged.
+
+Publication and deployment require separate approval.
