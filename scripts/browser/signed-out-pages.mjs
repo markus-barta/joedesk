@@ -294,15 +294,18 @@ try {
     };
   })()` });
   let lastBody;
+  const restoreBody = current => {
+    if (current.dom === null) current.dom = lastBody;
+    else lastBody = current.dom;
+    return current;
+  };
   const capture = async (action = '', local = false) => {
     const snapshot = local ? 'window.__captureRetained(true)' : 'window.__captureRetained()';
     const current = await page.evaluate(action
       ? `(async () => { ${action}; return ${snapshot}; })()`
       : snapshot);
     if (local) lastBody = null;
-    if (current.dom === null) current.dom = lastBody;
-    else lastBody = current.dom;
-    return current;
+    return restoreBody(current);
   };
   const recover = async () => {
     // Standalone regressions need their own baseline and a settled page for
@@ -310,9 +313,13 @@ try {
     await probeReload(await capture());
     await refresh({ paint: true });
   };
-  const probeReload = async before => {
+  const requireGeneration = generation => {
+    assert.ok(Number.isSafeInteger(generation) && generation > 0, `${stage}: invalid pre-reload page generation ${generation}`);
+    return generation;
+  };
+  const probeReload = async (before, priorGeneration) => {
     expired = fail503 = false;
-    const generation = await page.evaluate('window.__pageGeneration');
+    const generation = priorGeneration ?? requireGeneration(await page.evaluate('window.__pageGeneration'));
     await refresh({ paint: true });
     assert.deepEqual(await capture(), before, 'all successful feed responses leave the old page frozen');
     // Return before the timer can replace this execution context. Only
@@ -368,15 +375,22 @@ try {
     compare(await capture(), `${tag}/interactions`);
     fail503 = true; stage = `${tag}: 503 and timers`;
     await advance();
-    const paused = await capture();
+    // Capture before inspecting the labels so the next comparison also
+    // catches a mutation during inspection. Only the snapshot is comparable.
+    const sample = await page.evaluate(`({
+      snapshot: window.__captureRetained(),
+      timers: Array.from(document.querySelectorAll('[data-age]')).filter(n => n.getClientRects().length).every(n => getComputedStyle(n, '::after').content.includes('last known')),
+      generation: window.__pageGeneration
+    })`);
+    const paused = restoreBody(sample.snapshot);
     compare(paused, `${tag}/503 and paused timers`);
-    const timers = await page.evaluate(`Array.from(document.querySelectorAll('[data-age]')).filter(n => n.getClientRects().length).every(n => getComputedStyle(n, '::after').content.includes('last known'))`);
-    assert.equal(timers, true, `${tag}: paused ages show their frozen value plus last known`);
+    assert.equal(sample.timers, true, `${tag}: paused ages show their frozen value plus last known`);
+    const priorGeneration = requireGeneration(sample.generation);
     stage = `${tag}: recovery`;
     // The timer inspection is read-only. Compare across it and the successful
     // reads, then verify the new document using the app's own render barrier:
     // __joedesk.refresh() waits for the scheduled render before it resolves.
-    const generation = await probeReload(paused);
+    const generation = await probeReload(paused, priorGeneration);
     // The new document is already ready. Use its first explicit refresh to
     // prove renders resume. Sample and start the reads in the same page task.
     const recovery = await page.evaluate(`(async () => {
