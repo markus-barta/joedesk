@@ -783,8 +783,13 @@ export function tradeOutcomeProfile(ix, per, desks, today) {
 export function tradeProfile(ix, per, desks, today) {
   const t = ix.trades, holds = [], days = new Map();
   const long = tradeTotals(), short = tradeTotals(), unknown = tradeTotals();
+  const grossWins = { count: 0, won: 0, flat: 0, lost: 0 };
   let high = -1, low = -1, last = -1;
   const summary = visitProfileCloses(ix, per, desks, today, (k, outcome) => {
+    if (t.gross[k] >= SCRATCH) {
+      grossWins.count++;
+      grossWins[outcome]++;
+    }
     const elapsed = t.closedAt[k] - t.openedAt[k];
     if (Number.isFinite(elapsed) && elapsed >= 0) holds.push(elapsed);
 
@@ -811,6 +816,7 @@ export function tradeProfile(ix, per, desks, today) {
   const highest = high < 0 ? null : trade(ix, high);
   const lowest = low === high ? highest : trade(ix, low);
   return { ...summary, medianHoldMs, cadence: dailyCadence(days),
+    grossWins: summary.count ? grossWins : null,
     sides: summary.count === unknown.count ? null : { long, short, unknown: unknown.count },
     tradeExtremes: summary.count < 2 ? null : { best: highest, worst: high === low ? trade(ix, last) : lowest },
     // Largest win and largest loss still require a decided trade of that sign.
