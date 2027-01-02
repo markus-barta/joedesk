@@ -2,13 +2,15 @@
 
 Standalone Joe household paper-trading desk: static `/joe/` UI plus a small Node inbox server. Paper projection only — no broker access, no order placement.
 
-**Candidate version:** `270102064726.0.0` (`inspr-calver-3`, stable sequence 109), reserved once at `2027-01-02T06:47:26Z`. Reuse plain attribute pairs in Node preview captures (r191-a) (#670). Run 27 Board, term focus and Results regressions in package CI (r191-b) (#671). Show Max drawdown and Biggest drop intervals in Account (r190-c) (#667). Date and validate state starts on expanded Desk cards (r191-c) (#672). No release-109 ticket is recorded. `release.json` is authoritative for this candidate.
+**Candidate version:** `270102092053.0.0` (`inspr-calver-3`, stable sequence 110), reserved once at `2027-01-02T09:20:53Z`. Show which paper trade wins stayed profitable after fees (r192-c) (#676). Run all 22 browser selection checks and catch workflow renames (r192-b) (#674). Speed up element construction in the Node preview (r192-a) (#675). No release-110 ticket is recorded. `release.json` is authoritative for this candidate.
 
-**Last deployed release:** `inspr-calver-3` / `270101180929.0.0` / sequence 108,
-published on `main` at `9bb1ece0cb90ca68575c6f8298926dfc3f1ddc94` by PR #669 and
-live on csb0 since 2027-01-02 07:24 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
-Both `previous_release` and `last_deployed_release` record sequence 108, with disposition `deployed` and
+**Last deployed release:** `inspr-calver-3` / `270102064726.0.0` / sequence 109,
+published on `main` at `9da34530ff941ced121b7271e72b008c90270495` by PR #677 and
+live on csb0 since 2027-01-02 09:31 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
+Both `previous_release` and `last_deployed_release` record sequence 109, with disposition `deployed` and
 `deployed: true` on `previous_release`.
+Sequence 108 (`270101180929.0.0`) was published on `main` at `9bb1ece0cb90ca68575c6f8298926dfc3f1ddc94` by PR #669 and
+live on csb0 since 2027-01-02 07:24 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 107 (`270101134117.0.0`) was published on `main` at `30412ddc76439170a1cc84cec1ddb10d5e750f50` by PR #660 and
 live on csb0 since 2027-01-01 18:25 Europe/Vienna; /joe/healthz verified; no adoption record in this repository.
 Sequence 106 (`270101075441.0.0`) was published on `main` at `f38c4e2165815f5e32f02955defac3ff58e75c45` by PR #652 and
@@ -204,14 +206,14 @@ published on `main` at `dafe7909af04ba5ded3c4b55504ea10970e07e4d`; JOED-41
 records its verified release set. It was also **never deployed**. Both
 publications' immutable artifacts and the legacy-to-calendar migration
 anchor remain history. `release/preparation.json` distinguishes the
-`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
+`previous_release` from `last_deployed_release`. About lists the current build, deployed sequences 109, 108, 107, 106, 105, 104, 103, 102, 101, 100, 99, 98, 97, 96, 95, 94, 93, 92, 91, 90, 89, 88, 87, 86, 85, 84, 83, 82, 81, 80, 79, 78, 77, 76, 75, 74, 73, 72, 71, 70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48 and 47, deployed and adopted sequences 46, 45, 44 and 43, superseded published sequence 42, deployed and adopted sequences 41, 40 and 39, published sequence 38,
 deployed sequences 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27 and 26, then legacy history; neither aborted publication is a deployed entry.
 Never reseal or republish `261016151218.0.0` or `261019102825.0.0` with new bytes.
 
 ## P6a release preparation (JOED-26)
 
 This branch carries paper-only preparation from `rebuild/v2`. It is **not ready for
-cutover**. The sequence-109 candidate has not been published. The candidate
+cutover**. The sequence-110 candidate has not been published. The candidate
 reservation and unchanged legacy anchor live in `release/preparation.json`;
 published artifacts, historical tags and legacy history are preserved. The old CalVer2 proposal JOED-13 is
 superseded by JOED-19's approved CalVer3 decision and consolidated into JOED-26.
@@ -261,7 +263,7 @@ artifact contains `release-set.json` (`joedesk.release-set.v1`) and
 `release-set.json.sha256`. Hand both to OPS for OPS-354 and record them, with the
 validation run URL/attempt, in the cutover commit. Retain the **full source
 SHA** with the image digest. Never pin the moving `rebuild/v2` tip.
-An SSH-signed tag `v270102064726.0.0` is optional; only Markus can create it.
+An SSH-signed tag `v270102092053.0.0` is optional; only Markus can create it.
 The version reservation remains unchanged and does not imply cutover approval.
 
 Every PR and `main` push builds two uncached `linux/amd64` OCI outputs from the
@@ -5182,5 +5184,21 @@ Sequence 108 (`270101180929.0.0`) was published on `main` at `9bb1ece0cb90ca6857
 The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
 
 - Release 109: Reuse plain attribute pairs in Node preview captures (r191-a) (#670). Run 27 Board, term focus and Results regressions in package CI (r191-b) (#671). Show Max drawdown and Biggest drop intervals in Account (r190-c) (#667). Date and validate state starts on expanded Desk cards (r191-c) (#672). The contract set is unchanged.
+
+Publication and deployment require separate approval.
+
+## Release 110 candidate
+
+Reserved `270102092053.0.0` at `2027-01-02T09:20:53Z` using `inspr-calver-3`, stable sequence 110.
+The release ticket is `null`. The base is `9a5a814c7fa42f0e3f0127a74caba6aa8ad3d2a5`.
+
+- #676 Show which paper trade wins stayed profitable after fees (r192-c) (`699d5a14be5af6c68897184faed2f9d2564ff5c4`)
+- #674 Run all 22 browser selection checks and catch workflow renames (r192-b) (`d6bf679f00e30633f9d682bbf1776109d33ad4aa`)
+- #675 Speed up element construction in the Node preview (r192-a) (`88fa452f38a8e462f5931f5efa6a56e76bd06d1a`)
+
+Sequence 109 (`270102064726.0.0`) was published on `main` at `9da34530ff941ced121b7271e72b008c90270495` by PR #677 and live on csb0 since 2027-01-02 09:31 Europe/Vienna. /joe/healthz verified. no adoption record in this repository. Both previous and last deployed release refer to that sequence.
+The contract set remains at revision 12 with SHA256 `abcfb3ede5712751d18d38b22a26805e05b6eef1d2e6e7f50f643bd792f4f84f`.
+
+- Release 110: Show which paper trade wins stayed profitable after fees (r192-c) (#676). Run all 22 browser selection checks and catch workflow renames (r192-b) (#674). Speed up element construction in the Node preview (r192-a) (#675). The contract set is unchanged.
 
 Publication and deployment require separate approval.
