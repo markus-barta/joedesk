@@ -11,7 +11,7 @@ import { exactCell, percentOf } from './performance.js';
 import { drawChart, eurAxis, changeAxis, axis, finiteExtent, overviewTargets, createWheelLatch, wheelPixels, wheelZoomFactor, createAxisMode, chartZoomKey, chartHintHtml, chartHintSeen, dismissChartHint, DRAWN_SLACK } from './chart.js';
 import { boardDesks } from './board-state.js';
 import { validDate, validInstant } from './contracts/schema-validator.mjs';
-import { DESK_IDS, FIELDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, windowDailyMoves, visibleDaySummary, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
+import { DESK_IDS, FIELDS, ASSUMED_BASELINE, OBSERVATION_INTERVAL_MS, continuitySeries, coverageUnknownAt, sharedWindowCompare, windowDrawdown, observedMoveSummary, visibleDaySummary, windowDeskBreakdown, basisNotice, toColumns, rowAt, rangeSpanMs,
   keptRange, placeWindow, panWindow, zoomWindow, resizeWindow, atLiveEdge, endsAtNewest, followWindow, presetSpan, windowPreset, resolveView,
   missingBands, easeOut, lerpWindow, toStrip, fromStrip, parseHistoryRoute, historyRouteQuery, changeExtremes } from './history-model.js';
 import { boardSession } from './transport.js';
@@ -222,20 +222,33 @@ function streakHtml({ streak }) {
   return `<div class="dd-recovery"><span class="muted">Current streak</span> · ${run}</div>`;
 }
 
-function dailyMovesHtml(result, breadth = null) {
+function dailyMovesHtml(result, breadth = null, intervals = null) {
   if (!result) return '';
   const { best, worst, up, down, flat, averageUnits } = result;
-  const title = breadth ? 'Days without gaps' : 'Daily moves';
   const counts = `${up}${NB}up · ${down}${NB}down${flat ? ` · ${flat}${NB}flat` : ''}`;
+  const heading = title => `<div><p class="dd-label">${title} · ${esc(windowScope(HS.desks))}</p>${counts}</div>`;
+  const average = label => `<div><p class="dd-label">${label}</p><span class="${tone(averageUnits)}">${eur(averageUnits, true)}</span></div>`;
+  const date = at => {
+    const iso = new Date(at).toISOString();
+    const year = intervals?.crossesYear ? NB + localDay(iso).slice(0, 4) : '';
+    return `<time datetime="${iso}">${dayDM(iso)}${year}</time>`;
+  };
+  if (intervals) {
+    const span = (from, move) => `${date(from)} to ${date(move.at)}`;
+    const bestSpan = span(intervals.bestFrom, best);
+    if (up + down + flat === 1)
+      return `${heading('Change between observations')}${changeFigure(bestSpan, best)}`;
+    return `${heading('Changes between observations')}${average('Average change')}
+      ${changeFigure(`Best change · ${bestSpan}`, best)}
+      ${changeFigure(`Worst change · ${span(intervals.worstFrom, worst)}`, worst)}`;
+  }
   const day = (label, move, area) => {
-    const iso = new Date(move.at).toISOString(), date = `<time datetime="${iso}">${dayDM(iso)}</time>`;
-    if (!breadth) return changeFigure(`${label} · ${date}`, move);
+    if (!breadth) return changeFigure(`${label} · ${date(move.at)}`, move);
     return `<div class="${area}"><p class="dd-label">${label}</p>
-      <span class="${tone(move.changeUnits)}">${changeAmount(move.changeUnits)}</span> on ${date}</div>`;
+      <span class="${tone(move.changeUnits)}">${changeAmount(move.changeUnits)}</span> on ${date(move.at)}</div>`;
   };
   // On phones both days sit side by side above the one-line streak.
-  return `<div><p class="dd-label">${title} · ${esc(windowScope(HS.desks))}</p>${counts}</div>
-    <div><p class="dd-label">Average daily move</p><span class="${tone(averageUnits)}">${eur(averageUnits, true)}</span></div>
+  return `${heading(breadth ? 'Days without gaps' : 'Daily moves')}${average('Average daily move')}
     ${day('Best day', best, 'dd-peak')}${day('Worst day', worst, 'dd-trough')}
     ${breadth ? streakHtml(breadth) : ''}`;
 }
@@ -255,12 +268,14 @@ function renderWindowSummaries(cell, bounds, endAt) {
     if (!html && (!bounds || HS.desks.length >= minDesks)) { el?.remove(); return; }
     if (!el && html) {
       card.insertAdjacentHTML('afterbegin',
-        `<div class="hist-drawdown" id="${id}" role="group" aria-label="${label}"></div>`);
+        `<div class="hist-drawdown" id="${id}" role="group"></div>`);
       el = card.firstElementChild;
       card.insertBefore(el, before);
     }
     // Keep the chart card steady when too few desks are selected.
     if (el) {
+      if (label) setAttrs(el, { 'aria-label': label });
+      else el.removeAttribute('aria-label');
       el.style.visibility = html ? '' : 'hidden';
       patch(el, html);
     }
@@ -271,9 +286,10 @@ function renderWindowSummaries(cell, bounds, endAt) {
   const breakdown = show('histDeskBreakdown', help, 2, 'Desk changes over the last continuous stretch in the shown window, best to worst in euros',
     deskBreakdownHtml(ranked));
   // Use the same row for both summaries so each day is named only once.
-  const days = visibleDaySummary(cols, HS.desks, bounds, endAt);
-  show('histDailyMoves', breakdown ?? help, 1, 'Daily moves from the last observed value on each Vienna day in the shown window',
-    days ? dailyMovesHtml(days.moves, days.breadth) : dailyMovesHtml(windowDailyMoves(cols, HS.desks, bounds, endAt)));
+  const days = visibleDaySummary(cols, HS.desks, bounds, endAt) ?? observedMoveSummary(cols, HS.desks, bounds, endAt);
+  const label = days?.intervals ? 'Changes between observations on Vienna dates in the shown window, including gaps'
+    : 'Daily moves from the last observed value on each Vienna day in the shown window';
+  show('histDailyMoves', breakdown ?? help, 1, days && label, dailyMovesHtml(days?.moves, days?.breadth, days?.intervals));
 }
 
 // Display-only thinning: per pixel bucket keep the first, lowest, highest and
