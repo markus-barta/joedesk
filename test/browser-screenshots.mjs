@@ -11,6 +11,7 @@ import './browser-p6-speed.mjs';
 import './browser-settings-speed.mjs';
 import './browser-history-settings-batching.mjs';
 import './browser-results-settings-speed.mjs';
+import './browser-p4-planning.mjs';
 
 const viewport = { width: 390, height: 844, mobile: true };
 const clip = { x: 14, y: 30, width: 362, height: 410, scale: 1 };
