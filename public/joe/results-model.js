@@ -392,6 +392,46 @@ function closeAt(ix, desk, i) {
   return ix.close.state[at * 3 + desk] === 1 ? ix.close.amount[at * 3 + desk] : null;
 }
 
+// Desk's closed-market view needs real dates. Unlike closeAt, this never
+// carries a different day's money or substitutes the opening capital.
+// Read newest first, filling only missing closes with that day's last exact
+// History observation. Require all selected desks on the same Vienna date.
+export function recordedEquity({ ix, cols, nowMs }, desks, through, from = null) {
+  const selected = deskIdx(desks);
+  if (!selected.length || !Number.isFinite(nowMs)) return null;
+  const until = Math.min(nowMs + 1, viennaMidnight(addDays(through, 1)));
+  let i = ix ? upper(ix.dates, through) - 1 : -1;
+  let j = cols?.n ? rowAt(cols, until) - 1 : -1;
+  while (i >= 0 || j >= 0) {
+    const date = i >= 0 ? ix.dates[i] : '';
+    const observed = j >= 0 ? viennaDate(cols.t[j]) : '';
+    const day = date > observed ? date : observed;
+    if (from && day < from) break;
+    const values = new Map();
+    if (date === day) {
+      for (const d of selected) {
+        const c = i * DESK_IDS.length + d;
+        if (ix.close.state[c] === 1) values.set(d, ix.close.amount[c]);
+      }
+      i--;
+    }
+    const midnight = viennaMidnight(day);
+    let history = false;
+    while (j >= 0 && cols.t[j] >= midnight && values.size < selected.length) {
+      for (const d of selected) {
+        const col = cols.desks[DESK_IDS[d]], units = col.equityUnits[j];
+        if (!values.has(d) && Number.isFinite(col.equity[j]) && typeof units === 'bigint') {
+          values.set(d, units);
+          history = true;
+        }
+      }
+      j--;
+    }
+    if (values.size === selected.length) return { day, history, units: [...values.values()].reduce((a, b) => a + b) };
+  }
+  return null;
+}
+
 // A stale or duplicate selection cannot stand for a smaller set of desks.
 // Resolve once per range, including for trade reports and calendar totals.
 function deskIdx(desks) {

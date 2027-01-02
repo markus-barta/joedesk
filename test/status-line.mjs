@@ -35,6 +35,7 @@ function context(seconds = 9) {
 const cases = [
   ['yellow', 'signed-out', 'Signed out — reload to sign in'],
   ['green', 'board_ok', 'Updated 9 s ago'],
+  ['green', 'market_closed', 'Market closed · broker off'],
   ['yellow', 'values_not_exact', 'Desk values are not exact'],
   ['yellow', 'snapshot_stale', 'Updates are late'],
   ['yellow', 'retained_values', 'Numbers a bit old'],

@@ -1,7 +1,7 @@
 // Board display policy layered over the unchanged producer contract selector.
 import { panelStates, panelState, MONEY_FIELDS, PANELS } from './contracts/panel-state.mjs';
-import { isDecimal } from './format.js';
-import { nyDay } from './time.mjs';
+import { dayDM, isDecimal, viennaTimeHM } from './format.js';
+import { brokerOffPeriod, nyDay } from './time.mjs';
 import { validInstant } from './contracts/schema-validator.mjs';
 
 export const RETENTION_SECONDS = 60 * 60;
@@ -28,6 +28,23 @@ export const trustedCurrent = cell => cell?.value != null && cell.value !== '' &
 const DESKS = ['j', 'joe', 'joel'];
 export const boardDesks = data => Array.isArray(data?.desks) ? data.desks : [];
 const deskFor = (data, id) => boardDesks(data).find(desk => desk?.id === id);
+
+// An unconfirmed check is expected only on a fresh paper snapshot during
+// the scheduled break. Never infer a break from missing numbers alone.
+export function scheduledBrokerOff(states, feeds, now) {
+  const data = feeds.data?.value, safety = data?.safety;
+  if (states.gateway?.reason !== 'gateway_unconfirmed' || data?.mode !== 'PAPER' ||
+      feeds.data.reason || !validInstant(now) || !validInstant(data.generatedAt) ||
+      !validInstant(data.receivedAt) || data.receivedAt > now ||
+      safety?.halt !== false || states.halt?.value !== false || safety.executor?.halt ||
+      safety.executor?.reason === 'ledger_size_limit' ||
+      (safety.gateway?.reason && safety.gateway.reason !== 'gateway_unconfirmed') ||
+      safety.gateway?.checkedAt > data.generatedAt ||
+      panelState(feeds.data, data, null, now).state !== 'fresh') return null;
+  return brokerOffPeriod(now);
+}
+
+export const asOf = instant => `as of ${dayDM(instant)} ${viennaTimeHM(instant)}`;
 
 // Every channel a P&L figure has on the wire besides the board's own cell:
 // its money reason and its source's status and reason. A desk
@@ -138,6 +155,16 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   const symbols = feeds['fleet-config']?.value?.desks?.keep;
   const keepSymbols = Array.isArray(symbols) ? symbols : [];
   const states = panelStates(selectorInputs(feeds, reportedRows), now, previous, keepSymbols);
+  const off = scheduledBrokerOff(states, feeds, now);
+  if (off) {
+    // A quantity-only snapshot can mask retained marks in the selector.
+    // Reuse the dated list as a whole, before KEEP and field checks below.
+    for (const name of ['positions', 'kept']) {
+      const prior = previous[name];
+      if (prior?.value || !states[name].value?.length)
+        states[name] = panelState(feeds.data, null, 'gateway_unconfirmed', now, prior?.value, prior?.valueReceivedAt);
+    }
+  }
   for (const name of ['gateway', 'halt', 'executor', 'history', 'results', 'fleet-config']) {
     const cell = states[name];
     if ((typeof cell.value === 'number' && !Number.isFinite(cell.value)) ||
@@ -194,7 +221,8 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
     // "not exact". A feed or gateway failure still does not replace the scoped
     // not-exact reason (it stays on the header path, JOED-98).
     const scopedFault = sourceReasons.find(reason => reason && !notExactReason(reason, field));
-    const expired = outageValue(cell) && (cell.ageSeconds == null || cell.ageSeconds >= RETENTION_SECONDS);
+    const datedBreak = off && cell.reason === 'gateway_unconfirmed' && field !== 'dayPnl';
+    const expired = outageValue(cell) && (cell.ageSeconds == null || (!datedBreak && cell.ageSeconds >= RETENTION_SECONDS));
     // Today belongs to the observation's NY date, even if a real outage or
     // stopped feed spans midnight. Receipt time cannot freshen old evidence.
     let differentDay = false;
@@ -261,6 +289,10 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   // is no input for the household total either (JOED-148, JOED-157).
   for (const field of MONEY_FIELDS) {
     const name = `today.${field}`, cell = states[name];
+    // A previously reported total is a single dated observation. It is
+    // never reconstructed by adding retained cells with different ages.
+    if (off && field !== 'dayPnl' && cell.retained && cell.reason === 'gateway_unconfirmed' && !affectedDesks.size &&
+        DESKS.every(id => states[`desks.${id}.${field}`].reason === 'gateway_unconfirmed')) continue;
     const inputs = DESKS.map(id => ({ id, cell: states[`desks.${id}.${field}`],
       result: ['dayPnl', 'openPnl'].includes(field) ? classifyCell(states[`desks.${id}.${field}`], pnlChannels(data, id, field), field) : null }));
     const faulty = ['dayPnl', 'openPnl'].includes(field) && absentPnl(states, data, field)
@@ -292,7 +324,18 @@ export function boardStates(feeds, now, previous = {}, readAt = {}) {
   }
   for (const id of DESKS) {
     const name = `desks.${id}.totalPnl`;
-    if (outageValue(states[name])) states[name] = withheld(states[name]);
+    if (outageValue(states[name]) && !off) states[name] = withheld(states[name]);
+  }
+  // Keep the outage flags and reason. Only Desk renders these historical
+  // captions. Neither the live chart nor Results can count them as current.
+  if (off) for (const name of numeric) {
+    const cell = states[name];
+    if (cell.reason !== 'gateway_unconfirmed' || name.endsWith('.dayPnl') ||
+        (affectedDesks.size && (name.startsWith('today.') || affectedDesks.has(name.split('.')[1])))) continue;
+    const at = !cell.retained && Array.isArray(cell.value) ? data.positions.observedAt : cell.valueReceivedAt;
+    const dated = cell.value != null && validInstant(at) && at <= now;
+    states[name] = { ...cell, state: dated ? 'stale' : 'not reported', retained: dated,
+      value: dated ? cell.value : null, recorded: dated ? asOf(at) : 'no record' };
   }
   return states;
 }
