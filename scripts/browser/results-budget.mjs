@@ -79,22 +79,36 @@ export async function runResultsBudget({ page, newBoard, check, limits, serve, s
     ['#deskSeg [data-desk="joel"]', 'results-desk'],
     ['#deskSeg [data-desk="all"]', 'results-desk'],
   ];
-  // Drain queued tasks too, even if the last observer callback is still pending.
+  // Only the final read is awaited. Keep the first collection failure for
+  // this document so a later callback or queue drain cannot hide lost tasks.
   const observerSource = `(() => {
     const tasks = [];
-    let invalid = false;
+    let failure;
     const record = entries => {
       for (const { startTime, duration } of entries) {
-        if (!Number.isFinite(startTime) || !Number.isFinite(duration) || startTime < 0 || duration < 0) invalid = true;
-        else tasks.push([startTime, Math.round(duration)]);
+        if (!Number.isFinite(startTime) || !Number.isFinite(duration) || startTime < 0 || duration < 0) {
+          failure ||= 'Invalid Results long-task timing';
+          return;
+        }
+        tasks.push([startTime, Math.round(duration)]);
       }
     };
-    const observer = new PerformanceObserver(list => record(list.getEntries()));
+    const observer = new PerformanceObserver((list, _, options = {}) => {
+      if (failure) return;
+      try {
+        const count = 'droppedEntriesCount' in options ? options.droppedEntriesCount : 0;
+        if (!Number.isSafeInteger(count) || count < 0) failure ||= 'Invalid Results long-task droppedEntriesCount';
+        else if (count > 0) failure ||= 'Results long-task entries dropped';
+        else record(list.getEntries());
+      } catch { failure ||= 'Results long-task callback failed'; }
+    });
     observer.observe({ type: 'longtask', buffered: true });
     window.__longTasks = () => {
-      record(observer.takeRecords());
-      // Surface callback errors on the awaited read, before CDP serializes non-finite numbers as null.
-      if (invalid) throw new Error('Invalid Results long-task timing');
+      if (!failure) {
+        try { record(observer.takeRecords()); }
+        catch { failure ||= 'Results long-task drain failed'; }
+      }
+      if (failure) throw new Error(failure);
       return tasks;
     };
   })()`;

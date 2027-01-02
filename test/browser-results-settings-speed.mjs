@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
+import { createContext, runInContext, runInNewContext } from 'node:vm';
 import { NOW, at, valid } from '../scripts/browser/board.mjs';
+import { decideTaskGuard } from '../scripts/browser/budget.mjs';
 import { workerPlan } from '../scripts/browser/group-workers.mjs';
+import { assessBudgetCheck, budgetAttemptLine } from '../scripts/browser/machine-load.mjs';
+import * as guards from '../scripts/browser/ratio-guard.mjs';
 import { createResultsView, largeResults, openResultsBoard, refreshResults, toggleReport, withTradeSummaries } from '../scripts/browser/results.mjs';
 import { runResultsBudget, serveResults } from '../scripts/browser/results-budget.mjs';
 import { controlCentre, createSettingsSweep } from '../scripts/browser/settings-run.mjs';
@@ -191,6 +194,190 @@ test('Results budget retains load, observer removal and interceptor cleanup fail
     assert.deepEqual([...error.errors], failures);
     return true;
   });
+});
+
+// Run both injected scripts in a fresh document for every measurement, including retries.
+function resultsTaskSweep(samples = [], cleanupError) {
+  const actions = { '#periodSeg': 'results-period', '#deskSeg': 'results-desk', '#prevPer': 'results-step', '#cal': 'results-day' };
+  const documents = [], calls = [], checks = [], traces = [], escaped = [];
+  const page = {
+    s(method, params) {
+      if (method === 'Page.removeScriptToEvaluateOnNewDocument') {
+        assert.equal(params.identifier, documents.length);
+        calls.push('remove');
+        return;
+      }
+      assert.equal(method, 'Page.addScriptToEvaluateOnNewDocument');
+      const { before, during, drain = () => [], ms = 1 } = samples[documents.length] ?? {};
+      const timings = [{ reason: 'results-worker', at: 100 }];
+      let observer, clicks = 0, frames = 0, drained = false;
+      const deliver = (list, options) => {
+        calls.push('callback');
+        // A browser callback exception would not reject the pending page evaluation.
+        try {
+          if (options === undefined) observer.callback(list);
+          else observer.callback(list, observer, options);
+        } catch (error) { escaped.push(error); }
+      };
+      const context = createContext({
+        window: { __joedesk: { timings, worker: () => true } },
+        PerformanceObserver: class {
+          constructor(callback) { this.callback = callback; }
+          observe(options) {
+            assert.deepEqual({ ...options }, { type: 'longtask', buffered: true });
+            observer = this;
+          }
+          takeRecords() {
+            calls.push('drain');
+            if (drained) return [];
+            drained = true;
+            return drain();
+          }
+        },
+        document: { querySelector: selector => ({ click() {
+          timings.push({ reason: actions[selector.split(' ')[0]], ms: ++clicks === 1 ? ms : 1 });
+        } }) },
+        requestAnimationFrame(fn) { frames++; fn(); },
+        setTimeout(fn, delay) {
+          assert.equal(delay, 30);
+          assert.equal(frames, clicks * 2);
+          if (clicks === 1) during?.(deliver);
+          if (clicks === 11) calls.push('switched');
+          fn();
+        },
+      });
+      runInContext(params.source, context);
+      documents.push({ context, deliver, read: context.window.__longTasks });
+      before?.(deliver);
+      return { identifier: documents.length };
+    },
+    evaluate: source => runInContext(source, documents.at(-1).context),
+  };
+  const run = runInNewContext(`(${runResultsBudget})`, {
+    ...guards, max: guards.worstTiming, decideTaskGuard, budgetAttemptLine,
+    assessBudgetCheck: (...args) => assessBudgetCheck(...args, { sampleLoadOwners: () => [] }),
+    NOW, at, VIEWPORTS, TextEncoder, console: { log() {} },
+    scenario: () => ({}), largeResults: () => ({ trades: [], days: [] }),
+    configure() {}, load() {}, waitFor() {}, captureReferenceProbe: () => ({}),
+  });
+  const pending = run({
+    page, traces, limits: guards.CI_GUARD, probe: assert.fail, sampleLoad: () => ({ loadavg: [51] }),
+    newBoard: () => ({ setNow() {}, push: () => ({ status: 200 }) }),
+    serve: () => () => { calls.push('unserve'); if (cleanupError) throw cleanupError; },
+    waitForQuiet() { calls.push('wait'); return { quiet: false, threshold: 3, endLoad1: 51 }; },
+    check(group, name, ok) { checks.push(ok); },
+  });
+  return { pending, calls, checks, traces, escaped, documents };
+}
+
+const task = (duration, startTime = 100) => ({ startTime, duration });
+const list = (...entries) => ({ getEntries: () => entries });
+const dropped = 'Results long-task entries dropped';
+const drop = deliver => deliver(list(), { droppedEntriesCount: 1 });
+
+test('Results accepts empty and complete long-task deliveries and drains each fresh document in order', async () => {
+  const sweep = resultsTaskSweep([
+    {},
+    { before(deliver) {
+      deliver(list(task(50, 49), task(50, 50)));
+      deliver(list(task(54.6)), {});
+    }, during: deliver => deliver(list(task(57)), { droppedEntriesCount: 0 }), drain: () => [task(60)] },
+    { before: deliver => deliver(list(), { droppedEntriesCount: 0 }) },
+  ]);
+  const rows = await sweep.pending;
+  assert.deepEqual(rows.map(row => [...row.longTasks]), [[], [50, 55, 57, 60], []]);
+  assert.deepEqual(sweep.checks, Array(9).fill(true));
+  assert.deepEqual(sweep.escaped, []);
+  assert.deepEqual(sweep.calls, ['remove', 'switched', 'drain',
+    'callback', 'callback', 'remove', 'callback', 'switched', 'drain',
+    'callback', 'remove', 'switched', 'drain', 'unserve']);
+});
+
+async function assertTaskFailure(sample, message, calls) {
+  const sweep = resultsTaskSweep([sample]);
+  await assert.rejects(sweep.pending, { message });
+  assert.deepEqual(sweep.calls, [...calls, 'unserve']);
+  assert.deepEqual(sweep.traces, []);
+  assert.deepEqual(sweep.checks, []);
+  const [document] = sweep.documents;
+  document.deliver(list(task(70)), { droppedEntriesCount: 0 });
+  assert.throws(document.read, { message });
+  assert.deepEqual(sweep.escaped, []);
+}
+
+test('Results rejects lost long-task entries on empty and partial deliveries despite later clean batches', async () => {
+  await assertTaskFailure({ before: drop }, dropped, ['callback', 'remove', 'switched']);
+  await assertTaskFailure({
+    before(deliver) {
+      deliver(list(task(50)));
+      deliver(list(task(60)), { droppedEntriesCount: 2 });
+      deliver(list(task(70)));
+    },
+    drain: () => [task(80)],
+  }, dropped, ['callback', 'callback', 'callback', 'remove', 'switched']);
+});
+
+test('Results rejects malformed supplied long-task drop counts without coercion', async () => {
+  for (const droppedEntriesCount of [undefined, null, false, '0', -1, 0.5, NaN, Infinity, 2 ** 53, 0n, { valueOf: () => 0 }]) {
+    await assertTaskFailure({ before: deliver => deliver(list(), { droppedEntriesCount }) },
+      'Invalid Results long-task droppedEntriesCount', ['callback', 'remove', 'switched']);
+  }
+});
+
+test('Results retains the first long-task callback or timing failure without leaking values', async () => {
+  const fail = () => { throw Error('private delivery detail'); };
+  for (const before of [
+    deliver => deliver(list(), { get droppedEntriesCount() { fail(); } }),
+    deliver => deliver({ getEntries: fail }),
+    deliver => deliver({ *getEntries() { yield task(50); fail(); } }),
+  ]) {
+    await assertTaskFailure({ before, during: deliver => deliver(list(task(55))), drain: () => [task(60)] },
+      'Results long-task callback failed', ['callback', 'remove', 'callback', 'switched']);
+  }
+  await assertTaskFailure({ before: deliver => deliver(list(task(NaN))), during: drop },
+    'Invalid Results long-task timing', ['callback', 'remove', 'callback', 'switched']);
+});
+
+test('Results latches failed long-task drains after a good callback', async () => {
+  const fail = () => { throw Error('private queue detail'); };
+  for (const drain of [fail, function* () { yield task(60); fail(); }]) {
+    await assertTaskFailure({ before: deliver => deliver(list(task(50))), drain },
+      'Results long-task drain failed', ['callback', 'remove', 'switched', 'drain']);
+  }
+});
+
+test('Results task loss before or during a timing breach prevents the quiet wait and retry', async () => {
+  await assertTaskFailure({ ms: 44.5, before: drop }, dropped, ['callback', 'remove', 'switched']);
+  await assertTaskFailure({ ms: 44.5, during: drop }, dropped, ['remove', 'callback', 'switched']);
+});
+
+test('Results task loss on the retry stays fatal even with host noise and a cleanup failure', async () => {
+  for (const [ms, cleanup] of [[1], [44.5, Error('interceptor failed')]]) {
+    const retry = resultsTaskSweep([{ ms: 44.5 }, { ms, during: drop }], cleanup);
+    if (!cleanup) await assert.rejects(retry.pending, { message: dropped });
+    else await assert.rejects(retry.pending, error => {
+      assert.equal(error.name, 'AggregateError');
+      assert.equal(error.errors.length, 2);
+      assert.equal(error.errors[0].message, dropped);
+      assert.equal(error.errors[1], cleanup);
+      return true;
+    });
+    assert.deepEqual(retry.calls, ['remove', 'switched', 'drain', 'wait', 'remove', 'callback', 'switched', 'unserve']);
+    assert.deepEqual(retry.traces.map(row => row.switchWorst), [44.5]);
+    assert.deepEqual(retry.checks, []);
+    assert.deepEqual(retry.escaped, []);
+  }
+});
+
+test('Results still retries a timing-only breach once with a fresh long-task collector', async () => {
+  const measured = ['remove', 'switched', 'drain'];
+  for (const [ms, duration] of [[44.5, 60], [40, 125]]) {
+    const sweep = resultsTaskSweep([{ ms, drain: () => [task(duration)] }]);
+    const rows = await sweep.pending;
+    assert.deepEqual(rows.map(row => [row.attempt, row.switchWorst, ...row.longTasks]), [[1, ms, duration], [2, 1], [1, 1], [1, 1]]);
+    assert.deepEqual(sweep.checks, Array(9).fill(true));
+    assert.deepEqual(sweep.calls, [...measured, 'wait', ...measured, ...measured, ...measured, 'unserve']);
+  }
 });
 
 test('a reused Results view awaits the state render, fonts and header paint in one browser call', async () => {
