@@ -2,10 +2,19 @@
   "use strict";
 
   window.JoeVersion = Object.freeze({
-    APP_VERSION: "270102092053.0.0",
+    APP_VERSION: "270102122417.0.0",
     VERSION_SCHEME: "inspr-calver-3",
-    RELEASE_SEQUENCE: 110,
+    RELEASE_SEQUENCE: 111,
     VERSION_HISTORY: [
+      {
+        version: "270102122417.0.0",
+        versionScheme: "inspr-calver-3",
+        date: "2027-01-02",
+        title: "Release 111 · #683, #679, #681",
+        changes: [
+          "Release 111: Show last-known board values calmly while the broker is off for nights and weekends (#683). Run History health clock and Results store ambiguity checks in package CI (r193-b) (#679). Reuse exact opening tags in the Node preview DOM (r193-a) (#681). The contract set is unchanged.",
+        ],
+      },
       {
         version: "270102092053.0.0",
         versionScheme: "inspr-calver-3",
