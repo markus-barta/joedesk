@@ -79,7 +79,7 @@
       padding: 1.5rem;
       box-shadow: 0 .25rem 1rem #193b3306;
     }
-    #board { flex: 2 }
+    #board { flex: 2; height: fit-content }
     #tools { flex: 1; background: #e6f3ef; border-color: #bedcd3 }
     section h2 svg { color: var(--teal) }
     section p { margin: .25rem 0 1.25rem }
@@ -211,7 +211,9 @@
           </svg>
           Local tools
         </h2>
-        <p>These files work offline in the same folder.</p>
+        <p>Open <code>docs/index.html</code> in a local copy. If you save raw HTML, keep Results shortcuts, Board clocks and Board reading beside <code>index.html</code>.
+          Keep the subfolder in each optional link, as in <code>examples/curve-comparison.html</code>.
+          The tools work offline. Board links require access.</p>
         <a href="results-shortcuts.html" data-terms="dates period calendar">
           <span><span class="name">Results shortcuts</span>
             <small>Build a Results link for a date and period.</small></span>
@@ -223,6 +225,42 @@
         <a href="board-reading.html" data-terms="data checks coverage guide gaps">
           <span><span class="name">Board reading</span>
             <small>See why fresh checks can still leave gaps in the record.</small></span>
+        </a>
+        <a href="account-drops/account-drops.html" data-terms="max biggest drops gap distance from the high recovery">
+          <span><span class="name">Account drawdown</span>
+            <small>Compare drawdown, the biggest drop and the gap from the high.</small></span>
+        </a>
+        <a href="account-daily-gaps/account-daily-gaps.html" data-terms="gaps missing reading Sunday consecutive days">
+          <span><span class="name">Account daily changes</span>
+            <small>Fill in a missing Sunday to see which daily changes count.</small></span>
+        </a>
+        <a href="desk-exposure/desk-exposure.html" data-terms="gross value net concentration first stage long short">
+          <span><span class="name">Desk exposure</span>
+            <small>Check gross, net and the 35% concentration warning.</small></span>
+        </a>
+        <a href="examples/curve-comparison.html" data-terms="comparison chart starting readings money">
+          <span><span class="name">Curve change example</span>
+            <small>See why the chart and comparison can start at different readings.</small></span>
+        </a>
+        <a href="curve-keys/curve-keys.html" data-terms="keys controls exercise page up down plot window slider">
+          <span><span class="name">Curve keyboard practice</span>
+            <small>Try Page Up on the plot and on the window slider.</small></span>
+        </a>
+        <a href="curve-links/curve-links.html" data-terms="compare two desks two-desk comparison pair range measure links">
+          <span><span class="name">Curve link builder</span>
+            <small>Build a link to compare two desks over seven days.</small></span>
+        </a>
+        <a href="results-week/results-week.html" data-terms="weeks calendar two months September October">
+          <span><span class="name">Results week</span>
+            <small>See which days count when a week spans two months.</small></span>
+        </a>
+        <a href="results-symbols/results-symbols.html" data-terms="symbols totals fees closed trades best worst">
+          <span><span class="name">Results by symbol</span>
+            <small>Trace a trade and compare net totals and fees by symbol.</small></span>
+        </a>
+        <a href="results-reconciliation/results-reconciliation.html" data-terms="results summary closes closed trades day equity open positions reconciliation">
+          <span><span class="name">Calendar and Result</span>
+            <small>Compare calendar closes with the day’s change in equity.</small></span>
         </a>
       </section>
     </div>

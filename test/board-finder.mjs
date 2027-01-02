@@ -17,24 +17,40 @@ const board = [
   ['Appearance', '#settings/set-appearance'], ['Account start', '#settings/set-account'],
   ['Change log', '#system/set-log'], ['About', '#system/set-about'],
 ];
-const tools = [
+const originals = [
   ['Results shortcuts', 'results-shortcuts.html'],
   ['Board clocks', 'board-clocks.html'],
   ['Board reading', 'board-reading.html'],
 ];
+const optional = [
+  ['Account drawdown', 'account-drops/account-drops.html'],
+  ['Account daily changes', 'account-daily-gaps/account-daily-gaps.html'],
+  ['Desk exposure', 'desk-exposure/desk-exposure.html'],
+  ['Curve change example', 'examples/curve-comparison.html'],
+  ['Curve keyboard practice', 'curve-keys/curve-keys.html'],
+  ['Curve link builder', 'curve-links/curve-links.html'],
+  ['Results week', 'results-week/results-week.html'],
+  ['Results by symbol', 'results-symbols/results-symbols.html'],
+  ['Calendar and Result', 'results-reconciliation/results-reconciliation.html'],
+];
+const tools = [...originals, ...optional];
 const inventory = [...board.map(([name, hash]) => [name, root + hash]), ...tools];
 const label = link => link.querySelector('.name').textContent;
 const links = doc => doc.querySelectorAll('a').map(link => [label(link), link.getAttribute('href')]);
 const visible = doc => doc.querySelectorAll('a').filter(link => !link.closest('[hidden]')).map(label);
 
-test('the docs entry links directly to the four files to save together', () => {
+test('the docs entry links to the four files to save together and nine optional pages in subfolders', () => {
   const readme = new URL('README.md', file);
   const text = readFileSync(readme, 'utf8');
   const files = [...text.matchAll(/\[([^\]]+)\]\(([^)]+)\)/g)].map(([, name, path]) => [name, path]);
   assert.deepEqual(files, [['Board bookmarks', 'index.html'], ...tools]);
   for (const [, path] of files) assert.ok(statSync(new URL(path, readme)).isFile(), path);
+  for (const [name, path] of optional) {
+    assert.ok(text.includes(`\`${path.split('/')[0]}/\` | [${name}](${path})`), path);
+  }
   assert.match(text, /together in one folder/i);
   assert.ok(text.includes('Open `index.html` directly'));
+  assert.match(text, /offline\. Opening a board link requires board access/i);
 });
 
 test('without JavaScript every bookmark and local tool is a visible, literal link', () => {
@@ -44,6 +60,13 @@ test('without JavaScript every bookmark and local tool is a visible, literal lin
   assert.deepEqual(links(doc), inventory);
   assert.deepEqual(visible(doc), inventory.map(([name]) => name));
   assert.deepEqual(links(doc.querySelector('#tools')), tools);
+  assert.equal(doc.querySelectorAll('#tools a').length, 12);
+  for (const link of doc.querySelectorAll('#tools a')) {
+    assert.ok(link.querySelector('small').textContent.trim(), label(link));
+    assert.ok(link.dataset.terms.trim(), label(link));
+  }
+  assert.match(doc.querySelector('#tools p').textContent, /raw HTML[\s\S]*subfolder[\s\S]*offline/i);
+  assert.match(doc.querySelector('#board p').textContent, /need board access and open in a new tab/i);
   assert.match(doc.querySelector('aside').textContent, /before opening[\s\S]*copy the link address[\s\S]*address bar/i);
   assert.equal(doc.querySelector('meta[name="referrer"]').getAttribute('content'), 'no-referrer');
   assert.equal(doc.querySelector('meta[http-equiv="x-dns-prefetch-control"]').getAttribute('content'), 'off');
@@ -58,6 +81,7 @@ test('board links use current section owners and keep only the page or view afte
   for (const [i, link] of anchors.entries()) {
     const [name, hash] = board[i];
     assert.equal(link.getAttribute('href'), root + hash);
+    assert.equal(link.getAttribute('target'), '_blank');
     assert.equal(link.getAttribute('referrerpolicy'), 'no-referrer');
     assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
     const route = parseRoute(new URL(link.getAttribute('href')).hash);
@@ -104,10 +128,16 @@ test('search combines words across labels, section owners and reader synonyms', 
   const { doc, status, type } = openFinder();
   assert.equal(doc.querySelector('#filter').hidden, false);
   assert.equal(status.getAttribute('role'), 'status');
-  assert.equal(status.textContent, '12 links');
+  assert.equal(status.textContent, '21 links');
   for (const [term, expected] of [
-    ['results', ['Results', 'Results → Curve', 'Results shortcuts']],
+    ['results', ['Results', 'Results → Curve', 'Results shortcuts', 'Results week', 'Results by symbol', 'Calendar and Result']],
+    ['Curve', ['Results → Curve', 'Curve change example', 'Curve keyboard practice', 'Curve link builder']],
     ['  CURVE  results  ', ['Results → Curve']],
+    ['comparison', ['Curve change example', 'Curve link builder']],
+    ['account', ['Account start', 'Account drawdown', 'Account daily changes']],
+    ['desk', ['Desk', 'Desk exposure', 'Curve link builder']],
+    ['gaps', ['Board reading', 'Account daily changes']],
+    ['calendar', ['Results shortcuts', 'Results week', 'Calendar and Result']],
     ['settings', ['Settings', 'Appearance', 'Account start']],
     ['settings sections', ['Appearance', 'Account start']],
     ['start account', ['Account start']],
@@ -118,7 +148,7 @@ test('search combines words across labels, section owners and reader synonyms', 
     ['system version', ['About']],
     ['date', ['Results shortcuts']],
     ['date period', ['Results shortcuts']],
-    ['local tools', ['Results shortcuts', 'Board clocks', 'Board reading']],
+    ['local tools', tools.map(([name]) => name)],
     ['board', ['Board clocks', 'Board reading']],
     ['Vienna', ['Board clocks']],
     ['data checks', ['Board reading']],
@@ -130,6 +160,32 @@ test('search combines words across labels, section owners and reader synonyms', 
   assert.ok(doc.querySelector('#board').hidden);
   assert.equal(doc.querySelector('#tools').hidden, false);
   assert.deepEqual(type('   '), inventory.map(([name]) => name));
+});
+
+test('specific searches isolate each optional guide or tool and hide empty groups', () => {
+  const { doc, status, type } = openFinder();
+  for (const [name, ...queries] of [
+    ['Account drawdown', 'drawdown', 'max draw', 'biggest drop', 'from high', 'distance from the high'],
+    ['Account daily changes', 'daily gaps', 'account missing', 'Sunday'],
+    ['Desk exposure', 'exposure', 'gross net', 'concentration'],
+    ['Curve change example', 'Curve change', 'chart comparison', 'starting readings'],
+    ['Curve keyboard practice', 'Curve keyboard', 'keys curve', 'page up', 'slider plot'],
+    ['Curve link builder', 'compare desks', 'two desks', 'two-desk comparison', 'curve link', '  DeSkS   CoMp  '],
+    ['Results week', 'week', 'two months', 'September October'],
+    ['Results by symbol', 'symbol', 'fees', 'trades sym'],
+    ['Calendar and Result', 'calendar closes', 'day result', 'open positions', 'reconciliation'],
+  ]) {
+    for (const query of queries) {
+      assert.deepEqual(type(query), [name], query);
+      assert.equal(status.textContent, '1 link');
+      assert.ok(doc.querySelectorAll('#board, nav').every(group => group.hidden));
+      assert.equal(doc.querySelector('#tools').hidden, false);
+    }
+  }
+  assert.deepEqual(type('theme'), ['Appearance']);
+  assert.ok(doc.querySelector('#tools').hidden);
+  assert.ok(doc.querySelector('#pages').closest('nav').hidden);
+  assert.equal(doc.querySelector('#sections').closest('nav').hidden, false);
 });
 
 test('unmatched and markup-like input stays plain text, and Clear restores every original link', () => {
@@ -145,7 +201,7 @@ test('unmatched and markup-like input stays plain text, and Clear restores every
   clear();
   assert.equal(input.value, '');
   assert.equal(doc.activeElement, input);
-  assert.equal(status.textContent, '12 links');
+  assert.equal(status.textContent, '21 links');
   assert.deepEqual(visible(doc), inventory.map(([name]) => name));
   assert.deepEqual(links(doc), inventory);
 });
